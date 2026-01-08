@@ -1,0 +1,21 @@
+{
+  "kind": "process handle",
+  "count": 5557,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 11114,
+      "references.relation_name": 11114,
+      "references.relation_type": 11114,
+      "id": 5557,
+      "object": 5557,
+      "object.type": 5557,
+      "object.name": 5557,
+      "object.handle": 5557,
+      "object.handle_type": 5557,
+      "timestamps": 5557,
+      "reasons": 5557,
+      "references": 5557
+    },
+    "capped": false
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "kind": "shim cache",
+  "count": 3,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 6,
+      "references.relation_name": 6,
+      "references.relation_type": 6,
+      "id": 3,
+      "object": 3,
+      "object.type": 3,
+      "object.entries": 3,
+      "object.last_known_entries": 3,
+      "timestamps": 3,
+      "reasons": 3,
+      "references": 3
+    },
+    "capped": false
+  }
+}

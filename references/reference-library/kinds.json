@@ -1,0 +1,90 @@
+{
+  "summary": {
+    "total_lines": 200751,
+    "total_bytes": 324421834,
+    "parse_ok": 200751,
+    "parse_failed": 0,
+    "unique_kinds": 34
+  },
+  "routing_key_analysis": {
+    "type": {
+      "coverage": 0.0,
+      "cardinality": 0,
+      "sample_values": []
+    },
+    "module": {
+      "coverage": 0.0,
+      "cardinality": 0,
+      "sample_values": []
+    },
+    "kind": {
+      "coverage": 0.0,
+      "cardinality": 0,
+      "sample_values": []
+    },
+    "event": {
+      "coverage": 0.0,
+      "cardinality": 0,
+      "sample_values": []
+    },
+    "category": {
+      "coverage": 0.0,
+      "cardinality": 0,
+      "sample_values": []
+    },
+    "object.type": {
+      "coverage": 100.0,
+      "cardinality": 34,
+      "sample_values": [
+        "named pipe",
+        "file",
+        "autorun entry",
+        "hotfix summary",
+        "environment variable",
+        "firewall rule",
+        "logged in user",
+        "process handle",
+        "process",
+        "process connection"
+      ]
+    }
+  },
+  "selected_routing_key": "object.type",
+  "routing_key_explanation": "'object.type' was selected because it has 100.0% coverage and 34 unique values, providing meaningful categorization.",
+  "kinds": {
+    "file": 109707,
+    "SRUM Resource Usage Entry": 26675,
+    "shim database entry": 26647,
+    "PowerShell module analysis cache module entry": 22485,
+    "process handle": 5557,
+    "environment variable": 3583,
+    "shim cache entry": 3072,
+    "log line": 824,
+    "Windows service": 587,
+    "scheduled task": 326,
+    "AmCache entry": 280,
+    "firewall rule": 253,
+    "registry value": 186,
+    "registry key": 151,
+    "process": 105,
+    "shellbag entry": 74,
+    "web page visit": 58,
+    "eventlog entry": 41,
+    "named pipe": 37,
+    "jump list entry": 25,
+    "process connection": 19,
+    "antivirus exclusion": 9,
+    "process start": 9,
+    "web download": 8,
+    "autorun entry": 7,
+    "WMI startup command": 7,
+    "network share": 5,
+    "Windows user": 4,
+    "user profile": 3,
+    "shim cache": 3,
+    "hotfix summary": 1,
+    "logged in user": 1,
+    "LSA session": 1,
+    "WMI element": 1
+  }
+}

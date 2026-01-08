@@ -1,0 +1,29 @@
+{
+  "kind": "jump list entry",
+  "count": 25,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 50,
+      "references.relation_name": 50,
+      "references.relation_type": 50,
+      "id": 25,
+      "object": 25,
+      "object.type": 25,
+      "object.path": 25,
+      "object.pinned": 25,
+      "object.last_access": 25,
+      "object.access_count": 25,
+      "object.netbios_name": 25,
+      "object.object_id": 25,
+      "object.volume_id": 25,
+      "object.birth_volume_id": 25,
+      "object.entry_id": 25,
+      "object.checksum": 25,
+      "timestamps": 25,
+      "timestamps.LAST_ACCESS": 25,
+      "reasons": 25,
+      "references": 25
+    },
+    "capped": false
+  }
+}

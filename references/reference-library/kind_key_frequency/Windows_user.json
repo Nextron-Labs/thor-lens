@@ -1,0 +1,27 @@
+{
+  "kind": "Windows user",
+  "count": 4,
+  "key_frequency": {
+    "keys": {
+      "id": 4,
+      "object": 4,
+      "object.type": 4,
+      "object.user": 4,
+      "object.full_name": 4,
+      "object.is_admin": 4,
+      "object.last_logon": 4,
+      "object.bad_password_count": 4,
+      "object.num_logons": 4,
+      "object.pass_age": 4,
+      "object.no_expire": 4,
+      "object.active": 4,
+      "object.locked": 4,
+      "object.comment": 4,
+      "timestamps": 4,
+      "timestamps.LAST_LOGON": 4,
+      "reasons": 4,
+      "references": 4
+    },
+    "capped": false
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "kind": "process connection",
+  "count": 19,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 38,
+      "references.relation_name": 38,
+      "references.relation_type": 38,
+      "id": 19,
+      "object": 19,
+      "object.type": 19,
+      "object.status": 19,
+      "object.ip": 19,
+      "object.port": 19,
+      "object.remote_ip": 19,
+      "object.protocol": 19,
+      "timestamps": 19,
+      "reasons": 19,
+      "references": 19,
+      "object.remote_port": 2
+    },
+    "capped": false
+  }
+}

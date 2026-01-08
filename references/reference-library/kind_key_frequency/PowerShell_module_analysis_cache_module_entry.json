@@ -1,0 +1,20 @@
+{
+  "kind": "PowerShell module analysis cache module entry",
+  "count": 22485,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 44970,
+      "references.relation_name": 44970,
+      "references.relation_type": 44970,
+      "id": 22485,
+      "object": 22485,
+      "object.type": 22485,
+      "object.path": 22485,
+      "object.command": 22485,
+      "timestamps": 22485,
+      "reasons": 22485,
+      "references": 22485
+    },
+    "capped": false
+  }
+}

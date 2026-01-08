@@ -1,0 +1,42 @@
+{
+  "kind": "registry value",
+  "count": 186,
+  "key_frequency": {
+    "keys": {
+      "reasons.matched.data": 236,
+      "reasons.matched.field": 236,
+      "reasons.type": 234,
+      "reasons.summary": 234,
+      "reasons.signature": 234,
+      "reasons.signature.score": 234,
+      "reasons.signature.reference": 234,
+      "reasons.signature.origin": 234,
+      "reasons.signature.kind": 234,
+      "reasons.matched": 234,
+      "reasons.signature.date": 230,
+      "reasons.signature.rule_name": 230,
+      "reasons.signature.id": 229,
+      "reasons.matched.offset": 227,
+      "reasons.signature.tags": 221,
+      "references.target_id": 209,
+      "references.relation_name": 209,
+      "references.relation_type": 209,
+      "id": 186,
+      "object": 186,
+      "object.type": 186,
+      "object.key": 186,
+      "object.modified": 186,
+      "object.value": 186,
+      "object.size": 186,
+      "timestamps": 186,
+      "timestamps.MODIFIED": 186,
+      "reasons": 186,
+      "references": 186,
+      "reasons.signature.description": 12,
+      "reasons.signature.author": 10,
+      "reasons.signature.false_positives": 9,
+      "reasons.matched.context": 9
+    },
+    "capped": false
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "kind": "log line",
+  "count": 824,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 1769,
+      "references.relation_name": 1769,
+      "references.relation_type": 1769,
+      "reasons.type": 978,
+      "reasons.summary": 978,
+      "reasons.signature": 978,
+      "reasons.signature.score": 978,
+      "reasons.signature.reference": 978,
+      "reasons.signature.origin": 978,
+      "reasons.signature.kind": 978,
+      "reasons.signature.date": 978,
+      "reasons.signature.tags": 978,
+      "reasons.signature.rule_name": 978,
+      "reasons.matched": 978,
+      "reasons.matched.data": 935,
+      "reasons.matched.offset": 935,
+      "reasons.matched.field": 935,
+      "id": 824,
+      "object": 824,
+      "object.type": 824,
+      "object.line_index": 824,
+      "object.line": 824,
+      "timestamps": 824,
+      "reasons": 824,
+      "references": 824,
+      "reasons.signature.id": 630,
+      "reasons.signature.description": 348,
+      "reasons.signature.author": 348
+    },
+    "capped": false
+  }
+}

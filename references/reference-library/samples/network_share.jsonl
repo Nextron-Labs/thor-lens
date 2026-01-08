@@ -1,0 +1,5 @@
+{"id":"eacb5e45-ab22-467f-9c82-ca963f4b8702","object":{"type":"network share","name":"ADMIN$","path":"<REDACTED_PATH>\\Windows","permissions":null},"timestamps":{},"reasons":null,"references":null}
+{"id":"7dec1bc3-2c7a-4659-90e4-17037946b132","object":{"type":"network share","name":"C$","path":"C:\\","permissions":null},"timestamps":{},"reasons":null,"references":null}
+{"id":"68b2ab1c-db00-4912-b02d-32b03e5ffbf0","object":{"type":"network share","name":"D$","path":"D:\\","permissions":null},"timestamps":{},"reasons":null,"references":null}
+{"id":"cde81723-f76f-4d2b-b523-8528065b8584","object":{"type":"network share","name":"E$","path":"E:\\","permissions":null},"timestamps":{},"reasons":null,"references":null}
+{"id":"c691576e-023b-43c2-9b3f-3f18b2fab7b4","object":{"type":"network share","name":"IPC$","path":"","permissions":null},"timestamps":{},"reasons":null,"references":null}

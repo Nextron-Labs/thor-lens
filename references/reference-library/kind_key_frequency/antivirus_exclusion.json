@@ -1,0 +1,20 @@
+{
+  "kind": "antivirus exclusion",
+  "count": 9,
+  "key_frequency": {
+    "keys": {
+      "id": 9,
+      "object": 9,
+      "object.type": 9,
+      "object.exclusion_type": 9,
+      "object.exclusion": 9,
+      "timestamps": 9,
+      "reasons": 9,
+      "references": 9,
+      "references.target_id": 4,
+      "references.relation_name": 4,
+      "references.relation_type": 4
+    },
+    "capped": false
+  }
+}

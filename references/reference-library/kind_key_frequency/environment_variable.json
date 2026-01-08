@@ -1,0 +1,20 @@
+{
+  "kind": "environment variable",
+  "count": 3583,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 7078,
+      "references.relation_name": 7078,
+      "references.relation_type": 7078,
+      "id": 3583,
+      "object": 3583,
+      "object.type": 3583,
+      "object.variable": 3583,
+      "object.value": 3583,
+      "timestamps": 3583,
+      "reasons": 3583,
+      "references": 3583
+    },
+    "capped": false
+  }
+}

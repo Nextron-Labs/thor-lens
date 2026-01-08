@@ -1,0 +1,28 @@
+{
+  "kind": "firewall rule",
+  "count": 253,
+  "key_frequency": {
+    "keys": {
+      "id": 253,
+      "object": 253,
+      "object.type": 253,
+      "object.path": 253,
+      "object.local_ports": 253,
+      "object.remote_ports": 253,
+      "object.local_ips": 253,
+      "object.remote_ips": 253,
+      "object.name": 253,
+      "object.allow": 253,
+      "object.enabled": 253,
+      "object.inbound": 253,
+      "object.protocol": 253,
+      "timestamps": 253,
+      "reasons": 253,
+      "references": 253,
+      "references.target_id": 49,
+      "references.relation_name": 49,
+      "references.relation_type": 49
+    },
+    "capped": false
+  }
+}

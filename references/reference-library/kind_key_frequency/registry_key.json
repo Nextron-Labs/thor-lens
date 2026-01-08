@@ -1,0 +1,39 @@
+{
+  "kind": "registry key",
+  "count": 151,
+  "key_frequency": {
+    "keys": {
+      "reasons.matched.data": 220,
+      "reasons.matched.offset": 220,
+      "reasons.matched.field": 220,
+      "reasons.type": 201,
+      "reasons.summary": 201,
+      "reasons.signature": 201,
+      "reasons.signature.score": 201,
+      "reasons.signature.reference": 201,
+      "reasons.signature.origin": 201,
+      "reasons.signature.kind": 201,
+      "reasons.signature.date": 201,
+      "reasons.signature.tags": 201,
+      "reasons.signature.rule_name": 201,
+      "reasons.matched": 201,
+      "reasons.signature.id": 194,
+      "references.target_id": 174,
+      "references.relation_name": 174,
+      "references.relation_type": 174,
+      "id": 151,
+      "object": 151,
+      "object.type": 151,
+      "object.key": 151,
+      "object.modified": 151,
+      "object.values": 151,
+      "timestamps": 151,
+      "timestamps.MODIFIED": 151,
+      "reasons": 151,
+      "references": 151,
+      "reasons.signature.description": 8,
+      "reasons.signature.author": 7
+    },
+    "capped": false
+  }
+}

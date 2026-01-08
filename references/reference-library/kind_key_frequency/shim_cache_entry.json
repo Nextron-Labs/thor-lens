@@ -1,0 +1,37 @@
+{
+  "kind": "shim cache entry",
+  "count": 3072,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 9359,
+      "references.relation_name": 9359,
+      "references.relation_type": 9359,
+      "id": 3072,
+      "object": 3072,
+      "object.type": 3072,
+      "object.timestamp": 3072,
+      "object.exec_flag": 3072,
+      "object.path": 3072,
+      "timestamps": 3072,
+      "timestamps.TIMESTAMP": 3072,
+      "reasons": 3072,
+      "references": 3072,
+      "reasons.type": 18,
+      "reasons.summary": 18,
+      "reasons.signature": 18,
+      "reasons.signature.score": 18,
+      "reasons.signature.reference": 18,
+      "reasons.signature.origin": 18,
+      "reasons.signature.kind": 18,
+      "reasons.signature.date": 18,
+      "reasons.signature.tags": 18,
+      "reasons.signature.rule_name": 18,
+      "reasons.signature.id": 18,
+      "reasons.matched": 18,
+      "reasons.matched.data": 18,
+      "reasons.matched.offset": 18,
+      "reasons.matched.field": 18
+    },
+    "capped": false
+  }
+}

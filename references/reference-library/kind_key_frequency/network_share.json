@@ -1,0 +1,18 @@
+{
+  "kind": "network share",
+  "count": 5,
+  "key_frequency": {
+    "keys": {
+      "id": 5,
+      "object": 5,
+      "object.type": 5,
+      "object.name": 5,
+      "object.path": 5,
+      "object.permissions": 5,
+      "timestamps": 5,
+      "reasons": 5,
+      "references": 5
+    },
+    "capped": false
+  }
+}

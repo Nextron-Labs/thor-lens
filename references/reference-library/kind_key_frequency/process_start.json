@@ -1,0 +1,31 @@
+{
+  "kind": "process start",
+  "count": 9,
+  "key_frequency": {
+    "keys": {
+      "id": 9,
+      "object": 9,
+      "object.type": 9,
+      "object.process": 9,
+      "object.start_times": 9,
+      "timestamps": 9,
+      "reasons": 9,
+      "references": 9,
+      "references.target_id": 9,
+      "references.relation_name": 9,
+      "references.relation_type": 9,
+      "reasons.type": 1,
+      "reasons.summary": 1,
+      "reasons.signature": 1,
+      "reasons.signature.score": 1,
+      "reasons.signature.reference": 1,
+      "reasons.signature.origin": 1,
+      "reasons.signature.kind": 1,
+      "reasons.matched": 1,
+      "reasons.matched.data": 1,
+      "reasons.matched.offset": 1,
+      "reasons.matched.field": 1
+    },
+    "capped": false
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "kind": "user profile",
+  "count": 3,
+  "key_frequency": {
+    "keys": {
+      "id": 3,
+      "object": 3,
+      "object.type": 3,
+      "object.user": 3,
+      "object.modified": 3,
+      "object.created": 3,
+      "timestamps": 3,
+      "timestamps.CREATED": 3,
+      "timestamps.MODIFIED": 3,
+      "reasons": 3,
+      "references": 3
+    },
+    "capped": false
+  }
+}

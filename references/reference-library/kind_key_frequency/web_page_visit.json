@@ -1,0 +1,38 @@
+{
+  "kind": "web page visit",
+  "count": 58,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 116,
+      "references.relation_name": 116,
+      "references.relation_type": 116,
+      "id": 58,
+      "object": 58,
+      "object.type": 58,
+      "object.url": 58,
+      "object.time": 58,
+      "object.title": 58,
+      "timestamps": 58,
+      "timestamps.TIME": 58,
+      "reasons": 58,
+      "references": 58,
+      "reasons.type": 1,
+      "reasons.summary": 1,
+      "reasons.signature": 1,
+      "reasons.signature.score": 1,
+      "reasons.signature.reference": 1,
+      "reasons.signature.origin": 1,
+      "reasons.signature.kind": 1,
+      "reasons.signature.date": 1,
+      "reasons.signature.tags": 1,
+      "reasons.signature.rule_name": 1,
+      "reasons.signature.description": 1,
+      "reasons.signature.author": 1,
+      "reasons.matched": 1,
+      "reasons.matched.data": 1,
+      "reasons.matched.offset": 1,
+      "reasons.matched.field": 1
+    },
+    "capped": false
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "kind": "WMI startup command",
+  "count": 7,
+  "key_frequency": {
+    "keys": {
+      "id": 7,
+      "object": 7,
+      "object.type": 7,
+      "object.location": 7,
+      "object.caption": 7,
+      "object.command": 7,
+      "timestamps": 7,
+      "reasons": 7,
+      "references": 7,
+      "references.target_id": 6,
+      "references.relation_name": 6,
+      "references.relation_type": 6,
+      "reasons.type": 5,
+      "reasons.summary": 5,
+      "reasons.signature": 5,
+      "reasons.signature.score": 5,
+      "reasons.signature.reference": 5,
+      "reasons.signature.origin": 5,
+      "reasons.signature.kind": 5,
+      "reasons.matched": 5,
+      "reasons.matched.data": 5,
+      "reasons.matched.offset": 5,
+      "reasons.matched.field": 5,
+      "reasons.signature.date": 2,
+      "reasons.signature.tags": 2,
+      "reasons.signature.rule_name": 2,
+      "reasons.signature.id": 2,
+      "reasons.signature.description": 1
+    },
+    "capped": false
+  }
+}

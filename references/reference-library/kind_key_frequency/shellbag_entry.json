@@ -1,0 +1,22 @@
+{
+  "kind": "shellbag entry",
+  "count": 74,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 148,
+      "references.relation_name": 148,
+      "references.relation_type": 148,
+      "id": 74,
+      "object": 74,
+      "object.type": 74,
+      "object.path": 74,
+      "object.name": 74,
+      "object.date_access": 74,
+      "timestamps": 74,
+      "timestamps.DATE_ACCESS": 74,
+      "reasons": 74,
+      "references": 74
+    },
+    "capped": false
+  }
+}

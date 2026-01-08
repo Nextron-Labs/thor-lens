@@ -1,0 +1,31 @@
+{
+  "kind": "scheduled task",
+  "count": 326,
+  "key_frequency": {
+    "keys": {
+      "references.target_id": 486,
+      "references.relation_name": 486,
+      "references.relation_type": 486,
+      "id": 326,
+      "object": 326,
+      "object.type": 326,
+      "object.name": 326,
+      "object.path": 326,
+      "object.commands": 326,
+      "object.enabled": 326,
+      "object.user": 326,
+      "object.logon_type": 326,
+      "object.run_level": 326,
+      "timestamps": 326,
+      "reasons": 326,
+      "references": 326,
+      "object.triggers": 189,
+      "object.com_handlers": 170,
+      "object.last_run": 163,
+      "object.next_run": 163,
+      "timestamps.LASTRUN": 163,
+      "timestamps.NEXTRUN": 163
+    },
+    "capped": false
+  }
+}

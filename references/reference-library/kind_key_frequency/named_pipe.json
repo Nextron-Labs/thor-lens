@@ -1,0 +1,16 @@
+{
+  "kind": "named pipe",
+  "count": 37,
+  "key_frequency": {
+    "keys": {
+      "id": 37,
+      "object": 37,
+      "object.type": 37,
+      "object.pipe": 37,
+      "timestamps": 37,
+      "reasons": 37,
+      "references": 37
+    },
+    "capped": false
+  }
+}
