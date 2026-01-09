@@ -1,0 +1,746 @@
+package types
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+)
+
+// TypeHandler defines the interface for object-type-specific extraction
+type TypeHandler interface {
+	// ExtractTimestamps extracts timestamp candidates from the object and timestamps map
+	ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate
+
+	// ExtractTitle returns a short summary for the list view
+	ExtractTitle(obj json.RawMessage) string
+
+	// ExtractEntity returns the primary entity (path, name, PID, etc.)
+	ExtractEntity(obj json.RawMessage) string
+}
+
+// Registry holds type handlers indexed by object.type
+type Registry struct {
+	handlers map[string]TypeHandler
+	fallback TypeHandler
+}
+
+// NewRegistry creates a registry with all known type handlers
+func NewRegistry() *Registry {
+	r := &Registry{
+		handlers: make(map[string]TypeHandler),
+		fallback: &DefaultHandler{},
+	}
+
+	// Register handlers for known types
+	r.Register("file", &FileHandler{})
+	r.Register("process", &ProcessHandler{})
+	r.Register("process handle", &ProcessHandleHandler{})
+	r.Register("process connection", &ProcessConnectionHandler{})
+	r.Register("process start", &ProcessHandler{}) // Similar to process
+	r.Register("Windows service", &ServiceHandler{})
+	r.Register("scheduled task", &ScheduledTaskHandler{})
+	r.Register("registry key", &RegistryHandler{})
+	r.Register("registry value", &RegistryHandler{})
+	r.Register("eventlog entry", &EventlogHandler{})
+	r.Register("log line", &LogLineHandler{})
+	r.Register("autorun entry", &AutorunHandler{})
+	r.Register("named pipe", &NamedPipeHandler{})
+	r.Register("network share", &NetworkShareHandler{})
+	r.Register("firewall rule", &FirewallHandler{})
+	r.Register("environment variable", &EnvVarHandler{})
+	r.Register("Windows user", &UserHandler{})
+	r.Register("user profile", &UserProfileHandler{})
+	r.Register("logged in user", &UserHandler{})
+	r.Register("LSA session", &DefaultHandler{})
+	r.Register("web page visit", &WebHistoryHandler{})
+	r.Register("web download", &WebHistoryHandler{})
+	r.Register("jump list entry", &JumpListHandler{})
+	r.Register("shellbag entry", &ShellbagHandler{})
+	r.Register("AmCache entry", &AmCacheHandler{})
+	r.Register("shim cache entry", &ShimCacheHandler{})
+	r.Register("shim cache", &ShimCacheHandler{})
+	r.Register("shim database entry", &ShimDatabaseHandler{})
+	r.Register("SRUM Resource Usage Entry", &SRUMHandler{})
+	r.Register("PowerShell module analysis cache module entry", &PSModuleCacheHandler{})
+	r.Register("WMI startup command", &WMIHandler{})
+	r.Register("WMI element", &WMIHandler{})
+	r.Register("antivirus exclusion", &AntivirusHandler{})
+	r.Register("hotfix summary", &HotfixHandler{})
+
+	return r
+}
+
+// Register adds a handler for a specific object type
+func (r *Registry) Register(objectType string, handler TypeHandler) {
+	r.handlers[objectType] = handler
+}
+
+// Get returns the handler for an object type, or the fallback handler
+func (r *Registry) Get(objectType string) TypeHandler {
+	if h, ok := r.handlers[objectType]; ok {
+		return h
+	}
+	return r.fallback
+}
+
+// Helper functions for timestamp extraction
+
+// parseTimestamp parses an ISO 8601 timestamp string
+func parseTimestamp(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+
+	// Try various ISO 8601 formats
+	formats := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999Z07:00",
+		"2006-01-02T15:04:05Z",
+		"2006-01-02T15:04:05",
+	}
+
+	for _, format := range formats {
+		if t, err := time.Parse(format, s); err == nil {
+			return t, true
+		}
+	}
+
+	return time.Time{}, false
+}
+
+// extractTimestampsFromMap extracts all timestamps from a map
+func extractTimestampsFromMap(timestamps map[string]string, source string) []timeline.TimestampCandidate {
+	var candidates []timeline.TimestampCandidate
+	for kind, value := range timestamps {
+		if t, ok := parseTimestamp(value); ok {
+			candidates = append(candidates, timeline.TimestampCandidate{
+				TimeKind: kind,
+				Value:    t,
+				Source:   source,
+			})
+		}
+	}
+	return candidates
+}
+
+// getStringField extracts a string field from JSON
+func getStringField(obj json.RawMessage, field string) string {
+	var m map[string]interface{}
+	if err := json.Unmarshal(obj, &m); err != nil {
+		return ""
+	}
+
+	// Handle nested fields with dot notation
+	parts := strings.Split(field, ".")
+	current := interface{}(m)
+
+	for _, part := range parts {
+		if cm, ok := current.(map[string]interface{}); ok {
+			current = cm[part]
+		} else {
+			return ""
+		}
+	}
+
+	if s, ok := current.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// getNestedTimestamps extracts timestamps from nested object fields
+func getNestedTimestamps(obj json.RawMessage, path string) []timeline.TimestampCandidate {
+	var m map[string]interface{}
+	if err := json.Unmarshal(obj, &m); err != nil {
+		return nil
+	}
+
+	// Navigate to the nested object
+	parts := strings.Split(path, ".")
+	current := interface{}(m)
+
+	for _, part := range parts {
+		if cm, ok := current.(map[string]interface{}); ok {
+			current = cm[part]
+		} else {
+			return nil
+		}
+	}
+
+	// Extract timestamps from the nested object
+	if tsMap, ok := current.(map[string]interface{}); ok {
+		var candidates []timeline.TimestampCandidate
+		for kind, value := range tsMap {
+			if s, ok := value.(string); ok {
+				if t, ok := parseTimestamp(s); ok {
+					// Prefix with path for clarity
+					prefix := strings.ToUpper(strings.ReplaceAll(path, ".", "_"))
+					candidates = append(candidates, timeline.TimestampCandidate{
+						TimeKind: prefix + "_" + strings.ToUpper(kind),
+						Value:    t,
+						Source:   path,
+					})
+				}
+			}
+		}
+		return candidates
+	}
+
+	return nil
+}
+
+// DefaultHandler is the fallback handler for unknown types
+type DefaultHandler struct{}
+
+func (h *DefaultHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *DefaultHandler) ExtractTitle(obj json.RawMessage) string {
+	return getStringField(obj, "type")
+}
+
+func (h *DefaultHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try common entity fields at root level first
+	for _, field := range []string{"path", "name", "pipe", "key", "value", "command", "url"} {
+		if v := getStringField(obj, field); v != "" {
+			return v
+		}
+	}
+	// Try common nested fields
+	for _, field := range []string{"file.path", "image.path", "target.path", "process.name"} {
+		if v := getStringField(obj, field); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// FileHandler handles "file" objects
+type FileHandler struct{}
+
+func (h *FileHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	// THOR already extracts all relevant timestamps to the root "timestamps" field
+	// with normalized keys like MODIFIED, CREATED, ACCESSED
+	// No need to extract from nested file_times (which would create duplicates)
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *FileHandler) ExtractTitle(obj json.RawMessage) string {
+	path := getStringField(obj, "path")
+	if path != "" {
+		return basename(path)
+	}
+	return "file"
+}
+
+// basename returns the last component of a path, handling both / and \ separators
+func basename(path string) string {
+	// Handle both Windows and Unix paths
+	if idx := strings.LastIndexAny(path, "/\\"); idx >= 0 {
+		return path[idx+1:]
+	}
+	return path
+}
+
+func (h *FileHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "path")
+}
+
+// ProcessHandler handles "process" objects
+type ProcessHandler struct{}
+
+func (h *ProcessHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	// THOR already extracts all relevant timestamps to root "timestamps" field:
+	// CREATED (process creation time) and IMAGE_* (image file times)
+	// No need to extract from nested object.created or object.image.file_times
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ProcessHandler) ExtractTitle(obj json.RawMessage) string {
+	name := getStringField(obj, "name")
+	if name != "" {
+		return name
+	}
+	return "process"
+}
+
+func (h *ProcessHandler) ExtractEntity(obj json.RawMessage) string {
+	cmd := getStringField(obj, "command")
+	if cmd != "" {
+		return cmd
+	}
+	return getStringField(obj, "name")
+}
+
+// ProcessHandleHandler handles "process handle" objects
+type ProcessHandleHandler struct{}
+
+func (h *ProcessHandleHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ProcessHandleHandler) ExtractTitle(obj json.RawMessage) string {
+	handleType := getStringField(obj, "handle_type")
+	if handleType != "" {
+		return "handle: " + handleType
+	}
+	return "process handle"
+}
+
+func (h *ProcessHandleHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "handle_name")
+}
+
+// ProcessConnectionHandler handles "process connection" objects
+type ProcessConnectionHandler struct{}
+
+func (h *ProcessConnectionHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ProcessConnectionHandler) ExtractTitle(obj json.RawMessage) string {
+	return "connection"
+}
+
+func (h *ProcessConnectionHandler) ExtractEntity(obj json.RawMessage) string {
+	ip := getStringField(obj, "remote_ip")
+	port := getStringField(obj, "remote_port")
+	if ip != "" && port != "" {
+		return ip + ":" + port
+	}
+	return ip
+}
+
+// ServiceHandler handles "Windows service" objects
+type ServiceHandler struct{}
+
+func (h *ServiceHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ServiceHandler) ExtractTitle(obj json.RawMessage) string {
+	name := getStringField(obj, "name")
+	if name != "" {
+		return "svc: " + name
+	}
+	return "service"
+}
+
+func (h *ServiceHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try image.path first (the actual binary path), then service_name
+	if path := getStringField(obj, "image.path"); path != "" {
+		return path
+	}
+	if name := getStringField(obj, "service_name"); name != "" {
+		return name
+	}
+	return getStringField(obj, "path")
+}
+
+// ScheduledTaskHandler handles "scheduled task" objects
+type ScheduledTaskHandler struct{}
+
+func (h *ScheduledTaskHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	// Include all timestamps including NEXTRUN for completeness
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ScheduledTaskHandler) ExtractTitle(obj json.RawMessage) string {
+	name := getStringField(obj, "name")
+	if name != "" {
+		return "task: " + name
+	}
+	return "scheduled task"
+}
+
+func (h *ScheduledTaskHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try "commands" array first (get first element), then "command", then "path"
+	var m map[string]interface{}
+	if err := json.Unmarshal(obj, &m); err == nil {
+		if commands, ok := m["commands"].([]interface{}); ok && len(commands) > 0 {
+			if cmd, ok := commands[0].(string); ok {
+				return cmd
+			}
+		}
+	}
+	if cmd := getStringField(obj, "command"); cmd != "" {
+		return cmd
+	}
+	return getStringField(obj, "path")
+}
+
+// RegistryHandler handles "registry key" and "registry value" objects
+type RegistryHandler struct{}
+
+func (h *RegistryHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *RegistryHandler) ExtractTitle(obj json.RawMessage) string {
+	key := getStringField(obj, "key")
+	if key != "" {
+		// Get just the last part of the key
+		parts := strings.Split(key, "\\")
+		if len(parts) > 0 {
+			return "reg: " + parts[len(parts)-1]
+		}
+	}
+	return "registry"
+}
+
+func (h *RegistryHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "key")
+}
+
+// EventlogHandler handles "eventlog entry" objects
+type EventlogHandler struct{}
+
+func (h *EventlogHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *EventlogHandler) ExtractTitle(obj json.RawMessage) string {
+	provider := getStringField(obj, "provider")
+	eventID := getStringField(obj, "event_id")
+	if provider != "" && eventID != "" {
+		return provider + " [" + eventID + "]"
+	}
+	return "eventlog"
+}
+
+func (h *EventlogHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "message")
+}
+
+// LogLineHandler handles "log line" objects
+type LogLineHandler struct{}
+
+func (h *LogLineHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	candidates := extractTimestampsFromMap(timestamps, "timestamps")
+	// Also check object.time
+	if t := getStringField(obj, "time"); t != "" {
+		if parsed, ok := parseTimestamp(t); ok {
+			candidates = append(candidates, timeline.TimestampCandidate{
+				TimeKind: "LOG_TIME",
+				Value:    parsed,
+				Source:   "object.time",
+			})
+		}
+	}
+	return candidates
+}
+
+func (h *LogLineHandler) ExtractTitle(obj json.RawMessage) string {
+	return "log"
+}
+
+func (h *LogLineHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "line")
+}
+
+// AutorunHandler handles "autorun entry" objects
+type AutorunHandler struct{}
+
+func (h *AutorunHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *AutorunHandler) ExtractTitle(obj json.RawMessage) string {
+	return "autorun"
+}
+
+func (h *AutorunHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try launch_string first, then image.path
+	if ls := getStringField(obj, "launch_string"); ls != "" {
+		return ls
+	}
+	return getStringField(obj, "image.path")
+}
+
+// NamedPipeHandler handles "named pipe" objects
+type NamedPipeHandler struct{}
+
+func (h *NamedPipeHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *NamedPipeHandler) ExtractTitle(obj json.RawMessage) string {
+	return "pipe"
+}
+
+func (h *NamedPipeHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "pipe")
+}
+
+// NetworkShareHandler handles "network share" objects
+type NetworkShareHandler struct{}
+
+func (h *NetworkShareHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *NetworkShareHandler) ExtractTitle(obj json.RawMessage) string {
+	return "share"
+}
+
+func (h *NetworkShareHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "name")
+}
+
+// FirewallHandler handles "firewall rule" objects
+type FirewallHandler struct{}
+
+func (h *FirewallHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *FirewallHandler) ExtractTitle(obj json.RawMessage) string {
+	return "firewall"
+}
+
+func (h *FirewallHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "name")
+}
+
+// EnvVarHandler handles "environment variable" objects
+type EnvVarHandler struct{}
+
+func (h *EnvVarHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *EnvVarHandler) ExtractTitle(obj json.RawMessage) string {
+	return "env"
+}
+
+func (h *EnvVarHandler) ExtractEntity(obj json.RawMessage) string {
+	name := getStringField(obj, "name")
+	value := getStringField(obj, "value")
+	if name != "" {
+		if len(value) > 50 {
+			value = value[:50] + "..."
+		}
+		return name + "=" + value
+	}
+	return ""
+}
+
+// UserHandler handles "Windows user" and "logged in user" objects
+type UserHandler struct{}
+
+func (h *UserHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *UserHandler) ExtractTitle(obj json.RawMessage) string {
+	return "user"
+}
+
+func (h *UserHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try "user" first (Windows user), then "name" (logged in user)
+	if user := getStringField(obj, "user"); user != "" {
+		return user
+	}
+	return getStringField(obj, "name")
+}
+
+// UserProfileHandler handles "user profile" objects
+type UserProfileHandler struct{}
+
+func (h *UserProfileHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *UserProfileHandler) ExtractTitle(obj json.RawMessage) string {
+	return "profile"
+}
+
+func (h *UserProfileHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try "user" first (more common), then "path"
+	if user := getStringField(obj, "user"); user != "" {
+		return user
+	}
+	return getStringField(obj, "path")
+}
+
+// WebHistoryHandler handles "web page visit" and "web download" objects
+type WebHistoryHandler struct{}
+
+func (h *WebHistoryHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *WebHistoryHandler) ExtractTitle(obj json.RawMessage) string {
+	return "web"
+}
+
+func (h *WebHistoryHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "url")
+}
+
+// JumpListHandler handles "jump list entry" objects
+type JumpListHandler struct{}
+
+func (h *JumpListHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *JumpListHandler) ExtractTitle(obj json.RawMessage) string {
+	return "jumplist"
+}
+
+func (h *JumpListHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "path")
+}
+
+// ShellbagHandler handles "shellbag entry" objects
+type ShellbagHandler struct{}
+
+func (h *ShellbagHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ShellbagHandler) ExtractTitle(obj json.RawMessage) string {
+	return "shellbag"
+}
+
+func (h *ShellbagHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "path")
+}
+
+// AmCacheHandler handles "AmCache entry" objects
+type AmCacheHandler struct{}
+
+func (h *AmCacheHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *AmCacheHandler) ExtractTitle(obj json.RawMessage) string {
+	return "amcache"
+}
+
+func (h *AmCacheHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try path at root level first, then check nested file.path
+	if path := getStringField(obj, "path"); path != "" {
+		return path
+	}
+	return getStringField(obj, "file.path")
+}
+
+// ShimCacheHandler handles "shim cache entry" and "shim cache" objects
+type ShimCacheHandler struct{}
+
+func (h *ShimCacheHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ShimCacheHandler) ExtractTitle(obj json.RawMessage) string {
+	return "shimcache"
+}
+
+func (h *ShimCacheHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "path")
+}
+
+// ShimDatabaseHandler handles "shim database entry" objects
+type ShimDatabaseHandler struct{}
+
+func (h *ShimDatabaseHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ShimDatabaseHandler) ExtractTitle(obj json.RawMessage) string {
+	return "shimdb"
+}
+
+func (h *ShimDatabaseHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "name")
+}
+
+// SRUMHandler handles "SRUM Resource Usage Entry" objects
+type SRUMHandler struct{}
+
+func (h *SRUMHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *SRUMHandler) ExtractTitle(obj json.RawMessage) string {
+	return "srum"
+}
+
+func (h *SRUMHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try "app_info" first (the app identifier), then "app"
+	if app := getStringField(obj, "app_info"); app != "" {
+		return app
+	}
+	return getStringField(obj, "app")
+}
+
+// PSModuleCacheHandler handles "PowerShell module analysis cache module entry" objects
+type PSModuleCacheHandler struct{}
+
+func (h *PSModuleCacheHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *PSModuleCacheHandler) ExtractTitle(obj json.RawMessage) string {
+	return "ps-module"
+}
+
+func (h *PSModuleCacheHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "path")
+}
+
+// WMIHandler handles "WMI startup command" and "WMI element" objects
+type WMIHandler struct{}
+
+func (h *WMIHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *WMIHandler) ExtractTitle(obj json.RawMessage) string {
+	return "wmi"
+}
+
+func (h *WMIHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "command")
+}
+
+// AntivirusHandler handles "antivirus exclusion" objects
+type AntivirusHandler struct{}
+
+func (h *AntivirusHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *AntivirusHandler) ExtractTitle(obj json.RawMessage) string {
+	return "av-exclusion"
+}
+
+func (h *AntivirusHandler) ExtractEntity(obj json.RawMessage) string {
+	// Try "exclusion" first (the actual exclusion path), then "path"
+	if exclusion := getStringField(obj, "exclusion"); exclusion != "" {
+		return exclusion
+	}
+	return getStringField(obj, "path")
+}
+
+// HotfixHandler handles "hotfix summary" objects
+type HotfixHandler struct{}
+
+func (h *HotfixHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *HotfixHandler) ExtractTitle(obj json.RawMessage) string {
+	return "hotfix"
+}
+
+func (h *HotfixHandler) ExtractEntity(obj json.RawMessage) string {
+	return getStringField(obj, "hotfix_id")
+}
+

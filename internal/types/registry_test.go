@@ -1,0 +1,317 @@
+package types
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+)
+
+func TestParseTimestamp(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantOK  bool
+		wantStr string
+	}{
+		{
+			name:    "RFC3339",
+			input:   "2026-01-08T14:05:07Z",
+			wantOK:  true,
+			wantStr: "2026-01-08T14:05:07Z",
+		},
+		{
+			name:    "RFC3339Nano",
+			input:   "2024-11-14T02:57:15.6139819Z",
+			wantOK:  true,
+			wantStr: "2024-11-14T02:57:15.6139819Z",
+		},
+		{
+			name:   "Empty",
+			input:  "",
+			wantOK: false,
+		},
+		{
+			name:   "Invalid",
+			input:  "not a timestamp",
+			wantOK: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseTimestamp(tt.input)
+			if ok != tt.wantOK {
+				t.Errorf("parseTimestamp(%q) ok = %v, want %v", tt.input, ok, tt.wantOK)
+			}
+			if ok && !got.IsZero() {
+				// Just verify it parsed something reasonable
+				if got.Year() < 1900 || got.Year() > 2200 {
+					t.Errorf("parseTimestamp(%q) = %v, unreasonable year", tt.input, got)
+				}
+			}
+		})
+	}
+}
+
+func TestFileHandler(t *testing.T) {
+	// Sample from references/reference-library/samples/file.jsonl (redacted)
+	sampleObject := json.RawMessage(`{
+		"type": "file",
+		"path": "<REDACTED_PATH>\\SecurityHealthSystray.exe",
+		"exists": "yes",
+		"extension": ".exe",
+		"magic_header": "EXE",
+		"hashes": {
+			"md5": "c740c442fcd81928b072ef4d0634fe53",
+			"sha1": "c2f30d61715afea55498207ce25add2eaad8af98",
+			"sha256": "8a40f76fb3cc15f052a02b558541478692b29b93e96f1ccd719681c22065ef7e"
+		},
+		"file_times": {
+			"modified": "2024-11-14T02:57:15.6139819Z",
+			"accessed": "2024-11-14T02:57:15.6139819Z",
+			"created": "2024-11-14T02:57:15.6139819Z"
+		},
+		"size": 253952
+	}`)
+
+	timestamps := map[string]string{
+		"ACCESSED": "2024-11-14T02:57:15Z",
+		"CREATED":  "2024-11-14T02:57:15Z",
+		"MODIFIED": "2024-11-14T02:57:15Z",
+	}
+
+	handler := &FileHandler{}
+
+	// Test timestamp extraction
+	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	if len(ts) == 0 {
+		t.Error("FileHandler.ExtractTimestamps returned empty")
+	}
+
+	// Should have timestamps from both the map and nested file_times
+	foundCreated := false
+	foundFileTimes := false
+	for _, c := range ts {
+		if c.TimeKind == "CREATED" {
+			foundCreated = true
+		}
+		if c.Source == "file_times" {
+			foundFileTimes = true
+		}
+	}
+	if !foundCreated {
+		t.Error("Expected CREATED timestamp from map")
+	}
+	if !foundFileTimes {
+		t.Error("Expected timestamps from file_times")
+	}
+
+	// Test title extraction
+	title := handler.ExtractTitle(sampleObject)
+	if title != "SecurityHealthSystray.exe" {
+		t.Errorf("FileHandler.ExtractTitle = %q, want SecurityHealthSystray.exe", title)
+	}
+
+	// Test entity extraction
+	entity := handler.ExtractEntity(sampleObject)
+	if entity != "<REDACTED_PATH>\\SecurityHealthSystray.exe" {
+		t.Errorf("FileHandler.ExtractEntity = %q, want path", entity)
+	}
+}
+
+func TestProcessHandler(t *testing.T) {
+	// Sample from references/reference-library/samples/process.jsonl (redacted)
+	sampleObject := json.RawMessage(`{
+		"type": "process",
+		"pid": 256,
+		"name": "svchost.exe",
+		"command": "<REDACTED_PATH>\\svchost.exe -k LocalSystemNetworkRestricted -p -s DsSvc",
+		"owner": "<REDACTED_USER>",
+		"created": "2026-01-08T14:05:07Z"
+	}`)
+
+	timestamps := map[string]string{
+		"CREATED":        "2026-01-08T14:05:07Z",
+		"IMAGE_ACCESSED": "2025-04-10T05:43:19Z",
+	}
+
+	handler := &ProcessHandler{}
+
+	// Test timestamp extraction
+	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	if len(ts) == 0 {
+		t.Error("ProcessHandler.ExtractTimestamps returned empty")
+	}
+
+	// Should have CREATED from map and PROCESS_CREATED from object.created
+	foundCreated := false
+	foundProcessCreated := false
+	for _, c := range ts {
+		if c.TimeKind == "CREATED" {
+			foundCreated = true
+		}
+		if c.TimeKind == "PROCESS_CREATED" {
+			foundProcessCreated = true
+		}
+	}
+	if !foundCreated {
+		t.Error("Expected CREATED timestamp from map")
+	}
+	if !foundProcessCreated {
+		t.Error("Expected PROCESS_CREATED timestamp from object.created")
+	}
+
+	// Test title extraction
+	title := handler.ExtractTitle(sampleObject)
+	if title != "svchost.exe" {
+		t.Errorf("ProcessHandler.ExtractTitle = %q, want svchost.exe", title)
+	}
+
+	// Test entity extraction
+	entity := handler.ExtractEntity(sampleObject)
+	if entity != "<REDACTED_PATH>\\svchost.exe -k LocalSystemNetworkRestricted -p -s DsSvc" {
+		t.Errorf("ProcessHandler.ExtractEntity = %q, want command", entity)
+	}
+}
+
+func TestRegistryHandler(t *testing.T) {
+	sampleObject := json.RawMessage(`{
+		"type": "registry value",
+		"key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+		"name": "SecurityHealth",
+		"value": "C:\\Windows\\System32\\SecurityHealthSystray.exe"
+	}`)
+
+	timestamps := map[string]string{
+		"MODIFIED": "2024-11-14T02:57:15Z",
+	}
+
+	handler := &RegistryHandler{}
+
+	// Test title extraction
+	title := handler.ExtractTitle(sampleObject)
+	if title != "reg: Run" {
+		t.Errorf("RegistryHandler.ExtractTitle = %q, want reg: Run", title)
+	}
+
+	// Test entity extraction
+	entity := handler.ExtractEntity(sampleObject)
+	if entity != "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run" {
+		t.Errorf("RegistryHandler.ExtractEntity = %q, want key path", entity)
+	}
+
+	// Test timestamp extraction
+	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	if len(ts) != 1 {
+		t.Errorf("RegistryHandler.ExtractTimestamps returned %d, want 1", len(ts))
+	}
+}
+
+func TestDefaultHandler(t *testing.T) {
+	sampleObject := json.RawMessage(`{
+		"type": "unknown type",
+		"name": "test-entity"
+	}`)
+
+	timestamps := map[string]string{
+		"TIME": "2026-01-08T14:05:07Z",
+	}
+
+	handler := &DefaultHandler{}
+
+	// Test timestamp extraction
+	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	if len(ts) != 1 {
+		t.Errorf("DefaultHandler.ExtractTimestamps returned %d, want 1", len(ts))
+	}
+	if ts[0].TimeKind != "TIME" {
+		t.Errorf("DefaultHandler.ExtractTimestamps[0].TimeKind = %q, want TIME", ts[0].TimeKind)
+	}
+
+	// Test title extraction
+	title := handler.ExtractTitle(sampleObject)
+	if title != "unknown type" {
+		t.Errorf("DefaultHandler.ExtractTitle = %q, want unknown type", title)
+	}
+
+	// Test entity extraction
+	entity := handler.ExtractEntity(sampleObject)
+	if entity != "test-entity" {
+		t.Errorf("DefaultHandler.ExtractEntity = %q, want test-entity", entity)
+	}
+}
+
+func TestRegistry(t *testing.T) {
+	r := NewRegistry()
+
+	// Test known type
+	fileHandler := r.Get("file")
+	if _, ok := fileHandler.(*FileHandler); !ok {
+		t.Error("Registry.Get(file) should return FileHandler")
+	}
+
+	// Test unknown type - should return default
+	unknownHandler := r.Get("unknown-type-xyz")
+	if _, ok := unknownHandler.(*DefaultHandler); !ok {
+		t.Error("Registry.Get(unknown) should return DefaultHandler")
+	}
+}
+
+func TestTimestampExtractionFromNestedObject(t *testing.T) {
+	sampleObject := json.RawMessage(`{
+		"type": "file",
+		"path": "test.exe",
+		"file_times": {
+			"modified": "2024-11-14T02:57:15Z",
+			"accessed": "2024-11-14T02:57:16Z",
+			"created": "2024-11-14T02:57:17Z"
+		}
+	}`)
+
+	candidates := getNestedTimestamps(sampleObject, "file_times")
+	if len(candidates) != 3 {
+		t.Errorf("getNestedTimestamps returned %d candidates, want 3", len(candidates))
+	}
+
+	// Check that we got the expected prefixed time kinds
+	kinds := make(map[string]bool)
+	for _, c := range candidates {
+		kinds[c.TimeKind] = true
+		if c.Source != "file_times" {
+			t.Errorf("Expected source file_times, got %s", c.Source)
+		}
+	}
+
+	expectedKinds := []string{"FILE_TIMES_MODIFIED", "FILE_TIMES_ACCESSED", "FILE_TIMES_CREATED"}
+	for _, k := range expectedKinds {
+		if !kinds[k] {
+			t.Errorf("Missing expected time kind: %s", k)
+		}
+	}
+}
+
+func TestEventIDStability(t *testing.T) {
+	// Test that the same inputs always produce the same event ID
+	caseName := "test-case"
+	objectID := "File:C:\\test.exe"
+	objectType := "file"
+	timeKind := "CREATED"
+	ts, _ := time.Parse(time.RFC3339, "2026-01-08T14:05:07Z")
+
+	// Use the actual timeline package's GenerateEventID
+	id1 := timeline.GenerateEventID(caseName, objectID, objectType, timeKind, ts)
+	id2 := timeline.GenerateEventID(caseName, objectID, objectType, timeKind, ts)
+
+	if id1 != id2 {
+		t.Errorf("Event IDs should be stable: %s != %s", id1, id2)
+	}
+
+	// Test that different inputs produce different IDs
+	id3 := timeline.GenerateEventID(caseName, objectID, objectType, "MODIFIED", ts)
+	if id1 == id3 {
+		t.Error("Different time_kind should produce different event ID")
+	}
+}
+

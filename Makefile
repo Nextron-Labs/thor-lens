@@ -1,0 +1,134 @@
+# THOR Lens Makefile
+# ==================
+# Build and development automation
+
+.PHONY: all build build-frontend build-backend install clean dev serve test help
+
+# Default target
+all: build
+
+# Full build (frontend + backend)
+build: build-frontend build-backend
+	@echo "✅ Build complete!"
+	@echo "   Run: ./thorlens serve --case ./cases/<name>"
+
+# Install frontend dependencies
+install:
+	@echo "📦 Installing frontend dependencies..."
+	cd web && npm install
+
+# Build frontend (React + Vite)
+build-frontend: install
+	@echo "🔨 Building frontend..."
+	cd web && npm run build
+	@echo "   Output: web/dist/"
+
+# Build backend (Go)
+build-backend:
+	@echo "🔨 Building backend..."
+	go build -o thorlens ./cmd/thorlens
+	@echo "   Output: thorlens"
+
+# Build with version info
+build-release: build-frontend
+	@echo "🔨 Building release binary..."
+	go build -ldflags "-X github.com/NextronSystems/thor-lens/internal/version.Version=$$(git describe --tags --always --dirty 2>/dev/null || echo dev)" -o thorlens ./cmd/thorlens
+
+# Clean build artifacts
+clean:
+	@echo "🧹 Cleaning build artifacts..."
+	rm -f thorlens
+	rm -rf web/dist
+	rm -rf web/node_modules/.vite
+	@echo "   Done!"
+
+# Deep clean (including node_modules)
+clean-all: clean
+	@echo "🧹 Removing node_modules..."
+	rm -rf web/node_modules
+
+# Run Go tests
+test:
+	@echo "🧪 Running tests..."
+	go test -v ./internal/...
+
+# Development mode: start backend server
+# Use this with `make dev-frontend` in another terminal for hot reload
+dev:
+	@echo "🚀 Starting backend server..."
+	@echo "   API: http://127.0.0.1:8080"
+	@echo ""
+	@echo "   For hot reload, run 'make dev-frontend' in another terminal"
+	./thorlens serve --case ./cases/demo --port 8080
+
+# Development mode: start Vite dev server with hot reload
+dev-frontend:
+	@echo "🚀 Starting Vite dev server..."
+	@echo "   UI: http://127.0.0.1:5173 (proxies API to :8080)"
+	cd web && npm run dev
+
+# Quick rebuild after code changes
+rebuild: build-frontend build-backend
+	@echo "✅ Rebuild complete!"
+
+# Import a test case (requires LOG_FILE to be set)
+import:
+ifndef LOG_FILE
+	$(error LOG_FILE is not set. Usage: make import LOG_FILE=./path/to/audit.json CASE_NAME=demo)
+endif
+ifndef CASE_NAME
+	$(error CASE_NAME is not set. Usage: make import LOG_FILE=./path/to/audit.json CASE_NAME=demo)
+endif
+	@echo "📥 Importing $(LOG_FILE) as case '$(CASE_NAME)'..."
+	./thorlens import --log $(LOG_FILE) --case $(CASE_NAME)
+
+# Serve a specific case (requires CASE to be set)
+serve:
+ifndef CASE
+	@echo "Usage: make serve CASE=./cases/demo [PORT=8080]"
+	@echo ""
+	@echo "Available cases:"
+	@ls -d cases/*/ 2>/dev/null || echo "  (no cases found)"
+else
+	./thorlens serve --case $(CASE) --port $(or $(PORT),8080)
+endif
+
+# Lint frontend
+lint:
+	@echo "🔍 Linting frontend..."
+	cd web && npm run lint
+
+# Help
+help:
+	@echo "THOR Lens - Build Automation"
+	@echo ""
+	@echo "Usage: make [target]"
+	@echo ""
+	@echo "Build targets:"
+	@echo "  all            Build everything (default)"
+	@echo "  build          Build frontend and backend"
+	@echo "  build-frontend Build React frontend (npm install + build)"
+	@echo "  build-backend  Build Go backend"
+	@echo "  build-release  Build with version info from git"
+	@echo "  rebuild        Quick rebuild after changes"
+	@echo "  install        Install frontend dependencies only"
+	@echo ""
+	@echo "Development:"
+	@echo "  dev            Start backend server (port 8080)"
+	@echo "  dev-frontend   Start Vite dev server with hot reload (port 5173)"
+	@echo "  test           Run Go tests"
+	@echo "  lint           Lint frontend code"
+	@echo ""
+	@echo "Utilities:"
+	@echo "  clean          Remove build artifacts"
+	@echo "  clean-all      Remove build artifacts and node_modules"
+	@echo "  import         Import a log file (LOG_FILE=... CASE_NAME=...)"
+	@echo "  serve          Serve a case (CASE=./cases/demo [PORT=8080])"
+	@echo "  help           Show this help"
+	@echo ""
+	@echo "Examples:"
+	@echo "  make                          # Full build"
+	@echo "  make rebuild                  # Quick rebuild after changes"
+	@echo "  make serve CASE=./cases/demo  # Start server"
+	@echo "  make import LOG_FILE=./audit.json CASE_NAME=mycase"
+

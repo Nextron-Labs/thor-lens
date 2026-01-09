@@ -1,0 +1,173 @@
+import type {
+  CaseMeta,
+  UIConfig,
+  EventsResponse,
+  EventDetail,
+  TimeBucket,
+  ScoreBucket,
+  FilteredCounts,
+  EventsFilter,
+  ExclusionFilter,
+} from './types';
+
+const API_BASE = '/api';
+
+async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, options);
+  if (!res.ok) {
+    throw new Error(`API error: ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+// Metadata
+export async function getMeta(): Promise<CaseMeta> {
+  return fetchJSON<CaseMeta>(`${API_BASE}/meta`);
+}
+
+// UI Config
+export async function getConfig(): Promise<UIConfig> {
+  return fetchJSON<UIConfig>(`${API_BASE}/config`);
+}
+
+export async function saveConfig(config: UIConfig): Promise<void> {
+  await fetch(`${API_BASE}/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  });
+}
+
+// Time buckets for histogram (count mode)
+export async function getBucketsByType(
+  from?: string,
+  to?: string,
+  bucket: string = 'day',
+  minDate?: string
+): Promise<TimeBucket[]> {
+  const params = new URLSearchParams({ bucket });
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  if (minDate) params.set('min_date', minDate);
+  return fetchJSON<TimeBucket[]>(`${API_BASE}/buckets-by-type?${params}`);
+}
+
+// Score buckets for histogram (score mode)
+export async function getBucketsByScore(
+  from?: string,
+  to?: string,
+  bucket: string = 'day',
+  minDate?: string
+): Promise<ScoreBucket[]> {
+  const params = new URLSearchParams({ bucket });
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  if (minDate) params.set('min_date', minDate);
+  return fetchJSON<ScoreBucket[]>(`${API_BASE}/buckets-by-score?${params}`);
+}
+
+// Filtered counts (for sidebar)
+export async function getFilteredCounts(
+  from?: string,
+  to?: string,
+  minDate?: string,
+  maxDate?: string
+): Promise<FilteredCounts> {
+  const params = new URLSearchParams();
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  if (minDate) params.set('min_date', minDate);
+  if (maxDate) params.set('max_date', maxDate);
+  return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`);
+}
+
+// Events list
+export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
+  const params = new URLSearchParams();
+  if (filter.from) params.set('from', filter.from);
+  if (filter.to) params.set('to', filter.to);
+  if (filter.minDate) params.set('min_date', filter.minDate);
+  if (filter.maxDate) params.set('max_date', filter.maxDate);
+  if (filter.objectType) params.set('object_type', filter.objectType);
+  if (filter.timeKinds?.length) params.set('time_kinds', filter.timeKinds.join(','));
+  if (filter.search) params.set('q', filter.search);
+  if (filter.tags?.length) {
+    params.set('tags', filter.tags.join(','));
+    params.set('tag_logic', filter.tagLogic || 'or');
+  }
+  if (filter.bookmarked) params.set('bookmarked', 'true');
+  if (filter.tagged) params.set('tagged', 'true');
+  if (filter.minScore && filter.minScore > 0) params.set('min_score', String(filter.minScore));
+  if (filter.limit) params.set('limit', String(filter.limit));
+  if (filter.offset) params.set('offset', String(filter.offset));
+  return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`);
+}
+
+// Event detail
+export async function getEventDetail(eventId: string): Promise<EventDetail> {
+  return fetchJSON<EventDetail>(`${API_BASE}/event/${eventId}`);
+}
+
+// Tags
+export async function getAllTags(): Promise<Record<string, number>> {
+  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`);
+}
+
+export async function addTag(eventId: string, tag: string): Promise<void> {
+  await fetch(`${API_BASE}/event/${eventId}/tags`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tag }),
+  });
+}
+
+export async function removeTag(eventId: string, tag: string): Promise<void> {
+  await fetch(`${API_BASE}/event/${eventId}/tags/${encodeURIComponent(tag)}`, {
+    method: 'DELETE',
+  });
+}
+
+// Bookmarks
+export async function setBookmark(eventId: string, label?: string): Promise<void> {
+  await fetch(`${API_BASE}/event/${eventId}/bookmark`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label }),
+  });
+}
+
+export async function deleteBookmark(eventId: string): Promise<void> {
+  await fetch(`${API_BASE}/event/${eventId}/bookmark`, {
+    method: 'DELETE',
+  });
+}
+
+// Comments
+export async function addComment(eventId: string, comment: string): Promise<void> {
+  await fetch(`${API_BASE}/event/${eventId}/comments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ comment }),
+  });
+}
+
+// Exclusion filters
+export async function getExclusionFilters(): Promise<ExclusionFilter[]> {
+  return fetchJSON<ExclusionFilter[]>(`${API_BASE}/exclusion-filters`);
+}
+
+export async function addExclusionFilter(pattern: string, filterType: 'entity' | 'path'): Promise<{ id: number }> {
+  const res = await fetch(`${API_BASE}/exclusion-filters`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pattern, filter_type: filterType }),
+  });
+  return res.json();
+}
+
+export async function removeExclusionFilter(id: number): Promise<void> {
+  await fetch(`${API_BASE}/exclusion-filters/${id}`, {
+    method: 'DELETE',
+  });
+}
+

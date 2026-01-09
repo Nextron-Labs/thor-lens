@@ -1,0 +1,348 @@
+import { useState } from 'react';
+import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip } from '@mantine/core';
+import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash } from '@tabler/icons-react';
+import type { Filters } from '../hooks/useAppState';
+import type { ExclusionFilter } from '../api/types';
+
+// Truncate string in the middle, showing start and end
+function truncateMiddle(str: string, maxLength: number = 40): string {
+  if (!str || str.length <= maxLength) return str;
+  const half = Math.floor((maxLength - 3) / 2);
+  return str.slice(0, half) + '...' + str.slice(-half);
+}
+
+interface FiltersPanelProps {
+  filters: Filters;
+  objectTypeCounts: Record<string, number>;
+  timeKindCounts: Record<string, number>;
+  tagCounts: Record<string, number>;
+  exclusionFilters: ExclusionFilter[];
+  searchInputRef: React.RefObject<HTMLInputElement>;
+  onFiltersChange: (filters: Filters) => void;
+  onSearch: () => void;
+  onRemoveExclusionFilter: (id: number) => void;
+}
+
+export function FiltersPanel({
+  filters,
+  objectTypeCounts,
+  timeKindCounts,
+  tagCounts,
+  exclusionFilters,
+  searchInputRef,
+  onFiltersChange,
+  onSearch,
+  onRemoveExclusionFilter,
+}: FiltersPanelProps) {
+  const [exclusionsExpanded, setExclusionsExpanded] = useState(false);
+  const [typesExpanded, setTypesExpanded] = useState(true);
+  const [timeKindsExpanded, setTimeKindsExpanded] = useState(false);
+
+  const handleTypeChange = (type: string, checked: boolean) => {
+    const newTypes = checked
+      ? [...filters.selectedTypes, type]
+      : filters.selectedTypes.filter(t => t !== type);
+    onFiltersChange({ ...filters, selectedTypes: newTypes });
+  };
+
+  const handleTimeKindChange = (kind: string, checked: boolean) => {
+    const newKinds = checked
+      ? [...filters.selectedTimeKinds, kind]
+      : filters.selectedTimeKinds.filter(k => k !== kind);
+    onFiltersChange({ ...filters, selectedTimeKinds: newKinds });
+  };
+
+  const handleTagChange = (tag: string, checked: boolean) => {
+    const newTags = checked
+      ? [...filters.selectedTags, tag]
+      : filters.selectedTags.filter(t => t !== tag);
+    onFiltersChange({ ...filters, selectedTags: newTags });
+  };
+
+  return (
+    <Box
+      p="xs"
+      style={{
+        background: 'var(--mantine-color-dark-7)',
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        width: '100%',
+      }}
+    >
+      <TextInput
+        ref={searchInputRef}
+        placeholder="Search... (/)"
+        size="xs"
+        leftSection={<IconSearch size={14} />}
+        value={filters.search}
+        onChange={(e) => onFiltersChange({ ...filters, search: e.target.value })}
+        onKeyDown={(e) => e.key === 'Enter' && onSearch()}
+        mb="sm"
+      />
+
+      <ScrollArea style={{ flex: 1 }} scrollbarSize={6}>
+        <Stack gap="md">
+          {/* Object Types - Collapsible */}
+          <Box>
+            <Group
+              gap="xs"
+              mb="xs"
+              style={{ cursor: 'pointer' }}
+              onClick={() => setTypesExpanded(!typesExpanded)}
+            >
+              {typesExpanded ? (
+                <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+              ) : (
+                <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+              )}
+              <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                Object Types
+              </Text>
+              {filters.selectedTypes.length > 0 && (
+                <Badge size="xs" variant="filled" color="forensicBlue">
+                  {filters.selectedTypes.length}
+                </Badge>
+              )}
+            </Group>
+            <Collapse in={typesExpanded}>
+              <Stack gap={4}>
+                {Object.entries(objectTypeCounts).map(([type, count]) => (
+                  <Checkbox
+                    key={type}
+                    label={
+                      <Group gap="xs" justify="space-between" w="100%">
+                        <Text size="xs" style={{ flex: 1 }}>{type}</Text>
+                        <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                      </Group>
+                    }
+                    checked={filters.selectedTypes.includes(type)}
+                    onChange={(e) => handleTypeChange(type, e.currentTarget.checked)}
+                    size="xs"
+                    styles={{ label: { width: '100%' } }}
+                  />
+                ))}
+              </Stack>
+            </Collapse>
+          </Box>
+
+          {/* Time Kinds - Collapsible (collapsed by default) */}
+          {Object.keys(timeKindCounts).length > 0 && (
+            <Box>
+              <Group
+                gap="xs"
+                mb="xs"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setTimeKindsExpanded(!timeKindsExpanded)}
+              >
+                {timeKindsExpanded ? (
+                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                ) : (
+                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                )}
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                  Time Kind
+                </Text>
+                {filters.selectedTimeKinds.length > 0 && (
+                  <Badge size="xs" variant="filled" color="forensicBlue">
+                    {filters.selectedTimeKinds.length}
+                  </Badge>
+                )}
+              </Group>
+              <Collapse in={timeKindsExpanded}>
+                <Stack gap={4}>
+                  {Object.entries(timeKindCounts).map(([kind, count]) => (
+                    <Checkbox
+                      key={kind}
+                      label={
+                        <Group gap="xs" justify="space-between" w="100%">
+                          <Text size="xs" style={{ flex: 1 }}>{kind}</Text>
+                          <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                        </Group>
+                      }
+                      checked={filters.selectedTimeKinds.includes(kind)}
+                      onChange={(e) => handleTimeKindChange(kind, e.currentTarget.checked)}
+                      size="xs"
+                      styles={{ label: { width: '100%' } }}
+                    />
+                  ))}
+                </Stack>
+                {filters.selectedTimeKinds.length > 0 && (
+                  <Button
+                    variant="subtle"
+                    size="xs"
+                    color="gray"
+                    mt="xs"
+                    onClick={() => onFiltersChange({ ...filters, selectedTimeKinds: [] })}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </Collapse>
+            </Box>
+          )}
+
+          {/* Minimum Score */}
+          <Box>
+            <Group gap="xs" mb="xs">
+              <IconFlame size={14} style={{ color: 'var(--mantine-color-forensicYellow-4)' }} />
+              <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                Min Score
+              </Text>
+              {filters.minScore > 0 && (
+                <Text size="xs" c="forensicYellow.4" fw={600}>
+                  {filters.minScore}+
+                </Text>
+              )}
+            </Group>
+            <Slider
+              value={filters.minScore}
+              onChange={(value) => onFiltersChange({ ...filters, minScore: value })}
+              min={0}
+              max={100}
+              step={5}
+              marks={[
+                { value: 0, label: '0' },
+                { value: 50, label: '50' },
+                { value: 100, label: '100' },
+              ]}
+              size="xs"
+              color="forensicYellow"
+              mb="xs"
+              styles={{
+                markLabel: { fontSize: 9 },
+              }}
+            />
+            <Group gap="xs">
+              {[0, 30, 50, 70].map((val) => (
+                <Button
+                  key={val}
+                  size="xs"
+                  variant={filters.minScore === val ? 'filled' : 'subtle'}
+                  color={val === 0 ? 'gray' : 'forensicYellow'}
+                  onClick={() => onFiltersChange({ ...filters, minScore: val })}
+                  px="xs"
+                >
+                  {val === 0 ? 'All' : `${val}+`}
+                </Button>
+              ))}
+            </Group>
+          </Box>
+
+          {/* Show Only */}
+          <Box>
+            <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+              Show Only
+            </Text>
+            <Stack gap={4}>
+              <Checkbox
+                label={<Text size="xs">⭐ Bookmarked</Text>}
+                checked={filters.bookmarked}
+                onChange={(e) => onFiltersChange({ ...filters, bookmarked: e.currentTarget.checked })}
+                size="xs"
+              />
+              <Checkbox
+                label={<Text size="xs">🏷️ Tagged</Text>}
+                checked={filters.tagged}
+                onChange={(e) => onFiltersChange({ ...filters, tagged: e.currentTarget.checked })}
+                size="xs"
+              />
+            </Stack>
+          </Box>
+
+          {/* Tags */}
+          {Object.keys(tagCounts).length > 0 && (
+            <Box>
+              <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+                Tags
+              </Text>
+              <SegmentedControl
+                value={filters.tagLogic}
+                onChange={(value) => onFiltersChange({ ...filters, tagLogic: value as 'or' | 'and' })}
+                data={[
+                  { label: 'OR', value: 'or' },
+                  { label: 'AND', value: 'and' },
+                ]}
+                size="xs"
+                mb="xs"
+              />
+              <Stack gap={4}>
+                {Object.entries(tagCounts).map(([tag, count]) => (
+                  <Checkbox
+                    key={tag}
+                    label={
+                      <Group gap="xs" justify="space-between" w="100%">
+                        <Text size="xs" style={{ flex: 1 }}>{tag}</Text>
+                        <Text size="xs" c="dimmed">{count}</Text>
+                      </Group>
+                    }
+                    checked={filters.selectedTags.includes(tag)}
+                    onChange={(e) => handleTagChange(tag, e.currentTarget.checked)}
+                    size="xs"
+                    styles={{ label: { width: '100%' } }}
+                  />
+                ))}
+              </Stack>
+            </Box>
+          )}
+
+          {/* Exclusion Filters - Collapsed by default */}
+          {exclusionFilters.length > 0 && (
+            <Box>
+              <Group
+                gap="xs"
+                mb="xs"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setExclusionsExpanded(!exclusionsExpanded)}
+              >
+                {exclusionsExpanded ? (
+                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                ) : (
+                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                )}
+                <IconFilter size={14} style={{ color: 'var(--mantine-color-forensicYellow-4)' }} />
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                  Exclusions
+                </Text>
+                <Badge size="xs" variant="filled" color="forensicYellow">
+                  {exclusionFilters.length}
+                </Badge>
+              </Group>
+              <Collapse in={exclusionsExpanded}>
+                <Stack gap={4}>
+                  {exclusionFilters.map((filter) => (
+                    <Group
+                      key={filter.id}
+                      gap="xs"
+                      justify="space-between"
+                      p={4}
+                      style={{
+                        background: 'var(--mantine-color-dark-6)',
+                        borderRadius: 'var(--mantine-radius-xs)',
+                      }}
+                    >
+                      <Text size="xs" ff="monospace" style={{ flex: 1 }} title={filter.pattern}>
+                        {truncateMiddle(filter.pattern, 35)}
+                      </Text>
+                      <Tooltip label="Remove">
+                        <ActionIcon
+                          variant="subtle"
+                          color="red"
+                          size="xs"
+                          onClick={() => onRemoveExclusionFilter(filter.id)}
+                        >
+                          <IconTrash size={12} />
+                        </ActionIcon>
+                      </Tooltip>
+                    </Group>
+                  ))}
+                </Stack>
+              </Collapse>
+            </Box>
+          )}
+        </Stack>
+      </ScrollArea>
+    </Box>
+  );
+}
+

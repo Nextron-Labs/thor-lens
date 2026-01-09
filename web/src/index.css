@@ -1,0 +1,142 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body, #root {
+  height: 100%;
+  /* Deep arcade cabinet black with subtle gradient */
+  background: linear-gradient(
+    180deg,
+    var(--mantine-color-dark-9) 0%,
+    var(--mantine-color-dark-8) 50%,
+    var(--mantine-color-dark-9) 100%
+  );
+}
+
+body {
+  font-size: 12px;
+  overflow: hidden;
+}
+
+/* Subtle CRT scanline effect overlay */
+#root::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 9999;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.03) 0px,
+    rgba(0, 0, 0, 0.03) 1px,
+    transparent 1px,
+    transparent 2px
+  );
+}
+
+/* Scrollbar styling - Neon Edition */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--mantine-color-dark-8);
+  box-shadow: inset 0 0 4px rgba(0, 255, 255, 0.1);
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(
+    180deg,
+    var(--mantine-color-arcadeCyan-6) 0%,
+    var(--mantine-color-arcadePurple-6) 100%
+  );
+  border-radius: 4px;
+  box-shadow: 0 0 6px rgba(0, 255, 255, 0.4);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(
+    180deg,
+    var(--mantine-color-arcadeCyan-4) 0%,
+    var(--mantine-color-arcadeMagenta-4) 100%
+  );
+  box-shadow: 0 0 10px rgba(255, 0, 170, 0.6);
+}
+
+/* JSON syntax highlighting - ARCADE NEON EDITION */
+.json-key {
+  color: var(--mantine-color-arcadeMagenta-4);
+  text-shadow: 0 0 4px var(--mantine-color-arcadeMagenta-6);
+}
+
+.json-string {
+  color: var(--mantine-color-arcadeGreen-3);
+  text-shadow: 0 0 3px var(--mantine-color-arcadeGreen-6);
+}
+
+.json-number {
+  color: var(--mantine-color-arcadeYellow-3);
+  text-shadow: 0 0 3px var(--mantine-color-arcadeYellow-6);
+}
+
+.json-boolean {
+  color: var(--mantine-color-arcadeCyan-3);
+  text-shadow: 0 0 3px var(--mantine-color-arcadeCyan-6);
+}
+
+.json-null {
+  color: var(--mantine-color-dark-2);
+  opacity: 0.7;
+}
+
+/* Animations */
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+/* Arcade Neon Glow Effects */
+@keyframes neon-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+/* Selection styling - hot magenta */
+::selection {
+  background: rgba(255, 0, 170, 0.4);
+  color: #fff;
+}
+
+/* Focus rings with cyan glow */
+:focus-visible {
+  outline: 2px solid var(--mantine-color-arcadeCyan-4);
+  outline-offset: 2px;
+  box-shadow: 0 0 8px rgba(0, 255, 255, 0.5);
+}
+
+/* Links get that arcade highlight */
+a {
+  transition: text-shadow 0.2s ease;
+}
+
+a:hover {
+  text-shadow: 0 0 8px currentColor;
+}

@@ -1,0 +1,381 @@
+import { useState } from 'react';
+import {
+  Box,
+  Group,
+  Text,
+  Tabs,
+  ActionIcon,
+  TextInput,
+  Button,
+  Badge,
+  ScrollArea,
+  CopyButton,
+  Tooltip,
+  Stack,
+} from '@mantine/core';
+import {
+  IconX,
+  IconCopy,
+  IconCheck,
+  IconStar,
+  IconStarFilled,
+} from '@tabler/icons-react';
+import type { EventDetail } from '../api/types';
+
+interface DetailPaneProps {
+  event: EventDetail | null;
+  tagInputRef: React.RefObject<HTMLInputElement>;
+  onClose: () => void;
+  onAddTag: (tag: string) => void;
+  onRemoveTag: (tag: string) => void;
+  onToggleBookmark: () => void;
+}
+
+const SUGGESTED_TAGS = [
+  'suspicious',
+  'benign',
+  'IOC',
+  'lateral-movement',
+  'persistence',
+  'exfiltration',
+  'needs-review',
+  'false-positive',
+];
+
+// Get color for score value (0 = gray, higher = warmer colors)
+function getScoreColor(score: number): string {
+  if (score === 0) return 'dark.4';
+  if (score < 30) return 'forensicBlue.4';
+  if (score < 50) return 'forensicGreen.4';
+  if (score < 70) return 'forensicYellow.4';
+  if (score < 85) return 'forensicYellow.6';
+  return 'forensicRed.5';
+}
+
+function getScoreLabel(score: number): string {
+  if (score === 0) return 'No findings';
+  if (score < 30) return 'Low';
+  if (score < 50) return 'Moderate';
+  if (score < 70) return 'Elevated';
+  if (score < 85) return 'High';
+  return 'Critical';
+}
+
+function syntaxHighlight(json: string): string {
+  json = json.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return json.replace(
+    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+    (match) => {
+      let cls = 'json-number';
+      if (/^"/.test(match)) {
+        cls = /:$/.test(match) ? 'json-key' : 'json-string';
+      } else if (/true|false/.test(match)) {
+        cls = 'json-boolean';
+      } else if (/null/.test(match)) {
+        cls = 'json-null';
+      }
+      return `<span class="${cls}">${match}</span>`;
+    }
+  );
+}
+
+function formatJSON(jsonStr: string | undefined): string {
+  if (!jsonStr) return '<span class="json-null">null</span>';
+  try {
+    const obj = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+    return syntaxHighlight(JSON.stringify(obj, null, 2));
+  } catch {
+    return jsonStr;
+  }
+}
+
+function getDetailContent(event: EventDetail, tab: string): string {
+  switch (tab) {
+    case 'overview':
+      return `Type: ${event.object_type}\nTime: ${event.ts}\nTime Kind: ${event.time_kind}\nEntity: ${event.entity}\nObject ID: ${event.object_id}`;
+    case 'json':
+      try {
+        return JSON.stringify(JSON.parse(event.raw_object), null, 2);
+      } catch {
+        return event.raw_object;
+      }
+    case 'reasons':
+      try {
+        return JSON.stringify(JSON.parse(event.raw_reasons), null, 2);
+      } catch {
+        return event.raw_reasons || '';
+      }
+    case 'refs':
+      try {
+        return JSON.stringify(JSON.parse(event.raw_references), null, 2);
+      } catch {
+        return event.raw_references || '';
+      }
+    default:
+      return '';
+  }
+}
+
+export function DetailPane({
+  event,
+  tagInputRef,
+  onClose,
+  onAddTag,
+  onRemoveTag,
+  onToggleBookmark,
+}: DetailPaneProps) {
+  const [activeTab, setActiveTab] = useState<string | null>('overview');
+  const [newTag, setNewTag] = useState('');
+
+  const handleAddTag = () => {
+    if (newTag.trim()) {
+      onAddTag(newTag.trim());
+      setNewTag('');
+    }
+  };
+
+  if (!event) {
+    return null;
+  }
+
+  return (
+    <Box
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        width: '100%',
+        background: 'var(--mantine-color-dark-7)',
+      }}
+    >
+      {/* Header */}
+      <Box px="sm" py="xs" style={{ borderBottom: '1px solid var(--mantine-color-dark-5)' }}>
+        <Group justify="space-between" align="flex-start">
+          <Box style={{ flex: 1 }}>
+            <Group gap="xs" align="center">
+              {event.score > 0 && (
+                <Badge 
+                  size="md" 
+                  variant="filled"
+                  color={getScoreColor(event.score)}
+                  style={{ fontWeight: 700 }}
+                >
+                  {Math.round(event.score)}
+                </Badge>
+              )}
+              <Text size="sm" fw={600} lineClamp={2}>
+                {event.title}
+              </Text>
+            </Group>
+            <Text size="xs" c="dimmed" ff="monospace" mt={2}>
+              {event.event_id}
+            </Text>
+          </Box>
+          <ActionIcon variant="subtle" color="gray" size="sm" onClick={onClose}>
+            <IconX size={16} />
+          </ActionIcon>
+        </Group>
+      </Box>
+
+      {/* Tabs */}
+      <Tabs
+        value={activeTab}
+        onChange={setActiveTab}
+        variant="default"
+        styles={{
+          root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 },
+          list: {
+            background: 'var(--mantine-color-dark-6)',
+            borderBottom: 'none',
+          },
+          tab: {
+            fontSize: 11,
+            padding: '6px 10px',
+          },
+          panel: {
+            flex: 1,
+            minHeight: 0,
+          },
+        }}
+      >
+        <Group justify="space-between" pr="xs">
+          <Tabs.List>
+            <Tabs.Tab value="overview">Overview</Tabs.Tab>
+            <Tabs.Tab value="json">JSON</Tabs.Tab>
+            <Tabs.Tab value="reasons">Reasons</Tabs.Tab>
+            <Tabs.Tab value="refs">Refs</Tabs.Tab>
+          </Tabs.List>
+
+          <CopyButton value={getDetailContent(event, activeTab || 'overview')} timeout={2000}>
+            {({ copied, copy }) => (
+              <Tooltip label={copied ? 'Copied!' : 'Copy'} withArrow position="left">
+                <ActionIcon
+                  variant="subtle"
+                  color={copied ? 'forensicGreen' : 'gray'}
+                  size="sm"
+                  onClick={copy}
+                >
+                  {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
+          </CopyButton>
+        </Group>
+
+        <Tabs.Panel value="overview">
+          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+            <Stack gap="xs">
+              {event.score > 0 && (
+                <Box 
+                  p="xs" 
+                  mb="xs"
+                  style={{ 
+                    background: 'var(--mantine-color-dark-6)', 
+                    borderRadius: 'var(--mantine-radius-sm)',
+                    borderLeft: `3px solid var(--mantine-color-${getScoreColor(event.score)})`,
+                  }}
+                >
+                  <Group gap="sm">
+                    <Badge 
+                      size="lg" 
+                      variant="filled"
+                      color={getScoreColor(event.score)}
+                      style={{ fontWeight: 700, fontSize: 14, minWidth: 42 }}
+                    >
+                      {Math.round(event.score)}
+                    </Badge>
+                    <Box>
+                      <Text size="xs" fw={600}>{getScoreLabel(event.score)}</Text>
+                      <Text size="xs" c="dimmed">Aggregated score from findings</Text>
+                    </Box>
+                  </Group>
+                </Box>
+              )}
+              <DetailField label="Type" value={event.object_type} />
+              <DetailField label="Time" value={event.ts} />
+              <DetailField label="Time Kind" value={event.time_kind} />
+              <DetailField label="Entity" value={event.entity} />
+              <DetailField label="Object ID" value={event.object_id} mono />
+            </Stack>
+          </ScrollArea>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="json">
+          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+            <Box
+              ff="monospace"
+              style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+              dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_object) }}
+            />
+          </ScrollArea>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="reasons">
+          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+            <Box
+              ff="monospace"
+              style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+              dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_reasons) }}
+            />
+          </ScrollArea>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="refs">
+          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+            <Box
+              ff="monospace"
+              style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+              dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_references) }}
+            />
+          </ScrollArea>
+        </Tabs.Panel>
+      </Tabs>
+
+      {/* Annotation controls */}
+      <Box px="sm" py="xs" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
+        <Group gap="xs" mb="xs">
+          <TextInput
+            ref={tagInputRef}
+            placeholder="Add tag..."
+            size="xs"
+            value={newTag}
+            onChange={(e) => setNewTag(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleAddTag()}
+            style={{ flex: 1 }}
+          />
+          <Button size="xs" variant="filled" color="forensicBlue" onClick={handleAddTag}>
+            Add
+          </Button>
+          <ActionIcon
+            variant={event.bookmarked ? 'filled' : 'subtle'}
+            color={event.bookmarked ? 'forensicYellow' : 'gray'}
+            size="md"
+            onClick={onToggleBookmark}
+          >
+            {event.bookmarked ? <IconStarFilled size={16} /> : <IconStar size={16} />}
+          </ActionIcon>
+        </Group>
+
+        {/* Existing tags */}
+        {event.tags && event.tags.length > 0 && (
+          <Group gap={4} mb="xs">
+            {event.tags.map((tag) => (
+              <Badge
+                key={tag}
+                size="sm"
+                variant="light"
+                color="gray"
+                rightSection={
+                  <ActionIcon
+                    size="xs"
+                    variant="transparent"
+                    color="gray"
+                    onClick={() => onRemoveTag(tag)}
+                  >
+                    <IconX size={10} />
+                  </ActionIcon>
+                }
+              >
+                {tag}
+              </Badge>
+            ))}
+          </Group>
+        )}
+
+        {/* Suggested tags */}
+        <Group gap={4}>
+          {SUGGESTED_TAGS.filter((t) => !event.tags?.includes(t)).map((tag) => (
+            <Badge
+              key={tag}
+              size="xs"
+              variant="outline"
+              color="gray"
+              style={{ cursor: 'pointer', borderStyle: 'dashed' }}
+              onClick={() => onAddTag(tag)}
+            >
+              {tag}
+            </Badge>
+          ))}
+        </Group>
+      </Box>
+    </Box>
+  );
+}
+
+function DetailField({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <Box>
+      <Text size="xs" c="dimmed" fw={500}>
+        {label}
+      </Text>
+      <Text
+        size="xs"
+        ff={mono ? 'monospace' : undefined}
+        style={{ wordBreak: 'break-all' }}
+      >
+        {value}
+      </Text>
+    </Box>
+  );
+}
+

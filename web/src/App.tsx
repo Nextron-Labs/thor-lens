@@ -1,0 +1,256 @@
+import { useRef, useCallback, useMemo } from 'react';
+import { Box, Alert, Group, Button } from '@mantine/core';
+import { IconInfoCircle } from '@tabler/icons-react';
+import { Header } from './components/Header';
+import { TimelineHistogram } from './components/TimelineHistogram';
+import { FiltersPanel } from './components/FiltersPanel';
+import { EventTable } from './components/EventTable';
+import { DetailPane } from './components/DetailPane';
+import { SettingsModal } from './components/SettingsModal';
+import { KeyboardHints } from './components/KeyboardHints';
+import { ResizableLayout } from './components/ResizableLayout';
+import { TextSelectionMenu } from './components/TextSelectionMenu';
+import { useAppState } from './hooks/useAppState';
+import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
+
+function App() {
+  const {
+    meta,
+    uiConfig,
+    buckets,
+    scoreBuckets,
+    bucketSize,
+    bucketSizeOverride,
+    setBucketSizeOverride,
+    histogramMode,
+    setHistogramMode,
+    events,
+    selectedEvent,
+    eventDetail,
+    allTags,
+    allTimeKinds,
+    hiddenEventsCount,
+    loading,
+    loadingMore,
+    hasMore,
+    showSettings,
+    setShowSettings,
+    showDetailPanel,
+    setShowDetailPanel,
+    filters,
+    setFilters,
+    brushSelection,
+    setBrushSelection,
+    exclusionFilters,
+    addExclusionFilter,
+    removeExclusionFilter,
+    selectEvent,
+    selectNext,
+    selectPrev,
+    loadEvents,
+    loadMoreEvents,
+    saveSettings,
+    addTag,
+    removeTag,
+    toggleBookmark,
+    resetDateRange,
+  } = useAppState();
+
+  const searchInputRef = useRef<HTMLInputElement>(null!);
+  const tagInputRef = useRef<HTMLInputElement>(null!);
+
+  // Show hidden events by adjusting min date
+  const showHiddenEvents = useCallback(() => {
+    // Save current config with very old min date and large future days
+    saveSettings({
+      ...uiConfig,
+      timeline_min_date: '1970-01-01T00:00:00Z',
+      timeline_future_days: 3650, // ~10 years
+    });
+  }, [uiConfig, saveSettings]);
+
+  // Add entity to exclusion filters
+  const addEntityToExclusion = useCallback(() => {
+    if (selectedEvent?.entity) {
+      addExclusionFilter(selectedEvent.entity, 'entity');
+    }
+  }, [selectedEvent, addExclusionFilter]);
+
+  // Add parent path to exclusion filters
+  const addPathToExclusion = useCallback(() => {
+    if (selectedEvent?.entity) {
+      const parentPath = extractParentPath(selectedEvent.entity);
+      if (parentPath && parentPath !== selectedEvent.entity) {
+        addExclusionFilter(parentPath, 'path');
+      }
+    }
+  }, [selectedEvent, addExclusionFilter]);
+
+  // Clear search
+  const clearSearch = useCallback(() => {
+    setFilters((f) => ({ ...f, search: '' }));
+  }, [setFilters]);
+
+  // Keyboard handlers
+  const keyboardHandlers = useMemo(
+    () => ({
+      onNext: selectNext,
+      onPrev: selectPrev,
+      onToggleBookmark: toggleBookmark,
+      onFocusSearch: () => searchInputRef.current?.focus(),
+      onFocusTag: () => tagInputRef.current?.focus(),
+      onOpenDetail: () => setShowDetailPanel(true),
+      onCloseDetail: () => setShowDetailPanel(false),
+      onClearBrushSelection: () => setBrushSelection(null),
+      onAddEntityToExclusion: addEntityToExclusion,
+      onAddPathToExclusion: addPathToExclusion,
+      onClearSearch: clearSearch,
+    }),
+    [selectNext, selectPrev, toggleBookmark, setShowDetailPanel, setBrushSelection, addEntityToExclusion, addPathToExclusion, clearSearch]
+  );
+
+  useKeyboard(keyboardHandlers);
+
+  const handleDateRangeChange = useCallback(
+    (from: string | null, to: string | null) => {
+      setFilters((f) => ({ ...f, from, to }));
+    },
+    [setFilters]
+  );
+
+  // Left panel: Filters
+  const leftPanel = (
+    <FiltersPanel
+      filters={filters}
+      objectTypeCounts={meta?.object_type_counts || {}}
+      timeKindCounts={allTimeKinds}
+      tagCounts={allTags}
+      exclusionFilters={exclusionFilters}
+      searchInputRef={searchInputRef}
+      onFiltersChange={setFilters}
+      onSearch={loadEvents}
+      onRemoveExclusionFilter={removeExclusionFilter}
+    />
+  );
+
+  // Center panel: Event list
+  const centerPanel = (
+    <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {/* Hidden events alert */}
+      {hiddenEventsCount > 0 && (
+        <Alert
+          variant="light"
+          color="forensicYellow"
+          icon={<IconInfoCircle size={16} />}
+          m="xs"
+          py="xs"
+        >
+          <Group justify="space-between">
+            <span>
+              {hiddenEventsCount} event(s) match your search but are hidden due to time range
+              settings.
+            </span>
+            <Group gap="xs">
+              <Button
+                size="xs"
+                variant="filled"
+                color="forensicYellow"
+                onClick={showHiddenEvents}
+              >
+                Show These Events
+              </Button>
+              <Button
+                size="xs"
+                variant="subtle"
+                color="forensicYellow"
+                onClick={() => setShowSettings(true)}
+              >
+                Change Settings
+              </Button>
+            </Group>
+          </Group>
+        </Alert>
+      )}
+
+      <EventTable
+        events={events}
+        selectedEventId={selectedEvent?.event_id || null}
+        loading={loading}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        onSelectEvent={selectEvent}
+        onLoadMore={loadMoreEvents}
+      />
+    </Box>
+  );
+
+  // Right panel: Detail pane (conditionally rendered)
+  const rightPanel = showDetailPanel ? (
+    <DetailPane
+      event={eventDetail}
+      tagInputRef={tagInputRef}
+      onClose={() => setShowDetailPanel(false)}
+      onAddTag={addTag}
+      onRemoveTag={removeTag}
+      onToggleBookmark={toggleBookmark}
+    />
+  ) : undefined;
+
+  return (
+    <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+      {/* Header */}
+      <Header meta={meta} onSettingsClick={() => setShowSettings(true)} />
+
+      {/* Timeline Histogram */}
+      <TimelineHistogram
+        buckets={buckets}
+        scoreBuckets={scoreBuckets}
+        bucketSize={bucketSize}
+        bucketSizeOverride={bucketSizeOverride}
+        onBucketSizeChange={setBucketSizeOverride}
+        histogramMode={histogramMode}
+        onHistogramModeChange={setHistogramMode}
+        from={filters.from}
+        to={filters.to}
+        onDateRangeChange={handleDateRangeChange}
+        brushSelection={brushSelection}
+        onBrushSelectionChange={setBrushSelection}
+        onReset={resetDateRange}
+      />
+
+      {/* Main content area with resizable panels */}
+      <ResizableLayout
+        leftPanel={leftPanel}
+        centerPanel={centerPanel}
+        rightPanel={rightPanel}
+        defaultLeftWidth={220}
+        defaultRightWidth={350}
+        minLeftWidth={150}
+        maxLeftWidth={400}
+        minRightWidth={280}
+        maxRightWidth={600}
+      />
+
+      {/* Settings Modal */}
+      <SettingsModal
+        opened={showSettings}
+        config={uiConfig}
+        exclusionFilters={exclusionFilters}
+        onClose={() => setShowSettings(false)}
+        onSave={saveSettings}
+        onRemoveExclusionFilter={removeExclusionFilter}
+      />
+
+      {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
+      <KeyboardHints visible={!showDetailPanel} />
+
+      {/* Text selection context menu */}
+      <TextSelectionMenu
+        onAddToExclusion={addExclusionFilter}
+        onSearchFor={(text) => setFilters((f) => ({ ...f, search: text }))}
+      />
+    </Box>
+  );
+}
+
+export default App;
