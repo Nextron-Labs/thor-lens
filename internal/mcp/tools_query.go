@@ -1,0 +1,238 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// registerQueryTools registers event query tools
+func (h *Handler) registerQueryTools() {
+	// search_events - Main search tool with comprehensive filtering
+	h.server.AddTool(mcp.NewTool("search_events",
+		mcp.WithDescription("Search timeline events with filters. Returns paginated results with annotations."),
+		mcp.WithString("query", mcp.Description("Text search on title and entity (case-insensitive)")),
+		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601 format, e.g., 2024-01-15T00:00:00Z)")),
+		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601 format)")),
+		mcp.WithString("object_type", mcp.Description("Filter by object type (e.g., File, Process, WinEventLog)")),
+		mcp.WithString("time_kinds", mcp.Description("Comma-separated time_kind filter (e.g., CREATED,MODIFIED)")),
+		mcp.WithNumber("min_score", mcp.Description("Minimum detection score (0-100)")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results to return (default 100, max 500)")),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)")),
+	), h.handleSearchEvents)
+
+	// get_event - Get full event detail by ID
+	h.server.AddTool(mcp.NewTool("get_event",
+		mcp.WithDescription("Get full details of a specific event including raw JSON data and comments."),
+		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to retrieve")),
+	), h.handleGetEvent)
+
+	// get_events_by_ids - Get multiple events by their IDs
+	h.server.AddTool(mcp.NewTool("get_events_by_ids",
+		mcp.WithDescription("Get multiple events by their IDs. Max 50 events per request."),
+		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to retrieve")),
+	), h.handleGetEventsByIDs)
+
+	// get_events_around_time - Get events within a time window
+	h.server.AddTool(mcp.NewTool("get_events_around_time",
+		mcp.WithDescription("Get events within a time window around a specific timestamp. Useful for temporal correlation."),
+		mcp.WithString("timestamp", mcp.Required(), mcp.Description("Center timestamp (ISO 8601 format)")),
+		mcp.WithNumber("window_minutes", mcp.Description("Time window in minutes (default 30, each direction)")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
+	), h.handleGetEventsAroundTime)
+
+	// get_high_score_events - Get events with high detection scores
+	h.server.AddTool(mcp.NewTool("get_high_score_events",
+		mcp.WithDescription("Get events with high detection scores. Useful for finding suspicious activity."),
+		mcp.WithNumber("min_score", mcp.Description("Minimum score threshold (default 50)")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+	), h.handleGetHighScoreEvents)
+}
+
+// handleSearchEvents handles the search_events tool
+func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	// Build filter
+	filter := storage.EventsFilter{
+		From:       mcp.ParseString(request, "from", ""),
+		To:         mcp.ParseString(request, "to", ""),
+		ObjectType: mcp.ParseString(request, "object_type", ""),
+		Search:     mcp.ParseString(request, "query", ""),
+		MinScore:   mcp.ParseFloat64(request, "min_score", 0),
+		Limit:      clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit),
+		Offset:     mcp.ParseInt(request, "offset", 0),
+	}
+
+	// Parse time_kinds
+	if timeKinds := mcp.ParseString(request, "time_kinds", ""); timeKinds != "" {
+		filter.TimeKinds = strings.Split(timeKinds, ",")
+		for i := range filter.TimeKinds {
+			filter.TimeKinds[i] = strings.TrimSpace(filter.TimeKinds[i])
+		}
+	}
+
+	// Get exclusion patterns
+	patterns, err := h.annotations.GetExclusionPatterns()
+	if err == nil {
+		filter.ExclusionPatterns = patterns
+	}
+
+	// Execute query
+	result, err := h.query.GetEvents(filter)
+	if err != nil {
+		return toolError("Failed to search events", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	// Enrich with annotations
+	events := make([]EventResponse, 0, len(result.Events))
+	for i := range result.Events {
+		h.enrichWithAnnotations(&result.Events[i])
+		events = append(events, toEventResponse(&result.Events[i]))
+	}
+
+	response := map[string]interface{}{
+		"events":   events,
+		"count":    len(events),
+		"offset":   filter.Offset,
+		"limit":    filter.Limit,
+		"has_more": len(events) == filter.Limit,
+	}
+	if filter.Offset+len(events) < filter.Offset+filter.Limit && len(events) == filter.Limit {
+		response["next_offset"] = filter.Offset + filter.Limit
+	}
+
+	return toolResult(response), nil
+}
+
+// handleGetEvent handles the get_event tool
+func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	eventID := mcp.ParseString(request, "event_id", "")
+	if eventID == "" {
+		return toolError("event_id is required"), nil
+	}
+
+	event, err := h.query.GetEventDetail(eventID)
+	if err != nil {
+		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
+	}
+
+	// Enrich with annotations and comments
+	h.enrichWithAnnotations(event)
+	h.enrichWithComments(event)
+
+	return toolResult(toEventDetailResponse(event)), nil
+}
+
+// handleGetEventsByIDs handles the get_events_by_ids tool
+func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	eventIDs := parseStringArray(request, "event_ids")
+	if len(eventIDs) == 0 {
+		return toolError("event_ids is required"), nil
+	}
+	if len(eventIDs) > MaxEventIDs {
+		return toolError(fmt.Sprintf("Maximum %d event IDs allowed per request", MaxEventIDs)), nil
+	}
+
+	events := make([]EventDetailResponse, 0, len(eventIDs))
+	notFound := make([]string, 0)
+
+	for _, id := range eventIDs {
+		event, err := h.query.GetEventDetail(id)
+		if err != nil {
+			notFound = append(notFound, id)
+			continue
+		}
+		h.enrichWithAnnotations(event)
+		h.enrichWithComments(event)
+		events = append(events, toEventDetailResponse(event))
+	}
+
+	response := map[string]interface{}{
+		"events": events,
+		"count":  len(events),
+	}
+	if len(notFound) > 0 {
+		response["not_found"] = notFound
+	}
+
+	return toolResult(response), nil
+}
+
+// handleGetEventsAroundTime handles the get_events_around_time tool
+func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	timestamp := mcp.ParseString(request, "timestamp", "")
+	if timestamp == "" {
+		return toolError("timestamp is required"), nil
+	}
+
+	// Parse timestamp
+	ts, err := time.Parse(time.RFC3339, timestamp)
+	if err != nil {
+		return toolError("Invalid timestamp format", map[string]interface{}{"expected": "ISO 8601 / RFC3339"}), nil
+	}
+
+	windowMinutes := mcp.ParseInt(request, "window_minutes", 30)
+	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+
+	// Calculate time range
+	from := ts.Add(-time.Duration(windowMinutes) * time.Minute)
+	to := ts.Add(time.Duration(windowMinutes) * time.Minute)
+
+	filter := storage.EventsFilter{
+		From:  from.Format(time.RFC3339),
+		To:    to.Format(time.RFC3339),
+		Limit: limit,
+	}
+
+	result, err := h.query.GetEvents(filter)
+	if err != nil {
+		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	events := make([]EventResponse, 0, len(result.Events))
+	for i := range result.Events {
+		h.enrichWithAnnotations(&result.Events[i])
+		events = append(events, toEventResponse(&result.Events[i]))
+	}
+
+	return toolResult(map[string]interface{}{
+		"events":         events,
+		"count":          len(events),
+		"center":         timestamp,
+		"window_minutes": windowMinutes,
+		"from":           filter.From,
+		"to":             filter.To,
+	}), nil
+}
+
+// handleGetHighScoreEvents handles the get_high_score_events tool
+func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	minScore := mcp.ParseFloat64(request, "min_score", 50)
+	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+
+	filter := storage.EventsFilter{
+		MinScore: minScore,
+		Limit:    limit,
+	}
+
+	result, err := h.query.GetEvents(filter)
+	if err != nil {
+		return toolError("Failed to get high score events", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	events := make([]EventResponse, 0, len(result.Events))
+	for i := range result.Events {
+		h.enrichWithAnnotations(&result.Events[i])
+		events = append(events, toEventResponse(&result.Events[i]))
+	}
+
+	return toolResult(map[string]interface{}{
+		"events":    events,
+		"count":     len(events),
+		"min_score": minScore,
+		"has_more":  len(events) == limit,
+	}), nil
+}

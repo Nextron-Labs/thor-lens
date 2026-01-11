@@ -11,9 +11,11 @@ import (
 )
 
 var (
-	serveCase   string
-	servePort   int
-	serveWebDir string
+	serveCase     string
+	servePort     int
+	serveWebDir   string
+	serveMCPStdio bool
+	serveMCPPort  int
 )
 
 var serveCmd = &cobra.Command{
@@ -26,9 +28,19 @@ The server provides:
   - Timeline histogram with bucketed aggregations
   - Paged event list with filtering
   - Event detail view with JSON tree
-  - Annotation controls (tags, comments, bookmarks)`,
+  - Annotation controls (tags, comments, bookmarks)
+  - MCP server for Claude Code integration (optional)
+
+MCP Server Modes:
+  - --mcp-stdio: Enable MCP server over stdio (no HTTP server, MCP only)
+  - --mcp-port: Control MCP HTTP/SSE port (default=same as HTTP port, 0=disabled, N=specific port)
+  
+When MCP is enabled, both HTTP transport (at /mcp) and SSE transport (at /mcp/sse) are available.`,
 	Example: `  thorlens serve --case ./cases/demo
-  thorlens serve --case ./cases/demo --port 9090`,
+  thorlens serve --case ./cases/demo --port 9090
+  thorlens serve --case ./cases/demo --mcp-stdio
+  thorlens serve --case ./cases/demo --mcp-port 0
+  thorlens serve --case ./cases/demo --port 8080 --mcp-port 9091`,
 	RunE: runServe,
 }
 
@@ -36,6 +48,8 @@ func init() {
 	serveCmd.Flags().StringVarP(&serveCase, "case", "c", "", "Path to case directory (required)")
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
 	serveCmd.Flags().StringVar(&serveWebDir, "web-dir", "", "Path to web frontend directory (for development)")
+	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio (for Claude Code integration). When enabled, only MCP is available, no HTTP server.")
+	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP SSE port for HTTP integration (default=same as HTTP port, 0=disabled, N=specific port). Available at http://127.0.0.1:<port>/mcp/sse")
 
 	serveCmd.MarkFlagRequired("case")
 }
@@ -58,14 +72,31 @@ func runServe(cmd *cobra.Command, args []string) error {
 		Msg("Starting server")
 
 	cfg := server.Config{
-		CaseDir: serveCase,
-		Port:    servePort,
-		WebDir:  serveWebDir,
+		CaseDir:  serveCase,
+		Port:     servePort,
+		WebDir:   serveWebDir,
+		MCPStdio: serveMCPStdio,
+		MCPPort:  serveMCPPort,
 	}
 
-	fmt.Printf("\n🔍 THOR Lens Server\n")
-	fmt.Printf("   Case: %s\n", serveCase)
-	fmt.Printf("   URL:  http://127.0.0.1:%d\n\n", servePort)
+	if serveMCPStdio {
+		fmt.Fprintf(os.Stderr, "\n🔍 THOR Lens MCP Server (stdio)\n")
+		fmt.Fprintf(os.Stderr, "   Case: %s\n\n", serveCase)
+	} else {
+		fmt.Printf("\n🔍 THOR Lens Server\n")
+		fmt.Printf("   Case: %s\n", serveCase)
+		fmt.Printf("   URL:  http://127.0.0.1:%d\n", servePort)
+		if serveMCPPort != 0 {
+			if serveMCPPort < 0 {
+				// Default: same port as HTTP
+				fmt.Printf("   MCP:  http://127.0.0.1:%d/mcp/sse\n", servePort)
+			} else {
+				// Specific port
+				fmt.Printf("   MCP:  http://127.0.0.1:%d/mcp/sse\n", serveMCPPort)
+			}
+		}
+		fmt.Println()
+	}
 
 	return server.Run(cfg)
 }

@@ -1,0 +1,141 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// registerBookmarkTools registers bookmark management tools
+func (h *Handler) registerBookmarkTools() {
+	// list_bookmarks - List all bookmarked event IDs
+	h.server.AddTool(mcp.NewTool("list_bookmarks",
+		mcp.WithDescription("List all bookmarked event IDs. Bookmarks mark important events for quick access."),
+	), h.handleListBookmarks)
+
+	// get_bookmarked_events - Get full details of bookmarked events
+	h.server.AddTool(mcp.NewTool("get_bookmarked_events",
+		mcp.WithDescription("Get full details of all bookmarked events."),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+	), h.handleGetBookmarkedEvents)
+
+	// set_bookmark - Bookmark an event
+	h.server.AddTool(mcp.NewTool("set_bookmark",
+		mcp.WithDescription("Bookmark an event for quick reference. Optionally add a label."),
+		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to bookmark")),
+		mcp.WithString("label", mcp.Description("Optional label for the bookmark")),
+	), h.handleSetBookmark)
+
+	// remove_bookmark - Remove a bookmark
+	h.server.AddTool(mcp.NewTool("remove_bookmark",
+		mcp.WithDescription("Remove a bookmark from an event."),
+		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to unbookmark")),
+	), h.handleRemoveBookmark)
+}
+
+// handleListBookmarks handles the list_bookmarks tool
+func (h *Handler) handleListBookmarks(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	eventIDs, err := h.annotations.GetBookmarkedEventIDs()
+	if err != nil {
+		return toolError("Failed to list bookmarks", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	if eventIDs == nil {
+		eventIDs = []string{}
+	}
+
+	return toolResult(map[string]interface{}{
+		"event_ids": eventIDs,
+		"count":     len(eventIDs),
+	}), nil
+}
+
+// handleGetBookmarkedEvents handles the get_bookmarked_events tool
+func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+
+	// Get bookmarked event IDs
+	eventIDs, err := h.annotations.GetBookmarkedEventIDs()
+	if err != nil {
+		return toolError("Failed to list bookmarks", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	if len(eventIDs) == 0 {
+		return toolResult(map[string]interface{}{
+			"events": []interface{}{},
+			"count":  0,
+		}), nil
+	}
+
+	// Limit the IDs we query
+	totalBookmarks := len(eventIDs)
+	if len(eventIDs) > limit {
+		eventIDs = eventIDs[:limit]
+	}
+
+	// Get full event details
+	filter := storage.EventsFilter{
+		EventIDs: eventIDs,
+		Limit:    limit,
+	}
+
+	result, err := h.query.GetEvents(filter)
+	if err != nil {
+		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	events := make([]EventResponse, 0, len(result.Events))
+	for i := range result.Events {
+		h.enrichWithAnnotations(&result.Events[i])
+		events = append(events, toEventResponse(&result.Events[i]))
+	}
+
+	return toolResult(map[string]interface{}{
+		"events":          events,
+		"count":           len(events),
+		"total_bookmarks": totalBookmarks,
+		"has_more":        totalBookmarks > limit,
+	}), nil
+}
+
+// handleSetBookmark handles the set_bookmark tool
+func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	eventID := mcp.ParseString(request, "event_id", "")
+	if eventID == "" {
+		return toolError("event_id is required"), nil
+	}
+
+	label := mcp.ParseString(request, "label", "")
+
+	err := h.annotations.SetBookmark(eventID, label)
+	if err != nil {
+		return toolError("Failed to set bookmark", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	return toolResult(map[string]interface{}{
+		"success":  true,
+		"event_id": eventID,
+		"message":  fmt.Sprintf("Event %s bookmarked", eventID),
+	}), nil
+}
+
+// handleRemoveBookmark handles the remove_bookmark tool
+func (h *Handler) handleRemoveBookmark(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	eventID := mcp.ParseString(request, "event_id", "")
+	if eventID == "" {
+		return toolError("event_id is required"), nil
+	}
+
+	err := h.annotations.DeleteBookmark(eventID)
+	if err != nil {
+		return toolError("Failed to remove bookmark", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	return toolResult(map[string]interface{}{
+		"success":  true,
+		"event_id": eventID,
+		"message":  fmt.Sprintf("Bookmark removed from event %s", eventID),
+	}), nil
+}

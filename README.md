@@ -121,13 +121,32 @@ That's it! You should see the THOR Lens interface with your timeline data.
 
 **Start the web server:**
 ```bash
-./thorlens serve --case <path> [--port N]
+./thorlens serve --case <path> [--port N] [--mcp-stdio] [--mcp-port N]
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--case, -c` | Path to case directory (required) |
 | `--port, -p` | HTTP port (default: 8080) |
+| `--mcp-stdio` | Enable MCP server over stdio (no HTTP server, MCP only) |
+| `--mcp-port` | MCP HTTP/SSE port (default=same as HTTP port, 0=disabled, N=specific port) |
+
+**Examples:**
+```bash
+# Standard web server with MCP enabled on same port (default)
+# MCP endpoint: http://localhost:8080/mcp
+./thorlens serve --case ./cases/demo --port 8080
+
+# Web server with MCP disabled
+./thorlens serve --case ./cases/demo --mcp-port 0
+
+# Web server with MCP on separate port
+# MCP endpoint: http://localhost:9091/mcp
+./thorlens serve --case ./cases/demo --port 8080 --mcp-port 9091
+
+# MCP stdio mode (no HTTP server, MCP only)
+./thorlens serve --case ./cases/demo --mcp-stdio
+```
 
 ---
 
@@ -279,6 +298,125 @@ npm run build
 # Type check
 npm run build  # tsc is run as part of build
 ```
+
+---
+
+## MCP Server
+
+THOR Lens includes a Model Context Protocol (MCP) server that enables Claude Code and other MCP-compatible tools to interact with your forensic timeline data. The MCP server provides comprehensive tools for querying, analyzing, and annotating events.
+
+### MCP Server Modes
+
+**1. Stdio Mode:**
+```bash
+./thorlens serve --case ./cases/demo --mcp-stdio
+```
+This mode runs the MCP server over stdio (no HTTP server, MCP only). When using this mode, only the MCP server is available.
+
+**2. HTTP Transport Mode:**
+```bash
+./thorlens serve --case ./cases/demo
+```
+This mode enables MCP HTTP transport (StreamableHTTPServer) by default on the same port as the HTTP server. The MCP endpoint is available at `http://127.0.0.1:<port>/mcp`. To use a different port, use `--mcp-port N`, or to disable MCP use `--mcp-port 0`.
+
+**HTTP Transport endpoints:**
+- `POST /mcp` - Send JSON-RPC messages (standard MCP HTTP transport)
+- `GET /mcp` - Listen for notifications (polling)
+- `DELETE /mcp` - End session
+
+**SSE Transport endpoints** (also enabled for clients that need SSE):
+- `GET /mcp/sse` - Establish SSE connection and get sessionId
+- `POST /mcp/message?sessionId=xxx` - Send messages via SSE
+
+**Note:** Both HTTP and SSE transports are enabled simultaneously. Claude Code's HTTP transport uses the `/mcp` endpoint.
+
+### MCP Tools Available
+
+The MCP server provides comprehensive tools for timeline analysis:
+
+**Case Information:**
+- Get case metadata, statistics, and time range information
+
+**Event Queries:**
+- `search_events` - Search timeline events with comprehensive filtering
+- `get_event` - Get full event details by ID
+- `get_events_by_ids` - Get multiple events by their IDs
+- `get_events_around_time` - Get events within a time window
+
+**Aggregations:**
+- Get time-bucketed aggregations and statistics
+- Analyze events by type, score, and time range
+
+**Annotations:**
+- Manage tags (add, remove, list, bulk operations)
+- Manage comments (add, list, delete)
+- Manage bookmarks (add, remove, list)
+- Manage exclusion filters
+
+**Selections:**
+- Create and manage named event selections
+- Add/remove events from selections
+- Bulk operations on selections
+
+**Analysis Tools:**
+- `find_related_events` - Find events related to a given event by entity or temporal proximity
+- `summarize_time_range` - Get summaries of events in time ranges
+
+### Using MCP with Claude Code
+
+Claude Code supports two MCP transport modes: **stdio** and **HTTP**. Both are supported.
+
+#### Option 1: Stdio Mode (Recommended)
+
+Stdio mode is simpler and requires no network configuration:
+
+1. Create or edit `.mcp.json` in your project root (or `~/.claude.json` for user-wide configuration):
+```json
+{
+  "mcpServers": {
+    "thor-lens": {
+      "command": "./thorlens",
+      "args": ["serve", "--case", "./cases/demo", "--mcp-stdio"]
+    }
+  }
+}
+```
+
+2. Replace `./thorlens` with the full path to the thorlens binary if it's not in your PATH.
+3. Replace `./cases/demo` with the path to your case directory.
+
+4. Restart Claude Code to connect to the MCP server.
+
+#### Option 2: HTTP Transport Mode
+
+HTTP transport allows you to switch cases without restarting Claude Code:
+
+1. Start the server:
+```bash
+./thorlens serve --case ./cases/demo --port 8080
+```
+
+2. Create or edit `.mcp.json`:
+```json
+{
+  "mcpServers": {
+    "thor-lens": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp"
+    }
+  }
+}
+```
+
+3. Restart Claude Code to connect to the MCP server.
+
+**Note:** The HTTP transport uses the `/mcp` endpoint (not `/mcp/sse`). The server automatically handles both HTTP and SSE transports simultaneously.
+
+**Troubleshooting:**
+- If Claude Code cannot connect via stdio, ensure the thorlens binary is executable and the case path is correct
+- If Claude Code cannot connect via HTTP, verify the server is running on the specified port
+- Check that the case directory contains `meta.json` and an `events/` subdirectory
+- Verify the MCP server is running by checking Claude Code's debug logs
 
 ---
 

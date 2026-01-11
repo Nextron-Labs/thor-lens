@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/NextronSystems/thor-lens/internal/mcp"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
 )
@@ -20,6 +21,8 @@ type Config struct {
 	CaseDir  string
 	Port     int
 	WebDir   string // Optional: path to web/dist for development
+	MCPStdio bool   // Enable MCP over stdio
+	MCPPort  int    // MCP SSE port (-1=default same as HTTP, 0=disabled, N=specific port)
 }
 
 // Run starts the HTTP server
@@ -37,6 +40,11 @@ func Run(cfg Config) error {
 		return fmt.Errorf("failed to initialize annotations store: %w", err)
 	}
 	defer annotations.Close()
+
+	// If stdio mode, run MCP server and block
+	if cfg.MCPStdio {
+		return mcp.RunStdio(queryEngine, annotations, cfg.CaseDir)
+	}
 
 	// Create API handlers
 	api := NewAPIHandler(queryEngine, annotations, cfg.CaseDir)
@@ -81,6 +89,46 @@ func Run(cfg Config) error {
 	mux.HandleFunc("GET /api/exclusion-filters", api.HandleGetExclusionFilters)
 	mux.HandleFunc("POST /api/exclusion-filters", api.HandleAddExclusionFilter)
 	mux.HandleFunc("DELETE /api/exclusion-filters/{id}", api.HandleRemoveExclusionFilter)
+
+	// MCP SSE routes (if enabled)
+	// MCPPort semantics: -1=default (same port), 0=disabled, >0=specific port
+	if cfg.MCPPort != 0 {
+		mcpHandler, err := mcp.NewHandler(queryEngine, annotations, cfg.CaseDir)
+		if err != nil {
+			return fmt.Errorf("failed to initialize MCP handler: %w", err)
+		}
+
+		// If MCPPort < 0 (default), use same port as HTTP, otherwise use specified port
+		mcpPort := cfg.Port
+		if cfg.MCPPort > 0 {
+			mcpPort = cfg.MCPPort
+		}
+		baseURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
+		
+		// HTTP transport (StreamableHTTPServer) - standard MCP HTTP transport
+		// Handles POST/GET/DELETE directly at /mcp endpoint (stateless, no sessions)
+		// This is what Claude Code's HTTP transport uses
+		httpServer := mcpHandler.ServeHTTP()
+		
+		// Register HTTP transport at exact path /mcp (standard endpoint)
+		mux.Handle("/mcp", httpServer)
+		
+		// Handle POST to /mcp/sse for Claude Code compatibility (if it POSTs there)
+		// Route it to StreamableHTTPServer which handles POST requests
+		mux.HandleFunc("POST /mcp/sse", func(w http.ResponseWriter, r *http.Request) {
+			// Route POST /mcp/sse to StreamableHTTPServer at /mcp
+			r.URL.Path = "/mcp"
+			httpServer.ServeHTTP(w, r)
+		})
+		
+		// SSE transport (SSEServer) - for clients that need SSE protocol
+		// Requires GET /mcp/sse first to establish SSE connection, then POST /mcp/message
+		sseServer := mcpHandler.ServeSSE(baseURL)
+		mux.HandleFunc("GET /mcp/sse", sseServer.ServeHTTP)      // SSE connection (GET only)
+		mux.HandleFunc("POST /mcp/message", sseServer.ServeHTTP) // SSE messages (POST with sessionId)
+
+		log.Info().Str("base_url", baseURL).Msg("MCP server enabled (HTTP + SSE transport)")
+	}
 
 	// Static files (web UI)
 	staticHandler, err := getStaticHandler(cfg.WebDir)
