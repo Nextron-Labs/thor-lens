@@ -103,3 +103,92 @@ export interface ExclusionFilter {
   created_at: string;
 }
 
+// Agent types
+export interface AgentRun {
+  run_id: string;
+  scenario_name: string;
+  scenario_path: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  started_at: string;
+  completed_at?: string;
+  error_message?: string;
+  dry_run: boolean;
+  current_step?: AgentStep;
+  stats?: AgentStats;
+  steps?: AgentStep[];
+}
+
+export interface AgentStep {
+  step_index: number;
+  step_name: string;
+  step_type: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  started_at?: string;
+  completed_at?: string;
+  error_message?: string;
+}
+
+export interface AgentStats {
+  events_analyzed: number;
+  tags_applied: number;
+  comments_added: number;
+  bookmarks_set: number;
+  llm_calls: number;
+  mcp_calls?: number;
+  todos_processed?: number;
+  todos_skipped?: number;
+}
+
+export interface AgentConfig {
+  providers: {
+    openai: ProviderConfig;
+    anthropic: ProviderConfig;
+    ollama: ProviderConfig;
+    gemini: ProviderConfig;
+  };
+  default_limits: DefaultLimitsConfig;
+  safety: SafetyConfig;
+}
+
+export interface ProviderConfig {
+  enabled: boolean;
+  api_key?: string;
+  model: string;
+  base_url?: string;
+}
+
+export interface DefaultLimitsConfig {
+  max_events_per_step: number;
+  max_events_per_expansion: number;
+  max_total_actions: number;
+  max_context_tokens: number;
+  rate_limit_rpm: number;
+}
+
+export interface SafetyConfig {
+  require_cloud_explicit: boolean;
+  redaction: RedactionConfig;
+}
+
+export interface RedactionConfig {
+  strip_hostnames: boolean;
+  strip_usernames: boolean;
+  strip_paths: boolean;
+  strip_ips: boolean;
+}
+
+export interface ScenarioInfo {
+  path: string;
+  name: string;
+  description: string;
+  version: string;
+  steps: number;
+}
+
+export interface ScenariosResponse {
+  scenarios: ScenarioInfo[];
+  directory: string;
+  count: number;
+  errors?: string[]; // Validation and loading errors
+}
+

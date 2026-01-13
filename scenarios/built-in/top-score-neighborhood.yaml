@@ -1,0 +1,56 @@
+version: 1
+id: top-score-neighborhood
+name: Top score neighborhood triage
+description: >
+  Start with high-scoring events, then expand context around them to find related lower-score activity.
+  Tag/comment only if something genuinely looks suspicious or relevant.
+
+goals:
+  - id: identify-high-score
+    description: "Review seed events with score >= 70 and pick a small set of high-impact pivots"
+    success_criteria: "High-impact seeds have been selected; recurring benign repeats are skipped"
+  - id: context-expansion
+    description: "Iteratively expand the neighborhood around each seed to search for related activity"
+    success_criteria: "Context windows were expanded step-by-step without exceeding the context event cap"
+  - id: annotate-findings
+    description: "Tag and comment events only when there is a defensible reason"
+    success_criteria: "Tagged events have short factual comments; zero-tag outcome is accepted"
+
+limits:
+  max_runtime: 8m
+  max_steps: 40
+  max_llm_calls: 30
+  max_depth: 3
+  skip_pattern_threshold: 5
+
+mission: |
+  Goal:
+    Pre-triage a freshly imported case so a human can review faster in the web UI.
+
+  Seed selection:
+    - Treat all events with score >= 70 as seed candidates.
+    - Do not blindly investigate every single seed if it causes spam.
+    - If you notice recurring, essentially identical benign seeds (e.g., same IOC repeatedly triggering,
+      same folder repeatedly producing hits, same pattern you already assessed as benign), keep a small
+      memory and skip subsequent repeats.
+
+  Neighborhood expansion:
+    - For each selected seed, inspect surrounding activity in time and linked context.
+    - Start with a small timeline window of ±1 minute.
+    - Expand the window step-by-step if needed (e.g., ±2m, ±5m, ±10m, ...).
+    - Only expand while the number of events in the context window stays manageable.
+    - Do not exceed 500 events in the context window. If expansion would exceed that, stop expanding
+      and work with what you have.
+
+  What to look for:
+    - In the surrounding context, look for related lower-score events that could be suspicious too.
+    - Prefer relationships that indicate linkage (shared entities, references, parent/child relations,
+      same user, same file path, same service/task, etc.), not just "near in time".
+
+  Annotations:
+    - If you find suspicious related activity, tag the relevant events and add a short factual comment.
+    - If you do not find any suspicious related activity, do not tag anything. That is acceptable.
+
+  Notes:
+    - Be conservative. Don't tag everything.
+    - Don't invent facts; only use what the case data shows.

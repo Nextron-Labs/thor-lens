@@ -44,8 +44,8 @@ type Event struct {
 	// RawReferences is the JSON blob of references (may be null/empty)
 	RawReferences string `json:"raw_references" parquet:"raw_references"`
 
-	// Score is the calculated score from reasons (0-100)
-	Score float64 `json:"score" parquet:"score"`
+	// Score is the calculated score from reasons (0-100), rounded to integer
+	Score int `json:"score" parquet:"score"`
 }
 
 // GenerateEventID creates a stable deterministic event ID.

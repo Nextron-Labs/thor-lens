@@ -1,4 +1,4 @@
-import { useRef, useCallback, useMemo } from 'react';
+import { useRef, useCallback, useMemo, useState } from 'react';
 import { Box, Alert, Group, Button } from '@mantine/core';
 import { IconInfoCircle } from '@tabler/icons-react';
 import { Header } from './components/Header';
@@ -10,10 +10,14 @@ import { SettingsModal } from './components/SettingsModal';
 import { KeyboardHints } from './components/KeyboardHints';
 import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
+import { AgentManagementPage } from './components/AgentManagementPage';
 import { useAppState } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 
+type ViewMode = 'timeline' | 'agents';
+
 function App() {
+  const [viewMode, setViewMode] = useState<ViewMode>('timeline');
   const {
     meta,
     uiConfig,
@@ -52,6 +56,7 @@ function App() {
     saveSettings,
     addTag,
     removeTag,
+    addComment,
     toggleBookmark,
     resetDateRange,
   } = useAppState();
@@ -192,14 +197,35 @@ function App() {
       onClose={() => setShowDetailPanel(false)}
       onAddTag={addTag}
       onRemoveTag={removeTag}
+      onAddComment={addComment}
       onToggleBookmark={toggleBookmark}
     />
   ) : undefined;
 
+  // Show agent management page
+  if (viewMode === 'agents') {
+    return (
+      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+        <Header
+          meta={meta}
+          onSettingsClick={() => setShowSettings(true)}
+          onNavigateAgents={() => setViewMode('timeline')}
+          currentView="agents"
+        />
+        <AgentManagementPage />
+      </Box>
+    );
+  }
+
   return (
     <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
       {/* Header */}
-      <Header meta={meta} onSettingsClick={() => setShowSettings(true)} />
+      <Header
+        meta={meta}
+        onSettingsClick={() => setShowSettings(true)}
+        onNavigateAgents={() => setViewMode('agents')}
+        currentView="timeline"
+      />
 
       {/* Timeline Histogram */}
       <TimelineHistogram

@@ -1,0 +1,61 @@
+version: 1
+id: persistence-sweep
+name: Persistence sweep triage
+description: >
+  Identify persistence mechanisms and highlight abnormal or suspicious ones,
+  while avoiding noise from known benign or recurring patterns.
+
+goals:
+  - id: find-persistence
+    description: "Identify persistence-related mechanisms present in the case"
+    success_criteria: "Relevant persistence mechanisms have been identified without excessive noise"
+  - id: flag-suspicious
+    description: "Highlight persistence items that look abnormal or suspicious"
+    success_criteria: "Only persistence items with defensible suspicious characteristics are tagged"
+  - id: document-findings
+    description: "Document notable persistence findings with short comments"
+    success_criteria: "Tagged items have concise, factual comments; zero-tag outcome is acceptable"
+
+limits:
+  max_runtime: 8m
+  max_steps: 40
+  max_llm_calls: 30
+  max_depth: 3
+  skip_pattern_threshold: 5
+
+mission: |
+  Goal:
+    Identify persistence-related activity that deserves human attention and
+    reduce the initial workload for an investigator.
+
+  Discovery:
+    - Look for persistence mechanisms in the case, such as services, scheduled tasks,
+      autoruns/run keys, WMI persistence, startup folder entries, or platform-specific
+      equivalents (e.g. cron/systemd on Linux).
+    - Focus on mechanisms that were newly created or recently modified.
+
+  Noise handling:
+    - Persistence mechanisms often repeat across systems or trigger frequently.
+    - If you encounter recurring persistence items that you already assessed as benign
+      (same mechanism, same location, same behavior), keep a small memory and skip
+      repeated investigations of the same pattern.
+
+  Analysis:
+    - Evaluate suspicious characteristics such as:
+      unusual or misleading names,
+      odd command lines,
+      execution from user-writable or temporary locations,
+      masquerading,
+      unusual parent process or user context.
+    - Use timeline context to see whether a persistence item is isolated or part of a
+      larger activity chain.
+
+  Annotations:
+    - Tag and comment persistence items only when there is a clear reason.
+    - Add short, factual comments explaining why an item is notable.
+    - If no suspicious or noteworthy persistence is found, do not tag anything.
+      This is an acceptable and correct outcome.
+
+  Notes:
+    - Be conservative and selective.
+    - Do not invent intent or maliciousness beyond what the data supports.

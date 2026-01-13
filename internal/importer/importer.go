@@ -260,8 +260,8 @@ type Signature struct {
 
 // calculateScore computes the total score from reasons using THOR's formula:
 // score = 100 * (1 - (1 - s0/100/2^0) * (1 - s1/100/2^1) * ...)
-// Where scores are sorted descending.
-func calculateScore(reasonsJSON json.RawMessage) float64 {
+// Where scores are sorted descending. Result is rounded to nearest integer.
+func calculateScore(reasonsJSON json.RawMessage) int {
 	if len(reasonsJSON) == 0 || string(reasonsJSON) == "null" {
 		return 0
 	}
@@ -300,6 +300,7 @@ func calculateScore(reasonsJSON json.RawMessage) float64 {
 		product *= 1 - (s / 100 / divisor)
 	}
 
-	return 100 * (1 - product)
+	// Round to nearest integer
+	return int(math.Round(100 * (1 - product)))
 }
 

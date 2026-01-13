@@ -1,0 +1,39 @@
+name: "Test Scenario"
+description: "A test scenario for validation"
+version: "1.0"
+
+limits:
+  max_events_per_step: 50
+  max_total_actions: 100
+
+steps:
+  - type: query
+    name: "Find High Score Events"
+    mcp_tool: "get_high_score_events"
+    params:
+      min_score: 70
+      limit: 50
+    output_var: "high_score_events"
+
+  - type: decide
+    name: "Classify Events"
+    input_var: "high_score_events"
+    method: "deterministic"
+    deterministic:
+      rules:
+        - condition: "score > 90"
+          verdict: "suspicious"
+    output_var: "verdicts"
+
+  - type: act
+    name: "Apply Tags"
+    input_var: "verdicts"
+    actions:
+      - when: "verdict == 'suspicious'"
+        tags: ["suspicious"]
+        bookmark: true
+
+  - type: report
+    name: "Generate Summary"
+    format: "markdown"
+    output_file: "reports/test-{{.RunID}}.md"

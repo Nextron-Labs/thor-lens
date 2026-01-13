@@ -1,0 +1,155 @@
+import type {
+  AgentRun,
+  AgentStats,
+  AgentStep,
+  AgentConfig,
+  ScenariosResponse,
+} from './types';
+
+const API_BASE = '/api';
+
+async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, options);
+  if (!res.ok) {
+    throw new Error(`API error: ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+// List all agent runs
+export async function listAgentRuns(statusFilter?: string): Promise<AgentRun[]> {
+  const url = statusFilter
+    ? `${API_BASE}/agents/runs?status=${statusFilter}`
+    : `${API_BASE}/agents/runs`;
+  return fetchJSON<AgentRun[]>(url);
+}
+
+// Get a single agent run
+export async function getAgentRun(runId: string): Promise<AgentRun> {
+  return fetchJSON<AgentRun>(`${API_BASE}/agents/runs/${runId}`);
+}
+
+// Start a single agent run
+export async function startAgentRun(request: {
+  scenario_path: string;
+  dry_run?: boolean;
+  max_actions?: number;
+  config?: AgentConfig;
+}): Promise<{ run_id: string }> {
+  return fetchJSON<{ run_id: string }>(`${API_BASE}/agents/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+}
+
+// Start all scenarios sequentially (single agent)
+export async function startAllScenarios(request: {
+  dry_run?: boolean;
+  max_actions?: number;
+  config?: AgentConfig;
+}): Promise<{ run_id: string }> {
+  return fetchJSON<{ run_id: string }>(`${API_BASE}/agents/runs/all`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+}
+
+// Start multiple agent runs in parallel
+export async function startMultipleAgentRuns(request: {
+  scenario_paths: string[];
+  dry_run?: boolean;
+  max_actions?: number;
+  config?: AgentConfig;
+}): Promise<{ run_ids: string[] }> {
+  return fetchJSON<{ run_ids: string[] }>(`${API_BASE}/agents/runs/batch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+}
+
+// Stop a running agent
+export async function stopAgentRun(runId: string): Promise<void> {
+  await fetch(`${API_BASE}/agents/runs/${runId}/stop`, {
+    method: 'POST',
+  });
+}
+
+// Pause a running agent
+export async function pauseAgentRun(runId: string): Promise<void> {
+  await fetch(`${API_BASE}/agents/runs/${runId}/pause`, {
+    method: 'POST',
+  });
+}
+
+// Resume a paused agent
+export async function resumeAgentRun(runId: string): Promise<void> {
+  await fetch(`${API_BASE}/agents/runs/${runId}/resume`, {
+    method: 'POST',
+  });
+}
+
+// Get thinking log for a run
+export async function getAgentThinking(runId: string, limit = 50): Promise<ThinkingLogResponse> {
+  return fetchJSON<ThinkingLogResponse>(`${API_BASE}/agents/runs/${runId}/thinking?limit=${limit}`);
+}
+
+// Get progress for a run
+export async function getAgentProgress(runId: string): Promise<AgentProgress> {
+  return fetchJSON<AgentProgress>(`${API_BASE}/agents/runs/${runId}/progress`);
+}
+
+// Types for thinking log
+export interface ThinkingEntry {
+  timestamp: string;
+  phase: string;
+  summary: string;
+  details?: string;
+  event_id?: string;
+  todo_id?: string;
+}
+
+export interface ThinkingLogResponse {
+  entries: ThinkingEntry[];
+  count: number;
+}
+
+export interface AgentProgress {
+  control_state: string;
+  total_discovered: number;
+  processed: number;
+  pending: number;
+  skipped: number;
+  current_todo: string;
+}
+
+// Get steps for a run
+export async function getAgentRunSteps(runId: string): Promise<AgentStep[]> {
+  return fetchJSON<AgentStep[]>(`${API_BASE}/agents/runs/${runId}/steps`);
+}
+
+// Get statistics for a run
+export async function getAgentRunStats(runId: string): Promise<AgentStats> {
+  return fetchJSON<AgentStats>(`${API_BASE}/agents/runs/${runId}/stats`);
+}
+
+// Get agent configuration
+export async function getAgentConfig(): Promise<AgentConfig> {
+  return fetchJSON<AgentConfig>(`${API_BASE}/agents/config`);
+}
+
+// Save agent configuration
+export async function saveAgentConfig(config: AgentConfig): Promise<void> {
+  await fetch(`${API_BASE}/agents/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  });
+}
+
+// List available scenarios
+export async function listScenarios(): Promise<ScenariosResponse> {
+  return fetchJSON<ScenariosResponse>(`${API_BASE}/agents/scenarios`);
+}

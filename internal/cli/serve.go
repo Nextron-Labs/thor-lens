@@ -11,11 +11,12 @@ import (
 )
 
 var (
-	serveCase     string
-	servePort     int
-	serveWebDir   string
-	serveMCPStdio bool
-	serveMCPPort  int
+	serveCase       string
+	servePort       int
+	serveWebDir     string
+	serveMCPStdio   bool
+	serveMCPPort    int
+	serveScenarioDir string
 )
 
 var serveCmd = &cobra.Command{
@@ -50,6 +51,7 @@ func init() {
 	serveCmd.Flags().StringVar(&serveWebDir, "web-dir", "", "Path to web frontend directory (for development)")
 	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio (for Claude Code integration). When enabled, only MCP is available, no HTTP server.")
 	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP SSE port for HTTP integration (default=same as HTTP port, 0=disabled, N=specific port). Available at http://127.0.0.1:<port>/mcp/sse")
+	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: ./scenarios)")
 
 	serveCmd.MarkFlagRequired("case")
 }
@@ -72,11 +74,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 		Msg("Starting server")
 
 	cfg := server.Config{
-		CaseDir:  serveCase,
-		Port:     servePort,
-		WebDir:   serveWebDir,
-		MCPStdio: serveMCPStdio,
-		MCPPort:  serveMCPPort,
+		CaseDir:     serveCase,
+		Port:        servePort,
+		WebDir:      serveWebDir,
+		MCPStdio:    serveMCPStdio,
+		MCPPort:     serveMCPPort,
+		ScenarioDir: serveScenarioDir,
 	}
 
 	if serveMCPStdio {

@@ -367,6 +367,13 @@ export function useAppState() {
     setAllTags(tags || {});
   }, [selectedEvent, loadEventDetail]);
 
+  // Comment operations
+  const addComment = useCallback(async (comment: string) => {
+    if (!selectedEvent || !comment.trim()) return;
+    await api.addComment(selectedEvent.event_id, comment.trim());
+    await loadEventDetail(selectedEvent.event_id);
+  }, [selectedEvent, loadEventDetail]);
+
   // Exclusion filter operations
   const addExclusionFilter = useCallback(async (pattern: string, filterType: 'entity' | 'path' = 'entity') => {
     if (!pattern.trim()) return;
@@ -466,6 +473,7 @@ export function useAppState() {
     saveSettings,
     addTag,
     removeTag,
+    addComment,
     toggleBookmark,
     resetDateRange,
   };

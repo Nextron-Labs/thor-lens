@@ -8,6 +8,12 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
+// Tag represents a tag with its category
+type Tag struct {
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
 // Comment represents a user comment on an event
 type Comment struct {
 	ID        int64     `json:"id"`
@@ -25,7 +31,7 @@ type Selection struct {
 
 // EventAnnotations holds merged annotation data for an event
 type EventAnnotations struct {
-	Tags         []string
+	Tags         []Tag
 	Bookmarked   bool
 	CommentCount int
 }
@@ -66,9 +72,12 @@ func (s *AnnotationsStore) migrate() error {
 		CREATE TABLE IF NOT EXISTS tags (
 			event_id TEXT NOT NULL,
 			tag TEXT NOT NULL,
+			category TEXT DEFAULT 'human',
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (event_id, tag)
 		);
+		
+		CREATE INDEX IF NOT EXISTS idx_tags_category ON tags(category);
 
 		CREATE TABLE IF NOT EXISTS comments (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -113,37 +122,69 @@ func (s *AnnotationsStore) migrate() error {
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP
 		);
 	`
-
+	
 	_, err := s.db.Exec(schema)
-	return err
+	if err != nil {
+		return err
+	}
+	
+	// Try to add category column if it doesn't exist (for existing databases)
+	// This will fail if column already exists, which we ignore
+	_, _ = s.db.Exec("ALTER TABLE tags ADD COLUMN category TEXT DEFAULT 'human'")
+	
+	// Update existing tags to have 'human' category if they don't have one
+	_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
+	
+	return nil
 }
 
 // Tag operations
 
 // GetTags returns all tags for an event
-func (s *AnnotationsStore) GetTags(eventID string) ([]string, error) {
-	rows, err := s.db.Query("SELECT tag FROM tags WHERE event_id = ?", eventID)
+func (s *AnnotationsStore) GetTags(eventID string) ([]Tag, error) {
+	rows, err := s.db.Query("SELECT tag, category FROM tags WHERE event_id = ?", eventID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var tags []string
+	var tags []Tag
 	for rows.Next() {
-		var tag string
-		if err := rows.Scan(&tag); err != nil {
+		var tag Tag
+		if err := rows.Scan(&tag.Name, &tag.Category); err != nil {
 			return nil, err
+		}
+		// Default to "human" if category is empty
+		if tag.Category == "" {
+			tag.Category = "human"
 		}
 		tags = append(tags, tag)
 	}
 	return tags, rows.Err()
 }
 
-// AddTag adds a tag to an event
-func (s *AnnotationsStore) AddTag(eventID, tag string) error {
+// GetTagNames returns just the tag names for an event (backward compatibility)
+func (s *AnnotationsStore) GetTagNames(eventID string) ([]string, error) {
+	tags, err := s.GetTags(eventID)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(tags))
+	for i, tag := range tags {
+		names[i] = tag.Name
+	}
+	return names, nil
+}
+
+// AddTag adds a tag to an event with optional category
+func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
+	// Default to "human" if category is empty
+	if category == "" {
+		category = "human"
+	}
 	_, err := s.db.Exec(
-		"INSERT OR IGNORE INTO tags (event_id, tag) VALUES (?, ?)",
-		eventID, tag,
+		"INSERT OR REPLACE INTO tags (event_id, tag, category) VALUES (?, ?, ?)",
+		eventID, tag, category,
 	)
 	return err
 }

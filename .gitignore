@@ -217,6 +217,8 @@ references/reference-library/top_keys.sample.txt
 
 # THOR Lens Runtime
 cases/
+config/
+logs/
 thorlens
 
 # Node.js / Frontend

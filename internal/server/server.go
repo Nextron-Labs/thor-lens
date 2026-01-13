@@ -18,11 +18,12 @@ var staticFS embed.FS
 
 // Config holds server configuration
 type Config struct {
-	CaseDir  string
-	Port     int
-	WebDir   string // Optional: path to web/dist for development
-	MCPStdio bool   // Enable MCP over stdio
-	MCPPort  int    // MCP SSE port (-1=default same as HTTP, 0=disabled, N=specific port)
+	CaseDir     string
+	Port        int
+	WebDir      string // Optional: path to web/dist for development
+	MCPStdio    bool   // Enable MCP over stdio
+	MCPPort     int    // MCP SSE port (-1=default same as HTTP, 0=disabled, N=specific port)
+	ScenarioDir string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
 }
 
 // Run starts the HTTP server
@@ -46,8 +47,26 @@ func Run(cfg Config) error {
 		return mcp.RunStdio(queryEngine, annotations, cfg.CaseDir)
 	}
 
+	// Initialize agent service
+	agentService, err := NewAgentService(cfg.CaseDir, cfg.ScenarioDir)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to initialize agent service (agents will not be available)")
+		agentService = nil
+	} else {
+		defer agentService.Close()
+		
+		// Set MCP server URL for agent workers to use
+		mcpPort := cfg.Port
+		if cfg.MCPPort > 0 {
+			mcpPort = cfg.MCPPort
+		}
+		mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
+		agentService.SetMCPServerURL(mcpURL)
+		log.Debug().Str("mcp_url", mcpURL).Msg("Agent service configured with MCP URL")
+	}
+
 	// Create API handlers
-	api := NewAPIHandler(queryEngine, annotations, cfg.CaseDir)
+	api := NewAPIHandler(queryEngine, annotations, cfg.CaseDir, agentService)
 
 	// Setup routes
 	mux := http.NewServeMux()
@@ -89,6 +108,26 @@ func Run(cfg Config) error {
 	mux.HandleFunc("GET /api/exclusion-filters", api.HandleGetExclusionFilters)
 	mux.HandleFunc("POST /api/exclusion-filters", api.HandleAddExclusionFilter)
 	mux.HandleFunc("DELETE /api/exclusion-filters/{id}", api.HandleRemoveExclusionFilter)
+
+	// Agent routes (if agent service is available)
+	if agentService != nil {
+		mux.HandleFunc("GET /api/agents/runs", api.HandleListAgentRuns)
+		mux.HandleFunc("GET /api/agents/runs/{run_id}", api.HandleGetAgentRun)
+		mux.HandleFunc("POST /api/agents/runs", api.HandleStartAgentRun)
+		mux.HandleFunc("POST /api/agents/runs/all", api.HandleStartAllScenarios)
+		mux.HandleFunc("POST /api/agents/runs/batch", api.HandleStartBatchAgentRuns)
+		mux.HandleFunc("POST /api/agents/runs/{run_id}/stop", api.HandleStopAgentRun)
+		mux.HandleFunc("POST /api/agents/runs/{run_id}/pause", api.HandlePauseAgentRun)
+		mux.HandleFunc("POST /api/agents/runs/{run_id}/resume", api.HandleResumeAgentRun)
+		mux.HandleFunc("GET /api/agents/runs/{run_id}/steps", api.HandleGetAgentRunSteps)
+		mux.HandleFunc("GET /api/agents/runs/{run_id}/stats", api.HandleGetAgentRunStats)
+		mux.HandleFunc("GET /api/agents/runs/{run_id}/thinking", api.HandleGetAgentThinking)
+		mux.HandleFunc("GET /api/agents/runs/{run_id}/progress", api.HandleGetAgentProgress)
+		mux.HandleFunc("GET /api/agents/config", api.HandleGetAgentConfig)
+		mux.HandleFunc("POST /api/agents/config", api.HandleSaveAgentConfig)
+		mux.HandleFunc("GET /api/agents/scenarios", api.HandleListScenarios)
+		log.Info().Msg("Agent API endpoints enabled")
+	}
 
 	// MCP SSE routes (if enabled)
 	// MCPPort semantics: -1=default (same port), 0=disabled, >0=specific port

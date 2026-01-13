@@ -27,23 +27,25 @@ func splitTrimmed(s, sep string) []string {
 
 // APIHandler handles all API requests
 type APIHandler struct {
-	query       *storage.DuckDBEngine
-	annotations *storage.AnnotationsStore
-	caseDir     string
-	meta        *timeline.CaseMeta
+	query        *storage.DuckDBEngine
+	annotations  *storage.AnnotationsStore
+	caseDir      string
+	meta         *timeline.CaseMeta
+	agentService *AgentService // May be nil if agents not available
 }
 
 // NewAPIHandler creates a new API handler
-func NewAPIHandler(query *storage.DuckDBEngine, annotations *storage.AnnotationsStore, caseDir string) *APIHandler {
+func NewAPIHandler(query *storage.DuckDBEngine, annotations *storage.AnnotationsStore, caseDir string, agentService *AgentService) *APIHandler {
 	meta, err := timeline.LoadCaseMeta(caseDir)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to load case metadata")
 	}
 	return &APIHandler{
-		query:       query,
-		annotations: annotations,
-		caseDir:     caseDir,
-		meta:        meta,
+		query:        query,
+		annotations:  annotations,
+		caseDir:      caseDir,
+		meta:         meta,
+		agentService: agentService,
 	}
 }
 
@@ -323,7 +325,12 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	// Merge with annotations
 	for i := range result.Events {
 		annotations, _ := h.annotations.GetEventAnnotations(result.Events[i].EventID)
-		result.Events[i].Tags = annotations.Tags
+		// Convert []Tag to []string for backward compatibility
+		tagNames := make([]string, len(annotations.Tags))
+		for j, tag := range annotations.Tags {
+			tagNames[j] = tag.Name
+		}
+		result.Events[i].Tags = tagNames
 		result.Events[i].Bookmarked = annotations.Bookmarked
 		result.Events[i].CommentCount = annotations.CommentCount
 	}
@@ -362,7 +369,12 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 
 	// Merge with annotations
 	annotations, _ := h.annotations.GetEventAnnotations(eventID)
-	event.Tags = annotations.Tags
+	// Convert []Tag to []string for backward compatibility
+	tagNames := make([]string, len(annotations.Tags))
+	for i, tag := range annotations.Tags {
+		tagNames[i] = tag.Name
+	}
+	event.Tags = tagNames
 	event.Bookmarked = annotations.Bookmarked
 	event.Comments, _ = h.annotations.GetComments(eventID)
 
@@ -377,19 +389,25 @@ func (h *APIHandler) HandleGetTags(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Return tags with categories
 	writeJSON(w, tags)
 }
 
 func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
 	var req struct {
-		Tag string `json:"tag"`
+		Tag      string `json:"tag"`
+		Category string `json:"category,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if err := h.annotations.AddTag(eventID, req.Tag); err != nil {
+	category := req.Category
+	if category == "" {
+		category = "human"
+	}
+	if err := h.annotations.AddTag(eventID, req.Tag, category); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

@@ -1,10 +1,12 @@
-import { Group, Title, Text, ActionIcon, Badge } from '@mantine/core';
-import { IconSearch, IconSettings } from '@tabler/icons-react';
+import { Group, Title, Text, ActionIcon, Badge, Button } from '@mantine/core';
+import { IconSearch, IconSettings, IconRobot } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 
 interface HeaderProps {
   meta: CaseMeta | null;
   onSettingsClick: () => void;
+  onNavigateAgents?: () => void;
+  currentView?: 'timeline' | 'agents';
 }
 
 function formatDateRange(from: string, to: string): string {
@@ -14,7 +16,7 @@ function formatDateRange(from: string, to: string): string {
   return `${f.toLocaleDateString()} - ${t.toLocaleDateString()}`;
 }
 
-export function Header({ meta, onSettingsClick }: HeaderProps) {
+export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }: HeaderProps) {
   return (
     <Group
       h={42}
@@ -40,10 +42,22 @@ export function Header({ meta, onSettingsClick }: HeaderProps) {
           </Badge>
         </Group>
         
-        {meta?.min_ts && meta?.max_ts && (
+        {meta?.min_ts && meta?.max_ts && currentView === 'timeline' && (
           <Text size="xs" c="dimmed">
             {formatDateRange(meta.min_ts, meta.max_ts)}
           </Text>
+        )}
+
+        {onNavigateAgents && (
+          <Button
+            variant={currentView === 'agents' ? 'filled' : 'subtle'}
+            color={currentView === 'agents' ? 'forensicBlue' : 'gray'}
+            size="xs"
+            leftSection={<IconRobot size={14} />}
+            onClick={onNavigateAgents}
+          >
+            Agents
+          </Button>
         )}
 
         <ActionIcon 

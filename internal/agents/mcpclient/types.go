@@ -1,0 +1,56 @@
+package mcpclient
+
+import "time"
+
+// Event represents a forensic event from the MCP server
+type Event struct {
+	EventID    string    `json:"event_id"`
+	Timestamp  time.Time `json:"ts"`
+	ObjectType string    `json:"object_type"`
+	ObjectID   string    `json:"object_id"`
+	TimeKind   string    `json:"time_kind"`
+	Title      string    `json:"title"`
+	Entity     string    `json:"entity"`
+	Score      int       `json:"score"`
+	Tags       []Tag     `json:"tags,omitempty"`
+	Bookmarked bool      `json:"bookmarked,omitempty"`
+	Comments   []Comment `json:"comments,omitempty"`
+	RawObject  string    `json:"raw_object,omitempty"`  // JSON string from storage
+	RawReasons string    `json:"raw_reasons,omitempty"` // JSON string from storage
+}
+
+// Tag represents a tag with category
+type Tag struct {
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+// Comment represents a comment on an event
+type Comment struct {
+	ID        int       `json:"id"`
+	Comment   string    `json:"comment"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// CaseInfo represents information about the current case
+type CaseInfo struct {
+	CaseName         string            `json:"case_name"`
+	SourceFile       string            `json:"source_file"`
+	ImportTime       time.Time         `json:"import_time"`
+	ToolVersion      string            `json:"tool_version"`
+	InputLines       int               `json:"input_lines"`
+	TimelineRows     int               `json:"timeline_rows"`
+	MinTimestamp     time.Time         `json:"min_ts"`
+	MaxTimestamp     time.Time         `json:"max_ts"`
+	ObjectTypeCounts map[string]int    `json:"object_type_counts"`
+}
+
+// SearchParams defines parameters for searching events
+type SearchParams struct {
+	Query      string `json:"query,omitempty"`
+	MinScore   int    `json:"min_score,omitempty"`
+	ObjectType string `json:"object_type,omitempty"`
+	TimeFrom   string `json:"time_from,omitempty"`
+	TimeTo     string `json:"time_to,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+}

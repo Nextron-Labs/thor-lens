@@ -26,6 +26,7 @@ func (h *Handler) registerTagTools() {
 		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add (e.g., 'suspicious', 'ioc', 'reviewed')")),
+		mcp.WithString("category", mcp.Description("Tag category (e.g., 'human', 'agent:scenario-id'). Default: 'human'")),
 	), h.handleAddTag)
 
 	// remove_tag - Remove a tag from an event
@@ -48,6 +49,7 @@ func (h *Handler) registerTagTools() {
 		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request."),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add")),
+		mcp.WithString("category", mcp.Description("Tag category (e.g., 'human', 'agent:scenario-id'). Default: 'human'")),
 	), h.handleBulkAddTag)
 }
 
@@ -97,7 +99,7 @@ func (h *Handler) handleGetEventTags(ctx context.Context, request mcp.CallToolRe
 	}
 
 	if tags == nil {
-		tags = []string{}
+		tags = []storage.Tag{}
 	}
 
 	return toolResult(map[string]interface{}{
@@ -118,7 +120,12 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		return toolError("tag is required"), nil
 	}
 
-	err := h.annotations.AddTag(eventID, tag)
+	category := mcp.ParseString(request, "category", "human")
+	if category == "" {
+		category = "human"
+	}
+
+	err := h.annotations.AddTag(eventID, tag, category)
 	if err != nil {
 		return toolError("Failed to add tag", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -127,7 +134,8 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		"success":  true,
 		"event_id": eventID,
 		"tag":      tag,
-		"message":  fmt.Sprintf("Tag '%s' added to event %s", tag, eventID),
+		"category": category,
+		"message":  fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID),
 	}), nil
 }
 
@@ -234,11 +242,16 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 		return toolError("tag is required"), nil
 	}
 
+	category := mcp.ParseString(request, "category", "human")
+	if category == "" {
+		category = "human"
+	}
+
 	successCount := 0
 	failedIDs := make([]string, 0)
 
 	for _, eventID := range eventIDs {
-		err := h.annotations.AddTag(eventID, tag)
+		err := h.annotations.AddTag(eventID, tag, category)
 		if err != nil {
 			failedIDs = append(failedIDs, eventID)
 		} else {

@@ -78,18 +78,18 @@ func clampLimit(limit, maxLimit int) int {
 
 // EventResponse represents an event in API responses (simplified for list views)
 type EventResponse struct {
-	EventID      string    `json:"event_id"`
-	ObjectID     string    `json:"object_id"`
-	Ts           time.Time `json:"ts"`
-	TsPrecision  string    `json:"ts_precision"`
-	TimeKind     string    `json:"time_kind"`
-	ObjectType   string    `json:"object_type"`
-	Title        string    `json:"title"`
-	Entity       string    `json:"entity"`
-	Score        float64   `json:"score"`
-	Tags         []string  `json:"tags,omitempty"`
-	Bookmarked   bool      `json:"bookmarked,omitempty"`
-	CommentCount int       `json:"comment_count,omitempty"`
+	EventID      string         `json:"event_id"`
+	ObjectID     string         `json:"object_id"`
+	Ts           time.Time      `json:"ts"`
+	TsPrecision  string         `json:"ts_precision"`
+	TimeKind     string         `json:"time_kind"`
+	ObjectType   string         `json:"object_type"`
+	Title        string         `json:"title"`
+	Entity       string         `json:"entity"`
+	Score        float64        `json:"score"`
+	Tags         []storage.Tag  `json:"tags,omitempty"` // Changed to Tag struct to include category
+	Bookmarked   bool           `json:"bookmarked,omitempty"`
+	CommentCount int            `json:"comment_count,omitempty"`
 }
 
 // EventDetailResponse represents a full event detail
@@ -102,7 +102,15 @@ type EventDetailResponse struct {
 }
 
 // toEventResponse converts a storage.EventRow to an EventResponse
+// Note: Tags in EventResponse will have full category info, but EventRow.Tags is []string for backward compatibility
 func toEventResponse(row *storage.EventRow) EventResponse {
+	// For now, convert []string to []Tag with default "human" category
+	// In the future, we could store full Tag structs in EventRow
+	tags := make([]storage.Tag, len(row.Tags))
+	for i, tagName := range row.Tags {
+		tags[i] = storage.Tag{Name: tagName, Category: "human"}
+	}
+	
 	return EventResponse{
 		EventID:      row.EventID,
 		ObjectID:     row.ObjectID,
@@ -113,7 +121,25 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 		Title:        row.Title,
 		Entity:       row.Entity,
 		Score:        row.Score,
-		Tags:         row.Tags,
+		Tags:         tags,
+		Bookmarked:   row.Bookmarked,
+		CommentCount: row.CommentCount,
+	}
+}
+
+// toEventResponseWithTags converts a storage.EventRow to an EventResponse with full tag details
+func toEventResponseWithTags(row *storage.EventRow, tags []storage.Tag) EventResponse {
+	return EventResponse{
+		EventID:      row.EventID,
+		ObjectID:     row.ObjectID,
+		Ts:           row.Ts,
+		TsPrecision:  row.TsPrecision,
+		TimeKind:     row.TimeKind,
+		ObjectType:   row.ObjectType,
+		Title:        row.Title,
+		Entity:       row.Entity,
+		Score:        row.Score,
+		Tags:         tags,
 		Bookmarked:   row.Bookmarked,
 		CommentCount: row.CommentCount,
 	}
@@ -136,9 +162,20 @@ func (h *Handler) enrichWithAnnotations(event *storage.EventRow) {
 	if err != nil {
 		return
 	}
-	event.Tags = annotations.Tags
+	// Convert []Tag to []string for EventRow (backward compatibility)
+	// The full Tag structs will be available in EventResponse
+	tagNames := make([]string, len(annotations.Tags))
+	for i, tag := range annotations.Tags {
+		tagNames[i] = tag.Name
+	}
+	event.Tags = tagNames
 	event.Bookmarked = annotations.Bookmarked
 	event.CommentCount = annotations.CommentCount
+}
+
+// enrichWithTagDetails adds full tag details (with categories) to an event response
+func enrichWithTagDetails(event *EventResponse, annotations *storage.EventAnnotations) {
+	event.Tags = annotations.Tags
 }
 
 // enrichWithComments adds full comment data to an event

@@ -1,0 +1,261 @@
+import { useState, useEffect, useCallback } from 'react';
+import {
+  Box,
+  Group,
+  Button,
+  Text,
+  SimpleGrid,
+  Badge,
+  Tabs,
+  ScrollArea,
+} from '@mantine/core';
+import { IconPlayerPlay, IconSettings, IconRefresh } from '@tabler/icons-react';
+import { AgentRunCard } from './AgentRunCard';
+import { AgentConfigModal } from './AgentConfigModal';
+import { AgentTaskModal } from './AgentTaskModal';
+import { listAgentRuns, getAgentRun } from '../api/agents';
+import type { AgentRun } from '../api/types';
+
+export function AgentManagementPage() {
+  const [runs, setRuns] = useState<AgentRun[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [taskModalOpen, setTaskModalOpen] = useState(false);
+
+  const loadRuns = useCallback(async () => {
+    try {
+      const data = await listAgentRuns();
+      // Enrich runs with full details
+      const enriched = await Promise.all(
+        data.map(async (run) => {
+          if (run.status === 'running' || run.status === 'pending') {
+            try {
+              return await getAgentRun(run.run_id);
+            } catch {
+              return run;
+            }
+          }
+          return run;
+        })
+      );
+      setRuns(enriched);
+    } catch (err) {
+      console.error('Failed to load agent runs:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadRuns();
+  }, [loadRuns]);
+
+  // Auto-refresh for active runs
+  useEffect(() => {
+    const hasActiveRuns = runs.some((r) => r.status === 'running' || r.status === 'pending');
+    if (!hasActiveRuns) return;
+
+    const interval = setInterval(() => {
+      loadRuns();
+    }, 3000); // Poll every 3 seconds
+
+    return () => clearInterval(interval);
+  }, [runs, loadRuns]);
+
+  const activeRuns = runs.filter((r) => r.status === 'running' || r.status === 'pending');
+  const completedRuns = runs.filter((r) => r.status === 'completed' || r.status === 'failed' || r.status === 'cancelled');
+
+  const stats = {
+    active: activeRuns.length,
+    completed: completedRuns.filter((r) => r.status === 'completed').length,
+    failed: completedRuns.filter((r) => r.status === 'failed').length,
+    totalTags: runs.reduce((sum, r) => sum + (r.stats?.tags_applied || 0), 0),
+    totalComments: runs.reduce((sum, r) => sum + (r.stats?.comments_added || 0), 0),
+  };
+
+  return (
+    <Box style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--mantine-color-dark-8)', minHeight: 0, overflow: 'hidden' }}>
+      {/* Header */}
+      <Box
+        p="md"
+        style={{
+          background: 'var(--mantine-color-dark-7)',
+          borderBottom: '1px solid var(--mantine-color-dark-5)',
+        }}
+      >
+        <Group justify="space-between" align="center">
+          <Box>
+            <Text size="lg" fw={600} mb={4}>
+              Agent Management
+            </Text>
+            <Group gap="md" mt="xs">
+              <Group gap="xs">
+                <Badge color="forensicBlue" variant="light">
+                  {stats.active} Active
+                </Badge>
+                <Badge color="forensicGreen" variant="light">
+                  {stats.completed} Completed
+                </Badge>
+                {stats.failed > 0 && (
+                  <Badge color="forensicRed" variant="light">
+                    {stats.failed} Failed
+                  </Badge>
+                )}
+              </Group>
+              <Text size="xs" c="dimmed">
+                {stats.totalTags} tags, {stats.totalComments} comments applied
+              </Text>
+            </Group>
+          </Box>
+          <Group gap="xs">
+            <Button
+              leftSection={<IconRefresh size={16} />}
+              variant="subtle"
+              color="gray"
+              size="sm"
+              onClick={loadRuns}
+              loading={loading}
+            >
+              Refresh
+            </Button>
+            <Button
+              leftSection={<IconSettings size={16} />}
+              variant="subtle"
+              color="gray"
+              size="sm"
+              onClick={() => setConfigModalOpen(true)}
+            >
+              Configure LLM
+            </Button>
+            <Button
+              leftSection={<IconPlayerPlay size={16} />}
+              color="forensicBlue"
+              size="sm"
+              onClick={() => setTaskModalOpen(true)}
+            >
+              Start Agent
+            </Button>
+          </Group>
+        </Group>
+      </Box>
+
+      {/* Main content */}
+      <Box style={{ flex: 1, overflow: 'hidden' }}>
+        <Tabs
+          defaultValue="active"
+          styles={{
+            root: { height: '100%', display: 'flex', flexDirection: 'column' },
+            panel: { flex: 1, overflow: 'hidden' },
+          }}
+        >
+          <Box px="md" pt="md" style={{ borderBottom: '1px solid var(--mantine-color-dark-5)' }}>
+            <Tabs.List>
+              <Tabs.Tab value="active" rightSection={<Badge size="xs" variant="filled">{activeRuns.length}</Badge>}>
+                Active
+              </Tabs.Tab>
+              <Tabs.Tab value="completed" rightSection={<Badge size="xs" variant="filled">{completedRuns.length}</Badge>}>
+                Completed
+              </Tabs.Tab>
+              <Tabs.Tab value="all">
+                All
+              </Tabs.Tab>
+            </Tabs.List>
+          </Box>
+
+          <Tabs.Panel value="active">
+            <ScrollArea h="100%" p="md">
+              {activeRuns.length === 0 ? (
+                <Box
+                  p="xl"
+                  style={{
+                    background: 'var(--mantine-color-dark-7)',
+                    borderRadius: 'var(--mantine-radius-md)',
+                    textAlign: 'center',
+                  }}
+                >
+                  <Text size="sm" c="dimmed">
+                    No active agents
+                  </Text>
+                  <Text size="xs" c="dimmed" mt="xs">
+                    Click "Start Agent" to begin a new execution
+                  </Text>
+                </Box>
+              ) : (
+                <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+                  {activeRuns.map((run) => (
+                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} />
+                  ))}
+                </SimpleGrid>
+              )}
+            </ScrollArea>
+          </Tabs.Panel>
+
+          <Tabs.Panel value="completed">
+            <ScrollArea h="100%" p="md">
+              {completedRuns.length === 0 ? (
+                <Box
+                  p="xl"
+                  style={{
+                    background: 'var(--mantine-color-dark-7)',
+                    borderRadius: 'var(--mantine-radius-md)',
+                    textAlign: 'center',
+                  }}
+                >
+                  <Text size="sm" c="dimmed">
+                    No completed runs
+                  </Text>
+                </Box>
+              ) : (
+                <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+                  {completedRuns.map((run) => (
+                    <AgentRunCard key={run.run_id} run={run} />
+                  ))}
+                </SimpleGrid>
+              )}
+            </ScrollArea>
+          </Tabs.Panel>
+
+          <Tabs.Panel value="all">
+            <ScrollArea h="100%" p="md">
+              {runs.length === 0 ? (
+                <Box
+                  p="xl"
+                  style={{
+                    background: 'var(--mantine-color-dark-7)',
+                    borderRadius: 'var(--mantine-radius-md)',
+                    textAlign: 'center',
+                  }}
+                >
+                  <Text size="sm" c="dimmed">
+                    No agent runs
+                  </Text>
+                </Box>
+              ) : (
+                <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+                  {runs.map((run) => (
+                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} />
+                  ))}
+                </SimpleGrid>
+              )}
+            </ScrollArea>
+          </Tabs.Panel>
+        </Tabs>
+      </Box>
+
+      {/* Modals */}
+      <AgentConfigModal
+        opened={configModalOpen}
+        onClose={() => setConfigModalOpen(false)}
+        onSave={loadRuns}
+      />
+      <AgentTaskModal
+        opened={taskModalOpen}
+        onClose={() => setTaskModalOpen(false)}
+        onStart={async () => {
+          setTaskModalOpen(false);
+          await loadRuns();
+        }}
+      />
+    </Box>
+  );
+}

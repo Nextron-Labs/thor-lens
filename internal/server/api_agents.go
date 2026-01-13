@@ -1,0 +1,445 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+
+	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
+	"github.com/rs/zerolog/log"
+)
+
+// Agent API handlers
+
+// HandleListAgentRuns lists agent runs
+func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	statusFilter := r.URL.Query().Get("status")
+	limit := 100
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	runs, err := h.agentService.ListRuns(statusFilter, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, runs)
+}
+
+// HandleGetAgentRun gets a single agent run
+func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	run, err := h.agentService.GetRunStatus(runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	// Enrich with steps and stats
+	steps, _ := h.agentService.GetRunSteps(runID)
+	stats, _ := h.agentService.GetRunStats(runID)
+
+	response := map[string]interface{}{
+		"run_id":        run.RunID,
+		"scenario_name": run.ScenarioName,
+		"scenario_path": run.ScenarioPath,
+		"status":        run.Status,
+		"started_at":    run.StartedAt,
+		"dry_run":       run.DryRun,
+		"steps":         steps,
+		"stats":         stats,
+	}
+
+	if run.CompletedAt != nil {
+		response["completed_at"] = run.CompletedAt
+	}
+	if run.ErrorMessage != "" {
+		response["error_message"] = run.ErrorMessage
+	}
+
+	writeJSON(w, response)
+}
+
+// HandleStartAgentRun starts a new agent run
+func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	var req struct {
+		ScenarioPath string                `json:"scenario_path"`
+		DryRun       bool                  `json:"dry_run"`
+		MaxActions   int                   `json:"max_actions,omitempty"`
+		Config       *agentconfig.Config  `json:"config,omitempty"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+
+	if req.ScenarioPath == "" {
+		writeError(w, http.StatusBadRequest, "scenario_path is required")
+		return
+	}
+
+	// Load config if not provided
+	agentConfig := req.Config
+	if agentConfig == nil {
+		var err error
+		agentConfig, err = h.agentService.GetConfig()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
+			return
+		}
+	}
+
+	// Use background context since the agent runs asynchronously after HTTP response
+	runID, err := h.agentService.StartRun(context.Background(), req.ScenarioPath, agentConfig, req.DryRun, req.MaxActions)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]string{"run_id": runID})
+}
+
+// HandleStartAllScenarios starts a single agent that processes all scenarios sequentially
+func (h *APIHandler) HandleStartAllScenarios(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	var req struct {
+		DryRun     bool                  `json:"dry_run"`
+		MaxActions int                   `json:"max_actions,omitempty"`
+		Config     *agentconfig.Config   `json:"config,omitempty"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+
+	// Load config if not provided
+	agentConfig := req.Config
+	if agentConfig == nil {
+		var err error
+		agentConfig, err = h.agentService.GetConfig()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
+			return
+		}
+	}
+
+	// Get scenario directory from agent service
+	// Use background context since the agent runs asynchronously after HTTP response
+	scenarioDir := h.agentService.GetScenarioDir()
+	runID, err := h.agentService.StartAllScenarios(context.Background(), scenarioDir, agentConfig, req.DryRun, req.MaxActions)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]string{"run_id": runID})
+}
+
+// HandleStartBatchAgentRuns starts multiple agent runs in parallel
+func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	var req struct {
+		ScenarioPaths []string              `json:"scenario_paths"`
+		DryRun       bool                  `json:"dry_run"`
+		MaxActions   int                   `json:"max_actions,omitempty"`
+		Config       *agentconfig.Config  `json:"config,omitempty"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+
+	if len(req.ScenarioPaths) == 0 {
+		writeError(w, http.StatusBadRequest, "scenario_paths is required")
+		return
+	}
+
+	// Load config if not provided
+	agentConfig := req.Config
+	if agentConfig == nil {
+		var err error
+		agentConfig, err = h.agentService.GetConfig()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
+			return
+		}
+	}
+
+	// Use background context since agents run asynchronously after HTTP response
+	runIDs, err := h.agentService.StartBatchRuns(context.Background(), req.ScenarioPaths, agentConfig, req.DryRun, req.MaxActions)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]interface{}{"run_ids": runIDs})
+}
+
+// HandleStopAgentRun stops a running agent
+func (h *APIHandler) HandleStopAgentRun(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	if err := h.agentService.StopRun(runID); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+// HandlePauseAgentRun pauses a running agent
+func (h *APIHandler) HandlePauseAgentRun(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	if err := h.agentService.PauseRun(runID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+// HandleResumeAgentRun resumes a paused agent
+func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	if err := h.agentService.ResumeRun(runID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+// HandleGetAgentThinking gets the thinking log for a run
+func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	limit := 50
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	entries, err := h.agentService.GetThinkingLog(runID, limit)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]interface{}{
+		"entries": entries,
+		"count":   len(entries),
+	})
+}
+
+// HandleGetAgentProgress gets the current progress of a run
+func (h *APIHandler) HandleGetAgentProgress(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	progress, err := h.agentService.GetRunProgress(runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	writeJSON(w, progress)
+}
+
+// HandleGetAgentRunSteps gets steps for a run
+func (h *APIHandler) HandleGetAgentRunSteps(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	steps, err := h.agentService.GetRunSteps(runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	writeJSON(w, steps)
+}
+
+// HandleGetAgentRunStats gets statistics for a run
+func (h *APIHandler) HandleGetAgentRunStats(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	stats, err := h.agentService.GetRunStats(runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	writeJSON(w, stats)
+}
+
+// HandleGetAgentConfig gets agent configuration
+func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	cfg, err := h.agentService.GetConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, cfg)
+}
+
+// HandleSaveAgentConfig saves agent configuration
+func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	var cfg agentconfig.Config
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+
+	if err := h.agentService.SaveConfig(&cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+// HandleListScenarios lists available scenarios
+func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request) {
+	log.Debug().Msg("HandleListScenarios called")
+	
+	if h.agentService == nil {
+		log.Error().Msg("Agent service not available")
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	result, err := h.agentService.ListScenarios()
+	if err != nil {
+		log.Error().Err(err).Msg("ListScenarios failed")
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Include scenario directory info and validation errors in response
+	response := map[string]interface{}{
+		"scenarios": result.Scenarios,
+		"directory": result.Directory,
+		"count":     len(result.Scenarios),
+		"errors":    result.Errors,
+	}
+
+	log.Debug().
+		Int("scenarios", len(result.Scenarios)).
+		Int("errors", len(result.Errors)).
+		Str("directory", result.Directory).
+		Msg("Returning scenarios response")
+
+	writeJSON(w, response)
+}

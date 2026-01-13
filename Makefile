@@ -2,7 +2,7 @@
 # ==================
 # Build and development automation
 
-.PHONY: all build build-frontend build-backend install clean dev serve test help
+.PHONY: all build build-frontend build-backend build-agents install clean dev serve test help
 
 # Default target
 all: build
@@ -29,6 +29,12 @@ build-backend:
 	go build -o thorlens ./cmd/thorlens
 	@echo "   Output: thorlens"
 
+# Build agents binary
+build-agents:
+	@echo "🔨 Building agents binary..."
+	go build -o thorlens-agents ./cmd/thorlens-agents
+	@echo "   Output: thorlens-agents"
+
 # Build with version info
 build-release: build-frontend
 	@echo "🔨 Building release binary..."
@@ -37,7 +43,7 @@ build-release: build-frontend
 # Clean build artifacts
 clean:
 	@echo "🧹 Cleaning build artifacts..."
-	rm -f thorlens
+	rm -f thorlens thorlens-agents
 	rm -rf web/dist
 	rm -rf web/node_modules/.vite
 	@echo "   Done!"
@@ -109,6 +115,7 @@ help:
 	@echo "  build          Build frontend and backend"
 	@echo "  build-frontend Build React frontend (npm install + build)"
 	@echo "  build-backend  Build Go backend"
+	@echo "  build-agents   Build agents binary (thorlens-agents)"
 	@echo "  build-release  Build with version info from git"
 	@echo "  rebuild        Quick rebuild after changes"
 	@echo "  install        Install frontend dependencies only"

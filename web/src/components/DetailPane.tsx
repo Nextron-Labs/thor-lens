@@ -6,6 +6,7 @@ import {
   Tabs,
   ActionIcon,
   TextInput,
+  Textarea,
   Button,
   Badge,
   ScrollArea,
@@ -19,7 +20,9 @@ import {
   IconCheck,
   IconStar,
   IconStarFilled,
+  IconMessageCircle,
 } from '@tabler/icons-react';
+import ReactMarkdown from 'react-markdown';
 import type { EventDetail } from '../api/types';
 
 interface DetailPaneProps {
@@ -28,6 +31,7 @@ interface DetailPaneProps {
   onClose: () => void;
   onAddTag: (tag: string) => void;
   onRemoveTag: (tag: string) => void;
+  onAddComment: (comment: string) => void;
   onToggleBookmark: () => void;
 }
 
@@ -122,15 +126,24 @@ export function DetailPane({
   onClose,
   onAddTag,
   onRemoveTag,
+  onAddComment,
   onToggleBookmark,
 }: DetailPaneProps) {
   const [activeTab, setActiveTab] = useState<string | null>('overview');
   const [newTag, setNewTag] = useState('');
+  const [newComment, setNewComment] = useState('');
 
   const handleAddTag = () => {
     if (newTag.trim()) {
       onAddTag(newTag.trim());
       setNewTag('');
+    }
+  };
+
+  const handleAddComment = () => {
+    if (newComment.trim()) {
+      onAddComment(newComment.trim());
+      setNewComment('');
     }
   };
 
@@ -201,6 +214,19 @@ export function DetailPane({
         <Group justify="space-between" pr="xs">
           <Tabs.List>
             <Tabs.Tab value="overview">Overview</Tabs.Tab>
+            <Tabs.Tab 
+              value="comments"
+              leftSection={<IconMessageCircle size={14} />}
+              rightSection={
+                event.comments && event.comments.length > 0 ? (
+                  <Badge size="xs" variant="filled" color="forensicBlue" style={{ minWidth: 18, height: 18, padding: 0 }}>
+                    {event.comments.length}
+                  </Badge>
+                ) : null
+              }
+            >
+              Comments
+            </Tabs.Tab>
             <Tabs.Tab value="json">JSON</Tabs.Tab>
             <Tabs.Tab value="reasons">Reasons</Tabs.Tab>
             <Tabs.Tab value="refs">Refs</Tabs.Tab>
@@ -258,6 +284,164 @@ export function DetailPane({
               <DetailField label="Object ID" value={event.object_id} mono />
             </Stack>
           </ScrollArea>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="comments">
+          <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
+              {event.comments && event.comments.length > 0 ? (
+                <Stack gap="md">
+                  {event.comments.map((comment) => (
+                    <Box
+                      key={comment.id}
+                      p="sm"
+                      style={{
+                        background: 'var(--mantine-color-dark-6)',
+                        borderRadius: 'var(--mantine-radius-sm)',
+                        borderLeft: '3px solid var(--mantine-color-forensicBlue-6)',
+                      }}
+                    >
+                      <Group justify="space-between" mb="xs">
+                        <Text size="xs" c="dimmed" ff="monospace">
+                          #{comment.id}
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          {new Date(comment.created_at).toLocaleString()}
+                        </Text>
+                      </Group>
+                      <Box
+                        style={{
+                          fontSize: 13,
+                          lineHeight: 1.6,
+                          color: 'var(--mantine-color-gray-0)',
+                        }}
+                      >
+                        <ReactMarkdown
+                          components={{
+                            p: ({ children }) => <Text size="sm" mb="xs" style={{ marginTop: 0 }}>{children}</Text>,
+                            h1: ({ children }) => <Text size="lg" fw={700} mb="xs" mt="md">{children}</Text>,
+                            h2: ({ children }) => <Text size="md" fw={600} mb="xs" mt="md">{children}</Text>,
+                            h3: ({ children }) => <Text size="sm" fw={600} mb="xs" mt="md">{children}</Text>,
+                            ul: ({ children }) => <Box component="ul" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
+                            ol: ({ children }) => <Box component="ol" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
+                            li: ({ children }) => <Text component="li" size="sm" mb={2}>{children}</Text>,
+                            code: ({ children }) => (
+                              <Box
+                                component="code"
+                                p="2px 4px"
+                                style={{
+                                  background: 'var(--mantine-color-dark-5)',
+                                  borderRadius: 'var(--mantine-radius-xs)',
+                                  fontSize: 12,
+                                  fontFamily: 'monospace',
+                                }}
+                              >
+                                {children}
+                              </Box>
+                            ),
+                            pre: ({ children }) => (
+                              <Box
+                                component="pre"
+                                p="xs"
+                                mb="xs"
+                                style={{
+                                  background: 'var(--mantine-color-dark-5)',
+                                  borderRadius: 'var(--mantine-radius-xs)',
+                                  overflow: 'auto',
+                                  fontSize: 11,
+                                  fontFamily: 'monospace',
+                                }}
+                              >
+                                {children}
+                              </Box>
+                            ),
+                            blockquote: ({ children }) => (
+                              <Box
+                                pl="sm"
+                                ml="sm"
+                                style={{
+                                  borderLeft: '3px solid var(--mantine-color-forensicBlue-6)',
+                                  fontStyle: 'italic',
+                                }}
+                              >
+                                {children}
+                              </Box>
+                            ),
+                            a: ({ children, href }) => (
+                              <Text
+                                component="a"
+                                href={href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                c="forensicBlue"
+                                style={{ textDecoration: 'underline' }}
+                              >
+                                {children}
+                              </Text>
+                            ),
+                            strong: ({ children }) => <Text component="strong" fw={600}>{children}</Text>,
+                            em: ({ children }) => <Text component="em" fs="italic">{children}</Text>,
+                          }}
+                        >
+                          {comment.comment}
+                        </ReactMarkdown>
+                      </Box>
+                    </Box>
+                  ))}
+                </Stack>
+              ) : (
+                <Box
+                  p="xl"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    minHeight: 200,
+                    color: 'var(--mantine-color-dark-3)',
+                  }}
+                >
+                  <IconMessageCircle size={48} style={{ marginBottom: 16, opacity: 0.3 }} />
+                  <Text size="sm" c="dimmed">
+                    No comments yet
+                  </Text>
+                </Box>
+              )}
+            </ScrollArea>
+            
+            {/* Comment input */}
+            <Box
+              p="sm"
+              style={{
+                borderTop: '1px solid var(--mantine-color-dark-5)',
+                background: 'var(--mantine-color-dark-7)',
+              }}
+            >
+              <Stack gap="xs">
+                <Textarea
+                  placeholder="Add a comment (markdown supported)..."
+                  size="xs"
+                  value={newComment}
+                  onChange={(e) => setNewComment(e.target.value)}
+                  minRows={2}
+                  maxRows={6}
+                  autosize
+                  style={{ flex: 1 }}
+                />
+                <Group justify="flex-end">
+                  <Button
+                    size="xs"
+                    variant="filled"
+                    color="forensicBlue"
+                    onClick={handleAddComment}
+                    disabled={!newComment.trim()}
+                  >
+                    Add Comment
+                  </Button>
+                </Group>
+              </Stack>
+            </Box>
+          </Box>
         </Tabs.Panel>
 
         <Tabs.Panel value="json">
