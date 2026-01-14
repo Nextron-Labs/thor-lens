@@ -113,17 +113,17 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       size="xl"
     >
       <Tabs defaultValue="providers">
-        <Tabs.List px="md" pt="md">
+        <Tabs.List px="md" pt="sm">
           <Tabs.Tab value="providers">LLM Providers</Tabs.Tab>
           <Tabs.Tab value="limits">Limits</Tabs.Tab>
           <Tabs.Tab value="safety">Safety</Tabs.Tab>
         </Tabs.List>
 
         <Tabs.Panel value="providers" px="md" pb="md">
-          <Stack gap="md" mt="md">
+          <Stack gap="sm" mt="sm">
             {/* OpenAI */}
-            <Box p="md" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-              <Text fw={600} mb="sm">OpenAI</Text>
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Text fw={600} mb="xs" size="sm">OpenAI</Text>
               <Stack gap="xs">
                 <Switch
                   label="Enable OpenAI"
@@ -170,8 +170,8 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
             </Box>
 
             {/* Anthropic */}
-            <Box p="md" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-              <Text fw={600} mb="sm">Anthropic</Text>
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Text fw={600} mb="xs" size="sm">Anthropic</Text>
               <Stack gap="xs">
                 <Switch
                   label="Enable Anthropic"
@@ -218,8 +218,8 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
             </Box>
 
             {/* Ollama */}
-            <Box p="md" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-              <Text fw={600} mb="sm">Ollama (Local)</Text>
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Text fw={600} mb="xs" size="sm">Ollama (Local)</Text>
               <Stack gap="xs">
                 <Switch
                   label="Enable Ollama"
@@ -264,8 +264,8 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
             </Box>
 
             {/* Gemini */}
-            <Box p="md" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-              <Text fw={600} mb="sm">Gemini</Text>
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Text fw={600} mb="xs" size="sm">Gemini</Text>
               <Stack gap="xs">
                 <Switch
                   label="Enable Gemini"
@@ -314,7 +314,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
         </Tabs.Panel>
 
         <Tabs.Panel value="limits" px="md" pb="md">
-          <Stack gap="md" mt="md">
+          <Stack gap="sm" mt="sm">
             <NumberInput
               label="Max Events Per Step"
               value={config.default_limits.max_events_per_step}
@@ -358,7 +358,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
         </Tabs.Panel>
 
         <Tabs.Panel value="safety" px="md" pb="md">
-          <Stack gap="md" mt="md">
+          <Stack gap="sm" mt="sm">
             <Switch
               label="Require --allow-cloud flag for cloud providers"
               checked={config.safety.require_cloud_explicit}
@@ -372,7 +372,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 })
               }
             />
-            <Text size="sm" fw={600} mt="md">Redaction Settings</Text>
+            <Text size="sm" fw={600} mt="sm">Redaction Settings</Text>
             <Switch
               label="Strip hostnames"
               checked={config.safety.redaction.strip_hostnames}
@@ -441,7 +441,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
         </Tabs.Panel>
       </Tabs>
 
-      <Group justify="flex-end" p="md" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
+      <Group justify="flex-end" p="sm" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
         <Button variant="subtle" color="gray" onClick={onClose}>
           Cancel
         </Button>

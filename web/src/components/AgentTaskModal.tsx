@@ -137,7 +137,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
 
   const scenarioOptions = scenarios.map((s) => ({
     value: s.path,
-    label: `${s.name} (${s.steps} steps)`,
+    label: s.name,
   }));
 
   return (

@@ -152,6 +152,108 @@ That's it! You should see the THOR Lens interface with your timeline data.
 
 ![Screenshot 1](images/thor-lens-front-page.png)
 
+## Agentic Workflows (Agents)
+
+THOR Lens includes an autonomous agent system that can analyze forensic timelines using LLMs. Agents process user-defined scenarios (YAML files) to automatically tag, comment, and bookmark findings.
+
+### Overview
+
+Agents use LLMs to:
+- **Analyze events** - Understand context and severity of forensic events
+- **Make decisions** - Determine which events need attention
+- **Annotate findings** - Tag suspicious items, add explanatory comments, and bookmark important events
+- **Adapt dynamically** - Create investigation plans based on mission descriptions and adjust as they discover new information
+
+![Agent Management Interface](images/llm-agents-1.png)
+
+### Key Features
+
+- **Scenario-based workflows** - Define investigation goals in YAML files
+- **Multiple LLM providers** - Support for OpenAI, Anthropic, Ollama (local), and Gemini
+- **Real-time monitoring** - Watch agents work in the web UI with live thinking logs
+- **Pattern detection** - Automatically skip repetitive events to avoid noise
+- **Goal-driven** - Agents work towards specific investigation goals and can conclude when objectives are met
+- **Markdown comments** - Agents can add detailed markdown-formatted comments explaining their findings
+
+![Agent Configuration](images/llm-agents-2.png)
+
+### Using Agents
+
+1. **Configure LLM Settings** - Click "Configure LLM" in the Agents page to set up your preferred provider (API keys, models, etc.)
+
+2. **Start an Agent** - Click "Start Agent" and select:
+   - A scenario to run
+   - Execution mode (single agent/single scenario, single agent/all scenarios, or multiple agents)
+
+3. **Monitor Progress** - Watch agents work in real-time:
+   - See thinking logs showing the agent's reasoning
+   - Track todo progress (processed, pending, skipped)
+   - View statistics (events analyzed, tags applied, comments added)
+
+4. **Review Results** - After completion, review:
+   - Tags applied to events
+   - Comments explaining findings
+   - Bookmarks on important events
+
+![Agent Run Details](images/llm-agents-3.png)
+
+### Scenario Format
+
+Scenarios are YAML files that define investigation missions. They can be placed in `./scenarios/` (supports subfolders). Example:
+
+```yaml
+name: Top score neighborhood triage
+description: >
+  Identify and analyze high-scoring events and their temporal context.
+
+goals:
+  - id: find-high-score
+    description: "Identify events with detection scores >= 70"
+    success_criteria: "All high-score events have been reviewed"
+
+limits:
+  max_events_per_step: 50
+  max_total_actions: 200
+  max_runtime: 30m
+
+mission: |
+  Goal: Find and analyze events with high detection scores (>= 70).
+  
+  What to do:
+    1) Query for events with score >= 70
+    2) For each high-score event, get surrounding context (events within 5 minutes)
+    3) Analyze the event and its context to understand the activity
+    4) Tag suspicious items, add comments explaining findings, bookmark critical events
+    5) Look for related events (same entity, same time window)
+```
+
+### Agent Capabilities
+
+- **Dynamic planning** - Agents create their own investigation steps based on mission descriptions
+- **Context awareness** - Agents retrieve surrounding events to understand activity chains
+- **Pattern recognition** - Automatically detect and skip repetitive patterns
+- **Goal evaluation** - Agents check progress against goals and can conclude when objectives are met
+- **Conservative annotation** - Only tags/comments events with clear justification
+
+### CLI Usage
+
+You can also run agents from the command line:
+
+```bash
+# Validate a scenario
+./thorlens-agents validate --scenario ./scenarios/built-in/top-score-neighborhood.yaml
+
+# Run a scenario with debug logging
+./thorlens-agents run --scenario ./scenarios/built-in/top-score-neighborhood.yaml --debug
+
+# List available scenarios
+./thorlens-agents list
+```
+
+For more details, see:
+- [Agent Configuration Guide](docs/agents/config.md)
+- [Scenario Format Documentation](docs/agents/scenarios.md)
+
 ## Keyboard Shortcuts
 
 | Key | Action |
@@ -227,8 +329,6 @@ Query Phase
 - **Brush selection** - Click and drag to filter to a time range
 - **Quick presets** - 2 days, 7 days, 30 days, 3 months, All
 
----
-
 ## API Endpoints
 
 ### Event Queries (DuckDB over Parquet)
@@ -251,8 +351,6 @@ Query Phase
 | `PUT/DELETE /api/event/:id/bookmark` | Toggle bookmark |
 | `GET/POST /api/selections` | Named event sets |
 | `GET/POST/DELETE /api/exclusion-filters` | Manage exclusion filters |
-
----
 
 ## Development
 
@@ -300,8 +398,6 @@ npm run build
 # Type check
 npm run build  # tsc is run as part of build
 ```
-
----
 
 ## MCP Server
 
@@ -420,8 +516,6 @@ HTTP transport allows you to switch cases without restarting Claude Code:
 - Check that the case directory contains `meta.json` and an `events/` subdirectory
 - Verify the MCP server is running by checking Claude Code's debug logs
 
----
-
 ## Event ID Stability
 
 Every timeline event has a deterministic `event_id` derived from:
@@ -433,8 +527,6 @@ sha256(case_name|object_id|object_type|time_kind|timestamp)[:16]
 This ensures:
 - Same input → same ID (annotations survive re-import)
 - 16 hex chars = 64 bits (sufficient for millions of events)
-
----
 
 ## Object Type Registry
 
@@ -458,16 +550,12 @@ Each type has a handler that extracts:
 - Title (short display name)
 - Entity (primary identifier like path or PID)
 
----
-
 ## Performance
 
 Tested on 309 MB audit trail (200,751 records):
 - Import: ~4 seconds (4 workers)
 - Timeline rows: 575,950 (2.87x expansion from multi-timepoint)
 - Parse errors: 0
-
----
 
 ## Troubleshooting
 
@@ -504,8 +592,6 @@ Increase the number of workers:
 ```bash
 ./thorlens import --log audit.jsonl --case mycase --workers 8
 ```
-
----
 
 ## License
 
