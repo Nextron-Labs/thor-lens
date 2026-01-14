@@ -148,7 +148,9 @@ That's it! You should see the THOR Lens interface with your timeline data.
 ./thorlens serve --case ./cases/demo --mcp-stdio
 ```
 
----
+## Screenshots 
+
+![Screenshot 1](images/thor-lens-front-page.png)
 
 ## Keyboard Shortcuts
 
