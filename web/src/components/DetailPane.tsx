@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import {
   Box,
   Group,
@@ -33,6 +33,7 @@ interface DetailPaneProps {
   onRemoveTag: (tag: string) => void;
   onAddComment: (comment: string) => void;
   onToggleBookmark: () => void;
+  onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
 const SUGGESTED_TAGS = [
@@ -47,10 +48,11 @@ const SUGGESTED_TAGS = [
 ];
 
 // Get color for score value (0 = gray, higher = warmer colors)
+// INFO (< 40) = green, NOTICE (40-59) = blue
 function getScoreColor(score: number): string {
   if (score === 0) return 'dark.4';
-  if (score < 30) return 'forensicBlue.4';
-  if (score < 50) return 'forensicGreen.4';
+  if (score < 40) return 'forensicGreen.4';  // INFO level
+  if (score < 60) return 'forensicBlue.4';  // NOTICE level
   if (score < 70) return 'forensicYellow.4';
   if (score < 85) return 'forensicYellow.6';
   return 'forensicRed.5';
@@ -128,10 +130,24 @@ export function DetailPane({
   onRemoveTag,
   onAddComment,
   onToggleBookmark,
+  onOpenContextMenu,
 }: DetailPaneProps) {
   const [activeTab, setActiveTab] = useState<string | null>('overview');
   const [newTag, setNewTag] = useState('');
   const [newComment, setNewComment] = useState('');
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      if (!event || !onOpenContextMenu) return;
+      const target = e.target as HTMLElement;
+      if (target.closest('input, textarea, [contenteditable="true"]')) {
+        return;
+      }
+      e.preventDefault();
+      onOpenContextMenu(event, { x: e.clientX, y: e.clientY });
+    },
+    [event, onOpenContextMenu]
+  );
 
   const handleAddTag = () => {
     if (newTag.trim()) {
@@ -153,6 +169,7 @@ export function DetailPane({
 
   return (
     <Box
+      onContextMenu={handleContextMenu}
       style={{
         display: 'flex',
         flexDirection: 'column',

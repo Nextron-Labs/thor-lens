@@ -1,5 +1,5 @@
 import { Group, Title, Text, ActionIcon, Badge, Button } from '@mantine/core';
-import { IconSearch, IconSettings, IconRobot } from '@tabler/icons-react';
+import { IconSettings, IconRobot } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 
 interface HeaderProps {
@@ -28,7 +28,6 @@ export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }:
       }}
     >
       <Group gap="xs">
-        <IconSearch size={16} style={{ color: 'var(--mantine-color-forensicBlue-4)' }} />
         <Title order={4} c="forensicBlue.4" fw={600}>
           THOR Lens
         </Title>

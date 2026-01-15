@@ -89,6 +89,7 @@ interface SettingsModalProps {
   onClose: () => void;
   onSave: (config: UIConfig) => void;
   onRemoveExclusionFilter: (id: number) => void;
+  onClearAllTags: () => void;
 }
 
 // All keyboard shortcuts for reference
@@ -114,6 +115,7 @@ export function SettingsModal({
   onClose, 
   onSave,
   onRemoveExclusionFilter,
+  onClearAllTags,
 }: SettingsModalProps) {
   const [minDate, setMinDate] = useState<Date | null>(null);
   const [futureDays, setFutureDays] = useState<number | string>(7);
@@ -122,15 +124,35 @@ export function SettingsModal({
   useEffect(() => {
     if (config.timeline_min_date) {
       setMinDate(new Date(config.timeline_min_date));
+    } else {
+      setMinDate(null);
     }
-    setFutureDays(config.timeline_future_days);
+    if (config.timeline_future_days < 0) {
+      setFutureDays('');
+    } else {
+      setFutureDays(config.timeline_future_days);
+    }
   }, [config]);
 
   const handleSave = () => {
     onSave({
-      timeline_min_date: minDate ? minDate.toISOString().slice(0, 10) + 'T00:00:00Z' : '2000-01-01T00:00:00Z',
-      timeline_future_days: typeof futureDays === 'number' ? futureDays : 7,
+      timeline_min_date: minDate ? minDate.toISOString().slice(0, 10) + 'T00:00:00Z' : '',
+      timeline_future_days: typeof futureDays === 'number' ? futureDays : -1,
     });
+  };
+
+  const handleShowAll = () => {
+    setMinDate(null);
+    setFutureDays('');
+  };
+
+  const handleClearAllTags = () => {
+    const confirmed = window.confirm(
+      'Clear all tags for every event? This cannot be undone.'
+    );
+    if (confirmed) {
+      onClearAllTags();
+    }
   };
 
   return (
@@ -250,13 +272,32 @@ export function SettingsModal({
 
             <Divider />
 
-            <Group justify="flex-end" mt="md">
-              <Button variant="subtle" color="gray" onClick={onClose}>
-                Cancel
+            <Box>
+              <Text size="xs" fw={500} mb={4}>
+                Tags
+              </Text>
+              <Text size="xs" c="dimmed" mb="xs">
+                Remove all tags applied to events.
+              </Text>
+              <Button variant="light" color="red" size="xs" onClick={handleClearAllTags}>
+                Clear all tags
               </Button>
-              <Button color="forensicBlue" onClick={handleSave}>
-                Save Settings
+            </Box>
+
+            <Divider />
+
+            <Group justify="space-between" mt="md">
+              <Button variant="light" color="forensicYellow" onClick={handleShowAll}>
+                Show All
               </Button>
+              <Group gap="xs">
+                <Button variant="subtle" color="gray" onClick={onClose}>
+                  Cancel
+                </Button>
+                <Button color="forensicBlue" onClick={handleSave}>
+                  Save Settings
+                </Button>
+              </Group>
             </Group>
           </Stack>
         </Tabs.Panel>

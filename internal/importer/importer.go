@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/NextronSystems/thor-lens/internal/types"
+	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog/log"
 )
 
@@ -303,4 +303,3 @@ func calculateScore(reasonsJSON json.RawMessage) int {
 	// Round to nearest integer
 	return int(math.Round(100 * (1 - product)))
 }
-

@@ -420,11 +420,12 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 	var updatedAt sql.NullString
 
 	err := s.db.QueryRow(
-		"SELECT id, run_id, events_analyzed, tags_applied, comments_added, bookmarks_set, llm_calls, updated_at FROM agent_stats WHERE run_id = ?",
+		"SELECT id, run_id, events_analyzed, tags_applied, comments_added, bookmarks_set, llm_calls, mcp_calls, todos_processed, todos_skipped, updated_at FROM agent_stats WHERE run_id = ?",
 		runID,
 	).Scan(
 		&stats.ID, &stats.RunID, &stats.EventsAnalyzed, &stats.TagsApplied,
-		&stats.CommentsAdded, &stats.BookmarksSet, &stats.LLMCalls, &updatedAt,
+		&stats.CommentsAdded, &stats.BookmarksSet, &stats.LLMCalls, &stats.MCPCalls,
+		&stats.TodosProcessed, &stats.TodosSkipped, &updatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -448,6 +449,16 @@ func (s *StatusStore) AddLog(runID string, stepIndex *int, level, message string
 	)
 	if err != nil {
 		return fmt.Errorf("failed to add log: %w", err)
+	}
+	return nil
+}
+
+// DeleteRun deletes a run and all associated data (steps, stats, logs)
+// Foreign key CASCADE will automatically delete related records
+func (s *StatusStore) DeleteRun(runID string) error {
+	_, err := s.db.Exec("DELETE FROM agent_runs WHERE run_id = ?", runID)
+	if err != nil {
+		return fmt.Errorf("failed to delete run: %w", err)
 	}
 	return nil
 }

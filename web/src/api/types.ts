@@ -83,7 +83,10 @@ export interface EventsFilter {
   minDate?: string;
   maxDate?: string;
   objectType?: string;
+  objectTypes?: string[];
+  objectTypeMode?: 'include' | 'exclude';
   timeKinds?: string[];
+  timeKindMode?: 'include' | 'exclude';
   search?: string;
   tags?: string[];
   tagLogic?: 'or' | 'and';

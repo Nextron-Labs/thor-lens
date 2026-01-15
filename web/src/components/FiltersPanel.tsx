@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip } from '@mantine/core';
+import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton } from '@mantine/core';
 import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
 import type { ExclusionFilter } from '../api/types';
@@ -75,6 +75,17 @@ export function FiltersPanel({
         placeholder="Search... (/)"
         size="xs"
         leftSection={<IconSearch size={14} />}
+        rightSection={
+          filters.search ? (
+            <CloseButton
+              size="xs"
+              onClick={() => {
+                onFiltersChange({ ...filters, search: '' });
+              }}
+              aria-label="Clear search"
+            />
+          ) : null
+        }
         value={filters.search}
         onChange={(e) => onFiltersChange({ ...filters, search: e.target.value })}
         onKeyDown={(e) => e.key === 'Enter' && onSearch()}
@@ -106,6 +117,21 @@ export function FiltersPanel({
               )}
             </Group>
             <Collapse in={typesExpanded}>
+              <Group justify="space-between" align="center" mb="xs">
+                <Text size="xs" c="dimmed" fw={600}>
+                  Mode
+                </Text>
+                <SegmentedControl
+                  value={filters.objectTypeMode}
+                  onChange={(value) => onFiltersChange({ ...filters, objectTypeMode: value as 'include' | 'exclude' })}
+                  data={[
+                    { label: 'Include', value: 'include' },
+                    { label: 'Filter', value: 'exclude' },
+                  ]}
+                  size="xs"
+                  color="forensicBlue"
+                />
+              </Group>
               <Stack gap={4}>
                 {Object.entries(objectTypeCounts).map(([type, count]) => (
                   <Checkbox
@@ -123,6 +149,17 @@ export function FiltersPanel({
                   />
                 ))}
               </Stack>
+              {filters.selectedTypes.length > 0 && (
+                <Button
+                  variant="subtle"
+                  size="xs"
+                  color="gray"
+                  mt="xs"
+                  onClick={() => onFiltersChange({ ...filters, selectedTypes: [] })}
+                >
+                  Clear
+                </Button>
+              )}
             </Collapse>
           </Box>
 
@@ -150,6 +187,21 @@ export function FiltersPanel({
                 )}
               </Group>
               <Collapse in={timeKindsExpanded}>
+              <Group justify="space-between" align="center" mb="xs">
+                <Text size="xs" c="dimmed" fw={600}>
+                  Mode
+                </Text>
+                <SegmentedControl
+                  value={filters.timeKindMode}
+                  onChange={(value) => onFiltersChange({ ...filters, timeKindMode: value as 'include' | 'exclude' })}
+                  data={[
+                    { label: 'Include', value: 'include' },
+                    { label: 'Filter', value: 'exclude' },
+                  ]}
+                  size="xs"
+                  color="forensicBlue"
+                />
+              </Group>
                 <Stack gap={4}>
                   {Object.entries(timeKindCounts).map(([kind, count]) => (
                     <Checkbox

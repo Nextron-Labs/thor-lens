@@ -21,7 +21,7 @@ func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request)
 	}
 
 	statusFilter := r.URL.Query().Get("status")
-	limit := 100
+	limit := 500 // Increased default to show more historical runs
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
 		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
 			limit = parsed
@@ -327,6 +327,27 @@ func (h *APIHandler) HandleGetAgentProgress(w http.ResponseWriter, r *http.Reque
 	}
 
 	writeJSON(w, progress)
+}
+
+// HandleDeleteAgentRun deletes an agent run and all associated data
+func (h *APIHandler) HandleDeleteAgentRun(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+
+	if err := h.agentService.DeleteRun(runID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]string{"status": "deleted"})
 }
 
 // HandleGetAgentRunSteps gets steps for a run

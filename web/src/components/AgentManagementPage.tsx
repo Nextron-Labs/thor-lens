@@ -183,7 +183,7 @@ export function AgentManagementPage() {
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {activeRuns.map((run) => (
-                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} />
+                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} onDelete={loadRuns} />
                   ))}
                 </SimpleGrid>
               )}
@@ -208,7 +208,7 @@ export function AgentManagementPage() {
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {completedRuns.map((run) => (
-                    <AgentRunCard key={run.run_id} run={run} />
+                    <AgentRunCard key={run.run_id} run={run} onDelete={loadRuns} />
                   ))}
                 </SimpleGrid>
               )}
@@ -233,7 +233,7 @@ export function AgentManagementPage() {
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {runs.map((run) => (
-                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} />
+                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} onDelete={loadRuns} />
                   ))}
                 </SimpleGrid>
               )}

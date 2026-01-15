@@ -218,6 +218,12 @@ func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
 	return counts, rows.Err()
 }
 
+// DeleteAllTags removes all tags for all events
+func (s *AnnotationsStore) DeleteAllTags() error {
+	_, err := s.db.Exec("DELETE FROM tags")
+	return err
+}
+
 // Comment operations
 
 // GetComments returns all comments for an event

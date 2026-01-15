@@ -24,7 +24,9 @@ export interface Filters {
   to: string | null;
   search: string;
   selectedTypes: string[];
+  objectTypeMode: 'include' | 'exclude';
   selectedTimeKinds: string[];
+  timeKindMode: 'include' | 'exclude';
   selectedTags: string[];
   tagLogic: 'or' | 'and';
   bookmarked: boolean;
@@ -58,18 +60,22 @@ const DEFAULT_CONFIG: UIConfig = {
   timeline_future_days: 7,
 };
 
-const DEFAULT_FILTERS: Filters = {
+export const DEFAULT_FILTERS: Filters = {
   from: null,
   to: null,
   search: '',
   selectedTypes: [],
+  objectTypeMode: 'include',
   selectedTimeKinds: [],
+  timeKindMode: 'include',
   selectedTags: [],
   tagLogic: 'or',
   bookmarked: false,
   tagged: false,
   minScore: 0,
 };
+
+const OUTLIER_MIN_DATE = '1970-01-01T00:00:00Z';
 
 export function useAppState() {
   const [meta, setMeta] = useState<CaseMeta | null>(null);
@@ -91,8 +97,16 @@ export function useAppState() {
   const [showDetailPanel, setShowDetailPanel] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [bucketSizeOverride, setBucketSizeOverride] = useState<BucketSizeOption>('auto');
-  const [brushSelection, setBrushSelection] = useState<BrushSelection | null>(null);
+  const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
+  const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
   const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
+
+  const setBrushSelection = useCallback((selection: BrushSelection | null) => {
+    setBrushSelectionState(selection);
+    if (!selection) {
+      setForceIncludeOutliers(false);
+    }
+  }, [setForceIncludeOutliers]);
 
   // Calculate bucket size based on date range (when auto)
   const autoBucketSize = useMemo(() => {
@@ -103,7 +117,7 @@ export function useAppState() {
     const durationDays = durationMs / (1000 * 60 * 60 * 24);
     
     if (durationDays <= 1/24) return 'minute'; // 1 hour or less
-    if (durationDays <= 1) return 'hour';
+    if (durationDays < 30) return 'hour';
     if (durationDays <= 90) return 'day';
     if (durationDays <= 365) return 'week';
     return 'month';
@@ -119,6 +133,28 @@ export function useAppState() {
     d.setDate(d.getDate() + uiConfig.timeline_future_days);
     return d.toISOString().slice(0, 19);
   }, [uiConfig.timeline_future_days]);
+
+  const includeOutliers = useMemo(() => {
+    const hasSearch = filters.search.trim().length > 0;
+    const hasTags = filters.selectedTags.length > 0;
+    const hasPinned = filters.bookmarked || filters.tagged;
+    return hasSearch || hasTags || hasPinned || forceIncludeOutliers;
+  }, [filters.search, filters.selectedTags, filters.bookmarked, filters.tagged, forceIncludeOutliers]);
+
+  const effectiveMinDate = useMemo(() => {
+    if (includeOutliers || !uiConfig.timeline_min_date) return undefined;
+    return uiConfig.timeline_min_date;
+  }, [includeOutliers, uiConfig.timeline_min_date]);
+
+  const effectiveMaxDate = useMemo(() => {
+    if (includeOutliers || uiConfig.timeline_future_days < 0) return undefined;
+    return maxDate;
+  }, [includeOutliers, uiConfig.timeline_future_days, maxDate]);
+
+  const bucketMinDate = useMemo(() => {
+    if (includeOutliers || !uiConfig.timeline_min_date) return OUTLIER_MIN_DATE;
+    return uiConfig.timeline_min_date;
+  }, [includeOutliers, uiConfig.timeline_min_date]);
 
   // Load initial data
   useEffect(() => {
@@ -148,13 +184,13 @@ export function useAppState() {
         filters.from || undefined,
         filters.to || undefined,
         bucketSize,
-        uiConfig.timeline_min_date
+        bucketMinDate
       );
       setBuckets(data || []);
     } catch (err) {
       console.error('Failed to load buckets:', err);
     }
-  }, [filters.from, filters.to, bucketSize, uiConfig.timeline_min_date]);
+  }, [filters.from, filters.to, bucketSize, bucketMinDate]);
 
   // Load score buckets
   const loadScoreBuckets = useCallback(async () => {
@@ -163,13 +199,13 @@ export function useAppState() {
         filters.from || undefined,
         filters.to || undefined,
         bucketSize,
-        uiConfig.timeline_min_date
+        bucketMinDate
       );
       setScoreBuckets(data || []);
     } catch (err) {
       console.error('Failed to load score buckets:', err);
     }
-  }, [filters.from, filters.to, bucketSize, uiConfig.timeline_min_date]);
+  }, [filters.from, filters.to, bucketSize, bucketMinDate]);
 
   // Load filtered counts (uses brushSelection if set, otherwise main filters)
   const loadFilteredCounts = useCallback(async () => {
@@ -181,8 +217,8 @@ export function useAppState() {
       const data = await api.getFilteredCounts(
         fromDate,
         toDate,
-        uiConfig.timeline_min_date,
-        maxDate
+        effectiveMinDate,
+        effectiveMaxDate
       );
       // Use functional update to avoid dependency on meta
       setMeta(prevMeta => prevMeta ? { ...prevMeta, object_type_counts: data.object_types || {} } : prevMeta);
@@ -190,7 +226,7 @@ export function useAppState() {
     } catch (err) {
       console.error('Failed to load filtered counts:', err);
     }
-  }, [filters.from, filters.to, brushSelection, uiConfig.timeline_min_date, maxDate]);
+  }, [filters.from, filters.to, brushSelection, effectiveMinDate, effectiveMaxDate]);
 
   const PAGE_SIZE = 100;
 
@@ -206,10 +242,12 @@ export function useAppState() {
       const data = await api.getEvents({
         from: fromDate,
         to: toDate,
-        minDate: uiConfig.timeline_min_date,
-        maxDate,
-        objectType: filters.selectedTypes.length === 1 ? filters.selectedTypes[0] : undefined,
+        minDate: effectiveMinDate,
+        maxDate: effectiveMaxDate,
+        objectTypes: filters.selectedTypes.length > 0 ? filters.selectedTypes : undefined,
+        objectTypeMode: filters.objectTypeMode,
         timeKinds: filters.selectedTimeKinds.length > 0 ? filters.selectedTimeKinds : undefined,
+        timeKindMode: filters.timeKindMode,
         search: filters.search || undefined,
         tags: filters.selectedTags.length > 0 ? filters.selectedTags : undefined,
         tagLogic: filters.tagLogic,
@@ -229,7 +267,7 @@ export function useAppState() {
     } finally {
       setLoading(false);
     }
-  }, [filters, brushSelection, uiConfig.timeline_min_date, maxDate]);
+  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate]);
 
   // Load more events (infinite scroll) - uses brushSelection if set
   const loadMoreEvents = useCallback(async () => {
@@ -244,10 +282,12 @@ export function useAppState() {
       const data = await api.getEvents({
         from: fromDate,
         to: toDate,
-        minDate: uiConfig.timeline_min_date,
-        maxDate,
-        objectType: filters.selectedTypes.length === 1 ? filters.selectedTypes[0] : undefined,
+        minDate: effectiveMinDate,
+        maxDate: effectiveMaxDate,
+        objectTypes: filters.selectedTypes.length > 0 ? filters.selectedTypes : undefined,
+        objectTypeMode: filters.objectTypeMode,
         timeKinds: filters.selectedTimeKinds.length > 0 ? filters.selectedTimeKinds : undefined,
+        timeKindMode: filters.timeKindMode,
         search: filters.search || undefined,
         tags: filters.selectedTags.length > 0 ? filters.selectedTags : undefined,
         tagLogic: filters.tagLogic,
@@ -266,7 +306,7 @@ export function useAppState() {
     } finally {
       setLoadingMore(false);
     }
-  }, [filters, brushSelection, uiConfig.timeline_min_date, maxDate, currentOffset, loadingMore, hasMore]);
+  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, currentOffset, loadingMore, hasMore]);
 
   // Load event detail
   const loadEventDetail = useCallback(async (eventId: string) => {
@@ -313,8 +353,7 @@ export function useAppState() {
   const bucketFilterKey = JSON.stringify({
     from: filters.from,
     to: filters.to,
-    minDate: uiConfig.timeline_min_date,
-    futureDays: uiConfig.timeline_future_days,
+    bucketMinDate,
     bucketSize: bucketSize,
   });
 
@@ -326,14 +365,17 @@ export function useAppState() {
     brushTo: brushSelection?.to,
     search: filters.search,
     selectedTypes: filters.selectedTypes,
+    objectTypeMode: filters.objectTypeMode,
     selectedTimeKinds: filters.selectedTimeKinds,
+    timeKindMode: filters.timeKindMode,
     selectedTags: filters.selectedTags,
     tagLogic: filters.tagLogic,
     bookmarked: filters.bookmarked,
     tagged: filters.tagged,
     minScore: filters.minScore,
-    minDate: uiConfig.timeline_min_date,
-    futureDays: uiConfig.timeline_future_days,
+    includeOutliers,
+    minDate: effectiveMinDate,
+    maxDate: effectiveMaxDate,
   });
 
   // Load buckets when main filters change (not brush selection)
@@ -366,6 +408,20 @@ export function useAppState() {
     const tags = await api.getAllTags();
     setAllTags(tags || {});
   }, [selectedEvent, loadEventDetail]);
+
+  const clearAllTags = useCallback(async () => {
+    await api.clearAllTags();
+    setAllTags({});
+    setFilters((prev) => ({
+      ...prev,
+      selectedTags: [],
+      tagged: false,
+    }));
+    if (selectedEvent) {
+      await loadEventDetail(selectedEvent.event_id);
+    }
+    loadEvents();
+  }, [selectedEvent, loadEventDetail, loadEvents]);
 
   // Comment operations
   const addComment = useCallback(async (comment: string) => {
@@ -457,6 +513,9 @@ export function useAppState() {
     brushSelection,
     setBrushSelection,
     clearBrushSelection,
+
+    // Outlier handling
+    setForceIncludeOutliers,
     
     // Exclusion filters
     exclusionFilters,
@@ -473,6 +532,7 @@ export function useAppState() {
     saveSettings,
     addTag,
     removeTag,
+    clearAllTags,
     addComment,
     toggleBookmark,
     resetDateRange,

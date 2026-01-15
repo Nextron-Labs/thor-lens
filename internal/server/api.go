@@ -184,10 +184,13 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	from := r.URL.Query().Get("from")
 	to := r.URL.Query().Get("to")
 	objectType := r.URL.Query().Get("object_type")
+	objectTypesStr := r.URL.Query().Get("object_types")
+	objectTypeMode := r.URL.Query().Get("object_type_mode")
 	query := r.URL.Query().Get("q")
 	minDate := r.URL.Query().Get("min_date")
 	maxDate := r.URL.Query().Get("max_date")
 	timeKindsStr := r.URL.Query().Get("time_kinds")
+	timeKindMode := r.URL.Query().Get("time_kind_mode")
 	tagsStr := r.URL.Query().Get("tags")
 	tagLogic := r.URL.Query().Get("tag_logic")
 	bookmarkedOnly := r.URL.Query().Get("bookmarked") == "true"
@@ -200,6 +203,22 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 				timeKinds = append(timeKinds, tk)
 			}
 		}
+	}
+
+	if timeKindMode == "" {
+		timeKindMode = "include"
+	}
+
+	var objectTypes []string
+	if objectTypesStr != "" {
+		for _, ot := range splitTrimmed(objectTypesStr, ",") {
+			if ot != "" {
+				objectTypes = append(objectTypes, ot)
+			}
+		}
+	}
+	if objectTypeMode == "" {
+		objectTypeMode = "include"
 	}
 
 	// Parse tags filter
@@ -309,7 +328,10 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		MinDate:           minDate,
 		MaxDate:           maxDate,
 		ObjectType:        objectType,
+		ObjectTypes:       objectTypes,
+		ObjectTypeMode:    objectTypeMode,
 		TimeKinds:         timeKinds,
+		TimeKindMode:      timeKindMode,
 		Search:            query,
 		EventIDs:          eventIDFilter,
 		MinScore:          minScore,
@@ -553,6 +575,15 @@ func (h *APIHandler) HandleListAllTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, tags)
+}
+
+// HandleClearAllTags deletes all tags for all events
+func (h *APIHandler) HandleClearAllTags(w http.ResponseWriter, r *http.Request) {
+	if err := h.annotations.DeleteAllTags(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok"})
 }
 
 // HandleGetConfig returns the current UI configuration

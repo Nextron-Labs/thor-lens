@@ -23,10 +23,12 @@ interface TimelineHistogramProps {
 }
 
 // Get color for score value
+// INFO (< 40) = green, NOTICE (40-59) = blue
 function getScoreBarColor(score: number, maxScore: number): string {
   const intensity = score / maxScore;
-  if (intensity < 0.3) return 'var(--mantine-color-forensicBlue-5)';
-  if (intensity < 0.5) return 'var(--mantine-color-forensicGreen-5)';
+  // Use absolute score thresholds for consistency with other components
+  if (score < 40) return 'var(--mantine-color-forensicGreen-5)';  // INFO level
+  if (score < 60) return 'var(--mantine-color-forensicBlue-5)';   // NOTICE level
   if (intensity < 0.7) return 'var(--mantine-color-forensicYellow-5)';
   if (intensity < 0.85) return 'var(--mantine-color-forensicYellow-7)';
   return 'var(--mantine-color-forensicRed-5)';
@@ -285,26 +287,41 @@ export function TimelineHistogram({
     setHoverIndex(null);
   }, []);
 
+  const getSelectionTimes = useCallback((startIdx: number, endIdx: number) => {
+    const startBucket = currentBuckets[startIdx];
+    const endBucket = currentBuckets[endIdx];
+    if (!startBucket || !endBucket) {
+      return null;
+    }
+
+    const fromTime = formatLocalDateTime(new Date(startBucket.bucket));
+    let toTime = getBucketEndTime(endBucket.bucket);
+
+    if (startIdx === endIdx) {
+      const nextBucket = currentBuckets[endIdx + 1];
+      if (nextBucket) {
+        toTime = formatLocalDateTime(new Date(nextBucket.bucket));
+      }
+    }
+
+    return { from: fromTime, to: toTime };
+  }, [currentBuckets, getBucketEndTime]);
+
   const handleBrushEnd = useCallback(() => {
     if (isDragging && dragStartIndex !== null && dragEndIndex !== null) {
       const startIdx = Math.min(dragStartIndex, dragEndIndex);
       const endIdx = Math.max(dragStartIndex, dragEndIndex);
-      
-      const startBucket = buckets[startIdx];
-      const endBucket = buckets[endIdx];
-      
-      if (startBucket && endBucket) {
-        const fromTime = formatLocalDateTime(new Date(startBucket.bucket));
-        const toTime = getBucketEndTime(endBucket.bucket);
-        
-        onBrushSelectionChange({ from: fromTime, to: toTime });
+
+      const selection = getSelectionTimes(startIdx, endIdx);
+      if (selection) {
+        onBrushSelectionChange(selection);
       }
     }
     
     setIsDragging(false);
     setDragStartIndex(null);
     setDragEndIndex(null);
-  }, [isDragging, dragStartIndex, dragEndIndex, buckets, getBucketEndTime, onBrushSelectionChange]);
+  }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, onBrushSelectionChange]);
 
   // Clear selection on double-click
   const handleDoubleClick = useCallback(() => {
@@ -322,16 +339,16 @@ export function TimelineHistogram({
     }
     
     // If we have a brush selection, find matching bucket indices
-    if (brushSelection && buckets.length > 0) {
+    if (brushSelection && currentBuckets.length > 0) {
       const brushFrom = new Date(brushSelection.from).getTime();
       const brushTo = new Date(brushSelection.to).getTime();
       
       let startIdx = -1;
       let endIdx = -1;
       
-      for (let i = 0; i < buckets.length; i++) {
-        const bucketTime = new Date(buckets[i].bucket).getTime();
-        const bucketEnd = new Date(getBucketEndTime(buckets[i].bucket)).getTime();
+      for (let i = 0; i < currentBuckets.length; i++) {
+        const bucketTime = new Date(currentBuckets[i].bucket).getTime();
+        const bucketEnd = new Date(getBucketEndTime(currentBuckets[i].bucket)).getTime();
         
         if (startIdx === -1 && bucketEnd > brushFrom) {
           startIdx = i;
@@ -347,7 +364,7 @@ export function TimelineHistogram({
     }
     
     return null;
-  }, [isDragging, dragStartIndex, dragEndIndex, brushSelection, buckets, getBucketEndTime]);
+  }, [isDragging, dragStartIndex, dragEndIndex, brushSelection, currentBuckets, getBucketEndTime]);
 
   const selectionRange = getSelectionRange();
 
@@ -375,17 +392,13 @@ export function TimelineHistogram({
     if (isDragging && dragStartIndex !== null && dragEndIndex !== null) {
       const startIdx = Math.min(dragStartIndex, dragEndIndex);
       const endIdx = Math.max(dragStartIndex, dragEndIndex);
-      const startBucket = buckets[startIdx];
-      const endBucket = buckets[endIdx];
-      if (startBucket && endBucket) {
-        return {
-          from: formatLocalDateTime(new Date(startBucket.bucket)),
-          to: getBucketEndTime(endBucket.bucket),
-        };
+      const selection = getSelectionTimes(startIdx, endIdx);
+      if (selection) {
+        return selection;
       }
     }
     return brushSelection;
-  }, [isDragging, dragStartIndex, dragEndIndex, buckets, getBucketEndTime, brushSelection]);
+  }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, brushSelection]);
 
   const currentSelection = getCurrentSelectionTimes();
 

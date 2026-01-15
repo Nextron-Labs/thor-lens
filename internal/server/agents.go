@@ -317,6 +317,26 @@ func (s *AgentService) GetRunStats(runID string) (*status.AgentStats, error) {
 	return s.statusStore.GetRunStats(runID)
 }
 
+// DeleteRun deletes a run from the database
+// If the run is currently active, it will be stopped first
+func (s *AgentService) DeleteRun(runID string) error {
+	// Check if run is active and stop it if needed
+	s.mu.RLock()
+	worker, exists := s.workers[runID]
+	s.mu.RUnlock()
+	
+	if exists {
+		// Stop the worker if it's running
+		worker.Stop()
+		s.mu.Lock()
+		delete(s.workers, runID)
+		s.mu.Unlock()
+	}
+	
+	// Delete from database (CASCADE will clean up related records)
+	return s.statusStore.DeleteRun(runID)
+}
+
 // getConfigPath returns the path to the global agent config file
 func getConfigPath() string {
 	// Use ./config/agent_config.yaml in the working directory (project root)

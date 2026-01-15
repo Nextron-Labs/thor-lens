@@ -23,10 +23,11 @@ const DEFAULT_COLUMN_WIDTHS: Record<ColumnId, number> = Object.fromEntries(
 ) as Record<ColumnId, number>;
 
 // Get color for score value (0 = gray, higher = warmer colors)
+// INFO (< 40) = green, NOTICE (40-59) = blue
 function getScoreColor(score: number): string {
   if (score === 0) return 'var(--mantine-color-dark-4)';
-  if (score < 30) return 'var(--mantine-color-forensicBlue-4)';
-  if (score < 50) return 'var(--mantine-color-forensicGreen-4)';
+  if (score < 40) return 'var(--mantine-color-forensicGreen-4)';  // INFO level
+  if (score < 60) return 'var(--mantine-color-forensicBlue-4)';   // NOTICE level
   if (score < 70) return 'var(--mantine-color-forensicYellow-4)';
   if (score < 85) return 'var(--mantine-color-forensicYellow-6)';
   return 'var(--mantine-color-forensicRed-5)';
@@ -40,6 +41,7 @@ interface EventTableProps {
   hasMore: boolean;
   onSelectEvent: (event: EventSummary) => void;
   onLoadMore: () => void;
+  onOpenContextMenu?: (event: EventSummary, position: { x: number; y: number }) => void;
 }
 
 function formatTime(ts: string): string {
@@ -56,6 +58,7 @@ export function EventTable({
   hasMore,
   onSelectEvent,
   onLoadMore,
+  onOpenContextMenu,
 }: EventTableProps) {
   const selectedRef = useRef<HTMLTableRowElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -236,6 +239,11 @@ export function EventTable({
                   key={event.event_id}
                   ref={isSelected ? selectedRef : undefined}
                   onClick={() => onSelectEvent(event)}
+                  onContextMenu={(e) => {
+                    if (!onOpenContextMenu) return;
+                    e.preventDefault();
+                    onOpenContextMenu(event, { x: e.clientX, y: e.clientY });
+                  }}
                   style={{
                     background: isSelected ? 'var(--mantine-color-dark-6)' : undefined,
                     borderLeft: isSelected ? '2px solid var(--mantine-color-forensicBlue-5)' : undefined,
@@ -249,7 +257,7 @@ export function EventTable({
                           variant="filled"
                           style={{ 
                             backgroundColor: getScoreColor(event.score),
-                            color: '#fff',
+                            color: '#000',
                             fontWeight: 600,
                             minWidth: 32,
                             textAlign: 'center',

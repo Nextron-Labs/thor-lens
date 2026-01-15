@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "github.com/marcboeker/go-duckdb"
@@ -394,7 +395,10 @@ type EventsFilter struct {
 	MinDate           string   // Global min date from settings (excludes old events)
 	MaxDate           string   // Global max date from settings (excludes future events)
 	ObjectType        string
+	ObjectTypes       []string
+	ObjectTypeMode    string // "include" or "exclude"
 	TimeKinds         []string // Filter by time_kind values
+	TimeKindMode      string   // "include" or "exclude"
 	Search            string
 	EventIDs          []string // Filter to only these event IDs (for tag/bookmark filtering)
 	MinScore          float64  // Filter events with score >= MinScore
@@ -453,6 +457,22 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 		query += fmt.Sprintf(" AND object_type = $%d", argNum)
 		args = append(args, f.ObjectType)
 		argNum++
+	} else if len(f.ObjectTypes) > 0 {
+		placeholders := ""
+		for i, ot := range f.ObjectTypes {
+			if i > 0 {
+				placeholders += ", "
+			}
+			placeholders += fmt.Sprintf("$%d", argNum)
+			args = append(args, ot)
+			argNum++
+		}
+		mode := strings.ToLower(f.ObjectTypeMode)
+		if mode == "exclude" {
+			query += fmt.Sprintf(" AND object_type NOT IN (%s)", placeholders)
+		} else {
+			query += fmt.Sprintf(" AND object_type IN (%s)", placeholders)
+		}
 	}
 
 	// Filter by time_kind values
@@ -471,7 +491,12 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 			}
 			argNum++
 		}
-		query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders)
+		mode := strings.ToLower(f.TimeKindMode)
+		if mode == "exclude" {
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') NOT IN (%s)", placeholders)
+		} else {
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders)
+		}
 	}
 
 	if f.Search != "" {
@@ -593,11 +618,49 @@ func (e *DuckDBEngine) countHiddenEvents(f EventsFilter) (int64, error) {
 	}
 	query += ")"
 
-	// Apply other filters (object type, search)
+	// Apply other filters (object type, time kinds, search)
 	if f.ObjectType != "" {
 		query += fmt.Sprintf(" AND object_type = $%d", argNum)
 		args = append(args, f.ObjectType)
 		argNum++
+	} else if len(f.ObjectTypes) > 0 {
+		placeholders := ""
+		for i, ot := range f.ObjectTypes {
+			if i > 0 {
+				placeholders += ", "
+			}
+			placeholders += fmt.Sprintf("$%d", argNum)
+			args = append(args, ot)
+			argNum++
+		}
+		mode := strings.ToLower(f.ObjectTypeMode)
+		if mode == "exclude" {
+			query += fmt.Sprintf(" AND object_type NOT IN (%s)", placeholders)
+		} else {
+			query += fmt.Sprintf(" AND object_type IN (%s)", placeholders)
+		}
+	}
+
+	if len(f.TimeKinds) > 0 {
+		placeholders := ""
+		for i, tk := range f.TimeKinds {
+			if i > 0 {
+				placeholders += ", "
+			}
+			placeholders += fmt.Sprintf("$%d", argNum)
+			if tk == "(empty)" {
+				args = append(args, "")
+			} else {
+				args = append(args, tk)
+			}
+			argNum++
+		}
+		mode := strings.ToLower(f.TimeKindMode)
+		if mode == "exclude" {
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') NOT IN (%s)", placeholders)
+		} else {
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders)
+		}
 	}
 
 	if f.Search != "" {

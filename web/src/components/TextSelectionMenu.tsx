@@ -18,7 +18,15 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
   const [selection, setSelection] = useState<SelectionState | null>(null);
   const [menuOpened, setMenuOpened] = useState(false);
 
-  const handleSelectionChange = useCallback(() => {
+  const handleSelectionChange = useCallback((e?: MouseEvent) => {
+    // Don't show menu if clicking on input/textarea elements
+    if (e) {
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+        return;
+      }
+    }
+
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.toString().trim()) {
       // Small delay before hiding to allow clicking menu items
@@ -30,13 +38,26 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
       return;
     }
 
+    // Check if selection is within an input/textarea
+    const range = sel.getRangeAt(0);
+    const container = range.commonAncestorContainer;
+    let node: Node | null = container.nodeType === Node.TEXT_NODE ? container.parentElement : container as Node;
+    while (node && node !== document.body) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const element = node as HTMLElement;
+        if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.isContentEditable) {
+          return; // Don't show menu for selections in input fields
+        }
+      }
+      node = node.parentNode;
+    }
+
     const selectedText = sel.toString().trim();
     if (selectedText.length < 2 || selectedText.length > 500) {
       return; // Too short or too long
     }
 
     // Get selection position
-    const range = sel.getRangeAt(0);
     const rect = range.getBoundingClientRect();
 
     setSelection({
@@ -47,12 +68,17 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
   }, [menuOpened]);
 
   useEffect(() => {
-    document.addEventListener('selectionchange', handleSelectionChange);
-    document.addEventListener('mouseup', handleSelectionChange);
+    // Only listen to mouseup, not selectionchange, to avoid interfering with text selection
+    // The selectionchange event fires continuously during drag selection, which can interrupt it
+    const handleMouseUp = (e: MouseEvent) => {
+      // Small delay to ensure selection is complete
+      setTimeout(() => handleSelectionChange(e), 10);
+    };
+
+    document.addEventListener('mouseup', handleMouseUp);
 
     return () => {
-      document.removeEventListener('selectionchange', handleSelectionChange);
-      document.removeEventListener('mouseup', handleSelectionChange);
+      document.removeEventListener('mouseup', handleMouseUp);
     };
   }, [handleSelectionChange]);
 

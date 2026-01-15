@@ -23,6 +23,7 @@ import {
   IconX,
   IconClock,
   IconBrain,
+  IconTrash,
 } from '@tabler/icons-react';
 import type { AgentRun, AgentStep } from '../api/types';
 import { 
@@ -31,6 +32,7 @@ import {
   resumeAgentRun, 
   getAgentThinking, 
   getAgentProgress,
+  deleteAgentRun,
   type ThinkingEntry,
   type AgentProgress,
 } from '../api/agents';
@@ -38,6 +40,7 @@ import {
 interface AgentRunCardProps {
   run: AgentRun;
   onStop?: () => void;
+  onDelete?: () => void;
 }
 
 function getStatusColor(status: AgentRun['status']): string {
@@ -95,12 +98,13 @@ function getPhaseColor(phase: string): string {
   }
 }
 
-export function AgentRunCard({ run, onStop }: AgentRunCardProps) {
+export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [thinkingLog, setThinkingLog] = useState<ThinkingEntry[]>([]);
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
@@ -172,6 +176,23 @@ export function AgentRunCard({ run, onStop }: AgentRunCardProps) {
       console.error('Failed to resume agent:', err);
     } finally {
       setResuming(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (deleting) return;
+    if (!confirm(`Are you sure you want to delete this agent run?\n\nScenario: ${run.scenario_name}\nRun ID: ${run.run_id}\n\nThis action cannot be undone.`)) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      await deleteAgentRun(run.run_id);
+      onDelete?.();
+    } catch (err) {
+      console.error('Failed to delete agent run:', err);
+      alert('Failed to delete agent run. Please try again.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -254,6 +275,19 @@ export function AgentRunCard({ run, onStop }: AgentRunCardProps) {
                   loading={stopping}
                 >
                   <IconPlayerStop size={16} />
+                </ActionIcon>
+              </Tooltip>
+            )}
+            {!isRunning && !isPaused && (
+              <Tooltip label="Delete run">
+                <ActionIcon
+                  variant="subtle"
+                  color="red"
+                  size="sm"
+                  onClick={handleDelete}
+                  loading={deleting}
+                >
+                  <IconTrash size={16} />
                 </ActionIcon>
               </Tooltip>
             )}

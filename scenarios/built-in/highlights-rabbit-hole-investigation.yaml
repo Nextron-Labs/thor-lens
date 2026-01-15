@@ -1,0 +1,70 @@
+version: 1
+id: highlights-rabbit-hole
+name: Highlights and rabbit hole investigation
+description: >
+  Identify distinct high-impact findings from the highest scoring events,
+  then selectively deep-dive into a small number of them to uncover related activity.
+
+goals:
+  - id: extract-highlights
+    description: "Identify distinct high-impact findings represented by many events"
+    success_criteria: "Top findings are identified as groups, not as individual events"
+  - id: prioritize-findings
+    description: "Select a small number of findings worth deeper investigation"
+    success_criteria: "Only a limited set of high-value findings is chosen for expansion"
+  - id: rabbit-hole
+    description: "Explore selected findings in promising directions without losing focus"
+    success_criteria: "Relevant related activity is identified without excessive expansion"
+
+limits:
+  max_runtime: 10m
+  max_steps: 50
+  max_llm_calls: 40
+  max_depth: 4
+  skip_pattern_threshold: 5
+
+mission: |
+  Goal:
+    Quickly surface the most important findings in a case and investigate a few of them
+    deeply enough to provide meaningful insight to a human analyst.
+
+  Highlights phase:
+    - Start by reviewing high-scoring events (highest scores first).
+    - Do not treat each event as a separate finding.
+    - Look for groups of events that clearly relate to the same underlying activity
+      (e.g. the same tool, binary, user action, service, task, or mechanism appearing
+      across multiple modules or locations).
+    - Expect that many high-score events may belong to a small number of actual findings.
+    - Build a small set of distinct findings and stop expanding once enough unique
+      findings have been identified.
+    - Avoid flooding the context window: keep the number of findings and representative
+      events limited.
+
+  Prioritization:
+    - From the identified findings, select only a few (e.g. the most impactful or
+      most suspicious ones) for deeper investigation.
+    - Prefer findings that show breadth (multiple modules, artifacts, or perspectives)
+      over those that are noisy repetitions of the same signal.
+
+  Rabbit hole investigation:
+    - For each selected finding, explore related activity in directions that appear
+      promising.
+    - Possible directions include (but are not limited to):
+        - timeline expansion around key events,
+        - other activity by the same user,
+        - other events involving the same file, process, directory, service, or task,
+        - parent/child or reference relationships suggested by the data.
+    - Do not attempt to exhaust all directions.
+    - Actively choose which paths to follow based on perceived relevance and signal quality.
+    - Cap exploration to avoid runaway expansion and stop when diminishing returns are reached.
+
+  Annotations:
+    - Tag and comment findings or events only when there is a clear reason.
+    - Prefer tagging a small number of representative events per finding.
+    - Add short comments explaining why a finding or event is notable.
+    - If deeper investigation does not reveal anything additional, do not force tags.
+
+  Notes:
+    - This scenario values insight over completeness.
+    - Be selective, pragmatic, and willing to stop early.
+    - Do not invent relationships or intent beyond what the data supports.

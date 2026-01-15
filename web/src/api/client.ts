@@ -88,8 +88,16 @@ export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
   if (filter.to) params.set('to', filter.to);
   if (filter.minDate) params.set('min_date', filter.minDate);
   if (filter.maxDate) params.set('max_date', filter.maxDate);
-  if (filter.objectType) params.set('object_type', filter.objectType);
+  if (filter.objectTypes?.length) {
+    params.set('object_types', filter.objectTypes.join(','));
+    params.set('object_type_mode', filter.objectTypeMode || 'include');
+  } else if (filter.objectType) {
+    params.set('object_type', filter.objectType);
+  }
   if (filter.timeKinds?.length) params.set('time_kinds', filter.timeKinds.join(','));
+  if (filter.timeKinds?.length && filter.timeKindMode) {
+    params.set('time_kind_mode', filter.timeKindMode);
+  }
   if (filter.search) params.set('q', filter.search);
   if (filter.tags?.length) {
     params.set('tags', filter.tags.join(','));
@@ -111,6 +119,12 @@ export async function getEventDetail(eventId: string): Promise<EventDetail> {
 // Tags
 export async function getAllTags(): Promise<Record<string, number>> {
   return fetchJSON<Record<string, number>>(`${API_BASE}/tags`);
+}
+
+export async function clearAllTags(): Promise<void> {
+  await fetch(`${API_BASE}/tags`, {
+    method: 'DELETE',
+  });
 }
 
 export async function addTag(eventId: string, tag: string): Promise<void> {

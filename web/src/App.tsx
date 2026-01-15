@@ -10,11 +10,23 @@ import { SettingsModal } from './components/SettingsModal';
 import { KeyboardHints } from './components/KeyboardHints';
 import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
+import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
-import { useAppState } from './hooks/useAppState';
+import type { EventSummary } from './api/types';
+import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 
 type ViewMode = 'timeline' | 'agents';
+
+function formatLocalDateTime(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hours = String(d.getHours()).padStart(2, '0');
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  const seconds = String(d.getSeconds()).padStart(2, '0');
+  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
+}
 
 function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
@@ -59,10 +71,69 @@ function App() {
     addComment,
     toggleBookmark,
     resetDateRange,
+    setForceIncludeOutliers,
+    clearAllTags,
   } = useAppState();
 
   const searchInputRef = useRef<HTMLInputElement>(null!);
   const tagInputRef = useRef<HTMLInputElement>(null!);
+  const [contextMenuState, setContextMenuState] = useState<{
+    event: EventSummary;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const openContextMenu = useCallback((event: EventSummary, x: number, y: number) => {
+    setContextMenuState({ event, x, y });
+  }, []);
+
+  const closeContextMenu = useCallback(() => {
+    setContextMenuState(null);
+  }, []);
+
+  const resetFilters = useCallback(
+    (overrides: Partial<Filters> = {}) => {
+      setFilters({ ...DEFAULT_FILTERS, ...overrides });
+    },
+    [setFilters]
+  );
+
+  const showRelatedByLocation = useCallback(
+    (parentPath: string) => {
+      if (!parentPath) return;
+      resetFilters({ search: parentPath });
+      setBrushSelection(null);
+    },
+    [resetFilters, setBrushSelection]
+  );
+
+  const showRelatedByTime = useCallback(
+    (timestamp: string) => {
+      const eventTime = new Date(timestamp);
+      if (Number.isNaN(eventTime.getTime())) return;
+      const start = new Date(eventTime.getTime() - 30 * 60 * 1000);
+      const end = new Date(eventTime.getTime() + 30 * 60 * 1000);
+      const from = formatLocalDateTime(start);
+      const to = formatLocalDateTime(end);
+      resetFilters({ from, to });
+      setBrushSelection({
+        from,
+        to,
+      });
+      setForceIncludeOutliers(true);
+    },
+    [resetFilters, setBrushSelection, setForceIncludeOutliers]
+  );
+
+  const showRelatedByElement = useCallback(
+    (value: string) => {
+      const searchValue = value.trim();
+      if (!searchValue) return;
+      resetFilters({ search: searchValue });
+      setBrushSelection(null);
+    },
+    [resetFilters, setBrushSelection]
+  );
 
   // Show hidden events by adjusting min date
   const showHiddenEvents = useCallback(() => {
@@ -119,8 +190,25 @@ function App() {
   const handleDateRangeChange = useCallback(
     (from: string | null, to: string | null) => {
       setFilters((f) => ({ ...f, from, to }));
+      if (from && to) {
+        setBrushSelection({ from, to });
+      } else {
+        setBrushSelection(null);
+      }
     },
-    [setFilters]
+    [setFilters, setBrushSelection]
+  );
+
+  const handleBrushSelectionChange = useCallback(
+    (selection: { from: string; to: string } | null) => {
+      setBrushSelection(selection);
+      if (selection) {
+        setFilters((f) => ({ ...f, from: selection.from, to: selection.to }));
+      } else {
+        setFilters((f) => ({ ...f, from: null, to: null }));
+      }
+    },
+    [setBrushSelection, setFilters]
   );
 
   // Left panel: Filters
@@ -185,6 +273,7 @@ function App() {
         hasMore={hasMore}
         onSelectEvent={selectEvent}
         onLoadMore={loadMoreEvents}
+        onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
       />
     </Box>
   );
@@ -199,6 +288,7 @@ function App() {
       onRemoveTag={removeTag}
       onAddComment={addComment}
       onToggleBookmark={toggleBookmark}
+      onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
 
@@ -240,7 +330,7 @@ function App() {
         to={filters.to}
         onDateRangeChange={handleDateRangeChange}
         brushSelection={brushSelection}
-        onBrushSelectionChange={setBrushSelection}
+        onBrushSelectionChange={handleBrushSelectionChange}
         onReset={resetDateRange}
       />
 
@@ -265,6 +355,7 @@ function App() {
         onClose={() => setShowSettings(false)}
         onSave={saveSettings}
         onRemoveExclusionFilter={removeExclusionFilter}
+        onClearAllTags={clearAllTags}
       />
 
       {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
@@ -274,6 +365,22 @@ function App() {
       <TextSelectionMenu
         onAddToExclusion={addExclusionFilter}
         onSearchFor={(text) => setFilters((f) => ({ ...f, search: text }))}
+      />
+
+      <EventContextMenu
+        event={contextMenuState?.event || null}
+        position={
+          contextMenuState
+            ? {
+                x: contextMenuState.x,
+                y: contextMenuState.y,
+              }
+            : null
+        }
+        onClose={closeContextMenu}
+        onShowRelatedLocation={showRelatedByLocation}
+        onShowRelatedTime={showRelatedByTime}
+        onShowRelatedElement={showRelatedByElement}
       />
     </Box>
   );

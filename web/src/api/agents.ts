@@ -91,6 +91,13 @@ export async function resumeAgentRun(runId: string): Promise<void> {
   });
 }
 
+// Delete an agent run
+export async function deleteAgentRun(runId: string): Promise<void> {
+  await fetch(`${API_BASE}/agents/runs/${runId}`, {
+    method: 'DELETE',
+  });
+}
+
 // Get thinking log for a run
 export async function getAgentThinking(runId: string, limit = 50): Promise<ThinkingLogResponse> {
   return fetchJSON<ThinkingLogResponse>(`${API_BASE}/agents/runs/${runId}/thinking?limit=${limit}`);
