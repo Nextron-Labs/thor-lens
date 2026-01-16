@@ -2,11 +2,14 @@ package importer
 
 import (
 	"bufio"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +51,19 @@ func Run(cfg Config) (*Result, error) {
 	stat, err := file.Stat()
 	if err != nil {
 		return nil, err
+	}
+
+	// Check if file is gzipped
+	var reader io.Reader = file
+	isGzipped := strings.HasSuffix(strings.ToLower(cfg.LogPath), ".gz")
+	if isGzipped {
+		gzReader, err := gzip.NewReader(file)
+		if err != nil {
+			return nil, err
+		}
+		defer gzReader.Close()
+		reader = gzReader
+		log.Info().Msg("Reading gzipped log file")
 	}
 
 	// Create parquet writer
@@ -117,7 +133,7 @@ func Run(cfg Config) (*Result, error) {
 	}()
 
 	// Read file line by line
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024) // 10MB max line
 
 	var lineNum int64

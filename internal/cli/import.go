@@ -24,14 +24,17 @@ var importCmd = &cobra.Command{
 a case folder with normalized timeline events in Parquet format.
 
 Each input record may produce multiple timeline events (one per timestamp).
-The imported data is immutable - annotations are stored separately.`,
+The imported data is immutable - annotations are stored separately.
+
+Supports both uncompressed (.log) and gzipped (.log.gz) files.`,
 	Example: `  thorlens import --log ./audit.json --case demo
-  thorlens import --log ./audit.json --case demo --workers 8`,
+  thorlens import --log ./audit.json --case demo --workers 8
+  thorlens import --log ./audit.log.gz --case demo`,
 	RunE: runImport,
 }
 
 func init() {
-	importCmd.Flags().StringVarP(&importLogPath, "log", "l", "", "Path to THOR audit trail JSONL file (required)")
+	importCmd.Flags().StringVarP(&importLogPath, "log", "l", "", "Path to THOR audit trail JSONL file (.log or .log.gz) (required)")
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
 	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, "Number of parallel workers")
 
