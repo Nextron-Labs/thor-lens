@@ -500,10 +500,10 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	}
 
 	if f.Search != "" {
-		query += fmt.Sprintf(" AND (title ILIKE $%d OR entity ILIKE $%d)", argNum, argNum+1)
+		query += fmt.Sprintf(" AND (title ILIKE $%d OR entity ILIKE $%d OR raw_object ILIKE $%d)", argNum, argNum+1, argNum+2)
 		searchPattern := "%" + f.Search + "%"
-		args = append(args, searchPattern, searchPattern)
-		argNum += 2
+		args = append(args, searchPattern, searchPattern, searchPattern)
+		argNum += 3
 	}
 
 	// Filter by minimum score
@@ -713,6 +713,16 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	}
 
 	return &evt, nil
+}
+
+// EventExists checks if an event with the given ID exists in the Parquet data
+func (e *DuckDBEngine) EventExists(eventID string) (bool, error) {
+	var count int
+	err := e.db.QueryRow("SELECT COUNT(*) FROM events WHERE event_id = $1", eventID).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 // GetBucketsByScore returns time-bucketed max scores for score-based histogram

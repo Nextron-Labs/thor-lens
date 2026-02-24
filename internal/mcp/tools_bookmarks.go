@@ -107,6 +107,10 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 		return toolError("event_id is required"), nil
 	}
 
+	if errResult := h.validateEventID(eventID); errResult != nil {
+		return errResult, nil
+	}
+
 	label := mcp.ParseString(request, "label", "")
 
 	err := h.annotations.SetBookmark(eventID, label)

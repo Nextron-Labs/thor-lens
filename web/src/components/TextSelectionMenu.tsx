@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Box, Menu, Text } from '@mantine/core';
-import { IconFilter, IconFolderOff, IconSearch } from '@tabler/icons-react';
+import { IconCopy, IconFilter, IconFolderOff, IconSearch } from '@tabler/icons-react';
 import { extractParentPath } from '../hooks/useKeyboard';
 
 interface TextSelectionMenuProps {
@@ -71,14 +71,34 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
     // Only listen to mouseup, not selectionchange, to avoid interfering with text selection
     // The selectionchange event fires continuously during drag selection, which can interrupt it
     const handleMouseUp = (e: MouseEvent) => {
+      if (e.button !== 0) return; // Ignore right-click; let the native context menu handle it
       // Small delay to ensure selection is complete
       setTimeout(() => handleSelectionChange(e), 10);
     };
 
+    // On right-click: if text is selected show our menu (with Copy) instead of the native one;
+    // if nothing is selected, close our menu and let the native context menu through.
+    const handleContextMenu = (e: MouseEvent) => {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) {
+        const selectedText = sel.toString().trim();
+        if (selectedText.length >= 2 && selectedText.length <= 500) {
+          e.preventDefault();
+          setSelection({ text: selectedText, x: e.clientX, y: e.clientY + 8 });
+          setMenuOpened(true);
+          return;
+        }
+      }
+      setSelection(null);
+      setMenuOpened(false);
+    };
+
     document.addEventListener('mouseup', handleMouseUp);
+    document.addEventListener('contextmenu', handleContextMenu);
 
     return () => {
       document.removeEventListener('mouseup', handleMouseUp);
+      document.removeEventListener('contextmenu', handleContextMenu);
     };
   }, [handleSelectionChange]);
 
@@ -111,6 +131,15 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
       setMenuOpened(false);
     }
   }, [selection, onSearchFor]);
+
+  const handleCopy = useCallback(() => {
+    if (selection) {
+      navigator.clipboard.writeText(selection.text);
+      window.getSelection()?.removeAllRanges();
+      setSelection(null);
+      setMenuOpened(false);
+    }
+  }, [selection]);
 
   if (!selection) {
     return null;
@@ -181,6 +210,12 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
             onClick={handleSearchFor}
           >
             Search for this
+          </Menu.Item>
+          <Menu.Item
+            leftSection={<IconCopy size={14} />}
+            onClick={handleCopy}
+          >
+            Copy string
           </Menu.Item>
         </Menu.Dropdown>
       </Menu>

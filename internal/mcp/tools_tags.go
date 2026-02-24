@@ -120,6 +120,10 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		return toolError("tag is required"), nil
 	}
 
+	if errResult := h.validateEventID(eventID); errResult != nil {
+		return errResult, nil
+	}
+
 	category := mcp.ParseString(request, "category", "human")
 	if category == "" {
 		category = "human"
@@ -247,10 +251,45 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 		category = "human"
 	}
 
+	// Validate all event IDs first
+	var invalidIDs []string
+	var notFoundIDs []string
+	var validIDs []string
+
+	for _, eventID := range eventIDs {
+		if !validEventIDPattern.MatchString(eventID) {
+			invalidIDs = append(invalidIDs, eventID)
+			continue
+		}
+		exists, err := h.query.EventExists(eventID)
+		if err != nil || !exists {
+			notFoundIDs = append(notFoundIDs, eventID)
+			continue
+		}
+		validIDs = append(validIDs, eventID)
+	}
+
+	if len(invalidIDs) > 0 || len(notFoundIDs) > 0 {
+		details := map[string]interface{}{
+			"hint": "Event IDs are 16-character lowercase hex strings. Use the exact event_id values returned by search_events, get_high_score_events, or other query tools.",
+		}
+		if len(invalidIDs) > 0 {
+			details["invalid_ids"] = invalidIDs
+		}
+		if len(notFoundIDs) > 0 {
+			details["not_found_ids"] = notFoundIDs
+		}
+		if len(validIDs) == 0 {
+			return toolError(fmt.Sprintf("None of the %d event IDs are valid", len(eventIDs)), details), nil
+		}
+		// Partial success: continue with valid IDs but report problems
+		details["warning"] = fmt.Sprintf("%d of %d event IDs were invalid or not found and were skipped", len(invalidIDs)+len(notFoundIDs), len(eventIDs))
+	}
+
 	successCount := 0
 	failedIDs := make([]string, 0)
 
-	for _, eventID := range eventIDs {
+	for _, eventID := range validIDs {
 		err := h.annotations.AddTag(eventID, tag, category)
 		if err != nil {
 			failedIDs = append(failedIDs, eventID)
@@ -267,6 +306,15 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 
 	if len(failedIDs) > 0 {
 		response["failed_ids"] = failedIDs
+	}
+	if len(invalidIDs) > 0 {
+		response["invalid_ids"] = invalidIDs
+	}
+	if len(notFoundIDs) > 0 {
+		response["not_found_ids"] = notFoundIDs
+	}
+	if len(invalidIDs) > 0 || len(notFoundIDs) > 0 {
+		response["hint"] = "Event IDs are 16-character lowercase hex strings. Use the exact event_id values returned by search_events, get_high_score_events, or other query tools."
 	}
 
 	return toolResult(response), nil

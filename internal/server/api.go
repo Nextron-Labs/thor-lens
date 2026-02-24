@@ -425,6 +425,15 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	exists, err := h.query.EventExists(eventID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to verify event ID")
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "Event not found: "+eventID)
+		return
+	}
 	category := req.Category
 	if category == "" {
 		category = "human"
@@ -466,6 +475,15 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	exists, err := h.query.EventExists(eventID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to verify event ID")
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "Event not found: "+eventID)
+		return
+	}
 	if err := h.annotations.AddComment(eventID, req.Comment); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -476,6 +494,15 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 // Bookmark handlers
 func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
+	exists, err := h.query.EventExists(eventID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to verify event ID")
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "Event not found: "+eventID)
+		return
+	}
 	var req struct {
 		Label string `json:"label"`
 	}

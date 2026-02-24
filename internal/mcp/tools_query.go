@@ -15,7 +15,7 @@ func (h *Handler) registerQueryTools() {
 	// search_events - Main search tool with comprehensive filtering
 	h.server.AddTool(mcp.NewTool("search_events",
 		mcp.WithDescription("Search timeline events with filters. Returns paginated results with annotations."),
-		mcp.WithString("query", mcp.Description("Text search on title and entity (case-insensitive)")),
+		mcp.WithString("query", mcp.Description("Text search on title, entity, and raw object data including hashes (case-insensitive)")),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601 format, e.g., 2024-01-15T00:00:00Z)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601 format)")),
 		mcp.WithString("object_type", mcp.Description("Filter by object type (e.g., File, Process, WinEventLog)")),

@@ -62,6 +62,10 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 		return toolError("comment is required"), nil
 	}
 
+	if errResult := h.validateEventID(eventID); errResult != nil {
+		return errResult, nil
+	}
+
 	err := h.annotations.AddComment(eventID, comment)
 	if err != nil {
 		return toolError("Failed to add comment", map[string]interface{}{"details": err.Error()}), nil
