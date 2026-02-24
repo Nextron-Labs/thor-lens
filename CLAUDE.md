@@ -67,17 +67,40 @@ Use the thor-lens MCP tools when:
 - `get_time_buckets` - Time-bucketed event counts
 - `get_buckets_by_type` - Time buckets with type breakdown
 - `get_buckets_by_score` - Time buckets with score aggregations
+- `get_filtered_counts` - Event counts with current filters applied
 - `summarize_time_range` - Summary of events in a time range
 - `find_related_events` - Find events related by entity or time proximity
 
-**Annotations:**
-- `add_tag`, `remove_tag`, `list_tags`, `get_events_by_tags`, `bulk_add_tag`
-- `add_comment`, `get_event_comments`
-- `set_bookmark`, `remove_bookmark`, `list_bookmarks`, `get_bookmarked_events`
+**Tags:**
+- `list_tags` - List all tags in the case
+- `get_event_tags` - Get tags for a specific event
+- `add_tag` - Add a tag to an event
+- `remove_tag` - Remove a tag from an event
+- `get_events_by_tags` - Find events with specific tags
+- `bulk_add_tag` - Add a tag to multiple events at once
 
-**Selections & Exclusions:**
-- `create_selection`, `list_selections`, `add_to_selection`, `bulk_add_to_selection`
-- `add_exclusion_filter`, `list_exclusion_filters`, `remove_exclusion_filter`
+**Comments:**
+- `add_comment` - Add a comment to an event
+- `get_event_comments` - Get comments for an event
+
+**Bookmarks:**
+- `set_bookmark` - Bookmark an event
+- `remove_bookmark` - Remove a bookmark
+- `list_bookmarks` - List all bookmarks
+- `get_bookmarked_events` - Get all bookmarked events
+
+**Selections:**
+- `create_selection` - Create a named event selection
+- `list_selections` - List all selections
+- `get_selection_events` - Get events in a selection
+- `add_to_selection` - Add an event to a selection
+- `remove_from_selection` - Remove an event from a selection
+- `bulk_add_to_selection` - Add multiple events to a selection
+
+**Exclusion Filters:**
+- `add_exclusion_filter` - Add an exclusion filter
+- `list_exclusion_filters` - List all exclusion filters
+- `remove_exclusion_filter` - Remove an exclusion filter
 
 ### Example Workflows
 

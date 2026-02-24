@@ -428,37 +428,62 @@ This mode enables MCP HTTP transport (StreamableHTTPServer) by default on the sa
 
 **Note:** Both HTTP and SSE transports are enabled simultaneously. Claude Code's HTTP transport uses the `/mcp` endpoint.
 
-### MCP Tools Available
+### MCP Tools Available (41 tools)
 
 The MCP server provides comprehensive tools for timeline analysis:
 
-**Case Information:**
-- Get case metadata, statistics, and time range information
+**Case Information (3):**
+- `get_case_info` - Case metadata, time range, event counts
+- `get_object_type_counts` - Event counts by type (File, Process, etc.)
+- `get_time_kind_counts` - Event counts by time kind (CREATED, MODIFIED, etc.)
 
-**Event Queries:**
+**Query & Search (5):**
 - `search_events` - Search timeline events with comprehensive filtering
 - `get_event` - Get full event details by ID
-- `get_events_by_ids` - Get multiple events by their IDs
-- `get_events_around_time` - Get events within a time window
+- `get_events_by_ids` - Batch retrieve multiple events by their IDs
+- `get_events_around_time` - Get events within a time window for temporal correlation
+- `get_high_score_events` - Find suspicious activity (score > threshold)
 
-**Aggregations:**
-- Get time-bucketed aggregations and statistics
-- Analyze events by type, score, and time range
+**Aggregation (4):**
+- `get_time_buckets` - Time-bucketed event counts
+- `get_buckets_by_type` - Time buckets with type breakdown
+- `get_buckets_by_score` - Time buckets with score aggregations
+- `get_filtered_counts` - Event counts with current filters applied
 
-**Annotations:**
-- Manage tags (add, remove, list, bulk operations)
-- Manage comments (add, list, delete)
-- Manage bookmarks (add, remove, list)
-- Manage exclusion filters
-
-**Selections:**
-- Create and manage named event selections
-- Add/remove events from selections
-- Bulk operations on selections
-
-**Analysis Tools:**
-- `find_related_events` - Find events related to a given event by entity or temporal proximity
+**Analysis (2):**
+- `find_related_events` - Find events related by entity or time proximity
 - `summarize_time_range` - Get summaries of events in time ranges
+
+**Tags (6):**
+- `list_tags` - List all tags in the case
+- `get_event_tags` - Get tags for a specific event
+- `add_tag` - Add a tag to an event
+- `remove_tag` - Remove a tag from an event
+- `get_events_by_tags` - Find events with specific tags
+- `bulk_add_tag` - Add a tag to multiple events at once
+
+**Comments (2):**
+- `add_comment` - Add a comment to an event
+- `get_event_comments` - Get comments for an event
+
+**Bookmarks (4):**
+- `set_bookmark` - Bookmark an event
+- `remove_bookmark` - Remove a bookmark
+- `list_bookmarks` - List all bookmarks
+- `get_bookmarked_events` - Get all bookmarked events
+
+**Selections (6):**
+- `create_selection` - Create a named event selection
+- `list_selections` - List all selections
+- `get_selection_events` - Get events in a selection
+- `add_to_selection` - Add an event to a selection
+- `remove_from_selection` - Remove an event from a selection
+- `bulk_add_to_selection` - Add multiple events to a selection
+
+**Exclusion Filters (3):**
+- `add_exclusion_filter` - Add an exclusion filter
+- `list_exclusion_filters` - List all exclusion filters
+- `remove_exclusion_filter` - Remove an exclusion filter
 
 ### Using MCP with Claude Code
 
