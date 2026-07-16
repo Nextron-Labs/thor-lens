@@ -48,6 +48,8 @@ func NewParquetWriter(eventsDir string) (*ParquetWriter, error) {
 		{Name: "raw_reasons", Type: arrow.BinaryTypes.String, Nullable: true},
 		{Name: "raw_references", Type: arrow.BinaryTypes.String, Nullable: true},
 		{Name: "score", Type: arrow.PrimitiveTypes.Int64, Nullable: false},
+		{Name: "hostname", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "level", Type: arrow.BinaryTypes.String, Nullable: true},
 	}, nil)
 
 	return &ParquetWriter{
@@ -126,12 +128,20 @@ func (w *ParquetWriter) flushPartition(date string) error {
 	}
 	defer record.Release()
 
-	// Write to Parquet
-	file, err := os.Create(path)
+	// Write to a temporary file so a failed flush can never leave a partial
+	// Parquet part at its final path.
+	file, err := os.CreateTemp(partDir, ".part-*.parquet.tmp")
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	tempPath := file.Name()
+	removeTemp := true
+	defer func() {
+		_ = file.Close()
+		if removeTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
 
 	writerProps := parquet.NewWriterProperties(
 		parquet.WithCompression(compress.Codecs.Snappy),
@@ -151,6 +161,10 @@ func (w *ParquetWriter) flushPartition(date string) error {
 	if err := writer.Close(); err != nil {
 		return err
 	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+	removeTemp = false
 
 	// Clear the partition buffer
 	delete(w.partitions, date)
@@ -175,6 +189,8 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 	rawReasons := b.Field(9).(*array.StringBuilder)
 	rawReferences := b.Field(10).(*array.StringBuilder)
 	scores := b.Field(11).(*array.Int64Builder)
+	hostnames := b.Field(12).(*array.StringBuilder)
+	levels := b.Field(13).(*array.StringBuilder)
 
 	for _, evt := range events {
 		eventIDs.Append(evt.EventID)
@@ -200,6 +216,18 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 		}
 
 		scores.Append(int64(evt.Score))
+
+		if evt.Hostname == "" {
+			hostnames.AppendNull()
+		} else {
+			hostnames.Append(evt.Hostname)
+		}
+
+		if evt.Level == "" {
+			levels.AppendNull()
+		} else {
+			levels.Append(evt.Level)
+		}
 	}
 
 	return b.NewRecord(), nil
@@ -209,4 +237,3 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 func (w *ParquetWriter) Close() error {
 	return w.Flush()
 }
-

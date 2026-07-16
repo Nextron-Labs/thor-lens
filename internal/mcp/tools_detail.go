@@ -9,14 +9,23 @@ import (
 
 // CaseInfoResponse contains case metadata for API responses
 type CaseInfoResponse struct {
-	CaseName         string           `json:"case_name"`
-	SourceFile       string           `json:"source_file"`
-	ImportTime       time.Time        `json:"import_time"`
-	ToolVersion      string           `json:"tool_version"`
-	TimelineRows     int64            `json:"timeline_rows"`
-	MinTs            *time.Time       `json:"min_ts,omitempty"`
-	MaxTs            *time.Time       `json:"max_ts,omitempty"`
-	ObjectTypeCounts map[string]int64 `json:"object_type_counts"`
+	CaseName          string           `json:"case_name"`
+	SourceFile        string           `json:"source_file"`
+	ImportTime        time.Time        `json:"import_time"`
+	ToolVersion       string           `json:"tool_version"`
+	InputLines        int64            `json:"input_lines"`
+	NormalizedLines   int64            `json:"normalized_lines,omitempty"`
+	FallbackLines     int64            `json:"fallback_lines,omitempty"`
+	ParseErrors       int64            `json:"parse_errors"`
+	TimestampErrors   int64            `json:"timestamp_errors,omitempty"`
+	ImportDiagnostics int64            `json:"import_diagnostics,omitempty"`
+	ParseErrorReport  string           `json:"parse_error_report,omitempty"`
+	TimelineRows      int64            `json:"timeline_rows"`
+	UntimedRows       int64            `json:"untimed_rows,omitempty"`
+	MinTs             *time.Time       `json:"min_ts,omitempty"`
+	MaxTs             *time.Time       `json:"max_ts,omitempty"`
+	ObjectTypeCounts  map[string]int64 `json:"object_type_counts"`
+	SkippedFiles      []string         `json:"skipped_files,omitempty"`
 }
 
 // registerCaseInfoTools registers case information tools
@@ -40,14 +49,23 @@ func (h *Handler) registerCaseInfoTools() {
 // buildCaseInfo creates a CaseInfoResponse from the loaded metadata
 func (h *Handler) buildCaseInfo() CaseInfoResponse {
 	return CaseInfoResponse{
-		CaseName:         h.meta.CaseName,
-		SourceFile:       h.meta.SourceFile,
-		ImportTime:       h.meta.ImportTime,
-		ToolVersion:      h.meta.ToolVersion,
-		TimelineRows:     h.meta.TimelineRows,
-		MinTs:            h.meta.MinTs,
-		MaxTs:            h.meta.MaxTs,
-		ObjectTypeCounts: h.meta.ObjectTypeCounts,
+		CaseName:          h.meta.CaseName,
+		SourceFile:        h.meta.SourceFile,
+		ImportTime:        h.meta.ImportTime,
+		ToolVersion:       h.meta.ToolVersion,
+		InputLines:        h.meta.InputLines,
+		NormalizedLines:   h.meta.NormalizedLines,
+		FallbackLines:     h.meta.FallbackLines,
+		ParseErrors:       h.meta.ParseErrors,
+		TimestampErrors:   h.meta.TimestampErrors,
+		ImportDiagnostics: h.meta.ImportDiagnostics,
+		ParseErrorReport:  h.meta.ParseErrorReport,
+		TimelineRows:      h.meta.TimelineRows,
+		UntimedRows:       h.meta.UntimedRows,
+		MinTs:             h.meta.MinTs,
+		MaxTs:             h.meta.MaxTs,
+		ObjectTypeCounts:  h.meta.ObjectTypeCounts,
+		SkippedFiles:      h.meta.SkippedFiles,
 	}
 }
 

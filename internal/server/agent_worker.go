@@ -15,18 +15,17 @@ import (
 
 // AgentWorker executes a scenario in the background
 type AgentWorker struct {
-	runID         string
-	scenario      *scenario.Scenario
-	scenarioPath  string
-	scenarioPaths []string // for all-scenarios mode
-	config        *config.Config
-	statusStore   *status.StatusStore
-	dryRun        bool
-	maxActions    int
-	debugMode     bool
-	mcpServerURL  string
-	engine        *engine.Engine
-	stopCh        chan struct{}
+	runID        string
+	scenario     *scenario.Scenario
+	scenarioPath string
+	config       *config.Config
+	statusStore  *status.StatusStore
+	dryRun       bool
+	maxActions   int
+	debugMode    bool
+	mcpServerURL string
+	engine       *engine.Engine
+	stopCh       chan struct{}
 }
 
 // NewAgentWorker creates a new agent worker
@@ -51,23 +50,6 @@ func (w *AgentWorker) SetMCPServerURL(url string) {
 // SetDebugMode enables or disables debug mode
 func (w *AgentWorker) SetDebugMode(enabled bool) {
 	w.debugMode = enabled
-}
-
-// NewAgentWorkerForAllScenarios creates a worker that processes multiple scenarios
-func NewAgentWorkerForAllScenarios(runID string, scenarioPaths []string, agentConfig *config.Config, statusStore *status.StatusStore, dryRun bool, maxActions int) *AgentWorker {
-	// Load first scenario for metadata, but store all paths for sequential execution
-	sc, _ := scenario.LoadScenario(scenarioPaths[0])
-	return &AgentWorker{
-		runID:         runID,
-		scenario:      sc,
-		scenarioPath:  scenarioPaths[0],
-		scenarioPaths: scenarioPaths,
-		config:        agentConfig,
-		statusStore:   statusStore,
-		dryRun:        dryRun,
-		maxActions:    maxActions,
-		stopCh:        make(chan struct{}),
-	}
 }
 
 // Run executes the scenario
@@ -97,28 +79,25 @@ func (w *AgentWorker) Run(ctx context.Context) {
 		Int("step_count", len(w.scenario.Steps)).
 		Msg("Scenario type detected")
 
-	// For mission-based scenarios, try to use the engine
-	if hasMission && w.mcpServerURL != "" && w.hasLLMConfig() {
+	// Mission-based scenarios are the only executable scenario type today.
+	if hasMission {
+		if w.mcpServerURL == "" {
+			err := fmt.Errorf("MCP server URL is not configured")
+			w.statusStore.AddLog(w.runID, nil, "error", err.Error())
+			w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
+			return
+		}
 		if err := w.runWithEngine(ctx); err != nil {
 			log.Error().Err(err).Str("run_id", w.runID).Msg("Engine execution failed")
 			w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Engine failed: %v", err))
 			w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
 			return
 		}
-	} else if hasMission {
-		// Mission-based but no engine configured
-		w.statusStore.AddLog(w.runID, nil, "info", fmt.Sprintf("Mission-based scenario: %s", w.scenario.Name))
-		w.statusStore.AddLog(w.runID, nil, "warn", "LLM not configured - cannot execute mission-based scenario")
-		
-		// Add a placeholder step
-		if err := w.statusStore.AddStep(w.runID, 0, "Dynamic Investigation", "mission"); err != nil {
-			log.Warn().Err(err).Msg("Failed to add mission step")
-		}
-		w.statusStore.UpdateStepStatus(w.runID, 0, "completed", "LLM not configured")
-		
 	} else if hasSteps {
-		// Step-based scenario (legacy mode)
-		w.runStepBased(ctx)
+		err := fmt.Errorf("step-based scenarios are not implemented")
+		w.statusStore.AddLog(w.runID, nil, "error", err.Error())
+		w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
+		return
 	} else {
 		// Neither mission nor steps
 		w.statusStore.AddLog(w.runID, nil, "error", "Scenario has neither mission nor steps")
@@ -131,7 +110,7 @@ func (w *AgentWorker) Run(ctx context.Context) {
 		Str("run_id", w.runID).
 		Str("scenario", w.scenario.Name).
 		Msg("Agent run completed")
-	
+
 	if err := w.statusStore.UpdateRunStatus(w.runID, "completed", ""); err != nil {
 		log.Error().Err(err).Str("run_id", w.runID).Msg("Failed to mark run as completed")
 		w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Failed to complete run: %v", err))
@@ -140,6 +119,11 @@ func (w *AgentWorker) Run(ctx context.Context) {
 
 // runWithEngine runs the scenario using the investigation engine
 func (w *AgentWorker) runWithEngine(ctx context.Context) error {
+	provider, providerConfig, err := w.getLLMProviderConfig()
+	if err != nil {
+		return err
+	}
+
 	// Build engine config
 	maxRuntime := 30 * time.Minute
 	if w.scenario.Limits != nil && w.scenario.Limits.MaxRuntime != "" {
@@ -147,12 +131,12 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 			maxRuntime = d
 		}
 	}
-	
+
 	maxLLMCalls := 100
 	if w.scenario.Limits != nil && w.scenario.Limits.MaxLLMCalls > 0 {
 		maxLLMCalls = w.scenario.Limits.MaxLLMCalls
 	}
-	
+
 	maxActions := w.maxActions
 	if maxActions <= 0 && w.scenario.Limits != nil && w.scenario.Limits.MaxTotalActions > 0 {
 		maxActions = w.scenario.Limits.MaxTotalActions
@@ -160,36 +144,37 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 	if maxActions <= 0 {
 		maxActions = 500
 	}
-	
+
 	patternThreshold := 5
 	if w.scenario.Limits != nil && w.scenario.Limits.SkipPatternThreshold > 0 {
 		patternThreshold = w.scenario.Limits.SkipPatternThreshold
 	}
-	
+
 	cfg := engine.EngineConfig{
 		MCPServerURL:     w.mcpServerURL,
-		LLMProvider:      llm.ProviderOpenAI,
-		LLMConfig:        w.getLLMConfig(),
+		LLMProvider:      provider,
+		LLMConfig:        providerConfig,
 		AgentConfig:      w.config,
 		DebugMode:        w.debugMode,
 		MaxRuntime:       maxRuntime,
 		MaxLLMCalls:      maxLLMCalls,
 		MaxActions:       maxActions,
 		PatternThreshold: patternThreshold,
+		DryRun:           w.dryRun,
 	}
-	
+
 	// Create engine
 	eng, err := engine.NewEngine(cfg)
 	if err != nil {
 		return fmt.Errorf("failed to create engine: %w", err)
 	}
 	w.engine = eng
-	
+
 	// Set up callbacks
 	eng.SetOnStateChange(func(state engine.ControlState) {
 		w.statusStore.AddLog(w.runID, nil, "info", fmt.Sprintf("Engine state: %s", state))
 	})
-	
+
 	eng.SetOnProgress(func(progress engine.TodoProgress) {
 		// Update stats
 		stats := eng.GetState().GetStats()
@@ -204,19 +189,19 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 			TodosSkipped:   stats.TodosSkipped,
 		})
 	})
-	
+
 	// Add initial step for tracking
 	if err := w.statusStore.AddStep(w.runID, 0, "Dynamic Investigation", "mission"); err != nil {
 		log.Warn().Err(err).Msg("Failed to add mission step")
 	}
 	w.statusStore.UpdateStepStatus(w.runID, 0, "running", "")
-	
+
 	// Run the engine
 	if err := eng.Run(ctx, w.scenario, w.runID); err != nil {
 		w.statusStore.UpdateStepStatus(w.runID, 0, "failed", err.Error())
 		return err
 	}
-	
+
 	// Update final stats
 	if eng.GetState() != nil {
 		stats := eng.GetState().GetStats()
@@ -231,80 +216,38 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 			TodosSkipped:   stats.TodosSkipped,
 		})
 	}
-	
+
 	w.statusStore.UpdateStepStatus(w.runID, 0, "completed", "")
 	return nil
 }
 
-// runStepBased runs step-based scenarios (legacy mode)
-func (w *AgentWorker) runStepBased(ctx context.Context) {
-	w.statusStore.AddLog(w.runID, nil, "info", fmt.Sprintf("Step-based scenario with %d steps", len(w.scenario.Steps)))
-	
-	for i, step := range w.scenario.Steps {
-		select {
-		case <-w.stopCh:
-			log.Info().Str("run_id", w.runID).Msg("Worker stopped by user")
-			w.statusStore.UpdateRunStatus(w.runID, "cancelled", "Stopped by user")
-			return
-		case <-ctx.Done():
-			log.Info().Str("run_id", w.runID).Msg("Worker context cancelled")
-			w.statusStore.UpdateRunStatus(w.runID, "cancelled", "Context cancelled")
-			return
-		default:
-		}
-
-		log.Debug().
-			Str("run_id", w.runID).
-			Int("step", i).
-			Str("name", step.Name).
-			Str("type", step.Type).
-			Msg("Executing step")
-
-		if err := w.statusStore.AddStep(w.runID, i, step.Name, step.Type); err != nil {
-			w.statusStore.AddLog(w.runID, &i, "error", fmt.Sprintf("Failed to add step: %v", err))
-			continue
-		}
-
-		w.statusStore.UpdateStepStatus(w.runID, i, "running", "")
-		w.statusStore.AddLog(w.runID, &i, "info", fmt.Sprintf("Step '%s' (%s) - requires engine implementation", step.Name, step.Type))
-		w.statusStore.UpdateStepStatus(w.runID, i, "completed", "")
-	}
-}
-
-// hasLLMConfig checks if LLM is configured
-func (w *AgentWorker) hasLLMConfig() bool {
+func (w *AgentWorker) getLLMProviderConfig() (llm.Provider, llm.ProviderConfig, error) {
 	if w.config == nil {
-		return false
+		return "", llm.ProviderConfig{}, fmt.Errorf("LLM configuration is missing")
 	}
-	if w.config.Providers.OpenAI.Enabled && w.config.Providers.OpenAI.APIKey != "" {
-		return true
-	}
-	if w.config.Providers.Anthropic.Enabled && w.config.Providers.Anthropic.APIKey != "" {
-		return true
-	}
-	if w.config.Providers.Ollama.Enabled {
-		return true
-	}
-	return false
-}
 
-// getLLMConfig gets the LLM configuration
-func (w *AgentWorker) getLLMConfig() llm.ProviderConfig {
-	if w.config == nil {
-		return llm.ProviderConfig{}
-	}
-	
 	// Prefer OpenAI if configured
-	if w.config.Providers.OpenAI.Enabled && w.config.Providers.OpenAI.APIKey != "" {
-		return llm.ProviderConfig{
+	if w.config.Providers.OpenAI.Enabled {
+		if w.config.Providers.OpenAI.APIKey == "" {
+			return "", llm.ProviderConfig{}, fmt.Errorf("OpenAI is enabled but no API key is configured")
+		}
+		return llm.ProviderOpenAI, llm.ProviderConfig{
 			APIKey:  w.config.Providers.OpenAI.APIKey,
 			Model:   w.config.Providers.OpenAI.Model,
 			BaseURL: w.config.Providers.OpenAI.BaseURL,
-		}
+		}, nil
 	}
-	
-	// Fall back to other providers...
-	return llm.ProviderConfig{}
+
+	if w.config.Providers.Ollama.Enabled {
+		return llm.ProviderOllama, llm.ProviderConfig{
+			Model:   w.config.Providers.Ollama.Model,
+			BaseURL: w.config.Providers.Ollama.BaseURL,
+		}, nil
+	}
+	if w.config.Providers.Anthropic.Enabled || w.config.Providers.Gemini.Enabled {
+		return "", llm.ProviderConfig{}, fmt.Errorf("the configured LLM provider is not implemented; configure OpenAI or Ollama")
+	}
+	return "", llm.ProviderConfig{}, fmt.Errorf("no supported LLM provider is enabled")
 }
 
 // Stop stops the worker

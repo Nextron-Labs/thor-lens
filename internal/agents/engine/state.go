@@ -14,8 +14,9 @@ type InvestigationState struct {
 	Mission         string
 	Goals           []Goal
 	todoQueue       *TodoQueue
-	SeenPatterns    map[string]int    // Pattern key -> occurrence count
-	ProcessedEvents map[string]bool   // Event IDs already handled
+	SeenPatterns    map[string]int  // Pattern key -> occurrence count
+	ProcessedEvents map[string]bool // Event IDs already handled
+	QueuedEvents    map[string]bool // Event IDs already waiting for investigation
 	Stats           ExecutionStats
 	StartedAt       time.Time
 	mu              sync.RWMutex
@@ -23,37 +24,37 @@ type InvestigationState struct {
 
 // Goal represents a specific objective to achieve
 type Goal struct {
-	ID              string `json:"id" yaml:"id"`
-	Description     string `json:"description" yaml:"description"`
-	SuccessCriteria string `json:"success_criteria" yaml:"success_criteria"`
-	Achieved        bool   `json:"achieved"`
+	ID              string     `json:"id" yaml:"id"`
+	Description     string     `json:"description" yaml:"description"`
+	SuccessCriteria string     `json:"success_criteria" yaml:"success_criteria"`
+	Achieved        bool       `json:"achieved"`
 	AchievedAt      *time.Time `json:"achieved_at,omitempty"`
 }
 
 // TodoItem represents an item in the investigation queue
 type TodoItem struct {
-	ID          string    `json:"id"`
-	Type        string    `json:"type"`        // "query", "investigate", "action"
-	Description string    `json:"description"`
-	Priority    int       `json:"priority"`    // Lower = more important (1 = highest priority)
-	Source      string    `json:"source"`      // What triggered this todo
-	EventID     string    `json:"event_id,omitempty"`
+	ID          string                 `json:"id"`
+	Type        string                 `json:"type"` // "query", "investigate", "action"
+	Description string                 `json:"description"`
+	Priority    int                    `json:"priority"` // Lower = more important (1 = highest priority)
+	Source      string                 `json:"source"`   // What triggered this todo
+	EventID     string                 `json:"event_id,omitempty"`
 	Metadata    map[string]interface{} `json:"metadata,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	index       int       // Used by heap
+	CreatedAt   time.Time              `json:"created_at"`
+	index       int                    // Used by heap
 }
 
 // ExecutionStats tracks statistics during execution
 type ExecutionStats struct {
-	EventsAnalyzed  int `json:"events_analyzed"`
-	TagsApplied     int `json:"tags_applied"`
-	CommentsAdded   int `json:"comments_added"`
-	BookmarksSet    int `json:"bookmarks_set"`
-	LLMCalls        int `json:"llm_calls"`
-	MCPCalls        int `json:"mcp_calls"`
-	TodosProcessed  int `json:"todos_processed"`
-	TodosSkipped    int `json:"todos_skipped"`
-	PatternsFound   int `json:"patterns_found"`
+	EventsAnalyzed int `json:"events_analyzed"`
+	TagsApplied    int `json:"tags_applied"`
+	CommentsAdded  int `json:"comments_added"`
+	BookmarksSet   int `json:"bookmarks_set"`
+	LLMCalls       int `json:"llm_calls"`
+	MCPCalls       int `json:"mcp_calls"`
+	TodosProcessed int `json:"todos_processed"`
+	TodosSkipped   int `json:"todos_skipped"`
+	PatternsFound  int `json:"patterns_found"`
 }
 
 // TodoProgress represents the current state of the todo queue
@@ -75,30 +76,47 @@ func NewInvestigationState(runID, scenarioID, mission string, goals []Goal) *Inv
 		todoQueue:       NewTodoQueue(),
 		SeenPatterns:    make(map[string]int),
 		ProcessedEvents: make(map[string]bool),
+		QueuedEvents:    make(map[string]bool),
 		StartedAt:       time.Now(),
 	}
 }
 
-// AddTodo adds an item to the investigation queue
-func (s *InvestigationState) AddTodo(item TodoItem) {
+// AddTodo adds an item to the investigation queue.
+func (s *InvestigationState) AddTodo(item TodoItem) bool {
+	return s.AddTodoWithLimit(item, 0)
+}
+
+// AddTodoWithLimit adds an item unless it is a duplicate or the discovery cap is reached.
+func (s *InvestigationState) AddTodoWithLimit(item TodoItem, maxTotal int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
+	if maxTotal > 0 && s.todoQueue.totalAdd >= maxTotal {
+		return false
+	}
+	if item.EventID != "" && (item.Type == "investigate" || item.Type == "event") {
+		if s.ProcessedEvents[item.EventID] || s.QueuedEvents[item.EventID] {
+			return false
+		}
+		s.QueuedEvents[item.EventID] = true
+	}
+
 	if item.ID == "" {
 		item.ID = generateTodoID()
 	}
 	if item.CreatedAt.IsZero() {
 		item.CreatedAt = time.Now()
 	}
-	
+
 	s.todoQueue.Push(&item)
+	return true
 }
 
 // PopTodo removes and returns the highest priority todo
 func (s *InvestigationState) PopTodo() *TodoItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
 	if s.todoQueue.Len() == 0 {
 		return nil
 	}
@@ -106,14 +124,18 @@ func (s *InvestigationState) PopTodo() *TodoItem {
 	if item == nil {
 		return nil
 	}
-	return item.(*TodoItem)
+	todo := item.(*TodoItem)
+	if todo.EventID != "" {
+		delete(s.QueuedEvents, todo.EventID)
+	}
+	return todo
 }
 
 // PeekTodo returns the highest priority todo without removing it
 func (s *InvestigationState) PeekTodo() *TodoItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	return s.todoQueue.Peek()
 }
 
@@ -121,7 +143,7 @@ func (s *InvestigationState) PeekTodo() *TodoItem {
 func (s *InvestigationState) HasPendingTodos() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	return s.todoQueue.Len() > 0
 }
 
@@ -129,15 +151,15 @@ func (s *InvestigationState) HasPendingTodos() bool {
 func (s *InvestigationState) GetProgress() TodoProgress {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	pending := s.todoQueue.Len()
 	current := ""
 	if item := s.todoQueue.Peek(); item != nil {
 		current = item.Description
 	}
-	
+
 	return TodoProgress{
-		TotalDiscovered: s.Stats.TodosProcessed + s.Stats.TodosSkipped + pending,
+		TotalDiscovered: s.todoQueue.totalAdd,
 		Processed:       s.Stats.TodosProcessed,
 		Pending:         pending,
 		Skipped:         s.Stats.TodosSkipped,
@@ -149,15 +171,16 @@ func (s *InvestigationState) GetProgress() TodoProgress {
 func (s *InvestigationState) MarkEventProcessed(eventID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
 	s.ProcessedEvents[eventID] = true
+	delete(s.QueuedEvents, eventID)
 }
 
 // IsEventProcessed checks if an event has been processed
 func (s *InvestigationState) IsEventProcessed(eventID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	return s.ProcessedEvents[eventID]
 }
 
@@ -165,7 +188,7 @@ func (s *InvestigationState) IsEventProcessed(eventID string) bool {
 func (s *InvestigationState) RecordPattern(patternKey string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
 	s.SeenPatterns[patternKey]++
 	return s.SeenPatterns[patternKey]
 }
@@ -174,7 +197,7 @@ func (s *InvestigationState) RecordPattern(patternKey string) int {
 func (s *InvestigationState) GetPatternCount(patternKey string) int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	return s.SeenPatterns[patternKey]
 }
 
@@ -182,7 +205,7 @@ func (s *InvestigationState) GetPatternCount(patternKey string) int {
 func (s *InvestigationState) IncrementStat(stat string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
 	switch stat {
 	case "events_analyzed":
 		s.Stats.EventsAnalyzed++
@@ -209,7 +232,7 @@ func (s *InvestigationState) IncrementStat(stat string) {
 func (s *InvestigationState) GetStats() ExecutionStats {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	return s.Stats
 }
 
@@ -217,7 +240,7 @@ func (s *InvestigationState) GetStats() ExecutionStats {
 func (s *InvestigationState) MarkGoalAchieved(goalID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
 	now := time.Now()
 	for i := range s.Goals {
 		if s.Goals[i].ID == goalID {
@@ -232,7 +255,7 @@ func (s *InvestigationState) MarkGoalAchieved(goalID string) {
 func (s *InvestigationState) AllGoalsAchieved() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	for _, goal := range s.Goals {
 		if !goal.Achieved {
 			return false

@@ -176,9 +176,6 @@ export function AgentManagementPage() {
                   <Text size="sm" c="dimmed">
                     No active agents
                   </Text>
-                  <Text size="xs" c="dimmed" mt="xs">
-                    Click "Start Agent" to begin a new execution
-                  </Text>
                 </Box>
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">

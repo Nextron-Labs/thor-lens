@@ -11,6 +11,19 @@ import (
 
 // registerAnalysisTools registers analysis helper tools
 func (h *Handler) registerAnalysisTools() {
+	// get_schema - Inspect normalized event schema
+	h.server.AddTool(mcp.NewTool("get_schema",
+		mcp.WithDescription("Get the normalized events schema exposed by THOR Lens."),
+	), h.handleGetSchema)
+
+	// get_top_entities - Find frequent entities
+	h.server.AddTool(mcp.NewTool("get_top_entities",
+		mcp.WithDescription("Get the most frequent non-empty entities, optionally filtered by object type or minimum score."),
+		mcp.WithString("object_type", mcp.Description("Optional object type filter (e.g., file, process, registry value)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 25, max 200)")),
+	), h.handleGetTopEntities)
+
 	// find_related_events - Find events related to a given event
 	h.server.AddTool(mcp.NewTool("find_related_events",
 		mcp.WithDescription("Find events related to a given event by entity match or temporal proximity. Useful for correlation and attack chain analysis."),
@@ -25,6 +38,112 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("from", mcp.Required(), mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("End timestamp (ISO 8601)")),
 	), h.handleSummarizeTimeRange)
+
+	h.server.AddTool(mcp.NewTool("get_file_activity",
+		mcp.WithDescription("Search file events with optional text, time range, and score filters."),
+		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
+		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
+		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+	), h.handleGetFileActivity)
+
+	h.server.AddTool(mcp.NewTool("get_process_activity",
+		mcp.WithDescription("Search process and process start events with optional text, time range, and score filters."),
+		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
+		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
+		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+	), h.handleGetProcessActivity)
+
+	h.server.AddTool(mcp.NewTool("get_registry_activity",
+		mcp.WithDescription("Search registry key/value events with optional text, time range, and score filters."),
+		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
+		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
+		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+	), h.handleGetRegistryActivity)
+}
+
+func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	columns, err := h.query.GetSchema()
+	if err != nil {
+		return toolError("Failed to get schema", map[string]interface{}{"details": err.Error()}), nil
+	}
+	return toolResult(map[string]interface{}{
+		"columns": columns,
+		"count":   len(columns),
+	}), nil
+}
+
+func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	objectType := mcp.ParseString(request, "object_type", "")
+	minScore := mcp.ParseFloat64(request, "min_score", 0)
+	limit := mcp.ParseInt(request, "limit", 25)
+
+	entities, err := h.query.GetTopEntities(objectType, minScore, limit)
+	if err != nil {
+		return toolError("Failed to get top entities", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	return toolResult(map[string]interface{}{
+		"entities": entities,
+		"count":    len(entities),
+	}), nil
+}
+
+func (h *Handler) handleGetFileActivity(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return h.handleObjectActivity(request, []string{"file"})
+}
+
+func (h *Handler) handleGetProcessActivity(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return h.handleObjectActivity(request, []string{"process", "process start"})
+}
+
+func (h *Handler) handleGetRegistryActivity(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return h.handleObjectActivity(request, []string{"registry key", "registry value"})
+}
+
+func (h *Handler) handleObjectActivity(request mcp.CallToolRequest, objectTypes []string) (*mcp.CallToolResult, error) {
+	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	minScore := mcp.ParseFloat64(request, "min_score", 0)
+	if minScore < 0 || minScore > 100 {
+		return toolError("min_score must be between 0 and 100"), nil
+	}
+	filter := storage.EventsFilter{
+		From:           mcp.ParseString(request, "from", ""),
+		To:             mcp.ParseString(request, "to", ""),
+		ObjectTypes:    objectTypes,
+		ObjectTypeMode: "include",
+		Search:         mcp.ParseString(request, "query", ""),
+		MinScore:       minScore,
+		Limit:          limit + 1,
+	}
+
+	result, err := h.query.GetEvents(filter)
+	if err != nil {
+		return toolError("Failed to get activity", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	hasMore := len(result.Events) > limit
+	if hasMore {
+		result.Events = result.Events[:limit]
+	}
+
+	events := make([]EventResponse, 0, len(result.Events))
+	for i := range result.Events {
+		h.enrichWithAnnotations(&result.Events[i])
+		events = append(events, toEventResponse(&result.Events[i]))
+	}
+
+	return toolResult(map[string]interface{}{
+		"events":       events,
+		"count":        len(events),
+		"object_types": objectTypes,
+		"has_more":     hasMore,
+	}), nil
 }
 
 // handleFindRelatedEvents handles the find_related_events tool
@@ -35,6 +154,9 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	}
 
 	timeWindowMinutes := mcp.ParseInt(request, "time_window_minutes", 60)
+	if timeWindowMinutes <= 0 {
+		return toolError("time_window_minutes must be greater than zero"), nil
+	}
 	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
 
 	// Get the source event
@@ -43,44 +165,66 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
 	}
 
-	// Find events by entity match
-	entityFilter := storage.EventsFilter{
-		Search: sourceEvent.Entity,
-		Limit:  limit / 2, // Half for entity matches
-	}
-	entityResult, _ := h.query.GetEvents(entityFilter)
-
-	// Find events by time proximity
-	from := sourceEvent.Ts.Add(-time.Duration(timeWindowMinutes) * time.Minute)
-	to := sourceEvent.Ts.Add(time.Duration(timeWindowMinutes) * time.Minute)
-
-	timeFilter := storage.EventsFilter{
-		From:  from.Format(time.RFC3339),
-		To:    to.Format(time.RFC3339),
-		Limit: limit / 2, // Half for time matches
-	}
-	timeResult, _ := h.query.GetEvents(timeFilter)
-
 	// Combine and deduplicate results
 	seen := make(map[string]bool)
 	seen[eventID] = true // Exclude the source event itself
 
 	entityMatches := make([]EventResponse, 0)
-	for i := range entityResult.Events {
-		if !seen[entityResult.Events[i].EventID] {
-			seen[entityResult.Events[i].EventID] = true
-			h.enrichWithAnnotations(&entityResult.Events[i])
-			entityMatches = append(entityMatches, toEventResponse(&entityResult.Events[i]))
+	if sourceEvent.Entity != "" {
+		entityResult, err := h.query.GetEvents(storage.EventsFilter{
+			Search: sourceEvent.Entity,
+			Limit:  limit,
+		})
+		if err != nil {
+			return toolError("Failed to find entity-related events", map[string]interface{}{"details": err.Error()}), nil
+		}
+		for i := range entityResult.Events {
+			if !seen[entityResult.Events[i].EventID] {
+				seen[entityResult.Events[i].EventID] = true
+				h.enrichWithAnnotations(&entityResult.Events[i])
+				entityMatches = append(entityMatches, toEventResponse(&entityResult.Events[i]))
+			}
 		}
 	}
 
 	timeMatches := make([]EventResponse, 0)
-	for i := range timeResult.Events {
-		if !seen[timeResult.Events[i].EventID] {
-			seen[timeResult.Events[i].EventID] = true
-			h.enrichWithAnnotations(&timeResult.Events[i])
-			timeMatches = append(timeMatches, toEventResponse(&timeResult.Events[i]))
+	temporalSummary := map[string]interface{}{
+		"events":         timeMatches,
+		"count":          0,
+		"window_minutes": timeWindowMinutes,
+		"available":      false,
+	}
+	remaining := limit - len(entityMatches)
+	if remaining > 0 && sourceEvent.TimeKind != "UNTIMED" && sourceEvent.TsPrecision != "none" {
+		from := sourceEvent.Ts.Add(-time.Duration(timeWindowMinutes) * time.Minute)
+		to := sourceEvent.Ts.Add(time.Duration(timeWindowMinutes) * time.Minute)
+		timeResult, err := h.query.GetEvents(storage.EventsFilter{
+			From:  from.Format(time.RFC3339),
+			To:    to.Format(time.RFC3339),
+			Limit: remaining,
+		})
+		if err != nil {
+			return toolError("Failed to find temporally related events", map[string]interface{}{"details": err.Error()}), nil
 		}
+		for i := range timeResult.Events {
+			if !seen[timeResult.Events[i].EventID] {
+				seen[timeResult.Events[i].EventID] = true
+				h.enrichWithAnnotations(&timeResult.Events[i])
+				timeMatches = append(timeMatches, toEventResponse(&timeResult.Events[i]))
+			}
+		}
+		temporalSummary = map[string]interface{}{
+			"events":         timeMatches,
+			"count":          len(timeMatches),
+			"window_minutes": timeWindowMinutes,
+			"available":      true,
+			"from":           from.Format(time.RFC3339),
+			"to":             to.Format(time.RFC3339),
+		}
+	} else if sourceEvent.TimeKind == "UNTIMED" || sourceEvent.TsPrecision == "none" {
+		temporalSummary["reason"] = "source event is untimed"
+	} else {
+		temporalSummary["reason"] = "result limit reached by entity matches"
 	}
 
 	return toolResult(map[string]interface{}{
@@ -95,14 +239,8 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 			"events": entityMatches,
 			"count":  len(entityMatches),
 		},
-		"temporal_matches": map[string]interface{}{
-			"events":         timeMatches,
-			"count":          len(timeMatches),
-			"window_minutes": timeWindowMinutes,
-			"from":           from.Format(time.RFC3339),
-			"to":             to.Format(time.RFC3339),
-		},
-		"total_related": len(entityMatches) + len(timeMatches),
+		"temporal_matches": temporalSummary,
+		"total_related":    len(entityMatches) + len(timeMatches),
 	}), nil
 }
 
@@ -117,6 +255,17 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	if to == "" {
 		return toolError("to is required"), nil
 	}
+	fromTime, err := time.Parse(time.RFC3339Nano, from)
+	if err != nil {
+		return toolError("Invalid from timestamp", map[string]interface{}{"expected": "ISO 8601 / RFC3339"}), nil
+	}
+	toTime, err := time.Parse(time.RFC3339Nano, to)
+	if err != nil {
+		return toolError("Invalid to timestamp", map[string]interface{}{"expected": "ISO 8601 / RFC3339"}), nil
+	}
+	if fromTime.After(toTime) {
+		return toolError("from must be before or equal to to"), nil
+	}
 
 	// Get filtered counts for the time range
 	counts, err := h.query.GetFilteredCounts(from, to, "", "")
@@ -126,12 +275,17 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 
 	// Get high-score events in this range
 	highScoreFilter := storage.EventsFilter{
-		From:     from,
-		To:       to,
-		MinScore: 50,
-		Limit:    10,
+		From:           from,
+		To:             to,
+		MinScore:       50,
+		SortBy:         "score",
+		SortDescending: true,
+		Limit:          10,
 	}
-	highScoreResult, _ := h.query.GetEvents(highScoreFilter)
+	highScoreResult, err := h.query.GetEvents(highScoreFilter)
+	if err != nil {
+		return toolError("Failed to get high-score events for summary", map[string]interface{}{"details": err.Error()}), nil
+	}
 
 	highScoreEvents := make([]map[string]interface{}, 0)
 	for i := range highScoreResult.Events {
@@ -144,14 +298,6 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 		})
 	}
 
-	// Get total event count in range
-	totalFilter := storage.EventsFilter{
-		From:  from,
-		To:    to,
-		Limit: 1,
-	}
-	totalResult, _ := h.query.GetEvents(totalFilter)
-
 	// Calculate total from object type counts
 	totalEvents := int64(0)
 	for _, count := range counts.ObjectTypes {
@@ -159,7 +305,10 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	}
 
 	// Get score buckets to find peak activity
-	scoreBuckets, _ := h.query.GetBucketsByScore(from, to, "hour", "")
+	scoreBuckets, err := h.query.GetBucketsByScore(from, to, "hour", "")
+	if err != nil {
+		return toolError("Failed to get score buckets for summary", map[string]interface{}{"details": err.Error()}), nil
+	}
 
 	var peakBucket *storage.ScoreBucket
 	for i := range scoreBuckets {
@@ -173,10 +322,10 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 			"from": from,
 			"to":   to,
 		},
-		"total_events":     totalEvents,
-		"object_types":     counts.ObjectTypes,
-		"time_kinds":       counts.TimeKinds,
-		"has_more_results": len(totalResult.Events) > 0,
+		"total_events": totalEvents,
+		"object_types": counts.ObjectTypes,
+		"time_kinds":   counts.TimeKinds,
+		"has_results":  totalEvents > 0,
 	}
 
 	if len(highScoreEvents) > 0 {

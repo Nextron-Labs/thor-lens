@@ -89,10 +89,10 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	}
 
 	var req struct {
-		ScenarioPath string                `json:"scenario_path"`
-		DryRun       bool                  `json:"dry_run"`
-		MaxActions   int                   `json:"max_actions,omitempty"`
-		Config       *agentconfig.Config  `json:"config,omitempty"`
+		ScenarioPath string              `json:"scenario_path"`
+		DryRun       bool                `json:"dry_run"`
+		MaxActions   int                 `json:"max_actions,omitempty"`
+		Config       *agentconfig.Config `json:"config,omitempty"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -133,38 +133,7 @@ func (h *APIHandler) HandleStartAllScenarios(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var req struct {
-		DryRun     bool                  `json:"dry_run"`
-		MaxActions int                   `json:"max_actions,omitempty"`
-		Config     *agentconfig.Config   `json:"config,omitempty"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
-		return
-	}
-
-	// Load config if not provided
-	agentConfig := req.Config
-	if agentConfig == nil {
-		var err error
-		agentConfig, err = h.agentService.GetConfig()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
-			return
-		}
-	}
-
-	// Get scenario directory from agent service
-	// Use background context since the agent runs asynchronously after HTTP response
-	scenarioDir := h.agentService.GetScenarioDir()
-	runID, err := h.agentService.StartAllScenarios(context.Background(), scenarioDir, agentConfig, req.DryRun, req.MaxActions)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	writeJSON(w, map[string]string{"run_id": runID})
+	writeError(w, http.StatusNotImplemented, "All-scenarios mode is not implemented; use batch runs")
 }
 
 // HandleStartBatchAgentRuns starts multiple agent runs in parallel
@@ -175,10 +144,10 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 	}
 
 	var req struct {
-		ScenarioPaths []string              `json:"scenario_paths"`
-		DryRun       bool                  `json:"dry_run"`
-		MaxActions   int                   `json:"max_actions,omitempty"`
-		Config       *agentconfig.Config  `json:"config,omitempty"`
+		ScenarioPaths []string            `json:"scenario_paths"`
+		DryRun        bool                `json:"dry_run"`
+		MaxActions    int                 `json:"max_actions,omitempty"`
+		Config        *agentconfig.Config `json:"config,omitempty"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -407,7 +376,12 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	writeJSON(w, cfg)
+	redacted := *cfg
+	redacted.Providers.OpenAI.APIKey = ""
+	redacted.Providers.Anthropic.APIKey = ""
+	redacted.Providers.Gemini.APIKey = ""
+	redacted.Providers.Ollama.APIKey = ""
+	writeJSON(w, &redacted)
 }
 
 // HandleSaveAgentConfig saves agent configuration
@@ -418,9 +392,23 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 	}
 
 	var cfg agentconfig.Config
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	if err := decodeJSONBody(w, r, &cfg); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
 		return
+	}
+	existing, err := h.agentService.GetConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load existing configuration")
+		return
+	}
+	if cfg.Providers.OpenAI.APIKey == "" {
+		cfg.Providers.OpenAI.APIKey = existing.Providers.OpenAI.APIKey
+	}
+	if cfg.Providers.Anthropic.APIKey == "" {
+		cfg.Providers.Anthropic.APIKey = existing.Providers.Anthropic.APIKey
+	}
+	if cfg.Providers.Gemini.APIKey == "" {
+		cfg.Providers.Gemini.APIKey = existing.Providers.Gemini.APIKey
 	}
 
 	if err := h.agentService.SaveConfig(&cfg); err != nil {
@@ -434,7 +422,7 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 // HandleListScenarios lists available scenarios
 func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request) {
 	log.Debug().Msg("HandleListScenarios called")
-	
+
 	if h.agentService == nil {
 		log.Error().Msg("Agent service not available")
 		writeError(w, http.StatusServiceUnavailable, "Agent service not available")

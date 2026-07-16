@@ -32,7 +32,11 @@ func toJSON(v interface{}) string {
 
 // toolResult creates a successful tool result from any value
 func toolResult(v interface{}) *mcp.CallToolResult {
-	return mcp.NewToolResultText(toJSON(v))
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal tool response: %v", err))
+	}
+	return mcp.NewToolResultText(string(data))
 }
 
 // toolError creates an error tool result
@@ -45,7 +49,11 @@ func toolError(message string, details ...map[string]interface{}) *mcp.CallToolR
 			resp[k] = v
 		}
 	}
-	return mcp.NewToolResultText(toJSON(resp))
+	data, err := json.MarshalIndent(resp, "", "  ")
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("%s: failed to marshal error details: %v", message, err))
+	}
+	return mcp.NewToolResultError(string(data))
 }
 
 // parseStringArray extracts a string array argument from the request
@@ -104,18 +112,20 @@ func (h *Handler) validateEventID(eventID string) *mcp.CallToolResult {
 
 // EventResponse represents an event in API responses (simplified for list views)
 type EventResponse struct {
-	EventID      string         `json:"event_id"`
-	ObjectID     string         `json:"object_id"`
-	Ts           time.Time      `json:"ts"`
-	TsPrecision  string         `json:"ts_precision"`
-	TimeKind     string         `json:"time_kind"`
-	ObjectType   string         `json:"object_type"`
-	Title        string         `json:"title"`
-	Entity       string         `json:"entity"`
-	Score        float64        `json:"score"`
-	Tags         []storage.Tag  `json:"tags,omitempty"` // Changed to Tag struct to include category
-	Bookmarked   bool           `json:"bookmarked,omitempty"`
-	CommentCount int            `json:"comment_count,omitempty"`
+	EventID      string        `json:"event_id"`
+	ObjectID     string        `json:"object_id"`
+	Ts           time.Time     `json:"ts"`
+	TsPrecision  string        `json:"ts_precision"`
+	TimeKind     string        `json:"time_kind"`
+	ObjectType   string        `json:"object_type"`
+	Title        string        `json:"title"`
+	Entity       string        `json:"entity"`
+	Score        float64       `json:"score"`
+	Hostname     string        `json:"hostname,omitempty"`
+	Level        string        `json:"level,omitempty"`
+	Tags         []storage.Tag `json:"tags,omitempty"` // Changed to Tag struct to include category
+	Bookmarked   bool          `json:"bookmarked,omitempty"`
+	CommentCount int           `json:"comment_count,omitempty"`
 }
 
 // EventDetailResponse represents a full event detail
@@ -136,7 +146,7 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 	for i, tagName := range row.Tags {
 		tags[i] = storage.Tag{Name: tagName, Category: "human"}
 	}
-	
+
 	return EventResponse{
 		EventID:      row.EventID,
 		ObjectID:     row.ObjectID,
@@ -147,6 +157,8 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 		Title:        row.Title,
 		Entity:       row.Entity,
 		Score:        row.Score,
+		Hostname:     row.Hostname,
+		Level:        row.Level,
 		Tags:         tags,
 		Bookmarked:   row.Bookmarked,
 		CommentCount: row.CommentCount,
@@ -165,6 +177,8 @@ func toEventResponseWithTags(row *storage.EventRow, tags []storage.Tag) EventRes
 		Title:        row.Title,
 		Entity:       row.Entity,
 		Score:        row.Score,
+		Hostname:     row.Hostname,
+		Level:        row.Level,
 		Tags:         tags,
 		Bookmarked:   row.Bookmarked,
 		CommentCount: row.CommentCount,

@@ -1,9 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Modal,
   Stack,
   Radio,
   Select,
+  MultiSelect,
   Switch,
   NumberInput,
   Group,
@@ -14,7 +15,7 @@ import {
   Divider,
 } from '@mantine/core';
 import { IconInfoCircle } from '@tabler/icons-react';
-import { listScenarios, startAgentRun, startAllScenarios, startMultipleAgentRuns } from '../api/agents';
+import { listScenarios, startAgentRun, startMultipleAgentRuns } from '../api/agents';
 import type { ScenarioInfo } from '../api/types';
 
 interface AgentTaskModalProps {
@@ -23,7 +24,7 @@ interface AgentTaskModalProps {
   onStart: () => void;
 }
 
-type ExecutionMode = 'single' | 'all' | 'multiple';
+type ExecutionMode = 'single' | 'multiple';
 
 export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps) {
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
@@ -35,36 +36,19 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
   const [mode, setMode] = useState<ExecutionMode>('single');
   const [selectedScenario, setSelectedScenario] = useState<string>('');
   const [selectedScenarios, setSelectedScenarios] = useState<string[]>([]);
-  const [agentCount, setAgentCount] = useState<number>(2);
   const [dryRun, setDryRun] = useState(false);
   const [maxActions, setMaxActions] = useState<number | string>('');
 
-  useEffect(() => {
-    if (opened) {
-      loadScenarios();
-    }
-  }, [opened]);
-
-  const loadScenarios = async () => {
-    console.log('[AgentTaskModal] loadScenarios called');
+  const loadScenarios = useCallback(async () => {
     setLoading(true);
     setError(null);
     setValidationErrors([]);
     try {
       const data = await listScenarios();
-      console.log('[AgentTaskModal] API response:', data);
-      
       // Defensive: ensure scenarios is always an array (backend might return null)
       const loadedScenarios = data.scenarios ?? [];
       const loadedErrors = data.errors ?? [];
       const loadedDir = data.directory ?? '';
-      
-      console.log('[AgentTaskModal] Parsed:', { 
-        scenariosCount: loadedScenarios.length, 
-        errorsCount: loadedErrors.length, 
-        dir: loadedDir,
-        scenarios: loadedScenarios 
-      });
       
       setScenarios(loadedScenarios);
       setScenarioDir(loadedDir);
@@ -74,8 +58,8 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
         setValidationErrors(loadedErrors);
       }
       
-      if (loadedScenarios.length > 0 && !selectedScenario) {
-        setSelectedScenario(loadedScenarios[0].path);
+      if (loadedScenarios.length > 0) {
+        setSelectedScenario(current => current || loadedScenarios[0].path);
       }
       
       // Show error if no valid scenarios found
@@ -92,16 +76,21 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
       setError(err instanceof Error ? err.message : 'Failed to load scenarios');
     } finally {
       setLoading(false);
-      console.log('[AgentTaskModal] Loading complete');
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (opened) {
+      loadScenarios();
+    }
+  }, [opened, loadScenarios]);
 
   const handleStart = async () => {
     setStarting(true);
     try {
       if (mode === 'single') {
         if (!selectedScenario) {
-          alert('Please select a scenario');
+          setError('Select a scenario before starting the agent.');
           return;
         }
         await startAgentRun({
@@ -109,14 +98,9 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
           dry_run: dryRun,
           max_actions: typeof maxActions === 'number' ? maxActions : undefined,
         });
-      } else if (mode === 'all') {
-        await startAllScenarios({
-          dry_run: dryRun,
-          max_actions: typeof maxActions === 'number' ? maxActions : undefined,
-        });
       } else if (mode === 'multiple') {
         if (selectedScenarios.length === 0) {
-          alert('Please select at least one scenario');
+          setError('Select at least one scenario before starting agents.');
           return;
         }
         await startMultipleAgentRuns({
@@ -129,7 +113,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
       onClose();
     } catch (err) {
       console.error('Failed to start agent:', err);
-      alert(`Failed to start agent: ${err}`);
+      setError(err instanceof Error ? err.message : 'Failed to start agent');
     } finally {
       setStarting(false);
     }
@@ -206,15 +190,6 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
               }
             />
             <Radio
-              value="all"
-              label={
-                <Box>
-                  <Text size="sm" fw={500}>Single Agent, All Scenarios</Text>
-                  <Text size="xs" c="dimmed">One agent processes all scenarios sequentially</Text>
-                </Box>
-              }
-            />
-            <Radio
               value="multiple"
               label={
                 <Box>
@@ -238,34 +213,17 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
           />
         )}
 
-        {mode === 'all' && (
-          <Alert icon={<IconInfoCircle size={16} />} color="forensicYellow" variant="light">
-            All scenarios mode will process {scenarios.length} scenario(s) sequentially.
-          </Alert>
-        )}
-
         {mode === 'multiple' && (
           <Stack gap="xs">
-            <NumberInput
-              label="Number of Agents"
-              description="Each agent will process one scenario"
-              value={agentCount}
-              onChange={(val) => setAgentCount(typeof val === 'number' ? val : 2)}
-              min={1}
-              max={10}
-            />
-            <Select
+            <MultiSelect
               label="Scenarios"
-              placeholder="Select scenarios (one per agent)"
+              placeholder="Select up to 10 scenarios"
               data={scenarioOptions}
-              value={selectedScenarios[0] || ''}
-              onChange={(val) => {
-                if (val) {
-                  const newSelection = scenarios.slice(0, agentCount).map((s) => s.path);
-                  setSelectedScenarios(newSelection);
-                }
-              }}
+              value={selectedScenarios}
+              onChange={setSelectedScenarios}
+              maxValues={10}
               searchable
+              clearable
             />
             {selectedScenarios.length > 0 && (
               <Box p="xs" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>

@@ -1,6 +1,6 @@
 import { useRef, useCallback, useMemo, useState } from 'react';
 import { Box, Alert, Group, Button } from '@mantine/core';
-import { IconInfoCircle } from '@tabler/icons-react';
+import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 import { Header } from './components/Header';
 import { TimelineHistogram } from './components/TimelineHistogram';
 import { FiltersPanel } from './components/FiltersPanel';
@@ -46,6 +46,7 @@ function App() {
     allTags,
     allTimeKinds,
     hiddenEventsCount,
+    eventLoadError,
     loading,
     loadingMore,
     hasMore,
@@ -218,6 +219,7 @@ function App() {
       objectTypeCounts={meta?.object_type_counts || {}}
       timeKindCounts={allTimeKinds}
       tagCounts={allTags}
+      hostnames={meta?.hostnames || []}
       exclusionFilters={exclusionFilters}
       searchInputRef={searchInputRef}
       onFiltersChange={setFilters}
@@ -229,6 +231,87 @@ function App() {
   // Center panel: Event list
   const centerPanel = (
     <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {/* Lossless import fallback alert */}
+      {meta && (meta.fallback_lines || 0) > 0 && (
+		<Alert
+		  variant="light"
+		  color="forensicYellow"
+		  icon={<IconAlertTriangle size={16} />}
+		  m="xs"
+		  py="xs"
+		>
+		  {meta.fallback_lines} input record(s) could not be normalized and were preserved as
+		  searchable unparsed records. Review{' '}
+		  {meta.parse_error_report || 'import_diagnostics.jsonl'} for details.
+		</Alert>
+      )}
+
+      {/* Legacy cases imported before lossless fallback records were introduced. */}
+      {meta && meta.fallback_lines === undefined && meta.parse_errors > 0 && (
+		<Alert
+		  variant="light"
+		  color="forensicRed"
+		  icon={<IconAlertTriangle size={16} />}
+		  m="xs"
+		  py="xs"
+		>
+		  {meta.parse_errors} input record(s) were not imported. Review{' '}
+		  {meta.parse_error_report || 'parse_errors.jsonl'} before relying on this legacy case.
+		</Alert>
+      )}
+
+      {meta && (meta.timestamp_errors || 0) > 0 && (
+		<Alert
+		  variant="light"
+		  color="forensicYellow"
+		  icon={<IconInfoCircle size={16} />}
+		  m="xs"
+		  py="xs"
+		>
+		  {meta.timestamp_errors} input record(s) contained invalid timestamps. Their evidence was
+		  preserved and remains searchable as untimed data.
+		</Alert>
+      )}
+
+      {meta?.skipped_files && meta.skipped_files.length > 0 && (
+        <Alert
+          variant="light"
+          color="forensicRed"
+          icon={<IconAlertTriangle size={16} />}
+          m="xs"
+          py="xs"
+        >
+          {meta.skipped_files.length} input file(s) were skipped because their format could not be
+          detected.
+        </Alert>
+      )}
+
+      {meta && (meta.untimed_rows || 0) > 0 && (
+        <Alert
+          variant="light"
+          color="forensicYellow"
+          icon={<IconInfoCircle size={16} />}
+          m="xs"
+          py="xs"
+        >
+          {meta.untimed_rows} input record(s) had no usable timestamp and were imported as
+          searchable untimed events. Filter Time Kind = UNTIMED to review them.
+        </Alert>
+      )}
+
+      {/* Event load error alert */}
+      {eventLoadError && (
+        <Alert
+          variant="light"
+          color="forensicRed"
+          icon={<IconAlertTriangle size={16} />}
+          m="xs"
+          py="xs"
+        >
+          {eventLoadError}
+        </Alert>
+      )}
+
       {/* Hidden events alert */}
       {hiddenEventsCount > 0 && (
         <Alert

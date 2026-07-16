@@ -26,22 +26,22 @@ Examples:
 }
 
 var (
-	runServer      string
-	runConfig      string
-	runScenario    string
-	runDryRun      bool
-	runDebug       bool
-	runAllowCloud  bool
-	runMaxActions  int
+	runServer     string
+	runConfig     string
+	runScenario   string
+	runDryRun     bool
+	runDebug      bool
+	runAllowCloud bool
+	runMaxActions int
 )
 
 func init() {
 	runCmd.Flags().StringVar(&runServer, "server", "http://127.0.0.1:8080/mcp", "MCP server URL")
 	runCmd.Flags().StringVar(&runConfig, "config", "", "Path to agent config YAML (default: ./config/agent_config.yaml)")
 	runCmd.Flags().StringVar(&runScenario, "scenario", "", "Path to scenario YAML file (required)")
-	runCmd.Flags().BoolVar(&runDryRun, "dry-run", false, "Print planned actions without executing")
+	runCmd.Flags().BoolVar(&runDryRun, "dry-run", false, "Run the investigation without applying annotations")
 	runCmd.Flags().BoolVar(&runDebug, "debug", false, "Enable verbose debug output")
-	runCmd.Flags().BoolVar(&runAllowCloud, "allow-cloud", true, "Allow cloud LLM providers (OpenAI, Anthropic, Gemini)")
+	runCmd.Flags().BoolVar(&runAllowCloud, "allow-cloud", false, "Allow forensic data to be sent to a cloud LLM provider")
 	runCmd.Flags().IntVar(&runMaxActions, "max-actions", 0, "Override max total actions limit (0 = use scenario default)")
 
 	runCmd.MarkFlagRequired("scenario")
@@ -49,28 +49,28 @@ func init() {
 
 func runExecute(cmd *cobra.Command, args []string) error {
 	startTime := time.Now()
-	
+
 	// Print header
 	fmt.Println()
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
 	fmt.Println("║  THOR Lens Agent - Scenario Execution                        ║")
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
 	fmt.Println()
-	
+
 	// Debug helper - always print to stdout
 	debug := func(format string, args ...interface{}) {
 		if runDebug {
 			fmt.Printf("[DEBUG %s] "+format+"\n", append([]interface{}{time.Now().Format("15:04:05")}, args...)...)
 		}
 	}
-	
+
 	debug("Server: %s", runServer)
 	debug("Scenario: %s", runScenario)
 	debug("Config: %s", runConfig)
 	debug("Dry run: %v", runDryRun)
 	debug("Allow cloud: %v", runAllowCloud)
 	debug("Max actions: %d", runMaxActions)
-	
+
 	// Load config
 	var cfg *agentconfig.Config
 	var err error
@@ -91,43 +91,43 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			agentconfig.ApplyDefaults(cfg)
 		}
 	}
-	
+
 	debug("Config loaded - OpenAI enabled: %v, Model: %s", cfg.Providers.OpenAI.Enabled, cfg.Providers.OpenAI.Model)
-	
+
 	// Check LLM config
 	if !cfg.Providers.OpenAI.Enabled && !cfg.Providers.Anthropic.Enabled && !cfg.Providers.Ollama.Enabled {
 		fmt.Println("⚠️  WARNING: No LLM provider enabled!")
 		fmt.Println("   Configure an LLM in config/agent_config.yaml or ~/.thorlens-agents/config.yaml")
 		fmt.Println()
 	}
-	
+
 	if cfg.Providers.OpenAI.Enabled && cfg.Providers.OpenAI.APIKey == "" {
 		fmt.Println("⚠️  WARNING: OpenAI enabled but no API key configured!")
 		fmt.Println()
 	}
-	
+
 	// Load scenario
 	fmt.Printf("📋 Loading scenario: %s\n", runScenario)
 	sc, err := scenario.LoadScenario(runScenario)
 	if err != nil {
 		return fmt.Errorf("failed to load scenario: %w", err)
 	}
-	
+
 	// Validate scenario
 	if err := sc.Validate(); err != nil {
 		return fmt.Errorf("scenario validation failed: %w", err)
 	}
-	
+
 	fmt.Printf("   ├─ ID: %s\n", sc.ID)
 	fmt.Printf("   ├─ Name: %s\n", sc.Name)
 	fmt.Printf("   ├─ Version: %s\n", sc.Version)
-	
+
 	// Check scenario type
 	hasMission := sc.Mission != ""
 	hasSteps := len(sc.Steps) > 0
-	
+
 	debug("Scenario loaded - has_mission: %v, has_steps: %v", hasMission, hasSteps)
-	
+
 	if hasMission {
 		fmt.Printf("   ├─ Type: Mission-based (dynamic planning)\n")
 		fmt.Printf("   ├─ Goals: %d\n", len(sc.Goals))
@@ -149,31 +149,36 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			fmt.Printf("   │   %s\n", line)
 		}
 	} else if hasSteps {
-		fmt.Printf("   ├─ Type: Step-based (%d steps)\n", len(sc.Steps))
+		return fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
-	
+
 	fmt.Printf("   └─ Description: %s\n", sc.Description)
 	fmt.Println()
-	
+
 	// Check MCP server connectivity
 	fmt.Printf("🔌 MCP Server: %s\n", runServer)
 	fmt.Println()
-	
-	// Dry run check
+
+	// Dry-run still performs read-only investigation and LLM analysis.
 	if runDryRun {
-		fmt.Println("🔍 DRY RUN MODE - No actions will be executed")
+		fmt.Println("🔍 DRY RUN MODE - annotations will not be changed")
 		fmt.Println()
-		return nil
 	}
-	
+
 	// Create engine config
 	debug("Creating engine configuration...")
-	
+
 	// Determine LLM provider and config
 	var llmProvider llm.Provider
 	var llmConfig llm.ProviderConfig
-	
+
 	if cfg.Providers.OpenAI.Enabled {
+		if cfg.Providers.OpenAI.APIKey == "" {
+			return fmt.Errorf("OpenAI is enabled but no API key is configured")
+		}
+		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
+			return fmt.Errorf("OpenAI requires explicit cloud approval; rerun with --allow-cloud")
+		}
 		llmProvider = llm.ProviderOpenAI
 		llmConfig = llm.ProviderConfig{
 			APIKey:  cfg.Providers.OpenAI.APIKey,
@@ -188,10 +193,12 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			Model:   cfg.Providers.Ollama.Model,
 		}
 		debug("Using Ollama provider, model: %s", llmConfig.Model)
+	} else if cfg.Providers.Anthropic.Enabled || cfg.Providers.Gemini.Enabled {
+		return fmt.Errorf("the configured LLM provider is not implemented; configure OpenAI or Ollama")
 	} else {
-		return fmt.Errorf("no LLM provider configured - set up OpenAI or Ollama in config")
+		return fmt.Errorf("no LLM provider configured; configure OpenAI or Ollama")
 	}
-	
+
 	// Parse limits from scenario
 	maxRuntime := 30 * time.Minute
 	if sc.Limits != nil && sc.Limits.MaxRuntime != "" {
@@ -199,27 +206,27 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			maxRuntime = d
 		}
 	}
-	
+
 	maxLLMCalls := 100
 	if sc.Limits != nil && sc.Limits.MaxLLMCalls > 0 {
 		maxLLMCalls = sc.Limits.MaxLLMCalls
 	}
-	
+
 	maxActions := 500
 	if runMaxActions > 0 {
 		maxActions = runMaxActions
 	} else if sc.Limits != nil && sc.Limits.MaxTotalActions > 0 {
 		maxActions = sc.Limits.MaxTotalActions
 	}
-	
+
 	patternThreshold := 5
 	if sc.Limits != nil && sc.Limits.SkipPatternThreshold > 0 {
 		patternThreshold = sc.Limits.SkipPatternThreshold
 	}
-	
+
 	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, patternThreshold=%d",
 		maxRuntime, maxLLMCalls, maxActions, patternThreshold)
-	
+
 	engineCfg := engine.EngineConfig{
 		MCPServerURL:     runServer,
 		LLMProvider:      llmProvider,
@@ -230,37 +237,38 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		MaxLLMCalls:      maxLLMCalls,
 		MaxActions:       maxActions,
 		PatternThreshold: patternThreshold,
+		DryRun:           runDryRun,
 	}
-	
+
 	// Create engine
 	fmt.Println("🚀 Starting investigation engine...")
 	fmt.Println()
-	
+
 	eng, err := engine.NewEngine(engineCfg)
 	if err != nil {
 		return fmt.Errorf("failed to create engine: %w", err)
 	}
-	
+
 	// Generate run ID
 	runID := fmt.Sprintf("cli-run-%d", time.Now().UnixNano())
 	debug("Run ID: %s", runID)
-	
+
 	// Set up callbacks to print progress
 	eng.SetOnStateChange(func(state engine.ControlState) {
 		debug("Engine state changed: %s", state)
 	})
-	
+
 	eng.SetOnProgress(func(progress engine.TodoProgress) {
 		if runDebug {
 			debug("Progress: %d/%d todos (pending: %d, skipped: %d)",
 				progress.Processed, progress.TotalDiscovered, progress.Pending, progress.Skipped)
 		}
 	})
-	
+
 	// Subscribe to thinking log for real-time output
 	thinkingID, thinkingCh := eng.GetThinkingLog().Subscribe()
 	defer eng.GetThinkingLog().Unsubscribe(thinkingID)
-	
+
 	// Print thinking entries in a goroutine
 	go func() {
 		for entry := range thinkingCh {
@@ -271,25 +279,25 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			}
 		}
 	}()
-	
+
 	// Run the engine
 	ctx := context.Background()
 	err = eng.Run(ctx, sc, runID)
-	
+
 	// Wait a moment for thinking log to flush
 	time.Sleep(100 * time.Millisecond)
-	
+
 	fmt.Println()
-	
+
 	if err != nil {
 		fmt.Printf("❌ Investigation failed: %v\n", err)
 		return err
 	}
-	
+
 	// Print summary
 	stats := eng.GetState().GetStats()
 	elapsed := time.Since(startTime)
-	
+
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
 	fmt.Println("║  Investigation Complete                                      ║")
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
@@ -306,7 +314,7 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 	fmt.Printf("⏱️  Duration: %v\n", elapsed.Round(time.Millisecond))
 	fmt.Println()
-	
+
 	// Write debug log if requested
 	if runDebug {
 		logFile := fmt.Sprintf("agent-debug-%s.log", time.Now().Format("20060102-150405"))
@@ -340,7 +348,7 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			fmt.Printf("📄 Debug log written to: %s\n", logFile)
 		}
 	}
-	
+
 	return nil
 }
 

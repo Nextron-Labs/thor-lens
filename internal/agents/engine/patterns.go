@@ -22,9 +22,9 @@ type PatternInfo struct {
 	Key         string    `json:"key"`
 	Description string    `json:"description"`
 	Count       int       `json:"count"`
-	FirstSeen   string    `json:"first_seen"`   // First event ID
-	LastSeen    string    `json:"last_seen"`    // Most recent event ID
-	EventIDs    []string  `json:"event_ids"`    // All event IDs (limited)
+	FirstSeen   string    `json:"first_seen"` // First event ID
+	LastSeen    string    `json:"last_seen"`  // Most recent event ID
+	EventIDs    []string  `json:"event_ids"`  // All event IDs (limited)
 	SkipReason  string    `json:"skip_reason"`
 	FirstSeenAt time.Time `json:"first_seen_at"`
 }
@@ -36,7 +36,7 @@ type Event struct {
 	TimeKind   string                 `json:"time_kind"`
 	Title      string                 `json:"title"`
 	Entity     string                 `json:"entity"`
-	Score      int                    `json:"score"`
+	Score      float64                `json:"score"`
 	Timestamp  time.Time              `json:"ts"`
 	Tags       []string               `json:"tags,omitempty"`
 	RawObject  map[string]interface{} `json:"raw_object,omitempty"`
@@ -58,9 +58,9 @@ func NewPatternTracker(threshold int) *PatternTracker {
 func (pt *PatternTracker) CheckAndTrack(event Event) (bool, string) {
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
-	
+
 	key := pt.generatePatternKey(event)
-	
+
 	info, exists := pt.patterns[key]
 	if !exists {
 		// First occurrence of this pattern
@@ -75,14 +75,14 @@ func (pt *PatternTracker) CheckAndTrack(event Event) (bool, string) {
 		}
 		return false, ""
 	}
-	
+
 	// Update existing pattern
 	info.Count++
 	info.LastSeen = event.EventID
 	if len(info.EventIDs) < 100 { // Limit stored event IDs
 		info.EventIDs = append(info.EventIDs, event.EventID)
 	}
-	
+
 	// Check if we should skip
 	if info.Count > pt.threshold {
 		info.SkipReason = fmt.Sprintf(
@@ -91,30 +91,34 @@ func (pt *PatternTracker) CheckAndTrack(event Event) (bool, string) {
 		)
 		return true, info.SkipReason
 	}
-	
+
 	return false, ""
 }
 
 // generatePatternKey creates a unique key for a pattern
-// Patterns are identified by: object_type + rule/title signature + normalized path
+// Patterns are identified by object type, rule/title signature, and exact normalized entity.
 func (pt *PatternTracker) generatePatternKey(event Event) string {
 	parts := []string{
 		event.ObjectType,
 		pt.extractRuleSignature(event),
-		pt.normalizePath(event.Entity),
+		pt.normalizePatternEntity(event.Entity),
 	}
-	
+
 	// Create hash for consistent key length
 	combined := strings.Join(parts, "|")
 	hash := sha256.Sum256([]byte(combined))
 	return hex.EncodeToString(hash[:8]) // Use first 8 bytes
 }
 
+func (pt *PatternTracker) normalizePatternEntity(entity string) string {
+	return strings.ToLower(strings.TrimSpace(strings.ReplaceAll(entity, "\\", "/")))
+}
+
 // generatePatternDescription creates a human-readable description
 func (pt *PatternTracker) generatePatternDescription(event Event) string {
 	rule := pt.extractRuleSignature(event)
 	path := pt.normalizePath(event.Entity)
-	
+
 	if rule != "" && path != "" {
 		return fmt.Sprintf("%s in %s", rule, path)
 	} else if rule != "" {
@@ -129,12 +133,12 @@ func (pt *PatternTracker) generatePatternDescription(event Event) string {
 func (pt *PatternTracker) extractRuleSignature(event Event) string {
 	// Try to extract rule name from title
 	title := event.Title
-	
+
 	// Common patterns in THOR titles:
 	// "Rule: SomeName matched"
 	// "[SomeRule] detected"
 	// "Suspicious: description"
-	
+
 	if strings.HasPrefix(title, "Rule:") {
 		parts := strings.SplitN(title, ":", 2)
 		if len(parts) > 1 {
@@ -148,7 +152,7 @@ func (pt *PatternTracker) extractRuleSignature(event Event) string {
 			return strings.Fields(rule)[0]
 		}
 	}
-	
+
 	// Check raw object for rule fields
 	if event.RawObject != nil {
 		for _, key := range []string{"rule", "rulename", "rule_name", "sigma_rule", "yara_rule"} {
@@ -159,7 +163,7 @@ func (pt *PatternTracker) extractRuleSignature(event Event) string {
 			}
 		}
 	}
-	
+
 	// Fall back to first significant words of title
 	words := strings.Fields(title)
 	if len(words) > 2 {
@@ -174,18 +178,18 @@ func (pt *PatternTracker) normalizePath(entity string) string {
 	if entity == "" {
 		return ""
 	}
-	
+
 	// Detect if it's a path
 	if !strings.Contains(entity, "/") && !strings.Contains(entity, "\\") {
 		return entity
 	}
-	
+
 	// Normalize separators
 	path := strings.ReplaceAll(entity, "\\", "/")
-	
+
 	// Get directory
 	dir := filepath.Dir(path)
-	
+
 	// Normalize common user-specific paths
 	normalizations := []struct {
 		pattern string
@@ -198,7 +202,7 @@ func (pt *PatternTracker) normalizePath(entity string) string {
 		{"/var/tmp/", "/var/tmp/"},
 		{"/AppData/Local/Temp/", "/AppData/Local/Temp/"},
 	}
-	
+
 	for _, n := range normalizations {
 		if strings.Contains(dir, n.pattern) {
 			// Find the part after the user directory
@@ -214,7 +218,7 @@ func (pt *PatternTracker) normalizePath(entity string) string {
 			}
 		}
 	}
-	
+
 	return dir + "/*"
 }
 
@@ -222,7 +226,7 @@ func (pt *PatternTracker) normalizePath(entity string) string {
 func (pt *PatternTracker) GetPattern(key string) *PatternInfo {
 	pt.mu.RLock()
 	defer pt.mu.RUnlock()
-	
+
 	return pt.patterns[key]
 }
 
@@ -230,7 +234,7 @@ func (pt *PatternTracker) GetPattern(key string) *PatternInfo {
 func (pt *PatternTracker) GetAllPatterns() map[string]*PatternInfo {
 	pt.mu.RLock()
 	defer pt.mu.RUnlock()
-	
+
 	result := make(map[string]*PatternInfo, len(pt.patterns))
 	for k, v := range pt.patterns {
 		result[k] = v
@@ -242,7 +246,7 @@ func (pt *PatternTracker) GetAllPatterns() map[string]*PatternInfo {
 func (pt *PatternTracker) GetPatternsSummary() []PatternInfo {
 	pt.mu.RLock()
 	defer pt.mu.RUnlock()
-	
+
 	result := make([]PatternInfo, 0, len(pt.patterns))
 	for _, info := range pt.patterns {
 		result = append(result, *info)
@@ -254,7 +258,7 @@ func (pt *PatternTracker) GetPatternsSummary() []PatternInfo {
 func (pt *PatternTracker) GetSkippedCount() int {
 	pt.mu.RLock()
 	defer pt.mu.RUnlock()
-	
+
 	count := 0
 	for _, info := range pt.patterns {
 		if info.Count > pt.threshold {
@@ -268,7 +272,7 @@ func (pt *PatternTracker) GetSkippedCount() int {
 func (pt *PatternTracker) SetThreshold(threshold int) {
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
-	
+
 	pt.threshold = threshold
 }
 
@@ -276,6 +280,6 @@ func (pt *PatternTracker) SetThreshold(threshold int) {
 func (pt *PatternTracker) GetThreshold() int {
 	pt.mu.RLock()
 	defer pt.mu.RUnlock()
-	
+
 	return pt.threshold
 }

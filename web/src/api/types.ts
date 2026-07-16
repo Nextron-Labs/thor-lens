@@ -5,10 +5,21 @@ export interface CaseMeta {
   import_time: string;
   tool_version: string;
   input_lines: number;
+  normalized_lines?: number;
+  fallback_lines?: number;
+  parse_errors: number;
+  timestamp_errors?: number;
+  import_diagnostics?: number;
+  parse_error_report?: string;
   timeline_rows: number;
+  untimed_rows?: number;
   min_ts: string;
   max_ts: string;
   object_type_counts: Record<string, number>;
+  source_files?: string[];
+  source_format?: string;
+  hostnames?: string[];
+  skipped_files?: string[];
 }
 
 // UI configuration
@@ -21,11 +32,14 @@ export interface UIConfig {
 export interface EventSummary {
   event_id: string;
   ts: string;
+  ts_precision: string;
   object_type: string;
   time_kind: string;
   title: string;
   entity: string;
   score: number;
+  hostname?: string;
+  level?: string;
   tags?: string[];
   bookmarked?: boolean;
   comment_count?: number;
@@ -94,6 +108,8 @@ export interface EventsFilter {
   tagged?: boolean;
   minScore?: number;
   exclusionPatterns?: string[];
+  hostname?: string;
+  hostnames?: string[];
   limit?: number;
   offset?: number;
 }
@@ -194,4 +210,3 @@ export interface ScenariosResponse {
   count: number;
   errors?: string[]; // Validation and loading errors
 }
-

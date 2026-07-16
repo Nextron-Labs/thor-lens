@@ -15,7 +15,16 @@ const API_BASE = '/api';
 async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options);
   if (!res.ok) {
-    throw new Error(`API error: ${res.status} ${res.statusText}`);
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body?.error) {
+        detail = `${detail}: ${body.error}`;
+      }
+    } catch {
+      // Ignore non-JSON error bodies.
+    }
+    throw new Error(`API error: ${detail}`);
   }
   return res.json();
 }
@@ -106,6 +115,8 @@ export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
   if (filter.bookmarked) params.set('bookmarked', 'true');
   if (filter.tagged) params.set('tagged', 'true');
   if (filter.minScore && filter.minScore > 0) params.set('min_score', String(filter.minScore));
+  if (filter.hostname) params.set('hostname', filter.hostname);
+  if (filter.hostnames?.length) params.set('hostnames', filter.hostnames.join(','));
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`);
@@ -184,4 +195,3 @@ export async function removeExclusionFilter(id: number): Promise<void> {
     method: 'DELETE',
   });
 }
-

@@ -21,6 +21,7 @@ func (h *Handler) registerQueryTools() {
 		mcp.WithString("object_type", mcp.Description("Filter by object type (e.g., File, Process, WinEventLog)")),
 		mcp.WithString("time_kinds", mcp.Description("Comma-separated time_kind filter (e.g., CREATED,MODIFIED)")),
 		mcp.WithNumber("min_score", mcp.Description("Minimum detection score (0-100)")),
+		mcp.WithString("hostname", mcp.Description("Filter by hostname (for multi-host cases)")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results to return (default 100, max 500)")),
 		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)")),
 	), h.handleSearchEvents)
@@ -39,11 +40,17 @@ func (h *Handler) registerQueryTools() {
 
 	// get_events_around_time - Get events within a time window
 	h.server.AddTool(mcp.NewTool("get_events_around_time",
-		mcp.WithDescription("Get events within a time window around a specific timestamp. Useful for temporal correlation."),
-		mcp.WithString("timestamp", mcp.Required(), mcp.Description("Center timestamp (ISO 8601 format)")),
+		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation."),
+		mcp.WithString("timestamp", mcp.Description("Center timestamp (ISO 8601 format)")),
+		mcp.WithString("event_id", mcp.Description("Event ID to use as the center timestamp")),
 		mcp.WithNumber("window_minutes", mcp.Description("Time window in minutes (default 30, each direction)")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
 	), h.handleGetEventsAroundTime)
+
+	// get_hostname_counts - Get event counts by hostname
+	h.server.AddTool(mcp.NewTool("get_hostname_counts",
+		mcp.WithDescription("Get event counts grouped by hostname. Useful for multi-host cases to see which hosts have data."),
+	), h.handleGetHostnameCounts)
 
 	// get_high_score_events - Get events with high detection scores
 	h.server.AddTool(mcp.NewTool("get_high_score_events",
@@ -55,15 +62,26 @@ func (h *Handler) registerQueryTools() {
 
 // handleSearchEvents handles the search_events tool
 func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	requestedLimit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	offset := mcp.ParseInt(request, "offset", 0)
+	if offset < 0 {
+		return toolError("offset must be zero or greater"), nil
+	}
+	minScore := mcp.ParseFloat64(request, "min_score", 0)
+	if minScore < 0 || minScore > 100 {
+		return toolError("min_score must be between 0 and 100"), nil
+	}
+
 	// Build filter
 	filter := storage.EventsFilter{
 		From:       mcp.ParseString(request, "from", ""),
 		To:         mcp.ParseString(request, "to", ""),
 		ObjectType: mcp.ParseString(request, "object_type", ""),
 		Search:     mcp.ParseString(request, "query", ""),
-		MinScore:   mcp.ParseFloat64(request, "min_score", 0),
-		Limit:      clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit),
-		Offset:     mcp.ParseInt(request, "offset", 0),
+		MinScore:   minScore,
+		Hostname:   mcp.ParseString(request, "hostname", ""),
+		Limit:      requestedLimit + 1,
+		Offset:     offset,
 	}
 
 	// Parse time_kinds
@@ -86,6 +104,11 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 		return toolError("Failed to search events", map[string]interface{}{"details": err.Error()}), nil
 	}
 
+	hasMore := len(result.Events) > requestedLimit
+	if hasMore {
+		result.Events = result.Events[:requestedLimit]
+	}
+
 	// Enrich with annotations
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
@@ -96,12 +119,12 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 	response := map[string]interface{}{
 		"events":   events,
 		"count":    len(events),
-		"offset":   filter.Offset,
-		"limit":    filter.Limit,
-		"has_more": len(events) == filter.Limit,
+		"offset":   offset,
+		"limit":    requestedLimit,
+		"has_more": hasMore,
 	}
-	if filter.Offset+len(events) < filter.Offset+filter.Limit && len(events) == filter.Limit {
-		response["next_offset"] = filter.Offset + filter.Limit
+	if hasMore {
+		response["next_offset"] = offset + len(events)
 	}
 
 	return toolResult(response), nil
@@ -164,17 +187,32 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 // handleGetEventsAroundTime handles the get_events_around_time tool
 func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	timestamp := mcp.ParseString(request, "timestamp", "")
+	eventID := mcp.ParseString(request, "event_id", "")
+	if timestamp == "" && eventID == "" {
+		return toolError("timestamp or event_id is required"), nil
+	}
+
 	if timestamp == "" {
-		return toolError("timestamp is required"), nil
+		event, err := h.query.GetEventDetail(eventID)
+		if err != nil {
+			return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
+		}
+		if event.TimeKind == "UNTIMED" || event.TsPrecision == "none" {
+			return toolError("Event is untimed; temporal correlation requires a timestamp", map[string]interface{}{"event_id": eventID}), nil
+		}
+		timestamp = event.Ts.Format(time.RFC3339Nano)
 	}
 
 	// Parse timestamp
-	ts, err := time.Parse(time.RFC3339, timestamp)
+	ts, err := time.Parse(time.RFC3339Nano, timestamp)
 	if err != nil {
 		return toolError("Invalid timestamp format", map[string]interface{}{"expected": "ISO 8601 / RFC3339"}), nil
 	}
 
 	windowMinutes := mcp.ParseInt(request, "window_minutes", 30)
+	if windowMinutes <= 0 {
+		return toolError("window_minutes must be greater than zero"), nil
+	}
 	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
 
 	// Calculate time range
@@ -211,16 +249,26 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 // handleGetHighScoreEvents handles the get_high_score_events tool
 func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	minScore := mcp.ParseFloat64(request, "min_score", 50)
+	if minScore < 0 || minScore > 100 {
+		return toolError("min_score must be between 0 and 100"), nil
+	}
 	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
 
 	filter := storage.EventsFilter{
-		MinScore: minScore,
-		Limit:    limit,
+		MinScore:       minScore,
+		SortBy:         "score",
+		SortDescending: true,
+		Limit:          limit + 1,
 	}
 
 	result, err := h.query.GetEvents(filter)
 	if err != nil {
 		return toolError("Failed to get high score events", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	hasMore := len(result.Events) > limit
+	if hasMore {
+		result.Events = result.Events[:limit]
 	}
 
 	events := make([]EventResponse, 0, len(result.Events))
@@ -233,6 +281,19 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 		"events":    events,
 		"count":     len(events),
 		"min_score": minScore,
-		"has_more":  len(events) == limit,
+		"has_more":  hasMore,
+	}), nil
+}
+
+// handleGetHostnameCounts handles the get_hostname_counts tool
+func (h *Handler) handleGetHostnameCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	counts, err := h.query.GetHostnameCounts()
+	if err != nil {
+		return toolError("Failed to get hostname counts", map[string]interface{}{"details": err.Error()}), nil
+	}
+
+	return toolResult(map[string]interface{}{
+		"hostname_counts": counts,
+		"total_hostnames": len(counts),
 	}), nil
 }

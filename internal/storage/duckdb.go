@@ -24,6 +24,8 @@ type EventRow struct {
 	RawReasons    string    `json:"raw_reasons,omitempty"`
 	RawReferences string    `json:"raw_references,omitempty"`
 	Score         float64   `json:"score"`
+	Hostname      string    `json:"hostname,omitempty"`
+	Level         string    `json:"level,omitempty"`
 
 	// Merged from annotations
 	Tags         []string  `json:"tags,omitempty"`
@@ -53,8 +55,26 @@ type ScoreBucket struct {
 	Count    int64   `json:"count"`
 }
 
+// ColumnInfo describes a column exposed by the normalized events view.
+type ColumnInfo struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// EntityCount describes a frequently occurring entity.
+type EntityCount struct {
+	Entity     string  `json:"entity"`
+	ObjectType string  `json:"object_type"`
+	Count      int64   `json:"count"`
+	MaxScore   float64 `json:"max_score"`
+	FirstSeen  string  `json:"first_seen"`
+	LastSeen   string  `json:"last_seen"`
+}
+
 // DefaultMinDate is the default minimum date for timeline filtering (excludes invalid timestamps)
 const DefaultMinDate = "2000-01-01T00:00:00Z"
+
+const timedEventsPredicate = "NOT (COALESCE(time_kind, '') = 'UNTIMED' OR COALESCE(ts_precision, '') = 'none')"
 
 // DuckDBEngine provides query capabilities over Parquet files
 type DuckDBEngine struct {
@@ -87,15 +107,151 @@ func NewDuckDBEngine(caseDir string) (*DuckDBEngine, error) {
 // createView creates a view over the Parquet files
 func (e *DuckDBEngine) createView() error {
 	eventsPath := filepath.Join(e.caseDir, "events", "**", "*.parquet")
+	eventsPath = strings.ReplaceAll(eventsPath, "'", "''")
 
-	// Create view with hive partitioning
+	// Create a raw view first, then project a stable logical schema over it.
+	// Older cases may not contain newer optional columns like score, hostname, or level.
 	query := fmt.Sprintf(`
-		CREATE OR REPLACE VIEW events AS
-		SELECT * FROM read_parquet('%s', hive_partitioning=true)
+		CREATE OR REPLACE VIEW raw_events AS
+		SELECT * FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)
 	`, eventsPath)
 
-	_, err := e.db.Exec(query)
+	if _, err := e.db.Exec(query); err != nil {
+		return err
+	}
+
+	columns, err := e.getViewColumns("raw_events")
+	if err != nil {
+		return err
+	}
+
+	scoreExpr := "CAST(0 AS DOUBLE) AS score"
+	if columns["score"] {
+		scoreExpr = "CAST(score AS DOUBLE) AS score"
+	}
+	hostnameExpr := "CAST('' AS VARCHAR) AS hostname"
+	if columns["hostname"] {
+		hostnameExpr = "COALESCE(hostname, '') AS hostname"
+	}
+	levelExpr := "CAST('' AS VARCHAR) AS level"
+	if columns["level"] {
+		levelExpr = "COALESCE(level, '') AS level"
+	}
+
+	query = fmt.Sprintf(`
+		CREATE OR REPLACE VIEW events AS
+		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
+		       title, entity, raw_object, raw_reasons, raw_references,
+		       %s, %s, %s
+		FROM raw_events
+	`, scoreExpr, hostnameExpr, levelExpr)
+
+	_, err = e.db.Exec(query)
 	return err
+}
+
+func (e *DuckDBEngine) getViewColumns(viewName string) (map[string]bool, error) {
+	rows, err := e.db.Query(fmt.Sprintf("PRAGMA table_info('%s')", viewName))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull bool
+		var defaultValue sql.NullString
+		var pk bool
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			return nil, err
+		}
+		columns[name] = true
+	}
+
+	return columns, rows.Err()
+}
+
+// GetSchema returns the normalized events view schema.
+func (e *DuckDBEngine) GetSchema() ([]ColumnInfo, error) {
+	rows, err := e.db.Query("PRAGMA table_info('events')")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var columns []ColumnInfo
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull bool
+		var defaultValue sql.NullString
+		var pk bool
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			return nil, err
+		}
+		columns = append(columns, ColumnInfo{Name: name, Type: columnType})
+	}
+
+	return columns, rows.Err()
+}
+
+// GetTopEntities returns the most common non-empty entities with optional filters.
+func (e *DuckDBEngine) GetTopEntities(objectType string, minScore float64, limit int) ([]EntityCount, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	query := `
+		SELECT entity, object_type, COUNT(*) as count, MAX(score) as max_score,
+		       MIN(ts) as first_seen, MAX(ts) as last_seen
+		FROM events
+		WHERE entity <> ''
+	`
+	args := []interface{}{}
+	argNum := 1
+
+	if objectType != "" {
+		query += fmt.Sprintf(" AND object_type = $%d", argNum)
+		args = append(args, objectType)
+		argNum++
+	}
+	if minScore > 0 {
+		query += fmt.Sprintf(" AND score >= $%d", argNum)
+		args = append(args, minScore)
+		argNum++
+	}
+
+	query += fmt.Sprintf(`
+		GROUP BY entity, object_type
+		ORDER BY count DESC, max_score DESC
+		LIMIT $%d
+	`, argNum)
+	args = append(args, limit)
+
+	rows, err := e.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entities []EntityCount
+	for rows.Next() {
+		var ec EntityCount
+		var firstSeen, lastSeen time.Time
+		if err := rows.Scan(&ec.Entity, &ec.ObjectType, &ec.Count, &ec.MaxScore, &firstSeen, &lastSeen); err != nil {
+			return nil, err
+		}
+		ec.FirstSeen = firstSeen.Format(time.RFC3339)
+		ec.LastSeen = lastSeen.Format(time.RFC3339)
+		entities = append(entities, ec)
+	}
+
+	return entities, rows.Err()
 }
 
 // GetObjectTypeCounts returns counts by object type
@@ -258,6 +414,8 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 	args := []interface{}{bucket}
 	argNum := 2
 
+	query += " AND " + timedEventsPredicate
+
 	// Apply minimum date filter (excludes invalid/empty timestamps)
 	if minDate == "" {
 		minDate = DefaultMinDate
@@ -317,6 +475,8 @@ func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]Buc
 	`
 	args := []interface{}{bucket}
 	argNum := 2
+
+	query += " AND " + timedEventsPredicate
 
 	// Apply minimum date filter (excludes invalid/empty timestamps)
 	if minDate == "" {
@@ -390,19 +550,23 @@ func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]Buc
 
 // EventsFilter holds all filter parameters for GetEvents
 type EventsFilter struct {
-	From              string   // User-selected from date
-	To                string   // User-selected to date
-	MinDate           string   // Global min date from settings (excludes old events)
-	MaxDate           string   // Global max date from settings (excludes future events)
+	From              string // User-selected from date
+	To                string // User-selected to date
+	MinDate           string // Global min date from settings (excludes old events)
+	MaxDate           string // Global max date from settings (excludes future events)
 	ObjectType        string
 	ObjectTypes       []string
-	ObjectTypeMode    string // "include" or "exclude"
+	ObjectTypeMode    string   // "include" or "exclude"
 	TimeKinds         []string // Filter by time_kind values
 	TimeKindMode      string   // "include" or "exclude"
 	Search            string
 	EventIDs          []string // Filter to only these event IDs (for tag/bookmark filtering)
 	MinScore          float64  // Filter events with score >= MinScore
 	ExclusionPatterns []string // Patterns to exclude from results
+	Hostname          string   // Filter by single hostname
+	Hostnames         []string // Filter by multiple hostnames
+	SortBy            string   // "timestamp" (default) or "score"
+	SortDescending    bool
 	Limit             int
 	Offset            int
 }
@@ -411,14 +575,20 @@ type EventsFilter struct {
 type EventsResult struct {
 	Events            []EventRow `json:"events"`
 	HiddenByTimeRange int64      `json:"hidden_by_time_range"`
+	HasMore           bool       `json:"has_more"`
 }
 
 // GetEvents returns paged events with optional filters
 func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
-	// Use CAST for timestamp comparison to handle various ISO 8601 formats
-	// Include score in SELECT, using COALESCE for backwards compatibility with old parquet files
+	requestedLimit := f.Limit
+	if requestedLimit <= 0 {
+		requestedLimit = 100
+	}
+	// Use CAST for timestamp comparison to handle various ISO 8601 formats.
+	// The events view supplies compatibility defaults for optional schema columns.
 	query := `
-		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type, title, entity, COALESCE(score, 0) as score
+		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type, title, entity,
+		       score, hostname, level
 		FROM events
 		WHERE 1=1
 	`
@@ -500,15 +670,15 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	}
 
 	if f.Search != "" {
-		query += fmt.Sprintf(" AND (title ILIKE $%d OR entity ILIKE $%d OR raw_object ILIKE $%d)", argNum, argNum+1, argNum+2)
-		searchPattern := "%" + f.Search + "%"
+		query += fmt.Sprintf(" AND (title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
+		searchPattern := containsLikePattern(f.Search)
 		args = append(args, searchPattern, searchPattern, searchPattern)
 		argNum += 3
 	}
 
 	// Filter by minimum score
 	if f.MinScore > 0 {
-		query += fmt.Sprintf(" AND COALESCE(score, 0) >= $%d", argNum)
+		query += fmt.Sprintf(" AND score >= $%d", argNum)
 		args = append(args, f.MinScore)
 		argNum++
 	}
@@ -530,15 +700,46 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	// Apply exclusion patterns - exclude events matching any pattern
 	for _, pattern := range f.ExclusionPatterns {
 		// Use ILIKE for case-insensitive matching, check entity, title, and raw_object
-		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d OR title ILIKE $%d OR raw_object ILIKE $%d)", argNum, argNum+1, argNum+2)
-		searchPattern := "%" + pattern + "%"
+		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
+		searchPattern := containsLikePattern(pattern)
 		args = append(args, searchPattern, searchPattern, searchPattern)
 		argNum += 3
 	}
 
-	query += " ORDER BY ts"
+	// Filter by hostname
+	if f.Hostname != "" {
+		query += fmt.Sprintf(" AND hostname = $%d", argNum)
+		args = append(args, f.Hostname)
+		argNum++
+	} else if len(f.Hostnames) > 0 {
+		placeholders := ""
+		for i, h := range f.Hostnames {
+			if i > 0 {
+				placeholders += ", "
+			}
+			placeholders += fmt.Sprintf("$%d", argNum)
+			args = append(args, h)
+			argNum++
+		}
+		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders)
+	}
+
+	switch strings.ToLower(f.SortBy) {
+	case "score":
+		direction := "ASC"
+		if f.SortDescending {
+			direction = "DESC"
+		}
+		query += " ORDER BY score " + direction + ", CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts, event_id"
+	default:
+		direction := "ASC"
+		if f.SortDescending {
+			direction = "DESC"
+		}
+		query += " ORDER BY CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
+	}
 	query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argNum, argNum+1)
-	args = append(args, f.Limit, f.Offset)
+	args = append(args, requestedLimit+1, f.Offset)
 
 	rows, err := e.db.Query(query, args...)
 	if err != nil {
@@ -559,6 +760,8 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 			&evt.Title,
 			&evt.Entity,
 			&evt.Score,
+			&evt.Hostname,
+			&evt.Level,
 		); err != nil {
 			return nil, err
 		}
@@ -568,16 +771,24 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	hasMore := len(events) > requestedLimit
+	if hasMore {
+		events = events[:requestedLimit]
+	}
 
 	// Count events that match filters but are outside time range
 	hiddenCount := int64(0)
 	if f.Search != "" && (f.MinDate != "" || f.MaxDate != "") {
-		hiddenCount, _ = e.countHiddenEvents(f)
+		hiddenCount, err = e.countHiddenEvents(f)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &EventsResult{
 		Events:            events,
 		HiddenByTimeRange: hiddenCount,
+		HasMore:           hasMore,
 	}, nil
 }
 
@@ -664,9 +875,53 @@ func (e *DuckDBEngine) countHiddenEvents(f EventsFilter) (int64, error) {
 	}
 
 	if f.Search != "" {
-		query += fmt.Sprintf(" AND (title ILIKE $%d OR entity ILIKE $%d)", argNum, argNum+1)
-		searchPattern := "%" + f.Search + "%"
-		args = append(args, searchPattern, searchPattern)
+		query += fmt.Sprintf(" AND (title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
+		searchPattern := containsLikePattern(f.Search)
+		args = append(args, searchPattern, searchPattern, searchPattern)
+		argNum += 3
+	}
+
+	if f.MinScore > 0 {
+		query += fmt.Sprintf(" AND score >= $%d", argNum)
+		args = append(args, f.MinScore)
+		argNum++
+	}
+
+	if len(f.EventIDs) > 0 {
+		placeholders := ""
+		for i, eventID := range f.EventIDs {
+			if i > 0 {
+				placeholders += ", "
+			}
+			placeholders += fmt.Sprintf("$%d", argNum)
+			args = append(args, eventID)
+			argNum++
+		}
+		query += fmt.Sprintf(" AND event_id IN (%s)", placeholders)
+	}
+
+	for _, pattern := range f.ExclusionPatterns {
+		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
+		searchPattern := containsLikePattern(pattern)
+		args = append(args, searchPattern, searchPattern, searchPattern)
+		argNum += 3
+	}
+
+	if f.Hostname != "" {
+		query += fmt.Sprintf(" AND hostname = $%d", argNum)
+		args = append(args, f.Hostname)
+		argNum++
+	} else if len(f.Hostnames) > 0 {
+		placeholders := ""
+		for i, hostname := range f.Hostnames {
+			if i > 0 {
+				placeholders += ", "
+			}
+			placeholders += fmt.Sprintf("$%d", argNum)
+			args = append(args, hostname)
+			argNum++
+		}
+		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders)
 	}
 
 	var count int64
@@ -674,11 +929,56 @@ func (e *DuckDBEngine) countHiddenEvents(f EventsFilter) (int64, error) {
 	return count, err
 }
 
+func containsLikePattern(value string) string {
+	return "%" + escapeLike(value) + "%"
+}
+
+func escapeLike(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		if r == '%' || r == '_' || r == '~' {
+			b.WriteRune('~')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// GetHostnameCounts returns counts by hostname
+func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
+	rows, err := e.db.Query(`
+		SELECT hostname, COUNT(*) as count
+		FROM events
+		GROUP BY hostname
+		ORDER BY count DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int64)
+	for rows.Next() {
+		var hostname string
+		var count int64
+		if err := rows.Scan(&hostname, &count); err != nil {
+			return nil, err
+		}
+		if hostname == "" {
+			hostname = "(unknown)"
+		}
+		counts[hostname] = count
+	}
+
+	return counts, rows.Err()
+}
+
 // GetEventDetail returns full event detail by ID
 func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	query := `
-		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type, 
-		       title, entity, raw_object, raw_reasons, raw_references, COALESCE(score, 0) as score
+		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
+		       title, entity, raw_object, raw_reasons, raw_references,
+		       score, hostname, level
 		FROM events
 		WHERE event_id = $1
 		LIMIT 1
@@ -700,6 +1000,8 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 		&rawReasons,
 		&rawReferences,
 		&evt.Score,
+		&evt.Hostname,
+		&evt.Level,
 	)
 	if err != nil {
 		return nil, err
@@ -729,14 +1031,16 @@ func (e *DuckDBEngine) EventExists(eventID string) (bool, error) {
 func (e *DuckDBEngine) GetBucketsByScore(from, to, bucket, minDate string) ([]ScoreBucket, error) {
 	query := `
 		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, 
-		       MAX(COALESCE(score, 0)) as max_score,
-		       SUM(COALESCE(score, 0)) as sum_score,
+		       MAX(score) as max_score,
+		       SUM(score) as sum_score,
 		       COUNT(*) as count
 		FROM events
 		WHERE 1=1
 	`
 	args := []interface{}{bucket}
 	argNum := 2
+
+	query += " AND " + timedEventsPredicate
 
 	// Apply minimum date filter
 	if minDate == "" {
@@ -784,4 +1088,3 @@ func (e *DuckDBEngine) GetBucketsByScore(from, to, bucket, minDate string) ([]Sc
 func (e *DuckDBEngine) Close() error {
 	return e.db.Close()
 }
-
