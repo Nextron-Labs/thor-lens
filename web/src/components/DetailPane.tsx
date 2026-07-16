@@ -24,6 +24,7 @@ import {
 } from '@tabler/icons-react';
 import ReactMarkdown from 'react-markdown';
 import type { EventDetail } from '../api/types';
+import { formatEventTime } from '../utils/eventTime';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -70,7 +71,7 @@ function getScoreLabel(score: number): string {
 function syntaxHighlight(json: string): string {
   json = json.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return json.replace(
-    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
     (match) => {
       let cls = 'json-number';
       if (/^"/.test(match)) {
@@ -98,7 +99,7 @@ function formatJSON(jsonStr: string | undefined): string {
 function getDetailContent(event: EventDetail, tab: string): string {
   switch (tab) {
     case 'overview':
-      return `Type: ${event.object_type}\nTime: ${event.ts}\nTime Kind: ${event.time_kind}\nEntity: ${event.entity}\nObject ID: ${event.object_id}`;
+      return `Type: ${event.object_type}\nTime: ${formatEventTime(event)}\nTime Kind: ${event.time_kind}\nEntity: ${event.entity}\nObject ID: ${event.object_id}`;
     case 'json':
       try {
         return JSON.stringify(JSON.parse(event.raw_object), null, 2);
@@ -295,8 +296,10 @@ export function DetailPane({
                 </Box>
               )}
               <DetailField label="Type" value={event.object_type} />
-              <DetailField label="Time" value={event.ts} />
+              <DetailField label="Time" value={formatEventTime(event)} />
               <DetailField label="Time Kind" value={event.time_kind} />
+              {event.hostname && <DetailField label="Hostname" value={event.hostname} mono />}
+              {event.level && <DetailField label="Level" value={event.level} />}
               <DetailField label="Entity" value={event.entity} />
               <DetailField label="Object ID" value={event.object_id} mono />
             </Stack>
@@ -579,4 +582,3 @@ function DetailField({ label, value, mono }: { label: string; value: string; mon
     </Box>
   );
 }
-

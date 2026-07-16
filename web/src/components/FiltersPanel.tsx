@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton } from '@mantine/core';
-import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash } from '@tabler/icons-react';
+import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
 import type { ExclusionFilter } from '../api/types';
 
@@ -16,6 +16,7 @@ interface FiltersPanelProps {
   objectTypeCounts: Record<string, number>;
   timeKindCounts: Record<string, number>;
   tagCounts: Record<string, number>;
+  hostnames: string[];
   exclusionFilters: ExclusionFilter[];
   searchInputRef: React.RefObject<HTMLInputElement>;
   onFiltersChange: (filters: Filters) => void;
@@ -28,6 +29,7 @@ export function FiltersPanel({
   objectTypeCounts,
   timeKindCounts,
   tagCounts,
+  hostnames,
   exclusionFilters,
   searchInputRef,
   onFiltersChange,
@@ -37,6 +39,7 @@ export function FiltersPanel({
   const [exclusionsExpanded, setExclusionsExpanded] = useState(false);
   const [typesExpanded, setTypesExpanded] = useState(true);
   const [timeKindsExpanded, setTimeKindsExpanded] = useState(false);
+  const [hostnamesExpanded, setHostnamesExpanded] = useState(false);
 
   const handleTypeChange = (type: string, checked: boolean) => {
     const newTypes = checked
@@ -50,6 +53,13 @@ export function FiltersPanel({
       ? [...filters.selectedTimeKinds, kind]
       : filters.selectedTimeKinds.filter(k => k !== kind);
     onFiltersChange({ ...filters, selectedTimeKinds: newKinds });
+  };
+
+  const handleHostnameChange = (hostname: string, checked: boolean) => {
+    const newHostnames = checked
+      ? [...filters.selectedHostnames, hostname]
+      : filters.selectedHostnames.filter(h => h !== hostname);
+    onFiltersChange({ ...filters, selectedHostnames: newHostnames });
   };
 
   const handleTagChange = (tag: string, checked: boolean) => {
@@ -234,6 +244,59 @@ export function FiltersPanel({
             </Box>
           )}
 
+          {/* Hostnames - only shown for multi-host cases */}
+          {hostnames.length > 1 && (
+            <Box>
+              <Group
+                gap="xs"
+                mb="xs"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setHostnamesExpanded(!hostnamesExpanded)}
+              >
+                {hostnamesExpanded ? (
+                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                ) : (
+                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                )}
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                  Hostnames
+                </Text>
+                {filters.selectedHostnames.length > 0 && (
+                  <Badge size="xs" variant="filled" color="forensicBlue">
+                    {filters.selectedHostnames.length}
+                  </Badge>
+                )}
+              </Group>
+              <Collapse in={hostnamesExpanded}>
+                <Stack gap={4}>
+                  {hostnames.map((hostname) => (
+                    <Checkbox
+                      key={hostname}
+                      label={
+                        <Text size="xs">{hostname}</Text>
+                      }
+                      checked={filters.selectedHostnames.includes(hostname)}
+                      onChange={(e) => handleHostnameChange(hostname, e.currentTarget.checked)}
+                      size="xs"
+                      styles={{ label: { width: '100%' } }}
+                    />
+                  ))}
+                </Stack>
+                {filters.selectedHostnames.length > 0 && (
+                  <Button
+                    variant="subtle"
+                    size="xs"
+                    color="gray"
+                    mt="xs"
+                    onClick={() => onFiltersChange({ ...filters, selectedHostnames: [] })}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </Collapse>
+            </Box>
+          )}
+
           {/* Minimum Score */}
           <Box>
             <Group gap="xs" mb="xs">
@@ -288,13 +351,13 @@ export function FiltersPanel({
             </Text>
             <Stack gap={4}>
               <Checkbox
-                label={<Text size="xs">⭐ Bookmarked</Text>}
+                label={<Group gap={6}><IconBookmark size={13} /><Text size="xs">Bookmarked</Text></Group>}
                 checked={filters.bookmarked}
                 onChange={(e) => onFiltersChange({ ...filters, bookmarked: e.currentTarget.checked })}
                 size="xs"
               />
               <Checkbox
-                label={<Text size="xs">🏷️ Tagged</Text>}
+                label={<Group gap={6}><IconTag size={13} /><Text size="xs">Tagged</Text></Group>}
                 checked={filters.tagged}
                 onChange={(e) => onFiltersChange({ ...filters, tagged: e.currentTarget.checked })}
                 size="xs"
@@ -397,4 +460,3 @@ export function FiltersPanel({
     </Box>
   );
 }
-

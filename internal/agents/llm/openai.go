@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -25,17 +26,17 @@ func NewOpenAIClient(config ProviderConfig) *OpenAIClient {
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
 	}
-	
+
 	maxTokens := config.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 4096
 	}
-	
+
 	model := config.Model
 	if model == "" {
 		model = "gpt-4o"
 	}
-	
+
 	return &OpenAIClient{
 		apiKey:    config.APIKey,
 		model:     model,
@@ -76,7 +77,7 @@ func (c *OpenAIClient) Chat(ctx context.Context, systemPrompt, userMessage strin
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: userMessage},
 	}
-	
+
 	return c.doChat(ctx, messages)
 }
 
@@ -85,48 +86,50 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage) (stri
 		Model:    c.model,
 		Messages: messages,
 	}
-	
+
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal request: %w", err)
 	}
-	
+
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to create request: %w", err)
 	}
-	
+
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return "", fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
-	
+
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("failed to read response: %w", err)
 	}
-	
+
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(respBody))
 	}
-	
+
 	var chatResp chatResponse
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
 		return "", fmt.Errorf("failed to parse response: %w", err)
 	}
-	
+
 	if chatResp.Error != nil {
 		return "", fmt.Errorf("API error: %s", chatResp.Error.Message)
 	}
-	
+
 	if len(chatResp.Choices) == 0 {
 		return "", fmt.Errorf("no response choices returned")
 	}
-	
+
 	return chatResp.Choices[0].Message.Content, nil
 }
 
@@ -134,48 +137,48 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage) (stri
 func (c *OpenAIClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
 	// Add JSON output instruction to system prompt
 	jsonSystemPrompt := systemPrompt + "\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
-	
+
 	response, err := c.Chat(ctx, jsonSystemPrompt, userMessage)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Clean up response (remove markdown code blocks if present)
 	response = cleanJSONResponse(response)
-	
+
 	// Parse into the provided schema type
 	if err := json.Unmarshal([]byte(response), schema); err != nil {
 		return nil, fmt.Errorf("failed to parse structured response: %w\nResponse was: %s", err, response)
 	}
-	
+
 	return schema, nil
 }
 
 // cleanJSONResponse removes markdown code blocks from JSON responses
 func cleanJSONResponse(s string) string {
+	s = strings.TrimSpace(s)
 	// Remove ```json and ``` markers
-	if len(s) > 7 && s[:7] == "```json" {
-		s = s[7:]
+	if strings.HasPrefix(s, "```") {
+		if newline := strings.IndexByte(s, '\n'); newline >= 0 {
+			s = s[newline+1:]
+		}
 	}
-	if len(s) > 3 && s[:3] == "```" {
-		s = s[3:]
+	if strings.HasSuffix(strings.TrimSpace(s), "```") {
+		s = strings.TrimSuffix(strings.TrimSpace(s), "```")
 	}
-	if len(s) > 3 && s[len(s)-3:] == "```" {
-		s = s[:len(s)-3]
-	}
-	return s
+	return strings.TrimSpace(s)
 }
 
 // ParseMission extracts goals and initial todos from a mission description
 func (c *OpenAIClient) ParseMission(ctx context.Context, mission string) (*MissionPlan, error) {
 	userMessage := fmt.Sprintf("Mission:\n%s", mission)
-	
+
 	var plan MissionPlan
 	_, err := c.ChatStructured(ctx, ParseMissionSystemPrompt, userMessage, &plan)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return &plan, nil
 }
 
@@ -183,33 +186,34 @@ func (c *OpenAIClient) ParseMission(ctx context.Context, mission string) (*Missi
 func (c *OpenAIClient) AnalyzeEvent(ctx context.Context, event EventData, context []EventData) (*Analysis, error) {
 	eventJSON, _ := json.MarshalIndent(event, "", "  ")
 	contextJSON, _ := json.MarshalIndent(context, "", "  ")
-	
+
 	userMessage := fmt.Sprintf("Event to analyze:\n%s\n\nSurrounding context (%d events):\n%s",
 		string(eventJSON), len(context), string(contextJSON))
-	
+
 	var analysis Analysis
 	_, err := c.ChatStructured(ctx, AnalyzeEventSystemPrompt, userMessage, &analysis)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return &analysis, nil
 }
 
 // DecideActions determines what actions to take based on analysis
-func (c *OpenAIClient) DecideActions(ctx context.Context, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
+func (c *OpenAIClient) DecideActions(ctx context.Context, event EventData, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
+	eventJSON, _ := json.MarshalIndent(event, "", "  ")
 	analysisJSON, _ := json.MarshalIndent(analysis, "", "  ")
 	goalsJSON, _ := json.MarshalIndent(goals, "", "  ")
-	
-	userMessage := fmt.Sprintf("Analysis:\n%s\n\nInvestigation goals:\n%s",
-		string(analysisJSON), string(goalsJSON))
-	
+
+	userMessage := fmt.Sprintf("Analyzed event:\n%s\n\nAnalysis:\n%s\n\nInvestigation goals:\n%s",
+		string(eventJSON), string(analysisJSON), string(goalsJSON))
+
 	var plan ActionPlan
 	_, err := c.ChatStructured(ctx, DecideActionsSystemPrompt, userMessage, &plan)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return &plan, nil
 }
 
@@ -217,13 +221,13 @@ func (c *OpenAIClient) DecideActions(ctx context.Context, analysis *Analysis, go
 func (c *OpenAIClient) CheckGoalProgress(ctx context.Context, state *ProgressState) (*GoalStatus, error) {
 	stateJSON, _ := json.MarshalIndent(state, "", "  ")
 	userMessage := fmt.Sprintf("Current investigation state:\n%s", string(stateJSON))
-	
+
 	var status GoalStatus
 	_, err := c.ChatStructured(ctx, CheckGoalProgressSystemPrompt, userMessage, &status)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return &status, nil
 }
 
@@ -244,15 +248,15 @@ Output JSON:
 
 	eventJSON, _ := json.MarshalIndent(event, "", "  ")
 	patternsJSON, _ := json.MarshalIndent(seenPatterns, "", "  ")
-	
+
 	userMessage := fmt.Sprintf("Event:\n%s\n\nPreviously seen patterns:\n%s",
 		string(eventJSON), string(patternsJSON))
-	
+
 	var result PatternResult
 	_, err := c.ChatStructured(ctx, systemPrompt, userMessage, &result)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return &result, nil
 }

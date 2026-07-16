@@ -39,7 +39,14 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     setError(null);
     try {
       const data = await getAgentConfig();
-      setConfig(data);
+      setConfig({
+        ...data,
+        providers: {
+          ...data.providers,
+          anthropic: { ...data.providers.anthropic, enabled: false },
+          gemini: { ...data.providers.gemini, enabled: false },
+        },
+      });
     } catch (err) {
       console.error('Failed to load config:', err);
       setError(err instanceof Error ? err.message : 'Failed to load configuration');
@@ -141,7 +148,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <TextInput
                   label="API Key"
                   type="password"
-                  placeholder="sk-..."
+                  placeholder="Leave blank to keep the stored key"
                   value={config.providers.openai.api_key || ''}
                   onChange={(e) =>
                     setConfig({
@@ -162,54 +169,6 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                       providers: {
                         ...config.providers,
                         openai: { ...config.providers.openai, model: e.target.value },
-                      },
-                    })
-                  }
-                />
-              </Stack>
-            </Box>
-
-            {/* Anthropic */}
-            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-              <Text fw={600} mb="xs" size="sm">Anthropic</Text>
-              <Stack gap="xs">
-                <Switch
-                  label="Enable Anthropic"
-                  checked={config.providers.anthropic.enabled}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        anthropic: { ...config.providers.anthropic, enabled: e.currentTarget.checked },
-                      },
-                    })
-                  }
-                />
-                <TextInput
-                  label="API Key"
-                  type="password"
-                  placeholder="sk-ant-..."
-                  value={config.providers.anthropic.api_key || ''}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        anthropic: { ...config.providers.anthropic, api_key: e.target.value },
-                      },
-                    })
-                  }
-                />
-                <TextInput
-                  label="Model"
-                  value={config.providers.anthropic.model}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        anthropic: { ...config.providers.anthropic, model: e.target.value },
                       },
                     })
                   }
@@ -263,53 +222,6 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
               </Stack>
             </Box>
 
-            {/* Gemini */}
-            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-              <Text fw={600} mb="xs" size="sm">Gemini</Text>
-              <Stack gap="xs">
-                <Switch
-                  label="Enable Gemini"
-                  checked={config.providers.gemini.enabled}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        gemini: { ...config.providers.gemini, enabled: e.currentTarget.checked },
-                      },
-                    })
-                  }
-                />
-                <TextInput
-                  label="API Key"
-                  type="password"
-                  placeholder="AIza..."
-                  value={config.providers.gemini.api_key || ''}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        gemini: { ...config.providers.gemini, api_key: e.target.value },
-                      },
-                    })
-                  }
-                />
-                <TextInput
-                  label="Model"
-                  value={config.providers.gemini.model}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        gemini: { ...config.providers.gemini, model: e.target.value },
-                      },
-                    })
-                  }
-                />
-              </Stack>
-            </Box>
           </Stack>
         </Tabs.Panel>
 

@@ -32,6 +32,7 @@ export interface Filters {
   bookmarked: boolean;
   tagged: boolean;
   minScore: number;
+  selectedHostnames: string[];
 }
 
 export interface AppState {
@@ -45,6 +46,7 @@ export interface AppState {
   allTags: Record<string, number>;
   allTimeKinds: Record<string, number>;
   hiddenEventsCount: number;
+  eventLoadError: string | null;
   
   // UI state
   loading: boolean;
@@ -73,6 +75,7 @@ export const DEFAULT_FILTERS: Filters = {
   bookmarked: false,
   tagged: false,
   minScore: 0,
+  selectedHostnames: [],
 };
 
 const OUTLIER_MIN_DATE = '1970-01-01T00:00:00Z';
@@ -89,6 +92,7 @@ export function useAppState() {
   const [allTags, setAllTags] = useState<Record<string, number>>({});
   const [allTimeKinds, setAllTimeKinds] = useState<Record<string, number>>({});
   const [hiddenEventsCount, setHiddenEventsCount] = useState(0);
+  const [eventLoadError, setEventLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
@@ -138,8 +142,18 @@ export function useAppState() {
     const hasSearch = filters.search.trim().length > 0;
     const hasTags = filters.selectedTags.length > 0;
     const hasPinned = filters.bookmarked || filters.tagged;
-    return hasSearch || hasTags || hasPinned || forceIncludeOutliers;
-  }, [filters.search, filters.selectedTags, filters.bookmarked, filters.tagged, forceIncludeOutliers]);
+    const hasUntimedFilter =
+      filters.timeKindMode === 'include' && filters.selectedTimeKinds.includes('UNTIMED');
+    return hasSearch || hasTags || hasPinned || hasUntimedFilter || forceIncludeOutliers;
+  }, [
+    filters.search,
+    filters.selectedTags,
+    filters.bookmarked,
+    filters.tagged,
+    filters.timeKindMode,
+    filters.selectedTimeKinds,
+    forceIncludeOutliers,
+  ]);
 
   const effectiveMinDate = useMemo(() => {
     if (includeOutliers || !uiConfig.timeline_min_date) return undefined;
@@ -237,6 +251,7 @@ export function useAppState() {
     const toDate = brushSelection?.to || filters.to || undefined;
     
     setLoading(true);
+    setEventLoadError(null);
     setCurrentOffset(0);
     try {
       const data = await api.getEvents({
@@ -254,6 +269,7 @@ export function useAppState() {
         bookmarked: filters.bookmarked,
         tagged: filters.tagged,
         minScore: filters.minScore > 0 ? filters.minScore : undefined,
+        hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
         limit: PAGE_SIZE,
         offset: 0,
       });
@@ -264,6 +280,10 @@ export function useAppState() {
       setCurrentOffset(newEvents.length);
     } catch (err) {
       console.error('Failed to load events:', err);
+      setEvents([]);
+      setHiddenEventsCount(0);
+      setHasMore(false);
+      setEventLoadError(err instanceof Error ? err.message : 'Failed to load events');
     } finally {
       setLoading(false);
     }
@@ -278,6 +298,7 @@ export function useAppState() {
     const toDate = brushSelection?.to || filters.to || undefined;
     
     setLoadingMore(true);
+    setEventLoadError(null);
     try {
       const data = await api.getEvents({
         from: fromDate,
@@ -294,6 +315,7 @@ export function useAppState() {
         bookmarked: filters.bookmarked,
         tagged: filters.tagged,
         minScore: filters.minScore > 0 ? filters.minScore : undefined,
+        hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
         limit: PAGE_SIZE,
         offset: currentOffset,
       });
@@ -303,6 +325,7 @@ export function useAppState() {
       setCurrentOffset(prev => prev + newEvents.length);
     } catch (err) {
       console.error('Failed to load more events:', err);
+      setEventLoadError(err instanceof Error ? err.message : 'Failed to load more events');
     } finally {
       setLoadingMore(false);
     }
@@ -471,12 +494,12 @@ export function useAppState() {
   const resetDateRange = useCallback(() => {
     setFilters(f => ({ ...f, from: null, to: null }));
     setBrushSelection(null);
-  }, []);
+  }, [setBrushSelection]);
 
   // Clear brush selection
   const clearBrushSelection = useCallback(() => {
     setBrushSelection(null);
-  }, []);
+  }, [setBrushSelection]);
 
   return {
     // Data
@@ -490,6 +513,7 @@ export function useAppState() {
     allTags,
     allTimeKinds,
     hiddenEventsCount,
+    eventLoadError,
     bucketSize,
     bucketSizeOverride,
     setBucketSizeOverride,

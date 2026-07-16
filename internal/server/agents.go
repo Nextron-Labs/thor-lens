@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,6 +68,12 @@ func (s *AgentService) Close() error {
 
 // StartRun starts a new agent execution (single scenario)
 func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
+	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
+	if err != nil {
+		return "", err
+	}
+	scenarioPath = resolvedPath
+
 	// Load scenario
 	sc, err := scenario.LoadScenario(scenarioPath)
 	if err != nil {
@@ -76,6 +83,9 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	// Validate scenario
 	if err := sc.Validate(); err != nil {
 		return "", fmt.Errorf("scenario validation failed: %w", err)
+	}
+	if sc.Mission == "" {
+		return "", fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
 
 	// Generate run ID
@@ -90,7 +100,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(s.mcpServerURL)
 	worker.SetDebugMode(s.debugMode)
-	
+
 	s.mu.Lock()
 	s.workers[runID] = worker
 	s.mu.Unlock()
@@ -106,6 +116,41 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	}()
 
 	return runID, nil
+}
+
+func (s *AgentService) resolveScenarioPath(scenarioPath string) (string, error) {
+	if strings.TrimSpace(scenarioPath) == "" {
+		return "", fmt.Errorf("scenario path is required")
+	}
+	root, err := filepath.Abs(s.scenarioDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve scenario directory: %w", err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve scenario directory: %w", err)
+	}
+	candidate := scenarioPath
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(root, candidate)
+	}
+	candidate, err = filepath.Abs(candidate)
+	if err != nil {
+		return "", fmt.Errorf("resolve scenario path: %w", err)
+	}
+	candidate, err = filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", fmt.Errorf("resolve scenario path: %w", err)
+	}
+	relative, err := filepath.Rel(root, candidate)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("scenario path must be inside %s", root)
+	}
+	extension := strings.ToLower(filepath.Ext(candidate))
+	if extension != ".yaml" && extension != ".yml" {
+		return "", fmt.Errorf("scenario file must have a .yaml or .yml extension")
+	}
+	return candidate, nil
 }
 
 // SetMCPServerURL sets the MCP server URL for workers
@@ -135,7 +180,7 @@ func (s *AgentService) PauseRun(runID string) error {
 	if worker.engine != nil {
 		return worker.engine.Pause()
 	}
-	
+
 	return fmt.Errorf("engine not available for run: %s", runID)
 }
 
@@ -152,7 +197,7 @@ func (s *AgentService) ResumeRun(runID string) error {
 	if worker.engine != nil {
 		return worker.engine.Resume()
 	}
-	
+
 	return fmt.Errorf("engine not available for run: %s", runID)
 }
 
@@ -203,7 +248,7 @@ func (s *AgentService) GetRunProgress(runID string) (map[string]interface{}, err
 
 	progress := worker.engine.GetProgress()
 	state := worker.engine.GetControlState()
-	
+
 	return map[string]interface{}{
 		"control_state":    state,
 		"total_discovered": progress.TotalDiscovered,
@@ -237,37 +282,7 @@ func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []strin
 
 // StartAllScenarios starts a single agent that processes all scenarios sequentially
 func (s *AgentService) StartAllScenarios(ctx context.Context, scenarioDir string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
-	// List all scenarios in directory
-	validFiles, _ := scenario.ValidateScenarioDir(scenarioDir)
-	if len(validFiles) == 0 {
-		return "", fmt.Errorf("no valid scenarios found in %s", scenarioDir)
-	}
-
-	runID := generateRunID()
-
-	// Create a special run record for "all scenarios"
-	if err := s.statusStore.CreateRun(runID, "All Scenarios", scenarioDir, dryRun); err != nil {
-		return "", fmt.Errorf("failed to create run record: %w", err)
-	}
-
-	// Create worker that processes all scenarios
-	worker := NewAgentWorkerForAllScenarios(runID, validFiles, agentConfig, s.statusStore, dryRun, maxActions)
-
-	s.mu.Lock()
-	s.workers[runID] = worker
-	s.mu.Unlock()
-
-	// Start execution in goroutine
-	go func() {
-		defer func() {
-			s.mu.Lock()
-			delete(s.workers, runID)
-			s.mu.Unlock()
-		}()
-		worker.Run(ctx)
-	}()
-
-	return runID, nil
+	return "", fmt.Errorf("all-scenarios mode is not implemented; use the batch-run endpoint")
 }
 
 // StopRun cancels a running agent execution
@@ -281,7 +296,7 @@ func (s *AgentService) StopRun(runID string) error {
 	}
 
 	worker.Stop()
-	
+
 	// Update status
 	if err := s.statusStore.UpdateRunStatus(runID, "cancelled", "Stopped by user"); err != nil {
 		return err
@@ -324,7 +339,7 @@ func (s *AgentService) DeleteRun(runID string) error {
 	s.mu.RLock()
 	worker, exists := s.workers[runID]
 	s.mu.RUnlock()
-	
+
 	if exists {
 		// Stop the worker if it's running
 		worker.Stop()
@@ -332,7 +347,7 @@ func (s *AgentService) DeleteRun(runID string) error {
 		delete(s.workers, runID)
 		s.mu.Unlock()
 	}
-	
+
 	// Delete from database (CASCADE will clean up related records)
 	return s.statusStore.DeleteRun(runID)
 }
@@ -366,24 +381,24 @@ func (s *AgentService) GetConfig() (*config.Config, error) {
 // SaveConfig saves agent configuration to the global config directory
 func (s *AgentService) SaveConfig(cfg *config.Config) error {
 	configPath := getConfigPath()
-	
+
 	// Ensure config directory exists
 	configDir := filepath.Dir(configPath)
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
-	
+
 	// Marshal to YAML
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
-	
+
 	// Write to file with restricted permissions (contains API keys)
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
-	
+
 	log.Info().Str("path", configPath).Msg("Agent configuration saved")
 	return nil
 }
@@ -404,14 +419,14 @@ type ScenarioListResult struct {
 // Returns empty list (not error) if scenario directory doesn't exist
 func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	log.Debug().Str("dir", s.scenarioDir).Msg("ListScenarios called")
-	
+
 	validFiles, validationErrors := scenario.ValidateScenarioDir(s.scenarioDir)
 	log.Debug().
 		Int("valid_files", len(validFiles)).
 		Int("validation_errors", len(validationErrors)).
 		Strs("files", validFiles).
 		Msg("ValidateScenarioDir result")
-	
+
 	// Convert validation errors to strings for API response
 	// Initialize as empty slice (not nil) so JSON marshals to [] not null
 	errorStrings := make([]string, 0)
@@ -420,7 +435,7 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 		errorStrings = append(errorStrings, errorMsg)
 		log.Warn().Err(err).Msg("Scenario validation error")
 	}
-	
+
 	// If directory doesn't exist, ValidateScenarioDir returns empty list (not error)
 	// Log a warning but don't return error
 	directoryExists := true
@@ -430,11 +445,11 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			log.Warn().Str("dir", s.scenarioDir).Msg("Scenario directory does not exist")
 		}
 	}
-	
+
 	// Initialize as empty slice (not nil) so JSON marshals to [] not null
 	scenarios := make([]scenario.ScenarioInfo, 0)
 	loadErrors := make([]string, 0)
-	
+
 	for _, file := range validFiles {
 		log.Debug().Str("file", file).Msg("Loading scenario")
 		sc, err := scenario.LoadScenario(file)
@@ -444,7 +459,7 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			log.Warn().Err(err).Str("file", file).Msg("Failed to load scenario")
 			continue
 		}
-		
+
 		// Validate the loaded scenario
 		if err := sc.Validate(); err != nil {
 			validateErr := fmt.Sprintf("%s: validation failed - %v", file, err)
@@ -452,14 +467,14 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			log.Warn().Err(err).Str("file", file).Msg("Scenario validation failed")
 			continue
 		}
-		
+
 		log.Debug().
 			Str("file", file).
 			Str("name", sc.Name).
 			Str("id", sc.ID).
 			Int("steps", len(sc.Steps)).
 			Msg("Scenario loaded successfully")
-		
+
 		scenarios = append(scenarios, scenario.ScenarioInfo{
 			Path:        file,
 			Name:        sc.Name,
@@ -468,27 +483,27 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			Steps:       len(sc.Steps),
 		})
 	}
-	
+
 	// Combine all errors
 	allErrors := append(errorStrings, loadErrors...)
-	
+
 	result := &ScenarioListResult{
 		Scenarios: scenarios,
 		Errors:    allErrors,
 		Directory: s.scenarioDir,
 	}
-	
+
 	// If directory doesn't exist, add that to errors
 	if !directoryExists {
 		result.Errors = append(result.Errors, fmt.Sprintf("Scenario directory does not exist: %s", s.scenarioDir))
 	}
-	
+
 	log.Info().
 		Int("scenarios_loaded", len(scenarios)).
 		Int("errors", len(allErrors)).
 		Str("directory", s.scenarioDir).
 		Msg("ListScenarios completed")
-	
+
 	return result, nil
 }
 

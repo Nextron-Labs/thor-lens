@@ -1,0 +1,89 @@
+package engine
+
+import (
+	"testing"
+	"time"
+
+	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+)
+
+func TestBuildLLMEvidencePreservesUntimedEvidenceAndCapsContext(t *testing.T) {
+	engine := &Engine{config: &agentconfig.Config{}}
+	engine.config.DefaultLimits.MaxEventsPerExpansion = 1
+	engine.config.DefaultLimits.MaxContextTokens = 8000
+	primary := &mcpclient.Event{
+		EventID:       "event-1",
+		Timestamp:     time.Unix(0, 0),
+		TsPrecision:   "none",
+		TimeKind:      "UNTIMED",
+		ObjectType:    "named pipe",
+		Title:         "Named pipe discovered",
+		Entity:        `\\.\pipe\suspicious`,
+		Score:         80.5,
+		RawObject:     `{"path":"\\\\.\\pipe\\suspicious"}`,
+		RawReasons:    `[{"message":"matched rule"}]`,
+		RawReferences: `["case-note"]`,
+	}
+	context := []mcpclient.Event{
+		*primary,
+		{EventID: "event-2", Timestamp: time.Now(), TsPrecision: "second", TimeKind: "OBSERVED", Title: "context 1"},
+		{EventID: "event-3", Timestamp: time.Now(), TsPrecision: "second", TimeKind: "OBSERVED", Title: "context 2"},
+	}
+
+	data, contextData := engine.buildLLMEvidence(primary, context)
+	if data.Timestamp != "" {
+		t.Fatalf("untimed timestamp = %q, want empty", data.Timestamp)
+	}
+	if data.Score != 80.5 || data.Reasons == nil || data.References == nil {
+		t.Fatalf("primary evidence was not preserved: %#v", data)
+	}
+	if len(contextData) != 1 || contextData[0].EventID != "event-2" {
+		t.Fatalf("context = %#v, want deduplicated single event-2", contextData)
+	}
+}
+
+func TestRedactEventDataAppliesConfiguredFields(t *testing.T) {
+	engine := &Engine{config: &agentconfig.Config{}}
+	engine.config.Safety.Redaction = agentconfig.RedactionConfig{
+		StripHostnames: true,
+		StripUsernames: true,
+		StripPaths:     true,
+		StripIPs:       true,
+	}
+	event := &mcpclient.Event{
+		EventID:     "event-1",
+		TimeKind:    "UNTIMED",
+		TsPrecision: "none",
+		Hostname:    "HOST-01",
+		Entity:      `C:\Users\alice\payload.exe`,
+		Title:       "HOST-01 connected to 192.0.2.10",
+		RawObject:   `{"hostname":"HOST-01","username":"alice","path":"C:\\Users\\alice\\payload.exe","ip":"192.0.2.10"}`,
+	}
+
+	data := engine.prepareEventData(event)
+	if data.Hostname != "[REDACTED_HOSTNAME]" || data.Entity != "[REDACTED_PATH]" {
+		t.Fatalf("top-level redaction failed: %#v", data)
+	}
+	if data.Title != "[REDACTED_HOSTNAME] connected to [REDACTED_IP]" {
+		t.Fatalf("title redaction = %q", data.Title)
+	}
+	if data.Details["hostname"] != "[REDACTED_HOSTNAME]" || data.Details["path"] != "[REDACTED_PATH]" {
+		t.Fatalf("detail redaction failed: %#v", data.Details)
+	}
+}
+
+func TestPatternTrackerDoesNotGroupDistinctFilesInSameDirectory(t *testing.T) {
+	tracker := NewPatternTracker(1)
+	first := Event{EventID: "a", ObjectType: "file", Title: "Rule: Test matched", Entity: `C:\Temp\a.exe`}
+	second := Event{EventID: "b", ObjectType: "file", Title: "Rule: Test matched", Entity: `C:\Temp\b.exe`}
+	if skip, _ := tracker.CheckAndTrack(first); skip {
+		t.Fatal("first event was skipped")
+	}
+	if skip, _ := tracker.CheckAndTrack(second); skip {
+		t.Fatal("distinct file in the same directory was grouped and skipped")
+	}
+	if skip, _ := tracker.CheckAndTrack(first); !skip {
+		t.Fatal("exact repeated entity was not skipped at the configured threshold")
+	}
+}

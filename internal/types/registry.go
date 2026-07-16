@@ -2,6 +2,8 @@ package types
 
 import (
 	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,6 +126,126 @@ func extractTimestampsFromMap(timestamps map[string]string, source string) []tim
 		}
 	}
 	return candidates
+}
+
+// ExtractObjectTimestamps extracts timestamp-looking fields from an object when
+// the audit-trail envelope did not provide normalized root timestamps.
+func ExtractObjectTimestamps(obj json.RawMessage) []timeline.TimestampCandidate {
+	var value interface{}
+	if err := json.Unmarshal(obj, &value); err != nil {
+		return nil
+	}
+
+	seen := make(map[string]struct{})
+	var candidates []timeline.TimestampCandidate
+	walkObjectTimestamps(value, nil, &candidates, seen)
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].Value.Equal(candidates[j].Value) {
+			return candidates[i].TimeKind < candidates[j].TimeKind
+		}
+		return candidates[i].Value.Before(candidates[j].Value)
+	})
+
+	return candidates
+}
+
+func walkObjectTimestamps(value interface{}, path []string, candidates *[]timeline.TimestampCandidate, seen map[string]struct{}) {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, child := range v {
+			walkObjectTimestamps(child, append(path, key), candidates, seen)
+		}
+	case []interface{}:
+		for _, child := range v {
+			walkObjectTimestamps(child, path, candidates, seen)
+		}
+	case string:
+		addObjectTimestamp(v, path, candidates, seen)
+	case float64:
+		if v == float64(int64(v)) {
+			addObjectTimestamp(strconv.FormatInt(int64(v), 10), path, candidates, seen)
+		}
+	}
+}
+
+func addObjectTimestamp(raw string, path []string, candidates *[]timeline.TimestampCandidate, seen map[string]struct{}) {
+	if !isTimestampPath(path) {
+		return
+	}
+
+	var ts time.Time
+	var ok bool
+	if ts, ok = parseTimestamp(raw); !ok {
+		ts, ok = parseWindowsFiletime(raw)
+	}
+	if !ok {
+		return
+	}
+
+	timeKind := pathToTimeKind(path)
+	source := "object." + strings.Join(path, ".")
+	key := timeKind + "|" + ts.Format(time.RFC3339Nano)
+	if _, exists := seen[key]; exists {
+		return
+	}
+	seen[key] = struct{}{}
+
+	*candidates = append(*candidates, timeline.TimestampCandidate{
+		TimeKind: timeKind,
+		Value:    ts,
+		Source:   source,
+	})
+}
+
+func isTimestampPath(path []string) bool {
+	if len(path) == 0 {
+		return false
+	}
+
+	last := strings.ToLower(path[len(path)-1])
+	return strings.Contains(last, "time") ||
+		strings.Contains(last, "date") ||
+		strings.Contains(last, "created") ||
+		strings.Contains(last, "modified") ||
+		strings.Contains(last, "accessed") ||
+		strings.Contains(last, "written") ||
+		strings.Contains(last, "started") ||
+		strings.Contains(last, "ended")
+}
+
+func pathToTimeKind(path []string) string {
+	if len(path) == 0 {
+		return "OBJECT_TIMESTAMP"
+	}
+
+	parts := make([]string, 0, len(path))
+	for _, part := range path {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		parts = append(parts, strings.ToUpper(strings.ReplaceAll(part, "-", "_")))
+	}
+	if len(parts) == 0 {
+		return "OBJECT_TIMESTAMP"
+	}
+	return strings.Join(parts, "_")
+}
+
+func parseWindowsFiletime(raw string) (time.Time, bool) {
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+
+	const windowsEpochOffset = int64(116444736000000000)
+	if value <= windowsEpochOffset {
+		return time.Time{}, false
+	}
+
+	nanos := (value - windowsEpochOffset) * 100
+	return time.Unix(0, nanos).UTC(), true
 }
 
 // getStringField extracts a string field from JSON
@@ -743,4 +865,3 @@ func (h *HotfixHandler) ExtractTitle(obj json.RawMessage) string {
 func (h *HotfixHandler) ExtractEntity(obj json.RawMessage) string {
 	return getStringField(obj, "hotfix_id")
 }
-

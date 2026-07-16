@@ -1,0 +1,120 @@
+package engine
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+)
+
+const (
+	minimumActionConfidence = 0.7
+	maxInitialTodos         = 3
+	maxNextStepsPerEvent    = 5
+	maxTagLength            = 64
+	maxCommentLength        = 2000
+	agentCommentPrefix      = "[AI agent] "
+)
+
+var validAgentTag = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
+
+func validateMissionPlan(plan *llm.MissionPlan) error {
+	if plan == nil {
+		return fmt.Errorf("plan is empty")
+	}
+	if len(plan.InitialTodos) == 0 {
+		return fmt.Errorf("at least one initial query is required")
+	}
+	if len(plan.InitialTodos) > maxInitialTodos {
+		return fmt.Errorf("initial todo count %d exceeds maximum %d", len(plan.InitialTodos), maxInitialTodos)
+	}
+	for i, todo := range plan.InitialTodos {
+		if todo.Type != "query" && todo.Type != "initial_query" {
+			return fmt.Errorf("todo %d has unsupported type %q", i+1, todo.Type)
+		}
+		if strings.TrimSpace(todo.Description) == "" {
+			return fmt.Errorf("todo %d has no description", i+1)
+		}
+		query := strings.ToLower(strings.TrimSpace(todo.Query))
+		if query == "" {
+			return fmt.Errorf("todo %d has no query", i+1)
+		}
+		if strings.ContainsAny(query, "{}") {
+			return fmt.Errorf("todo %d contains a placeholder", i+1)
+		}
+		if !isSupportedInitialQuery(query) {
+			return fmt.Errorf("todo %d uses an unsupported query", i+1)
+		}
+		if todo.Priority < 1 {
+			return fmt.Errorf("todo %d priority must be at least 1", i+1)
+		}
+	}
+	return nil
+}
+
+func isSupportedInitialQuery(query string) bool {
+	return strings.HasPrefix(query, "get_high_score_events(") ||
+		strings.HasPrefix(query, "search_events(")
+}
+
+func validateAnalysis(analysis *llm.Analysis) error {
+	if analysis == nil {
+		return fmt.Errorf("analysis is empty")
+	}
+	if strings.TrimSpace(analysis.Summary) == "" {
+		return fmt.Errorf("summary is required")
+	}
+	if analysis.Confidence < 0 || analysis.Confidence > 1 {
+		return fmt.Errorf("confidence %.3f is outside 0..1", analysis.Confidence)
+	}
+	switch strings.ToLower(analysis.Severity) {
+	case "critical", "high", "medium", "low", "info":
+		return nil
+	default:
+		return fmt.Errorf("unsupported severity %q", analysis.Severity)
+	}
+}
+
+func normalizeAction(action llm.Action, analyzedEventID string) (llm.Action, error) {
+	if analyzedEventID == "" {
+		return llm.Action{}, fmt.Errorf("analyzed event ID is empty")
+	}
+	if action.EventID != "" && action.EventID != analyzedEventID {
+		return llm.Action{}, fmt.Errorf("action target %q differs from analyzed event %q", action.EventID, analyzedEventID)
+	}
+
+	action.Type = strings.ToLower(strings.TrimSpace(action.Type))
+	action.EventID = analyzedEventID
+	switch action.Type {
+	case "tag":
+		value, ok := action.Value.(string)
+		if !ok {
+			return llm.Action{}, fmt.Errorf("tag action requires a string value")
+		}
+		value = strings.TrimSpace(value)
+		if value == "" || len(value) > maxTagLength || !validAgentTag.MatchString(value) {
+			return llm.Action{}, fmt.Errorf("tag must be 1-%d characters using letters, digits, '.', '_', ':', or '-'", maxTagLength)
+		}
+		action.Value = value
+	case "comment":
+		value, ok := action.Value.(string)
+		if !ok {
+			return llm.Action{}, fmt.Errorf("comment action requires a string value")
+		}
+		value = strings.TrimSpace(value)
+		if value == "" || len(agentCommentPrefix)+len(value) > maxCommentLength {
+			return llm.Action{}, fmt.Errorf("comment must be 1-%d characters", maxCommentLength)
+		}
+		action.Value = agentCommentPrefix + value
+	case "bookmark":
+		value, ok := action.Value.(bool)
+		if !ok || !value {
+			return llm.Action{}, fmt.Errorf("bookmark action requires boolean true")
+		}
+		action.Value = true
+	default:
+		return llm.Action{}, fmt.Errorf("unknown action type %q", action.Type)
+	}
+	return action, nil
+}

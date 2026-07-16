@@ -1,0 +1,296 @@
+package storage
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+	_ "github.com/marcboeker/go-duckdb"
+)
+
+func TestLegacyParquetSchemaCompatibility(t *testing.T) {
+	caseDir := t.TempDir()
+	writeLegacyParquet(t, caseDir)
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	columns, err := engine.GetSchema()
+	if err != nil {
+		t.Fatalf("GetSchema() error = %v", err)
+	}
+	for _, name := range []string{"score", "hostname", "level"} {
+		if !hasColumn(columns, name) {
+			t.Fatalf("normalized schema missing %q column: %#v", name, columns)
+		}
+	}
+
+	result, err := engine.GetEvents(EventsFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if len(result.Events) != 1 {
+		t.Fatalf("GetEvents() returned %d events, want 1", len(result.Events))
+	}
+	evt := result.Events[0]
+	if evt.Score != 0 {
+		t.Fatalf("legacy event Score = %v, want 0", evt.Score)
+	}
+	if evt.Hostname != "" {
+		t.Fatalf("legacy event Hostname = %q, want empty string", evt.Hostname)
+	}
+	if evt.Level != "" {
+		t.Fatalf("legacy event Level = %q, want empty string", evt.Level)
+	}
+
+	hostnames, err := engine.GetHostnameCounts()
+	if err != nil {
+		t.Fatalf("GetHostnameCounts() error = %v", err)
+	}
+	if hostnames["(unknown)"] != 1 {
+		t.Fatalf("GetHostnameCounts()[unknown] = %d, want 1", hostnames["(unknown)"])
+	}
+
+	buckets, err := engine.GetBucketsByScore("", "", "day", "")
+	if err != nil {
+		t.Fatalf("GetBucketsByScore() error = %v", err)
+	}
+	if len(buckets) != 1 {
+		t.Fatalf("GetBucketsByScore() returned %d buckets, want 1", len(buckets))
+	}
+	if buckets[0].MaxScore != 0 || buckets[0].SumScore != 0 {
+		t.Fatalf("legacy score bucket = max %v sum %v, want 0/0", buckets[0].MaxScore, buckets[0].SumScore)
+	}
+}
+
+func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
+	caseDir := t.TempDir()
+	eventsDir := filepath.Join(caseDir, "events")
+	writer, err := NewParquetWriter(eventsDir)
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	base := time.Date(2026, 1, 8, 14, 5, 7, 0, time.UTC)
+	for _, evt := range []timeline.Event{
+		{
+			EventID:     "event-underscore",
+			ObjectID:    "object-underscore",
+			Ts:          base,
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       "evil_1.exe",
+			Entity:      `C:\Temp\evil_1.exe`,
+			RawObject:   `{"path":"C:\\Temp\\evil_1.exe"}`,
+			Score:       50,
+		},
+		{
+			EventID:     "event-letter",
+			ObjectID:    "object-letter",
+			Ts:          base.Add(time.Second),
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       "evilX1.exe",
+			Entity:      `C:\Temp\evilX1.exe`,
+			RawObject:   `{"path":"C:\\Temp\\evilX1.exe"}`,
+			Score:       50,
+		},
+	} {
+		if err := writer.Write(evt); err != nil {
+			t.Fatalf("write event: %v", err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	result, err := engine.GetEvents(EventsFilter{Search: "evil_1.exe", Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if len(result.Events) != 1 {
+		t.Fatalf("GetEvents() returned %d events, want literal underscore match only", len(result.Events))
+	}
+	if result.Events[0].EventID != "event-underscore" {
+		t.Fatalf("matched event = %q, want event-underscore", result.Events[0].EventID)
+	}
+}
+
+func TestUntimedEventsAreSearchableButExcludedFromBuckets(t *testing.T) {
+	caseDir := t.TempDir()
+	eventsDir := filepath.Join(caseDir, "events")
+	writer, err := NewParquetWriter(eventsDir)
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	timedTs := time.Date(2026, 1, 8, 14, 5, 7, 0, time.UTC)
+	events := []timeline.Event{
+		{
+			EventID:     "timed-event",
+			ObjectID:    "timed-object",
+			Ts:          timedTs,
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       "timed.exe",
+			Entity:      `C:\Temp\timed.exe`,
+			RawObject:   `{"path":"C:\\Temp\\timed.exe"}`,
+			Score:       10,
+		},
+		{
+			EventID:     "untimed-event",
+			ObjectID:    "untimed-object",
+			Ts:          timeline.UntimedTimestamp(),
+			TsPrecision: timeline.UntimedTsPrecision,
+			TimeKind:    timeline.UntimedTimeKind,
+			ObjectType:  "named pipe",
+			Title:       "pipe",
+			Entity:      `\\.\pipe\evil`,
+			RawObject:   `{"type":"named pipe","pipe":"\\\\.\\pipe\\evil","marker":"critical-pipe"}`,
+			Score:       80,
+		},
+	}
+	for _, evt := range events {
+		if err := writer.Write(evt); err != nil {
+			t.Fatalf("write event: %v", err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	result, err := engine.GetEvents(EventsFilter{Search: "critical-pipe", Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if len(result.Events) != 1 {
+		t.Fatalf("GetEvents() returned %d events, want untimed raw_object match", len(result.Events))
+	}
+	if result.Events[0].EventID != "untimed-event" {
+		t.Fatalf("matched event = %q, want untimed-event", result.Events[0].EventID)
+	}
+
+	hidden, err := engine.GetEvents(EventsFilter{
+		Search:  "critical-pipe",
+		MinDate: DefaultMinDate,
+		Limit:   10,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() with MinDate error = %v", err)
+	}
+	if len(hidden.Events) != 0 {
+		t.Fatalf("GetEvents() with MinDate returned %d events, want 0", len(hidden.Events))
+	}
+	if hidden.HiddenByTimeRange != 1 {
+		t.Fatalf("HiddenByTimeRange = %d, want 1", hidden.HiddenByTimeRange)
+	}
+
+	hiddenWithScore, err := engine.GetEvents(EventsFilter{
+		Search:   "critical-pipe",
+		MinDate:  DefaultMinDate,
+		MinScore: 90,
+		Limit:    10,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() with hidden score filter error = %v", err)
+	}
+	if hiddenWithScore.HiddenByTimeRange != 0 {
+		t.Fatalf("score-filtered HiddenByTimeRange = %d, want 0", hiddenWithScore.HiddenByTimeRange)
+	}
+
+	hiddenWithExclusion, err := engine.GetEvents(EventsFilter{
+		Search:            "critical-pipe",
+		MinDate:           DefaultMinDate,
+		ExclusionPatterns: []string{"critical-pipe"},
+		Limit:             10,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() with hidden exclusion filter error = %v", err)
+	}
+	if hiddenWithExclusion.HiddenByTimeRange != 0 {
+		t.Fatalf("exclusion-filtered HiddenByTimeRange = %d, want 0", hiddenWithExclusion.HiddenByTimeRange)
+	}
+
+	buckets, err := engine.GetBucketsByType("", "", "day", "1970-01-01T00:00:00Z")
+	if err != nil {
+		t.Fatalf("GetBucketsByType() error = %v", err)
+	}
+	if len(buckets) != 1 {
+		t.Fatalf("GetBucketsByType() returned %d buckets, want only timed bucket", len(buckets))
+	}
+	wantBucket := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	if buckets[0].Bucket != wantBucket {
+		t.Fatalf("bucket = %q, want %q", buckets[0].Bucket, wantBucket)
+	}
+}
+
+func writeLegacyParquet(t *testing.T, caseDir string) {
+	t.Helper()
+
+	partDir := filepath.Join(caseDir, "events", "date=2026-01-08")
+	if err := os.MkdirAll(partDir, 0755); err != nil {
+		t.Fatalf("create legacy parquet dir: %v", err)
+	}
+
+	parquetPath := filepath.Join(partDir, "part-0000.parquet")
+	escapedPath := strings.ReplaceAll(parquetPath, "'", "''")
+
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatalf("open DuckDB writer: %v", err)
+	}
+	defer db.Close()
+
+	query := fmt.Sprintf(`
+		COPY (
+			SELECT
+				'event-1'::VARCHAR AS event_id,
+				'object-1'::VARCHAR AS object_id,
+				TIMESTAMP '2026-01-08 14:05:07' AS ts,
+				'second'::VARCHAR AS ts_precision,
+				'MODIFIED'::VARCHAR AS time_kind,
+				'file'::VARCHAR AS object_type,
+				'evil.exe'::VARCHAR AS title,
+				'C:\Temp\evil.exe'::VARCHAR AS entity,
+				'{"type":"file","path":"C:\\Temp\\evil.exe"}'::VARCHAR AS raw_object,
+				NULL::VARCHAR AS raw_reasons,
+				NULL::VARCHAR AS raw_references
+		) TO '%s' (FORMAT PARQUET)
+	`, escapedPath)
+
+	if _, err := db.Exec(query); err != nil {
+		t.Fatalf("write legacy parquet: %v", err)
+	}
+}
+
+func hasColumn(columns []ColumnInfo, name string) bool {
+	for _, col := range columns {
+		if col.Name == name {
+			return true
+		}
+	}
+	return false
+}

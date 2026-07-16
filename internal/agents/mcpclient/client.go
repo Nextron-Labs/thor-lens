@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -14,8 +15,9 @@ import (
 
 // Client is an MCP client that communicates with THOR Lens MCP server
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL        string
+	httpClient     *http.Client
+	requestCounter atomic.Uint64
 }
 
 // NewClient creates a new MCP client
@@ -25,7 +27,7 @@ func NewClient(serverURL string) *Client {
 	if len(baseURL) > 4 && baseURL[len(baseURL)-4:] == "/sse" {
 		baseURL = baseURL[:len(baseURL)-4]
 	}
-	
+
 	return &Client{
 		baseURL: baseURL,
 		httpClient: &http.Client{
@@ -37,7 +39,7 @@ func NewClient(serverURL string) *Client {
 // JSON-RPC 2.0 request format (required by mcp-go StreamableHTTPServer)
 type jsonRPCRequest struct {
 	JSONRPC string      `json:"jsonrpc"`
-	ID      int         `json:"id"`
+	ID      uint64      `json:"id"`
 	Method  string      `json:"method"`
 	Params  interface{} `json:"params,omitempty"`
 }
@@ -51,7 +53,7 @@ type ToolCallParams struct {
 // JSON-RPC 2.0 response format
 type jsonRPCResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      int             `json:"id"`
+	ID      uint64          `json:"id"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *jsonRPCError   `json:"error,omitempty"`
 }
@@ -72,75 +74,71 @@ type ContentItem struct {
 	Text string `json:"text"`
 }
 
-var requestCounter int
-
 // CallTool calls an MCP tool and returns the response using JSON-RPC 2.0
 func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]interface{}) (json.RawMessage, error) {
-	requestCounter++
-	
 	// Build JSON-RPC 2.0 request
 	req := jsonRPCRequest{
 		JSONRPC: "2.0",
-		ID:      requestCounter,
+		ID:      c.requestCounter.Add(1),
 		Method:  "tools/call",
 		Params: ToolCallParams{
 			Name:      toolName,
 			Arguments: args,
 		},
 	}
-	
+
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
-	
+
 	log.Debug().
 		Str("url", c.baseURL).
 		Str("tool", toolName).
 		Interface("args", args).
 		RawJSON("request", body).
 		Msg("MCP CallTool request")
-	
+
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	
+
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
-	
+
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		log.Error().Err(err).Str("url", c.baseURL).Msg("MCP request failed")
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
-	
+
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
-	
+
 	log.Debug().
 		Int("status", resp.StatusCode).
 		RawJSON("response", respBody).
 		Msg("MCP CallTool response")
-	
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("MCP error (status %d): %s", resp.StatusCode, string(respBody))
 	}
-	
+
 	// Parse JSON-RPC response
 	var rpcResp jsonRPCResponse
 	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
 		return nil, fmt.Errorf("failed to parse JSON-RPC response: %w (body: %s)", err, string(respBody))
 	}
-	
+
 	// Check for JSON-RPC error
 	if rpcResp.Error != nil {
 		return nil, fmt.Errorf("JSON-RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
-	
+
 	// Parse the tool result from the Result field
 	var toolResult ToolCallResult
 	if err := json.Unmarshal(rpcResp.Result, &toolResult); err != nil {
@@ -148,23 +146,30 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		log.Debug().RawJSON("result", rpcResp.Result).Msg("Could not parse as ToolCallResult, returning raw")
 		return rpcResp.Result, nil
 	}
-	
+
 	if toolResult.IsError {
 		if len(toolResult.Content) > 0 {
 			return nil, fmt.Errorf("tool error: %s", toolResult.Content[0].Text)
 		}
 		return nil, fmt.Errorf("tool error: unknown")
 	}
-	
+
 	// Extract text content from tool result
 	if len(toolResult.Content) > 0 && toolResult.Content[0].Type == "text" {
+		content := json.RawMessage(toolResult.Content[0].Text)
+		var legacyError struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(content, &legacyError) == nil && legacyError.Error != "" {
+			return nil, fmt.Errorf("tool error: %s", legacyError.Error)
+		}
 		log.Debug().
 			Str("tool", toolName).
 			Int("content_len", len(toolResult.Content[0].Text)).
 			Msg("MCP tool returned text content")
-		return json.RawMessage(toolResult.Content[0].Text), nil
+		return content, nil
 	}
-	
+
 	// Return raw result if we can't parse it
 	return rpcResp.Result, nil
 }
@@ -172,7 +177,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 // SearchEvents searches for events matching the given criteria
 func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event, error) {
 	args := make(map[string]interface{})
-	
+
 	if params.Query != "" {
 		args["query"] = params.Query
 	}
@@ -183,20 +188,20 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 		args["object_type"] = params.ObjectType
 	}
 	if params.TimeFrom != "" {
-		args["time_from"] = params.TimeFrom
+		args["from"] = params.TimeFrom
 	}
 	if params.TimeTo != "" {
-		args["time_to"] = params.TimeTo
+		args["to"] = params.TimeTo
 	}
 	if params.Limit > 0 {
 		args["limit"] = params.Limit
 	}
-	
+
 	result, err := c.CallTool(ctx, "search_events", args)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var response struct {
 		Events []Event `json:"events"`
 	}
@@ -208,7 +213,7 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 		}
 		return events, nil
 	}
-	
+
 	return response.Events, nil
 }
 
@@ -218,12 +223,12 @@ func (c *Client) GetHighScoreEvents(ctx context.Context, minScore, limit int) ([
 		"min_score": minScore,
 		"limit":     limit,
 	}
-	
+
 	result, err := c.CallTool(ctx, "get_high_score_events", args)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var response struct {
 		Events []Event `json:"events"`
 	}
@@ -234,7 +239,7 @@ func (c *Client) GetHighScoreEvents(ctx context.Context, minScore, limit int) ([
 		}
 		return events, nil
 	}
-	
+
 	return response.Events, nil
 }
 
@@ -243,34 +248,43 @@ func (c *Client) GetEvent(ctx context.Context, eventID string) (*Event, error) {
 	args := map[string]interface{}{
 		"event_id": eventID,
 	}
-	
+
 	result, err := c.CallTool(ctx, "get_event", args)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var event Event
 	if err := json.Unmarshal(result, &event); err != nil {
 		return nil, fmt.Errorf("failed to parse event: %w", err)
 	}
-	
+	if event.EventID == "" {
+		return nil, fmt.Errorf("get_event returned no event for %q", eventID)
+	}
+
 	return &event, nil
 }
 
 // GetEventsAroundTime gets events around a specific event's timestamp
 func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, windowMins int) ([]Event, error) {
 	args := map[string]interface{}{
-		"event_id":     eventID,
-		"window_mins":  windowMins,
+		"event_id":       eventID,
+		"window_minutes": windowMins,
 	}
-	
+
 	result, err := c.CallTool(ctx, "get_events_around_time", args)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var response struct {
-		Events []Event `json:"events"`
+		Events        []Event `json:"events"`
+		EntityMatches struct {
+			Events []Event `json:"events"`
+		} `json:"entity_matches"`
+		TemporalMatches struct {
+			Events []Event `json:"events"`
+		} `json:"temporal_matches"`
 	}
 	if err := json.Unmarshal(result, &response); err != nil {
 		var events []Event
@@ -279,8 +293,29 @@ func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, window
 		}
 		return events, nil
 	}
-	
-	return response.Events, nil
+
+	if len(response.Events) > 0 {
+		return response.Events, nil
+	}
+
+	seen := make(map[string]bool)
+	events := make([]Event, 0, len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
+	for _, event := range response.EntityMatches.Events {
+		if seen[event.EventID] {
+			continue
+		}
+		seen[event.EventID] = true
+		events = append(events, event)
+	}
+	for _, event := range response.TemporalMatches.Events {
+		if seen[event.EventID] {
+			continue
+		}
+		seen[event.EventID] = true
+		events = append(events, event)
+	}
+
+	return events, nil
 }
 
 // AddTag adds a tag to an event
@@ -292,7 +327,7 @@ func (c *Client) AddTag(ctx context.Context, eventID, tag, category string) erro
 	if category != "" {
 		args["category"] = category
 	}
-	
+
 	_, err := c.CallTool(ctx, "add_tag", args)
 	return err
 }
@@ -303,7 +338,7 @@ func (c *Client) AddComment(ctx context.Context, eventID, comment string) error 
 		"event_id": eventID,
 		"comment":  comment,
 	}
-	
+
 	_, err := c.CallTool(ctx, "add_comment", args)
 	return err
 }
@@ -314,7 +349,7 @@ func (c *Client) SetBookmark(ctx context.Context, eventID string, bookmarked boo
 		"event_id":   eventID,
 		"bookmarked": bookmarked,
 	}
-	
+
 	_, err := c.CallTool(ctx, "set_bookmark", args)
 	return err
 }
@@ -325,12 +360,12 @@ func (c *Client) GetCaseInfo(ctx context.Context) (*CaseInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var info CaseInfo
 	if err := json.Unmarshal(result, &info); err != nil {
 		return nil, fmt.Errorf("failed to parse case info: %w", err)
 	}
-	
+
 	return &info, nil
 }
 
@@ -338,17 +373,25 @@ func (c *Client) GetCaseInfo(ctx context.Context) (*CaseInfo, error) {
 func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method string, limit int) ([]Event, error) {
 	args := map[string]interface{}{
 		"event_id": eventID,
-		"method":   method,
 		"limit":    limit,
 	}
-	
+	if method == "time" {
+		args["time_window_minutes"] = 60
+	}
+
 	result, err := c.CallTool(ctx, "find_related_events", args)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var response struct {
-		Events []Event `json:"events"`
+		Events        []Event `json:"events"`
+		EntityMatches struct {
+			Events []Event `json:"events"`
+		} `json:"entity_matches"`
+		TemporalMatches struct {
+			Events []Event `json:"events"`
+		} `json:"temporal_matches"`
 	}
 	if err := json.Unmarshal(result, &response); err != nil {
 		var events []Event
@@ -357,6 +400,27 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 		}
 		return events, nil
 	}
-	
-	return response.Events, nil
+
+	if len(response.Events) > 0 {
+		return response.Events, nil
+	}
+
+	seen := make(map[string]bool)
+	events := make([]Event, 0, len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
+	for _, event := range response.EntityMatches.Events {
+		if seen[event.EventID] {
+			continue
+		}
+		seen[event.EventID] = true
+		events = append(events, event)
+	}
+	for _, event := range response.TemporalMatches.Events {
+		if seen[event.EventID] {
+			continue
+		}
+		seen[event.EventID] = true
+		events = append(events, event)
+	}
+
+	return events, nil
 }

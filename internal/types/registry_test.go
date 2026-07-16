@@ -90,7 +90,8 @@ func TestFileHandler(t *testing.T) {
 		t.Error("FileHandler.ExtractTimestamps returned empty")
 	}
 
-	// Should have timestamps from both the map and nested file_times
+	// THOR audit trail records expose normalized timestamps at the envelope level.
+	// The handler should use those canonical values and avoid duplicating nested file_times.
 	foundCreated := false
 	foundFileTimes := false
 	for _, c := range ts {
@@ -104,8 +105,8 @@ func TestFileHandler(t *testing.T) {
 	if !foundCreated {
 		t.Error("Expected CREATED timestamp from map")
 	}
-	if !foundFileTimes {
-		t.Error("Expected timestamps from file_times")
+	if foundFileTimes {
+		t.Error("Did not expect duplicate timestamps from file_times when root timestamps are present")
 	}
 
 	// Test title extraction
@@ -145,7 +146,8 @@ func TestProcessHandler(t *testing.T) {
 		t.Error("ProcessHandler.ExtractTimestamps returned empty")
 	}
 
-	// Should have CREATED from map and PROCESS_CREATED from object.created
+	// THOR audit trail records expose normalized timestamps at the envelope level.
+	// The handler should use those canonical values and avoid duplicating object.created.
 	foundCreated := false
 	foundProcessCreated := false
 	for _, c := range ts {
@@ -159,8 +161,8 @@ func TestProcessHandler(t *testing.T) {
 	if !foundCreated {
 		t.Error("Expected CREATED timestamp from map")
 	}
-	if !foundProcessCreated {
-		t.Error("Expected PROCESS_CREATED timestamp from object.created")
+	if foundProcessCreated {
+		t.Error("Did not expect duplicate PROCESS_CREATED timestamp when root timestamps are present")
 	}
 
 	// Test title extraction
@@ -173,6 +175,36 @@ func TestProcessHandler(t *testing.T) {
 	entity := handler.ExtractEntity(sampleObject)
 	if entity != "<REDACTED_PATH>\\svchost.exe -k LocalSystemNetworkRestricted -p -s DsSvc" {
 		t.Errorf("ProcessHandler.ExtractEntity = %q, want command", entity)
+	}
+}
+
+func TestExtractObjectTimestamps(t *testing.T) {
+	obj := json.RawMessage(`{
+		"type": "process start",
+		"process": "C:\\Windows\\System32\\rare.exe",
+		"start_times": [
+			"2026-01-08T14:05:07.1234567Z",
+			"2026-01-08T14:06:07Z"
+		],
+		"entry": {
+			"TIME": "130960800000000000"
+		}
+	}`)
+
+	ts := ExtractObjectTimestamps(obj)
+	if len(ts) != 3 {
+		t.Fatalf("ExtractObjectTimestamps() produced %d timestamps, want 3", len(ts))
+	}
+
+	kinds := map[string]bool{}
+	for _, candidate := range ts {
+		kinds[candidate.TimeKind] = true
+	}
+	if !kinds["START_TIMES"] {
+		t.Fatalf("expected START_TIMES in %#v", ts)
+	}
+	if !kinds["ENTRY_TIME"] {
+		t.Fatalf("expected ENTRY_TIME in %#v", ts)
 	}
 }
 
@@ -314,4 +346,3 @@ func TestEventIDStability(t *testing.T) {
 		t.Error("Different time_kind should produce different event ID")
 	}
 }
-

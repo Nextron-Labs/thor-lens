@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -52,7 +53,7 @@ type AnnotationsStore struct {
 // NewAnnotationsStore opens or creates the annotations SQLite database
 func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 	dbPath := filepath.Join(caseDir, "annotations.sqlite")
-	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL")
+	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		return nil, err
 	}
@@ -122,19 +123,19 @@ func (s *AnnotationsStore) migrate() error {
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP
 		);
 	`
-	
+
 	_, err := s.db.Exec(schema)
 	if err != nil {
 		return err
 	}
-	
+
 	// Try to add category column if it doesn't exist (for existing databases)
 	// This will fail if column already exists, which we ignore
 	_, _ = s.db.Exec("ALTER TABLE tags ADD COLUMN category TEXT DEFAULT 'human'")
-	
+
 	// Update existing tags to have 'human' category if they don't have one
 	_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
-	
+
 	return nil
 }
 
@@ -316,6 +317,93 @@ func (s *AnnotationsStore) GetEventAnnotations(eventID string) (*EventAnnotation
 	annotations.CommentCount = count
 
 	return annotations, nil
+}
+
+// GetEventAnnotationsBatch returns annotations for every requested event using batched queries.
+func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[string]*EventAnnotations, error) {
+	result := make(map[string]*EventAnnotations, len(eventIDs))
+	unique := make([]string, 0, len(eventIDs))
+	for _, eventID := range eventIDs {
+		if eventID == "" {
+			continue
+		}
+		if _, exists := result[eventID]; exists {
+			continue
+		}
+		result[eventID] = &EventAnnotations{Tags: []Tag{}}
+		unique = append(unique, eventID)
+	}
+
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		chunk := unique[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]interface{}, len(chunk))
+		for i, eventID := range chunk {
+			args[i] = eventID
+		}
+
+		tagRows, err := s.db.Query("SELECT event_id, tag, category FROM tags WHERE event_id IN ("+placeholders+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		for tagRows.Next() {
+			var eventID string
+			var tag Tag
+			if err := tagRows.Scan(&eventID, &tag.Name, &tag.Category); err != nil {
+				tagRows.Close()
+				return nil, err
+			}
+			if tag.Category == "" {
+				tag.Category = "human"
+			}
+			result[eventID].Tags = append(result[eventID].Tags, tag)
+		}
+		if err := tagRows.Close(); err != nil {
+			return nil, err
+		}
+
+		bookmarkRows, err := s.db.Query("SELECT event_id FROM bookmarks WHERE event_id IN ("+placeholders+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		for bookmarkRows.Next() {
+			var eventID string
+			if err := bookmarkRows.Scan(&eventID); err != nil {
+				bookmarkRows.Close()
+				return nil, err
+			}
+			result[eventID].Bookmarked = true
+		}
+		if err := bookmarkRows.Close(); err != nil {
+			return nil, err
+		}
+
+		commentRows, err := s.db.Query("SELECT event_id, COUNT(*) FROM comments WHERE event_id IN ("+placeholders+") GROUP BY event_id", args...)
+		if err != nil {
+			return nil, err
+		}
+		for commentRows.Next() {
+			var eventID string
+			var count int
+			if err := commentRows.Scan(&eventID, &count); err != nil {
+				commentRows.Close()
+				return nil, err
+			}
+			result[eventID].CommentCount = count
+		}
+		if err := commentRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func (s *AnnotationsStore) SelectionExists(selectionID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM selections WHERE id = ?)", selectionID).Scan(&exists)
+	return exists, err
 }
 
 // Selection operations
@@ -558,4 +646,3 @@ func (s *AnnotationsStore) GetExclusionPatterns() ([]string, error) {
 func (s *AnnotationsStore) Close() error {
 	return s.db.Close()
 }
-

@@ -1,0 +1,146 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const maxRequestBodyBytes = 1 << 20
+
+var apiEventIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, target interface{}) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("request body must contain one JSON object")
+		}
+		return err
+	}
+	return nil
+}
+
+func parseIntQuery(r *http.Request, name string, fallback, minValue, maxValue int) (int, error) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < minValue || (maxValue > 0 && value > maxValue) {
+		return 0, fmt.Errorf("%s must be an integer between %d and %d", name, minValue, maxValue)
+	}
+	return value, nil
+}
+
+func parseScoreQuery(r *http.Request, name string, fallback float64) (float64, error) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 100 {
+		return 0, fmt.Errorf("%s must be a number between 0 and 100", name)
+	}
+	return value, nil
+}
+
+func parseBoolQuery(r *http.Request, name string) (bool, error) {
+	raw, present := r.URL.Query()[name]
+	if !present {
+		return false, nil
+	}
+	if len(raw) != 1 || (raw[0] != "true" && raw[0] != "false") {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return raw[0] == "true", nil
+}
+
+func validateEnum(value, name string, allowed ...string) error {
+	if value == "" {
+		return nil
+	}
+	for _, candidate := range allowed {
+		if value == candidate {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s must be one of: %s", name, strings.Join(allowed, ", "))
+}
+
+func validateTimestampQuery(name, value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999", "2006-01-02"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("%s must be an ISO 8601 timestamp", name)
+}
+
+func validateRangeQuery(fromName, from, toName, to string) error {
+	fromTime, err := validateTimestampQuery(fromName, from)
+	if err != nil {
+		return err
+	}
+	toTime, err := validateTimestampQuery(toName, to)
+	if err != nil {
+		return err
+	}
+	if !fromTime.IsZero() && !toTime.IsZero() && fromTime.After(toTime) {
+		return fmt.Errorf("%s must be before or equal to %s", fromName, toName)
+	}
+	return nil
+}
+
+func parseSelectionID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("invalid selection ID")
+	}
+	return id, nil
+}
+
+func (h *APIHandler) requireEvent(w http.ResponseWriter, eventID string) bool {
+	if !apiEventIDPattern.MatchString(eventID) {
+		writeError(w, http.StatusBadRequest, "invalid event ID")
+		return false
+	}
+	exists, err := h.query.EventExists(eventID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to verify event ID")
+		return false
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "event not found")
+		return false
+	}
+	return true
+}
+
+func (h *APIHandler) requireSelection(w http.ResponseWriter, selectionID int64) bool {
+	exists, err := h.annotations.SelectionExists(selectionID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to verify selection ID")
+		return false
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "selection not found")
+		return false
+	}
+	return true
+}

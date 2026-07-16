@@ -47,6 +47,12 @@ export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }:
           </Text>
         )}
 
+        {(meta?.untimed_rows || 0) > 0 && currentView === 'timeline' && (
+          <Badge variant="light" size="sm" color="forensicYellow">
+            {meta?.untimed_rows} untimed
+          </Badge>
+        )}
+
         {onNavigateAgents && (
           <Button
             variant={currentView === 'agents' ? 'filled' : 'subtle'}
@@ -72,4 +78,3 @@ export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }:
     </Group>
   );
 }
-

@@ -7,6 +7,24 @@ import (
 	"time"
 )
 
+const (
+	// UntimedTimeKind marks records that are searchable but cannot be placed on a timeline.
+	UntimedTimeKind = "UNTIMED"
+
+	// UntimedTsPrecision marks the synthetic timestamp used for untimed records.
+	UntimedTsPrecision = "none"
+)
+
+// UntimedTimestamp returns the sentinel timestamp used for untimed records.
+func UntimedTimestamp() time.Time {
+	return time.Unix(0, 0).UTC()
+}
+
+// IsUntimedEvent reports whether an event came from a record without a usable timestamp.
+func IsUntimedEvent(evt Event) bool {
+	return evt.TimeKind == UntimedTimeKind || evt.TsPrecision == UntimedTsPrecision
+}
+
 // Event represents a normalized timeline event row.
 // Each input audit record may produce multiple Events (one per timestamp).
 type Event struct {
@@ -16,14 +34,15 @@ type Event struct {
 	// ObjectID is the original record ID from the audit trail
 	ObjectID string `json:"object_id" parquet:"object_id"`
 
-	// Ts is the event timestamp used for timeline positioning
+	// Ts is the event timestamp used for timeline positioning.
+	// Untimed records use UntimedTimestamp and TsPrecision "none".
 	Ts time.Time `json:"ts" parquet:"ts,timestamp(us)"`
 
-	// TsPrecision indicates timestamp precision ("second" or "nanosecond")
+	// TsPrecision indicates timestamp precision ("second", "nanosecond", or "none")
 	TsPrecision string `json:"ts_precision" parquet:"ts_precision"`
 
 	// TimeKind indicates which timestamp field produced this event
-	// e.g., "CREATED", "MODIFIED", "ACCESSED", "IMAGE_CREATED"
+	// e.g., "CREATED", "MODIFIED", "ACCESSED", "IMAGE_CREATED", "UNTIMED"
 	TimeKind string `json:"time_kind" parquet:"time_kind"`
 
 	// ObjectType is from object.type (34 possible kinds)
@@ -46,6 +65,12 @@ type Event struct {
 
 	// Score is the calculated score from reasons (0-100), rounded to integer
 	Score int `json:"score" parquet:"score"`
+
+	// Hostname is the source host (populated for standard THOR logs, empty for audit trail)
+	Hostname string `json:"hostname" parquet:"hostname"`
+
+	// Level is the severity level (Alert, Warning, Notice, Info) from standard THOR logs
+	Level string `json:"level" parquet:"level"`
 }
 
 // GenerateEventID creates a stable deterministic event ID.
@@ -56,7 +81,7 @@ func GenerateEventID(caseName, objectID, objectType, timeKind string, ts time.Ti
 		objectID,
 		objectType,
 		timeKind,
-		ts.UTC().Format(time.RFC3339),
+		ts.UTC().Format(time.RFC3339Nano),
 	)
 	hash := sha256.Sum256([]byte(input))
 	return hex.EncodeToString(hash[:])[:16]
@@ -74,4 +99,3 @@ type TimestampCandidate struct {
 	// e.g., "timestamps", "object.file_times", "object.created"
 	Source string
 }
-

@@ -84,10 +84,21 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 		"import_time":        h.meta.ImportTime,
 		"tool_version":       h.meta.ToolVersion,
 		"input_lines":        h.meta.InputLines,
+		"normalized_lines":   h.meta.NormalizedLines,
+		"fallback_lines":     h.meta.FallbackLines,
+		"parse_errors":       h.meta.ParseErrors,
+		"timestamp_errors":   h.meta.TimestampErrors,
+		"import_diagnostics": h.meta.ImportDiagnostics,
+		"parse_error_report": h.meta.ParseErrorReport,
 		"timeline_rows":      h.meta.TimelineRows,
+		"untimed_rows":       h.meta.UntimedRows,
 		"min_ts":             h.meta.MinTs,
 		"max_ts":             h.meta.MaxTs,
 		"object_type_counts": counts,
+		"source_files":       h.meta.SourceFiles,
+		"source_format":      h.meta.SourceFormat,
+		"hostnames":          h.meta.Hostnames,
+		"skipped_files":      h.meta.SkippedFiles,
 	}
 
 	writeJSON(w, response)
@@ -96,6 +107,16 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 // HandleTimeKinds returns counts by time_kind
 func (h *APIHandler) HandleTimeKinds(w http.ResponseWriter, r *http.Request) {
 	counts, err := h.query.GetTimeKindCounts()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, counts)
+}
+
+// HandleHostnameCounts returns counts by hostname
+func (h *APIHandler) HandleHostnameCounts(w http.ResponseWriter, r *http.Request) {
+	counts, err := h.query.GetHostnameCounts()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -193,8 +214,25 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	timeKindMode := r.URL.Query().Get("time_kind_mode")
 	tagsStr := r.URL.Query().Get("tags")
 	tagLogic := r.URL.Query().Get("tag_logic")
-	bookmarkedOnly := r.URL.Query().Get("bookmarked") == "true"
-	taggedOnly := r.URL.Query().Get("tagged") == "true"
+	hostname := r.URL.Query().Get("hostname")
+	hostnamesStr := r.URL.Query().Get("hostnames")
+
+	if objectType != "" && objectTypesStr != "" {
+		writeError(w, http.StatusBadRequest, "object_type and object_types cannot be combined")
+		return
+	}
+	if hostname != "" && hostnamesStr != "" {
+		writeError(w, http.StatusBadRequest, "hostname and hostnames cannot be combined")
+		return
+	}
+	if err := validateRangeQuery("from", from, "to", to); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateRangeQuery("min_date", minDate, "max_date", maxDate); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	var timeKinds []string
 	if timeKindsStr != "" {
@@ -208,6 +246,10 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	if timeKindMode == "" {
 		timeKindMode = "include"
 	}
+	if err := validateEnum(timeKindMode, "time_kind_mode", "include", "exclude"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	var objectTypes []string
 	if objectTypesStr != "" {
@@ -217,8 +259,21 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var hostnames []string
+	if hostnamesStr != "" {
+		for _, h := range splitTrimmed(hostnamesStr, ",") {
+			if h != "" {
+				hostnames = append(hostnames, h)
+			}
+		}
+	}
+
 	if objectTypeMode == "" {
 		objectTypeMode = "include"
+	}
+	if err := validateEnum(objectTypeMode, "object_type_mode", "include", "exclude"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	// Parse tags filter
@@ -233,30 +288,35 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	if tagLogic == "" {
 		tagLogic = "or"
 	}
-
-	limit := 100
-	if l := r.URL.Query().Get("limit"); l != "" {
-		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
-			limit = parsed
-		}
-	}
-	if limit > 2000 {
-		limit = 2000 // Hard cap
+	if err := validateEnum(tagLogic, "tag_logic", "and", "or"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
-	offset := 0
-	if o := r.URL.Query().Get("offset"); o != "" {
-		if parsed, err := strconv.Atoi(o); err == nil && parsed >= 0 {
-			offset = parsed
-		}
+	limit, err := parseIntQuery(r, "limit", 100, 1, 2000)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-
-	// Parse min_score filter
-	var minScore float64
-	if ms := r.URL.Query().Get("min_score"); ms != "" {
-		if parsed, err := strconv.ParseFloat(ms, 64); err == nil && parsed >= 0 {
-			minScore = parsed
-		}
+	offset, err := parseIntQuery(r, "offset", 0, 0, 10_000_000)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	minScore, err := parseScoreQuery(r, "min_score", 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	bookmarkedOnly, err := parseBoolQuery(r, "bookmarked")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	taggedOnly, err := parseBoolQuery(r, "tagged")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	// Build list of event IDs to filter by (from tags/bookmarks)
@@ -267,18 +327,21 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	if len(tags) > 0 {
 		taggedIDs, err := h.annotations.GetEventIDsByTags(tags, tagLogic)
 		if err != nil {
-			log.Warn().Err(err).Msg("Failed to get event IDs by tags")
-		} else {
-			eventIDFilter = taggedIDs
-			needsEventIDFilter = true
+			log.Error().Err(err).Msg("Failed to get event IDs by tags")
+			writeError(w, http.StatusInternalServerError, "Failed to apply tag filter")
+			return
 		}
+		eventIDFilter = taggedIDs
+		needsEventIDFilter = true
 	}
 
 	// Filter by bookmarked
 	if bookmarkedOnly {
 		bookmarkedIDs, err := h.annotations.GetBookmarkedEventIDs()
 		if err != nil {
-			log.Warn().Err(err).Msg("Failed to get bookmarked event IDs")
+			log.Error().Err(err).Msg("Failed to get bookmarked event IDs")
+			writeError(w, http.StatusInternalServerError, "Failed to apply bookmark filter")
+			return
 		} else {
 			if needsEventIDFilter {
 				// Intersect with existing filter
@@ -294,7 +357,9 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	if taggedOnly && len(tags) == 0 {
 		taggedIDs, err := h.annotations.GetTaggedEventIDs()
 		if err != nil {
-			log.Warn().Err(err).Msg("Failed to get tagged event IDs")
+			log.Error().Err(err).Msg("Failed to get tagged event IDs")
+			writeError(w, http.StatusInternalServerError, "Failed to apply tagged filter")
+			return
 		} else {
 			if needsEventIDFilter {
 				// Intersect with existing filter
@@ -318,8 +383,9 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	// Get exclusion patterns from annotations
 	exclusionPatterns, err := h.annotations.GetExclusionPatterns()
 	if err != nil {
-		log.Warn().Err(err).Msg("Failed to get exclusion patterns")
-		exclusionPatterns = nil
+		log.Error().Err(err).Msg("Failed to get exclusion patterns")
+		writeError(w, http.StatusInternalServerError, "Failed to apply exclusion filters")
+		return
 	}
 
 	result, err := h.query.GetEvents(storage.EventsFilter{
@@ -336,17 +402,29 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		EventIDs:          eventIDFilter,
 		MinScore:          minScore,
 		ExclusionPatterns: exclusionPatterns,
+		Hostname:          hostname,
+		Hostnames:         hostnames,
 		Limit:             limit,
 		Offset:            offset,
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		log.Error().Err(err).Msg("Event search failed")
+		writeError(w, http.StatusInternalServerError, "Event search failed")
 		return
 	}
 
-	// Merge with annotations
+	eventIDs := make([]string, len(result.Events))
 	for i := range result.Events {
-		annotations, _ := h.annotations.GetEventAnnotations(result.Events[i].EventID)
+		eventIDs[i] = result.Events[i].EventID
+	}
+	annotationsByEvent, err := h.annotations.GetEventAnnotationsBatch(eventIDs)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to load event annotations")
+		writeError(w, http.StatusInternalServerError, "Failed to load event annotations")
+		return
+	}
+	for i := range result.Events {
+		annotations := annotationsByEvent[result.Events[i].EventID]
 		// Convert []Tag to []string for backward compatibility
 		tagNames := make([]string, len(annotations.Tags))
 		for j, tag := range annotations.Tags {
@@ -390,7 +468,12 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Merge with annotations
-	annotations, _ := h.annotations.GetEventAnnotations(eventID)
+	annotations, err := h.annotations.GetEventAnnotations(eventID)
+	if err != nil {
+		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event annotations")
+		writeError(w, http.StatusInternalServerError, "Failed to load event annotations")
+		return
+	}
 	// Convert []Tag to []string for backward compatibility
 	tagNames := make([]string, len(annotations.Tags))
 	for i, tag := range annotations.Tags {
@@ -398,7 +481,12 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	event.Tags = tagNames
 	event.Bookmarked = annotations.Bookmarked
-	event.Comments, _ = h.annotations.GetComments(eventID)
+	event.Comments, err = h.annotations.GetComments(eventID)
+	if err != nil {
+		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event comments")
+		writeError(w, http.StatusInternalServerError, "Failed to load event comments")
+		return
+	}
 
 	writeJSON(w, event)
 }
@@ -406,6 +494,9 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 // Tag handlers
 func (h *APIHandler) HandleGetTags(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
+	if !h.requireEvent(w, eventID) {
+		return
+	}
 	tags, err := h.annotations.GetTags(eventID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -421,22 +512,26 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		Tag      string `json:"tag"`
 		Category string `json:"category,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	exists, err := h.query.EventExists(eventID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to verify event ID")
+	if !h.requireEvent(w, eventID) {
 		return
 	}
-	if !exists {
-		writeError(w, http.StatusNotFound, "Event not found: "+eventID)
+	req.Tag = strings.TrimSpace(req.Tag)
+	req.Category = strings.TrimSpace(req.Category)
+	if req.Tag == "" || len(req.Tag) > 64 {
+		writeError(w, http.StatusBadRequest, "Tag must be between 1 and 64 characters")
 		return
 	}
 	category := req.Category
 	if category == "" {
 		category = "human"
+	}
+	if category != "human" && category != "agent" {
+		writeError(w, http.StatusBadRequest, "Category must be human or agent")
+		return
 	}
 	if err := h.annotations.AddTag(eventID, req.Tag, category); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -448,6 +543,13 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
 	tag := r.PathValue("tag")
+	if !h.requireEvent(w, eventID) {
+		return
+	}
+	if strings.TrimSpace(tag) == "" {
+		writeError(w, http.StatusBadRequest, "Tag is required")
+		return
+	}
 	if err := h.annotations.DeleteTag(eventID, tag); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -458,6 +560,9 @@ func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 // Comment handlers
 func (h *APIHandler) HandleGetComments(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
+	if !h.requireEvent(w, eventID) {
+		return
+	}
 	comments, err := h.annotations.GetComments(eventID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -471,17 +576,16 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Comment string `json:"comment"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	exists, err := h.query.EventExists(eventID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to verify event ID")
+	if !h.requireEvent(w, eventID) {
 		return
 	}
-	if !exists {
-		writeError(w, http.StatusNotFound, "Event not found: "+eventID)
+	req.Comment = strings.TrimSpace(req.Comment)
+	if req.Comment == "" || len(req.Comment) > 10_000 {
+		writeError(w, http.StatusBadRequest, "Comment must be between 1 and 10000 characters")
 		return
 	}
 	if err := h.annotations.AddComment(eventID, req.Comment); err != nil {
@@ -494,19 +598,23 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 // Bookmark handlers
 func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
-	exists, err := h.query.EventExists(eventID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to verify event ID")
-		return
-	}
-	if !exists {
-		writeError(w, http.StatusNotFound, "Event not found: "+eventID)
+	if !h.requireEvent(w, eventID) {
 		return
 	}
 	var req struct {
 		Label string `json:"label"`
 	}
-	json.NewDecoder(r.Body).Decode(&req) // Label is optional
+	if r.ContentLength != 0 {
+		if err := decodeJSONBody(w, r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "Invalid request body")
+			return
+		}
+	}
+	req.Label = strings.TrimSpace(req.Label)
+	if len(req.Label) > 256 {
+		writeError(w, http.StatusBadRequest, "Bookmark label must not exceed 256 characters")
+		return
+	}
 	if err := h.annotations.SetBookmark(eventID, req.Label); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -516,6 +624,9 @@ func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 
 func (h *APIHandler) HandleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
+	if !h.requireEvent(w, eventID) {
+		return
+	}
 	if err := h.annotations.DeleteBookmark(eventID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -537,8 +648,13 @@ func (h *APIHandler) HandleCreateSelection(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || len(req.Name) > 128 {
+		writeError(w, http.StatusBadRequest, "Selection name must be between 1 and 128 characters")
 		return
 	}
 	id, err := h.annotations.CreateSelection(req.Name)
@@ -550,7 +666,14 @@ func (h *APIHandler) HandleCreateSelection(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *APIHandler) HandleGetSelectionEvents(w http.ResponseWriter, r *http.Request) {
-	selectionID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	selectionID, err := parseSelectionID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.requireSelection(w, selectionID) {
+		return
+	}
 	eventIDs, err := h.annotations.GetSelectionEvents(selectionID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -560,12 +683,22 @@ func (h *APIHandler) HandleGetSelectionEvents(w http.ResponseWriter, r *http.Req
 }
 
 func (h *APIHandler) HandleAddToSelection(w http.ResponseWriter, r *http.Request) {
-	selectionID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	selectionID, err := parseSelectionID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.requireSelection(w, selectionID) {
+		return
+	}
 	var req struct {
 		EventID string `json:"event_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if !h.requireEvent(w, req.EventID) {
 		return
 	}
 	if err := h.annotations.AddToSelection(selectionID, req.EventID); err != nil {
@@ -576,8 +709,18 @@ func (h *APIHandler) HandleAddToSelection(w http.ResponseWriter, r *http.Request
 }
 
 func (h *APIHandler) HandleRemoveFromSelection(w http.ResponseWriter, r *http.Request) {
-	selectionID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	selectionID, err := parseSelectionID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.requireSelection(w, selectionID) {
+		return
+	}
 	eventID := r.PathValue("eventId")
+	if !h.requireEvent(w, eventID) {
+		return
+	}
 	if err := h.annotations.RemoveFromSelection(selectionID, eventID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -622,7 +765,7 @@ func (h *APIHandler) HandleGetConfig(w http.ResponseWriter, r *http.Request) {
 // HandleSetConfig updates the UI configuration
 func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg config.UIConfig
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	if err := decodeJSONBody(w, r, &cfg); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
@@ -654,16 +797,22 @@ func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Req
 		Pattern    string `json:"pattern"`
 		FilterType string `json:"filter_type"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if req.Pattern == "" {
+	req.Pattern = strings.TrimSpace(req.Pattern)
+	req.FilterType = strings.TrimSpace(req.FilterType)
+	if req.Pattern == "" || len(req.Pattern) > 1000 {
 		writeError(w, http.StatusBadRequest, "Pattern is required")
 		return
 	}
 	if req.FilterType == "" {
 		req.FilterType = "entity"
+	}
+	if req.FilterType != "entity" && req.FilterType != "path" {
+		writeError(w, http.StatusBadRequest, "Filter type must be entity or path")
+		return
 	}
 	id, err := h.annotations.AddExclusionFilter(req.Pattern, req.FilterType)
 	if err != nil {
@@ -686,4 +835,3 @@ func (h *APIHandler) HandleRemoveExclusionFilter(w http.ResponseWriter, r *http.
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
 }
-

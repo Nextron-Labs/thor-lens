@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/mcp"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -54,7 +55,7 @@ func Run(cfg Config) error {
 		agentService = nil
 	} else {
 		defer agentService.Close()
-		
+
 		// Set MCP server URL for agent workers to use
 		mcpPort := cfg.Port
 		if cfg.MCPPort > 0 {
@@ -79,6 +80,7 @@ func Run(cfg Config) error {
 	mux.HandleFunc("GET /api/tags", api.HandleListAllTags)
 	mux.HandleFunc("DELETE /api/tags", api.HandleClearAllTags)
 	mux.HandleFunc("GET /api/time-kinds", api.HandleTimeKinds)
+	mux.HandleFunc("GET /api/hostname-counts", api.HandleHostnameCounts)
 	mux.HandleFunc("GET /api/filtered-counts", api.HandleFilteredCounts)
 	mux.HandleFunc("GET /api/config", api.HandleGetConfig)
 	mux.HandleFunc("POST /api/config", api.HandleSetConfig)
@@ -145,15 +147,15 @@ func Run(cfg Config) error {
 			mcpPort = cfg.MCPPort
 		}
 		baseURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
-		
+
 		// HTTP transport (StreamableHTTPServer) - standard MCP HTTP transport
 		// Handles POST/GET/DELETE directly at /mcp endpoint (stateless, no sessions)
 		// This is what Claude Code's HTTP transport uses
 		httpServer := mcpHandler.ServeHTTP()
-		
+
 		// Register HTTP transport at exact path /mcp (standard endpoint)
 		mux.Handle("/mcp", httpServer)
-		
+
 		// Handle POST to /mcp/sse for Claude Code compatibility (if it POSTs there)
 		// Route it to StreamableHTTPServer which handles POST requests
 		mux.HandleFunc("POST /mcp/sse", func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +163,7 @@ func Run(cfg Config) error {
 			r.URL.Path = "/mcp"
 			httpServer.ServeHTTP(w, r)
 		})
-		
+
 		// SSE transport (SSEServer) - for clients that need SSE protocol
 		// Requires GET /mcp/sse first to establish SSE connection, then POST /mcp/message
 		sseServer := mcpHandler.ServeSSE(baseURL)
@@ -182,7 +184,15 @@ func Run(cfg Config) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
 	log.Info().Str("addr", addr).Msg("Server listening")
 
-	return http.ListenAndServe(addr, mux)
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
+	}
+	return server.ListenAndServe()
 }
 
 // getStaticHandler returns a handler for static files.

@@ -90,6 +90,18 @@ func TestGenerateEventID_DifferentInputs(t *testing.T) {
 	}
 }
 
+func TestGenerateEventID_PreservesNanoseconds(t *testing.T) {
+	ts1, _ := time.Parse(time.RFC3339Nano, "2026-01-08T14:05:07.000000001Z")
+	ts2, _ := time.Parse(time.RFC3339Nano, "2026-01-08T14:05:07.000000002Z")
+
+	id1 := GenerateEventID("demo", "File:C:\\test.exe", "file", "CREATED", ts1)
+	id2 := GenerateEventID("demo", "File:C:\\test.exe", "file", "CREATED", ts2)
+
+	if id1 == id2 {
+		t.Error("Different nanosecond timestamps should produce different IDs")
+	}
+}
+
 func TestEventStruct(t *testing.T) {
 	ts := time.Now().UTC()
 
@@ -114,4 +126,3 @@ func TestEventStruct(t *testing.T) {
 		t.Error("ObjectType should be file")
 	}
 }
-

@@ -3,11 +3,14 @@ import { Box, Table, Text, Badge, ScrollArea, Center, Loader, Menu, Button, Chec
 import { IconStarFilled, IconColumns, IconChevronDown, IconLoader } from '@tabler/icons-react';
 import type { EventSummary } from '../api/types';
 import { getObjectTypeColor } from '../theme';
+import { formatEventTime } from '../utils/eventTime';
 
 // Available columns with default widths - adjusted for better fit
 const ALL_COLUMNS = [
   { id: 'score', label: 'Score', defaultVisible: true, defaultWidth: 36 },
+  { id: 'level', label: 'Level', defaultVisible: false, defaultWidth: 55 },
   { id: 'time', label: 'Time', defaultVisible: true, defaultWidth: 115 },
+  { id: 'hostname', label: 'Host', defaultVisible: false, defaultWidth: 110 },
   { id: 'type', label: 'Type', defaultVisible: true, defaultWidth: 90 },
   { id: 'time_kind', label: 'Time Kind', defaultVisible: true, defaultWidth: 65 },
   { id: 'title', label: 'Title', defaultVisible: true, defaultWidth: 220 },
@@ -33,6 +36,17 @@ function getScoreColor(score: number): string {
   return 'var(--mantine-color-forensicRed-5)';
 }
 
+// Get color for THOR severity level
+function getLevelColor(level: string): string {
+  switch (level) {
+    case 'Alert': return 'var(--mantine-color-forensicRed-5)';
+    case 'Warning': return 'var(--mantine-color-forensicYellow-4)';
+    case 'Notice': return 'var(--mantine-color-forensicBlue-4)';
+    case 'Info': return 'var(--mantine-color-dark-3)';
+    default: return 'var(--mantine-color-dark-4)';
+  }
+}
+
 interface EventTableProps {
   events: EventSummary[];
   selectedEventId: string | null;
@@ -42,12 +56,6 @@ interface EventTableProps {
   onSelectEvent: (event: EventSummary) => void;
   onLoadMore: () => void;
   onOpenContextMenu?: (event: EventSummary, position: { x: number; y: number }) => void;
-}
-
-function formatTime(ts: string): string {
-  if (!ts) return '';
-  const d = new Date(ts);
-  return d.toISOString().slice(0, 19).replace('T', ' ');
 }
 
 export function EventTable({
@@ -252,10 +260,10 @@ export function EventTable({
                   {visibleColumns.has('score') && (
                     <Table.Td style={{ width: columnWidths.score }}>
                       {event.score > 0 ? (
-                        <Badge 
-                          size="xs" 
+                        <Badge
+                          size="xs"
                           variant="filled"
-                          style={{ 
+                          style={{
                             backgroundColor: getScoreColor(event.score),
                             color: '#000',
                             fontWeight: 600,
@@ -270,19 +278,37 @@ export function EventTable({
                       )}
                     </Table.Td>
                   )}
+                  {visibleColumns.has('level') && (
+                    <Table.Td style={{ width: columnWidths.level }}>
+                      {event.level ? (
+                        <Text size="xs" style={{ fontSize: 10, color: getLevelColor(event.level) }}>
+                          {event.level}
+                        </Text>
+                      ) : (
+                        <Text size="xs" c="dimmed" style={{ fontSize: 10 }}>-</Text>
+                      )}
+                    </Table.Td>
+                  )}
                   {visibleColumns.has('time') && (
                     <Table.Td style={{ width: columnWidths.time }}>
                       <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 10 }}>
-                        {formatTime(event.ts)}
+                        {formatEventTime(event, true)}
+                      </Text>
+                    </Table.Td>
+                  )}
+                  {visibleColumns.has('hostname') && (
+                    <Table.Td style={{ width: columnWidths.hostname }}>
+                      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {event.hostname || '-'}
                       </Text>
                     </Table.Td>
                   )}
                   {visibleColumns.has('type') && (
                     <Table.Td style={{ width: columnWidths.type }}>
-                      <Badge 
-                        size="xs" 
+                      <Badge
+                        size="xs"
                         variant="filled"
-                        style={{ 
+                        style={{
                           backgroundColor: getObjectTypeColor(event.object_type),
                           color: '#000',
                           fontWeight: 600,
