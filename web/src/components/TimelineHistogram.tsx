@@ -73,6 +73,75 @@ function formatLocalDateTime(d: Date): string {
   return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
 }
 
+function CountBucketTooltip({ bucket, bucketSize }: { bucket: TimeBucket; bucketSize: string }) {
+  const typeCounts = Object.entries(bucket.type_counts || {})
+    .sort(([, left], [, right]) => right - left);
+  const visibleTypes = typeCounts.slice(0, 5);
+  const remainingTypes = typeCounts.length - visibleTypes.length;
+
+  return (
+    <Stack gap={4} miw={190}>
+      <Text size="xs" fw={600} c="gray.0">
+        {formatBucketLabel(bucket.bucket, bucketSize)}
+      </Text>
+      <Text size="xs" c="gray.3">
+        {bucket.total.toLocaleString()} event{bucket.total === 1 ? '' : 's'}
+      </Text>
+      {visibleTypes.map(([type, count]) => (
+        <Group key={type} gap="xs" justify="space-between" wrap="nowrap">
+          <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+            <Box
+              style={{
+                width: 8,
+                height: 8,
+                flexShrink: 0,
+                borderRadius: 2,
+                background: getObjectTypeColor(type),
+              }}
+            />
+            <Text size="xs" c="gray.2" truncate>
+              {type}
+            </Text>
+          </Group>
+          <Text size="xs" c="gray.3" ff="monospace">
+            {count.toLocaleString()}
+          </Text>
+        </Group>
+      ))}
+      {remainingTypes > 0 && (
+        <Text size="xs" c="gray.5">
+          +{remainingTypes} more object type{remainingTypes === 1 ? '' : 's'}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function ScoreBucketTooltip({ bucket, bucketSize }: { bucket: ScoreBucket; bucketSize: string }) {
+  return (
+    <Stack gap={4} miw={170}>
+      <Text size="xs" fw={600} c="gray.0">
+        {formatBucketLabel(bucket.bucket, bucketSize)}
+      </Text>
+      <Group gap="md" justify="space-between" wrap="nowrap">
+        <Text size="xs" c="gray.3">Events</Text>
+        <Text size="xs" c="gray.1" ff="monospace">
+          {bucket.count.toLocaleString()}
+        </Text>
+      </Group>
+      <Group gap="md" justify="space-between" wrap="nowrap">
+        <Text size="xs" c="gray.3">Highest score</Text>
+        <Text size="xs" c="gray.1" ff="monospace">
+          {Math.round(bucket.max_score)}
+        </Text>
+      </Group>
+      {bucket.max_score <= 0 && (
+        <Text size="xs" c="gray.5">No positive score in this bucket</Text>
+      )}
+    </Stack>
+  );
+}
+
 export function TimelineHistogram({
   buckets,
   scoreBuckets,
@@ -98,10 +167,6 @@ export function TimelineHistogram({
   const [dragStartIndex, setDragStartIndex] = useState<number | null>(null);
   const [dragEndIndex, setDragEndIndex] = useState<number | null>(null);
   
-  // Hover state for cursor tooltip
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [hoverX, setHoverX] = useState<number>(0);
-
   // Track container width for responsive bar sizing
   useEffect(() => {
     const container = histogramContainerRef.current;
@@ -243,23 +308,24 @@ export function TimelineHistogram({
     return formatLocalDateTime(date);
   }, [bucketSize]);
 
-  // Calculate bucket index from mouse X position in the histogram container
+  // Calculate bucket index from mouse X position, accounting for centered bars
+  // when a short range does not need the full histogram width.
   const getBucketIndexFromMouseX = useCallback((e: React.MouseEvent) => {
     const container = histogramContainerRef.current;
     if (!container || currentBuckets.length === 0) return 0;
     
     const rect = container.getBoundingClientRect();
     const padding = 4; // matches the container padding
-    const x = e.clientX - rect.left - padding;
+    const gap = 1; // matches the flex gap
     const availableWidth = rect.width - padding * 2;
-    
-    // Calculate which bucket the mouse is over
-    const bucketWidth = availableWidth / currentBuckets.length;
-    const index = Math.floor(x / bucketWidth);
+    const contentWidth = currentBuckets.length * barWidth + (currentBuckets.length - 1) * gap;
+    const contentLeft = padding + Math.max(0, (availableWidth - contentWidth) / 2);
+    const x = e.clientX - rect.left - contentLeft;
+    const index = Math.floor(x / (barWidth + gap));
     
     // Clamp to valid range
     return Math.max(0, Math.min(currentBuckets.length - 1, index));
-  }, [currentBuckets.length]);
+  }, [currentBuckets.length, barWidth]);
 
   // Handle brush selection mouse events - now works on container level
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
@@ -274,23 +340,10 @@ export function TimelineHistogram({
   }, [getBucketIndexFromMouseX]);
 
   const handleContainerMouseMove = useCallback((e: React.MouseEvent) => {
-    const index = getBucketIndexFromMouseX(e);
-    const container = histogramContainerRef.current;
-    
-    if (container) {
-      const rect = container.getBoundingClientRect();
-      setHoverX(e.clientX - rect.left);
-    }
-    setHoverIndex(index);
-    
     if (isDragging) {
-      setDragEndIndex(index);
+      setDragEndIndex(getBucketIndexFromMouseX(e));
     }
   }, [isDragging, getBucketIndexFromMouseX]);
-
-  const handleContainerMouseLeave = useCallback(() => {
-    setHoverIndex(null);
-  }, []);
 
   const getSelectionTimes = useCallback((startIdx: number, endIdx: number) => {
     const startBucket = currentBuckets[startIdx];
@@ -433,7 +486,6 @@ export function TimelineHistogram({
         ref={histogramContainerRef}
         onMouseDown={handleContainerMouseDown}
         onMouseMove={handleContainerMouseMove}
-        onMouseLeave={handleContainerMouseLeave}
         onDoubleClick={handleDoubleClick}
         style={{
           height: histogramHeight,
@@ -461,11 +513,15 @@ export function TimelineHistogram({
             return (
               <Tooltip
                 key={i}
-                label={`${formatBucketLabel(bucket.bucket, bucketSize)}: ${bucket.total} events`}
+                label={<CountBucketTooltip bucket={bucket} bucketSize={bucketSize} />}
                 position="top"
                 withArrow
+                openDelay={100}
+                color="dark.8"
+                styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
               >
                 <Box
+                  data-timeline-bucket={i}
                   style={{
                     width: barWidth,
                     flexShrink: 0,
@@ -474,7 +530,6 @@ export function TimelineHistogram({
                     display: 'flex',
                     flexDirection: 'column-reverse',
                     borderRadius: '2px 2px 0 0',
-                    pointerEvents: 'none', // Let container handle mouse events
                     opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
                     transition: isDragging ? 'none' : 'opacity 0.15s',
                     outline: isInSelection ? '1px solid var(--mantine-color-forensicBlue-5)' : 'none',
@@ -487,6 +542,7 @@ export function TimelineHistogram({
                         width: '100%',
                         height: `${(count / bucket.total) * 100}%`,
                         background: getObjectTypeColor(type),
+                        pointerEvents: 'none',
                       }}
                     />
                   ))}
@@ -500,18 +556,18 @@ export function TimelineHistogram({
           scoreBuckets.map((bucket, i) => {
             const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
             const hasSelection = selectionRange !== null || brushSelection !== null;
-            const scoreDescription = bucket.max_score > 0
-              ? `max score ${Math.round(bucket.max_score)}`
-              : 'no positive score';
-            
             return (
               <Tooltip
                 key={i}
-                label={`${formatBucketLabel(bucket.bucket, bucketSize)}: ${bucket.count} events, ${scoreDescription}`}
+                label={<ScoreBucketTooltip bucket={bucket} bucketSize={bucketSize} />}
                 position="top"
                 withArrow
+                openDelay={100}
+                color="dark.8"
+                styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
               >
                 <Box
+                  data-timeline-bucket={i}
                   style={{
                     width: barWidth,
                     flexShrink: 0,
@@ -521,7 +577,6 @@ export function TimelineHistogram({
                       ? getScoreBarColor(bucket.max_score, maxScore)
                       : 'var(--mantine-color-dark-3)',
                     borderRadius: '2px 2px 0 0',
-                    pointerEvents: 'none', // Let container handle mouse events
                     opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
                     transition: isDragging ? 'none' : 'opacity 0.15s',
                     outline: isInSelection ? '1px solid var(--mantine-color-forensicBlue-5)' : 'none',
@@ -530,48 +585,6 @@ export function TimelineHistogram({
               </Tooltip>
             );
           })
-        )}
-
-        {/* Cursor date/time tooltip - follows mouse position */}
-        {hoverIndex !== null && currentBuckets[hoverIndex] && !isDragging && (
-          <Box
-            style={{
-              position: 'absolute',
-              left: hoverX,
-              top: -28,
-              transform: 'translateX(-50%)',
-              pointerEvents: 'none',
-              zIndex: 20,
-            }}
-          >
-            <Box
-              style={{
-                background: 'var(--mantine-color-dark-8)',
-                border: '1px solid var(--mantine-color-dark-4)',
-                borderRadius: 4,
-                padding: '2px 8px',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <Text size="xs" ff="monospace" c="gray.3">
-                {new Date(currentBuckets[hoverIndex].bucket).toLocaleString()}
-              </Text>
-            </Box>
-            {/* Pointer arrow */}
-            <Box
-              style={{
-                position: 'absolute',
-                left: '50%',
-                bottom: -6,
-                transform: 'translateX(-50%)',
-                width: 0,
-                height: 0,
-                borderLeft: '6px solid transparent',
-                borderRight: '6px solid transparent',
-                borderTop: '6px solid var(--mantine-color-dark-4)',
-              }}
-            />
-          </Box>
         )}
 
         {/* Selection overlay with labels */}
