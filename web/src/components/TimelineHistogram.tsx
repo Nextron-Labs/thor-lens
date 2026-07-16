@@ -127,6 +127,11 @@ export function TimelineHistogram({
     [scoreBuckets]
   );
 
+  const maxScoreBucketCount = useMemo(
+    () => Math.max(...scoreBuckets.map(b => b.count || 0), 1),
+    [scoreBuckets]
+  );
+
   // Current buckets and bar count based on mode
   const currentBuckets = histogramMode === 'count' ? buckets : scoreBuckets;
 
@@ -490,15 +495,19 @@ export function TimelineHistogram({
             );
           })
         ) : (
-          // Score mode: bars colored by max score
+          // Score mode: event density controls height; max score controls color.
+          // This keeps score-zero evidence visible instead of collapsing it to the baseline.
           scoreBuckets.map((bucket, i) => {
             const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
             const hasSelection = selectionRange !== null || brushSelection !== null;
+            const scoreDescription = bucket.max_score > 0
+              ? `max score ${Math.round(bucket.max_score)}`
+              : 'no positive score';
             
             return (
               <Tooltip
                 key={i}
-                label={`${formatBucketLabel(bucket.bucket, bucketSize)}: max ${Math.round(bucket.max_score)}, ${bucket.count} events`}
+                label={`${formatBucketLabel(bucket.bucket, bucketSize)}: ${bucket.count} events, ${scoreDescription}`}
                 position="top"
                 withArrow
               >
@@ -506,11 +515,11 @@ export function TimelineHistogram({
                   style={{
                     width: barWidth,
                     flexShrink: 0,
-                    height: `${(bucket.max_score / maxScore) * 100}%`,
-                    minHeight: bucket.max_score > 0 ? 4 : 1,
+                    height: `${(bucket.count / maxScoreBucketCount) * 100}%`,
+                    minHeight: 4,
                     background: bucket.max_score > 0 
                       ? getScoreBarColor(bucket.max_score, maxScore)
-                      : 'var(--mantine-color-dark-5)',
+                      : 'var(--mantine-color-dark-3)',
                     borderRadius: '2px 2px 0 0',
                     pointerEvents: 'none', // Let container handle mouse events
                     opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
