@@ -1,0 +1,179 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	DefaultOpenAIModel = "gpt-5.6-terra"
+	DefaultOllamaModel = "qwen3.5:9b"
+)
+
+// Config represents the agent configuration
+type Config struct {
+	Providers     ProvidersConfig     `yaml:"providers" json:"providers"`
+	DefaultLimits DefaultLimitsConfig `yaml:"default_limits" json:"default_limits"`
+	Safety        SafetyConfig        `yaml:"safety" json:"safety"`
+	MCP           MCPConfig           `yaml:"mcp" json:"mcp"`
+}
+
+// ProvidersConfig holds LLM provider settings
+type ProvidersConfig struct {
+	OpenAI    ProviderConfig `yaml:"openai" json:"openai"`
+	Anthropic ProviderConfig `yaml:"anthropic" json:"anthropic"`
+	Ollama    ProviderConfig `yaml:"ollama" json:"ollama"`
+	Gemini    ProviderConfig `yaml:"gemini" json:"gemini"`
+}
+
+// ProviderConfig holds settings for a single provider
+type ProviderConfig struct {
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	APIKey  string `yaml:"api_key" json:"api_key,omitempty"`
+	Model   string `yaml:"model" json:"model"`
+	BaseURL string `yaml:"base_url" json:"base_url,omitempty"`
+}
+
+// DefaultLimitsConfig holds default execution limits
+type DefaultLimitsConfig struct {
+	MaxEventsPerStep      int `yaml:"max_events_per_step" json:"max_events_per_step"`
+	MaxEventsPerExpansion int `yaml:"max_events_per_expansion" json:"max_events_per_expansion"`
+	MaxTotalActions       int `yaml:"max_total_actions" json:"max_total_actions"`
+	MaxContextTokens      int `yaml:"max_context_tokens" json:"max_context_tokens"`
+	RateLimitRPM          int `yaml:"rate_limit_rpm" json:"rate_limit_rpm"`
+}
+
+// SafetyConfig holds safety settings
+type SafetyConfig struct {
+	RequireCloudExplicit bool            `yaml:"require_cloud_explicit" json:"require_cloud_explicit"`
+	Redaction            RedactionConfig `yaml:"redaction" json:"redaction"`
+}
+
+// RedactionConfig holds redaction settings
+type RedactionConfig struct {
+	StripHostnames bool `yaml:"strip_hostnames" json:"strip_hostnames"`
+	StripUsernames bool `yaml:"strip_usernames" json:"strip_usernames"`
+	StripPaths     bool `yaml:"strip_paths" json:"strip_paths"`
+	StripIPs       bool `yaml:"strip_ips" json:"strip_ips"`
+}
+
+// MCPConfig holds MCP server connection settings
+type MCPConfig struct {
+	ServerURL      string `yaml:"server_url" json:"server_url"`
+	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
+	RetryAttempts  int    `yaml:"retry_attempts" json:"retry_attempts"`
+}
+
+// LoadConfig loads configuration from a YAML file
+func LoadConfig(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+
+	// Expand environment variables
+	expanded := os.ExpandEnv(string(data))
+
+	var config Config
+	if err := yaml.Unmarshal([]byte(expanded), &config); err != nil {
+		return nil, fmt.Errorf("failed to parse config YAML: %w", err)
+	}
+
+	// Apply defaults
+	applyDefaults(&config)
+
+	return &config, nil
+}
+
+// LoadDefaultConfig loads configuration from default location
+func LoadDefaultConfig() (*Config, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get home directory: %w", err)
+	}
+
+	defaultPath := filepath.Join(homeDir, ".thorlens-agents", "config.yaml")
+
+	// If default config doesn't exist, return a config with defaults
+	if _, err := os.Stat(defaultPath); os.IsNotExist(err) {
+		config := &Config{}
+		applyDefaults(config)
+		return config, nil
+	}
+
+	return LoadConfig(defaultPath)
+}
+
+// ApplyDefaults sets default values for configuration (exported for use by server)
+func ApplyDefaults(config *Config) {
+	applyDefaults(config)
+}
+
+// applyDefaults sets default values for configuration
+func applyDefaults(config *Config) {
+	if config.DefaultLimits.MaxEventsPerStep == 0 {
+		config.DefaultLimits.MaxEventsPerStep = 100
+	}
+	if config.DefaultLimits.MaxEventsPerExpansion == 0 {
+		config.DefaultLimits.MaxEventsPerExpansion = 10
+	}
+	if config.DefaultLimits.MaxTotalActions == 0 {
+		config.DefaultLimits.MaxTotalActions = 500
+	}
+	if config.DefaultLimits.MaxContextTokens == 0 {
+		config.DefaultLimits.MaxContextTokens = 8000
+	}
+	if config.DefaultLimits.RateLimitRPM == 0 {
+		config.DefaultLimits.RateLimitRPM = 60
+	}
+
+	if config.MCP.ServerURL == "" {
+		config.MCP.ServerURL = "http://127.0.0.1:8080/sse"
+	}
+	if config.MCP.TimeoutSeconds == 0 {
+		config.MCP.TimeoutSeconds = 30
+	}
+	if config.MCP.RetryAttempts == 0 {
+		config.MCP.RetryAttempts = 3
+	}
+
+	// Default Ollama enabled for offline mode
+	if !config.Providers.Ollama.Enabled && !config.Providers.OpenAI.Enabled &&
+		!config.Providers.Anthropic.Enabled && !config.Providers.Gemini.Enabled {
+		config.Providers.Ollama.Enabled = true
+	}
+	if config.Providers.Ollama.BaseURL == "" {
+		config.Providers.Ollama.BaseURL = "http://localhost:11434"
+	}
+	if config.Providers.OpenAI.Model == "" {
+		config.Providers.OpenAI.Model = DefaultOpenAIModel
+	}
+	if config.Providers.Ollama.Model == "" {
+		config.Providers.Ollama.Model = DefaultOllamaModel
+	}
+
+	if config.Safety.RequireCloudExplicit {
+		// Default is true, already set
+	}
+}
+
+// ExpandEnvVars expands environment variables in a string
+func ExpandEnvVars(s string) string {
+	return os.ExpandEnv(s)
+}
+
+// IsCloudProvider checks if a provider name is a cloud provider
+func IsCloudProvider(name string) bool {
+	cloudProviders := []string{"openai", "anthropic", "gemini"}
+	name = strings.ToLower(name)
+	for _, p := range cloudProviders {
+		if name == p {
+			return true
+		}
+	}
+	return false
+}

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 )
 
 // OpenAIClient implements the LLM Client interface using OpenAI API
@@ -34,7 +36,7 @@ func NewOpenAIClient(config ProviderConfig) *OpenAIClient {
 
 	model := config.Model
 	if model == "" {
-		model = "gpt-4o"
+		model = agentconfig.DefaultOpenAIModel
 	}
 
 	return &OpenAIClient{
