@@ -53,10 +53,10 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       // If config fails to load, create a default config
       setConfig({
         providers: {
-          openai: { enabled: false, model: 'gpt-4o-mini', api_key: '', base_url: '' },
-          anthropic: { enabled: false, model: 'claude-3-5-sonnet-20241022', api_key: '', base_url: '' },
-          ollama: { enabled: true, model: 'llama3.2', api_key: '', base_url: 'http://localhost:11434' },
-          gemini: { enabled: false, model: 'gemini-1.5-pro', api_key: '', base_url: '' },
+          openai: { enabled: false, model: 'gpt-5.6-terra', api_key: '', base_url: '' },
+          anthropic: { enabled: false, model: '', api_key: '', base_url: '' },
+          ollama: { enabled: true, model: 'qwen3.5:9b', api_key: '', base_url: 'http://localhost:11434' },
+          gemini: { enabled: false, model: '', api_key: '', base_url: '' },
         },
         default_limits: {
           max_events_per_step: 100,

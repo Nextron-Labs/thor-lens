@@ -169,7 +169,7 @@ Agents use LLMs to:
 ### Key Features
 
 - **Scenario-based workflows** - Define investigation goals in YAML files
-- **Multiple LLM providers** - Support for OpenAI, Anthropic, Ollama (local), and Gemini
+- **LLM providers** - Support for OpenAI and Ollama (local)
 - **Real-time monitoring** - Watch agents work in the web UI with live thinking logs
 - **Pattern detection** - Automatically skip repetitive events to avoid noise
 - **Goal-driven** - Agents work towards specific investigation goals and can conclude when objectives are met
@@ -183,7 +183,7 @@ Agents use LLMs to:
 
 2. **Start an Agent** - Click "Start Agent" and select:
    - A scenario to run
-   - Execution mode (single agent/single scenario, single agent/all scenarios, or multiple agents)
+   - Execution mode (single agent/single scenario or multiple agents)
 
 3. **Monitor Progress** - Watch agents work in real-time:
    - See thinking logs showing the agent's reasoning

@@ -16,23 +16,13 @@ providers:
   openai:
     enabled: false
     api_key: "${OPENAI_API_KEY}"  # Environment variable expansion
-    model: "gpt-4o-mini"
+    model: "gpt-5.6-terra"
     base_url: ""  # Optional custom endpoint
-  
-  anthropic:
-    enabled: false
-    api_key: "${ANTHROPIC_API_KEY}"
-    model: "claude-3-5-sonnet-20241022"
-  
+
   ollama:
     enabled: true  # Default for offline mode
     base_url: "http://localhost:11434"
-    model: "llama3.2"
-  
-  gemini:
-    enabled: false
-    api_key: "${GEMINI_API_KEY}"
-    model: "gemini-1.5-pro"
+    model: "qwen3.5:9b"
 
 # Default limits (can be overridden per scenario)
 default_limits:
@@ -64,26 +54,16 @@ mcp:
 
 - **enabled**: Set to `true` to enable OpenAI provider
 - **api_key**: Your OpenAI API key (use `${OPENAI_API_KEY}` for env var)
-- **model**: Model name (e.g., `gpt-4o-mini`, `gpt-4o`)
+- **model**: Model name (default: `gpt-5.6-terra`)
 - **base_url**: Optional custom endpoint (leave empty for default)
-
-### Anthropic
-
-- **enabled**: Set to `true` to enable Anthropic provider
-- **api_key**: Your Anthropic API key (use `${ANTHROPIC_API_KEY}` for env var)
-- **model**: Model name (e.g., `claude-3-5-sonnet-20241022`)
 
 ### Ollama (Local)
 
 - **enabled**: Set to `true` to enable Ollama (default for offline mode)
 - **base_url**: Ollama server URL (default: `http://localhost:11434`)
-- **model**: Model name (e.g., `llama3.2`, `mistral`)
+- **model**: Model name (default: `qwen3.5:9b`)
 
-### Gemini
-
-- **enabled**: Set to `true` to enable Gemini provider
-- **api_key**: Your Google API key (use `${GEMINI_API_KEY}` for env var)
-- **model**: Model name (e.g., `gemini-1.5-pro`)
+Anthropic and Gemini are not currently implemented. Existing configuration fields are retained only for compatibility.
 
 ## Default Limits
 
@@ -130,7 +110,7 @@ providers:
   ollama:
     enabled: true
     base_url: "http://localhost:11434"
-    model: "llama3.2"
+    model: "qwen3.5:9b"
 
 default_limits:
   max_events_per_step: 50
