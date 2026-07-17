@@ -38,7 +38,6 @@ function formatLocalDateTime(d: Date): string {
 
 function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
-  const [dismissedUntimedAlert, setDismissedUntimedAlert] = useState(false);
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineSelectionSnapshot[];
     index: number;
@@ -213,15 +212,6 @@ function App() {
     [resetFilters, setBrushSelection, pushTimelineSelectionHistory]
   );
 
-  const showUntimedEvents = useCallback(() => {
-    resetFilters({
-      selectedTimeKinds: ['UNTIMED'],
-      timeKindMode: 'include',
-    });
-    setBrushSelection(null);
-    pushTimelineSelectionHistory(EMPTY_TIMELINE_SELECTION);
-  }, [resetFilters, setBrushSelection, pushTimelineSelectionHistory]);
-
   // Show hidden events by adjusting min date
   const showHiddenEvents = useCallback(() => {
     // Save current config with very old min date and large future days
@@ -366,35 +356,6 @@ function App() {
         >
           {meta.skipped_files.length} input file(s) were skipped because their format could not be
           detected.
-        </Alert>
-      )}
-
-      {meta && (meta.untimed_rows || 0) > 0 && !dismissedUntimedAlert && (
-        <Alert
-          variant="light"
-          color="forensicYellow"
-          icon={<IconInfoCircle size={16} />}
-          m="xs"
-          py="xs"
-          withCloseButton
-          closeButtonLabel="Dismiss untimed events notice"
-          onClose={() => setDismissedUntimedAlert(true)}
-        >
-          <Group justify="space-between" gap="sm" wrap="nowrap">
-            <span>
-              {meta.untimed_rows} input record(s) had no usable timestamp and were imported as
-              searchable untimed events.
-            </span>
-            <Button
-              size="compact-xs"
-              variant="light"
-              color="forensicYellow"
-              onClick={showUntimedEvents}
-              style={{ flexShrink: 0 }}
-            >
-              Show untimed
-            </Button>
-          </Group>
         </Alert>
       )}
 
