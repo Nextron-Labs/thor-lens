@@ -10,8 +10,13 @@ import (
 )
 
 const (
-	DefaultOpenAIModel = "gpt-5.6-terra"
-	DefaultOllamaModel = "qwen3.5:9b"
+	DefaultOpenAIModel      = "gpt-5.6-terra"
+	DefaultAnthropicModel   = "claude-sonnet-4-6"
+	DefaultOpenRouterModel  = "google/gemini-3.5-flash"
+	DefaultOllamaModel      = "gemma4:31b"
+	DefaultOllamaCloudModel = "gemma4:cloud"
+	DefaultOllamaBaseURL    = "http://localhost:11434"
+	DefaultOllamaCloudURL   = "https://ollama.com/api"
 )
 
 // Config represents the agent configuration
@@ -24,10 +29,11 @@ type Config struct {
 
 // ProvidersConfig holds LLM provider settings
 type ProvidersConfig struct {
-	OpenAI    ProviderConfig `yaml:"openai" json:"openai"`
-	Anthropic ProviderConfig `yaml:"anthropic" json:"anthropic"`
-	Ollama    ProviderConfig `yaml:"ollama" json:"ollama"`
-	Gemini    ProviderConfig `yaml:"gemini" json:"gemini"`
+	OpenAI     ProviderConfig `yaml:"openai" json:"openai"`
+	Anthropic  ProviderConfig `yaml:"anthropic" json:"anthropic"`
+	OpenRouter ProviderConfig `yaml:"openrouter" json:"openrouter"`
+	Ollama     ProviderConfig `yaml:"ollama" json:"ollama"`
+	Gemini     ProviderConfig `yaml:"gemini" json:"gemini"`
 }
 
 // ProviderConfig holds settings for a single provider
@@ -36,6 +42,7 @@ type ProviderConfig struct {
 	APIKey  string `yaml:"api_key" json:"api_key,omitempty"`
 	Model   string `yaml:"model" json:"model"`
 	BaseURL string `yaml:"base_url" json:"base_url,omitempty"`
+	Cloud   bool   `yaml:"cloud,omitempty" json:"cloud,omitempty"`
 }
 
 // DefaultLimitsConfig holds default execution limits
@@ -141,16 +148,31 @@ func applyDefaults(config *Config) {
 		config.MCP.RetryAttempts = 3
 	}
 
-	// Default Ollama enabled for offline mode
-	if !config.Providers.Ollama.Enabled && !config.Providers.OpenAI.Enabled &&
-		!config.Providers.Anthropic.Enabled && !config.Providers.Gemini.Enabled {
-		config.Providers.Ollama.Enabled = true
+	ollamaBaseURL := strings.TrimRight(strings.TrimSpace(config.Providers.Ollama.BaseURL), "/")
+	if strings.EqualFold(ollamaBaseURL, "https://ollama.com") || strings.EqualFold(ollamaBaseURL, DefaultOllamaCloudURL) {
+		config.Providers.Ollama.Cloud = true
 	}
-	if config.Providers.Ollama.BaseURL == "" {
-		config.Providers.Ollama.BaseURL = "http://localhost:11434"
+	if config.Providers.Ollama.Cloud {
+		if ollamaBaseURL == "" || strings.EqualFold(ollamaBaseURL, DefaultOllamaBaseURL) || strings.EqualFold(ollamaBaseURL, "https://ollama.com") {
+			config.Providers.Ollama.BaseURL = DefaultOllamaCloudURL
+		}
+		if config.Providers.Ollama.Model == "" || config.Providers.Ollama.Model == DefaultOllamaModel {
+			config.Providers.Ollama.Model = DefaultOllamaCloudModel
+		}
+	} else if config.Providers.Ollama.BaseURL == "" {
+		config.Providers.Ollama.BaseURL = DefaultOllamaBaseURL
 	}
 	if config.Providers.OpenAI.Model == "" {
 		config.Providers.OpenAI.Model = DefaultOpenAIModel
+	}
+	if config.Providers.Anthropic.Model == "" {
+		config.Providers.Anthropic.Model = DefaultAnthropicModel
+	}
+	if config.Providers.OpenRouter.BaseURL == "" {
+		config.Providers.OpenRouter.BaseURL = "https://openrouter.ai/api/v1"
+	}
+	if config.Providers.OpenRouter.Model == "" {
+		config.Providers.OpenRouter.Model = DefaultOpenRouterModel
 	}
 	if config.Providers.Ollama.Model == "" {
 		config.Providers.Ollama.Model = DefaultOllamaModel
@@ -168,7 +190,7 @@ func ExpandEnvVars(s string) string {
 
 // IsCloudProvider checks if a provider name is a cloud provider
 func IsCloudProvider(name string) bool {
-	cloudProviders := []string{"openai", "anthropic", "gemini"}
+	cloudProviders := []string{"openai", "anthropic", "openrouter", "ollama_cloud", "gemini"}
 	name = strings.ToLower(name)
 	for _, p := range cloudProviders {
 		if name == p {

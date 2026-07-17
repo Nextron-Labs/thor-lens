@@ -29,27 +29,44 @@ func validateMissionPlan(plan *llm.MissionPlan) error {
 	if len(plan.InitialTodos) > maxInitialTodos {
 		return fmt.Errorf("initial todo count %d exceeds maximum %d", len(plan.InitialTodos), maxInitialTodos)
 	}
+
+	validTodos := make([]llm.TodoData, 0, len(plan.InitialTodos))
+	rejections := make([]string, 0)
 	for i, todo := range plan.InitialTodos {
 		if todo.Type != "query" && todo.Type != "initial_query" {
-			return fmt.Errorf("todo %d has unsupported type %q", i+1, todo.Type)
+			rejections = append(rejections, fmt.Sprintf("todo %d has unsupported type %q", i+1, todo.Type))
+			continue
 		}
 		if strings.TrimSpace(todo.Description) == "" {
-			return fmt.Errorf("todo %d has no description", i+1)
+			rejections = append(rejections, fmt.Sprintf("todo %d has no description", i+1))
+			continue
 		}
 		query := strings.ToLower(strings.TrimSpace(todo.Query))
 		if query == "" {
-			return fmt.Errorf("todo %d has no query", i+1)
+			rejections = append(rejections, fmt.Sprintf("todo %d has no query", i+1))
+			continue
 		}
 		if strings.ContainsAny(query, "{}") {
-			return fmt.Errorf("todo %d contains a placeholder", i+1)
+			rejections = append(rejections, fmt.Sprintf("todo %d contains a placeholder query %q", i+1, todo.Query))
+			continue
 		}
 		if !isSupportedInitialQuery(query) {
-			return fmt.Errorf("todo %d uses an unsupported query", i+1)
+			rejections = append(rejections, fmt.Sprintf("todo %d uses an unsupported query %q", i+1, todo.Query))
+			continue
 		}
 		if todo.Priority < 1 {
-			return fmt.Errorf("todo %d priority must be at least 1", i+1)
+			rejections = append(rejections, fmt.Sprintf("todo %d priority must be at least 1", i+1))
+			continue
 		}
+		validTodos = append(validTodos, todo)
 	}
+	if len(validTodos) == 0 {
+		if len(rejections) > 0 {
+			return fmt.Errorf("no executable initial query remained: %s", strings.Join(rejections, "; "))
+		}
+		return fmt.Errorf("at least one initial query is required")
+	}
+	plan.InitialTodos = validTodos
 	return nil
 }
 

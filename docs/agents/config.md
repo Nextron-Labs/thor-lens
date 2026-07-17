@@ -19,10 +19,24 @@ providers:
     model: "gpt-5.6-terra"
     base_url: ""  # Optional custom endpoint
 
+  anthropic:
+    enabled: false
+    api_key: "${ANTHROPIC_API_KEY}"
+    model: "claude-sonnet-4-6"
+    base_url: ""  # Optional custom endpoint
+
+  openrouter:
+    enabled: false
+    api_key: "${OPENROUTER_API_KEY}"
+    model: "google/gemini-3.5-flash"
+    base_url: "https://openrouter.ai/api/v1"
+
   ollama:
-    enabled: true  # Default for offline mode
+    enabled: false
+    cloud: false
     base_url: "http://localhost:11434"
-    model: "qwen3.5:9b"
+    model: "gemma4:31b"
+    api_key: ""  # Required only when cloud: true
 
 # Default limits (can be overridden per scenario)
 default_limits:
@@ -57,13 +71,31 @@ mcp:
 - **model**: Model name (default: `gpt-5.6-terra`)
 - **base_url**: Optional custom endpoint (leave empty for default)
 
+### Anthropic
+
+- **enabled**: Set to `true` to enable Anthropic provider
+- **api_key**: Your Anthropic API key (use `${ANTHROPIC_API_KEY}` for env var)
+- **model**: Model name (default: `claude-sonnet-4-6`)
+- **base_url**: Optional custom endpoint (leave empty for default)
+
+### OpenRouter
+
+- **enabled**: Set to `true` to enable OpenRouter provider
+- **api_key**: Your OpenRouter API key (use `${OPENROUTER_API_KEY}` for env var)
+- **model**: OpenRouter model slug (default: `google/gemini-3.5-flash`)
+- **base_url**: OpenRouter OpenAI-compatible endpoint (default: `https://openrouter.ai/api/v1`)
+
 ### Ollama (Local)
 
-- **enabled**: Set to `true` to enable Ollama (default for offline mode)
+- **enabled**: Set to `true` to enable Ollama
 - **base_url**: Ollama server URL (default: `http://localhost:11434`)
-- **model**: Model name (default: `qwen3.5:9b`)
+- **model**: Model name (default: `gemma4:31b`)
+- **cloud**: Set to `true` to use Ollama Cloud directly at `https://ollama.com/api`
+- **api_key**: Your Ollama Cloud API key. Required when `cloud` is `true`
 
-Anthropic and Gemini are not currently implemented. Existing configuration fields are retained only for compatibility.
+When `cloud` is enabled, the default model is `gemma4:cloud` and the cloud API uses Ollama's native `/api/chat` endpoint.
+
+Gemini is not currently implemented. Existing Gemini configuration fields are retained only for compatibility.
 
 ## Default Limits
 
@@ -77,7 +109,7 @@ These limits apply to all scenarios unless overridden in the scenario YAML:
 
 ## Safety Settings
 
-- **require_cloud_explicit**: If `true`, you must pass `--allow-cloud` flag to use cloud providers (OpenAI, Anthropic, Gemini). Default: `true` for security.
+- **require_cloud_explicit**: If `true`, you must pass `--allow-cloud` flag to use cloud providers (OpenAI, Anthropic, OpenRouter, Ollama Cloud, Gemini). Default: `true` for security.
 
 - **redaction**: Settings for redacting sensitive data before sending to LLM:
   - **strip_hostnames**: Remove hostnames from event data
@@ -107,10 +139,10 @@ The `${VAR_NAME}` syntax will be expanded to the actual environment variable val
 
 ```yaml
 providers:
-  ollama:
+  anthropic:
     enabled: true
-    base_url: "http://localhost:11434"
-    model: "qwen3.5:9b"
+    api_key: "${ANTHROPIC_API_KEY}"
+    model: "claude-sonnet-4-6"
 
 default_limits:
   max_events_per_step: 50

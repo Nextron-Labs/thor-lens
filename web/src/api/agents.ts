@@ -11,7 +11,16 @@ const API_BASE = '/api';
 async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options);
   if (!res.ok) {
-    throw new Error(`API error: ${res.status} ${res.statusText}`);
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body?.error) {
+        detail = `${detail}: ${body.error}`;
+      }
+    } catch {
+      // Ignore non-JSON error bodies.
+    }
+    throw new Error(`API error: ${detail}`);
   }
   return res.json();
 }
@@ -149,7 +158,7 @@ export async function getAgentConfig(): Promise<AgentConfig> {
 
 // Save agent configuration
 export async function saveAgentConfig(config: AgentConfig): Promise<void> {
-  await fetch(`${API_BASE}/agents/config`, {
+  await fetchJSON<{ status: string }>(`${API_BASE}/agents/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),

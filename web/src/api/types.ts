@@ -29,6 +29,8 @@ export interface UIConfig {
 }
 
 // Event in list view
+export type AnnotationCategory = 'human' | 'agent';
+
 export interface EventSummary {
   event_id: string;
   ts: string;
@@ -42,6 +44,7 @@ export interface EventSummary {
   level?: string;
   tags?: string[];
   bookmarked?: boolean;
+  bookmark_categories?: AnnotationCategory[];
   comment_count?: number;
 }
 
@@ -59,6 +62,7 @@ export interface Comment {
   id: number;
   event_id: string;
   comment: string;
+  category: AnnotationCategory;
   created_at: string;
 }
 
@@ -67,6 +71,7 @@ export interface TimeBucket {
   bucket: string;
   total: number;
   type_counts: Record<string, number>;
+  max_score: number;
 }
 
 // Score bucket for score-based histogram
@@ -96,6 +101,7 @@ export interface EventsFilter {
   to?: string;
   minDate?: string;
   maxDate?: string;
+  includeUntimed?: boolean;
   objectType?: string;
   objectTypes?: string[];
   objectTypeMode?: 'include' | 'exclude';
@@ -104,8 +110,9 @@ export interface EventsFilter {
   search?: string;
   tags?: string[];
   tagLogic?: 'or' | 'and';
-  bookmarked?: boolean;
-  tagged?: boolean;
+  bookmarkedBy?: AnnotationCategory[];
+  taggedBy?: AnnotationCategory[];
+  commentedBy?: AnnotationCategory[];
   minScore?: number;
   exclusionPatterns?: string[];
   hostname?: string;
@@ -162,6 +169,7 @@ export interface AgentConfig {
   providers: {
     openai: ProviderConfig;
     anthropic: ProviderConfig;
+    openrouter: ProviderConfig;
     ollama: ProviderConfig;
     gemini: ProviderConfig;
   };
@@ -174,6 +182,7 @@ export interface ProviderConfig {
   api_key?: string;
   model: string;
   base_url?: string;
+  cloud?: boolean;
 }
 
 export interface DefaultLimitsConfig {

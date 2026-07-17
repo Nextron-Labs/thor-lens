@@ -61,6 +61,8 @@ CRITICAL RULES FOR INITIAL TODOS:
 4. Do NOT use placeholders like {entity_value} - only create todos you can run RIGHT NOW
 5. After query results come back, the engine will dynamically create follow-up todos
 6. Priority 1 = most important (runs first), higher numbers = less important
+7. Initial todo query values may ONLY use get_high_score_events(...) or search_events(...)
+8. Do NOT use get_event(...), get_events_around_time(...), find_related_events(...), add_tag(...), add_comment(...), or set_bookmark(...) in initial_todos
 
 GOOD initial todo example:
   {"type": "query", "description": "Get high-score seed events", "priority": 1, "query": "get_high_score_events(min_score=70, limit=20)"}

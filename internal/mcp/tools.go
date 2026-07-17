@@ -112,20 +112,21 @@ func (h *Handler) validateEventID(eventID string) *mcp.CallToolResult {
 
 // EventResponse represents an event in API responses (simplified for list views)
 type EventResponse struct {
-	EventID      string        `json:"event_id"`
-	ObjectID     string        `json:"object_id"`
-	Ts           time.Time     `json:"ts"`
-	TsPrecision  string        `json:"ts_precision"`
-	TimeKind     string        `json:"time_kind"`
-	ObjectType   string        `json:"object_type"`
-	Title        string        `json:"title"`
-	Entity       string        `json:"entity"`
-	Score        float64       `json:"score"`
-	Hostname     string        `json:"hostname,omitempty"`
-	Level        string        `json:"level,omitempty"`
-	Tags         []storage.Tag `json:"tags,omitempty"` // Changed to Tag struct to include category
-	Bookmarked   bool          `json:"bookmarked,omitempty"`
-	CommentCount int           `json:"comment_count,omitempty"`
+	EventID            string        `json:"event_id"`
+	ObjectID           string        `json:"object_id"`
+	Ts                 time.Time     `json:"ts"`
+	TsPrecision        string        `json:"ts_precision"`
+	TimeKind           string        `json:"time_kind"`
+	ObjectType         string        `json:"object_type"`
+	Title              string        `json:"title"`
+	Entity             string        `json:"entity"`
+	Score              float64       `json:"score"`
+	Hostname           string        `json:"hostname,omitempty"`
+	Level              string        `json:"level,omitempty"`
+	Tags               []storage.Tag `json:"tags,omitempty"` // Changed to Tag struct to include category
+	Bookmarked         bool          `json:"bookmarked,omitempty"`
+	BookmarkCategories []string      `json:"bookmark_categories,omitempty"`
+	CommentCount       int           `json:"comment_count,omitempty"`
 }
 
 // EventDetailResponse represents a full event detail
@@ -140,48 +141,51 @@ type EventDetailResponse struct {
 // toEventResponse converts a storage.EventRow to an EventResponse
 // Note: Tags in EventResponse will have full category info, but EventRow.Tags is []string for backward compatibility
 func toEventResponse(row *storage.EventRow) EventResponse {
-	// For now, convert []string to []Tag with default "human" category
-	// In the future, we could store full Tag structs in EventRow
-	tags := make([]storage.Tag, len(row.Tags))
-	for i, tagName := range row.Tags {
-		tags[i] = storage.Tag{Name: tagName, Category: "human"}
+	tags := row.TagDetails
+	if len(tags) == 0 && len(row.Tags) > 0 {
+		tags = make([]storage.Tag, len(row.Tags))
+		for i, tagName := range row.Tags {
+			tags[i] = storage.Tag{Name: tagName, Category: storage.AnnotationCategoryHuman}
+		}
 	}
 
 	return EventResponse{
-		EventID:      row.EventID,
-		ObjectID:     row.ObjectID,
-		Ts:           row.Ts,
-		TsPrecision:  row.TsPrecision,
-		TimeKind:     row.TimeKind,
-		ObjectType:   row.ObjectType,
-		Title:        row.Title,
-		Entity:       row.Entity,
-		Score:        row.Score,
-		Hostname:     row.Hostname,
-		Level:        row.Level,
-		Tags:         tags,
-		Bookmarked:   row.Bookmarked,
-		CommentCount: row.CommentCount,
+		EventID:            row.EventID,
+		ObjectID:           row.ObjectID,
+		Ts:                 row.Ts,
+		TsPrecision:        row.TsPrecision,
+		TimeKind:           row.TimeKind,
+		ObjectType:         row.ObjectType,
+		Title:              row.Title,
+		Entity:             row.Entity,
+		Score:              row.Score,
+		Hostname:           row.Hostname,
+		Level:              row.Level,
+		Tags:               tags,
+		Bookmarked:         row.Bookmarked,
+		BookmarkCategories: row.BookmarkCategories,
+		CommentCount:       row.CommentCount,
 	}
 }
 
 // toEventResponseWithTags converts a storage.EventRow to an EventResponse with full tag details
 func toEventResponseWithTags(row *storage.EventRow, tags []storage.Tag) EventResponse {
 	return EventResponse{
-		EventID:      row.EventID,
-		ObjectID:     row.ObjectID,
-		Ts:           row.Ts,
-		TsPrecision:  row.TsPrecision,
-		TimeKind:     row.TimeKind,
-		ObjectType:   row.ObjectType,
-		Title:        row.Title,
-		Entity:       row.Entity,
-		Score:        row.Score,
-		Hostname:     row.Hostname,
-		Level:        row.Level,
-		Tags:         tags,
-		Bookmarked:   row.Bookmarked,
-		CommentCount: row.CommentCount,
+		EventID:            row.EventID,
+		ObjectID:           row.ObjectID,
+		Ts:                 row.Ts,
+		TsPrecision:        row.TsPrecision,
+		TimeKind:           row.TimeKind,
+		ObjectType:         row.ObjectType,
+		Title:              row.Title,
+		Entity:             row.Entity,
+		Score:              row.Score,
+		Hostname:           row.Hostname,
+		Level:              row.Level,
+		Tags:               tags,
+		Bookmarked:         row.Bookmarked,
+		BookmarkCategories: row.BookmarkCategories,
+		CommentCount:       row.CommentCount,
 	}
 }
 
@@ -209,7 +213,9 @@ func (h *Handler) enrichWithAnnotations(event *storage.EventRow) {
 		tagNames[i] = tag.Name
 	}
 	event.Tags = tagNames
+	event.TagDetails = annotations.Tags
 	event.Bookmarked = annotations.Bookmarked
+	event.BookmarkCategories = annotations.BookmarkCategories
 	event.CommentCount = annotations.CommentCount
 }
 

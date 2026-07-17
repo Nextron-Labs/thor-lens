@@ -23,10 +23,46 @@ func TestAgentWorkerSelectsSupportedProviderExplicitly(t *testing.T) {
 		t.Fatalf("provider = %q config = %#v", provider, providerConfig)
 	}
 
+	worker.config.Providers.Ollama.Cloud = true
+	if _, _, err := worker.getLLMProviderConfig(); err == nil {
+		t.Fatal("getLLMProviderConfig() accepted Ollama Cloud without an API key")
+	}
+	worker.config.Providers.Ollama.APIKey = "test-key"
+	provider, providerConfig, err = worker.getLLMProviderConfig()
+	if err != nil {
+		t.Fatalf("getLLMProviderConfig() Ollama Cloud error = %v", err)
+	}
+	if provider != llm.ProviderOllama || !providerConfig.Cloud || providerConfig.APIKey != "test-key" {
+		t.Fatalf("provider = %q config = %#v", provider, providerConfig)
+	}
+
 	worker.config.Providers.Ollama.Enabled = false
+	worker.config.Providers.Ollama.Cloud = false
 	worker.config.Providers.Anthropic.Enabled = true
 	if _, _, err := worker.getLLMProviderConfig(); err == nil {
-		t.Fatal("getLLMProviderConfig() accepted unsupported Anthropic provider")
+		t.Fatal("getLLMProviderConfig() accepted Anthropic without an API key")
+	}
+
+	worker.config.Providers.Anthropic.APIKey = "test-key"
+	worker.config.Providers.Anthropic.Model = "claude-test"
+	provider, providerConfig, err = worker.getLLMProviderConfig()
+	if err != nil {
+		t.Fatalf("getLLMProviderConfig() Anthropic error = %v", err)
+	}
+	if provider != llm.ProviderAnthropic || providerConfig.Model != "claude-test" {
+		t.Fatalf("provider = %q config = %#v", provider, providerConfig)
+	}
+
+	worker.config.Providers.Anthropic.Enabled = false
+	worker.config.Providers.OpenRouter.Enabled = true
+	worker.config.Providers.OpenRouter.APIKey = "test-key"
+	worker.config.Providers.OpenRouter.Model = "openrouter-test"
+	provider, providerConfig, err = worker.getLLMProviderConfig()
+	if err != nil {
+		t.Fatalf("getLLMProviderConfig() OpenRouter error = %v", err)
+	}
+	if provider != llm.ProviderOpenRouter || providerConfig.Model != "openrouter-test" {
+		t.Fatalf("provider = %q config = %#v", provider, providerConfig)
 	}
 }
 

@@ -34,6 +34,33 @@ func TestValidateMissionPlan(t *testing.T) {
 	}
 }
 
+func TestValidateMissionPlanDropsUnsupportedInitialFollowups(t *testing.T) {
+	plan := &llm.MissionPlan{InitialTodos: []llm.TodoData{
+		{
+			Type:        "query",
+			Description: "Find high-score events",
+			Priority:    1,
+			Query:       "get_high_score_events(min_score=70, limit=20)",
+		},
+		{
+			Type:        "query",
+			Description: "Expand around selected events",
+			Priority:    2,
+			Query:       "get_events_around_time(event_id=X, window_minutes=5)",
+		},
+	}}
+
+	if err := validateMissionPlan(plan); err != nil {
+		t.Fatalf("validateMissionPlan() rejected mixed initial plan: %v", err)
+	}
+	if len(plan.InitialTodos) != 1 {
+		t.Fatalf("InitialTodos len = %d, want 1", len(plan.InitialTodos))
+	}
+	if plan.InitialTodos[0].Query != "get_high_score_events(min_score=70, limit=20)" {
+		t.Fatalf("remaining query = %q", plan.InitialTodos[0].Query)
+	}
+}
+
 func TestNormalizeActionRestrictsMutationScope(t *testing.T) {
 	if _, err := normalizeAction(llm.Action{
 		Type:    "tag",

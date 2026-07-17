@@ -21,6 +21,10 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 		"offset=-1",
 		"min_score=NaN",
 		"bookmarked=yes",
+		"commented=yes",
+		"include_untimed=yes",
+		"bookmarked_by=robot",
+		"tagged_by=human,robot",
 		"object_type_mode=invalid",
 		"from=not-a-time",
 		"from=2026-01-09T00%3A00%3A00Z&to=2026-01-08T00%3A00%3A00Z",
@@ -34,6 +38,157 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 				t.Fatalf("status = %d, want 400; body=%s", res.Code, res.Body.String())
 			}
 		})
+	}
+}
+
+func TestHandleEventsFiltersCommented(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 1})
+	if err != nil || len(result.Events) != 1 {
+		t.Fatalf("get fixture event: result=%#v err=%v", result, err)
+	}
+	eventID := result.Events[0].EventID
+	if err := handler.annotations.AddComment(eventID, "needs review"); err != nil {
+		t.Fatalf("AddComment() error = %v", err)
+	}
+
+	res := httptest.NewRecorder()
+	handler.HandleEvents(res, httptest.NewRequest(http.MethodGet, "/api/events?commented=true&limit=10", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+	}
+	var filtered storage.EventsResult
+	if err := json.Unmarshal(res.Body.Bytes(), &filtered); err != nil {
+		t.Fatalf("decode commented result: %v", err)
+	}
+	if len(filtered.Events) != 1 || filtered.Events[0].EventID != eventID {
+		t.Fatalf("commented result = %#v, want only %s", filtered.Events, eventID)
+	}
+	if filtered.Events[0].CommentCount != 1 {
+		t.Fatalf("comment count = %d, want 1", filtered.Events[0].CommentCount)
+	}
+}
+
+func TestHandleEventsFiltersAnnotationOrigins(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 3})
+	if err != nil || len(result.Events) != 3 {
+		t.Fatalf("get fixture events: result=%#v err=%v", result, err)
+	}
+	humanID := result.Events[0].EventID
+	agentID := result.Events[1].EventID
+	bothID := result.Events[2].EventID
+
+	if err := handler.annotations.AddTag(humanID, "human-tag", storage.AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.AddTag(agentID, "agent-tag", storage.AnnotationCategoryAgent); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.AddComment(humanID, "human comment"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.AddCommentWithCategory(agentID, "agent comment", storage.AnnotationCategoryAgent); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.SetBookmark(humanID, "human bookmark"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.SetBookmarkWithCategory(agentID, "agent bookmark", storage.AnnotationCategoryAgent); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.SetBookmark(bothID, "human bookmark"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.SetBookmarkWithCategory(bothID, "agent bookmark", storage.AnnotationCategoryAgent); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		query string
+		want  map[string]bool
+	}{
+		{"bookmarked_by=human", map[string]bool{humanID: true, bothID: true}},
+		{"bookmarked_by=agent", map[string]bool{agentID: true, bothID: true}},
+		{"bookmarked_by=human,agent", map[string]bool{humanID: true, agentID: true, bothID: true}},
+		{"tagged_by=human", map[string]bool{humanID: true}},
+		{"tagged_by=agent", map[string]bool{agentID: true}},
+		{"commented_by=human", map[string]bool{humanID: true}},
+		{"commented_by=agent", map[string]bool{agentID: true}},
+		{"bookmarked_by=agent&tagged_by=agent&commented_by=agent", map[string]bool{agentID: true}},
+	}
+	for _, test := range tests {
+		t.Run(test.query, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			handler.HandleEvents(res, httptest.NewRequest(http.MethodGet, "/api/events?"+test.query+"&limit=10", nil))
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+			}
+			var filtered storage.EventsResult
+			if err := json.Unmarshal(res.Body.Bytes(), &filtered); err != nil {
+				t.Fatalf("decode result: %v", err)
+			}
+			if len(filtered.Events) != len(test.want) {
+				t.Fatalf("events = %#v, want %#v", filtered.Events, test.want)
+			}
+			for _, event := range filtered.Events {
+				if !test.want[event.EventID] {
+					t.Fatalf("unexpected event %q in %#v", event.EventID, filtered.Events)
+				}
+			}
+		})
+	}
+}
+
+func TestHandleFilteredCountsFiltersAnnotationOrigins(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 3})
+	if err != nil || len(result.Events) != 3 {
+		t.Fatalf("get fixture events: result=%#v err=%v", result, err)
+	}
+	if err := handler.annotations.AddCommentWithCategory(
+		result.Events[0].EventID,
+		"agent comment",
+		storage.AnnotationCategoryAgent,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	res := httptest.NewRecorder()
+	handler.HandleFilteredCounts(res, httptest.NewRequest(
+		http.MethodGet,
+		"/api/filtered-counts?commented_by=agent",
+		nil,
+	))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+	}
+	var counts storage.FilteredCountsResult
+	if err := json.Unmarshal(res.Body.Bytes(), &counts); err != nil {
+		t.Fatalf("decode filtered counts: %v", err)
+	}
+	if counts.ObjectTypes["file"] != 1 {
+		t.Fatalf("file count = %d, want 1", counts.ObjectTypes["file"])
+	}
+	if counts.TimeKinds["MODIFIED"] != 1 {
+		t.Fatalf("modified count = %d, want 1", counts.TimeKinds["MODIFIED"])
+	}
+
+	res = httptest.NewRecorder()
+	handler.HandleFilteredCounts(res, httptest.NewRequest(
+		http.MethodGet,
+		"/api/filtered-counts?commented_by=human",
+		nil,
+	))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+	}
+	counts = storage.FilteredCountsResult{}
+	if err := json.Unmarshal(res.Body.Bytes(), &counts); err != nil {
+		t.Fatalf("decode empty filtered counts: %v", err)
+	}
+	if len(counts.ObjectTypes) != 0 || len(counts.TimeKinds) != 0 {
+		t.Fatalf("human counts = %#v, want empty", counts)
 	}
 }
 

@@ -381,6 +381,7 @@ func (s *AgentService) GetConfig() (*config.Config, error) {
 // SaveConfig saves agent configuration to the global config directory
 func (s *AgentService) SaveConfig(cfg *config.Config) error {
 	configPath := getConfigPath()
+	config.ApplyDefaults(cfg)
 
 	// Ensure config directory exists
 	configDir := filepath.Dir(configPath)

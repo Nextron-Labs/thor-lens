@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton } from '@mantine/core';
-import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag } from '@tabler/icons-react';
+import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader } from '@mantine/core';
+import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
-import type { ExclusionFilter } from '../api/types';
+import type { AnnotationCategory, ExclusionFilter } from '../api/types';
 
 // Truncate string in the middle, showing start and end
 function truncateMiddle(str: string, maxLength: number = 40): string {
@@ -14,6 +14,7 @@ function truncateMiddle(str: string, maxLength: number = 40): string {
 interface FiltersPanelProps {
   filters: Filters;
   objectTypeCounts: Record<string, number>;
+  objectTypeCountsLoading: boolean;
   timeKindCounts: Record<string, number>;
   tagCounts: Record<string, number>;
   hostnames: string[];
@@ -21,12 +22,20 @@ interface FiltersPanelProps {
   searchInputRef: React.RefObject<HTMLInputElement>;
   onFiltersChange: (filters: Filters) => void;
   onSearch: () => void;
+  onRefresh: () => void;
+  refreshing: boolean;
   onRemoveExclusionFilter: (id: number) => void;
 }
+
+const ANNOTATION_ORIGIN_GROUPS = [
+  { category: 'human', label: 'Human', color: 'forensicGreen', icon: IconUser },
+  { category: 'agent', label: 'AI', color: 'forensicBlue', icon: IconRobot },
+] as const;
 
 export function FiltersPanel({
   filters,
   objectTypeCounts,
+  objectTypeCountsLoading,
   timeKindCounts,
   tagCounts,
   hostnames,
@@ -34,6 +43,8 @@ export function FiltersPanel({
   searchInputRef,
   onFiltersChange,
   onSearch,
+  onRefresh,
+  refreshing,
   onRemoveExclusionFilter,
 }: FiltersPanelProps) {
   const [exclusionsExpanded, setExclusionsExpanded] = useState(false);
@@ -69,6 +80,17 @@ export function FiltersPanel({
     onFiltersChange({ ...filters, selectedTags: newTags });
   };
 
+  const handleAnnotationFilterChange = (
+    field: 'bookmarkedBy' | 'taggedBy' | 'commentedBy',
+    category: AnnotationCategory,
+    checked: boolean
+  ) => {
+    const categories = checked
+      ? [...filters[field], category]
+      : filters[field].filter((value) => value !== category);
+    onFiltersChange({ ...filters, [field]: categories });
+  };
+
   return (
     <Box
       p="xs"
@@ -80,27 +102,41 @@ export function FiltersPanel({
         width: '100%',
       }}
     >
-      <TextInput
-        ref={searchInputRef}
-        placeholder="Search... (/)"
-        size="xs"
-        leftSection={<IconSearch size={14} />}
-        rightSection={
-          filters.search ? (
-            <CloseButton
-              size="xs"
-              onClick={() => {
-                onFiltersChange({ ...filters, search: '' });
-              }}
-              aria-label="Clear search"
-            />
-          ) : null
-        }
-        value={filters.search}
-        onChange={(e) => onFiltersChange({ ...filters, search: e.target.value })}
-        onKeyDown={(e) => e.key === 'Enter' && onSearch()}
-        mb="sm"
-      />
+      <Group gap="xs" mb="sm" align="flex-start" wrap="nowrap">
+        <TextInput
+          ref={searchInputRef}
+          placeholder="Search... (/)"
+          size="xs"
+          leftSection={<IconSearch size={14} />}
+          rightSection={
+            filters.search ? (
+              <CloseButton
+                size="xs"
+                onClick={() => {
+                  onFiltersChange({ ...filters, search: '' });
+                }}
+                aria-label="Clear search"
+              />
+            ) : null
+          }
+          value={filters.search}
+          onChange={(e) => onFiltersChange({ ...filters, search: e.target.value })}
+          onKeyDown={(e) => e.key === 'Enter' && onSearch()}
+          style={{ flex: 1 }}
+        />
+        <Tooltip label="Refresh events and annotations">
+          <ActionIcon
+            variant="light"
+            color="forensicBlue"
+            size="input-xs"
+            onClick={onRefresh}
+            loading={refreshing}
+            aria-label="Refresh events and annotations"
+          >
+            <IconRefresh size={14} />
+          </ActionIcon>
+        </Tooltip>
+      </Group>
 
       <ScrollArea style={{ flex: 1 }} scrollbarSize={6}>
         <Stack gap="md">
@@ -142,23 +178,29 @@ export function FiltersPanel({
                   color="forensicBlue"
                 />
               </Group>
-              <Stack gap={4}>
-                {Object.entries(objectTypeCounts).map(([type, count]) => (
-                  <Checkbox
-                    key={type}
-                    label={
-                      <Group gap="xs" justify="space-between" w="100%">
-                        <Text size="xs" style={{ flex: 1 }}>{type}</Text>
-                        <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
-                      </Group>
-                    }
-                    checked={filters.selectedTypes.includes(type)}
-                    onChange={(e) => handleTypeChange(type, e.currentTarget.checked)}
-                    size="xs"
-                    styles={{ label: { width: '100%' } }}
-                  />
-                ))}
-              </Stack>
+              {objectTypeCountsLoading ? (
+                <Group justify="center" py="sm">
+                  <Loader size="xs" color="forensicBlue" aria-label="Loading object type counts" />
+                </Group>
+              ) : (
+                <Stack gap={4}>
+                  {Object.entries(objectTypeCounts).map(([type, count]) => (
+                    <Checkbox
+                      key={type}
+                      label={
+                        <Group gap="xs" justify="space-between" w="100%">
+                          <Text size="xs" style={{ flex: 1 }}>{type}</Text>
+                          <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                        </Group>
+                      }
+                      checked={filters.selectedTypes.includes(type)}
+                      onChange={(e) => handleTypeChange(type, e.currentTarget.checked)}
+                      size="xs"
+                      styles={{ label: { width: '100%' } }}
+                    />
+                  ))}
+                </Stack>
+              )}
               {filters.selectedTypes.length > 0 && (
                 <Button
                   variant="subtle"
@@ -310,24 +352,28 @@ export function FiltersPanel({
                 </Text>
               )}
             </Group>
-            <Slider
-              value={filters.minScore}
-              onChange={(value) => onFiltersChange({ ...filters, minScore: value })}
-              min={0}
-              max={100}
-              step={5}
-              marks={[
-                { value: 0, label: '0' },
-                { value: 50, label: '50' },
-                { value: 100, label: '100' },
-              ]}
-              size="xs"
-              color="forensicYellow"
-              mb="xs"
-              styles={{
-                markLabel: { fontSize: 9 },
-              }}
-            />
+            <Box px={10} mb="xs">
+              <Slider
+                value={filters.minScore}
+                onChange={(value) => onFiltersChange({ ...filters, minScore: value })}
+                min={0}
+                max={100}
+                step={5}
+                marks={[
+                  { value: 0, label: '0' },
+                  { value: 50, label: '50' },
+                  { value: 100, label: '100' },
+                ]}
+                size="xs"
+                color="forensicYellow"
+                styles={{
+                  markLabel: {
+                    fontSize: 9,
+                    whiteSpace: 'nowrap',
+                  },
+                }}
+              />
+            </Box>
             <Group gap="xs">
               {[0, 30, 50, 70].map((val) => (
                 <Button
@@ -349,19 +395,45 @@ export function FiltersPanel({
             <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
               Show Only
             </Text>
-            <Stack gap={4}>
-              <Checkbox
-                label={<Group gap={6}><IconBookmark size={13} /><Text size="xs">Bookmarked</Text></Group>}
-                checked={filters.bookmarked}
-                onChange={(e) => onFiltersChange({ ...filters, bookmarked: e.currentTarget.checked })}
-                size="xs"
-              />
-              <Checkbox
-                label={<Group gap={6}><IconTag size={13} /><Text size="xs">Tagged</Text></Group>}
-                checked={filters.tagged}
-                onChange={(e) => onFiltersChange({ ...filters, tagged: e.currentTarget.checked })}
-                size="xs"
-              />
+            <Stack gap="sm">
+              {ANNOTATION_ORIGIN_GROUPS.map(({ category, label, color, icon: OriginIcon }) => (
+                <Box
+                  key={category}
+                  pl="xs"
+                  style={{ borderLeft: `2px solid var(--mantine-color-${color}-6)` }}
+                >
+                  <Group gap={6} mb={4}>
+                    <OriginIcon size={13} color={`var(--mantine-color-${color}-4)`} />
+                    <Text size="xs" fw={600} c={`${color}.4`}>{label}</Text>
+                  </Group>
+                  <Stack gap={4}>
+                    <Checkbox
+                      label={<Group gap={6}><IconBookmark size={13} /><Text size="xs">Bookmarked</Text></Group>}
+                      aria-label={`Bookmarked (${label})`}
+                      checked={filters.bookmarkedBy.includes(category)}
+                      onChange={(e) => handleAnnotationFilterChange('bookmarkedBy', category, e.currentTarget.checked)}
+                      color={color}
+                      size="xs"
+                    />
+                    <Checkbox
+                      label={<Group gap={6}><IconTag size={13} /><Text size="xs">Tagged</Text></Group>}
+                      aria-label={`Tagged (${label})`}
+                      checked={filters.taggedBy.includes(category)}
+                      onChange={(e) => handleAnnotationFilterChange('taggedBy', category, e.currentTarget.checked)}
+                      color={color}
+                      size="xs"
+                    />
+                    <Checkbox
+                      label={<Group gap={6}><IconMessageCircle size={13} /><Text size="xs">Commented</Text></Group>}
+                      aria-label={`Commented (${label})`}
+                      checked={filters.commentedBy.includes(category)}
+                      onChange={(e) => handleAnnotationFilterChange('commentedBy', category, e.currentTarget.checked)}
+                      color={color}
+                      size="xs"
+                    />
+                  </Stack>
+                </Box>
+              ))}
             </Stack>
           </Box>
 

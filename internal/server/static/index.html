@@ -876,13 +876,31 @@
 
             <div class="filter-group">
                 <h3>Show Only</h3>
+                <h4 style="margin: 8px 0 4px; color: var(--accent-green);">Human</h4>
                 <label class="filter-item">
-                    <input type="checkbox" x-model="filters.bookmarked" @change="loadEvents()">
-                    <span>⭐ Bookmarked</span>
+                    <input type="checkbox" value="human" x-model="filters.bookmarkedBy" @change="loadEvents()">
+                    <span>Bookmarked</span>
                 </label>
                 <label class="filter-item">
-                    <input type="checkbox" x-model="filters.tagged" @change="loadEvents()">
-                    <span>🏷️ Tagged</span>
+                    <input type="checkbox" value="human" x-model="filters.taggedBy" @change="loadEvents()">
+                    <span>Tagged</span>
+                </label>
+                <label class="filter-item">
+                    <input type="checkbox" value="human" x-model="filters.commentedBy" @change="loadEvents()">
+                    <span>Commented</span>
+                </label>
+                <h4 style="margin: 8px 0 4px; color: var(--accent-blue);">AI</h4>
+                <label class="filter-item">
+                    <input type="checkbox" value="agent" x-model="filters.bookmarkedBy" @change="loadEvents()">
+                    <span>Bookmarked</span>
+                </label>
+                <label class="filter-item">
+                    <input type="checkbox" value="agent" x-model="filters.taggedBy" @change="loadEvents()">
+                    <span>Tagged</span>
+                </label>
+                <label class="filter-item">
+                    <input type="checkbox" value="agent" x-model="filters.commentedBy" @change="loadEvents()">
+                    <span>Commented</span>
                 </label>
             </div>
 
@@ -1084,8 +1102,9 @@
                     from: null,
                     to: null,
                     q: '',
-                    bookmarked: false,
-                    tagged: false
+                    bookmarkedBy: [],
+                    taggedBy: [],
+                    commentedBy: []
                 },
                 selectedTypes: [],
                 allTags: {},
@@ -1288,6 +1307,9 @@
                     if (this.selectedTimeKinds.length > 0) {
                         params.set('time_kinds', this.selectedTimeKinds.join(','));
                     }
+                    if (this.filters.bookmarkedBy.length > 0) params.set('bookmarked_by', this.filters.bookmarkedBy.join(','));
+                    if (this.filters.taggedBy.length > 0) params.set('tagged_by', this.filters.taggedBy.join(','));
+                    if (this.filters.commentedBy.length > 0) params.set('commented_by', this.filters.commentedBy.join(','));
 
                     // Apply global time range filters from settings
                     if (this.uiConfig.timeline_min_date) {
@@ -1641,4 +1663,3 @@
     </script>
 </body>
 </html>
-

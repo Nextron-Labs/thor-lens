@@ -18,6 +18,14 @@ import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 
 type ViewMode = 'timeline' | 'agents';
 
+type TimelineSelectionSnapshot = {
+  from: string | null;
+  to: string | null;
+};
+
+const EMPTY_TIMELINE_SELECTION: TimelineSelectionSnapshot = { from: null, to: null };
+const MAX_TIMELINE_SELECTION_HISTORY = 50;
+
 function formatLocalDateTime(d: Date): string {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -30,6 +38,14 @@ function formatLocalDateTime(d: Date): string {
 
 function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
+  const [dismissedUntimedAlert, setDismissedUntimedAlert] = useState(false);
+  const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
+    entries: TimelineSelectionSnapshot[];
+    index: number;
+  }>({
+    entries: [EMPTY_TIMELINE_SELECTION],
+    index: 0,
+  });
   const {
     meta,
     uiConfig,
@@ -43,6 +59,8 @@ function App() {
     events,
     selectedEvent,
     eventDetail,
+    objectTypeCounts,
+    objectTypeCountsReady,
     allTags,
     allTimeKinds,
     hiddenEventsCount,
@@ -65,13 +83,13 @@ function App() {
     selectNext,
     selectPrev,
     loadEvents,
+    refreshData,
     loadMoreEvents,
     saveSettings,
     addTag,
     removeTag,
     addComment,
     toggleBookmark,
-    resetDateRange,
     setForceIncludeOutliers,
     clearAllTags,
   } = useAppState();
@@ -99,13 +117,70 @@ function App() {
     [setFilters]
   );
 
+  const selectionsEqual = useCallback(
+    (a: TimelineSelectionSnapshot, b: TimelineSelectionSnapshot) =>
+      a.from === b.from && a.to === b.to,
+    []
+  );
+
+  const pushTimelineSelectionHistory = useCallback(
+    (selection: TimelineSelectionSnapshot) => {
+      setTimelineSelectionHistory((previous) => {
+        const current = previous.entries[previous.index] || EMPTY_TIMELINE_SELECTION;
+        if (selectionsEqual(current, selection)) {
+          return previous;
+        }
+
+        const entries = [...previous.entries.slice(0, previous.index + 1), selection];
+        const trimmedEntries = entries.slice(-MAX_TIMELINE_SELECTION_HISTORY);
+
+        return {
+          entries: trimmedEntries,
+          index: trimmedEntries.length - 1,
+        };
+      });
+    },
+    [selectionsEqual]
+  );
+
+  const applyTimelineSelection = useCallback(
+    (selection: TimelineSelectionSnapshot, options: { recordHistory?: boolean } = {}) => {
+      const recordHistory = options.recordHistory ?? true;
+      setFilters((f) => ({ ...f, from: selection.from, to: selection.to }));
+      if (selection.from && selection.to) {
+        setBrushSelection({ from: selection.from, to: selection.to });
+      } else {
+        setBrushSelection(null);
+      }
+      if (recordHistory) {
+        pushTimelineSelectionHistory(selection);
+      }
+    },
+    [setFilters, setBrushSelection, pushTimelineSelectionHistory]
+  );
+
+  const navigateTimelineSelectionHistory = useCallback(
+    (direction: -1 | 1) => {
+      const nextIndex = timelineSelectionHistory.index + direction;
+      if (nextIndex < 0 || nextIndex >= timelineSelectionHistory.entries.length) {
+        return;
+      }
+
+      const selection = timelineSelectionHistory.entries[nextIndex];
+      setTimelineSelectionHistory((previous) => ({ ...previous, index: nextIndex }));
+      applyTimelineSelection(selection, { recordHistory: false });
+    },
+    [timelineSelectionHistory, applyTimelineSelection]
+  );
+
   const showRelatedByLocation = useCallback(
     (parentPath: string) => {
       if (!parentPath) return;
       resetFilters({ search: parentPath });
       setBrushSelection(null);
+      pushTimelineSelectionHistory(EMPTY_TIMELINE_SELECTION);
     },
-    [resetFilters, setBrushSelection]
+    [resetFilters, setBrushSelection, pushTimelineSelectionHistory]
   );
 
   const showRelatedByTime = useCallback(
@@ -121,9 +196,10 @@ function App() {
         from,
         to,
       });
+      pushTimelineSelectionHistory({ from, to });
       setForceIncludeOutliers(true);
     },
-    [resetFilters, setBrushSelection, setForceIncludeOutliers]
+    [resetFilters, setBrushSelection, pushTimelineSelectionHistory, setForceIncludeOutliers]
   );
 
   const showRelatedByElement = useCallback(
@@ -132,9 +208,19 @@ function App() {
       if (!searchValue) return;
       resetFilters({ search: searchValue });
       setBrushSelection(null);
+      pushTimelineSelectionHistory(EMPTY_TIMELINE_SELECTION);
     },
-    [resetFilters, setBrushSelection]
+    [resetFilters, setBrushSelection, pushTimelineSelectionHistory]
   );
+
+  const showUntimedEvents = useCallback(() => {
+    resetFilters({
+      selectedTimeKinds: ['UNTIMED'],
+      timeKindMode: 'include',
+    });
+    setBrushSelection(null);
+    pushTimelineSelectionHistory(EMPTY_TIMELINE_SELECTION);
+  }, [resetFilters, setBrushSelection, pushTimelineSelectionHistory]);
 
   // Show hidden events by adjusting min date
   const showHiddenEvents = useCallback(() => {
@@ -190,33 +276,28 @@ function App() {
 
   const handleDateRangeChange = useCallback(
     (from: string | null, to: string | null) => {
-      setFilters((f) => ({ ...f, from, to }));
-      if (from && to) {
-        setBrushSelection({ from, to });
-      } else {
-        setBrushSelection(null);
-      }
+      applyTimelineSelection({ from, to });
     },
-    [setFilters, setBrushSelection]
+    [applyTimelineSelection]
   );
 
   const handleBrushSelectionChange = useCallback(
     (selection: { from: string; to: string } | null) => {
-      setBrushSelection(selection);
       if (selection) {
-        setFilters((f) => ({ ...f, from: selection.from, to: selection.to }));
+        applyTimelineSelection(selection);
       } else {
-        setFilters((f) => ({ ...f, from: null, to: null }));
+        applyTimelineSelection(EMPTY_TIMELINE_SELECTION);
       }
     },
-    [setBrushSelection, setFilters]
+    [applyTimelineSelection]
   );
 
   // Left panel: Filters
   const leftPanel = (
     <FiltersPanel
       filters={filters}
-      objectTypeCounts={meta?.object_type_counts || {}}
+      objectTypeCounts={objectTypeCounts}
+      objectTypeCountsLoading={!objectTypeCountsReady}
       timeKindCounts={allTimeKinds}
       tagCounts={allTags}
       hostnames={meta?.hostnames || []}
@@ -224,6 +305,8 @@ function App() {
       searchInputRef={searchInputRef}
       onFiltersChange={setFilters}
       onSearch={loadEvents}
+      onRefresh={refreshData}
+      refreshing={loading}
       onRemoveExclusionFilter={removeExclusionFilter}
     />
   );
@@ -286,16 +369,32 @@ function App() {
         </Alert>
       )}
 
-      {meta && (meta.untimed_rows || 0) > 0 && (
+      {meta && (meta.untimed_rows || 0) > 0 && !dismissedUntimedAlert && (
         <Alert
           variant="light"
           color="forensicYellow"
           icon={<IconInfoCircle size={16} />}
           m="xs"
           py="xs"
+          withCloseButton
+          closeButtonLabel="Dismiss untimed events notice"
+          onClose={() => setDismissedUntimedAlert(true)}
         >
-          {meta.untimed_rows} input record(s) had no usable timestamp and were imported as
-          searchable untimed events. Filter Time Kind = UNTIMED to review them.
+          <Group justify="space-between" gap="sm" wrap="nowrap">
+            <span>
+              {meta.untimed_rows} input record(s) had no usable timestamp and were imported as
+              searchable untimed events.
+            </span>
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="forensicYellow"
+              onClick={showUntimedEvents}
+              style={{ flexShrink: 0 }}
+            >
+              Show untimed
+            </Button>
+          </Group>
         </Alert>
       )}
 
@@ -414,7 +513,13 @@ function App() {
         onDateRangeChange={handleDateRangeChange}
         brushSelection={brushSelection}
         onBrushSelectionChange={handleBrushSelectionChange}
-        onReset={resetDateRange}
+        canNavigateSelectionBack={timelineSelectionHistory.index > 0}
+        canNavigateSelectionForward={
+          timelineSelectionHistory.index < timelineSelectionHistory.entries.length - 1
+        }
+        onNavigateSelectionBack={() => navigateTimelineSelectionHistory(-1)}
+        onNavigateSelectionForward={() => navigateTimelineSelectionHistory(1)}
+        onReset={() => applyTimelineSelection(EMPTY_TIMELINE_SELECTION)}
       />
 
       {/* Main content area with resizable panels */}

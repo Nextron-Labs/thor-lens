@@ -226,7 +226,8 @@ export function SettingsModal({
             <Box>
               <Text size="sm" fw={600} mb="xs">Time Range Settings</Text>
               <Text size="xs" c="dimmed" mb="md">
-                Configure which events are visible based on time. Helps filter out old or future-dated events.
+                Configure the timeline range for timestamped evidence. Untimed evidence remains in
+                the default table until you select a From or To date.
               </Text>
             </Box>
 
@@ -235,7 +236,7 @@ export function SettingsModal({
                 Timeline Minimum Date
               </Text>
               <Text size="xs" c="dimmed" mb="xs">
-                Events before this date will be excluded from all views.
+                Timestamped events before this date are excluded from the timeline and default table.
               </Text>
               <DateInput
                 value={minDate}
@@ -254,7 +255,7 @@ export function SettingsModal({
                 Future Days Buffer
               </Text>
               <Text size="xs" c="dimmed" mb="xs">
-                Exclude events more than this many days in the future.
+                Exclude timestamped events more than this many days in the future.
               </Text>
               <NumberInput
                 value={futureDays}

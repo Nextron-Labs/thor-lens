@@ -14,12 +14,72 @@ import {
 } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
 import { getAgentConfig, saveAgentConfig } from '../api/agents';
-import type { AgentConfig } from '../api/types';
+import type { AgentConfig, ProviderConfig } from '../api/types';
 
 interface AgentConfigModalProps {
   opened: boolean;
   onClose: () => void;
   onSave?: () => void;
+}
+
+const defaultProviders: AgentConfig['providers'] = {
+  openai: { enabled: false, model: 'gpt-5.6-terra', api_key: '', base_url: '' },
+  anthropic: { enabled: false, model: 'claude-sonnet-4-6', api_key: '', base_url: '' },
+  openrouter: {
+    enabled: false,
+    model: 'google/gemini-3.5-flash',
+    api_key: '',
+    base_url: 'https://openrouter.ai/api/v1',
+  },
+  ollama: { enabled: false, model: 'gemma4:31b', api_key: '', base_url: 'http://localhost:11434' },
+  gemini: { enabled: false, model: '', api_key: '', base_url: '' },
+};
+
+const ollamaLocalBaseUrl = 'http://localhost:11434';
+const ollamaCloudBaseUrl = 'https://ollama.com/api';
+const ollamaLocalModel = 'gemma4:31b';
+const ollamaCloudModel = 'gemma4:cloud';
+
+function mergeProviderDefaults(provider: ProviderConfig | undefined, defaults: ProviderConfig): ProviderConfig {
+  return {
+    ...defaults,
+    ...provider,
+    model: provider?.model || defaults.model,
+    base_url: provider?.base_url || defaults.base_url,
+    api_key: provider?.api_key || '',
+    cloud: provider?.cloud || false,
+  };
+}
+
+function setOllamaCloud(provider: ProviderConfig, enabled: boolean): ProviderConfig {
+  return {
+    ...provider,
+    cloud: enabled,
+    base_url: enabled ? ollamaCloudBaseUrl : ollamaLocalBaseUrl,
+    model: enabled && (!provider.model || provider.model === ollamaLocalModel)
+      ? ollamaCloudModel
+      : !enabled && (!provider.model || provider.model === ollamaCloudModel)
+        ? ollamaLocalModel
+        : provider.model,
+  };
+}
+
+function normalizeAgentConfig(data: AgentConfig): AgentConfig {
+  const ollama = mergeProviderDefaults(data.providers?.ollama, defaultProviders.ollama);
+  const normalizedOllama = ollama.cloud || ollama.base_url === ollamaCloudBaseUrl
+    ? setOllamaCloud(ollama, true)
+    : setOllamaCloud(ollama, false);
+
+  return {
+    ...data,
+    providers: {
+      openai: mergeProviderDefaults(data.providers?.openai, defaultProviders.openai),
+      anthropic: mergeProviderDefaults(data.providers?.anthropic, defaultProviders.anthropic),
+      openrouter: mergeProviderDefaults(data.providers?.openrouter, defaultProviders.openrouter),
+      ollama: normalizedOllama,
+      gemini: { ...mergeProviderDefaults(data.providers?.gemini, defaultProviders.gemini), enabled: false },
+    },
+  };
 }
 
 export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalProps) {
@@ -39,25 +99,13 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     setError(null);
     try {
       const data = await getAgentConfig();
-      setConfig({
-        ...data,
-        providers: {
-          ...data.providers,
-          anthropic: { ...data.providers.anthropic, enabled: false },
-          gemini: { ...data.providers.gemini, enabled: false },
-        },
-      });
+      setConfig(normalizeAgentConfig(data));
     } catch (err) {
       console.error('Failed to load config:', err);
       setError(err instanceof Error ? err.message : 'Failed to load configuration');
       // If config fails to load, create a default config
       setConfig({
-        providers: {
-          openai: { enabled: false, model: 'gpt-5.6-terra', api_key: '', base_url: '' },
-          anthropic: { enabled: false, model: '', api_key: '', base_url: '' },
-          ollama: { enabled: true, model: 'qwen3.5:9b', api_key: '', base_url: 'http://localhost:11434' },
-          gemini: { enabled: false, model: '', api_key: '', base_url: '' },
-        },
+        providers: defaultProviders,
         default_limits: {
           max_events_per_step: 100,
           max_events_per_expansion: 10,
@@ -83,12 +131,14 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
   const handleSave = async () => {
     if (!config) return;
     setSaving(true);
+    setError(null);
     try {
       await saveAgentConfig(config);
       onSave?.();
       onClose();
     } catch (err) {
       console.error('Failed to save config:', err);
+      setError(err instanceof Error ? err.message : 'Failed to save configuration');
     } finally {
       setSaving(false);
     }
@@ -119,6 +169,11 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       title="Agent Configuration"
       size="xl"
     >
+      {error && (
+        <Alert icon={<IconAlertCircle size={16} />} title="Error" color="red" variant="light" mb="md">
+          {error}
+        </Alert>
+      )}
       <Tabs defaultValue="providers">
         <Tabs.List px="md" pt="sm">
           <Tabs.Tab value="providers">LLM Providers</Tabs.Tab>
@@ -176,9 +231,132 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
               </Stack>
             </Box>
 
+            {/* Anthropic */}
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Text fw={600} mb="xs" size="sm">Anthropic</Text>
+              <Stack gap="xs">
+                <Switch
+                  label="Enable Anthropic"
+                  checked={config.providers.anthropic.enabled}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        anthropic: { ...config.providers.anthropic, enabled: e.currentTarget.checked },
+                      },
+                    })
+                  }
+                />
+                <TextInput
+                  label="API Key"
+                  type="password"
+                  placeholder="Leave blank to keep the stored key"
+                  value={config.providers.anthropic.api_key || ''}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        anthropic: { ...config.providers.anthropic, api_key: e.target.value },
+                      },
+                    })
+                  }
+                />
+                <TextInput
+                  label="Base URL"
+                  placeholder="https://api.anthropic.com"
+                  value={config.providers.anthropic.base_url || ''}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        anthropic: { ...config.providers.anthropic, base_url: e.target.value },
+                      },
+                    })
+                  }
+                />
+                <TextInput
+                  label="Model"
+                  value={config.providers.anthropic.model}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        anthropic: { ...config.providers.anthropic, model: e.target.value },
+                      },
+                    })
+                  }
+                />
+              </Stack>
+            </Box>
+
+            {/* OpenRouter */}
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Text fw={600} mb="xs" size="sm">OpenRouter</Text>
+              <Stack gap="xs">
+                <Switch
+                  label="Enable OpenRouter"
+                  checked={config.providers.openrouter.enabled}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        openrouter: { ...config.providers.openrouter, enabled: e.currentTarget.checked },
+                      },
+                    })
+                  }
+                />
+                <TextInput
+                  label="API Key"
+                  type="password"
+                  placeholder="Leave blank to keep the stored key"
+                  value={config.providers.openrouter.api_key || ''}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        openrouter: { ...config.providers.openrouter, api_key: e.target.value },
+                      },
+                    })
+                  }
+                />
+                <TextInput
+                  label="Base URL"
+                  value={config.providers.openrouter.base_url}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        openrouter: { ...config.providers.openrouter, base_url: e.target.value },
+                      },
+                    })
+                  }
+                />
+                <TextInput
+                  label="Model"
+                  value={config.providers.openrouter.model}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        openrouter: { ...config.providers.openrouter, model: e.target.value },
+                      },
+                    })
+                  }
+                />
+              </Stack>
+            </Box>
+
             {/* Ollama */}
             <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-              <Text fw={600} mb="xs" size="sm">Ollama (Local)</Text>
+              <Text fw={600} mb="xs" size="sm">Ollama</Text>
               <Stack gap="xs">
                 <Switch
                   label="Enable Ollama"
@@ -193,6 +371,36 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                <Switch
+                  label="Use Ollama Cloud"
+                  checked={config.providers.ollama.cloud || false}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      providers: {
+                        ...config.providers,
+                        ollama: setOllamaCloud(config.providers.ollama, e.currentTarget.checked),
+                      },
+                    })
+                  }
+                />
+                {config.providers.ollama.cloud && (
+                  <TextInput
+                    label="API Key"
+                    type="password"
+                    placeholder="Leave blank to keep the stored key"
+                    value={config.providers.ollama.api_key || ''}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        providers: {
+                          ...config.providers,
+                          ollama: { ...config.providers.ollama, api_key: e.target.value },
+                        },
+                      })
+                    }
+                  />
+                )}
                 <TextInput
                   label="Base URL"
                   value={config.providers.ollama.base_url}
