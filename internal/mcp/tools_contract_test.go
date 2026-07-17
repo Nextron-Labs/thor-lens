@@ -17,6 +17,24 @@ const contractAuditTrailLine = `{"id":"file:C:\\Temp\\evil.exe","object":{"type"
 
 const contractThorLogLine = `{"log_version":"2","time":"2026-01-08T14:06:07Z","hostname":"HOST1","level":"Alert","module":"FileCheck","message":"Suspicious file","scanid":"scan-1","score":42,"file":{"path":"C:\\Temp\\evil.exe"}}`
 
+func TestToEventResponsePreservesAnnotationProvenance(t *testing.T) {
+	row := storage.EventRow{
+		EventID:            "1234567890abcdef",
+		Tags:               []string{"suspicious"},
+		TagDetails:         []storage.Tag{{Name: "suspicious", Category: storage.AnnotationCategoryAgent}},
+		Bookmarked:         true,
+		BookmarkCategories: []string{storage.AnnotationCategoryAgent},
+	}
+
+	response := toEventResponse(&row)
+	if len(response.Tags) != 1 || response.Tags[0].Category != storage.AnnotationCategoryAgent {
+		t.Fatalf("tags = %#v, want agent provenance", response.Tags)
+	}
+	if len(response.BookmarkCategories) != 1 || response.BookmarkCategories[0] != storage.AnnotationCategoryAgent {
+		t.Fatalf("bookmark categories = %#v, want agent provenance", response.BookmarkCategories)
+	}
+}
+
 func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 	handler := newContractHandler(t)
 

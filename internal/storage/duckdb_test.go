@@ -193,6 +193,67 @@ func TestUntimedEventsAreSearchableButExcludedFromBuckets(t *testing.T) {
 		t.Fatalf("matched event = %q, want untimed-event", result.Events[0].EventID)
 	}
 
+	defaultView, err := engine.GetEvents(EventsFilter{
+		MinDate:        DefaultMinDate,
+		MaxDate:        "2030-01-01T00:00:00Z",
+		IncludeUntimed: true,
+		Limit:          10,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() default view error = %v", err)
+	}
+	if len(defaultView.Events) != 2 {
+		t.Fatalf("GetEvents() default view returned %d events, want timed and untimed", len(defaultView.Events))
+	}
+	defaultCounts, err := engine.GetFilteredCountsWithFilter(EventsFilter{
+		MinDate:        DefaultMinDate,
+		MaxDate:        "2030-01-01T00:00:00Z",
+		IncludeUntimed: true,
+	})
+	if err != nil {
+		t.Fatalf("GetFilteredCountsWithFilter() default view error = %v", err)
+	}
+	if defaultCounts.ObjectTypes["file"] != 1 || defaultCounts.ObjectTypes["named pipe"] != 1 {
+		t.Fatalf("default object type counts = %#v, want timed and untimed", defaultCounts.ObjectTypes)
+	}
+
+	explicitRange, err := engine.GetEvents(EventsFilter{
+		From:           "1960-01-01T00:00:00Z",
+		To:             "1980-01-01T00:00:00Z",
+		IncludeUntimed: true,
+		Limit:          10,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() explicit range error = %v", err)
+	}
+	if len(explicitRange.Events) != 0 {
+		t.Fatalf("explicit range returned %#v, want no placeholder untimed event", explicitRange.Events)
+	}
+	explicitCounts, err := engine.GetFilteredCountsWithFilter(EventsFilter{
+		From:           "1960-01-01T00:00:00Z",
+		To:             "1980-01-01T00:00:00Z",
+		IncludeUntimed: true,
+	})
+	if err != nil {
+		t.Fatalf("GetFilteredCountsWithFilter() explicit range error = %v", err)
+	}
+	if len(explicitCounts.ObjectTypes) != 0 || len(explicitCounts.TimeKinds) != 0 {
+		t.Fatalf("explicit range counts = %#v, want empty", explicitCounts)
+	}
+
+	untimedCounts, err := engine.GetFilteredCountsWithFilter(EventsFilter{
+		MinDate:        DefaultMinDate,
+		IncludeUntimed: true,
+		TimeKinds:      []string{timeline.UntimedTimeKind},
+		TimeKindMode:   "include",
+	})
+	if err != nil {
+		t.Fatalf("GetFilteredCountsWithFilter() untimed error = %v", err)
+	}
+	if len(untimedCounts.ObjectTypes) != 1 || untimedCounts.ObjectTypes["named pipe"] != 1 {
+		t.Fatalf("untimed object type counts = %#v, want named pipe only", untimedCounts.ObjectTypes)
+	}
+
 	hidden, err := engine.GetEvents(EventsFilter{
 		Search:  "critical-pipe",
 		MinDate: DefaultMinDate,

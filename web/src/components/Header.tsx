@@ -1,6 +1,7 @@
 import { Group, Title, Text, ActionIcon, Badge, Button } from '@mantine/core';
 import { IconSettings, IconRobot } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
+import { APP_VERSION } from '../version';
 
 interface HeaderProps {
   meta: CaseMeta | null;
@@ -31,6 +32,9 @@ export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }:
         <Title order={4} c="forensicBlue.4" fw={600}>
           THOR Lens
         </Title>
+        <Badge variant="outline" size="xs" color="forensicBlue">
+          v{APP_VERSION}
+        </Badge>
       </Group>
 
       <Group gap="md">

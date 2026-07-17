@@ -77,17 +77,22 @@ export async function getBucketsByScore(
 
 // Filtered counts (for sidebar)
 export async function getFilteredCounts(
-  from?: string,
-  to?: string,
-  minDate?: string,
-  maxDate?: string
+	filter: EventsFilter
 ): Promise<FilteredCounts> {
-  const params = new URLSearchParams();
-  if (from) params.set('from', from);
-  if (to) params.set('to', to);
-  if (minDate) params.set('min_date', minDate);
-  if (maxDate) params.set('max_date', maxDate);
-  return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`);
+	const params = new URLSearchParams();
+	if (filter.from) params.set('from', filter.from);
+	if (filter.to) params.set('to', filter.to);
+	if (filter.minDate) params.set('min_date', filter.minDate);
+	if (filter.maxDate) params.set('max_date', filter.maxDate);
+	if (filter.includeUntimed) params.set('include_untimed', 'true');
+	if (filter.bookmarkedBy?.length) params.set('bookmarked_by', filter.bookmarkedBy.join(','));
+	if (filter.taggedBy?.length) params.set('tagged_by', filter.taggedBy.join(','));
+	if (filter.commentedBy?.length) params.set('commented_by', filter.commentedBy.join(','));
+	if (filter.timeKinds?.length) params.set('time_kinds', filter.timeKinds.join(','));
+	if (filter.timeKinds?.length && filter.timeKindMode) {
+		params.set('time_kind_mode', filter.timeKindMode);
+	}
+	return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`);
 }
 
 // Events list
@@ -97,6 +102,7 @@ export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
   if (filter.to) params.set('to', filter.to);
   if (filter.minDate) params.set('min_date', filter.minDate);
   if (filter.maxDate) params.set('max_date', filter.maxDate);
+  if (filter.includeUntimed) params.set('include_untimed', 'true');
   if (filter.objectTypes?.length) {
     params.set('object_types', filter.objectTypes.join(','));
     params.set('object_type_mode', filter.objectTypeMode || 'include');
@@ -112,8 +118,9 @@ export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
     params.set('tags', filter.tags.join(','));
     params.set('tag_logic', filter.tagLogic || 'or');
   }
-  if (filter.bookmarked) params.set('bookmarked', 'true');
-  if (filter.tagged) params.set('tagged', 'true');
+  if (filter.bookmarkedBy?.length) params.set('bookmarked_by', filter.bookmarkedBy.join(','));
+  if (filter.taggedBy?.length) params.set('tagged_by', filter.taggedBy.join(','));
+  if (filter.commentedBy?.length) params.set('commented_by', filter.commentedBy.join(','));
   if (filter.minScore && filter.minScore > 0) params.set('min_score', String(filter.minScore));
   if (filter.hostname) params.set('hostname', filter.hostname);
   if (filter.hostnames?.length) params.set('hostnames', filter.hostnames.join(','));

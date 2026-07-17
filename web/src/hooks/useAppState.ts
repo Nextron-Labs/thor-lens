@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import * as api from '../api/client';
 import type {
   CaseMeta,
@@ -8,6 +8,7 @@ import type {
   TimeBucket,
   ScoreBucket,
   ExclusionFilter,
+  AnnotationCategory,
 } from '../api/types';
 
 export type BucketSizeOption = 'auto' | 'minute' | 'hour' | 'day' | 'week' | 'month';
@@ -29,8 +30,9 @@ export interface Filters {
   timeKindMode: 'include' | 'exclude';
   selectedTags: string[];
   tagLogic: 'or' | 'and';
-  bookmarked: boolean;
-  tagged: boolean;
+  bookmarkedBy: AnnotationCategory[];
+  taggedBy: AnnotationCategory[];
+  commentedBy: AnnotationCategory[];
   minScore: number;
   selectedHostnames: string[];
 }
@@ -72,8 +74,9 @@ export const DEFAULT_FILTERS: Filters = {
   timeKindMode: 'include',
   selectedTags: [],
   tagLogic: 'or',
-  bookmarked: false,
-  tagged: false,
+  bookmarkedBy: [],
+  taggedBy: [],
+  commentedBy: [],
   minScore: 0,
   selectedHostnames: [],
 };
@@ -89,6 +92,8 @@ export function useAppState() {
   const [events, setEvents] = useState<EventSummary[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<EventSummary | null>(null);
   const [eventDetail, setEventDetail] = useState<EventDetail | null>(null);
+  const [objectTypeCounts, setObjectTypeCounts] = useState<Record<string, number>>({});
+  const [objectTypeCountsReady, setObjectTypeCountsReady] = useState(false);
   const [allTags, setAllTags] = useState<Record<string, number>>({});
   const [allTimeKinds, setAllTimeKinds] = useState<Record<string, number>>({});
   const [hiddenEventsCount, setHiddenEventsCount] = useState(0);
@@ -104,6 +109,7 @@ export function useAppState() {
   const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
   const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
   const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
+  const eventListRequestId = useRef(0);
 
   const setBrushSelection = useCallback((selection: BrushSelection | null) => {
     setBrushSelectionState(selection);
@@ -141,15 +147,19 @@ export function useAppState() {
   const includeOutliers = useMemo(() => {
     const hasSearch = filters.search.trim().length > 0;
     const hasTags = filters.selectedTags.length > 0;
-    const hasPinned = filters.bookmarked || filters.tagged;
+    const hasPinned =
+      filters.bookmarkedBy.length > 0 ||
+      filters.taggedBy.length > 0 ||
+      filters.commentedBy.length > 0;
     const hasUntimedFilter =
       filters.timeKindMode === 'include' && filters.selectedTimeKinds.includes('UNTIMED');
     return hasSearch || hasTags || hasPinned || hasUntimedFilter || forceIncludeOutliers;
   }, [
     filters.search,
     filters.selectedTags,
-    filters.bookmarked,
-    filters.tagged,
+    filters.bookmarkedBy,
+    filters.taggedBy,
+    filters.commentedBy,
     filters.timeKindMode,
     filters.selectedTimeKinds,
     forceIncludeOutliers,
@@ -226,21 +236,40 @@ export function useAppState() {
     // When brush selection is active, use it for filtering; otherwise use main filters
     const fromDate = brushSelection?.from || filters.from || undefined;
     const toDate = brushSelection?.to || filters.to || undefined;
+    const includeUntimed = !fromDate && !toDate;
     
     try {
-      const data = await api.getFilteredCounts(
-        fromDate,
-        toDate,
-        effectiveMinDate,
-        effectiveMaxDate
-      );
-      // Use functional update to avoid dependency on meta
-      setMeta(prevMeta => prevMeta ? { ...prevMeta, object_type_counts: data.object_types || {} } : prevMeta);
+      const data = await api.getFilteredCounts({
+			from: fromDate,
+			to: toDate,
+			minDate: effectiveMinDate,
+			maxDate: effectiveMaxDate,
+			includeUntimed,
+			bookmarkedBy: filters.bookmarkedBy,
+			taggedBy: filters.taggedBy,
+			commentedBy: filters.commentedBy,
+			timeKinds: filters.selectedTimeKinds.length > 0 ? filters.selectedTimeKinds : undefined,
+			timeKindMode: filters.timeKindMode,
+      });
+      setObjectTypeCounts(data.object_types || {});
       setAllTimeKinds(data.time_kinds || {});
     } catch (err) {
       console.error('Failed to load filtered counts:', err);
+    } finally {
+      setObjectTypeCountsReady(true);
     }
-  }, [filters.from, filters.to, brushSelection, effectiveMinDate, effectiveMaxDate]);
+	}, [
+		filters.from,
+		filters.to,
+		filters.bookmarkedBy,
+		filters.taggedBy,
+		filters.commentedBy,
+		filters.selectedTimeKinds,
+		filters.timeKindMode,
+		brushSelection,
+		effectiveMinDate,
+		effectiveMaxDate,
+	]);
 
   const PAGE_SIZE = 100;
 
@@ -249,7 +278,10 @@ export function useAppState() {
     // When brush selection is active, use it for filtering; otherwise use main filters
     const fromDate = brushSelection?.from || filters.from || undefined;
     const toDate = brushSelection?.to || filters.to || undefined;
+    const includeUntimed = !fromDate && !toDate;
     
+    const requestId = eventListRequestId.current + 1;
+    eventListRequestId.current = requestId;
     setLoading(true);
     setEventLoadError(null);
     setCurrentOffset(0);
@@ -259,6 +291,7 @@ export function useAppState() {
         to: toDate,
         minDate: effectiveMinDate,
         maxDate: effectiveMaxDate,
+        includeUntimed,
         objectTypes: filters.selectedTypes.length > 0 ? filters.selectedTypes : undefined,
         objectTypeMode: filters.objectTypeMode,
         timeKinds: filters.selectedTimeKinds.length > 0 ? filters.selectedTimeKinds : undefined,
@@ -266,26 +299,31 @@ export function useAppState() {
         search: filters.search || undefined,
         tags: filters.selectedTags.length > 0 ? filters.selectedTags : undefined,
         tagLogic: filters.tagLogic,
-        bookmarked: filters.bookmarked,
-        tagged: filters.tagged,
+        bookmarkedBy: filters.bookmarkedBy,
+        taggedBy: filters.taggedBy,
+        commentedBy: filters.commentedBy,
         minScore: filters.minScore > 0 ? filters.minScore : undefined,
         hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
         limit: PAGE_SIZE,
         offset: 0,
       });
+      if (requestId !== eventListRequestId.current) return;
       const newEvents = data.events || [];
       setEvents(newEvents);
       setHiddenEventsCount(data.hidden_by_time_range || 0);
       setHasMore(newEvents.length >= PAGE_SIZE);
       setCurrentOffset(newEvents.length);
     } catch (err) {
+      if (requestId !== eventListRequestId.current) return;
       console.error('Failed to load events:', err);
       setEvents([]);
       setHiddenEventsCount(0);
       setHasMore(false);
       setEventLoadError(err instanceof Error ? err.message : 'Failed to load events');
     } finally {
-      setLoading(false);
+      if (requestId === eventListRequestId.current) {
+        setLoading(false);
+      }
     }
   }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate]);
 
@@ -296,6 +334,7 @@ export function useAppState() {
     // When brush selection is active, use it for filtering; otherwise use main filters
     const fromDate = brushSelection?.from || filters.from || undefined;
     const toDate = brushSelection?.to || filters.to || undefined;
+    const includeUntimed = !fromDate && !toDate;
     
     setLoadingMore(true);
     setEventLoadError(null);
@@ -305,6 +344,7 @@ export function useAppState() {
         to: toDate,
         minDate: effectiveMinDate,
         maxDate: effectiveMaxDate,
+        includeUntimed,
         objectTypes: filters.selectedTypes.length > 0 ? filters.selectedTypes : undefined,
         objectTypeMode: filters.objectTypeMode,
         timeKinds: filters.selectedTimeKinds.length > 0 ? filters.selectedTimeKinds : undefined,
@@ -312,8 +352,9 @@ export function useAppState() {
         search: filters.search || undefined,
         tags: filters.selectedTags.length > 0 ? filters.selectedTags : undefined,
         tagLogic: filters.tagLogic,
-        bookmarked: filters.bookmarked,
-        tagged: filters.tagged,
+        bookmarkedBy: filters.bookmarkedBy,
+        taggedBy: filters.taggedBy,
+        commentedBy: filters.commentedBy,
         minScore: filters.minScore > 0 ? filters.minScore : undefined,
         hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
         limit: PAGE_SIZE,
@@ -393,8 +434,9 @@ export function useAppState() {
     timeKindMode: filters.timeKindMode,
     selectedTags: filters.selectedTags,
     tagLogic: filters.tagLogic,
-    bookmarked: filters.bookmarked,
-    tagged: filters.tagged,
+    bookmarkedBy: filters.bookmarkedBy,
+    taggedBy: filters.taggedBy,
+    commentedBy: filters.commentedBy,
     minScore: filters.minScore,
     includeOutliers,
     minDate: effectiveMinDate,
@@ -414,6 +456,13 @@ export function useAppState() {
     loadFilteredCounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventFilterKey]);
+
+  useEffect(() => {
+    if (!selectedEvent) return;
+    if (events.some((event) => event.event_id === selectedEvent.event_id)) return;
+    setSelectedEvent(null);
+    setEventDetail(null);
+  }, [events, selectedEvent]);
 
   // Tag operations
   const addTag = useCallback(async (tag: string) => {
@@ -438,7 +487,7 @@ export function useAppState() {
     setFilters((prev) => ({
       ...prev,
       selectedTags: [],
-      tagged: false,
+      taggedBy: [],
     }));
     if (selectedEvent) {
       await loadEventDetail(selectedEvent.event_id);
@@ -474,7 +523,8 @@ export function useAppState() {
   // Bookmark operations
   const toggleBookmark = useCallback(async () => {
     if (!selectedEvent) return;
-    const newState = !eventDetail?.bookmarked;
+    const currentCategories = eventDetail?.bookmark_categories || [];
+    const newState = !currentCategories.includes('human');
     if (newState) {
       await api.setBookmark(selectedEvent.event_id);
     } else {
@@ -484,7 +534,14 @@ export function useAppState() {
     const idx = events.findIndex(e => e.event_id === selectedEvent.event_id);
     if (idx >= 0) {
       const updated = [...events];
-      updated[idx] = { ...updated[idx], bookmarked: newState };
+      const bookmarkCategories = newState
+        ? [...new Set([...currentCategories, 'human' as const])]
+        : currentCategories.filter((category) => category !== 'human');
+      updated[idx] = {
+        ...updated[idx],
+        bookmarked: bookmarkCategories.length > 0,
+        bookmark_categories: bookmarkCategories,
+      };
       setEvents(updated);
     }
     await loadEventDetail(selectedEvent.event_id);
@@ -501,6 +558,18 @@ export function useAppState() {
     setBrushSelection(null);
   }, [setBrushSelection]);
 
+  const refreshData = useCallback(async () => {
+    const tasks: Promise<unknown>[] = [
+      loadEvents(),
+      loadFilteredCounts(),
+      api.getAllTags().then((tags) => setAllTags(tags || {})),
+    ];
+    if (selectedEvent) {
+      tasks.push(loadEventDetail(selectedEvent.event_id));
+    }
+    await Promise.all(tasks);
+  }, [loadEvents, loadFilteredCounts, selectedEvent, loadEventDetail]);
+
   return {
     // Data
     meta,
@@ -510,6 +579,8 @@ export function useAppState() {
     events,
     selectedEvent,
     eventDetail,
+    objectTypeCounts,
+    objectTypeCountsReady,
     allTags,
     allTimeKinds,
     hiddenEventsCount,
@@ -551,6 +622,7 @@ export function useAppState() {
     selectNext,
     selectPrev,
     loadEvents,
+    refreshData,
     loadMoreEvents,
     loadEventDetail,
     saveSettings,

@@ -113,7 +113,7 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 
 	label := mcp.ParseString(request, "label", "")
 
-	err := h.annotations.SetBookmark(eventID, label)
+	err := h.annotations.SetBookmarkWithCategory(eventID, label, storage.AnnotationCategoryAgent)
 	if err != nil {
 		return toolError("Failed to set bookmark", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -132,7 +132,7 @@ func (h *Handler) handleRemoveBookmark(ctx context.Context, request mcp.CallTool
 		return toolError("event_id is required"), nil
 	}
 
-	err := h.annotations.DeleteBookmark(eventID)
+	err := h.annotations.DeleteBookmarkWithCategory(eventID, storage.AnnotationCategoryAgent)
 	if err != nil {
 		return toolError("Failed to remove bookmark", map[string]interface{}{"details": err.Error()}), nil
 	}

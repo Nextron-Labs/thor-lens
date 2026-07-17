@@ -312,8 +312,12 @@ func (e *Engine) parseMission(ctx context.Context) error {
 		e.debugLog("LLM ParseMission failed: %v", err)
 		return fmt.Errorf("LLM failed to parse mission: %w", err)
 	}
+	initialTodoCount := len(plan.InitialTodos)
 	if err := validateMissionPlan(plan); err != nil {
 		return fmt.Errorf("LLM returned an invalid mission plan: %w", err)
+	}
+	if dropped := initialTodoCount - len(plan.InitialTodos); dropped > 0 {
+		e.debugLog("Dropped %d non-executable initial todos from LLM plan", dropped)
 	}
 	e.debugLog("LLM returned plan:")
 	e.debugLog("  Strategy: %s", plan.Strategy)

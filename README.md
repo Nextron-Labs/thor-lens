@@ -169,7 +169,7 @@ Agents use LLMs to:
 ### Key Features
 
 - **Scenario-based workflows** - Define investigation goals in YAML files
-- **LLM providers** - Support for OpenAI and Ollama (local)
+- **LLM providers** - Support for OpenAI, Anthropic, OpenRouter, and Ollama (local)
 - **Real-time monitoring** - Watch agents work in the web UI with live thinking logs
 - **Pattern detection** - Automatically skip repetitive events to avoid noise
 - **Goal-driven** - Agents work towards specific investigation goals and can conclude when objectives are met

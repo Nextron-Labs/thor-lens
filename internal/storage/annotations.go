@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,11 +16,17 @@ type Tag struct {
 	Category string `json:"category"`
 }
 
-// Comment represents a user comment on an event
+const (
+	AnnotationCategoryHuman = "human"
+	AnnotationCategoryAgent = "agent"
+)
+
+// Comment represents a comment on an event
 type Comment struct {
 	ID        int64     `json:"id"`
 	EventID   string    `json:"event_id"`
 	Comment   string    `json:"comment"`
+	Category  string    `json:"category"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -32,9 +39,10 @@ type Selection struct {
 
 // EventAnnotations holds merged annotation data for an event
 type EventAnnotations struct {
-	Tags         []Tag
-	Bookmarked   bool
-	CommentCount int
+	Tags               []Tag
+	Bookmarked         bool
+	BookmarkCategories []string
+	CommentCount       int
 }
 
 // ExclusionFilter represents a pattern to exclude from search results
@@ -73,25 +81,26 @@ func (s *AnnotationsStore) migrate() error {
 		CREATE TABLE IF NOT EXISTS tags (
 			event_id TEXT NOT NULL,
 			tag TEXT NOT NULL,
-			category TEXT DEFAULT 'human',
+			category TEXT NOT NULL DEFAULT 'human',
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (event_id, tag)
 		);
-		
-		CREATE INDEX IF NOT EXISTS idx_tags_category ON tags(category);
 
 		CREATE TABLE IF NOT EXISTS comments (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			event_id TEXT NOT NULL,
 			comment TEXT NOT NULL,
+			category TEXT NOT NULL DEFAULT 'human',
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP
 		);
 		CREATE INDEX IF NOT EXISTS idx_comments_event_id ON comments(event_id);
 
 		CREATE TABLE IF NOT EXISTS bookmarks (
-			event_id TEXT PRIMARY KEY,
+			event_id TEXT NOT NULL,
 			label TEXT,
-			created_at TEXT DEFAULT CURRENT_TIMESTAMP
+			category TEXT NOT NULL DEFAULT 'human',
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (event_id, category)
 		);
 
 		CREATE TABLE IF NOT EXISTS selections (
@@ -129,14 +138,135 @@ func (s *AnnotationsStore) migrate() error {
 		return err
 	}
 
-	// Try to add category column if it doesn't exist (for existing databases)
-	// This will fail if column already exists, which we ignore
+	// Add provenance columns to databases created by older versions.
 	_, _ = s.db.Exec("ALTER TABLE tags ADD COLUMN category TEXT DEFAULT 'human'")
+	_, _ = s.db.Exec("ALTER TABLE comments ADD COLUMN category TEXT DEFAULT 'human'")
+	_, _ = s.db.Exec("ALTER TABLE bookmarks ADD COLUMN category TEXT DEFAULT 'human'")
 
-	// Update existing tags to have 'human' category if they don't have one
 	_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
+	_, _ = s.db.Exec("UPDATE tags SET category = 'agent' WHERE category <> 'human'")
+	_, _ = s.db.Exec("UPDATE comments SET category = 'human' WHERE category IS NULL OR category = ''")
+	_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE comment LIKE '[AI agent] %'")
+	_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE category <> 'human'")
+	_, _ = s.db.Exec("UPDATE bookmarks SET category = 'human' WHERE category IS NULL OR category = ''")
+	_, _ = s.db.Exec("UPDATE bookmarks SET category = 'agent' WHERE category <> 'human'")
+	// Older bookmark rows had no provenance. Agent actions write their bookmark,
+	// comment, and tags together, so recover those rows only when all three
+	// timestamps match within a narrow window.
+	_, _ = s.db.Exec(`
+		UPDATE bookmarks
+		SET category = 'agent'
+		WHERE category = 'human'
+		  AND EXISTS (
+			SELECT 1 FROM comments
+			WHERE comments.event_id = bookmarks.event_id
+			  AND comments.category = 'agent'
+			  AND ABS(strftime('%s', comments.created_at) - strftime('%s', bookmarks.created_at)) <= 10
+		  )
+		  AND EXISTS (
+			SELECT 1 FROM tags
+			WHERE tags.event_id = bookmarks.event_id
+			  AND tags.category = 'agent'
+			  AND ABS(strftime('%s', tags.created_at) - strftime('%s', bookmarks.created_at)) <= 10
+		  )
+	`)
 
-	return nil
+	if err := s.migrateBookmarkPrimaryKey(); err != nil {
+		return err
+	}
+
+	_, err = s.db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_tags_category ON tags(category);
+		CREATE INDEX IF NOT EXISTS idx_comments_category ON comments(category);
+		CREATE INDEX IF NOT EXISTS idx_bookmarks_category ON bookmarks(category);
+	`)
+	return err
+}
+
+// migrateBookmarkPrimaryKey allows one human and one agent bookmark per event.
+func (s *AnnotationsStore) migrateBookmarkPrimaryKey() error {
+	rows, err := s.db.Query("PRAGMA table_info(bookmarks)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	primaryKey := make(map[int]string)
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			return err
+		}
+		if pk > 0 {
+			primaryKey[pk] = name
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if primaryKey[1] == "event_id" && primaryKey[2] == "category" {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	statements := []string{
+		"ALTER TABLE bookmarks RENAME TO bookmarks_legacy",
+		`CREATE TABLE bookmarks (
+			event_id TEXT NOT NULL,
+			label TEXT,
+			category TEXT NOT NULL DEFAULT 'human',
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (event_id, category)
+		)`,
+		`INSERT OR REPLACE INTO bookmarks (event_id, label, category, created_at)
+		 SELECT event_id, label,
+		        CASE WHEN category = 'human' THEN 'human' ELSE 'agent' END,
+		        created_at
+		 FROM bookmarks_legacy`,
+		"DROP TABLE bookmarks_legacy",
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func normalizeAnnotationCategory(category string) (string, error) {
+	category = strings.TrimSpace(category)
+	if category == "" || category == AnnotationCategoryHuman {
+		return AnnotationCategoryHuman, nil
+	}
+	if category == AnnotationCategoryAgent || strings.HasPrefix(category, AnnotationCategoryAgent+":") {
+		return AnnotationCategoryAgent, nil
+	}
+	return "", fmt.Errorf("annotation category must be human or agent")
+}
+
+func parseSQLiteTimestamp(value string) (time.Time, error) {
+	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		return parsed, nil
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+	} {
+		if parsed, err := time.ParseInLocation(layout, value, time.UTC); err == nil {
+			return parsed, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported SQLite timestamp %q", value)
 }
 
 // Tag operations
@@ -179,11 +309,11 @@ func (s *AnnotationsStore) GetTagNames(eventID string) ([]string, error) {
 
 // AddTag adds a tag to an event with optional category
 func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
-	// Default to "human" if category is empty
-	if category == "" {
-		category = "human"
+	category, err := normalizeAnnotationCategory(category)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(
+	_, err = s.db.Exec(
 		"INSERT OR REPLACE INTO tags (event_id, tag, category) VALUES (?, ?, ?)",
 		eventID, tag, category,
 	)
@@ -230,7 +360,7 @@ func (s *AnnotationsStore) DeleteAllTags() error {
 // GetComments returns all comments for an event
 func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
 	rows, err := s.db.Query(
-		"SELECT id, event_id, comment, created_at FROM comments WHERE event_id = ? ORDER BY created_at",
+		"SELECT id, event_id, comment, category, created_at FROM comments WHERE event_id = ? ORDER BY created_at",
 		eventID,
 	)
 	if err != nil {
@@ -242,10 +372,13 @@ func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
 	for rows.Next() {
 		var c Comment
 		var createdAt string
-		if err := rows.Scan(&c.ID, &c.EventID, &c.Comment, &createdAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.EventID, &c.Comment, &c.Category, &createdAt); err != nil {
 			return nil, err
 		}
-		c.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		c.CreatedAt, err = parseSQLiteTimestamp(createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse comment timestamp: %w", err)
+		}
 		comments = append(comments, c)
 	}
 	return comments, rows.Err()
@@ -253,9 +386,18 @@ func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
 
 // AddComment adds a comment to an event
 func (s *AnnotationsStore) AddComment(eventID, comment string) error {
-	_, err := s.db.Exec(
-		"INSERT INTO comments (event_id, comment) VALUES (?, ?)",
-		eventID, comment,
+	return s.AddCommentWithCategory(eventID, comment, AnnotationCategoryHuman)
+}
+
+// AddCommentWithCategory adds a comment with explicit provenance.
+func (s *AnnotationsStore) AddCommentWithCategory(eventID, comment, category string) error {
+	category, err := normalizeAnnotationCategory(category)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
+		eventID, comment, category,
 	)
 	return err
 }
@@ -264,16 +406,35 @@ func (s *AnnotationsStore) AddComment(eventID, comment string) error {
 
 // SetBookmark bookmarks an event
 func (s *AnnotationsStore) SetBookmark(eventID, label string) error {
-	_, err := s.db.Exec(
-		"INSERT OR REPLACE INTO bookmarks (event_id, label) VALUES (?, ?)",
-		eventID, label,
+	return s.SetBookmarkWithCategory(eventID, label, AnnotationCategoryHuman)
+}
+
+// SetBookmarkWithCategory bookmarks an event with explicit provenance.
+func (s *AnnotationsStore) SetBookmarkWithCategory(eventID, label, category string) error {
+	category, err := normalizeAnnotationCategory(category)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
+		 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
+		eventID, label, category,
 	)
 	return err
 }
 
 // DeleteBookmark removes a bookmark
 func (s *AnnotationsStore) DeleteBookmark(eventID string) error {
-	_, err := s.db.Exec("DELETE FROM bookmarks WHERE event_id = ?", eventID)
+	return s.DeleteBookmarkWithCategory(eventID, AnnotationCategoryHuman)
+}
+
+// DeleteBookmarkWithCategory removes a bookmark with the given provenance.
+func (s *AnnotationsStore) DeleteBookmarkWithCategory(eventID, category string) error {
+	category, err := normalizeAnnotationCategory(category)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("DELETE FROM bookmarks WHERE event_id = ? AND category = ?", eventID, category)
 	return err
 }
 
@@ -304,6 +465,21 @@ func (s *AnnotationsStore) GetEventAnnotations(eventID string) (*EventAnnotation
 		return nil, err
 	}
 	annotations.Bookmarked = bookmarked
+	bookmarkRows, err := s.db.Query("SELECT category FROM bookmarks WHERE event_id = ? ORDER BY category", eventID)
+	if err != nil {
+		return nil, err
+	}
+	for bookmarkRows.Next() {
+		var category string
+		if err := bookmarkRows.Scan(&category); err != nil {
+			bookmarkRows.Close()
+			return nil, err
+		}
+		annotations.BookmarkCategories = append(annotations.BookmarkCategories, category)
+	}
+	if err := bookmarkRows.Close(); err != nil {
+		return nil, err
+	}
 
 	// Count comments
 	var count int
@@ -364,17 +540,19 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 			return nil, err
 		}
 
-		bookmarkRows, err := s.db.Query("SELECT event_id FROM bookmarks WHERE event_id IN ("+placeholders+")", args...)
+		bookmarkRows, err := s.db.Query("SELECT event_id, category FROM bookmarks WHERE event_id IN ("+placeholders+")", args...)
 		if err != nil {
 			return nil, err
 		}
 		for bookmarkRows.Next() {
 			var eventID string
-			if err := bookmarkRows.Scan(&eventID); err != nil {
+			var category string
+			if err := bookmarkRows.Scan(&eventID, &category); err != nil {
 				bookmarkRows.Close()
 				return nil, err
 			}
 			result[eventID].Bookmarked = true
+			result[eventID].BookmarkCategories = append(result[eventID].BookmarkCategories, category)
 		}
 		if err := bookmarkRows.Close(); err != nil {
 			return nil, err
@@ -423,7 +601,10 @@ func (s *AnnotationsStore) ListSelections() ([]Selection, error) {
 		if err := rows.Scan(&sel.ID, &sel.Name, &createdAt); err != nil {
 			return nil, err
 		}
-		sel.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		sel.CreatedAt, err = parseSQLiteTimestamp(createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse selection timestamp: %w", err)
+		}
 		selections = append(selections, sel)
 	}
 	return selections, rows.Err()
@@ -542,9 +723,28 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 	return eventIDs, rows.Err()
 }
 
-// GetBookmarkedEventIDs returns all bookmarked event IDs
-func (s *AnnotationsStore) GetBookmarkedEventIDs() ([]string, error) {
-	rows, err := s.db.Query("SELECT event_id FROM bookmarks")
+func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categories []string) ([]string, error) {
+	query := "SELECT DISTINCT event_id FROM " + table
+	args := make([]interface{}, 0, len(categories))
+	if len(categories) > 0 {
+		placeholders := make([]string, 0, len(categories))
+		seen := make(map[string]bool, len(categories))
+		for _, category := range categories {
+			normalized, err := normalizeAnnotationCategory(category)
+			if err != nil {
+				return nil, err
+			}
+			if seen[normalized] {
+				continue
+			}
+			seen[normalized] = true
+			placeholders = append(placeholders, "?")
+			args = append(args, normalized)
+		}
+		query += " WHERE category IN (" + strings.Join(placeholders, ",") + ")"
+	}
+
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -561,23 +761,34 @@ func (s *AnnotationsStore) GetBookmarkedEventIDs() ([]string, error) {
 	return eventIDs, rows.Err()
 }
 
-// GetTaggedEventIDs returns all event IDs that have at least one tag
-func (s *AnnotationsStore) GetTaggedEventIDs() ([]string, error) {
-	rows, err := s.db.Query("SELECT DISTINCT event_id FROM tags")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+// GetBookmarkedEventIDs returns all bookmarked event IDs.
+func (s *AnnotationsStore) GetBookmarkedEventIDs() ([]string, error) {
+	return s.GetBookmarkedEventIDsByCategories(nil)
+}
 
-	var eventIDs []string
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return nil, err
-		}
-		eventIDs = append(eventIDs, eventID)
-	}
-	return eventIDs, rows.Err()
+// GetBookmarkedEventIDsByCategories returns bookmarked event IDs matching either category.
+func (s *AnnotationsStore) GetBookmarkedEventIDsByCategories(categories []string) ([]string, error) {
+	return s.getEventIDsByAnnotationCategories("bookmarks", categories)
+}
+
+// GetTaggedEventIDs returns all event IDs that have at least one tag.
+func (s *AnnotationsStore) GetTaggedEventIDs() ([]string, error) {
+	return s.GetTaggedEventIDsByCategories(nil)
+}
+
+// GetTaggedEventIDsByCategories returns tagged event IDs matching either category.
+func (s *AnnotationsStore) GetTaggedEventIDsByCategories(categories []string) ([]string, error) {
+	return s.getEventIDsByAnnotationCategories("tags", categories)
+}
+
+// GetCommentedEventIDs returns all event IDs that have at least one comment.
+func (s *AnnotationsStore) GetCommentedEventIDs() ([]string, error) {
+	return s.GetCommentedEventIDsByCategories(nil)
+}
+
+// GetCommentedEventIDsByCategories returns commented event IDs matching either category.
+func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string) ([]string, error) {
+	return s.getEventIDsByAnnotationCategories("comments", categories)
 }
 
 // Exclusion filter operations
@@ -599,7 +810,10 @@ func (s *AnnotationsStore) GetExclusionFilters() ([]ExclusionFilter, error) {
 		if err := rows.Scan(&f.ID, &f.Pattern, &f.FilterType, &createdAt); err != nil {
 			return nil, err
 		}
-		f.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		f.CreatedAt, err = parseSQLiteTimestamp(createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse exclusion filter timestamp: %w", err)
+		}
 		filters = append(filters, f)
 	}
 	return filters, rows.Err()

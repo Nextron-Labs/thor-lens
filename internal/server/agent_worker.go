@@ -238,14 +238,41 @@ func (w *AgentWorker) getLLMProviderConfig() (llm.Provider, llm.ProviderConfig, 
 		}, nil
 	}
 
-	if w.config.Providers.Ollama.Enabled {
-		return llm.ProviderOllama, llm.ProviderConfig{
-			Model:   w.config.Providers.Ollama.Model,
-			BaseURL: w.config.Providers.Ollama.BaseURL,
+	if w.config.Providers.Anthropic.Enabled {
+		if w.config.Providers.Anthropic.APIKey == "" {
+			return "", llm.ProviderConfig{}, fmt.Errorf("Anthropic is enabled but no API key is configured")
+		}
+		return llm.ProviderAnthropic, llm.ProviderConfig{
+			APIKey:  w.config.Providers.Anthropic.APIKey,
+			Model:   w.config.Providers.Anthropic.Model,
+			BaseURL: w.config.Providers.Anthropic.BaseURL,
 		}, nil
 	}
-	if w.config.Providers.Anthropic.Enabled || w.config.Providers.Gemini.Enabled {
-		return "", llm.ProviderConfig{}, fmt.Errorf("the configured LLM provider is not implemented; configure OpenAI or Ollama")
+
+	if w.config.Providers.OpenRouter.Enabled {
+		if w.config.Providers.OpenRouter.APIKey == "" {
+			return "", llm.ProviderConfig{}, fmt.Errorf("OpenRouter is enabled but no API key is configured")
+		}
+		return llm.ProviderOpenRouter, llm.ProviderConfig{
+			APIKey:  w.config.Providers.OpenRouter.APIKey,
+			Model:   w.config.Providers.OpenRouter.Model,
+			BaseURL: w.config.Providers.OpenRouter.BaseURL,
+		}, nil
+	}
+
+	if w.config.Providers.Ollama.Enabled {
+		if w.config.Providers.Ollama.Cloud && w.config.Providers.Ollama.APIKey == "" {
+			return "", llm.ProviderConfig{}, fmt.Errorf("Ollama Cloud is enabled but no API key is configured")
+		}
+		return llm.ProviderOllama, llm.ProviderConfig{
+			APIKey:  w.config.Providers.Ollama.APIKey,
+			Model:   w.config.Providers.Ollama.Model,
+			BaseURL: w.config.Providers.Ollama.BaseURL,
+			Cloud:   w.config.Providers.Ollama.Cloud,
+		}, nil
+	}
+	if w.config.Providers.Gemini.Enabled {
+		return "", llm.ProviderConfig{}, fmt.Errorf("Gemini provider is not implemented; configure OpenAI, Anthropic, OpenRouter, or Ollama")
 	}
 	return "", llm.ProviderConfig{}, fmt.Errorf("no supported LLM provider is enabled")
 }

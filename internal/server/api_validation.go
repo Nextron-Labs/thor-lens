@@ -68,6 +68,27 @@ func parseBoolQuery(r *http.Request, name string) (bool, error) {
 	return raw[0] == "true", nil
 }
 
+func parseAnnotationCategoriesQuery(r *http.Request, name string) ([]string, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return nil, nil
+	}
+
+	categories := make([]string, 0, 2)
+	seen := make(map[string]bool, 2)
+	for _, category := range strings.Split(raw, ",") {
+		category = strings.TrimSpace(category)
+		if category != "human" && category != "agent" {
+			return nil, fmt.Errorf("%s must contain only human or agent", name)
+		}
+		if !seen[category] {
+			seen[category] = true
+			categories = append(categories, category)
+		}
+	}
+	return categories, nil
+}
+
 func validateEnum(value, name string, allowed ...string) error {
 	if value == "" {
 		return nil

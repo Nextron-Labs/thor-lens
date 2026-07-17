@@ -95,7 +95,8 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	debug("Config loaded - OpenAI enabled: %v, Model: %s", cfg.Providers.OpenAI.Enabled, cfg.Providers.OpenAI.Model)
 
 	// Check LLM config
-	if !cfg.Providers.OpenAI.Enabled && !cfg.Providers.Anthropic.Enabled && !cfg.Providers.Ollama.Enabled {
+	if !cfg.Providers.OpenAI.Enabled && !cfg.Providers.Anthropic.Enabled &&
+		!cfg.Providers.OpenRouter.Enabled && !cfg.Providers.Ollama.Enabled {
 		fmt.Println("⚠️  WARNING: No LLM provider enabled!")
 		fmt.Println("   Configure an LLM in config/agent_config.yaml or ~/.thorlens-agents/config.yaml")
 		fmt.Println()
@@ -186,17 +187,55 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			BaseURL: cfg.Providers.OpenAI.BaseURL,
 		}
 		debug("Using OpenAI provider, model: %s", llmConfig.Model)
+	} else if cfg.Providers.Anthropic.Enabled {
+		if cfg.Providers.Anthropic.APIKey == "" {
+			return fmt.Errorf("Anthropic is enabled but no API key is configured")
+		}
+		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
+			return fmt.Errorf("Anthropic requires explicit cloud approval; rerun with --allow-cloud")
+		}
+		llmProvider = llm.ProviderAnthropic
+		llmConfig = llm.ProviderConfig{
+			APIKey:  cfg.Providers.Anthropic.APIKey,
+			Model:   cfg.Providers.Anthropic.Model,
+			BaseURL: cfg.Providers.Anthropic.BaseURL,
+		}
+		debug("Using Anthropic provider, model: %s", llmConfig.Model)
+	} else if cfg.Providers.OpenRouter.Enabled {
+		if cfg.Providers.OpenRouter.APIKey == "" {
+			return fmt.Errorf("OpenRouter is enabled but no API key is configured")
+		}
+		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
+			return fmt.Errorf("OpenRouter requires explicit cloud approval; rerun with --allow-cloud")
+		}
+		llmProvider = llm.ProviderOpenRouter
+		llmConfig = llm.ProviderConfig{
+			APIKey:  cfg.Providers.OpenRouter.APIKey,
+			Model:   cfg.Providers.OpenRouter.Model,
+			BaseURL: cfg.Providers.OpenRouter.BaseURL,
+		}
+		debug("Using OpenRouter provider, model: %s", llmConfig.Model)
 	} else if cfg.Providers.Ollama.Enabled {
+		if cfg.Providers.Ollama.Cloud {
+			if cfg.Providers.Ollama.APIKey == "" {
+				return fmt.Errorf("Ollama Cloud is enabled but no API key is configured")
+			}
+			if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
+				return fmt.Errorf("Ollama Cloud requires explicit cloud approval; rerun with --allow-cloud")
+			}
+		}
 		llmProvider = llm.ProviderOllama
 		llmConfig = llm.ProviderConfig{
+			APIKey:  cfg.Providers.Ollama.APIKey,
 			BaseURL: cfg.Providers.Ollama.BaseURL,
 			Model:   cfg.Providers.Ollama.Model,
+			Cloud:   cfg.Providers.Ollama.Cloud,
 		}
 		debug("Using Ollama provider, model: %s", llmConfig.Model)
-	} else if cfg.Providers.Anthropic.Enabled || cfg.Providers.Gemini.Enabled {
-		return fmt.Errorf("the configured LLM provider is not implemented; configure OpenAI or Ollama")
+	} else if cfg.Providers.Gemini.Enabled {
+		return fmt.Errorf("Gemini provider is not implemented; configure OpenAI, Anthropic, OpenRouter, or Ollama")
 	} else {
-		return fmt.Errorf("no LLM provider configured; configure OpenAI or Ollama")
+		return fmt.Errorf("no LLM provider configured; configure OpenAI, Anthropic, OpenRouter, or Ollama")
 	}
 
 	// Parse limits from scenario

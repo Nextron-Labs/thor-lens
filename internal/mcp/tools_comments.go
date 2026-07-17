@@ -66,7 +66,7 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 		return errResult, nil
 	}
 
-	err := h.annotations.AddComment(eventID, comment)
+	err := h.annotations.AddCommentWithCategory(eventID, comment, storage.AnnotationCategoryAgent)
 	if err != nil {
 		return toolError("Failed to add comment", map[string]interface{}{"details": err.Error()}), nil
 	}

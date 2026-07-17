@@ -114,6 +114,8 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
 			return
 		}
+	} else {
+		agentconfig.ApplyDefaults(agentConfig)
 	}
 
 	// Use background context since the agent runs asynchronously after HTTP response
@@ -169,6 +171,8 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
 			return
 		}
+	} else {
+		agentconfig.ApplyDefaults(agentConfig)
 	}
 
 	// Use background context since agents run asynchronously after HTTP response
@@ -379,6 +383,7 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 	redacted := *cfg
 	redacted.Providers.OpenAI.APIKey = ""
 	redacted.Providers.Anthropic.APIKey = ""
+	redacted.Providers.OpenRouter.APIKey = ""
 	redacted.Providers.Gemini.APIKey = ""
 	redacted.Providers.Ollama.APIKey = ""
 	writeJSON(w, &redacted)
@@ -407,8 +412,14 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 	if cfg.Providers.Anthropic.APIKey == "" {
 		cfg.Providers.Anthropic.APIKey = existing.Providers.Anthropic.APIKey
 	}
+	if cfg.Providers.OpenRouter.APIKey == "" {
+		cfg.Providers.OpenRouter.APIKey = existing.Providers.OpenRouter.APIKey
+	}
 	if cfg.Providers.Gemini.APIKey == "" {
 		cfg.Providers.Gemini.APIKey = existing.Providers.Gemini.APIKey
+	}
+	if cfg.Providers.Ollama.APIKey == "" {
+		cfg.Providers.Ollama.APIKey = existing.Providers.Ollama.APIKey
 	}
 
 	if err := h.agentService.SaveConfig(&cfg); err != nil {

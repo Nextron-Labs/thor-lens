@@ -133,4 +133,5 @@ type ProviderConfig struct {
 	Model     string `json:"model" yaml:"model"`
 	BaseURL   string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty" yaml:"max_tokens,omitempty"`
+	Cloud     bool   `json:"cloud,omitempty" yaml:"cloud,omitempty"`
 }

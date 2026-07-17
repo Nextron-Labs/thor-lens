@@ -124,14 +124,99 @@ func (h *APIHandler) HandleHostnameCounts(w http.ResponseWriter, r *http.Request
 	writeJSON(w, counts)
 }
 
-// HandleFilteredCounts returns object type and time kind counts filtered by time range
+// HandleFilteredCounts returns object type and time kind counts for the active filter context.
 func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request) {
 	from := r.URL.Query().Get("from")
 	to := r.URL.Query().Get("to")
 	minDate := r.URL.Query().Get("min_date")
 	maxDate := r.URL.Query().Get("max_date")
+	includeUntimed, err := parseBoolQuery(r, "include_untimed")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	result, err := h.query.GetFilteredCounts(from, to, minDate, maxDate)
+	if err := validateRangeQuery("from", from, "to", to); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateRangeQuery("min_date", minDate, "max_date", maxDate); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	bookmarkedBy, err := parseAnnotationCategoriesQuery(r, "bookmarked_by")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	taggedBy, err := parseAnnotationCategoriesQuery(r, "tagged_by")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	commentedBy, err := parseAnnotationCategoriesQuery(r, "commented_by")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	timeKindsStr := r.URL.Query().Get("time_kinds")
+	timeKindMode := r.URL.Query().Get("time_kind_mode")
+	var timeKinds []string
+	if timeKindsStr != "" {
+		timeKinds = splitTrimmed(timeKindsStr, ",")
+	}
+	if timeKindMode == "" {
+		timeKindMode = "include"
+	}
+	if err := validateEnum(timeKindMode, "time_kind_mode", "include", "exclude"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var eventIDs []string
+	hasAnnotationFilter := false
+	for _, filter := range []struct {
+		categories []string
+		load       func([]string) ([]string, error)
+	}{
+		{bookmarkedBy, h.annotations.GetBookmarkedEventIDsByCategories},
+		{taggedBy, h.annotations.GetTaggedEventIDsByCategories},
+		{commentedBy, h.annotations.GetCommentedEventIDsByCategories},
+	} {
+		if len(filter.categories) == 0 {
+			continue
+		}
+		filteredIDs, err := filter.load(filter.categories)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to apply annotation filter")
+			return
+		}
+		if hasAnnotationFilter {
+			eventIDs = intersectSlices(eventIDs, filteredIDs)
+		} else {
+			eventIDs = filteredIDs
+			hasAnnotationFilter = true
+		}
+	}
+	if hasAnnotationFilter && len(eventIDs) == 0 {
+		writeJSON(w, &storage.FilteredCountsResult{
+			ObjectTypes: map[string]int64{},
+			TimeKinds:   map[string]int64{},
+		})
+		return
+	}
+
+	result, err := h.query.GetFilteredCountsWithFilter(storage.EventsFilter{
+		From:           from,
+		To:             to,
+		MinDate:        minDate,
+		MaxDate:        maxDate,
+		IncludeUntimed: includeUntimed,
+		EventIDs:       eventIDs,
+		TimeKinds:      timeKinds,
+		TimeKindMode:   timeKindMode,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -216,6 +301,11 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	tagLogic := r.URL.Query().Get("tag_logic")
 	hostname := r.URL.Query().Get("hostname")
 	hostnamesStr := r.URL.Query().Get("hostnames")
+	includeUntimed, err := parseBoolQuery(r, "include_untimed")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	if objectType != "" && objectTypesStr != "" {
 		writeError(w, http.StatusBadRequest, "object_type and object_types cannot be combined")
@@ -318,6 +408,26 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	commentedOnly, err := parseBoolQuery(r, "commented")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	bookmarkedBy, err := parseAnnotationCategoriesQuery(r, "bookmarked_by")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	taggedBy, err := parseAnnotationCategoriesQuery(r, "tagged_by")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	commentedBy, err := parseAnnotationCategoriesQuery(r, "commented_by")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Build list of event IDs to filter by (from tags/bookmarks)
 	var eventIDFilter []string
@@ -336,38 +446,65 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Filter by bookmarked
-	if bookmarkedOnly {
-		bookmarkedIDs, err := h.annotations.GetBookmarkedEventIDs()
+	if bookmarkedOnly || len(bookmarkedBy) > 0 {
+		var bookmarkedIDs []string
+		if len(bookmarkedBy) > 0 {
+			bookmarkedIDs, err = h.annotations.GetBookmarkedEventIDsByCategories(bookmarkedBy)
+		} else {
+			bookmarkedIDs, err = h.annotations.GetBookmarkedEventIDs()
+		}
 		if err != nil {
 			log.Error().Err(err).Msg("Failed to get bookmarked event IDs")
 			writeError(w, http.StatusInternalServerError, "Failed to apply bookmark filter")
 			return
+		}
+		if needsEventIDFilter {
+			eventIDFilter = intersectSlices(eventIDFilter, bookmarkedIDs)
 		} else {
-			if needsEventIDFilter {
-				// Intersect with existing filter
-				eventIDFilter = intersectSlices(eventIDFilter, bookmarkedIDs)
-			} else {
-				eventIDFilter = bookmarkedIDs
-				needsEventIDFilter = true
-			}
+			eventIDFilter = bookmarkedIDs
+			needsEventIDFilter = true
 		}
 	}
 
 	// Filter by tagged (any tag)
-	if taggedOnly && len(tags) == 0 {
-		taggedIDs, err := h.annotations.GetTaggedEventIDs()
+	if (taggedOnly && len(tags) == 0) || len(taggedBy) > 0 {
+		var taggedIDs []string
+		if len(taggedBy) > 0 {
+			taggedIDs, err = h.annotations.GetTaggedEventIDsByCategories(taggedBy)
+		} else {
+			taggedIDs, err = h.annotations.GetTaggedEventIDs()
+		}
 		if err != nil {
 			log.Error().Err(err).Msg("Failed to get tagged event IDs")
 			writeError(w, http.StatusInternalServerError, "Failed to apply tagged filter")
 			return
+		}
+		if needsEventIDFilter {
+			eventIDFilter = intersectSlices(eventIDFilter, taggedIDs)
 		} else {
-			if needsEventIDFilter {
-				// Intersect with existing filter
-				eventIDFilter = intersectSlices(eventIDFilter, taggedIDs)
-			} else {
-				eventIDFilter = taggedIDs
-				needsEventIDFilter = true
-			}
+			eventIDFilter = taggedIDs
+			needsEventIDFilter = true
+		}
+	}
+
+	// Filter by commented
+	if commentedOnly || len(commentedBy) > 0 {
+		var commentedIDs []string
+		if len(commentedBy) > 0 {
+			commentedIDs, err = h.annotations.GetCommentedEventIDsByCategories(commentedBy)
+		} else {
+			commentedIDs, err = h.annotations.GetCommentedEventIDs()
+		}
+		if err != nil {
+			log.Error().Err(err).Msg("Failed to get commented event IDs")
+			writeError(w, http.StatusInternalServerError, "Failed to apply commented filter")
+			return
+		}
+		if needsEventIDFilter {
+			eventIDFilter = intersectSlices(eventIDFilter, commentedIDs)
+		} else {
+			eventIDFilter = commentedIDs
+			needsEventIDFilter = true
 		}
 	}
 
@@ -393,6 +530,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		To:                to,
 		MinDate:           minDate,
 		MaxDate:           maxDate,
+		IncludeUntimed:    includeUntimed,
 		ObjectType:        objectType,
 		ObjectTypes:       objectTypes,
 		ObjectTypeMode:    objectTypeMode,
@@ -432,6 +570,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		result.Events[i].Tags = tagNames
 		result.Events[i].Bookmarked = annotations.Bookmarked
+		result.Events[i].BookmarkCategories = annotations.BookmarkCategories
 		result.Events[i].CommentCount = annotations.CommentCount
 	}
 
@@ -481,6 +620,7 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	event.Tags = tagNames
 	event.Bookmarked = annotations.Bookmarked
+	event.BookmarkCategories = annotations.BookmarkCategories
 	event.Comments, err = h.annotations.GetComments(eventID)
 	if err != nil {
 		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event comments")

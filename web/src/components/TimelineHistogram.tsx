@@ -1,7 +1,7 @@
 import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
-import { Box, Group, Button, Tooltip, Text, Stack, Select, SegmentedControl } from '@mantine/core';
+import { ActionIcon, Box, Group, Button, Tooltip, Text, Stack, Select, SegmentedControl } from '@mantine/core';
 import { DateTimePicker } from '@mantine/dates';
-import { IconRefresh, IconFlame, IconChartBar, IconX } from '@tabler/icons-react';
+import { IconArrowLeft, IconArrowRight, IconRefresh, IconFlame, IconChartBar, IconX } from '@tabler/icons-react';
 import type { TimeBucket, ScoreBucket } from '../api/types';
 import type { BucketSizeOption, HistogramMode, BrushSelection } from '../hooks/useAppState';
 import { getObjectTypeColor } from '../theme';
@@ -19,18 +19,19 @@ interface TimelineHistogramProps {
   onDateRangeChange: (from: string | null, to: string | null) => void;
   brushSelection: BrushSelection | null;
   onBrushSelectionChange: (selection: BrushSelection | null) => void;
+  canNavigateSelectionBack: boolean;
+  canNavigateSelectionForward: boolean;
+  onNavigateSelectionBack: () => void;
+  onNavigateSelectionForward: () => void;
   onReset: () => void;
 }
 
-// Get color for score value
-// INFO (< 40) = green, NOTICE (40-59) = blue
-function getScoreBarColor(score: number, maxScore: number): string {
-  const intensity = score / maxScore;
-  // Use absolute score thresholds for consistency with other components
-  if (score < 40) return 'var(--mantine-color-forensicGreen-5)';  // INFO level
-  if (score < 60) return 'var(--mantine-color-forensicBlue-5)';   // NOTICE level
-  if (intensity < 0.7) return 'var(--mantine-color-forensicYellow-5)';
-  if (intensity < 0.85) return 'var(--mantine-color-forensicYellow-7)';
+function getSeverityBarColor(score: number): string {
+  if (score <= 0) return 'var(--mantine-color-dark-3)';
+  if (score < 40) return 'var(--mantine-color-forensicGreen-5)';
+  if (score < 60) return 'var(--mantine-color-forensicBlue-5)';
+  if (score < 70) return 'var(--mantine-color-forensicYellow-5)';
+  if (score < 85) return 'var(--mantine-color-forensicYellow-7)';
   return 'var(--mantine-color-forensicRed-5)';
 }
 
@@ -73,6 +74,20 @@ function formatLocalDateTime(d: Date): string {
   return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
 }
 
+function normalizeTimelineDateTime(value: string): string {
+  const trimmed = value.trim().replace(' ', 'T');
+  return trimmed.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').slice(0, 19);
+}
+
+function parseTimelineDateTime(value: string): Date {
+  return new Date(normalizeTimelineDateTime(value));
+}
+
+function getLogScaledHeightPercent(value: number, maxValue: number): number {
+  if (value <= 0 || maxValue <= 0) return 0;
+  return (Math.log1p(value) / Math.log1p(maxValue)) * 100;
+}
+
 function CountBucketTooltip({ bucket, bucketSize }: { bucket: TimeBucket; bucketSize: string }) {
   const typeCounts = Object.entries(bucket.type_counts || {})
     .sort(([, left], [, right]) => right - left);
@@ -87,6 +102,12 @@ function CountBucketTooltip({ bucket, bucketSize }: { bucket: TimeBucket; bucket
       <Text size="xs" c="gray.3">
         {bucket.total.toLocaleString()} event{bucket.total === 1 ? '' : 's'}
       </Text>
+      <Group gap="md" justify="space-between" wrap="nowrap">
+        <Text size="xs" c="gray.3">Highest score</Text>
+        <Text size="xs" c="gray.1" ff="monospace">
+          {Math.round(bucket.max_score || 0)}
+        </Text>
+      </Group>
       {visibleTypes.map(([type, count]) => (
         <Group key={type} gap="xs" justify="space-between" wrap="nowrap">
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
@@ -130,6 +151,12 @@ function ScoreBucketTooltip({ bucket, bucketSize }: { bucket: ScoreBucket; bucke
         </Text>
       </Group>
       <Group gap="md" justify="space-between" wrap="nowrap">
+        <Text size="xs" c="gray.3">Score sum</Text>
+        <Text size="xs" c="gray.1" ff="monospace">
+          {Math.round(bucket.sum_score).toLocaleString()}
+        </Text>
+      </Group>
+      <Group gap="md" justify="space-between" wrap="nowrap">
         <Text size="xs" c="gray.3">Highest score</Text>
         <Text size="xs" c="gray.1" ff="monospace">
           {Math.round(bucket.max_score)}
@@ -155,9 +182,13 @@ export function TimelineHistogram({
   onDateRangeChange,
   brushSelection,
   onBrushSelectionChange,
+  canNavigateSelectionBack,
+  canNavigateSelectionForward,
+  onNavigateSelectionBack,
+  onNavigateSelectionForward,
   onReset,
 }: TimelineHistogramProps) {
-  const [histogramHeight, setHistogramHeight] = useState(60);
+  const [histogramHeight, setHistogramHeight] = useState(120);
   const [isResizing, setIsResizing] = useState(false);
   const [containerWidth, setContainerWidth] = useState(800);
   const histogramContainerRef = useRef<HTMLDivElement>(null);
@@ -187,21 +218,16 @@ export function TimelineHistogram({
     [buckets]
   );
 
-  const maxScore = useMemo(
-    () => Math.max(...scoreBuckets.map(b => b.max_score || 0), 1),
-    [scoreBuckets]
-  );
-
-  const maxScoreBucketCount = useMemo(
-    () => Math.max(...scoreBuckets.map(b => b.count || 0), 1),
+  const maxScoreSum = useMemo(
+    () => Math.max(...scoreBuckets.map(b => b.sum_score || 0), 1),
     [scoreBuckets]
   );
 
   // Current buckets and bar count based on mode
   const currentBuckets = histogramMode === 'count' ? buckets : scoreBuckets;
 
-  const fromDate = useMemo(() => (from ? new Date(from) : null), [from]);
-  const toDate = useMemo(() => (to ? new Date(to) : null), [to]);
+  const fromDate = useMemo(() => (from ? parseTimelineDateTime(from) : null), [from]);
+  const toDate = useMemo(() => (to ? parseTimelineDateTime(to) : null), [to]);
 
   const handleFromChange = (date: Date | null) => {
     const newFrom = date ? formatLocalDateTime(date) : null;
@@ -288,7 +314,7 @@ export function TimelineHistogram({
 
   // Get bucket end time based on bucket size
   const getBucketEndTime = useCallback((bucketTime: string): string => {
-    const date = new Date(bucketTime);
+    const date = parseTimelineDateTime(bucketTime);
     switch (bucketSize) {
       case 'minute':
         date.setMinutes(date.getMinutes() + 1);
@@ -352,13 +378,13 @@ export function TimelineHistogram({
       return null;
     }
 
-    const fromTime = formatLocalDateTime(new Date(startBucket.bucket));
+    const fromTime = normalizeTimelineDateTime(startBucket.bucket);
     let toTime = getBucketEndTime(endBucket.bucket);
 
     if (startIdx === endIdx) {
       const nextBucket = currentBuckets[endIdx + 1];
       if (nextBucket) {
-        toTime = formatLocalDateTime(new Date(nextBucket.bucket));
+        toTime = normalizeTimelineDateTime(nextBucket.bucket);
       }
     }
 
@@ -398,15 +424,15 @@ export function TimelineHistogram({
     
     // If we have a brush selection, find matching bucket indices
     if (brushSelection && currentBuckets.length > 0) {
-      const brushFrom = new Date(brushSelection.from).getTime();
-      const brushTo = new Date(brushSelection.to).getTime();
+      const brushFrom = parseTimelineDateTime(brushSelection.from).getTime();
+      const brushTo = parseTimelineDateTime(brushSelection.to).getTime();
       
       let startIdx = -1;
       let endIdx = -1;
       
       for (let i = 0; i < currentBuckets.length; i++) {
-        const bucketTime = new Date(currentBuckets[i].bucket).getTime();
-        const bucketEnd = new Date(getBucketEndTime(currentBuckets[i].bucket)).getTime();
+        const bucketTime = parseTimelineDateTime(currentBuckets[i].bucket).getTime();
+        const bucketEnd = parseTimelineDateTime(getBucketEndTime(currentBuckets[i].bucket)).getTime();
         
         if (startIdx === -1 && bucketEnd > brushFrom) {
           startIdx = i;
@@ -428,8 +454,8 @@ export function TimelineHistogram({
 
   // Format duration for display
   const formatDuration = useCallback((fromStr: string, toStr: string): string => {
-    const fromDate = new Date(fromStr);
-    const toDate = new Date(toStr);
+    const fromDate = parseTimelineDateTime(fromStr);
+    const toDate = parseTimelineDateTime(toStr);
     const diffMs = toDate.getTime() - fromDate.getTime();
     
     const minutes = Math.floor(diffMs / 60000);
@@ -505,7 +531,7 @@ export function TimelineHistogram({
         {currentBuckets.length === 0 ? (
           <Text size="xs" c="dimmed">No data for selected range</Text>
         ) : histogramMode === 'count' ? (
-          // Count mode: stacked bars by type
+          // Count mode: bar height is event count; color is highest severity in the bucket.
           buckets.map((bucket, i) => {
             const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
             const hasSelection = selectionRange !== null || brushSelection !== null;
@@ -525,34 +551,20 @@ export function TimelineHistogram({
                   style={{
                     width: barWidth,
                     flexShrink: 0,
-                    height: `${(bucket.total / maxCount) * 100}%`,
+                    height: `${getLogScaledHeightPercent(bucket.total, maxCount)}%`,
                     minHeight: 4,
-                    display: 'flex',
-                    flexDirection: 'column-reverse',
+                    background: getSeverityBarColor(bucket.max_score || 0),
                     borderRadius: '2px 2px 0 0',
                     opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
                     transition: isDragging ? 'none' : 'opacity 0.15s',
                     outline: isInSelection ? '1px solid var(--mantine-color-forensicBlue-5)' : 'none',
                   }}
-                >
-                  {Object.entries(bucket.type_counts || {}).map(([type, count]) => (
-                    <Box
-                      key={type}
-                      style={{
-                        width: '100%',
-                        height: `${(count / bucket.total) * 100}%`,
-                        background: getObjectTypeColor(type),
-                        pointerEvents: 'none',
-                      }}
-                    />
-                  ))}
-                </Box>
+                />
               </Tooltip>
             );
           })
         ) : (
-          // Score mode: event density controls height; max score controls color.
-          // This keeps score-zero evidence visible instead of collapsing it to the baseline.
+          // Score mode: bar height is summed score; color is highest severity in the bucket.
           scoreBuckets.map((bucket, i) => {
             const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
             const hasSelection = selectionRange !== null || brushSelection !== null;
@@ -571,11 +583,9 @@ export function TimelineHistogram({
                   style={{
                     width: barWidth,
                     flexShrink: 0,
-                    height: `${(bucket.count / maxScoreBucketCount) * 100}%`,
+                    height: `${getLogScaledHeightPercent(bucket.sum_score, maxScoreSum)}%`,
                     minHeight: 4,
-                    background: bucket.max_score > 0 
-                      ? getScoreBarColor(bucket.max_score, maxScore)
-                      : 'var(--mantine-color-dark-3)',
+                    background: getSeverityBarColor(bucket.max_score),
                     borderRadius: '2px 2px 0 0',
                     opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
                     transition: isDragging ? 'none' : 'opacity 0.15s',
@@ -617,7 +627,7 @@ export function TimelineHistogram({
               }}
             >
               <Text size="xs" ff="monospace" c="forensicBlue.2">
-                {new Date(currentSelection.from).toLocaleString()}
+                {parseTimelineDateTime(currentSelection.from).toLocaleString()}
               </Text>
               <Box
                 style={{
@@ -631,7 +641,7 @@ export function TimelineHistogram({
                 </Text>
               </Box>
               <Text size="xs" ff="monospace" c="forensicBlue.2">
-                {new Date(currentSelection.to).toLocaleString()}
+                {parseTimelineDateTime(currentSelection.to).toLocaleString()}
               </Text>
             </Box>
           </Box>
@@ -747,6 +757,33 @@ export function TimelineHistogram({
             color={histogramMode === 'score' ? 'forensicYellow' : 'forensicBlue'}
           />
         </Stack>
+
+        <Group gap={2}>
+          <Tooltip label="Back to previous selection" withArrow>
+            <ActionIcon
+              variant="subtle"
+              size="lg"
+              color="gray"
+              disabled={!canNavigateSelectionBack}
+              onClick={onNavigateSelectionBack}
+              aria-label="Back to previous selection"
+            >
+              <IconArrowLeft size={16} />
+            </ActionIcon>
+          </Tooltip>
+          <Tooltip label="Forward to next selection" withArrow>
+            <ActionIcon
+              variant="subtle"
+              size="lg"
+              color="gray"
+              disabled={!canNavigateSelectionForward}
+              onClick={onNavigateSelectionForward}
+              aria-label="Forward to next selection"
+            >
+              <IconArrowRight size={16} />
+            </ActionIcon>
+          </Tooltip>
+        </Group>
 
         {/* Clear selection button (when active) */}
         {brushSelection && (

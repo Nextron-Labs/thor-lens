@@ -21,9 +21,11 @@ import {
   IconStar,
   IconStarFilled,
   IconMessageCircle,
+  IconRobot,
+  IconUser,
 } from '@tabler/icons-react';
 import ReactMarkdown from 'react-markdown';
-import type { EventDetail } from '../api/types';
+import type { Comment, EventDetail } from '../api/types';
 import { formatEventTime } from '../utils/eventTime';
 
 interface DetailPaneProps {
@@ -47,6 +49,27 @@ const SUGGESTED_TAGS = [
   'needs-review',
   'false-positive',
 ];
+
+const AI_COMMENT_PREFIX = '[AI agent] ';
+
+function getCommentPresentation(comment: Comment) {
+  const isAI = comment.category === 'agent' || comment.comment.startsWith(AI_COMMENT_PREFIX);
+  return {
+    isAI,
+    label: isAI ? 'AI agent' : 'Analyst',
+    icon: isAI ? <IconRobot size={14} /> : <IconUser size={14} />,
+    color: isAI ? 'forensicBlue' : 'forensicGreen',
+    borderColor: isAI
+      ? 'var(--mantine-color-forensicBlue-6)'
+      : 'var(--mantine-color-forensicGreen-6)',
+    background: isAI
+      ? 'color-mix(in srgb, var(--mantine-color-forensicBlue-9) 30%, var(--mantine-color-dark-6))'
+      : 'color-mix(in srgb, var(--mantine-color-forensicGreen-9) 28%, var(--mantine-color-dark-6))',
+    text: comment.comment.startsWith(AI_COMMENT_PREFIX)
+      ? comment.comment.slice(AI_COMMENT_PREFIX.length).trimStart()
+      : comment.comment,
+  };
+}
 
 // Get color for score value (0 = gray, higher = warmer colors)
 // INFO (< 40) = green, NOTICE (40-59) = blue
@@ -167,6 +190,9 @@ export function DetailPane({
   if (!event) {
     return null;
   }
+
+  const humanBookmarked = event.bookmark_categories?.includes('human') || false;
+  const agentBookmarked = event.bookmark_categories?.includes('agent') || false;
 
   return (
     <Box
@@ -311,103 +337,118 @@ export function DetailPane({
             <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
               {event.comments && event.comments.length > 0 ? (
                 <Stack gap="md">
-                  {event.comments.map((comment) => (
-                    <Box
-                      key={comment.id}
-                      p="sm"
-                      style={{
-                        background: 'var(--mantine-color-dark-6)',
-                        borderRadius: 'var(--mantine-radius-sm)',
-                        borderLeft: '3px solid var(--mantine-color-forensicBlue-6)',
-                      }}
-                    >
-                      <Group justify="space-between" mb="xs">
-                        <Text size="xs" c="dimmed" ff="monospace">
-                          #{comment.id}
-                        </Text>
-                        <Text size="xs" c="dimmed">
-                          {new Date(comment.created_at).toLocaleString()}
-                        </Text>
-                      </Group>
+                  {event.comments.map((comment) => {
+                    const presentation = getCommentPresentation(comment);
+                    return (
                       <Box
+                        key={comment.id}
+                        p="sm"
                         style={{
-                          fontSize: 13,
-                          lineHeight: 1.6,
-                          color: 'var(--mantine-color-gray-0)',
+                          background: presentation.background,
+                          borderRadius: 'var(--mantine-radius-sm)',
+                          borderLeft: `3px solid ${presentation.borderColor}`,
+                          boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.03)',
                         }}
                       >
-                        <ReactMarkdown
-                          components={{
-                            p: ({ children }) => <Text size="sm" mb="xs" style={{ marginTop: 0 }}>{children}</Text>,
-                            h1: ({ children }) => <Text size="lg" fw={700} mb="xs" mt="md">{children}</Text>,
-                            h2: ({ children }) => <Text size="md" fw={600} mb="xs" mt="md">{children}</Text>,
-                            h3: ({ children }) => <Text size="sm" fw={600} mb="xs" mt="md">{children}</Text>,
-                            ul: ({ children }) => <Box component="ul" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
-                            ol: ({ children }) => <Box component="ol" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
-                            li: ({ children }) => <Text component="li" size="sm" mb={2}>{children}</Text>,
-                            code: ({ children }) => (
-                              <Box
-                                component="code"
-                                p="2px 4px"
-                                style={{
-                                  background: 'var(--mantine-color-dark-5)',
-                                  borderRadius: 'var(--mantine-radius-xs)',
-                                  fontSize: 12,
-                                  fontFamily: 'monospace',
-                                }}
-                              >
-                                {children}
-                              </Box>
-                            ),
-                            pre: ({ children }) => (
-                              <Box
-                                component="pre"
-                                p="xs"
-                                mb="xs"
-                                style={{
-                                  background: 'var(--mantine-color-dark-5)',
-                                  borderRadius: 'var(--mantine-radius-xs)',
-                                  overflow: 'auto',
-                                  fontSize: 11,
-                                  fontFamily: 'monospace',
-                                }}
-                              >
-                                {children}
-                              </Box>
-                            ),
-                            blockquote: ({ children }) => (
-                              <Box
-                                pl="sm"
-                                ml="sm"
-                                style={{
-                                  borderLeft: '3px solid var(--mantine-color-forensicBlue-6)',
-                                  fontStyle: 'italic',
-                                }}
-                              >
-                                {children}
-                              </Box>
-                            ),
-                            a: ({ children, href }) => (
-                              <Text
-                                component="a"
-                                href={href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                c="forensicBlue"
-                                style={{ textDecoration: 'underline' }}
-                              >
-                                {children}
-                              </Text>
-                            ),
-                            strong: ({ children }) => <Text component="strong" fw={600}>{children}</Text>,
-                            em: ({ children }) => <Text component="em" fs="italic">{children}</Text>,
+                        <Group justify="space-between" mb="xs" align="center">
+                          <Group gap="xs">
+                            <Badge
+                              size="sm"
+                              variant="light"
+                              color={presentation.color}
+                              leftSection={presentation.icon}
+                              styles={{ section: { display: 'flex', alignItems: 'center' } }}
+                            >
+                              {presentation.label}
+                            </Badge>
+                            <Text size="xs" c="dimmed" ff="monospace">
+                              #{comment.id}
+                            </Text>
+                          </Group>
+                          <Text size="xs" c="dimmed">
+                            {new Date(comment.created_at).toLocaleString()}
+                          </Text>
+                        </Group>
+                        <Box
+                          style={{
+                            fontSize: 13,
+                            lineHeight: 1.6,
+                            color: 'var(--mantine-color-gray-0)',
                           }}
                         >
-                          {comment.comment}
-                        </ReactMarkdown>
+                          <ReactMarkdown
+                            components={{
+                              p: ({ children }) => <Text size="sm" mb="xs" style={{ marginTop: 0 }}>{children}</Text>,
+                              h1: ({ children }) => <Text size="lg" fw={700} mb="xs" mt="md">{children}</Text>,
+                              h2: ({ children }) => <Text size="md" fw={600} mb="xs" mt="md">{children}</Text>,
+                              h3: ({ children }) => <Text size="sm" fw={600} mb="xs" mt="md">{children}</Text>,
+                              ul: ({ children }) => <Box component="ul" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
+                              ol: ({ children }) => <Box component="ol" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
+                              li: ({ children }) => <Text component="li" size="sm" mb={2}>{children}</Text>,
+                              code: ({ children }) => (
+                                <Box
+                                  component="code"
+                                  p="2px 4px"
+                                  style={{
+                                    background: 'var(--mantine-color-dark-5)',
+                                    borderRadius: 'var(--mantine-radius-xs)',
+                                    fontSize: 12,
+                                    fontFamily: 'monospace',
+                                  }}
+                                >
+                                  {children}
+                                </Box>
+                              ),
+                              pre: ({ children }) => (
+                                <Box
+                                  component="pre"
+                                  p="xs"
+                                  mb="xs"
+                                  style={{
+                                    background: 'var(--mantine-color-dark-5)',
+                                    borderRadius: 'var(--mantine-radius-xs)',
+                                    overflow: 'auto',
+                                    fontSize: 11,
+                                    fontFamily: 'monospace',
+                                  }}
+                                >
+                                  {children}
+                                </Box>
+                              ),
+                              blockquote: ({ children }) => (
+                                <Box
+                                  pl="sm"
+                                  ml="sm"
+                                  style={{
+                                    borderLeft: `3px solid ${presentation.borderColor}`,
+                                    fontStyle: 'italic',
+                                  }}
+                                >
+                                  {children}
+                                </Box>
+                              ),
+                              a: ({ children, href }) => (
+                                <Text
+                                  component="a"
+                                  href={href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  c={presentation.color}
+                                  style={{ textDecoration: 'underline' }}
+                                >
+                                  {children}
+                                </Text>
+                              ),
+                              strong: ({ children }) => <Text component="strong" fw={600}>{children}</Text>,
+                              em: ({ children }) => <Text component="em" fs="italic">{children}</Text>,
+                            }}
+                          >
+                            {presentation.text}
+                          </ReactMarkdown>
+                        </Box>
                       </Box>
-                    </Box>
-                  ))}
+                    );
+                  })}
                 </Stack>
               ) : (
                 <Box
@@ -510,14 +551,24 @@ export function DetailPane({
           <Button size="xs" variant="filled" color="forensicBlue" onClick={handleAddTag}>
             Add
           </Button>
-          <ActionIcon
-            variant={event.bookmarked ? 'filled' : 'subtle'}
-            color={event.bookmarked ? 'forensicYellow' : 'gray'}
-            size="md"
-            onClick={onToggleBookmark}
-          >
-            {event.bookmarked ? <IconStarFilled size={16} /> : <IconStar size={16} />}
-          </ActionIcon>
+          {agentBookmarked && (
+            <Tooltip label="Bookmarked by AI">
+              <Badge size="sm" variant="light" color="forensicBlue" leftSection={<IconRobot size={12} />}>
+                AI
+              </Badge>
+            </Tooltip>
+          )}
+          <Tooltip label={humanBookmarked ? 'Remove your bookmark' : 'Bookmark as analyst'}>
+            <ActionIcon
+              variant={humanBookmarked ? 'filled' : 'subtle'}
+              color={humanBookmarked ? 'forensicGreen' : 'gray'}
+              size="md"
+              onClick={onToggleBookmark}
+              aria-label={humanBookmarked ? 'Remove human bookmark' : 'Add human bookmark'}
+            >
+              {humanBookmarked ? <IconStarFilled size={16} /> : <IconStar size={16} />}
+            </ActionIcon>
+          </Tooltip>
         </Group>
 
         {/* Existing tags */}

@@ -1,68 +1,68 @@
 import { createTheme, type MantineColorsTuple } from '@mantine/core';
 
 const signalBlue: MantineColorsTuple = [
-  '#e8f3ff',
-  '#cfe4fb',
-  '#9ec8f4',
-  '#6ba9eb',
-  '#428fe4',
-  '#2579d6',
-  '#1b61ad',
-  '#174d88',
-  '#153f6d',
-  '#102b49',
+  '#e6fbff',
+  '#bff5ff',
+  '#80ebff',
+  '#3ddcff',
+  '#12cdf4',
+  '#00b8e6',
+  '#0094ba',
+  '#087392',
+  '#0d5269',
+  '#073443',
 ];
 
 const evidenceGreen: MantineColorsTuple = [
-  '#e6f7ef',
-  '#ccebdc',
-  '#9ad7bb',
-  '#66bf97',
-  '#3baa78',
-  '#228f60',
-  '#1b724e',
-  '#175b40',
-  '#134936',
-  '#0d3025',
+  '#efffe8',
+  '#d9ffc8',
+  '#a9ff82',
+  '#74f54b',
+  '#42e925',
+  '#22d90e',
+  '#18ad0c',
+  '#16870f',
+  '#146615',
+  '#0b3d0d',
 ];
 
 const cautionAmber: MantineColorsTuple = [
-  '#fff5df',
-  '#f8e4b7',
-  '#efca80',
-  '#e3ad47',
-  '#d79625',
-  '#bc7c16',
-  '#966312',
-  '#774f12',
-  '#614011',
-  '#402a0b',
+  '#fff9db',
+  '#fff0a3',
+  '#ffe45c',
+  '#ffd21f',
+  '#ffbd00',
+  '#f59b00',
+  '#c77700',
+  '#985a00',
+  '#6d4100',
+  '#422700',
 ];
 
 const alertRed: MantineColorsTuple = [
-  '#ffe9e8',
-  '#f8d0cd',
-  '#eda09b',
-  '#df6d66',
-  '#d34a42',
-  '#bd312b',
-  '#962721',
-  '#79231f',
-  '#631f1c',
-  '#421411',
+  '#ffe8f2',
+  '#ffc5dc',
+  '#ff8bb7',
+  '#ff4f92',
+  '#ff2678',
+  '#f20b63',
+  '#c3004d',
+  '#95003c',
+  '#69002c',
+  '#42001b',
 ];
 
 const investigationViolet: MantineColorsTuple = [
-  '#f1edff',
-  '#ded5fb',
-  '#bcaaef',
-  '#987de2',
-  '#7d5ed8',
-  '#6848c3',
-  '#52379b',
-  '#422e7a',
-  '#362865',
-  '#241a43',
+  '#f8ebff',
+  '#efccff',
+  '#df99ff',
+  '#cc5cff',
+  '#b82cff',
+  '#a300f5',
+  '#8100c3',
+  '#620094',
+  '#47006b',
+  '#2b0042',
 ];
 
 export const theme = createTheme({
@@ -74,16 +74,16 @@ export const theme = createTheme({
     forensicRed: alertRed,
     forensicPurple: investigationViolet,
     dark: [
-      '#f3f5f5',
-      '#d9dddf',
-      '#a9b0b4',
-      '#747d82',
-      '#4a5358',
-      '#343b3f',
-      '#272d30',
-      '#1c2123',
-      '#141819',
-      '#0d1011',
+      '#f1f5f7',
+      '#d5dde1',
+      '#9daab0',
+      '#68757b',
+      '#424c51',
+      '#2b3338',
+      '#20272b',
+      '#171d20',
+      '#101416',
+      '#090c0e',
     ],
   },
   fontFamily:
@@ -101,6 +101,34 @@ export const theme = createTheme({
         root: {
           letterSpacing: 0,
           fontWeight: 600,
+          boxShadow: '0 0 0 1px rgba(18, 205, 244, 0.08), 0 0 14px rgba(18, 205, 244, 0.08)',
+        },
+      },
+    },
+    ActionIcon: {
+      styles: {
+        root: {
+          boxShadow: '0 0 0 1px rgba(18, 205, 244, 0.06)',
+        },
+      },
+    },
+    Badge: {
+      styles: {
+        root: {
+          letterSpacing: 0,
+          boxShadow: '0 0 12px color-mix(in srgb, currentColor 22%, transparent)',
+        },
+      },
+    },
+    SegmentedControl: {
+      styles: {
+        root: {
+          backgroundColor: 'var(--mantine-color-dark-8)',
+          border: '1px solid var(--mantine-color-dark-5)',
+          boxShadow: 'inset 0 0 18px rgba(0, 184, 230, 0.08)',
+        },
+        indicator: {
+          boxShadow: '0 0 18px rgba(255, 189, 0, 0.26)',
         },
       },
     },
@@ -144,23 +172,23 @@ export const theme = createTheme({
 });
 
 export const objectTypeColors: Record<string, string> = {
-  file: '#4f8fdb',
-  process: '#38a169',
-  'registry key': '#c08a22',
-  'registry value': '#d17a32',
-  'Windows service': '#7c5cc4',
-  'scheduled task': '#cf4a43',
-  'autorun entry': '#b6589a',
-  'eventlog entry': '#5a9fcf',
-  'AmCache entry': '#54a475',
-  'shim cache entry': '#b97f41',
-  'shellbag entry': '#d0665f',
-  'SRUM Resource Usage Entry': '#8b73cf',
-  'jump list entry': '#74a6c8',
-  'web page visit': '#3f9faf',
-  'web download': '#4f9f6f',
+  file: '#35dcff',
+  process: '#42e925',
+  'registry key': '#ffd21f',
+  'registry value': '#ff9f1c',
+  'Windows service': '#b82cff',
+  'scheduled task': '#ff2678',
+  'autorun entry': '#ff5bd6',
+  'eventlog entry': '#00b8e6',
+  'AmCache entry': '#74f54b',
+  'shim cache entry': '#ffbd00',
+  'shellbag entry': '#ff6b6b',
+  'SRUM Resource Usage Entry': '#df99ff',
+  'jump list entry': '#80ebff',
+  'web page visit': '#00f0c8',
+  'web download': '#9cff38',
 };
 
 export function getObjectTypeColor(type: string): string {
-  return objectTypeColors[type] || '#65758b';
+  return objectTypeColors[type] || '#8da2b0';
 }

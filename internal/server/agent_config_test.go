@@ -1,0 +1,156 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
+)
+
+func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	handler := &APIHandler{agentService: &AgentService{}}
+	cfg := agentconfig.Config{}
+	agentconfig.ApplyDefaults(&cfg)
+	cfg.Providers.OpenAI.Enabled = true
+	cfg.Providers.OpenAI.APIKey = "openai-secret"
+	cfg.Providers.Anthropic.Enabled = true
+	cfg.Providers.Anthropic.APIKey = "anthropic-secret"
+	cfg.Providers.OpenRouter.Enabled = true
+	cfg.Providers.OpenRouter.APIKey = "openrouter-secret"
+	cfg.Providers.Ollama.Enabled = true
+	cfg.Providers.Ollama.Cloud = true
+	cfg.Providers.Ollama.APIKey = "ollama-secret"
+
+	postAgentConfig(t, handler, cfg)
+
+	saved := loadSavedAgentConfig(t)
+	if !saved.Providers.OpenRouter.Enabled {
+		t.Fatal("saved config did not include enabled OpenRouter provider")
+	}
+	if saved.Providers.OpenRouter.Model != agentconfig.DefaultOpenRouterModel {
+		t.Fatalf("OpenRouter model = %q, want %q", saved.Providers.OpenRouter.Model, agentconfig.DefaultOpenRouterModel)
+	}
+	if !saved.Providers.Ollama.Enabled || !saved.Providers.Ollama.Cloud {
+		t.Fatalf("saved config did not preserve Ollama Cloud state: %#v", saved.Providers.Ollama)
+	}
+	if saved.Providers.Ollama.BaseURL != agentconfig.DefaultOllamaCloudURL {
+		t.Fatalf("Ollama Cloud base URL = %q, want %q", saved.Providers.Ollama.BaseURL, agentconfig.DefaultOllamaCloudURL)
+	}
+
+	redacted := getAgentConfig(t, handler)
+	if redacted.Providers.OpenAI.APIKey != "" ||
+		redacted.Providers.Anthropic.APIKey != "" ||
+		redacted.Providers.OpenRouter.APIKey != "" ||
+		redacted.Providers.Ollama.APIKey != "" {
+		t.Fatalf("GET /agents/config leaked API keys: %#v", redacted.Providers)
+	}
+	if !redacted.Providers.OpenRouter.Enabled {
+		t.Fatal("redacted config lost OpenRouter enabled state")
+	}
+
+	postAgentConfig(t, handler, redacted)
+	resaved := loadSavedAgentConfig(t)
+	if resaved.Providers.OpenAI.APIKey != "openai-secret" {
+		t.Fatalf("OpenAI key was not preserved: %q", resaved.Providers.OpenAI.APIKey)
+	}
+	if resaved.Providers.Anthropic.APIKey != "anthropic-secret" {
+		t.Fatalf("Anthropic key was not preserved: %q", resaved.Providers.Anthropic.APIKey)
+	}
+	if resaved.Providers.OpenRouter.APIKey != "openrouter-secret" {
+		t.Fatalf("OpenRouter key was not preserved: %q", resaved.Providers.OpenRouter.APIKey)
+	}
+	if resaved.Providers.Ollama.APIKey != "ollama-secret" {
+		t.Fatalf("Ollama key was not preserved: %q", resaved.Providers.Ollama.APIKey)
+	}
+}
+
+func TestAgentConfigSaveNormalizesLegacySparseConfig(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	handler := &APIHandler{agentService: &AgentService{}}
+	postAgentConfig(t, handler, agentconfig.Config{})
+
+	saved := loadSavedAgentConfig(t)
+	if saved.Providers.OpenAI.Enabled || saved.Providers.Anthropic.Enabled ||
+		saved.Providers.OpenRouter.Enabled || saved.Providers.Ollama.Enabled ||
+		saved.Providers.Gemini.Enabled {
+		t.Fatalf("sparse config save enabled a provider: %#v", saved.Providers)
+	}
+	if saved.Providers.OpenRouter.Model != agentconfig.DefaultOpenRouterModel {
+		t.Fatalf("OpenRouter model = %q, want %q", saved.Providers.OpenRouter.Model, agentconfig.DefaultOpenRouterModel)
+	}
+
+	raw, err := os.ReadFile(filepath.Join("config", "agent_config.yaml"))
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	if !strings.Contains(string(raw), "openrouter:") {
+		t.Fatalf("saved sparse config did not include openrouter section:\n%s", string(raw))
+	}
+}
+
+func postAgentConfig(t *testing.T, handler *APIHandler, cfg agentconfig.Config) {
+	t.Helper()
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/agents/config", bytes.NewReader(body))
+	res := httptest.NewRecorder()
+	handler.HandleSaveAgentConfig(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("save config status = %d body=%s", res.Code, res.Body.String())
+	}
+}
+
+func getAgentConfig(t *testing.T, handler *APIHandler) agentconfig.Config {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/config", nil)
+	res := httptest.NewRecorder()
+	handler.HandleGetAgentConfig(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("get config status = %d body=%s", res.Code, res.Body.String())
+	}
+	var cfg agentconfig.Config
+	if err := json.Unmarshal(res.Body.Bytes(), &cfg); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	return cfg
+}
+
+func loadSavedAgentConfig(t *testing.T) agentconfig.Config {
+	t.Helper()
+	cfg, err := agentconfig.LoadConfig(filepath.Join("config", "agent_config.yaml"))
+	if err != nil {
+		t.Fatalf("load saved config: %v", err)
+	}
+	return *cfg
+}
+
+func chdirTemp(t *testing.T) func() {
+	t.Helper()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get cwd: %v", err)
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir temp: %v", err)
+	}
+	return func() {
+		if err := os.Chdir(previous); err != nil {
+			t.Fatalf("restore cwd: %v", err)
+		}
+	}
+}

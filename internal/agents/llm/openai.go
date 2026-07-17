@@ -1,11 +1,9 @@
 package llm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -94,29 +92,17 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage) (stri
 		return "", fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	httpReq.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
+	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat/completions", body, func(req *http.Request) {
+		if c.apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.apiKey)
+		}
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to send request: %w", err)
 	}
-	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(respBody))
+	if statusCode != http.StatusOK {
+		return "", fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
 	}
 
 	var chatResp chatResponse
@@ -168,7 +154,50 @@ func cleanJSONResponse(s string) string {
 	if strings.HasSuffix(strings.TrimSpace(s), "```") {
 		s = strings.TrimSuffix(strings.TrimSpace(s), "```")
 	}
-	return strings.TrimSpace(s)
+	s = strings.TrimSpace(s)
+
+	start := strings.IndexAny(s, "{[")
+	if start < 0 {
+		return s
+	}
+
+	var stack []rune
+	inString := false
+	escaped := false
+	for i, r := range s[start:] {
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch r {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+			continue
+		}
+
+		switch r {
+		case '"':
+			inString = true
+		case '{':
+			stack = append(stack, '}')
+		case '[':
+			stack = append(stack, ']')
+		case '}', ']':
+			if len(stack) == 0 || stack[len(stack)-1] != r {
+				return s
+			}
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
+				return strings.TrimSpace(s[start : start+i+1])
+			}
+		}
+	}
+
+	return s
 }
 
 // ParseMission extracts goals and initial todos from a mission description

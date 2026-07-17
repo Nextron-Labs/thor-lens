@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState, useCallback } from 'react';
 import { Box, Table, Text, Badge, ScrollArea, Center, Loader, Menu, Button, Checkbox, Group } from '@mantine/core';
-import { IconStarFilled, IconColumns, IconChevronDown, IconLoader } from '@tabler/icons-react';
+import { IconStarFilled, IconColumns, IconChevronDown, IconLoader, IconMessageCircle } from '@tabler/icons-react';
 import type { EventSummary } from '../api/types';
 import { getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
@@ -330,6 +330,17 @@ export function EventTable({
                       <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
                         {event.bookmarked && (
                           <IconStarFilled size={12} style={{ flexShrink: 0, color: 'var(--mantine-color-forensicYellow-4)' }} />
+                        )}
+                        {(event.comment_count || 0) > 0 && (
+                          <Badge
+                            size="xs"
+                            variant="light"
+                            color="forensicBlue"
+                            leftSection={<IconMessageCircle size={10} />}
+                            style={{ flexShrink: 0, textTransform: 'none' }}
+                          >
+                            {event.comment_count}
+                          </Badge>
                         )}
                         <Text size="xs" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {event.title}

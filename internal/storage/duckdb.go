@@ -28,16 +28,19 @@ type EventRow struct {
 	Level         string    `json:"level,omitempty"`
 
 	// Merged from annotations
-	Tags         []string  `json:"tags,omitempty"`
-	Bookmarked   bool      `json:"bookmarked,omitempty"`
-	CommentCount int       `json:"comment_count,omitempty"`
-	Comments     []Comment `json:"comments,omitempty"`
+	Tags               []string  `json:"tags,omitempty"`
+	TagDetails         []Tag     `json:"-"`
+	Bookmarked         bool      `json:"bookmarked,omitempty"`
+	BookmarkCategories []string  `json:"bookmark_categories,omitempty"`
+	CommentCount       int       `json:"comment_count,omitempty"`
+	Comments           []Comment `json:"comments,omitempty"`
 }
 
 // Bucket represents a time-bucket aggregation result
 type Bucket struct {
-	Bucket string `json:"bucket"`
-	Count  int64  `json:"count"`
+	Bucket   string  `json:"bucket"`
+	Count    int64   `json:"count"`
+	MaxScore float64 `json:"max_score"`
 }
 
 // BucketByType represents a time-bucket with per-type counts for stacked histogram
@@ -45,6 +48,7 @@ type BucketByType struct {
 	Bucket     string           `json:"bucket"`
 	TypeCounts map[string]int64 `json:"type_counts"`
 	Total      int64            `json:"total"`
+	MaxScore   float64          `json:"max_score"`
 }
 
 // ScoreBucket represents a time-bucket with aggregated score
@@ -315,32 +319,103 @@ type FilteredCountsResult struct {
 	TimeKinds   map[string]int64 `json:"time_kinds"`
 }
 
-// GetFilteredCounts returns object type and time kind counts filtered by time range
+func appendConfiguredTimeBounds(query string, args []interface{}, argNum int, minDate, maxDate string, includeUntimed bool) (string, []interface{}, int) {
+	if minDate == "" && maxDate == "" {
+		return query, args, argNum
+	}
+	if includeUntimed {
+		query += " AND (NOT (" + timedEventsPredicate + ") OR (" + timedEventsPredicate
+	}
+	if minDate != "" {
+		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+		args = append(args, minDate)
+		argNum++
+	}
+	if maxDate != "" {
+		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
+		args = append(args, maxDate)
+		argNum++
+	}
+	if includeUntimed {
+		query += "))"
+	}
+	return query, args, argNum
+}
+
+func appendExplicitTimeBounds(query string, args []interface{}, argNum int, from, to string) (string, []interface{}, int) {
+	if from == "" && to == "" {
+		return query, args, argNum
+	}
+	query += " AND " + timedEventsPredicate
+	if from != "" {
+		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+		args = append(args, from)
+		argNum++
+	}
+	if to != "" {
+		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
+		args = append(args, to)
+		argNum++
+	}
+	return query, args, argNum
+}
+
+// GetFilteredCounts returns object type and time kind counts filtered by time range.
 func (e *DuckDBEngine) GetFilteredCounts(from, to, minDate, maxDate string) (*FilteredCountsResult, error) {
+	return e.GetFilteredCountsWithFilter(EventsFilter{
+		From:    from,
+		To:      to,
+		MinDate: minDate,
+		MaxDate: maxDate,
+	})
+}
+
+// GetFilteredCountsForEventIDs returns filtered counts restricted to the supplied events.
+func (e *DuckDBEngine) GetFilteredCountsForEventIDs(from, to, minDate, maxDate string, eventIDs []string) (*FilteredCountsResult, error) {
+	return e.GetFilteredCountsWithFilter(EventsFilter{
+		From:     from,
+		To:       to,
+		MinDate:  minDate,
+		MaxDate:  maxDate,
+		EventIDs: eventIDs,
+	})
+}
+
+// GetFilteredCountsWithFilter returns facet counts for the active event filter context.
+func (e *DuckDBEngine) GetFilteredCountsWithFilter(f EventsFilter) (*FilteredCountsResult, error) {
 	// Build WHERE clause for time filtering
 	whereClause := "WHERE 1=1"
 	args := []interface{}{}
 	argNum := 1
 
-	if minDate != "" {
-		whereClause += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, minDate)
-		argNum++
+	whereClause, args, argNum = appendConfiguredTimeBounds(
+		whereClause, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
+	)
+	whereClause, args, argNum = appendExplicitTimeBounds(whereClause, args, argNum, f.From, f.To)
+	if len(f.TimeKinds) > 0 {
+		placeholders := make([]string, 0, len(f.TimeKinds))
+		for _, timeKind := range f.TimeKinds {
+			placeholders = append(placeholders, fmt.Sprintf("$%d", argNum))
+			if timeKind == "(empty)" {
+				timeKind = ""
+			}
+			args = append(args, timeKind)
+			argNum++
+		}
+		operator := "IN"
+		if strings.EqualFold(f.TimeKindMode, "exclude") {
+			operator = "NOT IN"
+		}
+		whereClause += " AND COALESCE(time_kind, '') " + operator + " (" + strings.Join(placeholders, ", ") + ")"
 	}
-	if maxDate != "" {
-		whereClause += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, maxDate)
-		argNum++
-	}
-	if from != "" {
-		whereClause += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, from)
-		argNum++
-	}
-	if to != "" {
-		whereClause += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, to)
-		argNum++
+	if len(f.EventIDs) > 0 {
+		placeholders := make([]string, 0, len(f.EventIDs))
+		for _, eventID := range f.EventIDs {
+			placeholders = append(placeholders, fmt.Sprintf("$%d", argNum))
+			args = append(args, eventID)
+			argNum++
+		}
+		whereClause += " AND event_id IN (" + strings.Join(placeholders, ", ") + ")"
 	}
 
 	result := &FilteredCountsResult{
@@ -407,7 +482,7 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 	// Build query with optional filters
 	// Cast ts to TIMESTAMP to work with date_trunc (which doesn't accept TIMESTAMPTZ)
 	query := `
-		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, COUNT(*) as count
+		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, COUNT(*) as count, MAX(score) as max_score
 		FROM events
 		WHERE 1=1
 	`
@@ -454,7 +529,7 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 	for rows.Next() {
 		var b Bucket
 		var ts time.Time
-		if err := rows.Scan(&ts, &b.Count); err != nil {
+		if err := rows.Scan(&ts, &b.Count, &b.MaxScore); err != nil {
 			return nil, err
 		}
 		b.Bucket = ts.Format(time.RFC3339)
@@ -469,7 +544,7 @@ func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]Buc
 	// Build query with optional filters
 	// Cast ts to TIMESTAMP to work with date_trunc (which doesn't accept TIMESTAMPTZ)
 	query := `
-		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, object_type, COUNT(*) as count
+		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, object_type, COUNT(*) as count, MAX(score) as max_score
 		FROM events
 		WHERE 1=1
 	`
@@ -512,7 +587,8 @@ func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]Buc
 		var ts time.Time
 		var objectType string
 		var count int64
-		if err := rows.Scan(&ts, &objectType, &count); err != nil {
+		var maxScore float64
+		if err := rows.Scan(&ts, &objectType, &count, &maxScore); err != nil {
 			return nil, err
 		}
 		bucketKey := ts.Format(time.RFC3339)
@@ -524,6 +600,9 @@ func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]Buc
 		}
 		bucketMap[bucketKey].TypeCounts[objectType] = count
 		bucketMap[bucketKey].Total += count
+		if maxScore > bucketMap[bucketKey].MaxScore {
+			bucketMap[bucketKey].MaxScore = maxScore
+		}
 	}
 
 	if err := rows.Err(); err != nil {
@@ -554,6 +633,7 @@ type EventsFilter struct {
 	To                string // User-selected to date
 	MinDate           string // Global min date from settings (excludes old events)
 	MaxDate           string // Global max date from settings (excludes future events)
+	IncludeUntimed    bool   // Include untimed evidence alongside the configured global range
 	ObjectType        string
 	ObjectTypes       []string
 	ObjectTypeMode    string   // "include" or "exclude"
@@ -595,33 +675,10 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	args := []interface{}{}
 	argNum := 1
 
-	// Apply global min date filter
-	if f.MinDate != "" {
-		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, f.MinDate)
-		argNum++
-	}
-
-	// Apply global max date filter
-	if f.MaxDate != "" {
-		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, f.MaxDate)
-		argNum++
-	}
-
-	// Apply user-selected from date
-	if f.From != "" {
-		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, f.From)
-		argNum++
-	}
-
-	// Apply user-selected to date
-	if f.To != "" {
-		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
-		args = append(args, f.To)
-		argNum++
-	}
+	query, args, argNum = appendConfiguredTimeBounds(
+		query, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
+	)
+	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To)
 
 	if f.ObjectType != "" {
 		query += fmt.Sprintf(" AND object_type = $%d", argNum)
