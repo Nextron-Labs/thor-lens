@@ -47,8 +47,8 @@ cd thor-lens
 
 make build
 
-./thorlens import --log /path/to/thor-audit.jsonl --case demo
-./thorlens serve --case ./cases/demo --port 8080
+./thorlens import --log ~/Downloads/thor_audit_2024-01-15.jsonl --case investigation1
+./thorlens serve --case ./cases/investigation1 --port 8080
 ```
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
@@ -70,7 +70,7 @@ Examples:
 
 ```bash
 # One file
-./thorlens import --log ./audit.jsonl --case demo
+./thorlens import --log ~/Downloads/thor_audit_2024-01-15.jsonl --case investigation1
 
 # Multiple files in one cross-host case
 ./thorlens import --log ./host1.json --log ./host2.json --case campaign
@@ -79,13 +79,13 @@ Examples:
 ./thorlens import --log-dir ./scan-outputs --case campaign
 
 # Gzipped input and more workers
-./thorlens import --log ./audit.jsonl.gz --case demo --workers 8
+./thorlens import --log ./audit.jsonl.gz --case investigation1 --workers 8
 
 # Replace an existing case after a successful staged import
-./thorlens import --log ./audit.jsonl --case demo --replace
+./thorlens import --log ./audit.jsonl --case investigation1 --replace
 ```
 
-For `import`, `--case` is a case name, not a path. The importer always creates the case below `./cases/`, so `--case demo` writes to `./cases/demo/`.
+For `import`, `--case` is a case name, not a path. The importer always creates the case below `./cases/`, so `--case investigation1` writes to `./cases/investigation1/`.
 
 Import options:
 
@@ -102,10 +102,10 @@ Imported cases are written below `./cases/<name>/`.
 ## Serving a Case
 
 ```bash
-./thorlens serve --case ./cases/demo --port 8080
+./thorlens serve --case ./cases/investigation1 --port 8080
 ```
 
-For `serve`, `--case` is the path to an imported case directory. If you imported with `--case demo`, serve it with `--case ./cases/demo`.
+For `serve`, `--case` is the path to an imported case directory. If you imported with `--case investigation1`, serve it with `--case ./cases/investigation1`.
 
 Serve options:
 
