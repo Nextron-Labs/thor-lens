@@ -227,3 +227,7 @@ web/node_modules/
 web/dist/
 web/.vite/
 .vscode/settings.json
+
+# Local AI assistant configuration
+.claude/
+.codex/
