@@ -275,6 +275,114 @@ func TestDefaultHandler(t *testing.T) {
 	}
 }
 
+func TestEntityExtractionByObjectType(t *testing.T) {
+	registry := NewRegistry()
+	tests := []struct {
+		name       string
+		objectType string
+		object     json.RawMessage
+		wantEntity string
+		wantTitle  string
+	}{
+		{
+			name:       "environment variable",
+			objectType: "environment variable",
+			object:     json.RawMessage(`{"type":"environment variable","variable":"CommonProgramFiles(x86)","value":"C:\\Program Files (x86)\\Common Files"}`),
+			wantEntity: `CommonProgramFiles(x86)=C:\Program Files (x86)\Common Files`,
+		},
+		{
+			name:       "process handle",
+			objectType: "process handle",
+			object:     json.RawMessage(`{"type":"process handle","name":"\\REGISTRY\\MACHINE\\SOFTWARE","handle":364,"handle_type":"Key"}`),
+			wantEntity: `\REGISTRY\MACHINE\SOFTWARE`,
+		},
+		{
+			name:       "process start",
+			objectType: "process start",
+			object:     json.RawMessage(`{"type":"process start","process":"C:\\Program Files\\Updater.exe"}`),
+			wantEntity: `C:\Program Files\Updater.exe`,
+			wantTitle:  "Updater.exe",
+		},
+		{
+			name:       "process connection numeric port",
+			objectType: "process connection",
+			object:     json.RawMessage(`{"type":"process connection","ip":"0.0.0.0","port":49665,"remote_ip":"0.0.0.0","status":"LISTEN"}`),
+			wantEntity: "0.0.0.0:49665",
+		},
+		{
+			name:       "hotfix summary",
+			objectType: "hotfix summary",
+			object:     json.RawMessage(`{"type":"hotfix summary","last_hotfix":"2025-12-10T00:00:00Z"}`),
+			wantEntity: "2025-12-10T00:00:00Z",
+		},
+		{
+			name:       "LSA session",
+			objectType: "LSA session",
+			object:     json.RawMessage(`{"type":"LSA session","domain":"ACME","user":"analyst","session_type":"RemoteInteractive"}`),
+			wantEntity: `ACME\analyst`,
+			wantTitle:  "RemoteInteractive",
+		},
+		{
+			name:       "WMI element",
+			objectType: "WMI element",
+			object:     json.RawMessage(`{"type":"WMI element","event_filter_name":"SCM Event Log Filter","event_consumer_name":"SCM Event Log Consumer","key":"Binding 0"}`),
+			wantEntity: "SCM Event Log Filter",
+		},
+		{
+			name:       "event log entry",
+			objectType: "eventlog entry",
+			object: json.RawMessage(`{
+				"type":"eventlog entry",
+				"entry":{
+					"Provider_Name":"PowerShell",
+					"EventID":"400",
+					"Data_3":"NewEngineState=Available\nPreviousEngineState=None\nSequenceNumber=13\nHostName=ConsoleHost"
+				}
+			}`),
+			wantEntity: "NewEngineState=Available; PreviousEngineState=None; SequenceNumber=13",
+			wantTitle:  "PowerShell [400]",
+		},
+		{
+			name:       "shim cache summary",
+			objectType: "shim cache",
+			object:     json.RawMessage(`{"type":"shim cache","entries":1024,"last_known_entries":0}`),
+			wantEntity: "1024 entries",
+		},
+		{
+			name:       "shim database application",
+			objectType: "shim database entry",
+			object: json.RawMessage(`{
+				"type":"shim database entry",
+				"entry":{
+					"EXE_APP_NAME":"Adobe Flash Player",
+					"EXE_EXE_NAME":"flashplayerplugin_1*.exe"
+				}
+			}`),
+			wantEntity: "Adobe Flash Player | flashplayerplugin_1*.exe",
+		},
+		{
+			name:       "shim database metadata",
+			objectType: "shim database entry",
+			object:     json.RawMessage(`{"type":"shim database entry","entry":{"DATABASE_ID":"e7c07f663e8d1340977e7f9af3a5a5df"}}`),
+			wantEntity: "DATABASE_ID=e7c07f663e8d1340977e7f9af3a5a5df",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := registry.Get(tt.objectType)
+			if got := handler.ExtractEntity(tt.object); got != tt.wantEntity {
+				t.Fatalf("ExtractEntity() = %q, want %q", got, tt.wantEntity)
+			}
+			if tt.wantTitle != "" {
+				if got := handler.ExtractTitle(tt.object); got != tt.wantTitle {
+					t.Fatalf("ExtractTitle() = %q, want %q", got, tt.wantTitle)
+				}
+			}
+		})
+	}
+}
+
 func TestRegistry(t *testing.T) {
 	r := NewRegistry()
 

@@ -40,7 +40,7 @@ func NewRegistry() *Registry {
 	r.Register("process", &ProcessHandler{})
 	r.Register("process handle", &ProcessHandleHandler{})
 	r.Register("process connection", &ProcessConnectionHandler{})
-	r.Register("process start", &ProcessHandler{}) // Similar to process
+	r.Register("process start", &ProcessStartHandler{})
 	r.Register("Windows service", &ServiceHandler{})
 	r.Register("scheduled task", &ScheduledTaskHandler{})
 	r.Register("registry key", &RegistryHandler{})
@@ -55,14 +55,14 @@ func NewRegistry() *Registry {
 	r.Register("Windows user", &UserHandler{})
 	r.Register("user profile", &UserProfileHandler{})
 	r.Register("logged in user", &UserHandler{})
-	r.Register("LSA session", &DefaultHandler{})
+	r.Register("LSA session", &LSASessionHandler{})
 	r.Register("web page visit", &WebHistoryHandler{})
 	r.Register("web download", &WebHistoryHandler{})
 	r.Register("jump list entry", &JumpListHandler{})
 	r.Register("shellbag entry", &ShellbagHandler{})
 	r.Register("AmCache entry", &AmCacheHandler{})
 	r.Register("shim cache entry", &ShimCacheHandler{})
-	r.Register("shim cache", &ShimCacheHandler{})
+	r.Register("shim cache", &ShimCacheSummaryHandler{})
 	r.Register("shim database entry", &ShimDatabaseHandler{})
 	r.Register("SRUM Resource Usage Entry", &SRUMHandler{})
 	r.Register("PowerShell module analysis cache module entry", &PSModuleCacheHandler{})
@@ -273,6 +273,135 @@ func getStringField(obj json.RawMessage, field string) string {
 	return ""
 }
 
+// getScalarField extracts a string, number, or boolean field from JSON.
+func getScalarField(obj json.RawMessage, field string) string {
+	var m map[string]interface{}
+	if err := json.Unmarshal(obj, &m); err != nil {
+		return ""
+	}
+
+	parts := strings.Split(field, ".")
+	current := interface{}(m)
+	for _, part := range parts {
+		cm, ok := current.(map[string]interface{})
+		if !ok {
+			return ""
+		}
+		current = cm[part]
+	}
+
+	return scalarValue(current)
+}
+
+func scalarValue(value interface{}) string {
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(v)
+	default:
+		return ""
+	}
+}
+
+func firstScalarField(obj json.RawMessage, fields ...string) string {
+	for _, field := range fields {
+		if value := getScalarField(obj, field); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func getMapField(obj json.RawMessage, field string) map[string]interface{} {
+	var m map[string]interface{}
+	if err := json.Unmarshal(obj, &m); err != nil {
+		return nil
+	}
+
+	current := interface{}(m)
+	for _, part := range strings.Split(field, ".") {
+		cm, ok := current.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		current = cm[part]
+	}
+
+	result, _ := current.(map[string]interface{})
+	return result
+}
+
+func firstMapScalarBySuffix(values map[string]interface{}, suffixes ...string) string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	for _, suffix := range suffixes {
+		suffix = strings.ToUpper(suffix)
+		for _, key := range keys {
+			if strings.HasSuffix(strings.ToUpper(key), suffix) {
+				if value := scalarValue(values[key]); value != "" && value != "*" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func firstMapScalar(values map[string]interface{}) (string, string) {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		if value := scalarValue(values[key]); value != "" {
+			return key, value
+		}
+	}
+	return "", ""
+}
+
+func summarizeMultiline(value string, maxParts, maxLength int) string {
+	var parts []string
+	for _, line := range strings.Split(value, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts = append(parts, line)
+		if len(parts) == maxParts {
+			break
+		}
+	}
+
+	summary := strings.Join(parts, "; ")
+	if maxLength > 3 && len(summary) > maxLength {
+		return summary[:maxLength-3] + "..."
+	}
+	return summary
+}
+
+func formatEndpoint(host, port string) string {
+	if host == "" {
+		return port
+	}
+	if port == "" {
+		return host
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	return host + ":" + port
+}
+
 // getNestedTimestamps extracts timestamps from nested object fields
 func getNestedTimestamps(obj json.RawMessage, path string) []timeline.TimestampCandidate {
 	var m map[string]interface{}
@@ -414,7 +543,25 @@ func (h *ProcessHandleHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *ProcessHandleHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "handle_name")
+	return firstScalarField(obj, "name", "handle_name", "handle")
+}
+
+// ProcessStartHandler handles process execution history records.
+type ProcessStartHandler struct{}
+
+func (h *ProcessStartHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ProcessStartHandler) ExtractTitle(obj json.RawMessage) string {
+	if process := getStringField(obj, "process"); process != "" {
+		return basename(process)
+	}
+	return "process start"
+}
+
+func (h *ProcessStartHandler) ExtractEntity(obj json.RawMessage) string {
+	return firstScalarField(obj, "process", "command", "name")
 }
 
 // ProcessConnectionHandler handles "process connection" objects
@@ -429,12 +576,16 @@ func (h *ProcessConnectionHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *ProcessConnectionHandler) ExtractEntity(obj json.RawMessage) string {
-	ip := getStringField(obj, "remote_ip")
-	port := getStringField(obj, "remote_port")
-	if ip != "" && port != "" {
-		return ip + ":" + port
+	remoteIP := getScalarField(obj, "remote_ip")
+	remotePort := getScalarField(obj, "remote_port")
+	if remotePort != "" {
+		return formatEndpoint(remoteIP, remotePort)
 	}
-	return ip
+
+	return formatEndpoint(
+		firstScalarField(obj, "ip", "local_ip", "remote_ip"),
+		firstScalarField(obj, "port", "local_port"),
+	)
 }
 
 // ServiceHandler handles "Windows service" objects
@@ -526,16 +677,30 @@ func (h *EventlogHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[
 }
 
 func (h *EventlogHandler) ExtractTitle(obj json.RawMessage) string {
-	provider := getStringField(obj, "provider")
-	eventID := getStringField(obj, "event_id")
+	provider := firstScalarField(obj, "entry.Provider_Name", "provider")
+	eventID := firstScalarField(obj, "entry.EventID", "event_id")
 	if provider != "" && eventID != "" {
 		return provider + " [" + eventID + "]"
+	}
+	if provider != "" {
+		return provider
 	}
 	return "eventlog"
 }
 
 func (h *EventlogHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "message")
+	if summary := summarizeMultiline(getStringField(obj, "entry.Data_3"), 3, 200); summary != "" {
+		return summary
+	}
+	data := firstScalarField(obj, "entry.Data", "message")
+	data2 := getScalarField(obj, "entry.Data_2")
+	if data != "" && data2 != "" {
+		return data + " / " + data2
+	}
+	if data != "" {
+		return data
+	}
+	return firstScalarField(obj, "entry.Computer", "computer")
 }
 
 // LogLineHandler handles "log line" objects
@@ -640,15 +805,41 @@ func (h *EnvVarHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *EnvVarHandler) ExtractEntity(obj json.RawMessage) string {
-	name := getStringField(obj, "name")
-	value := getStringField(obj, "value")
-	if name != "" {
-		if len(value) > 50 {
-			value = value[:50] + "..."
-		}
-		return name + "=" + value
+	variable := firstScalarField(obj, "variable", "name")
+	value := getScalarField(obj, "value")
+	if variable != "" && value != "" {
+		return variable + "=" + value
 	}
-	return ""
+	if variable != "" {
+		return variable
+	}
+	return value
+}
+
+// LSASessionHandler handles interactive and network logon sessions.
+type LSASessionHandler struct{}
+
+func (h *LSASessionHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *LSASessionHandler) ExtractTitle(obj json.RawMessage) string {
+	if sessionType := getStringField(obj, "session_type"); sessionType != "" {
+		return sessionType
+	}
+	return "LSA session"
+}
+
+func (h *LSASessionHandler) ExtractEntity(obj json.RawMessage) string {
+	user := getStringField(obj, "user")
+	domain := getStringField(obj, "domain")
+	if user != "" && domain != "" {
+		return domain + "\\" + user
+	}
+	if user != "" {
+		return user
+	}
+	return firstScalarField(obj, "lsa_session", "server")
 }
 
 // UserHandler handles "Windows user" and "logged in user" objects
@@ -768,6 +959,28 @@ func (h *ShimCacheHandler) ExtractEntity(obj json.RawMessage) string {
 	return getStringField(obj, "path")
 }
 
+// ShimCacheSummaryHandler handles aggregate shim cache metadata records.
+type ShimCacheSummaryHandler struct{}
+
+func (h *ShimCacheSummaryHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return extractTimestampsFromMap(timestamps, "timestamps")
+}
+
+func (h *ShimCacheSummaryHandler) ExtractTitle(obj json.RawMessage) string {
+	return "shim cache summary"
+}
+
+func (h *ShimCacheSummaryHandler) ExtractEntity(obj json.RawMessage) string {
+	entries := getScalarField(obj, "entries")
+	if entries == "1" {
+		return "1 entry"
+	}
+	if entries != "" {
+		return entries + " entries"
+	}
+	return getScalarField(obj, "last_known_entries")
+}
+
 // ShimDatabaseHandler handles "shim database entry" objects
 type ShimDatabaseHandler struct{}
 
@@ -780,7 +993,32 @@ func (h *ShimDatabaseHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *ShimDatabaseHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "name")
+	entry := getMapField(obj, "entry")
+	if len(entry) == 0 {
+		if entity := firstScalarField(obj, "name", "path"); entity != "" {
+			return entity
+		}
+		return "shim database metadata"
+	}
+
+	application := firstMapScalarBySuffix(entry, "APP_NAME")
+	executable := firstMapScalarBySuffix(entry, "EXE_NAME", "WILDCARD_NAME")
+	if application != "" && executable != "" && application != executable {
+		return application + " | " + executable
+	}
+	if executable != "" {
+		return executable
+	}
+	if application != "" {
+		return application
+	}
+	if name := firstMapScalarBySuffix(entry, "NAME"); name != "" {
+		return name
+	}
+	if key, value := firstMapScalar(entry); value != "" {
+		return key + "=" + value
+	}
+	return "shim database metadata"
 }
 
 // SRUMHandler handles "SRUM Resource Usage Entry" objects
@@ -829,7 +1067,14 @@ func (h *WMIHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *WMIHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "command")
+	return firstScalarField(
+		obj,
+		"command",
+		"event_filter_name",
+		"event_consumer_name",
+		"key",
+		"event_filter",
+	)
 }
 
 // AntivirusHandler handles "antivirus exclusion" objects
@@ -863,5 +1108,5 @@ func (h *HotfixHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *HotfixHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "hotfix_id")
+	return firstScalarField(obj, "hotfix_id", "last_hotfix")
 }
