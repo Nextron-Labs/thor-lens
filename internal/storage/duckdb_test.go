@@ -132,6 +132,97 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	}
 }
 
+func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
+	caseDir := t.TempDir()
+	eventsDir := filepath.Join(caseDir, "events")
+	writer, err := NewParquetWriter(eventsDir)
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	base := time.Date(2026, 1, 8, 14, 5, 7, 0, time.UTC)
+	events := []timeline.Event{
+		{
+			EventID:     "env-event",
+			ObjectID:    "env-object",
+			Ts:          base,
+			TsPrecision: "second",
+			TimeKind:    "TIMESTAMP",
+			ObjectType:  "environment variable",
+			Title:       "env",
+			RawObject:   `{"type":"environment variable","variable":"TEMP","value":"C:\\Temp"}`,
+		},
+		{
+			EventID:     "handle-event",
+			ObjectID:    "handle-object",
+			Ts:          base.Add(time.Second),
+			TsPrecision: "second",
+			TimeKind:    "TIMESTAMP",
+			ObjectType:  "process handle",
+			Title:       "handle: Key",
+			RawObject:   `{"type":"process handle","name":"\\REGISTRY\\MACHINE\\SOFTWARE","handle":364,"handle_type":"Key"}`,
+		},
+		{
+			EventID:     "connection-event",
+			ObjectID:    "connection-object",
+			Ts:          base.Add(2 * time.Second),
+			TsPrecision: "second",
+			TimeKind:    "TIMESTAMP",
+			ObjectType:  "process connection",
+			Title:       "connection",
+			Entity:      "0.0.0.0",
+			RawObject:   `{"type":"process connection","ip":"0.0.0.0","port":49665,"remote_ip":"0.0.0.0","status":"LISTEN"}`,
+		},
+	}
+	for _, event := range events {
+		if err := writer.Write(event); err != nil {
+			t.Fatalf("write event: %v", err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	result, err := engine.GetEvents(EventsFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if len(result.Events) != len(events) {
+		t.Fatalf("GetEvents() returned %d events, want %d", len(result.Events), len(events))
+	}
+
+	wantEntities := map[string]string{
+		"env-event":        `TEMP=C:\Temp`,
+		"handle-event":     `\REGISTRY\MACHINE\SOFTWARE`,
+		"connection-event": "0.0.0.0:49665",
+	}
+	for _, event := range result.Events {
+		if event.Entity != wantEntities[event.EventID] {
+			t.Errorf("event %q Entity = %q, want %q", event.EventID, event.Entity, wantEntities[event.EventID])
+		}
+		if event.RawObject != "" {
+			t.Errorf("summary event %q exposed raw object", event.EventID)
+		}
+	}
+
+	detail, err := engine.GetEventDetail("handle-event")
+	if err != nil {
+		t.Fatalf("GetEventDetail() error = %v", err)
+	}
+	if detail.Entity != wantEntities["handle-event"] {
+		t.Fatalf("detail Entity = %q, want %q", detail.Entity, wantEntities["handle-event"])
+	}
+	if detail.RawObject == "" {
+		t.Fatal("detail did not include raw object")
+	}
+}
+
 func TestUntimedEventsAreSearchableButExcludedFromBuckets(t *testing.T) {
 	caseDir := t.TempDir()
 	eventsDir := filepath.Join(caseDir, "events")

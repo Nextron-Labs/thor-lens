@@ -2,11 +2,13 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
+	eventtypes "github.com/NextronSystems/thor-lens/internal/types"
 	_ "github.com/marcboeker/go-duckdb"
 )
 
@@ -79,6 +81,18 @@ type EntityCount struct {
 const DefaultMinDate = "2000-01-01T00:00:00Z"
 
 const timedEventsPredicate = "NOT (COALESCE(time_kind, '') = 'UNTIMED' OR COALESCE(ts_precision, '') = 'none')"
+
+var entityRegistry = eventtypes.NewRegistry()
+
+func canonicalEntity(storedEntity, objectType, rawObject string) string {
+	if strings.TrimSpace(rawObject) != "" {
+		derived := entityRegistry.Get(objectType).ExtractEntity(json.RawMessage(rawObject))
+		if strings.TrimSpace(derived) != "" {
+			return derived
+		}
+	}
+	return storedEntity
+}
 
 // DuckDBEngine provides query capabilities over Parquet files
 type DuckDBEngine struct {
@@ -668,7 +682,7 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	// The events view supplies compatibility defaults for optional schema columns.
 	query := `
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type, title, entity,
-		       score, hostname, level
+		       score, hostname, level, COALESCE(raw_object, '')
 		FROM events
 		WHERE 1=1
 	`
@@ -807,6 +821,7 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	var events []EventRow
 	for rows.Next() {
 		var evt EventRow
+		var rawObject string
 		if err := rows.Scan(
 			&evt.EventID,
 			&evt.ObjectID,
@@ -819,9 +834,11 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 			&evt.Score,
 			&evt.Hostname,
 			&evt.Level,
+			&rawObject,
 		); err != nil {
 			return nil, err
 		}
+		evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, rawObject)
 		events = append(events, evt)
 	}
 
@@ -1070,6 +1087,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	if rawReferences.Valid {
 		evt.RawReferences = rawReferences.String
 	}
+	evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, evt.RawObject)
 
 	return &evt, nil
 }
