@@ -1,525 +1,266 @@
 # THOR Lens
 
-A forensic timeline viewer for THOR v11 audit trail JSONL logs. Import once, query a lot.
+THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports newline-delimited THOR evidence into Parquet, serves a fast web UI for timeline review, and keeps analyst annotations in SQLite.
 
-## Overview
+## What It Does
 
-THOR Lens transforms large THOR audit trail files (hundreds of MB) into an interactive timeline explorer with:
+- Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
+- Supports single files, multiple files, directories, and `.gz` compressed logs.
+- Expands one source record into multiple timeline events when several timestamps are present.
+- Stores immutable timeline evidence in partitioned Parquet queried through DuckDB.
+- Stores mutable analyst work, including tags, comments, bookmarks, selections, settings, and exclusions, in SQLite.
+- Serves a local React UI with histogram filtering, event detail panes, keyboard navigation, exports, and agent run monitoring.
+- Exposes an MCP server so compatible LLM tools can query and annotate the active case.
 
-- **Streaming import** - Parses JSONL without loading into memory
-- **Multi-timepoint extraction** - One audit record → multiple timeline events
-- **Immutable evidence** - Imported data stored in Parquet, never modified
-- **Mutable annotations** - Tags, comments, bookmarks stored separately in SQLite
-- **Local web UI** - Dark-themed interface with histogram, filters, and keyboard navigation
+## Screenshots
+
+### Timeline Explorer
+
+![THOR Lens timeline explorer](images/thor-lens-front-page.png)
+
+### Agent Management
+
+![THOR Lens agent management](images/llm-agents-1.png)
+
+### Agent Configuration
+
+![THOR Lens agent configuration](images/llm-agents-2.png)
+
+### Agent Run Details
+
+![THOR Lens agent run details](images/llm-agents-3.png)
 
 ## Prerequisites
 
-Before getting started, make sure you have the following installed:
+| Requirement | Version | Notes |
+|-------------|---------|-------|
+| Go | 1.23+ | `go.mod` currently uses Go 1.23 and toolchain `go1.24.11` |
+| Node.js | 18+ | Used for the React/Vite frontend |
+| npm | 9+ | Used by the frontend build |
+| Make | any recent version | Optional, but all common workflows use `make` |
 
-| Requirement | Version | Check Command |
-|-------------|---------|---------------|
-| **Go** | 1.21+ | `go version` |
-| **Node.js** | 18+ | `node --version` |
-| **npm** | 9+ | `npm --version` |
-| **Make** | any | `make --version` |
-
-### Installing Prerequisites
-
-**macOS (with Homebrew):**
-```bash
-brew install go node
-```
-
-**Ubuntu/Debian:**
-```bash
-sudo apt update
-sudo apt install golang-go nodejs npm build-essential
-```
-
-**Windows (with Chocolatey):**
-```powershell
-choco install golang nodejs
-```
-
-## Setup Guide
-
-### Step 1: Clone the Repository
+## Quick Start
 
 ```bash
 git clone https://github.com/NextronSystems/thor-lens.git
 cd thor-lens
-```
 
-### Step 2: Build the Application
-
-This builds both the React frontend and Go backend:
-
-```bash
 make build
+
+./thorlens import --log /path/to/thor-audit.jsonl --case demo
+./thorlens serve --case ./cases/demo --port 8080
 ```
 
-This will:
-1. Install npm dependencies (`npm install`)
-2. Build the frontend (`npm run build` → outputs to `web/dist/`)
-3. Compile the Go backend (`go build` → outputs `./thorlens`)
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
-### Step 3: Import Your Audit Trail
+`make build` builds the web UI and the main `thorlens` binary. Build the standalone agent CLI separately with:
 
 ```bash
-./thorlens import --log /path/to/your/audit.jsonl --case mycase
+make build-agents
 ```
 
-This creates a new case folder under `./cases/mycase/` with:
-- Partitioned Parquet files for fast querying
-- Metadata about the import
+## Importing Logs
 
-**Example:**
-```bash
-./thorlens import --log ~/Downloads/thor_audit_2024-01-15.jsonl --case investigation1
-```
+The importer auto-detects supported newline-delimited formats:
 
-### Step 4: Start the Web Server
+- THOR v11 audit trail JSONL: records with `id`, `object`, timestamps, reasons, and references.
+- Standard THOR JSON logs: v1/v2/v3 style records with time, hostname, level, module, and message fields.
+
+Examples:
 
 ```bash
-./thorlens serve --case ./cases/mycase --port 8080
+# One file
+./thorlens import --log ./audit.jsonl --case demo
+
+# Multiple files in one cross-host case
+./thorlens import --log ./host1.json --log ./host2.json --case campaign
+
+# All supported files in a directory
+./thorlens import --log-dir ./scan-outputs --case campaign
+
+# Gzipped input and more workers
+./thorlens import --log ./audit.jsonl.gz --case demo --workers 8
+
+# Replace an existing case after a successful staged import
+./thorlens import --log ./audit.jsonl --case demo --replace
 ```
 
-### Step 5: Open in Browser
+For `import`, `--case` is a case name, not a path. The importer always creates the case below `./cases/`, so `--case demo` writes to `./cases/demo/`.
 
-Navigate to **http://127.0.0.1:8080** in your web browser.
+Import options:
 
-That's it! You should see the THOR Lens interface with your timeline data.
+| Option | Description |
+|--------|-------------|
+| `--log, -l` | Path to a THOR log file. Can be specified more than once. |
+| `--log-dir` | Import all supported log files from a directory. |
+| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. |
+| `--workers, -w` | Number of parallel workers. Default: `4`. |
+| `--replace` | Replace an existing case after the staged import succeeds. |
 
----
+Imported cases are written below `./cases/<name>/`.
 
-## Quick Reference
+## Serving a Case
 
-### Make Targets
+```bash
+./thorlens serve --case ./cases/demo --port 8080
+```
+
+For `serve`, `--case` is the path to an imported case directory. If you imported with `--case demo`, serve it with `--case ./cases/demo`.
+
+Serve options:
+
+| Option | Description |
+|--------|-------------|
+| `--case, -c` | Path to an imported case directory. Required. |
+| `--port, -p` | Local HTTP server port. Default: `8080`. |
+| `--web-dir` | Serve frontend assets from a specific directory, useful during development. |
+| `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
+| `--mcp-stdio` | Run MCP over stdio only; no web server is started. |
+| `--mcp-port` | MCP HTTP/SSE port. Default: same as HTTP port; `0` disables MCP. |
+
+MCP is enabled by default when serving over HTTP. The standard MCP HTTP endpoint is `http://127.0.0.1:<port>/mcp`; SSE compatibility endpoints are also available under `/mcp/sse` and `/mcp/message`.
+
+## Make Targets
 
 | Target | Description |
 |--------|-------------|
-| `make` | Full build (frontend + backend) |
-| `make rebuild` | Quick rebuild after code changes |
-| `make dev` | Start backend server on :8080 |
-| `make dev-frontend` | Start Vite dev server with hot reload on :5173 |
-| `make test` | Run Go tests |
-| `make clean` | Remove build artifacts |
-| `make help` | Show all available targets |
+| `make` / `make build` | Build frontend and main backend binary. |
+| `make build-frontend` | Install frontend dependencies and build `web/dist/`. |
+| `make build-backend` | Build `./thorlens`. |
+| `make build-agents` | Build `./thorlens-agents`. |
+| `make build-release` | Build `./thorlens` with version info from Git. |
+| `make rebuild` | Rebuild frontend and backend. |
+| `make dev` | Start backend server for `./cases/demo` on port `8080`. |
+| `make dev-frontend` | Start Vite dev server on port `5173`. |
+| `make serve CASE=./cases/demo` | Serve a specific case. Optional `PORT=...`. |
+| `make import LOG_FILE=./audit.json CASE_NAME=demo` | Import a single log file. |
+| `make test` | Run Go tests under `./internal/...`. |
+| `make lint` | Run frontend ESLint. |
+| `make clean` | Remove build artifacts. |
+| `make clean-all` | Remove build artifacts and `web/node_modules`. |
 
-### CLI Commands
+## Development
 
-**Import an audit trail:**
+For frontend hot reload, run the backend and Vite dev server in separate terminals:
+
 ```bash
-./thorlens import --log <path> --case <name> [--workers N]
-```
-
-| Option | Description |
-|--------|-------------|
-| `--log, -l` | Path to JSONL file (required) |
-| `--case, -c` | Case name (required) |
-| `--workers, -w` | Parallel workers (default: 4) |
-
-**Start the web server:**
-```bash
-./thorlens serve --case <path> [--port N] [--mcp-stdio] [--mcp-port N]
-```
-
-| Option | Description |
-|--------|-------------|
-| `--case, -c` | Path to case directory (required) |
-| `--port, -p` | HTTP port (default: 8080) |
-| `--mcp-stdio` | Enable MCP server over stdio (no HTTP server, MCP only) |
-| `--mcp-port` | MCP HTTP/SSE port (default=same as HTTP port, 0=disabled, N=specific port) |
-
-**Examples:**
-```bash
-# Standard web server with MCP enabled on same port (default)
-# MCP endpoint: http://localhost:8080/mcp
+# Terminal 1
+make build-backend
 ./thorlens serve --case ./cases/demo --port 8080
 
-# Web server with MCP disabled
-./thorlens serve --case ./cases/demo --mcp-port 0
-
-# Web server with MCP on separate port
-# MCP endpoint: http://localhost:9091/mcp
-./thorlens serve --case ./cases/demo --port 8080 --mcp-port 9091
-
-# MCP stdio mode (no HTTP server, MCP only)
-./thorlens serve --case ./cases/demo --mcp-stdio
+# Terminal 2
+cd web
+npm install
+npm run dev
 ```
 
-## Screenshots 
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The Vite server proxies API requests to the Go server on port `8080`.
 
-![Screenshot 1](images/thor-lens-front-page.png)
-
-## Agentic Workflows (Agents)
-
-THOR Lens includes an autonomous agent system that can analyze forensic timelines using LLMs. Agents process user-defined scenarios (YAML files) to automatically tag, comment, and bookmark findings.
-
-### Overview
-
-Agents use LLMs to:
-- **Analyze events** - Understand context and severity of forensic events
-- **Make decisions** - Determine which events need attention
-- **Annotate findings** - Tag suspicious items, add explanatory comments, and bookmark important events
-- **Adapt dynamically** - Create investigation plans based on mission descriptions and adjust as they discover new information
-
-![Agent Management Interface](images/llm-agents-1.png)
-
-### Key Features
-
-- **Scenario-based workflows** - Define investigation goals in YAML files
-- **LLM providers** - Support for OpenAI, Anthropic, OpenRouter, and Ollama (local)
-- **Real-time monitoring** - Watch agents work in the web UI with live thinking logs
-- **Pattern detection** - Automatically skip repetitive events to avoid noise
-- **Goal-driven** - Agents work towards specific investigation goals and can conclude when objectives are met
-- **Markdown comments** - Agents can add detailed markdown-formatted comments explaining their findings
-
-![Agent Configuration](images/llm-agents-2.png)
-
-### Using Agents
-
-1. **Configure LLM Settings** - Click "Configure LLM" in the Agents page to set up your preferred provider (API keys, models, etc.)
-
-2. **Start an Agent** - Click "Start Agent" and select:
-   - A scenario to run
-   - Execution mode (single agent/single scenario or multiple agents)
-
-3. **Monitor Progress** - Watch agents work in real-time:
-   - See thinking logs showing the agent's reasoning
-   - Track todo progress (processed, pending, skipped)
-   - View statistics (events analyzed, tags applied, comments added)
-
-4. **Review Results** - After completion, review:
-   - Tags applied to events
-   - Comments explaining findings
-   - Bookmarks on important events
-
-![Agent Run Details](images/llm-agents-3.png)
-
-### Scenario Format
-
-Scenarios are YAML files that define investigation missions. They can be placed in `./scenarios/` (supports subfolders). Example:
-
-```yaml
-name: Top score neighborhood triage
-description: >
-  Identify and analyze high-scoring events and their temporal context.
-
-goals:
-  - id: find-high-score
-    description: "Identify events with detection scores >= 70"
-    success_criteria: "All high-score events have been reviewed"
-
-limits:
-  max_events_per_step: 50
-  max_total_actions: 200
-  max_runtime: 30m
-
-mission: |
-  Goal: Find and analyze events with high detection scores (>= 70).
-  
-  What to do:
-    1) Query for events with score >= 70
-    2) For each high-score event, get surrounding context (events within 5 minutes)
-    3) Analyze the event and its context to understand the activity
-    4) Tag suspicious items, add comments explaining findings, bookmark critical events
-    5) Look for related events (same entity, same time window)
-```
-
-### Agent Capabilities
-
-- **Dynamic planning** - Agents create their own investigation steps based on mission descriptions
-- **Context awareness** - Agents retrieve surrounding events to understand activity chains
-- **Pattern recognition** - Automatically detect and skip repetitive patterns
-- **Goal evaluation** - Agents check progress against goals and can conclude when objectives are met
-- **Conservative annotation** - Only tags/comments events with clear justification
-
-### CLI Usage
-
-You can also run agents from the command line:
+Useful checks:
 
 ```bash
-# Validate a scenario
-./thorlens-agents validate --scenario ./scenarios/built-in/top-score-neighborhood.yaml
+go test ./internal/...
 
-# Run a scenario with debug logging
-./thorlens-agents run --scenario ./scenarios/built-in/top-score-neighborhood.yaml --debug
-
-# List available scenarios
-./thorlens-agents list
+cd web
+npm run build
+npm run lint
 ```
 
-For more details, see:
-- [Agent Configuration Guide](docs/agents/config.md)
-- [Scenario Format Documentation](docs/agents/scenarios.md)
+## Case Layout
 
-## Keyboard Shortcuts
+```text
+cases/<name>/
+├── meta.json              # Import metadata
+├── events/                # Partitioned Parquet timeline events
+│   ├── date=2024-11-14/
+│   │   └── part-0000.parquet
+│   └── ...
+├── annotations.sqlite     # Tags, comments, bookmarks, selections, exclusions
+└── diagnostics/           # Import diagnostics when needed
+```
+
+## Web UI
+
+The web UI is organized around analyst review workflows:
+
+- Header with case metadata, settings, and agent access.
+- Histogram with count and score modes, brush selection, bucket zooming, and date presets.
+- Filter panel for object types, time kinds, hostnames, search, scores, annotations, and exclusions.
+- Event table with resizable columns and infinite scrolling.
+- Detail pane with overview, raw JSON, reasons, references, comments, tags, and bookmark controls.
+- Context menu and text selection helpers for quick tagging, filtering, and selections.
+- Agent management page for scenario execution and run monitoring.
+
+Keyboard shortcuts:
 
 | Key | Action |
 |-----|--------|
-| `↑` / `↓` | Navigate events |
-| `←` / `→` | Hide/show detail pane |
+| `Up` / `Down` | Navigate events |
+| `Left` / `Right` | Hide/show detail pane |
 | `b` | Toggle bookmark |
 | `t` | Focus tag input |
 | `/` | Focus search |
 | `f` | Add entity to exclusion filters |
 | `p` | Add parent path to exclusion filters |
-| `d` | Clear brush selection on histogram |
+| `d` | Clear histogram brush selection |
 | `c` | Clear search |
-| `Esc` | Close detail pane |
+| `Esc` | Close detail pane or modal |
 
----
+## Agentic Workflows
 
-## Architecture
+THOR Lens includes an agent system that can run YAML investigation scenarios against the active case. Agents use the MCP server, an LLM provider, and case-specific scenarios to inspect events and optionally apply tags, comments, and bookmarks.
 
-```
-Import Phase (Immutable)
-┌──────────────┐     ┌──────────┐     ┌─────────────┐
-│ THOR JSONL   │────▶│ Importer │────▶│ Parquet     │
-│ (309 MB)     │     │ (stream) │     │ (partitioned)│
-└──────────────┘     └──────────┘     └─────────────┘
+Agents support:
 
-Query Phase
-┌─────────────┐     ┌────────┐     ┌─────────┐     ┌────────┐
-│ Parquet     │────▶│ DuckDB │────▶│ HTTP    │────▶│ Web UI │
-│ (events)    │     │ (views)│     │ API     │     │        │
-└─────────────┘     └────────┘     └─────────┘     └────────┘
-                                        ▲
-┌─────────────┐                         │
-│ SQLite      │─────────────────────────┘
-│ (annotations)│
-└─────────────┘
-```
+- Mission-based YAML scenarios in `./scenarios/`.
+- Built-in scenarios under `./scenarios/built-in/`.
+- OpenAI, Anthropic, OpenRouter, and Ollama provider configuration.
+- Dry-run mode for read-only investigation.
+- Web UI monitoring with run status, progress, thinking logs, steps, and stats.
+- CLI execution through the separate `thorlens-agents` binary.
 
-## Case Folder Structure
+Build the agent CLI:
 
-```
-./cases/<name>/
-├── meta.json              # Import metadata (immutable)
-├── events/                # Parquet files (immutable)
-│   ├── date=2024-11-14/
-│   │   └── part-0000.parquet
-│   └── ...
-└── annotations.sqlite     # Tags, comments, bookmarks (mutable)
-```
-
----
-
-## Web UI Features
-
-### Layout
-
-- **Header** - Case name, time range, settings
-- **Histogram** - Brush-select time ranges, click buckets to zoom
-- **Filters** - Object types, time kinds, search, score filter, exclusions
-- **Event Table** - Resizable columns, infinite scroll
-- **Detail Pane** - Tabs for Overview, JSON, Reasons, References
-
-### Predefined Tags
-
-- suspicious, benign, IOC
-- lateral-movement, persistence, exfiltration
-- needs-review, false-positive
-
-### Histogram Features
-
-- **Count mode** - Bars colored by event type
-- **Score mode** - Bars colored by max score (hot = high score)
-- **Brush selection** - Click and drag to filter to a time range
-- **Quick presets** - 2 days, 7 days, 30 days, 3 months, All
-
-## API Endpoints
-
-### Event Queries (DuckDB over Parquet)
-
-| Endpoint | Description |
-|----------|-------------|
-| `GET /api/meta` | Case metadata |
-| `GET /api/buckets` | Time-bucket aggregations |
-| `GET /api/buckets-by-type` | Buckets with type breakdown |
-| `GET /api/buckets-by-score` | Buckets with score aggregations |
-| `GET /api/events` | Paged event list |
-| `GET /api/event/:id` | Full event detail |
-
-### Annotations (SQLite)
-
-| Endpoint | Description |
-|----------|-------------|
-| `GET/POST /api/event/:id/tags` | Manage tags |
-| `GET/POST /api/event/:id/comments` | Manage comments |
-| `PUT/DELETE /api/event/:id/bookmark` | Toggle bookmark |
-| `GET/POST /api/selections` | Named event sets |
-| `GET/POST/DELETE /api/exclusion-filters` | Manage exclusion filters |
-
-## Development
-
-### Running in Development Mode
-
-For active development with hot reload:
-
-**Terminal 1 - Go backend:**
 ```bash
+make build-agents
+```
+
+Run from the CLI:
+
+```bash
+# Start the main server first so MCP is available
 ./thorlens serve --case ./cases/demo --port 8080
+
+# Validate, list, and run scenarios
+./thorlens-agents validate --scenario ./scenarios/built-in/top-score-neighborhood.yaml
+./thorlens-agents list
+./thorlens-agents run \
+  --server http://127.0.0.1:8080/mcp \
+  --scenario ./scenarios/built-in/top-score-neighborhood.yaml \
+  --dry-run
 ```
 
-**Terminal 2 - Vite dev server:**
-```bash
-cd web
-npm run dev
-```
+By default, cloud LLM providers require explicit approval before case data is sent to them. When your agent config enables OpenAI, Anthropic, OpenRouter, or cloud Ollama, rerun with `--allow-cloud` after reviewing your data handling requirements.
 
-Open **http://localhost:5173** - the Vite dev server proxies API requests to the Go backend.
+Detailed agent docs:
 
-### Backend Development
-
-```bash
-# Run tests
-go test ./internal/...
-
-# Build with version
-go build -ldflags "-X github.com/NextronSystems/thor-lens/internal/version.Version=1.0.0" ./cmd/thorlens
-```
-
-### Frontend Development
-
-```bash
-cd web
-
-# Install dependencies
-npm install
-
-# Development server (hot reload)
-npm run dev
-
-# Production build
-npm run build
-
-# Type check
-npm run build  # tsc is run as part of build
-```
+- [Agent configuration](docs/agents/config.md)
+- [Scenario format](docs/agents/scenarios.md)
 
 ## MCP Server
 
-THOR Lens includes a Model Context Protocol (MCP) server that enables Claude Code and other MCP-compatible tools to interact with your forensic timeline data. The MCP server provides comprehensive tools for querying, analyzing, and annotating events.
+The MCP server lets compatible tools query and annotate the currently served case.
 
-### MCP Server Modes
+### HTTP Transport
 
-**1. Stdio Mode:**
-```bash
-./thorlens serve --case ./cases/demo --mcp-stdio
-```
-This mode runs the MCP server over stdio (no HTTP server, MCP only). When using this mode, only the MCP server is available.
+Start the server:
 
-**2. HTTP Transport Mode:**
-```bash
-./thorlens serve --case ./cases/demo
-```
-This mode enables MCP HTTP transport (StreamableHTTPServer) by default on the same port as the HTTP server. The MCP endpoint is available at `http://127.0.0.1:<port>/mcp`. To use a different port, use `--mcp-port N`, or to disable MCP use `--mcp-port 0`.
-
-**HTTP Transport endpoints:**
-- `POST /mcp` - Send JSON-RPC messages (standard MCP HTTP transport)
-- `GET /mcp` - Listen for notifications (polling)
-- `DELETE /mcp` - End session
-
-**SSE Transport endpoints** (also enabled for clients that need SSE):
-- `GET /mcp/sse` - Establish SSE connection and get sessionId
-- `POST /mcp/message?sessionId=xxx` - Send messages via SSE
-
-**Note:** Both HTTP and SSE transports are enabled simultaneously. Claude Code's HTTP transport uses the `/mcp` endpoint.
-
-### MCP Tools Available (41 tools)
-
-The MCP server provides comprehensive tools for timeline analysis:
-
-**Case Information (3):**
-- `get_case_info` - Case metadata, time range, event counts
-- `get_object_type_counts` - Event counts by type (File, Process, etc.)
-- `get_time_kind_counts` - Event counts by time kind (CREATED, MODIFIED, etc.)
-
-**Query & Search (5):**
-- `search_events` - Search timeline events with comprehensive filtering
-- `get_event` - Get full event details by ID
-- `get_events_by_ids` - Batch retrieve multiple events by their IDs
-- `get_events_around_time` - Get events within a time window for temporal correlation
-- `get_high_score_events` - Find suspicious activity (score > threshold)
-
-**Aggregation (4):**
-- `get_time_buckets` - Time-bucketed event counts
-- `get_buckets_by_type` - Time buckets with type breakdown
-- `get_buckets_by_score` - Time buckets with score aggregations
-- `get_filtered_counts` - Event counts with current filters applied
-
-**Analysis (2):**
-- `find_related_events` - Find events related by entity or time proximity
-- `summarize_time_range` - Get summaries of events in time ranges
-
-**Tags (6):**
-- `list_tags` - List all tags in the case
-- `get_event_tags` - Get tags for a specific event
-- `add_tag` - Add a tag to an event
-- `remove_tag` - Remove a tag from an event
-- `get_events_by_tags` - Find events with specific tags
-- `bulk_add_tag` - Add a tag to multiple events at once
-
-**Comments (2):**
-- `add_comment` - Add a comment to an event
-- `get_event_comments` - Get comments for an event
-
-**Bookmarks (4):**
-- `set_bookmark` - Bookmark an event
-- `remove_bookmark` - Remove a bookmark
-- `list_bookmarks` - List all bookmarks
-- `get_bookmarked_events` - Get all bookmarked events
-
-**Selections (6):**
-- `create_selection` - Create a named event selection
-- `list_selections` - List all selections
-- `get_selection_events` - Get events in a selection
-- `add_to_selection` - Add an event to a selection
-- `remove_from_selection` - Remove an event from a selection
-- `bulk_add_to_selection` - Add multiple events to a selection
-
-**Exclusion Filters (3):**
-- `add_exclusion_filter` - Add an exclusion filter
-- `list_exclusion_filters` - List all exclusion filters
-- `remove_exclusion_filter` - Remove an exclusion filter
-
-### Using MCP with Claude Code
-
-Claude Code supports two MCP transport modes: **stdio** and **HTTP**. Both are supported.
-
-#### Option 1: Stdio Mode (Recommended)
-
-Stdio mode is simpler and requires no network configuration:
-
-1. Create or edit `.mcp.json` in your project root (or `~/.claude.json` for user-wide configuration):
-```json
-{
-  "mcpServers": {
-    "thor-lens": {
-      "command": "./thorlens",
-      "args": ["serve", "--case", "./cases/demo", "--mcp-stdio"]
-    }
-  }
-}
-```
-
-2. Replace `./thorlens` with the full path to the thorlens binary if it's not in your PATH.
-3. Replace `./cases/demo` with the path to your case directory.
-
-4. Restart Claude Code to connect to the MCP server.
-
-#### Option 2: HTTP Transport Mode
-
-HTTP transport allows you to switch cases without restarting Claude Code:
-
-1. Start the server:
 ```bash
 ./thorlens serve --case ./cases/demo --port 8080
 ```
 
-2. Create or edit `.mcp.json`:
+Configure `.mcp.json`:
+
 ```json
 {
   "mcpServers": {
@@ -531,92 +272,120 @@ HTTP transport allows you to switch cases without restarting Claude Code:
 }
 ```
 
-3. Restart Claude Code to connect to the MCP server.
+HTTP transport routes:
 
-**Note:** The HTTP transport uses the `/mcp` endpoint (not `/mcp/sse`). The server automatically handles both HTTP and SSE transports simultaneously.
+| Route | Description |
+|-------|-------------|
+| `POST /mcp` | Send MCP JSON-RPC messages. |
+| `GET /mcp` | Receive HTTP transport notifications. |
+| `DELETE /mcp` | End an MCP HTTP session. |
+| `GET /mcp/sse` | Establish an SSE compatibility connection. |
+| `POST /mcp/message?sessionId=...` | Send messages for SSE clients. |
 
-**Troubleshooting:**
-- If Claude Code cannot connect via stdio, ensure the thorlens binary is executable and the case path is correct
-- If Claude Code cannot connect via HTTP, verify the server is running on the specified port
-- Check that the case directory contains `meta.json` and an `events/` subdirectory
-- Verify the MCP server is running by checking Claude Code's debug logs
+### Stdio Transport
 
-## Event ID Stability
+Stdio mode runs only MCP, without the web UI:
 
-Every timeline event has a deterministic `event_id` derived from:
-
+```bash
+./thorlens serve --case ./cases/demo --mcp-stdio
 ```
-sha256(case_name|object_id|object_type|time_kind|timestamp)[:16]
+
+Example configuration:
+
+```json
+{
+  "mcpServers": {
+    "thor-lens": {
+      "command": "/absolute/path/to/thorlens",
+      "args": ["serve", "--case", "/absolute/path/to/cases/demo", "--mcp-stdio"]
+    }
+  }
+}
 ```
 
-This ensures:
-- Same input → same ID (annotations survive re-import)
-- 16 hex chars = 64 bits (sufficient for millions of events)
+### MCP Tool Groups
 
-## Object Type Registry
+The MCP server exposes tools for:
 
-The importer handles 34 object types from THOR v11:
+- Case information: metadata, object type counts, time kind counts.
+- Query and search: filtered event search, event detail, batches, temporal neighborhoods, high-score events.
+- Aggregation: time buckets, type buckets, score buckets, filtered counts.
+- Analysis: related events and time range summaries.
+- Tags, comments, bookmarks, selections, and exclusion filters.
 
-| Category | Types |
-|----------|-------|
-| Files | file |
-| Processes | process, process handle, process connection, process start |
-| Registry | registry key, registry value |
-| System | Windows service, scheduled task, autorun entry |
-| Network | firewall rule, network share, named pipe |
-| Artifacts | AmCache entry, shim cache entry, shellbag entry, jump list entry |
-| Logs | eventlog entry, log line |
-| Web | web page visit, web download |
-| SRUM | SRUM Resource Usage Entry |
-| Other | environment variable, Windows user, user profile, WMI startup command, antivirus exclusion |
+## HTTP API
 
-Each type has a handler that extracts:
-- Timestamps (from `timestamps` map + nested object fields)
-- Title (short display name)
-- Entity (primary identifier like path or PID)
+The web UI uses these local API groups:
 
-## Performance
+| Group | Routes |
+|-------|--------|
+| Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
+| Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
+| Events | `GET /api/events`, `GET /api/event/{id}` |
+| Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
+| Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
+| Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
+| Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
+| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query` |
+| Config | `GET/POST /api/config` |
+| Agents | `GET/POST /api/agents/...` for scenarios, config, runs, progress, thinking logs, pause/resume/stop, and deletion |
 
-Tested on 309 MB audit trail (200,751 records):
-- Import: ~4 seconds (4 workers)
-- Timeline rows: 575,950 (2.87x expansion from multi-timepoint)
-- Parse errors: 0
+## Architecture
+
+```text
+Import
+THOR JSONL/JSON(.gz) -> importer -> partitioned Parquet + meta.json
+
+Serve
+Parquet -> DuckDB -> HTTP API / MCP -> Web UI / LLM tools
+SQLite annotations --------------------------^
+```
+
+Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged.
 
 ## Troubleshooting
 
-### "Command not found: make"
+### Build tools are missing
 
-Install build tools:
-- macOS: `xcode-select --install`
-- Ubuntu: `sudo apt install build-essential`
-- Windows: Use Git Bash or install Make via Chocolatey
+Install the required toolchain:
 
-### "go: command not found"
-
-Make sure Go is installed and in your PATH:
 ```bash
-export PATH=$PATH:/usr/local/go/bin
+# macOS
+brew install go node
+xcode-select --install
+
+# Ubuntu/Debian
+sudo apt update
+sudo apt install golang-go nodejs npm build-essential
 ```
-
-### "npm: command not found"
-
-Install Node.js which includes npm:
-- macOS: `brew install node`
-- Ubuntu: `sudo apt install nodejs npm`
 
 ### Port already in use
 
-Change the port:
+Use a different port:
+
 ```bash
-./thorlens serve --case ./cases/mycase --port 9000
+./thorlens serve --case ./cases/demo --port 9000
 ```
+
+### Import rejects a JSON file
+
+THOR Lens expects newline-delimited JSON objects, not a single pretty-printed JSON object or JSON array.
 
 ### Import is slow
 
-Increase the number of workers:
+Increase worker count:
+
 ```bash
-./thorlens import --log audit.jsonl --case mycase --workers 8
+./thorlens import --log ./audit.jsonl --case demo --workers 8
 ```
+
+### MCP client cannot connect
+
+Check the configured endpoint:
+
+- HTTP transport should use `http://localhost:8080/mcp`.
+- SSE clients should connect to `GET /mcp/sse` and send to `POST /mcp/message?sessionId=...`.
+- Stdio mode requires a valid binary path and case path.
 
 ## License
 
