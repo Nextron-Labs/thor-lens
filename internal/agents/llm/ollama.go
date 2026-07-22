@@ -6,17 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 )
 
 // OllamaClient implements the LLM Client interface using Ollama's native API.
 type OllamaClient struct {
-	apiKey     string
-	model      string
-	baseURL    string
-	httpClient *http.Client
+	apiKey                  string
+	model                   string
+	baseURL                 string
+	maxTokens               int
+	requestAttempts         int
+	structuredOutputRetries int
+	httpClient              *http.Client
 }
 
 // NewOllamaClient creates a new Ollama native API client.
@@ -30,13 +32,20 @@ func NewOllamaClient(config ProviderConfig) *OllamaClient {
 	if model == "" {
 		model = agentconfig.DefaultOllamaCloudModel
 	}
+	maxTokens := config.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4096
+	}
 
 	return &OllamaClient{
-		apiKey:  config.APIKey,
-		model:   model,
-		baseURL: baseURL,
+		apiKey:                  config.APIKey,
+		model:                   model,
+		baseURL:                 baseURL,
+		maxTokens:               maxTokens,
+		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
+		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
 		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
 		},
 	}
 }
@@ -45,6 +54,12 @@ type ollamaChatRequest struct {
 	Model    string          `json:"model"`
 	Messages []ollamaMessage `json:"messages"`
 	Stream   bool            `json:"stream"`
+	Format   string          `json:"format,omitempty"`
+	Options  *ollamaOptions  `json:"options,omitempty"`
+}
+
+type ollamaOptions struct {
+	NumPredict int `json:"num_predict,omitempty"`
 }
 
 type ollamaMessage struct {
@@ -57,12 +72,17 @@ type ollamaChatResponse struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	} `json:"message"`
-	Error string `json:"error,omitempty"`
-	Done  bool   `json:"done"`
+	Error      string `json:"error,omitempty"`
+	Done       bool   `json:"done"`
+	DoneReason string `json:"done_reason,omitempty"`
 }
 
 // Chat sends a generic chat message and returns the response.
 func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
+	return c.doChat(ctx, systemPrompt, userMessage, false)
+}
+
+func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage string, structured bool) (string, error) {
 	messages := []ollamaMessage{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		messages = append(messages, ollamaMessage{Role: "system", Content: systemPrompt})
@@ -73,6 +93,10 @@ func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage strin
 		Model:    c.model,
 		Messages: messages,
 		Stream:   false,
+		Options:  &ollamaOptions{NumPredict: c.maxTokens},
+	}
+	if structured {
+		req.Format = "json"
 	}
 
 	body, err := json.Marshal(req)
@@ -80,7 +104,7 @@ func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage strin
 		return "", fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat", body, func(req *http.Request) {
+	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat", body, c.requestAttempts, func(req *http.Request) {
 		if c.apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		}
@@ -101,7 +125,11 @@ func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage strin
 		return "", fmt.Errorf("API error: %s", chatResp.Error)
 	}
 	if strings.TrimSpace(chatResp.Message.Content) == "" {
-		return "", fmt.Errorf("no message content returned")
+		diagnostic := "no message content returned"
+		if chatResp.DoneReason != "" {
+			diagnostic += fmt.Sprintf(" (done_reason=%q)", chatResp.DoneReason)
+		}
+		return "", emptyResponseError(diagnostic)
 	}
 
 	return chatResp.Message.Content, nil
@@ -109,19 +137,16 @@ func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage strin
 
 // ChatStructured sends a chat message and parses JSON response into the provided schema.
 func (c *OllamaClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
-	jsonSystemPrompt := systemPrompt + "\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
-
-	response, err := c.Chat(ctx, jsonSystemPrompt, userMessage)
-	if err != nil {
-		return nil, err
-	}
-
-	response = cleanJSONResponse(response)
-	if err := json.Unmarshal([]byte(response), schema); err != nil {
-		return nil, fmt.Errorf("failed to parse structured response: %w\nResponse was: %s", err, response)
-	}
-
-	return schema, nil
+	return chatStructuredWithRetries(
+		ctx,
+		systemPrompt,
+		userMessage,
+		schema,
+		c.structuredOutputRetries,
+		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string) (string, error) {
+			return c.doChat(ctx, structuredSystemPrompt, structuredUserMessage, true)
+		},
+	)
 }
 
 // ParseMission extracts goals and initial todos from a mission description.

@@ -215,8 +215,9 @@ Agents support:
 - Mission-based YAML scenarios in `./scenarios/`.
 - Built-in scenarios under `./scenarios/built-in/`.
 - OpenAI, Anthropic, OpenRouter, and Ollama provider configuration.
+- Configurable LLM timeouts, transient retries, structured-output repair retries, and output limits.
 - Dry-run mode for read-only investigation.
-- Web UI monitoring with run status, progress, thinking logs, steps, and stats.
+- Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, thinking logs, steps, and stats.
 - CLI execution through the separate `thorlens-agents` binary.
 
 Build the agent CLI:

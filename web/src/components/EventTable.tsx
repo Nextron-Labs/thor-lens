@@ -1,9 +1,11 @@
 import { useRef, useEffect, useState, useCallback } from 'react';
 import { Box, Table, Text, Badge, ScrollArea, Center, Loader, Menu, Button, Checkbox, Group } from '@mantine/core';
 import { IconStarFilled, IconColumns, IconChevronDown, IconLoader, IconMessageCircle } from '@tabler/icons-react';
-import type { EventSummary } from '../api/types';
+import type { EventSummary, ExclusionFilter } from '../api/types';
+import type { Filters } from '../hooks/useAppState';
 import { getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
+import { ActiveFilterSummary } from './ActiveFilterSummary';
 
 // Available columns with default widths - adjusted for better fit
 const ALL_COLUMNS = [
@@ -53,6 +55,8 @@ interface EventTableProps {
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
+  filters: Filters;
+  exclusionFilters: ExclusionFilter[];
   onSelectEvent: (event: EventSummary) => void;
   onLoadMore: () => void;
   onOpenContextMenu?: (event: EventSummary, position: { x: number; y: number }) => void;
@@ -64,6 +68,8 @@ export function EventTable({
   loading,
   loadingMore,
   hasMore,
+  filters,
+  exclusionFilters,
   onSelectEvent,
   onLoadMore,
   onOpenContextMenu,
@@ -152,10 +158,13 @@ export function EventTable({
     return (
       <Box style={{ flex: 1, background: 'var(--mantine-color-dark-8)', display: 'flex', flexDirection: 'column' }}>
         <TableHeader visibleColumns={visibleColumns} onToggleColumn={toggleColumn} />
-        <Center style={{ flex: 1 }}>
-          <Text size="sm" c="dimmed">
-            No events found. Try adjusting your filters.
-          </Text>
+        <Center style={{ flex: 1, padding: 'var(--mantine-spacing-lg)' }}>
+          <Box style={{ textAlign: 'center' }}>
+            <Text size="sm" fw={600} mb="md">
+              No events found.
+            </Text>
+            <ActiveFilterSummary filters={filters} exclusionFilters={exclusionFilters} />
+          </Box>
         </Center>
       </Box>
     );

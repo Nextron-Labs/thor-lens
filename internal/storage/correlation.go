@@ -1,0 +1,157 @@
+package storage
+
+import (
+	"database/sql"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// GetEventsMatchingReferenceIDsForCorrelation returns events whose original
+// object ID (or generated event ID) matches one of the supplied reference IDs.
+// Comparisons are case-insensitive because many THOR object IDs contain Windows
+// paths whose casing varies between collectors.
+func (e *DuckDBEngine) GetEventsMatchingReferenceIDsForCorrelation(referenceIDs []string, limit int) ([]EventRow, error) {
+	ids := normalizeCorrelationIDs(referenceIDs)
+	if len(ids) == 0 || limit <= 0 {
+		return []EventRow{}, nil
+	}
+
+	args := make([]interface{}, 0, len(ids)+1)
+	placeholders := make([]string, 0, len(ids))
+	for i, id := range ids {
+		placeholders = append(placeholders, fmt.Sprintf("$%d", i+1))
+		args = append(args, id)
+	}
+	args = append(args, limit)
+
+	query := `
+		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
+		       title, entity, score, hostname, level,
+		       COALESCE(raw_object, ''), COALESCE(raw_references, '')
+		FROM events
+		WHERE LOWER(TRIM(object_id)) IN (` + strings.Join(placeholders, ", ") + `)
+		   OR LOWER(TRIM(event_id)) IN (` + strings.Join(placeholders, ", ") + `)
+		ORDER BY CASE WHEN ` + timedEventsPredicate + ` THEN 0 ELSE 1 END,
+		         ts, event_id
+		LIMIT $` + fmt.Sprintf("%d", len(ids)+1)
+
+	rows, err := e.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return scanCorrelationEvents(rows)
+}
+
+// GetEventsReferencingIDsForCorrelation returns events whose raw reference
+// list contains one of the supplied target IDs. It supports the normal THOR
+// array-of-objects representation, a single reference object, and string-only
+// reference arrays retained by older or third-party importers.
+func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelation(targetIDs []string, limit int) ([]EventRow, error) {
+	ids := normalizeCorrelationIDs(targetIDs)
+	if len(ids) == 0 || limit <= 0 {
+		return []EventRow{}, nil
+	}
+
+	args := make([]interface{}, 0, len(ids)+1)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	args = append(args, limit)
+
+	validReferences := `CASE
+		WHEN json_valid(COALESCE(e.raw_references, '')) THEN LOWER(e.raw_references)
+		ELSE '[]'
+	END`
+	conditions := make([]string, 0, len(ids))
+	for i := range ids {
+		// THOR normally stores an array of objects. The scalar and string-array
+		// alternatives support legacy importers without accepting matches from
+		// unrelated fields such as relation_name.
+		conditions = append(conditions, fmt.Sprintf(`(
+			LOWER(TRIM(json_extract_string(%s, '$.target_id'))) = $%d
+			OR list_contains(
+				list_transform(
+					json_extract_string(%s, '$[*].target_id'),
+					target -> LOWER(TRIM(target))
+				),
+				$%d
+			)
+			OR list_contains(
+				list_transform(
+					json_extract_string(%s, '$[*]'),
+					target -> LOWER(TRIM(target))
+				),
+				$%d
+			)
+		)`, validReferences, i+1, validReferences, i+1, validReferences, i+1))
+	}
+	query := `
+		SELECT e.event_id, e.object_id, e.ts, e.ts_precision, e.time_kind,
+		       e.object_type, e.title, e.entity, e.score, e.hostname, e.level,
+		       COALESCE(e.raw_object, ''), COALESCE(e.raw_references, '')
+		FROM events AS e
+		WHERE ` + strings.Join(conditions, " OR ") + `
+		ORDER BY CASE WHEN ` + timedEventsPredicate + ` THEN 0 ELSE 1 END,
+		         e.ts, e.event_id
+		LIMIT $` + fmt.Sprintf("%d", len(ids)+1)
+
+	rows, err := e.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return scanCorrelationEvents(rows)
+}
+
+func normalizeCorrelationIDs(ids []string) []string {
+	seen := make(map[string]struct{}, len(ids))
+	normalized := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		normalized = append(normalized, id)
+	}
+	sort.Strings(normalized)
+	return normalized
+}
+
+func scanCorrelationEvents(rows *sql.Rows) ([]EventRow, error) {
+	events := make([]EventRow, 0)
+	for rows.Next() {
+		var event EventRow
+		var rawObject string
+		if err := rows.Scan(
+			&event.EventID,
+			&event.ObjectID,
+			&event.Ts,
+			&event.TsPrecision,
+			&event.TimeKind,
+			&event.ObjectType,
+			&event.Title,
+			&event.Entity,
+			&event.Score,
+			&event.Hostname,
+			&event.Level,
+			&rawObject,
+			&event.RawReferences,
+		); err != nil {
+			return nil, err
+		}
+		event.Entity = canonicalEntity(event.Entity, event.ObjectType, rawObject)
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}

@@ -414,6 +414,8 @@ function App() {
         loading={loading}
         loadingMore={loadingMore}
         hasMore={hasMore}
+        filters={filters}
+        exclusionFilters={exclusionFilters}
         onSelectEvent={selectEvent}
         onLoadMore={loadMoreEvents}
         onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}

@@ -1,30 +1,61 @@
 package llm
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
 
+type testRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func testHTTPResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Body:       io.NopCloser(bytes.NewBufferString(body)),
+		Header:     make(http.Header),
+	}
+}
+
+type failingReadCloser struct {
+	err error
+}
+
+func (r *failingReadCloser) Read([]byte) (int, error) { return 0, r.err }
+func (r *failingReadCloser) Close() error             { return nil }
+
+type cancelingReadCloser struct {
+	cancel context.CancelFunc
+}
+
+func (r *cancelingReadCloser) Read([]byte) (int, error) {
+	r.cancel()
+	return 0, context.Canceled
+}
+func (r *cancelingReadCloser) Close() error { return nil }
+
 func TestDoLLMJSONRequestRetriesTransientStatus(t *testing.T) {
 	attempts := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := &http.Client{Transport: testRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		attempts++
 		if attempts == 1 {
-			http.Error(w, "try again", http.StatusInternalServerError)
-			return
+			return testHTTPResponse(http.StatusInternalServerError, "try again"), nil
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer server.Close()
+		return testHTTPResponse(http.StatusOK, `{"ok":true}`), nil
+	})}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	body, status, err := doLLMJSONRequest(ctx, server.Client(), server.URL, []byte(`{}`), nil)
+	body, status, err := doLLMJSONRequest(ctx, client, "http://llm.test", []byte(`{}`), 2, nil)
 	if err != nil {
 		t.Fatalf("doLLMJSONRequest() error = %v", err)
 	}
@@ -41,18 +72,64 @@ func TestDoLLMJSONRequestRetriesTransientStatus(t *testing.T) {
 
 func TestDoLLMJSONRequestDoesNotRetryClientErrors(t *testing.T) {
 	attempts := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := &http.Client{Transport: testRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		attempts++
-		http.Error(w, "bad key", http.StatusUnauthorized)
-	}))
-	defer server.Close()
+		return testHTTPResponse(http.StatusUnauthorized, "bad key"), nil
+	})}
 
-	_, status, err := doLLMJSONRequest(context.Background(), server.Client(), server.URL, []byte(`{}`), nil)
+	_, status, err := doLLMJSONRequest(context.Background(), client, "http://llm.test", []byte(`{}`), 2, nil)
 	if err != nil {
 		t.Fatalf("doLLMJSONRequest() error = %v", err)
 	}
 	if status != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", status, http.StatusUnauthorized)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
+
+func TestDoLLMJSONRequestRetriesResponseBodyReadFailure(t *testing.T) {
+	attempts := 0
+	client := &http.Client{Transport: testRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       &failingReadCloser{err: errors.New("truncated response")},
+				Header:     make(http.Header),
+			}, nil
+		}
+		return testHTTPResponse(http.StatusOK, `{"ok":true}`), nil
+	})}
+
+	body, status, err := doLLMJSONRequest(context.Background(), client, "http://llm.test", []byte(`{}`), 2, nil)
+	if err != nil {
+		t.Fatalf("doLLMJSONRequest() error = %v", err)
+	}
+	if status != http.StatusOK || string(body) != `{"ok":true}` {
+		t.Fatalf("status/body = %d/%q, want 200/valid JSON", status, string(body))
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+}
+
+func TestDoLLMJSONRequestDoesNotRetryReadFailureAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts := 0
+	client := &http.Client{Transport: testRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       &cancelingReadCloser{cancel: cancel},
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	_, _, err := doLLMJSONRequest(ctx, client, "http://llm.test", []byte(`{}`), 2, nil)
+	if err == nil || !strings.Contains(err.Error(), "failed to read response") {
+		t.Fatalf("doLLMJSONRequest() error = %v, want response read error", err)
 	}
 	if attempts != 1 {
 		t.Fatalf("attempts = %d, want 1", attempts)

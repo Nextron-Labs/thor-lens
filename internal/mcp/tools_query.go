@@ -57,6 +57,7 @@ func (h *Handler) registerQueryTools() {
 		mcp.WithDescription("Get events with high detection scores. Useful for finding suspicious activity."),
 		mcp.WithNumber("min_score", mcp.Description("Minimum score threshold (default 50)")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)")),
 	), h.handleGetHighScoreEvents)
 }
 
@@ -192,7 +193,8 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 		return toolError("timestamp or event_id is required"), nil
 	}
 
-	if timestamp == "" {
+	var pivotTimestamp time.Time
+	if eventID != "" {
 		event, err := h.query.GetEventDetail(eventID)
 		if err != nil {
 			return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
@@ -200,13 +202,23 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 		if event.TimeKind == "UNTIMED" || event.TsPrecision == "none" {
 			return toolError("Event is untimed; temporal correlation requires a timestamp", map[string]interface{}{"event_id": eventID}), nil
 		}
-		timestamp = event.Ts.Format(time.RFC3339Nano)
+		pivotTimestamp = event.Ts
+		if timestamp == "" {
+			timestamp = pivotTimestamp.Format(time.RFC3339Nano)
+		}
 	}
 
 	// Parse timestamp
 	ts, err := time.Parse(time.RFC3339Nano, timestamp)
 	if err != nil {
 		return toolError("Invalid timestamp format", map[string]interface{}{"expected": "ISO 8601 / RFC3339"}), nil
+	}
+	if eventID != "" && !pivotTimestamp.Equal(ts) {
+		return toolError("timestamp does not match event timestamp", map[string]interface{}{
+			"event_id":        eventID,
+			"event_timestamp": pivotTimestamp.Format(time.RFC3339Nano),
+			"timestamp":       timestamp,
+		}), nil
 	}
 
 	windowMinutes := mcp.ParseInt(request, "window_minutes", 30)
@@ -219,13 +231,7 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	from := ts.Add(-time.Duration(windowMinutes) * time.Minute)
 	to := ts.Add(time.Duration(windowMinutes) * time.Minute)
 
-	filter := storage.EventsFilter{
-		From:  from.Format(time.RFC3339),
-		To:    to.Format(time.RFC3339),
-		Limit: limit,
-	}
-
-	result, err := h.query.GetEvents(filter)
+	result, err := h.query.GetEventsAroundTime(ts, from, to, eventID, limit)
 	if err != nil {
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -239,10 +245,12 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	return toolResult(map[string]interface{}{
 		"events":         events,
 		"count":          len(events),
+		"total":          result.Total,
+		"has_more":       result.HasMore,
 		"center":         timestamp,
 		"window_minutes": windowMinutes,
-		"from":           filter.From,
-		"to":             filter.To,
+		"from":           from.Format(time.RFC3339Nano),
+		"to":             to.Format(time.RFC3339Nano),
 	}), nil
 }
 
@@ -253,12 +261,17 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 		return toolError("min_score must be between 0 and 100"), nil
 	}
 	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	offset := mcp.ParseInt(request, "offset", 0)
+	if offset < 0 {
+		return toolError("offset must be zero or greater"), nil
+	}
 
 	filter := storage.EventsFilter{
 		MinScore:       minScore,
 		SortBy:         "score",
 		SortDescending: true,
 		Limit:          limit + 1,
+		Offset:         offset,
 	}
 
 	result, err := h.query.GetEvents(filter)
@@ -277,12 +290,19 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
-	return toolResult(map[string]interface{}{
+	response := map[string]interface{}{
 		"events":    events,
 		"count":     len(events),
 		"min_score": minScore,
+		"offset":    offset,
+		"limit":     limit,
 		"has_more":  hasMore,
-	}), nil
+	}
+	if hasMore {
+		response["next_offset"] = offset + len(events)
+	}
+
+	return toolResult(response), nil
 }
 
 // handleGetHostnameCounts handles the get_hostname_counts tool

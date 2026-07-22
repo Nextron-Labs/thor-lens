@@ -223,6 +223,114 @@ func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
 	}
 }
 
+func TestGetEventsAroundTimeBalancesDenseWindow(t *testing.T) {
+	caseDir := t.TempDir()
+	eventsDir := filepath.Join(caseDir, "events")
+	writer, err := NewParquetWriter(eventsDir)
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	center := time.Date(2026, 1, 8, 14, 5, 7, 0, time.UTC)
+	writeEvent := func(eventID string, ts time.Time) {
+		t.Helper()
+		evt := timeline.Event{
+			EventID:     eventID,
+			ObjectID:    "object-" + eventID,
+			Ts:          ts,
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       eventID,
+			Entity:      `C:\Temp\` + eventID,
+			RawObject:   fmt.Sprintf(`{"path":"C:\\Temp\\%s"}`, eventID),
+		}
+		if err := writer.Write(evt); err != nil {
+			t.Fatalf("write %s: %v", eventID, err)
+		}
+	}
+
+	for secondsAway := 1; secondsAway <= 12; secondsAway++ {
+		writeEvent(fmt.Sprintf("before-%02d", secondsAway), center.Add(-time.Duration(secondsAway)*time.Second))
+	}
+	writeEvent("pivot", center)
+	for secondsAway := 1; secondsAway <= 4; secondsAway++ {
+		writeEvent(fmt.Sprintf("after-%02d", secondsAway), center.Add(time.Duration(secondsAway)*time.Second))
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	result, err := engine.GetEventsAroundTime(
+		center,
+		center.Add(-time.Minute),
+		center.Add(time.Minute),
+		"pivot",
+		5,
+	)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTime() error = %v", err)
+	}
+	if result.Total != 17 || !result.HasMore {
+		t.Fatalf("metadata = total %d, has_more %v; want 17, true", result.Total, result.HasMore)
+	}
+
+	wantIDs := []string{"before-02", "before-01", "pivot", "after-01", "after-02"}
+	if len(result.Events) != len(wantIDs) {
+		t.Fatalf("GetEventsAroundTime() returned %d events, want %d", len(result.Events), len(wantIDs))
+	}
+	for i, wantID := range wantIDs {
+		if result.Events[i].EventID != wantID {
+			t.Errorf("event[%d] = %q, want %q; events = %#v", i, result.Events[i].EventID, wantID, result.Events)
+		}
+		if i > 0 && result.Events[i].Ts.Before(result.Events[i-1].Ts) {
+			t.Errorf("events are not chronological: %s precedes %s", result.Events[i].EventID, result.Events[i-1].EventID)
+		}
+	}
+}
+
+func TestGetEventsAroundTimeTimestampOnlyPrefersExactCenter(t *testing.T) {
+	center := time.Date(2026, 1, 8, 14, 5, 7, 0, time.UTC)
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+	for _, event := range []timeline.Event{
+		{EventID: "before", ObjectID: "before", Ts: center.Add(-time.Second), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file"},
+		{EventID: "exact", ObjectID: "exact", Ts: center, TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file"},
+		{EventID: "after", ObjectID: "after", Ts: center.Add(time.Second), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file"},
+	} {
+		if err := writer.Write(event); err != nil {
+			t.Fatalf("write event: %v", err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	offsetCenter := center.In(time.FixedZone("UTC+2", 2*60*60))
+	result, err := engine.GetEventsAroundTime(offsetCenter, offsetCenter.Add(-time.Minute), offsetCenter.Add(time.Minute), "", 1)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTime() error = %v", err)
+	}
+	if len(result.Events) != 1 || result.Events[0].EventID != "exact" {
+		t.Fatalf("events = %#v, want exact-center event", result.Events)
+	}
+}
+
 func TestUntimedEventsAreSearchableButExcludedFromBuckets(t *testing.T) {
 	caseDir := t.TempDir()
 	eventsDir := filepath.Join(caseDir, "events")

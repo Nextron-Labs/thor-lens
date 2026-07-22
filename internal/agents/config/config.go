@@ -10,21 +10,38 @@ import (
 )
 
 const (
-	DefaultOpenAIModel      = "gpt-5.6-terra"
-	DefaultAnthropicModel   = "claude-sonnet-4-6"
-	DefaultOpenRouterModel  = "google/gemini-3.5-flash"
-	DefaultOllamaModel      = "gemma4:31b"
-	DefaultOllamaCloudModel = "gemma4:cloud"
-	DefaultOllamaBaseURL    = "http://localhost:11434"
-	DefaultOllamaCloudURL   = "https://ollama.com/api"
+	DefaultOpenAIModel             = "gpt-5.6-terra"
+	DefaultAnthropicModel          = "claude-sonnet-4-6"
+	DefaultOpenRouterModel         = "google/gemini-3.5-flash"
+	DefaultOllamaModel             = "gemma4:31b"
+	DefaultOllamaCloudModel        = "gemma4:cloud"
+	DefaultOllamaBaseURL           = "http://localhost:11434"
+	DefaultOllamaCloudURL          = "https://ollama.com/api"
+	DefaultLLMTimeoutSeconds       = 120
+	DefaultLLMRetryAttempts        = 2
+	DefaultStructuredOutputRetries = 1
+	DefaultLLMMaxOutputTokens      = 4096
+	MaxLLMTimeoutSeconds           = 3600
+	MaxLLMRetryAttempts            = 10
+	MaxStructuredOutputRetries     = 3
+	MaxLLMOutputTokens             = 1000000
 )
 
 // Config represents the agent configuration
 type Config struct {
 	Providers     ProvidersConfig     `yaml:"providers" json:"providers"`
+	LLM           LLMConfig           `yaml:"llm" json:"llm"`
 	DefaultLimits DefaultLimitsConfig `yaml:"default_limits" json:"default_limits"`
 	Safety        SafetyConfig        `yaml:"safety" json:"safety"`
 	MCP           MCPConfig           `yaml:"mcp" json:"mcp"`
+}
+
+// LLMConfig controls request reliability for every configured provider.
+type LLMConfig struct {
+	TimeoutSeconds          int `yaml:"timeout_seconds" json:"timeout_seconds"`
+	RetryAttempts           int `yaml:"retry_attempts" json:"retry_attempts"`
+	StructuredOutputRetries int `yaml:"structured_output_retries" json:"structured_output_retries"`
+	MaxOutputTokens         int `yaml:"max_output_tokens" json:"max_output_tokens"`
 }
 
 // ProvidersConfig holds LLM provider settings
@@ -92,6 +109,9 @@ func LoadConfig(path string) (*Config, error) {
 
 	// Apply defaults
 	applyDefaults(&config)
+	if err := Validate(&config); err != nil {
+		return nil, fmt.Errorf("invalid agent config: %w", err)
+	}
 
 	return &config, nil
 }
@@ -120,8 +140,45 @@ func ApplyDefaults(config *Config) {
 	applyDefaults(config)
 }
 
+// Validate checks provider-independent LLM reliability controls after defaults
+// have been applied. Bounds prevent configuration values from being displayed
+// or persisted when the runtime would silently substitute or cap them.
+func Validate(config *Config) error {
+	if config == nil {
+		return fmt.Errorf("configuration is required")
+	}
+
+	if value := config.LLM.TimeoutSeconds; value < 1 || value > MaxLLMTimeoutSeconds {
+		return fmt.Errorf("llm.timeout_seconds must be between 1 and %d", MaxLLMTimeoutSeconds)
+	}
+	if value := config.LLM.RetryAttempts; value < 1 || value > MaxLLMRetryAttempts {
+		return fmt.Errorf("llm.retry_attempts must be between 1 and %d", MaxLLMRetryAttempts)
+	}
+	if value := config.LLM.StructuredOutputRetries; value < 1 || value > MaxStructuredOutputRetries {
+		return fmt.Errorf("llm.structured_output_retries must be between 1 and %d", MaxStructuredOutputRetries)
+	}
+	if value := config.LLM.MaxOutputTokens; value < 1 || value > MaxLLMOutputTokens {
+		return fmt.Errorf("llm.max_output_tokens must be between 1 and %d", MaxLLMOutputTokens)
+	}
+
+	return nil
+}
+
 // applyDefaults sets default values for configuration
 func applyDefaults(config *Config) {
+	if config.LLM.TimeoutSeconds == 0 {
+		config.LLM.TimeoutSeconds = DefaultLLMTimeoutSeconds
+	}
+	if config.LLM.RetryAttempts == 0 {
+		config.LLM.RetryAttempts = DefaultLLMRetryAttempts
+	}
+	if config.LLM.StructuredOutputRetries == 0 {
+		config.LLM.StructuredOutputRetries = DefaultStructuredOutputRetries
+	}
+	if config.LLM.MaxOutputTokens == 0 {
+		config.LLM.MaxOutputTokens = DefaultLLMMaxOutputTokens
+	}
+
 	if config.DefaultLimits.MaxEventsPerStep == 0 {
 		config.DefaultLimits.MaxEventsPerStep = 100
 	}

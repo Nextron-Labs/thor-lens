@@ -68,6 +68,16 @@ func (s *AgentService) Close() error {
 
 // StartRun starts a new agent execution (single scenario)
 func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
+	if agentConfig == nil {
+		return "", fmt.Errorf("agent configuration is required")
+	}
+	normalizedConfig := *agentConfig
+	config.ApplyDefaults(&normalizedConfig)
+	if err := config.Validate(&normalizedConfig); err != nil {
+		return "", fmt.Errorf("invalid agent configuration: %w", err)
+	}
+	agentConfig = &normalizedConfig
+
 	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
 	if err != nil {
 		return "", err
@@ -177,8 +187,8 @@ func (s *AgentService) PauseRun(runID string) error {
 		return fmt.Errorf("run not found: %s", runID)
 	}
 
-	if worker.engine != nil {
-		return worker.engine.Pause()
+	if eng := worker.getEngine(); eng != nil {
+		return eng.Pause()
 	}
 
 	return fmt.Errorf("engine not available for run: %s", runID)
@@ -194,8 +204,8 @@ func (s *AgentService) ResumeRun(runID string) error {
 		return fmt.Errorf("run not found: %s", runID)
 	}
 
-	if worker.engine != nil {
-		return worker.engine.Resume()
+	if eng := worker.getEngine(); eng != nil {
+		return eng.Resume()
 	}
 
 	return fmt.Errorf("engine not available for run: %s", runID)
@@ -211,11 +221,12 @@ func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]int
 		return nil, fmt.Errorf("run not found or completed: %s", runID)
 	}
 
-	if worker.engine == nil {
+	eng := worker.getEngine()
+	if eng == nil {
 		return nil, fmt.Errorf("engine not available for run: %s", runID)
 	}
 
-	entries := worker.engine.GetThinkingLog().GetRecent(limit)
+	entries := eng.GetThinkingLog().GetRecent(limit)
 	result := make([]map[string]interface{}, 0, len(entries))
 	for _, e := range entries {
 		result = append(result, map[string]interface{}{
@@ -240,14 +251,15 @@ func (s *AgentService) GetRunProgress(runID string) (map[string]interface{}, err
 		return nil, fmt.Errorf("run not found or completed: %s", runID)
 	}
 
-	if worker.engine == nil {
+	eng := worker.getEngine()
+	if eng == nil {
 		return map[string]interface{}{
 			"status": "no_engine",
 		}, nil
 	}
 
-	progress := worker.engine.GetProgress()
-	state := worker.engine.GetControlState()
+	progress := eng.GetProgress()
+	state := eng.GetControlState()
 
 	return map[string]interface{}{
 		"control_state":    state,
@@ -255,6 +267,7 @@ func (s *AgentService) GetRunProgress(runID string) (map[string]interface{}, err
 		"processed":        progress.Processed,
 		"pending":          progress.Pending,
 		"skipped":          progress.Skipped,
+		"failed":           progress.Failed,
 		"current_todo":     progress.CurrentTodo,
 	}, nil
 }
@@ -382,6 +395,9 @@ func (s *AgentService) GetConfig() (*config.Config, error) {
 func (s *AgentService) SaveConfig(cfg *config.Config) error {
 	configPath := getConfigPath()
 	config.ApplyDefaults(cfg)
+	if err := config.Validate(cfg); err != nil {
+		return fmt.Errorf("invalid agent configuration: %w", err)
+	}
 
 	// Ensure config directory exists
 	configDir := filepath.Dir(configPath)

@@ -3,10 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -86,6 +88,8 @@ func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 	var around struct {
 		Events        []EventResponse `json:"events"`
 		Count         int             `json:"count"`
+		Total         int64           `json:"total"`
+		HasMore       bool            `json:"has_more"`
 		Center        string          `json:"center"`
 		WindowMinutes int             `json:"window_minutes"`
 	}
@@ -97,6 +101,9 @@ func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 	decodeToolResult(t, mustCall(t, aroundResult, err), &around)
 	if around.Count != 2 {
 		t.Fatalf("get_events_around_time count = %d, want 2", around.Count)
+	}
+	if around.Total != 2 || around.HasMore {
+		t.Fatalf("get_events_around_time truncation metadata = total %d, has_more %v; want 2, false", around.Total, around.HasMore)
 	}
 	if around.Center == "" || around.WindowMinutes != 2 {
 		t.Fatalf("get_events_around_time metadata = center %q window %d", around.Center, around.WindowMinutes)
@@ -147,8 +154,9 @@ func TestMCPHighScoreOrderingAndPagination(t *testing.T) {
 	handler := newContractHandlerFromContent(t, strings.Join(auditLines, "\n")+"\n", "")
 
 	var highScore struct {
-		Events  []EventResponse `json:"events"`
-		HasMore bool            `json:"has_more"`
+		Events     []EventResponse `json:"events"`
+		HasMore    bool            `json:"has_more"`
+		NextOffset int             `json:"next_offset"`
 	}
 	result, err := handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
 		"min_score": 50,
@@ -158,8 +166,26 @@ func TestMCPHighScoreOrderingAndPagination(t *testing.T) {
 	if !highScore.HasMore {
 		t.Fatal("get_high_score_events has_more = false, want true")
 	}
+	if highScore.NextOffset != 2 {
+		t.Fatalf("get_high_score_events next_offset = %d, want 2", highScore.NextOffset)
+	}
 	if len(highScore.Events) != 2 || highScore.Events[0].Score != 95 || highScore.Events[1].Score != 80 {
 		t.Fatalf("high-score ordering = %#v, want scores 95, 80", highScore.Events)
+	}
+
+	var highScoreSecondPage struct {
+		Events  []EventResponse `json:"events"`
+		HasMore bool            `json:"has_more"`
+		Offset  int             `json:"offset"`
+	}
+	result, err = handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+		"min_score": 50,
+		"limit":     2,
+		"offset":    highScore.NextOffset,
+	}))
+	decodeToolResult(t, mustCall(t, result, err), &highScoreSecondPage)
+	if len(highScoreSecondPage.Events) != 1 || highScoreSecondPage.Events[0].Score != 70 || highScoreSecondPage.HasMore || highScoreSecondPage.Offset != 2 {
+		t.Fatalf("high-score second page = %#v, want score 70 at offset 2 with no more pages", highScoreSecondPage)
 	}
 
 	var firstPage struct {
@@ -184,6 +210,115 @@ func TestMCPHighScoreOrderingAndPagination(t *testing.T) {
 	decodeToolResult(t, mustCall(t, result, err), &secondPage)
 	if len(secondPage.Events) != 1 || secondPage.HasMore {
 		t.Fatalf("second page = %#v, want 1 event and no more pages", secondPage)
+	}
+}
+
+func TestMCPEventsAroundTimeBalancesDenseWindow(t *testing.T) {
+	center := time.Date(2026, 1, 8, 14, 5, 7, 0, time.UTC)
+	lines := make([]string, 0, 17)
+	addEvent := func(name string, ts time.Time, score int) {
+		lines = append(lines, fmt.Sprintf(
+			`{"id":"file:/tmp/%s.exe","object":{"type":"file","path":"/tmp/%s.exe"},"timestamps":{"MODIFIED":"%s"},"reasons":[{"signature":{"score":%d}}]}`,
+			name,
+			name,
+			ts.Format(time.RFC3339Nano),
+			score,
+		))
+	}
+	for secondsAway := 1; secondsAway <= 12; secondsAway++ {
+		addEvent(fmt.Sprintf("before-%02d", secondsAway), center.Add(-time.Duration(secondsAway)*time.Second), 10)
+	}
+	addEvent("pivot", center, 99)
+	for secondsAway := 1; secondsAway <= 4; secondsAway++ {
+		addEvent(fmt.Sprintf("after-%02d", secondsAway), center.Add(time.Duration(secondsAway)*time.Second), 10)
+	}
+	handler := newContractHandlerFromContent(t, strings.Join(lines, "\n")+"\n", "")
+
+	var highScore struct {
+		Events []EventResponse `json:"events"`
+	}
+	result, err := handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+		"min_score": 90,
+		"limit":     1,
+	}))
+	decodeToolResult(t, mustCall(t, result, err), &highScore)
+	if len(highScore.Events) != 1 {
+		t.Fatalf("get_high_score_events returned %d pivot candidates, want 1", len(highScore.Events))
+	}
+
+	var around struct {
+		Events  []EventResponse `json:"events"`
+		Count   int             `json:"count"`
+		Total   int64           `json:"total"`
+		HasMore bool            `json:"has_more"`
+	}
+	result, err = handler.handleGetEventsAroundTime(context.Background(), callArgs(map[string]any{
+		"event_id":       highScore.Events[0].EventID,
+		"window_minutes": 1,
+		"limit":          5,
+	}))
+	decodeToolResult(t, mustCall(t, result, err), &around)
+	if around.Count != 5 || around.Total != 17 || !around.HasMore {
+		t.Fatalf("get_events_around_time metadata = count %d, total %d, has_more %v; want 5, 17, true", around.Count, around.Total, around.HasMore)
+	}
+
+	wantTitles := []string{"before-02.exe", "before-01.exe", "pivot.exe", "after-01.exe", "after-02.exe"}
+	for i, wantTitle := range wantTitles {
+		if around.Events[i].Title != wantTitle {
+			t.Errorf("event[%d] title = %q, want %q; events = %#v", i, around.Events[i].Title, wantTitle, around.Events)
+		}
+		if i > 0 && around.Events[i].Ts.Before(around.Events[i-1].Ts) {
+			t.Errorf("events are not chronological: %q precedes %q", around.Events[i].Title, around.Events[i-1].Title)
+		}
+	}
+}
+
+func TestMCPEventsAroundTimeRejectsMismatchedTimestampAndEvent(t *testing.T) {
+	handler := newContractHandler(t)
+
+	var highScore struct {
+		Events []EventResponse `json:"events"`
+	}
+	result, err := handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+		"min_score": 70,
+		"limit":     1,
+	}))
+	decodeToolResult(t, mustCall(t, result, err), &highScore)
+	if len(highScore.Events) != 1 {
+		t.Fatalf("get_high_score_events returned %d events, want 1", len(highScore.Events))
+	}
+
+	result, err = handler.handleGetEventsAroundTime(context.Background(), callArgs(map[string]any{
+		"event_id":  highScore.Events[0].EventID,
+		"timestamp": "2026-01-08T15:05:07Z",
+	}))
+	result = mustCall(t, result, err)
+	if !result.IsError {
+		t.Fatal("mismatched timestamp and event_id was accepted")
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	decodeToolError(t, result, &payload)
+	if payload.Error != "timestamp does not match event timestamp" {
+		t.Fatalf("error = %q, want timestamp mismatch", payload.Error)
+	}
+}
+
+func TestMCPEventsAroundTimeNormalizesOffsetTimestamp(t *testing.T) {
+	handler := newContractHandler(t)
+
+	var around struct {
+		Events []EventResponse `json:"events"`
+	}
+	result, err := handler.handleGetEventsAroundTime(context.Background(), callArgs(map[string]any{
+		"timestamp":      "2026-01-08T16:05:07+02:00",
+		"window_minutes": 1,
+		"limit":          1,
+	}))
+	decodeToolResult(t, mustCall(t, result, err), &around)
+	if len(around.Events) != 1 || around.Events[0].Title != "evil.exe" {
+		t.Fatalf("offset timestamp events = %#v, want exact UTC-equivalent event", around.Events)
 	}
 }
 

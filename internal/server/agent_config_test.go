@@ -29,6 +29,12 @@ func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
 	cfg.Providers.Ollama.Enabled = true
 	cfg.Providers.Ollama.Cloud = true
 	cfg.Providers.Ollama.APIKey = "ollama-secret"
+	cfg.LLM = agentconfig.LLMConfig{
+		TimeoutSeconds:          240,
+		RetryAttempts:           4,
+		StructuredOutputRetries: 3,
+		MaxOutputTokens:         8192,
+	}
 
 	postAgentConfig(t, handler, cfg)
 
@@ -45,6 +51,9 @@ func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
 	if saved.Providers.Ollama.BaseURL != agentconfig.DefaultOllamaCloudURL {
 		t.Fatalf("Ollama Cloud base URL = %q, want %q", saved.Providers.Ollama.BaseURL, agentconfig.DefaultOllamaCloudURL)
 	}
+	if saved.LLM != cfg.LLM {
+		t.Fatalf("saved LLM config = %#v, want %#v", saved.LLM, cfg.LLM)
+	}
 
 	redacted := getAgentConfig(t, handler)
 	if redacted.Providers.OpenAI.APIKey != "" ||
@@ -55,6 +64,9 @@ func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
 	}
 	if !redacted.Providers.OpenRouter.Enabled {
 		t.Fatal("redacted config lost OpenRouter enabled state")
+	}
+	if redacted.LLM != cfg.LLM {
+		t.Fatalf("GET /agents/config LLM config = %#v, want %#v", redacted.LLM, cfg.LLM)
 	}
 
 	postAgentConfig(t, handler, redacted)
@@ -89,6 +101,12 @@ func TestAgentConfigSaveNormalizesLegacySparseConfig(t *testing.T) {
 	if saved.Providers.OpenRouter.Model != agentconfig.DefaultOpenRouterModel {
 		t.Fatalf("OpenRouter model = %q, want %q", saved.Providers.OpenRouter.Model, agentconfig.DefaultOpenRouterModel)
 	}
+	if saved.LLM.TimeoutSeconds != agentconfig.DefaultLLMTimeoutSeconds ||
+		saved.LLM.RetryAttempts != agentconfig.DefaultLLMRetryAttempts ||
+		saved.LLM.StructuredOutputRetries != agentconfig.DefaultStructuredOutputRetries ||
+		saved.LLM.MaxOutputTokens != agentconfig.DefaultLLMMaxOutputTokens {
+		t.Fatalf("sparse config LLM defaults = %#v", saved.LLM)
+	}
 
 	raw, err := os.ReadFile(filepath.Join("config", "agent_config.yaml"))
 	if err != nil {
@@ -96,6 +114,34 @@ func TestAgentConfigSaveNormalizesLegacySparseConfig(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "openrouter:") {
 		t.Fatalf("saved sparse config did not include openrouter section:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), "llm:") || !strings.Contains(string(raw), "structured_output_retries: 1") {
+		t.Fatalf("saved sparse config did not include LLM reliability settings:\n%s", string(raw))
+	}
+}
+
+func TestAgentConfigSaveRejectsInvalidLLMReliability(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	handler := &APIHandler{agentService: &AgentService{}}
+	cfg := agentconfig.Config{}
+	agentconfig.ApplyDefaults(&cfg)
+	cfg.LLM.StructuredOutputRetries = agentconfig.MaxStructuredOutputRetries + 1
+
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/agents/config", bytes.NewReader(body))
+	res := httptest.NewRecorder()
+	handler.HandleSaveAgentConfig(res, req)
+
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("save invalid config status = %d body=%s, want %d", res.Code, res.Body.String(), http.StatusBadRequest)
+	}
+	if !strings.Contains(res.Body.String(), "structured_output_retries") {
+		t.Fatalf("save invalid config response did not identify the field: %s", res.Body.String())
 	}
 }
 

@@ -438,6 +438,7 @@ export function useAppState() {
     taggedBy: filters.taggedBy,
     commentedBy: filters.commentedBy,
     minScore: filters.minScore,
+    selectedHostnames: filters.selectedHostnames,
     includeOutliers,
     minDate: effectiveMinDate,
     maxDate: effectiveMaxDate,

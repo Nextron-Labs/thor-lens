@@ -17,6 +17,7 @@ type InvestigationState struct {
 	SeenPatterns    map[string]int  // Pattern key -> occurrence count
 	ProcessedEvents map[string]bool // Event IDs already handled
 	QueuedEvents    map[string]bool // Event IDs already waiting for investigation
+	failedEvents    map[string]bool // Event IDs whose todos exhausted their retries
 	Stats           ExecutionStats
 	StartedAt       time.Time
 	mu              sync.RWMutex
@@ -37,11 +38,48 @@ type TodoItem struct {
 	Type        string                 `json:"type"` // "query", "investigate", "action"
 	Description string                 `json:"description"`
 	Priority    int                    `json:"priority"` // Lower = more important (1 = highest priority)
+	Depth       int                    `json:"depth"`    // Link-expansion depth; seed events start at zero
 	Source      string                 `json:"source"`   // What triggered this todo
 	EventID     string                 `json:"event_id,omitempty"`
 	Metadata    map[string]interface{} `json:"metadata,omitempty"`
 	CreatedAt   time.Time              `json:"created_at"`
+	Attempts    int                    `json:"attempts,omitempty"` // Failed processing attempts
 	index       int                    // Used by heap
+}
+
+// PromoteQueuedEvent raises an already queued investigation to a more urgent
+// priority. This lets an event first seen as a deferred duplicate become a real
+// pivot when later context or an LLM next step identifies that exact event.
+func (s *InvestigationState) PromoteQueuedEvent(eventID string, priority, depth int, source string) bool {
+	if eventID == "" {
+		return false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i, item := range s.todoQueue.items {
+		if item.EventID != eventID || (item.Type != "investigate" && item.Type != "event") {
+			continue
+		}
+		changed := false
+		if priority < item.Priority {
+			item.Priority = priority
+			changed = true
+		}
+		if depth < item.Depth {
+			item.Depth = depth
+			changed = true
+		}
+		if source != "" {
+			item.Source = source
+		}
+		if changed {
+			heap.Fix(s.todoQueue, i)
+		}
+		return true
+	}
+	return false
 }
 
 // ExecutionStats tracks statistics during execution
@@ -54,6 +92,7 @@ type ExecutionStats struct {
 	MCPCalls       int `json:"mcp_calls"`
 	TodosProcessed int `json:"todos_processed"`
 	TodosSkipped   int `json:"todos_skipped"`
+	TodosFailed    int `json:"todos_failed"`
 	PatternsFound  int `json:"patterns_found"`
 }
 
@@ -63,6 +102,7 @@ type TodoProgress struct {
 	Processed       int    `json:"processed"`
 	Pending         int    `json:"pending"`
 	Skipped         int    `json:"skipped"`
+	Failed          int    `json:"failed"`
 	CurrentTodo     string `json:"current_todo,omitempty"`
 }
 
@@ -77,6 +117,7 @@ func NewInvestigationState(runID, scenarioID, mission string, goals []Goal) *Inv
 		SeenPatterns:    make(map[string]int),
 		ProcessedEvents: make(map[string]bool),
 		QueuedEvents:    make(map[string]bool),
+		failedEvents:    make(map[string]bool),
 		StartedAt:       time.Now(),
 	}
 }
@@ -95,7 +136,7 @@ func (s *InvestigationState) AddTodoWithLimit(item TodoItem, maxTotal int) bool 
 		return false
 	}
 	if item.EventID != "" && (item.Type == "investigate" || item.Type == "event") {
-		if s.ProcessedEvents[item.EventID] || s.QueuedEvents[item.EventID] {
+		if s.ProcessedEvents[item.EventID] || s.QueuedEvents[item.EventID] || s.failedEvents[item.EventID] {
 			return false
 		}
 		s.QueuedEvents[item.EventID] = true
@@ -109,6 +150,28 @@ func (s *InvestigationState) AddTodoWithLimit(item TodoItem, maxTotal int) bool 
 	}
 
 	s.todoQueue.Push(&item)
+	return true
+}
+
+// requeueTodo returns a previously discovered todo to the queue without
+// increasing the discovery total. It is used for bounded retries and when an
+// in-flight todo is interrupted by a stop, cancellation, or execution limit.
+func (s *InvestigationState) requeueTodo(item *TodoItem) bool {
+	if item == nil {
+		return false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if item.EventID != "" && (item.Type == "investigate" || item.Type == "event") {
+		if s.ProcessedEvents[item.EventID] || s.QueuedEvents[item.EventID] || s.failedEvents[item.EventID] {
+			return false
+		}
+		s.QueuedEvents[item.EventID] = true
+	}
+
+	s.todoQueue.pushExisting(item)
 	return true
 }
 
@@ -163,8 +226,18 @@ func (s *InvestigationState) GetProgress() TodoProgress {
 		Processed:       s.Stats.TodosProcessed,
 		Pending:         pending,
 		Skipped:         s.Stats.TodosSkipped,
+		Failed:          s.Stats.TodosFailed,
 		CurrentTodo:     current,
 	}
+}
+
+// HasIncompleteWork reports whether the investigation ended with queued work
+// or terminally failed todos. Retries themselves do not inflate this count.
+func (s *InvestigationState) HasIncompleteWork() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.todoQueue.Len() > 0 || s.Stats.TodosFailed > 0
 }
 
 // MarkEventProcessed marks an event as processed
@@ -182,6 +255,31 @@ func (s *InvestigationState) IsEventProcessed(eventID string) bool {
 	defer s.mu.RUnlock()
 
 	return s.ProcessedEvents[eventID]
+}
+
+// markTodoFailed records a terminal todo failure and prevents a failed event
+// todo from being discovered again later in the same investigation.
+func (s *InvestigationState) markTodoFailed(todo *TodoItem) {
+	if todo == nil {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.Stats.TodosFailed++
+	if todo.EventID != "" {
+		s.failedEvents[todo.EventID] = true
+		delete(s.QueuedEvents, todo.EventID)
+	}
+}
+
+// isEventTerminallyFailed reports whether an event exhausted its todo retries.
+func (s *InvestigationState) isEventTerminallyFailed(eventID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.failedEvents[eventID]
 }
 
 // RecordPattern records a pattern occurrence and returns the count
@@ -302,9 +400,21 @@ func (tq *TodoQueue) Swap(i, j int) {
 // Push adds an item to the queue (heap.Interface)
 func (tq *TodoQueue) Push(x interface{}) {
 	item := x.(*TodoItem)
+	tq.push(item, true)
+}
+
+// pushExisting adds an already-discovered item back to the queue without
+// changing the total discovery count.
+func (tq *TodoQueue) pushExisting(item *TodoItem) {
+	tq.push(item, false)
+}
+
+func (tq *TodoQueue) push(item *TodoItem, countDiscovery bool) {
 	item.index = len(tq.items)
 	tq.items = append(tq.items, item)
-	tq.totalAdd++
+	if countDiscovery {
+		tq.totalAdd++
+	}
 	heap.Fix(tq, item.index)
 }
 

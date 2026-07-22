@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 )
@@ -15,11 +14,13 @@ const anthropicAPIVersion = "2023-06-01"
 
 // AnthropicClient implements the LLM Client interface using Anthropic's Messages API.
 type AnthropicClient struct {
-	apiKey     string
-	model      string
-	baseURL    string
-	maxTokens  int
-	httpClient *http.Client
+	apiKey                  string
+	model                   string
+	baseURL                 string
+	maxTokens               int
+	requestAttempts         int
+	structuredOutputRetries int
+	httpClient              *http.Client
 }
 
 // NewAnthropicClient creates a new Anthropic client.
@@ -40,12 +41,14 @@ func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
 	}
 
 	return &AnthropicClient{
-		apiKey:    config.APIKey,
-		model:     model,
-		baseURL:   baseURL,
-		maxTokens: maxTokens,
+		apiKey:                  config.APIKey,
+		model:                   model,
+		baseURL:                 baseURL,
+		maxTokens:               maxTokens,
+		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
+		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
 		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
 		},
 	}
 }
@@ -67,7 +70,8 @@ type anthropicResponse struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
-	Error *struct {
+	StopReason string `json:"stop_reason,omitempty"`
+	Error      *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
@@ -89,7 +93,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 		return "", fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/v1/messages", body, func(req *http.Request) {
+	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/v1/messages", body, c.requestAttempts, func(req *http.Request) {
 		req.Header.Set("x-api-key", c.apiKey)
 		req.Header.Set("anthropic-version", anthropicAPIVersion)
 	})
@@ -117,7 +121,11 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 		}
 	}
 	if len(textParts) == 0 {
-		return "", fmt.Errorf("no text content returned")
+		diagnostic := "no text content returned"
+		if anthropicResp.StopReason != "" {
+			diagnostic += fmt.Sprintf(" (stop_reason=%q)", anthropicResp.StopReason)
+		}
+		return "", emptyResponseError(diagnostic)
 	}
 
 	return strings.Join(textParts, "\n"), nil
@@ -125,19 +133,14 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 
 // ChatStructured sends a chat message and parses JSON response into the provided schema.
 func (c *AnthropicClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
-	jsonSystemPrompt := systemPrompt + "\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
-
-	response, err := c.Chat(ctx, jsonSystemPrompt, userMessage)
-	if err != nil {
-		return nil, err
-	}
-
-	response = cleanJSONResponse(response)
-	if err := json.Unmarshal([]byte(response), schema); err != nil {
-		return nil, fmt.Errorf("failed to parse structured response: %w\nResponse was: %s", err, response)
-	}
-
-	return schema, nil
+	return chatStructuredWithRetries(
+		ctx,
+		systemPrompt,
+		userMessage,
+		schema,
+		c.structuredOutputRetries,
+		c.Chat,
+	)
 }
 
 // ParseMission extracts goals and initial todos from a mission description.

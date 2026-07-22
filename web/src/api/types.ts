@@ -134,7 +134,7 @@ export interface AgentRun {
   run_id: string;
   scenario_name: string;
   scenario_path: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'pending' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
   started_at: string;
   completed_at?: string;
   error_message?: string;
@@ -148,7 +148,7 @@ export interface AgentStep {
   step_index: number;
   step_name: string;
   step_type: string;
-  status: 'pending' | 'running' | 'completed' | 'failed';
+  status: 'pending' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
   started_at?: string;
   completed_at?: string;
   error_message?: string;
@@ -163,6 +163,7 @@ export interface AgentStats {
   mcp_calls?: number;
   todos_processed?: number;
   todos_skipped?: number;
+  todos_failed?: number;
 }
 
 export interface AgentConfig {
@@ -173,8 +174,16 @@ export interface AgentConfig {
     ollama: ProviderConfig;
     gemini: ProviderConfig;
   };
+  llm: LLMConfig;
   default_limits: DefaultLimitsConfig;
   safety: SafetyConfig;
+}
+
+export interface LLMConfig {
+  timeout_seconds: number;
+  retry_attempts: number;
+  structured_output_retries: number;
+  max_output_tokens: number;
 }
 
 export interface ProviderConfig {

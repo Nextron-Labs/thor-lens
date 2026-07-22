@@ -196,6 +196,9 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 	if params.Limit > 0 {
 		args["limit"] = params.Limit
 	}
+	if params.Offset > 0 {
+		args["offset"] = params.Offset
+	}
 
 	result, err := c.CallTool(ctx, "search_events", args)
 	if err != nil {
@@ -219,9 +222,24 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 
 // GetHighScoreEvents gets events with score above threshold
 func (c *Client) GetHighScoreEvents(ctx context.Context, minScore, limit int) ([]Event, error) {
+	page, err := c.getHighScoreEventsPage(ctx, minScore, limit, 0)
+	if err != nil {
+		return nil, err
+	}
+	return page.Events, nil
+}
+
+type highScoreEventsPage struct {
+	Events     []Event `json:"events"`
+	HasMore    bool    `json:"has_more"`
+	NextOffset int     `json:"next_offset"`
+}
+
+func (c *Client) getHighScoreEventsPage(ctx context.Context, minScore, limit, offset int) (*highScoreEventsPage, error) {
 	args := map[string]interface{}{
 		"min_score": minScore,
 		"limit":     limit,
+		"offset":    offset,
 	}
 
 	result, err := c.CallTool(ctx, "get_high_score_events", args)
@@ -229,18 +247,90 @@ func (c *Client) GetHighScoreEvents(ctx context.Context, minScore, limit int) ([
 		return nil, err
 	}
 
-	var response struct {
-		Events []Event `json:"events"`
-	}
+	var response highScoreEventsPage
 	if err := json.Unmarshal(result, &response); err != nil {
 		var events []Event
 		if err2 := json.Unmarshal(result, &events); err2 != nil {
 			return nil, fmt.Errorf("failed to parse events: %w", err)
 		}
-		return events, nil
+		response.Events = events
 	}
 
-	return response.Events, nil
+	return &response, nil
+}
+
+// GetHighScoreEventsUpTo retrieves score-ordered seed candidates across pages,
+// bounded by maxEvents. The MCP contract caps a page at 500, so callers can
+// safely request the complete practical seed set without trusting an LLM's
+// often-small initial limit (for example, 20).
+func (c *Client) GetHighScoreEventsUpTo(ctx context.Context, minScore, pageSize, maxEvents int) (*HighScoreEventsResult, error) {
+	const maxMCPPageSize = 500
+	if maxEvents <= 0 || maxEvents > maxMCPPageSize {
+		maxEvents = maxMCPPageSize
+	}
+	if pageSize <= 0 {
+		pageSize = 100
+	}
+	if pageSize > maxMCPPageSize {
+		pageSize = maxMCPPageSize
+	}
+	if pageSize > maxEvents {
+		pageSize = maxEvents
+	}
+
+	result := &HighScoreEventsResult{Events: make([]Event, 0, maxEvents)}
+	seen := make(map[string]struct{}, maxEvents)
+	offset := 0
+	for len(result.Events) < maxEvents {
+		limit := min(pageSize, maxEvents-len(result.Events))
+		page, err := c.getHighScoreEventsPage(ctx, minScore, limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		result.Pages++
+
+		added := 0
+		for _, event := range page.Events {
+			if event.EventID == "" {
+				continue
+			}
+			if _, exists := seen[event.EventID]; exists {
+				continue
+			}
+			seen[event.EventID] = struct{}{}
+			result.Events = append(result.Events, event)
+			added++
+			if len(result.Events) == maxEvents {
+				break
+			}
+		}
+
+		result.HasMore = page.HasMore
+		if !page.HasMore {
+			break
+		}
+		if len(result.Events) >= maxEvents {
+			result.HasMore = true
+			break
+		}
+		// A server predating high-score pagination may ignore offset and
+		// return the same page. Stop safely instead of spinning forever.
+		if added == 0 {
+			result.HasMore = true
+			break
+		}
+		nextOffset := page.NextOffset
+		if nextOffset <= offset {
+			nextOffset = offset + len(page.Events)
+		}
+		if nextOffset <= offset {
+			result.HasMore = true
+			break
+		}
+		offset = nextOffset
+	}
+
+	return result, nil
 }
 
 // GetEvent gets a single event by ID
@@ -267,9 +357,17 @@ func (c *Client) GetEvent(ctx context.Context, eventID string) (*Event, error) {
 
 // GetEventsAroundTime gets events around a specific event's timestamp
 func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, windowMins int) ([]Event, error) {
+	return c.GetEventsAroundTimeWithLimit(ctx, eventID, windowMins, 0)
+}
+
+// GetEventsAroundTimeWithLimit gets a bounded temporal neighborhood.
+func (c *Client) GetEventsAroundTimeWithLimit(ctx context.Context, eventID string, windowMins, limit int) ([]Event, error) {
 	args := map[string]interface{}{
 		"event_id":       eventID,
 		"window_minutes": windowMins,
+	}
+	if limit > 0 {
+		args["limit"] = limit
 	}
 
 	result, err := c.CallTool(ctx, "get_events_around_time", args)
@@ -278,7 +376,10 @@ func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, window
 	}
 
 	var response struct {
-		Events        []Event `json:"events"`
+		Events           []Event `json:"events"`
+		ReferenceMatches struct {
+			Events []Event `json:"events"`
+		} `json:"reference_matches"`
 		EntityMatches struct {
 			Events []Event `json:"events"`
 		} `json:"entity_matches"`
@@ -299,7 +400,14 @@ func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, window
 	}
 
 	seen := make(map[string]bool)
-	events := make([]Event, 0, len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
+	events := make([]Event, 0, len(response.ReferenceMatches.Events)+len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
+	for _, event := range response.ReferenceMatches.Events {
+		if seen[event.EventID] {
+			continue
+		}
+		seen[event.EventID] = true
+		events = append(events, event)
+	}
 	for _, event := range response.EntityMatches.Events {
 		if seen[event.EventID] {
 			continue
@@ -385,7 +493,10 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 	}
 
 	var response struct {
-		Events        []Event `json:"events"`
+		Events           []Event `json:"events"`
+		ReferenceMatches struct {
+			Events []Event `json:"events"`
+		} `json:"reference_matches"`
 		EntityMatches struct {
 			Events []Event `json:"events"`
 		} `json:"entity_matches"`
@@ -406,7 +517,14 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 	}
 
 	seen := make(map[string]bool)
-	events := make([]Event, 0, len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
+	events := make([]Event, 0, len(response.ReferenceMatches.Events)+len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
+	for _, event := range response.ReferenceMatches.Events {
+		if seen[event.EventID] {
+			continue
+		}
+		seen[event.EventID] = true
+		events = append(events, event)
+	}
 	for _, event := range response.EntityMatches.Events {
 		if seen[event.EventID] {
 			continue
