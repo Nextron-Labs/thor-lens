@@ -117,6 +117,10 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	} else {
 		agentconfig.ApplyDefaults(agentConfig)
 	}
+	if err := agentconfig.Validate(agentConfig); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid agent configuration: %v", err))
+		return
+	}
 
 	// Use background context since the agent runs asynchronously after HTTP response
 	runID, err := h.agentService.StartRun(context.Background(), req.ScenarioPath, agentConfig, req.DryRun, req.MaxActions)
@@ -173,6 +177,10 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 		}
 	} else {
 		agentconfig.ApplyDefaults(agentConfig)
+	}
+	if err := agentconfig.Validate(agentConfig); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid agent configuration: %v", err))
+		return
 	}
 
 	// Use background context since agents run asynchronously after HTTP response
@@ -399,6 +407,11 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 	var cfg agentconfig.Config
 	if err := decodeJSONBody(w, r, &cfg); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+	agentconfig.ApplyDefaults(&cfg)
+	if err := agentconfig.Validate(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid agent configuration: %v", err))
 		return
 	}
 	existing, err := h.agentService.GetConfig()

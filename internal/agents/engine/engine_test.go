@@ -1,6 +1,51 @@
 package engine
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+)
+
+type workflowForensicClient struct {
+	windows []int
+}
+
+func (c *workflowForensicClient) SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error) {
+	return nil, nil
+}
+func (c *workflowForensicClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
+	return nil, nil
+}
+func (c *workflowForensicClient) GetEvent(context.Context, string) (*mcpclient.Event, error) {
+	return nil, nil
+}
+func (c *workflowForensicClient) GetEventsAroundTime(ctx context.Context, eventID string, window int) ([]mcpclient.Event, error) {
+	return c.GetEventsAroundTimeWithLimit(ctx, eventID, window, 50)
+}
+func (c *workflowForensicClient) GetEventsAroundTimeWithLimit(_ context.Context, _ string, window, _ int) ([]mcpclient.Event, error) {
+	c.windows = append(c.windows, window)
+	return []mcpclient.Event{{
+		EventID: "temporal-" + string(rune('0'+window)), Timestamp: timeForWindow(window),
+		TsPrecision: "second", TimeKind: "CREATED", ObjectID: "temporal-object-" + string(rune('0'+window)),
+	}}, nil
+}
+func (c *workflowForensicClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
+	return []mcpclient.Event{{
+		EventID: "untimed-reference", TimeKind: "UNTIMED", TsPrecision: "none", Direct: true,
+		MatchTypes: []string{"reverse_reference"}, ObjectID: "untimed-object", Title: "Referenced command",
+	}}, nil
+}
+func (c *workflowForensicClient) AddTag(context.Context, string, string, string) error { return nil }
+func (c *workflowForensicClient) AddComment(context.Context, string, string) error     { return nil }
+func (c *workflowForensicClient) SetBookmark(context.Context, string, bool) error      { return nil }
+
+func timeForWindow(window int) time.Time {
+	return time.Date(2026, 1, 13, 9, window, 0, 0, time.UTC)
+}
 
 func TestPriorityFromScore(t *testing.T) {
 	tests := []struct {
@@ -35,5 +80,103 @@ func TestTodoQueuePopsLowerPriorityFirst(t *testing.T) {
 	}
 	if first.Description != "high score" {
 		t.Fatalf("first todo = %q, want high score", first.Description)
+	}
+}
+
+func TestGroupedSeedPriorityProcessesDistinctFindingsBeforeDuplicates(t *testing.T) {
+	occurrences := make(map[string]int)
+	firstService := mcpclient.Event{EventID: "service-created", ObjectID: "file:service.exe", Score: 90}
+	duplicateService := mcpclient.Event{EventID: "service-accessed", ObjectID: "file:service.exe", Score: 90}
+	distinctTask := mcpclient.Event{EventID: "dbservice", ObjectID: "file:dbservice", Score: 76}
+
+	firstPriority := groupedSeedPriority(firstService, occurrences)
+	duplicatePriority := groupedSeedPriority(duplicateService, occurrences)
+	distinctPriority := groupedSeedPriority(distinctTask, occurrences)
+	if !(firstPriority < distinctPriority && distinctPriority < duplicatePriority) {
+		t.Fatalf("priorities first=%d distinct=%d duplicate=%d; want distinct representative before duplicate", firstPriority, distinctPriority, duplicatePriority)
+	}
+}
+
+func TestScenarioStepAndDepthLimitsAreEnforced(t *testing.T) {
+	state := NewInvestigationState("run", "scenario", "mission", nil)
+	engine := &Engine{state: state, thinkingLog: NewThinkingLog(false)}
+	engine.limits.maxTodos = 100
+	engine.limits.maxSteps = 2
+	engine.limits.maxDepth = 1
+	engine.limits.maxLLMCalls = 100
+	engine.limits.maxActions = 100
+
+	engine.stepsTaken = 2 // Includes skipped/failed attempts, not just successful todos.
+	if err := engine.checkLimits(); !errors.Is(err, ErrLimitReached) {
+		t.Fatalf("checkLimits() error = %v, want ErrLimitReached", err)
+	}
+	if engine.addTodo(TodoItem{Type: "investigate", EventID: "too-deep", Depth: 2}) {
+		t.Fatal("addTodo() accepted a todo beyond max depth")
+	}
+}
+
+func TestPromoteContextEventCreatesExactPrimaryTodo(t *testing.T) {
+	state := NewInvestigationState("run", "scenario", "mission", nil)
+	engine := &Engine{state: state, thinkingLog: NewThinkingLog(false)}
+	engine.limits.maxTodos = 100
+	engine.limits.maxDepth = 3
+	state.AddTodo(TodoItem{Type: "investigate", EventID: "pending-high-score", Priority: 20, Depth: 0})
+
+	primary := &mcpclient.Event{EventID: "pivot", Score: 90, ObjectID: "history"}
+	referenceOnly := mcpclient.Event{
+		EventID:    "sam-transfer",
+		ObjectID:   "transfer-line",
+		Title:      "Copy sam.bak",
+		Score:      20,
+		MatchTypes: []string{"reverse_reference"},
+		Direct:     true,
+	}
+	contextData := []llm.EventData{{EventID: referenceOnly.EventID, Title: referenceOnly.Title}}
+	engine.promoteContextEvents(
+		&TodoItem{EventID: primary.EventID, Priority: 10, Depth: 0},
+		primary,
+		[]mcpclient.Event{referenceOnly},
+		contextData,
+		&llm.Analysis{},
+		&llm.ActionPlan{},
+	)
+
+	promoted := state.PopTodo()
+	if promoted == nil || promoted.EventID != referenceOnly.EventID || promoted.Depth != 1 || promoted.Priority > 11 {
+		t.Fatalf("promoted todo = %#v, want exact reference event next at depth 1", promoted)
+	}
+	remaining := state.PopTodo()
+	if remaining == nil || remaining.EventID != "pending-high-score" {
+		t.Fatalf("remaining todo = %#v, want deferred global seed", remaining)
+	}
+}
+
+func TestCollectInvestigationContextUsesProgressiveWindowsAndReferenceMatches(t *testing.T) {
+	client := &workflowForensicClient{}
+	state := NewInvestigationState("run", "scenario", "mission", nil)
+	engine := &Engine{mcpClient: client, state: state, thinkingLog: NewThinkingLog(false)}
+	primary := &mcpclient.Event{
+		EventID: "pivot", Timestamp: time.Date(2026, 1, 13, 9, 17, 0, 0, time.UTC),
+		TsPrecision: "second", TimeKind: "CREATED", ObjectID: "pivot-object",
+	}
+
+	contextEvents := engine.collectInvestigationContext(context.Background(), primary, &TodoItem{ID: "todo"})
+	wantWindows := []int{1, 2, 5, 10}
+	if len(client.windows) != len(wantWindows) {
+		t.Fatalf("temporal windows = %#v, want %#v", client.windows, wantWindows)
+	}
+	for i := range wantWindows {
+		if client.windows[i] != wantWindows[i] {
+			t.Fatalf("temporal windows = %#v, want %#v", client.windows, wantWindows)
+		}
+	}
+	foundReference := false
+	for _, event := range contextEvents {
+		if event.EventID == "untimed-reference" && event.Direct {
+			foundReference = true
+		}
+	}
+	if !foundReference {
+		t.Fatalf("context omitted reference-only untimed event: %#v", contextEvents)
 	}
 }

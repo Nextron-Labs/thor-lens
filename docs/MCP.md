@@ -75,12 +75,16 @@ Get multiple events by their IDs (max 50).
 | `event_ids` | array | Yes | Array of event IDs |
 
 #### `get_events_around_time`
-Get events within a time window for temporal correlation.
+Get a bounded temporal neighborhood around an event or timestamp. The pivot
+event is always included when `event_id` is used. Under a dense result limit,
+the nearest events before and after the center are selected fairly, then
+returned in chronological order. The response includes `total` and `has_more`.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `timestamp` | string | Yes | Center timestamp (ISO 8601) |
-| `window_minutes` | number | No | Window size (default 30) |
+| `timestamp` | string | One of `timestamp` or `event_id` | Center timestamp (ISO 8601). If supplied with `event_id`, it must match that event. |
+| `event_id` | string | One of `timestamp` or `event_id` | Event to use as the center and guaranteed pivot |
+| `window_minutes` | number | No | Window size in each direction (default 30) |
 | `limit` | number | No | Max results (default 50) |
 
 #### `get_high_score_events`
@@ -90,6 +94,10 @@ Get events with high detection scores.
 |-----------|------|----------|-------------|
 | `min_score` | number | No | Score threshold (default 50) |
 | `limit` | number | No | Max results (default 100) |
+| `offset` | number | No | Pagination offset (default 0) |
+
+The response includes `has_more` and, when another page exists,
+`next_offset`.
 
 ### Case Information Tools
 
@@ -149,7 +157,11 @@ Get object type and time kind counts for a time range.
 ### Analysis Tools
 
 #### `find_related_events`
-Find events related by entity match or temporal proximity.
+Find events related by direct/reverse references, shared object IDs, shared
+reference targets, entity match, or temporal proximity. Reference correlation
+also works for untimed evidence. Results are returned in
+`reference_matches`, `entity_matches`, and `temporal_matches`; reference
+matches include `match_types` and a `direct` flag.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

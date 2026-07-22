@@ -2,7 +2,10 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -26,7 +29,7 @@ func (h *Handler) registerAnalysisTools() {
 
 	// find_related_events - Find events related to a given event
 	h.server.AddTool(mcp.NewTool("find_related_events",
-		mcp.WithDescription("Find events related to a given event by entity match or temporal proximity. Useful for correlation and attack chain analysis."),
+		mcp.WithDescription("Find events related to a given event by direct or shared references, object identity, entity match, and temporal proximity. Reference correlation also works for untimed evidence."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to find related events for")),
 		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60)")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
@@ -146,6 +149,37 @@ func (h *Handler) handleObjectActivity(request mcp.CallToolRequest, objectTypes 
 	}), nil
 }
 
+const (
+	referenceSourceTarget = "source_reference_target"
+	referenceReverse      = "reverse_reference"
+	referenceSharedObject = "shared_object_id"
+	referenceSharedTarget = "shared_reference_target"
+)
+
+var referenceMatchTypeOrder = []string{
+	referenceSourceTarget,
+	referenceReverse,
+	referenceSharedObject,
+	referenceSharedTarget,
+}
+
+type referenceRelatedCandidate struct {
+	event      storage.EventRow
+	matchTypes map[string]struct{}
+}
+
+type referenceRelatedResponse struct {
+	EventResponse
+	MatchTypes    []string `json:"match_types"`
+	Direct        bool     `json:"direct"`
+	RawReferences string   `json:"raw_references,omitempty"`
+}
+
+type categorizedRelatedEvent struct {
+	event    storage.EventRow
+	category string
+}
+
 // handleFindRelatedEvents handles the find_related_events tool
 func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	eventID := mcp.ParseString(request, "event_id", "")
@@ -165,83 +199,408 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
 	}
 
-	// Combine and deduplicate results
-	seen := make(map[string]bool)
-	seen[eventID] = true // Exclude the source event itself
+	seen := map[string]struct{}{eventID: {}}
 
-	entityMatches := make([]EventResponse, 0)
-	if sourceEvent.Entity != "" {
+	// Reference matches are the strongest correlations. Fetch each reference
+	// direction independently so a noisy shared target cannot hide a direct
+	// source or reverse reference.
+	referenceCandidates, err := h.findReferenceRelatedEvents(sourceEvent, limit)
+	if err != nil {
+		return toolError("Failed to find reference-related events", map[string]interface{}{"details": err.Error()}), nil
+	}
+	if len(referenceCandidates) > limit {
+		referenceCandidates = referenceCandidates[:limit]
+	}
+	for _, candidate := range referenceCandidates {
+		seen[candidate.event.EventID] = struct{}{}
+	}
+
+	remaining := limit - len(referenceCandidates)
+	candidateLimit := limit
+	entityCandidates := make([]storage.EventRow, 0)
+	if remaining > 0 && strings.TrimSpace(sourceEvent.Entity) != "" {
 		entityResult, err := h.query.GetEvents(storage.EventsFilter{
 			Search: sourceEvent.Entity,
-			Limit:  limit,
+			Limit:  candidateLimit + 1,
 		})
 		if err != nil {
 			return toolError("Failed to find entity-related events", map[string]interface{}{"details": err.Error()}), nil
 		}
-		for i := range entityResult.Events {
-			if !seen[entityResult.Events[i].EventID] {
-				seen[entityResult.Events[i].EventID] = true
-				h.enrichWithAnnotations(&entityResult.Events[i])
-				entityMatches = append(entityMatches, toEventResponse(&entityResult.Events[i]))
-			}
-		}
+		entityCandidates = entityResult.Events
+		sortEntityCandidates(sourceEvent, entityCandidates)
 	}
 
-	timeMatches := make([]EventResponse, 0)
-	temporalSummary := map[string]interface{}{
-		"events":         timeMatches,
-		"count":          0,
-		"window_minutes": timeWindowMinutes,
-		"available":      false,
-	}
-	remaining := limit - len(entityMatches)
-	if remaining > 0 && sourceEvent.TimeKind != "UNTIMED" && sourceEvent.TsPrecision != "none" {
-		from := sourceEvent.Ts.Add(-time.Duration(timeWindowMinutes) * time.Minute)
-		to := sourceEvent.Ts.Add(time.Duration(timeWindowMinutes) * time.Minute)
-		timeResult, err := h.query.GetEvents(storage.EventsFilter{
-			From:  from.Format(time.RFC3339),
-			To:    to.Format(time.RFC3339),
-			Limit: remaining,
-		})
+	sourceIsTimed := isTimedRelatedEvent(sourceEvent)
+	from := sourceEvent.Ts.Add(-time.Duration(timeWindowMinutes) * time.Minute)
+	to := sourceEvent.Ts.Add(time.Duration(timeWindowMinutes) * time.Minute)
+	temporalCandidates := make([]storage.EventRow, 0)
+	if remaining > 0 && sourceIsTimed {
+		// The storage query chooses a balanced nearest-before/nearest-after set.
+		// Sort that candidate set strictly by distance for deterministic
+		// correlation ranking.
+		timeResult, err := h.query.GetEventsAroundTime(
+			sourceEvent.Ts,
+			from,
+			to,
+			sourceEvent.EventID,
+			candidateLimit+1,
+		)
 		if err != nil {
 			return toolError("Failed to find temporally related events", map[string]interface{}{"details": err.Error()}), nil
 		}
-		for i := range timeResult.Events {
-			if !seen[timeResult.Events[i].EventID] {
-				seen[timeResult.Events[i].EventID] = true
-				h.enrichWithAnnotations(&timeResult.Events[i])
-				timeMatches = append(timeMatches, toEventResponse(&timeResult.Events[i]))
-			}
+		temporalCandidates = timeResult.Events
+		sortTemporalCandidates(sourceEvent, temporalCandidates)
+	}
+
+	// Alternate between entity and temporal candidates. Each branch gets an
+	// independent candidate budget and neither can consume all remaining slots
+	// before the other is considered. Duplicate events are assigned to the
+	// branch that selects them first and backfilled from the other branch.
+	selected := selectBalancedRelatedEvents(entityCandidates, temporalCandidates, seen, remaining)
+	entityRows := make([]storage.EventRow, 0)
+	timeRows := make([]storage.EventRow, 0)
+	for _, candidate := range selected {
+		switch candidate.category {
+		case "entity":
+			entityRows = append(entityRows, candidate.event)
+		case "temporal":
+			timeRows = append(timeRows, candidate.event)
 		}
-		temporalSummary = map[string]interface{}{
-			"events":         timeMatches,
-			"count":          len(timeMatches),
-			"window_minutes": timeWindowMinutes,
-			"available":      true,
-			"from":           from.Format(time.RFC3339),
-			"to":             to.Format(time.RFC3339),
+	}
+
+	referenceMatches := make([]referenceRelatedResponse, 0, len(referenceCandidates))
+	for _, candidate := range referenceCandidates {
+		event := candidate.event
+		h.enrichWithAnnotations(&event)
+		matchTypes := orderedReferenceMatchTypes(candidate.matchTypes)
+		referenceMatches = append(referenceMatches, referenceRelatedResponse{
+			EventResponse: toEventResponse(&event),
+			MatchTypes:    matchTypes,
+			Direct:        referenceMatchRank(candidate.matchTypes) < referenceMatchRank(map[string]struct{}{referenceSharedTarget: {}}),
+			RawReferences: event.RawReferences,
+		})
+	}
+
+	entityMatches := make([]EventResponse, 0, len(entityRows))
+	for i := range entityRows {
+		h.enrichWithAnnotations(&entityRows[i])
+		entityMatches = append(entityMatches, toEventResponse(&entityRows[i]))
+	}
+	timeMatches := make([]EventResponse, 0, len(timeRows))
+	for i := range timeRows {
+		h.enrichWithAnnotations(&timeRows[i])
+		timeMatches = append(timeMatches, toEventResponse(&timeRows[i]))
+	}
+
+	temporalSummary := map[string]interface{}{
+		"events":         timeMatches,
+		"count":          len(timeMatches),
+		"window_minutes": timeWindowMinutes,
+		"available":      sourceIsTimed,
+	}
+	if sourceIsTimed {
+		temporalSummary["from"] = from.Format(time.RFC3339)
+		temporalSummary["to"] = to.Format(time.RFC3339)
+		if remaining == 0 {
+			temporalSummary["reason"] = "result limit reached by reference matches"
 		}
-	} else if sourceEvent.TimeKind == "UNTIMED" || sourceEvent.TsPrecision == "none" {
-		temporalSummary["reason"] = "source event is untimed"
 	} else {
-		temporalSummary["reason"] = "result limit reached by entity matches"
+		temporalSummary["reason"] = "source event is untimed"
 	}
 
 	return toolResult(map[string]interface{}{
 		"source_event": map[string]interface{}{
-			"event_id":    sourceEvent.EventID,
-			"ts":          sourceEvent.Ts,
-			"object_type": sourceEvent.ObjectType,
-			"title":       sourceEvent.Title,
-			"entity":      sourceEvent.Entity,
+			"event_id":     sourceEvent.EventID,
+			"object_id":    sourceEvent.ObjectID,
+			"ts":           sourceEvent.Ts,
+			"ts_precision": sourceEvent.TsPrecision,
+			"time_kind":    sourceEvent.TimeKind,
+			"object_type":  sourceEvent.ObjectType,
+			"title":        sourceEvent.Title,
+			"entity":       sourceEvent.Entity,
+		},
+		"reference_matches": map[string]interface{}{
+			"events": referenceMatches,
+			"count":  len(referenceMatches),
 		},
 		"entity_matches": map[string]interface{}{
 			"events": entityMatches,
 			"count":  len(entityMatches),
 		},
 		"temporal_matches": temporalSummary,
-		"total_related":    len(entityMatches) + len(timeMatches),
+		"total_related":    len(referenceMatches) + len(entityMatches) + len(timeMatches),
 	}), nil
+}
+
+func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int) ([]referenceRelatedCandidate, error) {
+	targetIDs := parseReferenceTargetIDs(source.RawReferences)
+	targetSet := makeStringSet(targetIDs)
+	candidates := make(map[string]*referenceRelatedCandidate)
+	add := func(events []storage.EventRow, matchType string, include func(storage.EventRow) bool) {
+		for _, event := range events {
+			if event.EventID == source.EventID || !include(event) {
+				continue
+			}
+			candidate, ok := candidates[event.EventID]
+			if !ok {
+				candidate = &referenceRelatedCandidate{
+					event:      event,
+					matchTypes: make(map[string]struct{}),
+				}
+				candidates[event.EventID] = candidate
+			}
+			candidate.matchTypes[matchType] = struct{}{}
+		}
+	}
+
+	if len(targetIDs) > 0 {
+		outgoing, err := h.query.GetEventsMatchingReferenceIDsForCorrelation(targetIDs, limit+1)
+		if err != nil {
+			return nil, err
+		}
+		add(outgoing, referenceSourceTarget, func(event storage.EventRow) bool {
+			_, objectMatch := targetSet[normalizeRelatedID(event.ObjectID)]
+			_, eventMatch := targetSet[normalizeRelatedID(event.EventID)]
+			return objectMatch || eventMatch
+		})
+	}
+
+	sourceObjectID := normalizeRelatedID(source.ObjectID)
+	if sourceObjectID != "" {
+		sharedObject, err := h.query.GetEventsMatchingReferenceIDsForCorrelation([]string{source.ObjectID}, limit+1)
+		if err != nil {
+			return nil, err
+		}
+		add(sharedObject, referenceSharedObject, func(event storage.EventRow) bool {
+			return normalizeRelatedID(event.ObjectID) == sourceObjectID
+		})
+	}
+
+	reverseIDs := []string{source.ObjectID, source.EventID}
+	reverse, err := h.query.GetEventsReferencingIDsForCorrelation(reverseIDs, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	add(reverse, referenceReverse, func(storage.EventRow) bool { return true })
+
+	if len(targetIDs) > 0 {
+		sharedTarget, err := h.query.GetEventsReferencingIDsForCorrelation(targetIDs, limit+1)
+		if err != nil {
+			return nil, err
+		}
+		add(sharedTarget, referenceSharedTarget, func(storage.EventRow) bool { return true })
+	}
+
+	result := make([]referenceRelatedCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		result = append(result, *candidate)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		iRank := referenceMatchRank(result[i].matchTypes)
+		jRank := referenceMatchRank(result[j].matchTypes)
+		if iRank != jRank {
+			return iRank < jRank
+		}
+		return relatedEventLess(source, result[i].event, result[j].event)
+	})
+	return result, nil
+}
+
+func parseReferenceTargetIDs(raw string) []string {
+	if strings.TrimSpace(raw) == "" || strings.TrimSpace(raw) == "null" {
+		return []string{}
+	}
+
+	var value interface{}
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return []string{}
+	}
+
+	ids := make(map[string]struct{})
+	var collect func(interface{}, bool)
+	collect = func(current interface{}, acceptBareString bool) {
+		switch typed := current.(type) {
+		case []interface{}:
+			for _, child := range typed {
+				collect(child, acceptBareString)
+			}
+		case map[string]interface{}:
+			for key, child := range typed {
+				if strings.EqualFold(key, "target_id") {
+					if target, ok := child.(string); ok {
+						target = normalizeRelatedID(target)
+						if target != "" {
+							ids[target] = struct{}{}
+						}
+					}
+					continue
+				}
+				if nested, ok := child.([]interface{}); ok {
+					collect(nested, false)
+				}
+			}
+		case string:
+			if acceptBareString {
+				target := normalizeRelatedID(typed)
+				if target != "" {
+					ids[target] = struct{}{}
+				}
+			}
+		}
+	}
+	collect(value, true)
+
+	result := make([]string, 0, len(ids))
+	for id := range ids {
+		result = append(result, id)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func makeStringSet(values []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = normalizeRelatedID(value)
+		if value != "" {
+			set[value] = struct{}{}
+		}
+	}
+	return set
+}
+
+func normalizeRelatedID(value string) string {
+	return strings.ToLower(strings.TrimSpace(value))
+}
+
+func orderedReferenceMatchTypes(matchTypes map[string]struct{}) []string {
+	result := make([]string, 0, len(matchTypes))
+	for _, matchType := range referenceMatchTypeOrder {
+		if _, ok := matchTypes[matchType]; ok {
+			result = append(result, matchType)
+		}
+	}
+	return result
+}
+
+func referenceMatchRank(matchTypes map[string]struct{}) int {
+	for rank, matchType := range referenceMatchTypeOrder {
+		if _, ok := matchTypes[matchType]; ok {
+			return rank
+		}
+	}
+	return len(referenceMatchTypeOrder)
+}
+
+func sortEntityCandidates(source *storage.EventRow, events []storage.EventRow) {
+	sort.SliceStable(events, func(i, j int) bool {
+		iRank := entityMatchRank(source.Entity, events[i])
+		jRank := entityMatchRank(source.Entity, events[j])
+		if iRank != jRank {
+			return iRank < jRank
+		}
+		return relatedEventLess(source, events[i], events[j])
+	})
+}
+
+func entityMatchRank(sourceEntity string, event storage.EventRow) int {
+	sourceEntity = strings.TrimSpace(sourceEntity)
+	if strings.EqualFold(strings.TrimSpace(event.Entity), sourceEntity) {
+		return 0
+	}
+	if strings.EqualFold(strings.TrimSpace(event.Title), sourceEntity) {
+		return 1
+	}
+	return 2
+}
+
+func sortTemporalCandidates(source *storage.EventRow, events []storage.EventRow) {
+	sort.SliceStable(events, func(i, j int) bool {
+		return relatedEventLess(source, events[i], events[j])
+	})
+}
+
+func relatedEventLess(source *storage.EventRow, left, right storage.EventRow) bool {
+	leftDistance, leftHasDistance := relatedEventDistance(source, &left)
+	rightDistance, rightHasDistance := relatedEventDistance(source, &right)
+	if leftHasDistance != rightHasDistance {
+		return leftHasDistance
+	}
+	if leftHasDistance && leftDistance != rightDistance {
+		return leftDistance < rightDistance
+	}
+	if !left.Ts.Equal(right.Ts) {
+		return left.Ts.Before(right.Ts)
+	}
+	if left.ObjectID != right.ObjectID {
+		return left.ObjectID < right.ObjectID
+	}
+	return left.EventID < right.EventID
+}
+
+func relatedEventDistance(source, event *storage.EventRow) (time.Duration, bool) {
+	if !isTimedRelatedEvent(source) || !isTimedRelatedEvent(event) {
+		return 0, false
+	}
+	distance := event.Ts.Sub(source.Ts)
+	if distance < 0 {
+		distance = -distance
+	}
+	return distance, true
+}
+
+func isTimedRelatedEvent(event *storage.EventRow) bool {
+	return event != nil && event.TimeKind != "UNTIMED" && event.TsPrecision != "none"
+}
+
+func selectBalancedRelatedEvents(entity, temporal []storage.EventRow, seen map[string]struct{}, limit int) []categorizedRelatedEvent {
+	if limit <= 0 {
+		return []categorizedRelatedEvent{}
+	}
+
+	selected := make([]categorizedRelatedEvent, 0, limit)
+	entityIndex, temporalIndex := 0, 0
+	entityTurn := true
+	takeNext := func(events []storage.EventRow, index *int) (storage.EventRow, bool) {
+		for *index < len(events) {
+			event := events[*index]
+			*index++
+			if _, exists := seen[event.EventID]; exists {
+				continue
+			}
+			return event, true
+		}
+		return storage.EventRow{}, false
+	}
+
+	for len(selected) < limit {
+		var event storage.EventRow
+		var ok bool
+		category := "entity"
+		if entityTurn {
+			event, ok = takeNext(entity, &entityIndex)
+			if !ok {
+				category = "temporal"
+				event, ok = takeNext(temporal, &temporalIndex)
+			}
+		} else {
+			category = "temporal"
+			event, ok = takeNext(temporal, &temporalIndex)
+			if !ok {
+				category = "entity"
+				event, ok = takeNext(entity, &entityIndex)
+			}
+		}
+		if !ok {
+			break
+		}
+
+		seen[event.EventID] = struct{}{}
+		selected = append(selected, categorizedRelatedEvent{event: event, category: category})
+		entityTurn = !entityTurn
+	}
+
+	return selected
 }
 
 // handleSummarizeTimeRange handles the summarize_time_range tool

@@ -5,19 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
-	"time"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 )
 
 // OpenAIClient implements the LLM Client interface using OpenAI API
 type OpenAIClient struct {
-	apiKey     string
-	model      string
-	baseURL    string
-	maxTokens  int
-	httpClient *http.Client
+	apiKey                  string
+	model                   string
+	baseURL                 string
+	maxTokens               int
+	useLegacyMaxTokens      bool
+	requestAttempts         int
+	structuredOutputRetries int
+	httpClient              *http.Client
 }
 
 // NewOpenAIClient creates a new OpenAI client
@@ -38,12 +41,15 @@ func NewOpenAIClient(config ProviderConfig) *OpenAIClient {
 	}
 
 	return &OpenAIClient{
-		apiKey:    config.APIKey,
-		model:     model,
-		baseURL:   baseURL,
-		maxTokens: maxTokens,
+		apiKey:                  config.APIKey,
+		model:                   model,
+		baseURL:                 baseURL,
+		maxTokens:               maxTokens,
+		useLegacyMaxTokens:      config.useLegacyMaxTokens,
+		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
+		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
 		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
 		},
 	}
 }
@@ -51,8 +57,15 @@ func NewOpenAIClient(config ProviderConfig) *OpenAIClient {
 // chatRequest represents an OpenAI chat completion request
 // Only includes universally supported parameters for compatibility with all models
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
+	Model               string              `json:"model"`
+	Messages            []chatMessage       `json:"messages"`
+	MaxCompletionTokens int                 `json:"max_completion_tokens,omitempty"`
+	MaxTokens           int                 `json:"max_tokens,omitempty"`
+	ResponseFormat      *chatResponseFormat `json:"response_format,omitempty"`
+}
+
+type chatResponseFormat struct {
+	Type string `json:"type"`
 }
 
 type chatMessage struct {
@@ -65,6 +78,11 @@ type chatResponse struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason       string          `json:"finish_reason"`
+		NativeFinishReason json.RawMessage `json:"native_finish_reason,omitempty"`
+		Error              *struct {
+			Message string `json:"message"`
+		} `json:"error,omitempty"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -78,13 +96,21 @@ func (c *OpenAIClient) Chat(ctx context.Context, systemPrompt, userMessage strin
 		{Role: "user", Content: userMessage},
 	}
 
-	return c.doChat(ctx, messages)
+	return c.doChat(ctx, messages, false)
 }
 
-func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage) (string, error) {
+func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, structured bool) (string, error) {
 	req := chatRequest{
 		Model:    c.model,
 		Messages: messages,
+	}
+	if c.useLegacyMaxTokens {
+		req.MaxTokens = c.maxTokens
+	} else {
+		req.MaxCompletionTokens = c.maxTokens
+	}
+	if structured {
+		req.ResponseFormat = &chatResponseFormat{Type: "json_object"}
 	}
 
 	body, err := json.Marshal(req)
@@ -92,7 +118,7 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage) (stri
 		return "", fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat/completions", body, func(req *http.Request) {
+	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat/completions", body, c.requestAttempts, func(req *http.Request) {
 		if c.apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		}
@@ -115,31 +141,50 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage) (stri
 	}
 
 	if len(chatResp.Choices) == 0 {
-		return "", fmt.Errorf("no response choices returned")
+		return "", emptyResponseError("no response choices returned")
 	}
 
-	return chatResp.Choices[0].Message.Content, nil
+	choice := chatResp.Choices[0]
+	if choice.Error != nil {
+		return "", fmt.Errorf("API choice error: %s", choice.Error.Message)
+	}
+	if strings.TrimSpace(choice.Message.Content) == "" {
+		return "", emptyResponseError(openAIEmptyChoiceDiagnostic(choice.FinishReason, choice.NativeFinishReason))
+	}
+
+	return choice.Message.Content, nil
+}
+
+func openAIEmptyChoiceDiagnostic(finishReason string, nativeFinishReason json.RawMessage) string {
+	details := []string{"first response choice contained no message content"}
+	if finishReason != "" {
+		details = append(details, fmt.Sprintf("finish_reason=%q", finishReason))
+	}
+	if native := strings.TrimSpace(string(nativeFinishReason)); native != "" && native != "null" {
+		if unquoted, err := strconv.Unquote(native); err == nil {
+			native = unquoted
+		}
+		details = append(details, fmt.Sprintf("native_finish_reason=%q", native))
+	}
+	return strings.Join(details, ", ")
 }
 
 // ChatStructured sends a chat message and parses JSON response into the provided schema
 func (c *OpenAIClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
-	// Add JSON output instruction to system prompt
-	jsonSystemPrompt := systemPrompt + "\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
-
-	response, err := c.Chat(ctx, jsonSystemPrompt, userMessage)
-	if err != nil {
-		return nil, err
-	}
-
-	// Clean up response (remove markdown code blocks if present)
-	response = cleanJSONResponse(response)
-
-	// Parse into the provided schema type
-	if err := json.Unmarshal([]byte(response), schema); err != nil {
-		return nil, fmt.Errorf("failed to parse structured response: %w\nResponse was: %s", err, response)
-	}
-
-	return schema, nil
+	return chatStructuredWithRetries(
+		ctx,
+		systemPrompt,
+		userMessage,
+		schema,
+		c.structuredOutputRetries,
+		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string) (string, error) {
+			messages := []chatMessage{
+				{Role: "system", Content: structuredSystemPrompt},
+				{Role: "user", Content: structuredUserMessage},
+			}
+			return c.doChat(ctx, messages, true)
+		},
+	)
 }
 
 // cleanJSONResponse removes markdown code blocks from JSON responses

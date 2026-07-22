@@ -35,6 +35,13 @@ const defaultProviders: AgentConfig['providers'] = {
   gemini: { enabled: false, model: '', api_key: '', base_url: '' },
 };
 
+const defaultLLMConfig: AgentConfig['llm'] = {
+  timeout_seconds: 120,
+  retry_attempts: 2,
+  structured_output_retries: 1,
+  max_output_tokens: 4096,
+};
+
 const ollamaLocalBaseUrl = 'http://localhost:11434';
 const ollamaCloudBaseUrl = 'https://ollama.com/api';
 const ollamaLocalModel = 'gemma4:31b';
@@ -72,6 +79,13 @@ function normalizeAgentConfig(data: AgentConfig): AgentConfig {
 
   return {
     ...data,
+    llm: {
+      timeout_seconds: data.llm?.timeout_seconds || defaultLLMConfig.timeout_seconds,
+      retry_attempts: data.llm?.retry_attempts || defaultLLMConfig.retry_attempts,
+      structured_output_retries:
+        data.llm?.structured_output_retries || defaultLLMConfig.structured_output_retries,
+      max_output_tokens: data.llm?.max_output_tokens || defaultLLMConfig.max_output_tokens,
+    },
     providers: {
       openai: mergeProviderDefaults(data.providers?.openai, defaultProviders.openai),
       anthropic: mergeProviderDefaults(data.providers?.anthropic, defaultProviders.anthropic),
@@ -106,6 +120,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       // If config fails to load, create a default config
       setConfig({
         providers: defaultProviders,
+        llm: defaultLLMConfig,
         default_limits: {
           max_events_per_step: 100,
           max_events_per_expansion: 10,
@@ -177,6 +192,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       <Tabs defaultValue="providers">
         <Tabs.List px="md" pt="sm">
           <Tabs.Tab value="providers">LLM Providers</Tabs.Tab>
+          <Tabs.Tab value="llm">Reliability</Tabs.Tab>
           <Tabs.Tab value="limits">Limits</Tabs.Tab>
           <Tabs.Tab value="safety">Safety</Tabs.Tab>
         </Tabs.List>
@@ -430,6 +446,76 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
               </Stack>
             </Box>
 
+          </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="llm" px="md" pb="md">
+          <Stack gap="sm" mt="sm">
+            <NumberInput
+              label="Request Timeout (seconds)"
+              description="Maximum time to wait for one LLM request."
+              min={1}
+              max={3600}
+              value={config.llm.timeout_seconds}
+              onChange={(val) =>
+                setConfig({
+                  ...config,
+                  llm: {
+                    ...config.llm,
+                    timeout_seconds: typeof val === 'number' ? val : defaultLLMConfig.timeout_seconds,
+                  },
+                })
+              }
+            />
+            <NumberInput
+              label="Total Request Attempts"
+              description="Total attempts for transient request and response-read failures. A value of 2 allows the initial request plus one retry."
+              min={1}
+              max={10}
+              value={config.llm.retry_attempts}
+              onChange={(val) =>
+                setConfig({
+                  ...config,
+                  llm: {
+                    ...config.llm,
+                    retry_attempts: typeof val === 'number' ? val : defaultLLMConfig.retry_attempts,
+                  },
+                })
+              }
+            />
+            <NumberInput
+              label="Structured Output Retries"
+              description="Corrective retries after malformed or empty JSON. A value of 1 allows two structured-output attempts in total."
+              min={1}
+              max={3}
+              value={config.llm.structured_output_retries}
+              onChange={(val) =>
+                setConfig({
+                  ...config,
+                  llm: {
+                    ...config.llm,
+                    structured_output_retries:
+                      typeof val === 'number' ? val : defaultLLMConfig.structured_output_retries,
+                  },
+                })
+              }
+            />
+            <NumberInput
+              label="Maximum Output Tokens"
+              description="Maximum number of tokens requested for each LLM response."
+              min={1}
+              max={1000000}
+              value={config.llm.max_output_tokens}
+              onChange={(val) =>
+                setConfig({
+                  ...config,
+                  llm: {
+                    ...config.llm,
+                    max_output_tokens: typeof val === 'number' ? val : defaultLLMConfig.max_output_tokens,
+                  },
+                })
+              }
+            />
           </Stack>
         </Tabs.Panel>
 

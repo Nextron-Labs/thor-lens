@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-const llmRequestAttempts = 3
+func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body []byte, attempts int, configure func(*http.Request)) ([]byte, int, error) {
+	attempts = configuredRequestAttempts(attempts)
 
-func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body []byte, configure func(*http.Request)) ([]byte, int, error) {
 	var lastErr error
 	var lastBody []byte
 	var lastStatus int
 
-	for attempt := 1; attempt <= llmRequestAttempts; attempt++ {
+	for attempt := 1; attempt <= attempts; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to create request: %w", err)
@@ -32,24 +32,30 @@ func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body
 				return nil, 0, err
 			}
 			lastErr = err
+			lastBody = nil
+			lastStatus = 0
 		} else {
 			respBody, readErr := io.ReadAll(resp.Body)
 			closeErr := resp.Body.Close()
 			if readErr != nil {
-				return nil, resp.StatusCode, fmt.Errorf("failed to read response: %w", readErr)
-			}
-			if closeErr != nil {
+				if ctx.Err() != nil {
+					return nil, resp.StatusCode, fmt.Errorf("failed to read response: %w", readErr)
+				}
+				lastErr = fmt.Errorf("failed to read response: %w", readErr)
+				lastBody = nil
+				lastStatus = 0
+			} else if closeErr != nil {
 				return nil, resp.StatusCode, fmt.Errorf("failed to close response body: %w", closeErr)
-			}
-			if !isRetryableStatus(resp.StatusCode) {
+			} else if !isRetryableStatus(resp.StatusCode) {
 				return respBody, resp.StatusCode, nil
+			} else {
+				lastBody = respBody
+				lastStatus = resp.StatusCode
+				lastErr = fmt.Errorf("API error (status %d)", resp.StatusCode)
 			}
-			lastBody = respBody
-			lastStatus = resp.StatusCode
-			lastErr = fmt.Errorf("API error (status %d)", resp.StatusCode)
 		}
 
-		if attempt < llmRequestAttempts {
+		if attempt < attempts {
 			if err := waitBeforeRetry(ctx, attempt); err != nil {
 				return nil, 0, err
 			}
@@ -59,7 +65,7 @@ func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body
 	if lastStatus != 0 {
 		return lastBody, lastStatus, nil
 	}
-	return nil, 0, fmt.Errorf("failed to send request after %d attempts: %w", llmRequestAttempts, lastErr)
+	return nil, 0, fmt.Errorf("failed to send request after %d attempts: %w", attempts, lastErr)
 }
 
 func isRetryableStatus(status int) bool {

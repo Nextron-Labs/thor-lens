@@ -238,6 +238,13 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("no LLM provider configured; configure OpenAI, Anthropic, OpenRouter, or Ollama")
 	}
 
+	// Apply the provider-independent reliability controls after selecting the
+	// provider so CLI runs behave the same as runs started through the server.
+	llmConfig.MaxTokens = cfg.LLM.MaxOutputTokens
+	llmConfig.TimeoutSeconds = cfg.LLM.TimeoutSeconds
+	llmConfig.RetryAttempts = cfg.LLM.RetryAttempts
+	llmConfig.StructuredOutputRetries = cfg.LLM.StructuredOutputRetries
+
 	// Parse limits from scenario
 	maxRuntime := 30 * time.Minute
 	if sc.Limits != nil && sc.Limits.MaxRuntime != "" {
@@ -262,9 +269,15 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	if sc.Limits != nil && sc.Limits.SkipPatternThreshold > 0 {
 		patternThreshold = sc.Limits.SkipPatternThreshold
 	}
+	maxSteps := 0
+	maxDepth := 0
+	if sc.Limits != nil {
+		maxSteps = sc.Limits.MaxSteps
+		maxDepth = sc.Limits.MaxDepth
+	}
 
-	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, patternThreshold=%d",
-		maxRuntime, maxLLMCalls, maxActions, patternThreshold)
+	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, maxSteps=%d, maxDepth=%d, patternThreshold=%d",
+		maxRuntime, maxLLMCalls, maxActions, maxSteps, maxDepth, patternThreshold)
 
 	engineCfg := engine.EngineConfig{
 		MCPServerURL:     runServer,
@@ -275,6 +288,8 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		MaxRuntime:       maxRuntime,
 		MaxLLMCalls:      maxLLMCalls,
 		MaxActions:       maxActions,
+		MaxSteps:         maxSteps,
+		MaxDepth:         maxDepth,
 		PatternThreshold: patternThreshold,
 		DryRun:           runDryRun,
 	}
@@ -299,8 +314,8 @@ func runExecute(cmd *cobra.Command, args []string) error {
 
 	eng.SetOnProgress(func(progress engine.TodoProgress) {
 		if runDebug {
-			debug("Progress: %d/%d todos (pending: %d, skipped: %d)",
-				progress.Processed, progress.TotalDiscovered, progress.Pending, progress.Skipped)
+			debug("Progress: %d/%d todos (pending: %d, skipped: %d, failed: %d)",
+				progress.Processed, progress.TotalDiscovered, progress.Pending, progress.Skipped, progress.Failed)
 		}
 	})
 
@@ -335,12 +350,22 @@ func runExecute(cmd *cobra.Command, args []string) error {
 
 	// Print summary
 	stats := eng.GetState().GetStats()
+	progress := eng.GetProgress()
+	partial := eng.HasIncompleteWork() || eng.LimitReached()
+	partialMessage := partialOutcomeMessage(stats.TodosFailed, progress.Pending, eng.LimitReached(), eng.CompletionReason())
 	elapsed := time.Since(startTime)
 
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
-	fmt.Println("║  Investigation Complete                                      ║")
+	if partial {
+		fmt.Println("║  Investigation Partial                                       ║")
+	} else {
+		fmt.Println("║  Investigation Complete                                      ║")
+	}
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
 	fmt.Println()
+	if partial {
+		fmt.Printf("⚠️  %s\n\n", partialMessage)
+	}
 	fmt.Printf("📊 Statistics:\n")
 	fmt.Printf("   ├─ Events analyzed:  %d\n", stats.EventsAnalyzed)
 	fmt.Printf("   ├─ Tags applied:     %d\n", stats.TagsApplied)
@@ -349,7 +374,9 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	fmt.Printf("   ├─ LLM calls:        %d\n", stats.LLMCalls)
 	fmt.Printf("   ├─ MCP calls:        %d\n", stats.MCPCalls)
 	fmt.Printf("   ├─ Todos processed:  %d\n", stats.TodosProcessed)
-	fmt.Printf("   └─ Todos skipped:    %d\n", stats.TodosSkipped)
+	fmt.Printf("   ├─ Todos skipped:    %d\n", stats.TodosSkipped)
+	fmt.Printf("   ├─ Todos failed:     %d\n", stats.TodosFailed)
+	fmt.Printf("   └─ Todos pending:    %d\n", progress.Pending)
 	fmt.Println()
 	fmt.Printf("⏱️  Duration: %v\n", elapsed.Round(time.Millisecond))
 	fmt.Println()
@@ -377,6 +404,8 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(f, "  MCP calls: %d\n", stats.MCPCalls)
 			fmt.Fprintf(f, "  Todos processed: %d\n", stats.TodosProcessed)
 			fmt.Fprintf(f, "  Todos skipped: %d\n", stats.TodosSkipped)
+			fmt.Fprintf(f, "  Todos failed: %d\n", stats.TodosFailed)
+			fmt.Fprintf(f, "  Todos pending: %d\n", progress.Pending)
 			fmt.Fprintf(f, "\nThinking Log:\n")
 			for _, entry := range eng.GetThinkingLog().GetAll() {
 				fmt.Fprintf(f, "[%s] %s: %s\n", entry.Timestamp.Format("15:04:05"), entry.Phase, entry.Summary)
@@ -388,7 +417,31 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if partial {
+		return fmt.Errorf("investigation completed partially: %s", partialMessage)
+	}
 	return nil
+}
+
+func partialOutcomeMessage(todosFailed, todosPending int, limitReached bool, completionReason string) string {
+	parts := make([]string, 0, 3)
+	if todosFailed > 0 {
+		parts = append(parts, fmt.Sprintf("%d todo(s) failed", todosFailed))
+	}
+	if todosPending > 0 {
+		parts = append(parts, fmt.Sprintf("%d todo(s) remain pending", todosPending))
+	}
+	if limitReached {
+		completionReason = strings.TrimSpace(completionReason)
+		if completionReason == "" {
+			completionReason = "a configured investigation limit was reached"
+		}
+		parts = append(parts, completionReason)
+	}
+	if len(parts) == 0 {
+		return "investigation work remains incomplete"
+	}
+	return strings.Join(parts, "; ")
 }
 
 func getPhaseIcon(phase string) string {

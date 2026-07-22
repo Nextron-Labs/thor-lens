@@ -138,6 +138,7 @@ export interface AgentProgress {
   processed: number;
   pending: number;
   skipped: number;
+  failed: number;
   current_todo: string;
 }
 

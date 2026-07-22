@@ -129,9 +129,13 @@ type PatternResult struct {
 
 // ProviderConfig holds configuration for an LLM provider
 type ProviderConfig struct {
-	APIKey    string `json:"api_key" yaml:"api_key"`
-	Model     string `json:"model" yaml:"model"`
-	BaseURL   string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
-	MaxTokens int    `json:"max_tokens,omitempty" yaml:"max_tokens,omitempty"`
-	Cloud     bool   `json:"cloud,omitempty" yaml:"cloud,omitempty"`
+	APIKey                  string `json:"api_key" yaml:"api_key"`
+	Model                   string `json:"model" yaml:"model"`
+	BaseURL                 string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
+	MaxTokens               int    `json:"max_tokens,omitempty" yaml:"max_tokens,omitempty"`
+	TimeoutSeconds          int    `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	RetryAttempts           int    `json:"retry_attempts,omitempty" yaml:"retry_attempts,omitempty"`
+	StructuredOutputRetries int    `json:"structured_output_retries,omitempty" yaml:"structured_output_retries,omitempty"`
+	Cloud                   bool   `json:"cloud,omitempty" yaml:"cloud,omitempty"`
+	useLegacyMaxTokens      bool
 }

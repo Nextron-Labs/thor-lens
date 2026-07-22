@@ -48,6 +48,44 @@ func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 	}
 }
 
+func TestGetHighScoreEventsUpToPaginatesAndPreservesScoreOrder(t *testing.T) {
+	var offsets []int
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		if req.Params.Name != "get_high_score_events" {
+			t.Fatalf("tool name = %q, want get_high_score_events", req.Params.Name)
+		}
+		offset := int(req.Params.Arguments["offset"].(float64))
+		offsets = append(offsets, offset)
+		switch offset {
+		case 0:
+			return `{"events":[{"event_id":"high","score":95},{"event_id":"second","score":90}],"has_more":true,"next_offset":2}`
+		case 2:
+			return `{"events":[{"event_id":"third","score":80},{"event_id":"fourth","score":70}],"has_more":false}`
+		default:
+			t.Fatalf("unexpected offset %d", offset)
+			return `{}`
+		}
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	result, err := client.GetHighScoreEventsUpTo(context.Background(), 70, 2, 4)
+	if err != nil {
+		t.Fatalf("GetHighScoreEventsUpTo() error = %v", err)
+	}
+	if result.Pages != 2 || result.HasMore || len(result.Events) != 4 {
+		t.Fatalf("result = %#v, want 4 events across 2 complete pages", result)
+	}
+	for i, want := range []string{"high", "second", "third", "fourth"} {
+		if result.Events[i].EventID != want {
+			t.Fatalf("event %d = %q, want %q", i, result.Events[i].EventID, want)
+		}
+	}
+	if len(offsets) != 2 || offsets[0] != 0 || offsets[1] != 2 {
+		t.Fatalf("offsets = %#v, want [0 2]", offsets)
+	}
+}
+
 func TestFindRelatedEventsParsesNestedMatches(t *testing.T) {
 	var receivedArgs map[string]interface{}
 
@@ -57,10 +95,16 @@ func TestFindRelatedEventsParsesNestedMatches(t *testing.T) {
 		}
 		receivedArgs = req.Params.Arguments
 		return `{
+			"reference_matches": {
+				"events": [
+					{"event_id":"event-r","title":"Reference only","score":60,"match_types":["reverse_reference"],"direct":true},
+					{"event_id":"event-b","title":"B reference","score":70,"match_types":["shared_object_id"],"direct":false}
+				]
+			},
 			"entity_matches": {
 				"events": [
-					{"event_id":"event-a","title":"A","score":80},
-					{"event_id":"event-b","title":"B","score":70}
+					{"event_id":"event-b","title":"B duplicate","score":70},
+					{"event_id":"event-a","title":"A","score":80}
 				]
 			},
 			"temporal_matches": {
@@ -89,13 +133,16 @@ func TestFindRelatedEventsParsesNestedMatches(t *testing.T) {
 	if receivedArgs["time_window_minutes"] != float64(60) {
 		t.Fatalf("time_window_minutes arg = %#v, want 60", receivedArgs["time_window_minutes"])
 	}
-	if len(events) != 3 {
-		t.Fatalf("FindRelatedEvents() returned %d events, want 3", len(events))
+	if len(events) != 4 {
+		t.Fatalf("FindRelatedEvents() returned %d events, want 4", len(events))
 	}
-	for i, want := range []string{"event-a", "event-b", "event-c"} {
+	for i, want := range []string{"event-r", "event-b", "event-a", "event-c"} {
 		if events[i].EventID != want {
 			t.Fatalf("event %d ID = %q, want %q", i, events[i].EventID, want)
 		}
+	}
+	if !events[0].Direct || len(events[0].MatchTypes) != 1 || events[0].MatchTypes[0] != "reverse_reference" {
+		t.Fatalf("reference metadata = %#v, want direct reverse-reference match", events[0])
 	}
 }
 
