@@ -22,6 +22,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Verify required build files
+        run: ./.github/scripts/check-required-files.sh
+
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
@@ -40,3 +43,6 @@ jobs:
 
       - name: Build THOR Lens agents
         run: make build-agents
+
+      - name: Smoke test binaries, import, and server
+        run: ./.github/scripts/smoke-test.sh
