@@ -1,355 +1,220 @@
-# Scenario YAML Format
+# Agent Scenarios
 
-Scenarios define investigation workflows that query events, analyze them, and apply annotations (tags, comments, bookmarks).
+Scenarios describe an investigation mission for a THOR Lens agent. In v0.3,
+mission-based scenarios are the executable format: the LLM turns the mission
+into bounded investigation tasks, uses MCP tools to inspect the active case,
+and may apply annotations when the scenario permits it.
 
-## Scenario Structure
+The repository includes examples under `scenarios/built-in/`.
+
+## Scenario location and discovery
+
+By default, `thorlens serve` recursively discovers `.yaml` and `.yml` files
+under `./scenarios`.
+
+- The scenario directory can be overridden with `thorlens serve
+  --scenario-dir <path>`.
+- Hidden directories and test-fixture directories are skipped during discovery.
+- Invalid files are reported separately and are not listed as valid scenarios.
+- Scenario files must remain inside the configured scenario directory.
+
+## Viewing and editing scenarios
+
+Open **Agent Management → Scenarios**.
+
+The page lists valid scenarios and displays the source YAML for the selected
+scenario. Existing files can be edited in place.
+
+When **Save** is selected, THOR Lens:
+
+1. Parses the YAML.
+2. Validates the scenario.
+3. Preserves the existing file permissions.
+4. Atomically replaces the file only after validation succeeds.
+
+Invalid edits do not replace the existing scenario. Unsaved changes must be
+saved or cancelled before switching scenarios.
+
+The editor updates existing files; create a new scenario file in `./scenarios`
+and select **Refresh** to make it available.
+
+## Mission-based schema
 
 ```yaml
-name: "High Score Triage"
-description: "Tag and bookmark events with high detection scores"
-version: "1.0"
+version: 1
+id: persistence-sweep
+name: Persistence sweep triage
+description: >
+  Identify persistence mechanisms and highlight suspicious instances.
 
-# Global limits for this scenario
+goals:
+  - id: identify-persistence
+    description: "Find persistence mechanisms represented in the case"
+    success_criteria: "Relevant mechanisms are grouped and summarized"
+  - id: annotate-findings
+    description: "Annotate only defensible suspicious findings"
+    success_criteria: "Annotations contain short factual explanations"
+
 limits:
-  max_events_per_step: 200
-  max_total_actions: 1000
+  max_runtime: 8m
+  max_steps: 40
+  max_llm_calls: 30
+  max_depth: 3
+  max_total_actions: 100
+  skip_pattern_threshold: 5
+
+mission: |
+  Review the case for persistence mechanisms.
+
+  Start with high-score evidence and group repeated events into findings.
+  Expand context only when it may clarify whether a mechanism is suspicious.
+  Prefer direct references, shared entities, and nearby activity over weak
+  temporal coincidence.
+
+  Tag or comment only when the evidence supports the conclusion. A run that
+  applies no annotations is acceptable.
+```
+
+## Top-level fields
+
+| Field | Required | Description |
+|---|---|---|
+| `id` | Yes | Stable scenario identifier |
+| `name` | Yes | Human-readable name |
+| `description` | No | Short purpose shown in the UI |
+| `version` | No | Scenario schema/content version |
+| `mission` | Yes for execution | Instructions the agent plans and executes |
+| `goals` | No | Structured objectives and success criteria |
+| `limits` | No | Per-scenario safety and resource limits |
+| `tagging` | No | Optional verdict-to-annotation mapping retained by the schema |
+
+The schema can parse legacy `steps`, but the current server and standalone
+runner reject step-only scenarios with:
+
+```text
+step-based scenarios are not implemented; use a mission-based scenario
+```
+
+Do not author new step pipelines for v0.3.
+
+## Goals
+
+Goals give the agent explicit outcomes to track:
+
+```yaml
+goals:
+  - id: select-seeds
+    description: "Select a small number of high-impact pivots"
+    success_criteria: "Recurring benign duplicates are skipped"
+```
+
+Each goal supports:
+
+- `id`
+- `description`
+- `success_criteria`
+
+## Limits
+
+```yaml
+limits:
+  max_events_per_step: 100
+  max_total_actions: 200
   max_runtime: 10m
   max_steps: 50
   max_llm_calls: 40
   max_depth: 4
   skip_pattern_threshold: 5
-
-# Tagging rules: map verdict → tags
-tagging:
-  suspicious:
-    tags: ["suspicious", "high-score"]
-    bookmark: true
-  benign:
-    tags: ["reviewed"]
-  ioc:
-    tags: ["ioc", "high-score"]
-    bookmark: true
-    comment: |
-      ## Assessment
-      
-      **Verdict:** IOC
-      **Confidence:** High
-      
-      High score IOC detected. Review related events for context.
-
-# Steps pipeline
-steps:
-  - type: query
-    name: "Find High Score Events"
-    # ... step configuration
 ```
 
-## Fields
+| Limit | Meaning |
+|---|---|
+| `max_events_per_step` | Maximum evidence items handled by one operation |
+| `max_total_actions` | Maximum tags, comments, and bookmarks for the run |
+| `max_runtime` | Wall-clock limit using Go duration syntax such as `8m` or `1h` |
+| `max_steps` | Maximum investigation task attempts |
+| `max_llm_calls` | Maximum model calls |
+| `max_depth` | Maximum relationship/context expansion depth |
+| `skip_pattern_threshold` | Repetition threshold used to suppress duplicate findings |
 
-### Top-Level Fields
+Missing or zero values fall back to agent configuration or runtime defaults,
+depending on the limit.
 
-- **name** (required): Scenario name
-- **description** (optional): Human-readable description
-- **version** (optional): Scenario version string
-- **limits** (optional): Scenario-specific limits (overrides config defaults)
-- **tagging** (optional): Mapping of verdicts to tag rules
-- **steps** (required): Array of steps to execute
+## Writing effective missions
 
-### Limits
+Good missions:
 
-```yaml
-limits:
-  max_events_per_step: 200
-  max_total_actions: 1000
-```
+- State the investigative objective clearly.
+- Define useful seed criteria without requiring exhaustive review.
+- Tell the agent how to expand context.
+- Prefer evidence-backed relationships over temporal coincidence.
+- Define when to stop.
+- Allow a zero-annotation outcome.
+- Ask for short factual comments rather than speculative conclusions.
 
-- **max_events_per_step**: Maximum events to process per step
-- **max_total_actions**: Maximum total actions (tags/comments/bookmarks) for entire run
-- **max_runtime**: Maximum wall-clock runtime (for example, `10m` or `1h`)
-- **max_steps**: Maximum todo attempts, including skipped and failed work
-- **max_llm_calls**: Maximum model calls for the run
-- **max_depth**: Maximum number of relationship/context hops from a seed
-- **skip_pattern_threshold**: Repetition threshold used to suppress duplicate findings
+Avoid missions that:
 
-### Tagging Rules
-
-Tagging rules map verdict values to actions:
-
-```yaml
-tagging:
-  suspicious:
-    tags: ["suspicious", "high-score"]
-    bookmark: true
-  ioc:
-    tags: ["ioc", "high-score"]
-    bookmark: true
-    comment: "Markdown comment text"
-```
-
-- **tags**: Array of tags to apply
-- **bookmark**: Boolean, whether to bookmark the event
-- **comment**: Optional markdown comment text (supports template variables)
-
-## Step Types
-
-### Query Step
-
-Fetches events from the MCP server.
-
-```yaml
-- type: query
-  name: "Find High Score Events"
-  mcp_tool: "get_high_score_events"
-  params:
-    min_score: 70
-    limit: 100
-  output_var: "high_score_events"
-```
-
-**Fields:**
-- **mcp_tool** (required): MCP tool name (e.g., `search_events`, `get_high_score_events`)
-- **params** (required): Parameters to pass to MCP tool
-- **output_var** (required): Variable name to store results
-
-**Available MCP Tools:**
-- `search_events` - Search with filters
-- `get_high_score_events` - Get high-score events
-- `get_events_by_ids` - Get events by IDs
-- `get_events_around_time` - Temporal correlation
-
-### Expand Step
-
-Expands context around events (e.g., get related events).
-
-```yaml
-- type: expand
-  name: "Get Event Context"
-  input_var: "high_score_events"
-  mcp_tool: "get_events_around_time"
-  params:
-    window_minutes: 30
-    limit: 10
-  per_event: true
-  output_var: "expanded_context"
-```
-
-**Fields:**
-- **input_var** (required): Variable name containing event IDs
-- **mcp_tool** (required): MCP tool to use for expansion
-- **params** (required): Parameters (can reference event data)
-- **per_event** (optional): If `true`, run for each event separately
-- **output_var** (required): Variable name to store results
-
-### Decide Step
-
-Classifies events using deterministic rules or LLM.
-
-**LLM-based:**
-
-```yaml
-- type: decide
-  name: "Classify Events"
-  input_var: "high_score_events"
-  method: "llm"
-  llm:
-    provider: "ollama"
-    prompt: |
-      Analyze this forensic timeline event and classify it as:
-      - suspicious: Malicious or highly suspicious activity
-      - ioc: Indicator of compromise
-      - benign: Normal system activity
-      
-      Event details:
-      {{.EventDetails}}
-      
-      Return JSON with: event_id, verdict, rationale, confidence (0-1)
-    schema:
-      type: object
-      properties:
-        event_id:
-          type: string
-        verdict:
-          type: string
-          enum: [suspicious, ioc, benign]
-        rationale:
-          type: string
-        confidence:
-          type: number
-          minimum: 0
-          maximum: 1
-      required: [event_id, verdict, rationale, confidence]
-    max_events: 50
-    redaction:
-      strip_hostnames: true
-      strip_usernames: true
-  output_var: "verdicts"
-```
-
-**Deterministic:**
-
-```yaml
-- type: decide
-  name: "Classify Events"
-  input_var: "high_score_events"
-  method: "deterministic"
-  deterministic:
-    rules:
-      - condition: "score > 90"
-        verdict: "suspicious"
-      - condition: "object_type == 'Process' AND entity matches '.*powershell.*'"
-        verdict: "suspicious"
-  output_var: "verdicts"
-```
-
-**Fields:**
-- **input_var** (required): Variable containing events to classify
-- **method** (required): `"llm"` or `"deterministic"`
-- **llm** (required if method=llm): LLM configuration
-- **deterministic** (required if method=deterministic): Rule configuration
-- **output_var** (required): Variable name to store verdicts
-
-### Act Step
-
-Applies tags, comments, and bookmarks based on verdicts.
-
-```yaml
-- type: act
-  name: "Apply Tags and Bookmarks"
-  input_var: "verdicts"
-  actions:
-    - when: "verdict == 'suspicious'"
-      tags: ["suspicious", "high-score"]
-      bookmark: true
-    - when: "verdict == 'ioc'"
-      tags: ["ioc", "high-score"]
-      bookmark: true
-      comment: |
-        ## Assessment
-        
-        **Verdict:** {{.Verdict}}
-        **Confidence:** {{.Confidence}}
-        
-        ### Rationale
-        {{.Rationale}}
-  max_actions: 200
-```
-
-**Fields:**
-- **input_var** (required): Variable containing verdicts/actions
-- **actions** (required): Array of action rules
-- **max_actions** (optional): Maximum actions to apply (safety limit)
-
-**Action Rules:**
-- **when** (required): Condition expression (e.g., `"verdict == 'suspicious'"`)
-- **tags** (optional): Array of tags to apply
-- **bookmark** (optional): Boolean, whether to bookmark
-- **comment** (optional): Markdown comment text (supports template variables)
-
-### Report Step
-
-Generates a summary report.
-
-```yaml
-- type: report
-  name: "Generate Summary"
-  format: "markdown"
-  output_file: "reports/high-score-triage-{{.RunID}}.md"
-  template: |
-    # High Score Triage Report
-    
-    Run ID: {{.RunID}}
-    Timestamp: {{.Timestamp}}
-    
-    ## Summary
-    - Events analyzed: {{.EventsAnalyzed}}
-    - Suspicious: {{.CountSuspicious}}
-    - IOCs: {{.CountIOC}}
-    
-    ## Actions Taken
-    {{range .Actions}}
-    - {{.Type}}: {{.EventID}} → {{.Details}}
-    {{end}}
-```
-
-**Fields:**
-- **format** (optional): `"markdown"` or `"json"` (default: markdown)
-- **output_file** (required): Output file path (relative to scenario directory)
-- **template** (optional): Custom template (uses Go template syntax)
-
-## Template Variables
-
-Comments and reports support template variables:
-
-- `{{.RunID}}` - Unique run identifier
-- `{{.Timestamp}}` - Execution timestamp
-- `{{.Verdict}}` - Verdict from decide step
-- `{{.Rationale}}` - Rationale from decide step
-- `{{.Confidence}}` - Confidence score
-- `{{.EventID}}` - Event ID
-- `{{.EventsAnalyzed}}` - Total events analyzed
-- `{{.Actions}}` - Array of actions taken
-
-## Example: Complete Scenario
-
-```yaml
-name: "High Score Triage"
-description: "Tag and bookmark events with high detection scores"
-version: "1.0"
-
-limits:
-  max_events_per_step: 100
-  max_total_actions: 500
-
-tagging:
-  suspicious:
-    tags: ["suspicious", "high-score"]
-    bookmark: true
-
-steps:
-  - type: query
-    name: "Find High Score Events"
-    mcp_tool: "get_high_score_events"
-    params:
-      min_score: 70
-      limit: 100
-    output_var: "high_score_events"
-
-  - type: decide
-    name: "Classify Events"
-    input_var: "high_score_events"
-    method: "llm"
-    llm:
-      provider: "ollama"
-      prompt: |
-        Analyze this event and classify as suspicious, ioc, or benign.
-        Event: {{.EventDetails}}
-      schema:
-        type: object
-        properties:
-          event_id: {type: string}
-          verdict: {type: string, enum: [suspicious, ioc, benign]}
-          rationale: {type: string}
-        required: [event_id, verdict, rationale]
-    output_var: "verdicts"
-
-  - type: act
-    name: "Apply Tags"
-    input_var: "verdicts"
-    actions:
-      - when: "verdict == 'suspicious'"
-        tags: ["suspicious", "high-score"]
-        bookmark: true
-
-  - type: report
-    name: "Generate Summary"
-    format: "markdown"
-    output_file: "reports/high-score-triage-{{.RunID}}.md"
-```
+- Tell the agent to tag every matching event.
+- Require unbounded traversal.
+- Treat repeated copies of one signal as distinct findings.
+- Assume malicious intent before inspecting context.
 
 ## Validation
 
-Use the `validate` command to check scenario syntax:
+The Agent Management editor validates scenarios on save.
+
+For command-line validation, build the optional CLI:
 
 ```bash
-thorlens-agents validate --scenario ./scenarios/my-scenario.yaml
+make build-agents
+
+./thorlens-agents validate \
+  --scenario ./scenarios/built-in/top-score-neighborhood.yaml
+
+./thorlens-agents validate \
+  --scenario-dir ./scenarios
 ```
+
+List valid scenarios:
+
+```bash
+./thorlens-agents list --scenario-dir ./scenarios
+```
+
+## Running a scenario
+
+### Agent Management UI
+
+1. Start THOR Lens with a case.
+2. Open **Agent Management**.
+3. Configure and select an enabled default LLM provider.
+4. Start a scenario or a batch of scenarios.
+5. Monitor progress, steps, thinking logs, statistics, and annotations in the
+   UI.
+
+The main server runs the worker in-process; `thorlens-agents` is not needed for
+this workflow.
+
+### Standalone CLI
+
+```bash
+make build-agents
+
+./thorlens-agents run \
+  --server http://127.0.0.1:8080/mcp \
+  --scenario ./scenarios/built-in/top-score-neighborhood.yaml \
+  --dry-run
+```
+
+Cloud providers additionally require `--allow-cloud` when
+`require_cloud_explicit` is enabled.
+
+## Built-in scenarios
+
+The built-in directory currently provides:
+
+- Highlights and rabbit hole investigation
+- Persistence sweep triage
+- Top score neighborhood triage
+
+Use these files as working examples for new mission-based scenarios.
