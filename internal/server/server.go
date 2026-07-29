@@ -130,6 +130,8 @@ func Run(cfg Config) error {
 		mux.HandleFunc("GET /api/agents/config", api.HandleGetAgentConfig)
 		mux.HandleFunc("POST /api/agents/config", api.HandleSaveAgentConfig)
 		mux.HandleFunc("GET /api/agents/scenarios", api.HandleListScenarios)
+		mux.HandleFunc("GET /api/agents/scenarios/content", api.HandleGetScenario)
+		mux.HandleFunc("PUT /api/agents/scenarios/content", api.HandleSaveScenario)
 		log.Info().Msg("Agent API endpoints enabled")
 	}
 

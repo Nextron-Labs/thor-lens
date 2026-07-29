@@ -65,6 +65,7 @@ func NewClient(provider Provider, config ProviderConfig) (Client, error) {
 			baseURL += "/v1"
 		}
 		config.BaseURL = baseURL
+		config.useLegacyMaxTokens = true
 		if strings.TrimSpace(config.Model) == "" {
 			config.Model = agentconfig.DefaultOllamaModel
 		}

@@ -220,7 +220,7 @@ references/default-logs/
 cases/
 config/
 logs/
-thorlens
+/thorlens
 
 # Node.js / Frontend
 web/node_modules/

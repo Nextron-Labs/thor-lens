@@ -88,6 +88,7 @@ func (s *StatusStore) migrate() error {
 			mcp_calls INTEGER DEFAULT 0,
 			todos_processed INTEGER DEFAULT 0,
 			todos_skipped INTEGER DEFAULT 0,
+			todos_failed INTEGER DEFAULT 0,
 			updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (run_id) REFERENCES agent_runs(run_id) ON DELETE CASCADE
 		);
@@ -118,6 +119,7 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN todos_processed INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN todos_skipped INTEGER DEFAULT 0",
+		"ALTER TABLE agent_stats ADD COLUMN todos_failed INTEGER DEFAULT 0",
 	}
 	for _, migration := range migrations {
 		// SQLite doesn't support IF NOT EXISTS for ALTER TABLE ADD COLUMN
@@ -158,9 +160,9 @@ func (s *StatusStore) CreateRun(runID, scenarioName, scenarioPath string, dryRun
 // UpdateRunStatus updates the status of a run
 func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
 	now := time.Now().Format(time.RFC3339)
-	
+
 	var err error
-	if status == "completed" || status == "failed" || status == "cancelled" {
+	if status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
 		_, err = s.db.Exec(
 			"UPDATE agent_runs SET status = ?, completed_at = ?, error_message = ? WHERE run_id = ?",
 			status, now, errorMsg, runID,
@@ -171,7 +173,7 @@ func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
 			status, errorMsg, runID,
 		)
 	}
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update run status: %w", err)
 	}
@@ -193,14 +195,14 @@ func (s *StatusStore) AddStep(runID string, stepIndex int, stepName, stepType st
 // UpdateStepStatus updates the status of a step
 func (s *StatusStore) UpdateStepStatus(runID string, stepIndex int, status, errorMsg string) error {
 	now := time.Now().Format(time.RFC3339)
-	
+
 	var err error
 	if status == "running" {
 		_, err = s.db.Exec(
 			"UPDATE agent_steps SET status = ?, started_at = ? WHERE run_id = ? AND step_index = ?",
 			status, now, runID, stepIndex,
 		)
-	} else if status == "completed" || status == "failed" {
+	} else if status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
 		_, err = s.db.Exec(
 			"UPDATE agent_steps SET status = ?, completed_at = ?, error_message = ? WHERE run_id = ? AND step_index = ?",
 			status, now, errorMsg, runID, stepIndex,
@@ -211,7 +213,7 @@ func (s *StatusStore) UpdateStepStatus(runID string, stepIndex int, status, erro
 			status, errorMsg, runID, stepIndex,
 		)
 	}
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update step status: %w", err)
 	}
@@ -231,6 +233,7 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 			mcp_calls = ?,
 			todos_processed = ?,
 			todos_skipped = ?,
+			todos_failed = ?,
 			updated_at = ?
 		WHERE run_id = ?`,
 		stats.EventsAnalyzed,
@@ -241,6 +244,7 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 		stats.MCPCalls,
 		stats.TodosProcessed,
 		stats.TodosSkipped,
+		stats.TodosFailed,
 		now,
 		runID,
 	)
@@ -255,12 +259,12 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 	var run AgentRun
 	var startedAt, completedAt, errorMsg sql.NullString
 	var stats AgentStats
-	
+
 	err := s.db.QueryRow(
 		`SELECT r.id, r.run_id, r.scenario_name, r.scenario_path, r.status, 
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped
+			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.run_id = ?`,
@@ -269,7 +273,7 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 		&run.ID, &run.RunID, &run.ScenarioName, &run.ScenarioPath, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
-		&stats.LLMCalls, &stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped,
+		&stats.LLMCalls, &stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -291,9 +295,7 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 	}
 
 	// Only include stats if at least one field is non-zero
-	if stats.EventsAnalyzed > 0 || stats.TagsApplied > 0 || 
-		stats.CommentsAdded > 0 || stats.BookmarksSet > 0 || stats.LLMCalls > 0 ||
-		stats.MCPCalls > 0 || stats.TodosProcessed > 0 || stats.TodosSkipped > 0 {
+	if hasStats(stats) {
 		run.Stats = &stats
 	}
 
@@ -309,7 +311,7 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		query = `SELECT r.id, r.run_id, r.scenario_name, r.scenario_path, r.status, 
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped
+			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?`
@@ -318,7 +320,7 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		query = `SELECT r.id, r.run_id, r.scenario_name, r.scenario_path, r.status, 
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped
+			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		ORDER BY r.started_at DESC LIMIT ?`
@@ -342,7 +344,7 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 			&run.ID, &run.RunID, &run.ScenarioName, &run.ScenarioPath, &run.Status,
 			&startedAt, &completedAt, &errorMsg, &run.DryRun,
 			&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
-			&stats.LLMCalls, &stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped,
+			&stats.LLMCalls, &stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan run: %w", err)
@@ -360,9 +362,7 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		}
 
 		// Only include stats if at least one field is non-zero
-		if stats.EventsAnalyzed > 0 || stats.TagsApplied > 0 || 
-			stats.CommentsAdded > 0 || stats.BookmarksSet > 0 || stats.LLMCalls > 0 ||
-			stats.MCPCalls > 0 || stats.TodosProcessed > 0 || stats.TodosSkipped > 0 {
+		if hasStats(stats) {
 			run.Stats = &stats
 		}
 
@@ -420,12 +420,12 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 	var updatedAt sql.NullString
 
 	err := s.db.QueryRow(
-		"SELECT id, run_id, events_analyzed, tags_applied, comments_added, bookmarks_set, llm_calls, mcp_calls, todos_processed, todos_skipped, updated_at FROM agent_stats WHERE run_id = ?",
+		"SELECT id, run_id, events_analyzed, tags_applied, comments_added, bookmarks_set, llm_calls, mcp_calls, todos_processed, todos_skipped, todos_failed, updated_at FROM agent_stats WHERE run_id = ?",
 		runID,
 	).Scan(
 		&stats.ID, &stats.RunID, &stats.EventsAnalyzed, &stats.TagsApplied,
 		&stats.CommentsAdded, &stats.BookmarksSet, &stats.LLMCalls, &stats.MCPCalls,
-		&stats.TodosProcessed, &stats.TodosSkipped, &updatedAt,
+		&stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed, &updatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -439,6 +439,13 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 	}
 
 	return &stats, nil
+}
+
+func hasStats(stats AgentStats) bool {
+	return stats.EventsAnalyzed > 0 || stats.TagsApplied > 0 ||
+		stats.CommentsAdded > 0 || stats.BookmarksSet > 0 || stats.LLMCalls > 0 ||
+		stats.MCPCalls > 0 || stats.TodosProcessed > 0 || stats.TodosSkipped > 0 ||
+		stats.TodosFailed > 0
 }
 
 // AddLog adds a log entry

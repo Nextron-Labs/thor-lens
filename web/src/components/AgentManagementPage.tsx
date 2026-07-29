@@ -13,6 +13,7 @@ import { IconPlayerPlay, IconSettings, IconRefresh } from '@tabler/icons-react';
 import { AgentRunCard } from './AgentRunCard';
 import { AgentConfigModal } from './AgentConfigModal';
 import { AgentTaskModal } from './AgentTaskModal';
+import { ScenarioManager } from './ScenarioManager';
 import { listAgentRuns, getAgentRun } from '../api/agents';
 import type { AgentRun } from '../api/types';
 
@@ -63,12 +64,15 @@ export function AgentManagementPage() {
   }, [runs, loadRuns]);
 
   const activeRuns = runs.filter((r) => r.status === 'running' || r.status === 'pending');
-  const completedRuns = runs.filter((r) => r.status === 'completed' || r.status === 'failed' || r.status === 'cancelled');
+  const finishedRuns = runs.filter((r) =>
+    r.status === 'completed' || r.status === 'partial' || r.status === 'failed' || r.status === 'cancelled'
+  );
 
   const stats = {
     active: activeRuns.length,
-    completed: completedRuns.filter((r) => r.status === 'completed').length,
-    failed: completedRuns.filter((r) => r.status === 'failed').length,
+    completed: finishedRuns.filter((r) => r.status === 'completed').length,
+    partial: finishedRuns.filter((r) => r.status === 'partial').length,
+    failed: finishedRuns.filter((r) => r.status === 'failed').length,
     totalTags: runs.reduce((sum, r) => sum + (r.stats?.tags_applied || 0), 0),
     totalComments: runs.reduce((sum, r) => sum + (r.stats?.comments_added || 0), 0),
   };
@@ -96,6 +100,11 @@ export function AgentManagementPage() {
                 <Badge color="forensicGreen" variant="light">
                   {stats.completed} Completed
                 </Badge>
+                {stats.partial > 0 && (
+                  <Badge color="orange" variant="light">
+                    {stats.partial} Partial
+                  </Badge>
+                )}
                 {stats.failed > 0 && (
                   <Badge color="forensicRed" variant="light">
                     {stats.failed} Failed
@@ -153,11 +162,14 @@ export function AgentManagementPage() {
               <Tabs.Tab value="active" rightSection={<Badge size="xs" variant="filled">{activeRuns.length}</Badge>}>
                 Active
               </Tabs.Tab>
-              <Tabs.Tab value="completed" rightSection={<Badge size="xs" variant="filled">{completedRuns.length}</Badge>}>
-                Completed
+              <Tabs.Tab value="completed" rightSection={<Badge size="xs" variant="filled">{finishedRuns.length}</Badge>}>
+                Finished
               </Tabs.Tab>
               <Tabs.Tab value="all">
                 All
+              </Tabs.Tab>
+              <Tabs.Tab value="scenarios">
+                Scenarios
               </Tabs.Tab>
             </Tabs.List>
           </Box>
@@ -189,7 +201,7 @@ export function AgentManagementPage() {
 
           <Tabs.Panel value="completed">
             <ScrollArea h="100%" p="md">
-              {completedRuns.length === 0 ? (
+              {finishedRuns.length === 0 ? (
                 <Box
                   p="xl"
                   style={{
@@ -199,12 +211,12 @@ export function AgentManagementPage() {
                   }}
                 >
                   <Text size="sm" c="dimmed">
-                    No completed runs
+                    No finished runs
                   </Text>
                 </Box>
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-                  {completedRuns.map((run) => (
+                  {finishedRuns.map((run) => (
                     <AgentRunCard key={run.run_id} run={run} onDelete={loadRuns} />
                   ))}
                 </SimpleGrid>
@@ -235,6 +247,10 @@ export function AgentManagementPage() {
                 </SimpleGrid>
               )}
             </ScrollArea>
+          </Tabs.Panel>
+
+          <Tabs.Panel value="scenarios">
+            <ScenarioManager />
           </Tabs.Panel>
         </Tabs>
       </Box>

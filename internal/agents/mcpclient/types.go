@@ -21,6 +21,9 @@ type Event struct {
 	RawObject     string    `json:"raw_object,omitempty"`
 	RawReasons    string    `json:"raw_reasons,omitempty"`
 	RawReferences string    `json:"raw_references,omitempty"`
+	RawRecord     string    `json:"raw_record,omitempty"`
+	MatchTypes    []string  `json:"match_types,omitempty"`
+	Direct        bool      `json:"direct,omitempty"`
 }
 
 // Tag represents a tag with category
@@ -57,4 +60,14 @@ type SearchParams struct {
 	TimeFrom   string `json:"from,omitempty"`
 	TimeTo     string `json:"to,omitempty"`
 	Limit      int    `json:"limit,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+}
+
+// HighScoreEventsResult is a bounded, score-ordered high-score query result.
+// HasMore remains true when the server reports candidates beyond the requested
+// overall cap. Pages is the number of MCP calls used to assemble the result.
+type HighScoreEventsResult struct {
+	Events  []Event
+	HasMore bool
+	Pages   int
 }

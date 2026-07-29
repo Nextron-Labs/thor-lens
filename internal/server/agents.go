@@ -38,11 +38,13 @@ func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 	// Scenarios are project-wide, not case-specific, so use ./scenarios in current working directory
 	if scenarioDir == "" {
 		scenarioDir = "scenarios"
-		// Make it absolute path
-		if abs, err := filepath.Abs(scenarioDir); err == nil {
-			scenarioDir = abs
-		}
 	}
+	absoluteScenarioDir, err := filepath.Abs(scenarioDir)
+	if err != nil {
+		_ = statusStore.Close()
+		return nil, fmt.Errorf("failed to resolve scenario directory: %w", err)
+	}
+	scenarioDir = absoluteScenarioDir
 
 	return &AgentService{
 		statusStore: statusStore,
@@ -68,6 +70,16 @@ func (s *AgentService) Close() error {
 
 // StartRun starts a new agent execution (single scenario)
 func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
+	if agentConfig == nil {
+		return "", fmt.Errorf("agent configuration is required")
+	}
+	normalizedConfig := *agentConfig
+	config.ApplyDefaults(&normalizedConfig)
+	if err := config.Validate(&normalizedConfig); err != nil {
+		return "", fmt.Errorf("invalid agent configuration: %w", err)
+	}
+	agentConfig = &normalizedConfig
+
 	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
 	if err != nil {
 		return "", err
@@ -177,8 +189,8 @@ func (s *AgentService) PauseRun(runID string) error {
 		return fmt.Errorf("run not found: %s", runID)
 	}
 
-	if worker.engine != nil {
-		return worker.engine.Pause()
+	if eng := worker.getEngine(); eng != nil {
+		return eng.Pause()
 	}
 
 	return fmt.Errorf("engine not available for run: %s", runID)
@@ -194,8 +206,8 @@ func (s *AgentService) ResumeRun(runID string) error {
 		return fmt.Errorf("run not found: %s", runID)
 	}
 
-	if worker.engine != nil {
-		return worker.engine.Resume()
+	if eng := worker.getEngine(); eng != nil {
+		return eng.Resume()
 	}
 
 	return fmt.Errorf("engine not available for run: %s", runID)
@@ -211,11 +223,12 @@ func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]int
 		return nil, fmt.Errorf("run not found or completed: %s", runID)
 	}
 
-	if worker.engine == nil {
+	eng := worker.getEngine()
+	if eng == nil {
 		return nil, fmt.Errorf("engine not available for run: %s", runID)
 	}
 
-	entries := worker.engine.GetThinkingLog().GetRecent(limit)
+	entries := eng.GetThinkingLog().GetRecent(limit)
 	result := make([]map[string]interface{}, 0, len(entries))
 	for _, e := range entries {
 		result = append(result, map[string]interface{}{
@@ -240,14 +253,15 @@ func (s *AgentService) GetRunProgress(runID string) (map[string]interface{}, err
 		return nil, fmt.Errorf("run not found or completed: %s", runID)
 	}
 
-	if worker.engine == nil {
+	eng := worker.getEngine()
+	if eng == nil {
 		return map[string]interface{}{
 			"status": "no_engine",
 		}, nil
 	}
 
-	progress := worker.engine.GetProgress()
-	state := worker.engine.GetControlState()
+	progress := eng.GetProgress()
+	state := eng.GetControlState()
 
 	return map[string]interface{}{
 		"control_state":    state,
@@ -255,6 +269,7 @@ func (s *AgentService) GetRunProgress(runID string) (map[string]interface{}, err
 		"processed":        progress.Processed,
 		"pending":          progress.Pending,
 		"skipped":          progress.Skipped,
+		"failed":           progress.Failed,
 		"current_todo":     progress.CurrentTodo,
 	}, nil
 }
@@ -382,6 +397,9 @@ func (s *AgentService) GetConfig() (*config.Config, error) {
 func (s *AgentService) SaveConfig(cfg *config.Config) error {
 	configPath := getConfigPath()
 	config.ApplyDefaults(cfg)
+	if err := config.Validate(cfg); err != nil {
+		return fmt.Errorf("invalid agent configuration: %w", err)
+	}
 
 	// Ensure config directory exists
 	configDir := filepath.Dir(configPath)
@@ -414,6 +432,76 @@ type ScenarioListResult struct {
 	Scenarios []scenario.ScenarioInfo
 	Errors    []string
 	Directory string
+}
+
+// ScenarioDocument is the editable representation of a scenario file.
+type ScenarioDocument struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// ReadScenario returns the YAML source for a scenario inside the configured directory.
+func (s *AgentService) ReadScenario(scenarioPath string) (*ScenarioDocument, error) {
+	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
+	if err != nil {
+		return nil, err
+	}
+	content, err := os.ReadFile(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read scenario: %w", err)
+	}
+	return &ScenarioDocument{Path: resolvedPath, Content: string(content)}, nil
+}
+
+// SaveScenario validates and atomically replaces an existing scenario file.
+func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Scenario, error) {
+	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := scenario.ParseScenario([]byte(content))
+	if err != nil {
+		return nil, err
+	}
+	if err := parsed.Validate(); err != nil {
+		return nil, fmt.Errorf("scenario validation failed: %w", err)
+	}
+
+	info, err := os.Stat(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect scenario: %w", err)
+	}
+	tempFile, err := os.CreateTemp(filepath.Dir(resolvedPath), ".scenario-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create temporary scenario: %w", err)
+	}
+	tempPath := tempFile.Name()
+	cleanup := true
+	defer func() {
+		_ = tempFile.Close()
+		if cleanup {
+			_ = os.Remove(tempPath)
+		}
+	}()
+
+	if err := tempFile.Chmod(info.Mode().Perm()); err != nil {
+		return nil, fmt.Errorf("failed to preserve scenario permissions: %w", err)
+	}
+	if _, err := tempFile.WriteString(content); err != nil {
+		return nil, fmt.Errorf("failed to write scenario: %w", err)
+	}
+	if err := tempFile.Sync(); err != nil {
+		return nil, fmt.Errorf("failed to flush scenario: %w", err)
+	}
+	if err := tempFile.Close(); err != nil {
+		return nil, fmt.Errorf("failed to close scenario: %w", err)
+	}
+	if err := os.Rename(tempPath, resolvedPath); err != nil {
+		return nil, fmt.Errorf("failed to replace scenario: %w", err)
+	}
+	cleanup = false
+
+	return parsed, nil
 }
 
 // ListScenarios returns available scenarios with validation errors

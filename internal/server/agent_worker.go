@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -15,21 +17,28 @@ import (
 
 // AgentWorker executes a scenario in the background
 type AgentWorker struct {
-	runID        string
-	scenario     *scenario.Scenario
-	scenarioPath string
-	config       *config.Config
-	statusStore  *status.StatusStore
-	dryRun       bool
-	maxActions   int
-	debugMode    bool
-	mcpServerURL string
-	engine       *engine.Engine
-	stopCh       chan struct{}
+	runID            string
+	scenario         *scenario.Scenario
+	scenarioPath     string
+	config           *config.Config
+	statusStore      *status.StatusStore
+	dryRun           bool
+	maxActions       int
+	debugMode        bool
+	mcpServerURL     string
+	lifecycleMu      sync.RWMutex
+	engine           *engine.Engine
+	stopRequested    bool
+	engineStopIssued bool
 }
 
 // NewAgentWorker creates a new agent worker
 func NewAgentWorker(runID string, sc *scenario.Scenario, scenarioPath string, agentConfig *config.Config, statusStore *status.StatusStore, dryRun bool, maxActions int) *AgentWorker {
+	if agentConfig != nil {
+		normalizedConfig := *agentConfig
+		config.ApplyDefaults(&normalizedConfig)
+		agentConfig = &normalizedConfig
+	}
 	return &AgentWorker{
 		runID:        runID,
 		scenario:     sc,
@@ -38,7 +47,6 @@ func NewAgentWorker(runID string, sc *scenario.Scenario, scenarioPath string, ag
 		statusStore:  statusStore,
 		dryRun:       dryRun,
 		maxActions:   maxActions,
-		stopCh:       make(chan struct{}),
 	}
 }
 
@@ -60,6 +68,12 @@ func (w *AgentWorker) Run(ctx context.Context) {
 		Str("scenario_id", w.scenario.ID).
 		Bool("dry_run", w.dryRun).
 		Msg("Agent worker starting")
+	if w.isStopRequested() {
+		if err := w.statusStore.UpdateRunStatus(w.runID, "cancelled", "Stopped by user"); err != nil {
+			log.Error().Err(err).Str("run_id", w.runID).Msg("Failed to mark pre-stopped run as cancelled")
+		}
+		return
+	}
 
 	// Update status to running
 	if err := w.statusStore.UpdateRunStatus(w.runID, "running", ""); err != nil {
@@ -71,6 +85,8 @@ func (w *AgentWorker) Run(ctx context.Context) {
 	// Determine scenario type
 	hasMission := w.scenario.Mission != ""
 	hasSteps := len(w.scenario.Steps) > 0
+	terminalStatus := "completed"
+	terminalMessage := ""
 
 	log.Debug().
 		Str("run_id", w.runID).
@@ -87,7 +103,9 @@ func (w *AgentWorker) Run(ctx context.Context) {
 			w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
 			return
 		}
-		if err := w.runWithEngine(ctx); err != nil {
+		var err error
+		terminalStatus, terminalMessage, err = w.runWithEngine(ctx)
+		if err != nil {
 			log.Error().Err(err).Str("run_id", w.runID).Msg("Engine execution failed")
 			w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Engine failed: %v", err))
 			w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
@@ -105,23 +123,31 @@ func (w *AgentWorker) Run(ctx context.Context) {
 		return
 	}
 
-	// Mark run as completed
+	// Persist the terminal state reported by the engine.
 	log.Info().
 		Str("run_id", w.runID).
 		Str("scenario", w.scenario.Name).
-		Msg("Agent run completed")
+		Str("status", terminalStatus).
+		Msg("Agent run finished")
 
-	if err := w.statusStore.UpdateRunStatus(w.runID, "completed", ""); err != nil {
-		log.Error().Err(err).Str("run_id", w.runID).Msg("Failed to mark run as completed")
+	if err := w.statusStore.UpdateRunStatus(w.runID, terminalStatus, terminalMessage); err != nil {
+		log.Error().Err(err).Str("run_id", w.runID).Str("status", terminalStatus).Msg("Failed to mark run as finished")
 		w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Failed to complete run: %v", err))
 	}
 }
 
 // runWithEngine runs the scenario using the investigation engine
-func (w *AgentWorker) runWithEngine(ctx context.Context) error {
+func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error) {
+	if w.isStopRequested() {
+		return "cancelled", "Stopped by user", nil
+	}
+
 	provider, providerConfig, err := w.getLLMProviderConfig()
 	if err != nil {
-		return err
+		if w.isStopRequested() {
+			return "cancelled", "Stopped by user", nil
+		}
+		return "", "", err
 	}
 
 	// Build engine config
@@ -149,6 +175,7 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 	if w.scenario.Limits != nil && w.scenario.Limits.SkipPatternThreshold > 0 {
 		patternThreshold = w.scenario.Limits.SkipPatternThreshold
 	}
+	maxSteps, maxDepth := scenarioTraversalLimits(w.scenario)
 
 	cfg := engine.EngineConfig{
 		MCPServerURL:     w.mcpServerURL,
@@ -159,6 +186,8 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 		MaxRuntime:       maxRuntime,
 		MaxLLMCalls:      maxLLMCalls,
 		MaxActions:       maxActions,
+		MaxSteps:         maxSteps,
+		MaxDepth:         maxDepth,
 		PatternThreshold: patternThreshold,
 		DryRun:           w.dryRun,
 	}
@@ -166,9 +195,14 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 	// Create engine
 	eng, err := engine.NewEngine(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create engine: %w", err)
+		if w.isStopRequested() {
+			return "cancelled", "Stopped by user", nil
+		}
+		return "", "", fmt.Errorf("failed to create engine: %w", err)
 	}
-	w.engine = eng
+	if !w.publishEngine(eng) {
+		return "cancelled", "Stopped by user", nil
+	}
 
 	// Set up callbacks
 	eng.SetOnStateChange(func(state engine.ControlState) {
@@ -187,6 +221,7 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 			MCPCalls:       stats.MCPCalls,
 			TodosProcessed: stats.TodosProcessed,
 			TodosSkipped:   stats.TodosSkipped,
+			TodosFailed:    stats.TodosFailed,
 		})
 	})
 
@@ -199,26 +234,107 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) error {
 	// Run the engine
 	if err := eng.Run(ctx, w.scenario, w.runID); err != nil {
 		w.statusStore.UpdateStepStatus(w.runID, 0, "failed", err.Error())
-		return err
+		return "", "", err
 	}
 
 	// Update final stats
+	var finalStats engine.ExecutionStats
 	if eng.GetState() != nil {
-		stats := eng.GetState().GetStats()
+		finalStats = eng.GetState().GetStats()
 		w.statusStore.UpdateStats(w.runID, status.AgentStats{
-			EventsAnalyzed: stats.EventsAnalyzed,
-			TagsApplied:    stats.TagsApplied,
-			CommentsAdded:  stats.CommentsAdded,
-			BookmarksSet:   stats.BookmarksSet,
-			LLMCalls:       stats.LLMCalls,
-			MCPCalls:       stats.MCPCalls,
-			TodosProcessed: stats.TodosProcessed,
-			TodosSkipped:   stats.TodosSkipped,
+			EventsAnalyzed: finalStats.EventsAnalyzed,
+			TagsApplied:    finalStats.TagsApplied,
+			CommentsAdded:  finalStats.CommentsAdded,
+			BookmarksSet:   finalStats.BookmarksSet,
+			LLMCalls:       finalStats.LLMCalls,
+			MCPCalls:       finalStats.MCPCalls,
+			TodosProcessed: finalStats.TodosProcessed,
+			TodosSkipped:   finalStats.TodosSkipped,
+			TodosFailed:    finalStats.TodosFailed,
 		})
 	}
 
-	w.statusStore.UpdateStepStatus(w.runID, 0, "completed", "")
-	return nil
+	progress := eng.GetProgress()
+	terminalStatus, terminalMessage := classifyEngineTerminalState(
+		eng.GetControlState(),
+		finalStats.TodosFailed,
+		progress.Pending,
+		eng.HasIncompleteWork(),
+		eng.LimitReached(),
+		eng.CompletionReason(),
+	)
+	if err := w.statusStore.UpdateStepStatus(w.runID, 0, terminalStatus, terminalMessage); err != nil {
+		log.Warn().Err(err).Str("run_id", w.runID).Str("status", terminalStatus).Msg("Failed to update mission step")
+	}
+	return terminalStatus, terminalMessage, nil
+}
+
+func (w *AgentWorker) publishEngine(eng *engine.Engine) bool {
+	w.lifecycleMu.Lock()
+	w.engine = eng
+	stopped := w.stopRequested
+	shouldStop := stopped && !w.engineStopIssued
+	if shouldStop {
+		w.engineStopIssued = true
+	}
+	w.lifecycleMu.Unlock()
+
+	if shouldStop {
+		w.stopEngine(eng)
+	}
+	return !stopped
+}
+
+func (w *AgentWorker) getEngine() *engine.Engine {
+	w.lifecycleMu.RLock()
+	defer w.lifecycleMu.RUnlock()
+	return w.engine
+}
+
+func (w *AgentWorker) isStopRequested() bool {
+	w.lifecycleMu.RLock()
+	defer w.lifecycleMu.RUnlock()
+	return w.stopRequested
+}
+
+func (w *AgentWorker) stopEngine(eng *engine.Engine) {
+	if err := eng.Stop(); err != nil {
+		log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to stop engine")
+	}
+}
+
+func classifyEngineTerminalState(controlState engine.ControlState, todosFailed, todosPending int, incomplete, limitReached bool, completionReason string) (string, string) {
+	if controlState == engine.StateStopped || controlState == engine.StateStopping {
+		return "cancelled", "Stopped by user"
+	}
+	if limitReached {
+		if strings.TrimSpace(completionReason) == "" {
+			completionReason = "a configured investigation limit was reached"
+		}
+		return "partial", "Investigation stopped at configured limit: " + completionReason
+	}
+	if todosFailed == 0 && todosPending == 0 && !incomplete {
+		return "completed", ""
+	}
+
+	details := make([]string, 0, 2)
+	if todosFailed > 0 {
+		details = append(details, fmt.Sprintf("%d todo(s) failed", todosFailed))
+	}
+	if todosPending > 0 {
+		details = append(details, fmt.Sprintf("%d todo(s) remain pending", todosPending))
+	}
+	if len(details) == 0 {
+		details = append(details, "investigation work remains incomplete")
+	}
+	return "partial", "Investigation completed with incomplete work: " + strings.Join(details, "; ")
+}
+
+func scenarioTraversalLimits(sc *scenario.Scenario) (maxSteps, maxDepth int) {
+	if sc == nil || sc.Limits == nil {
+		return 0, 0
+	}
+	return sc.Limits.MaxSteps, sc.Limits.MaxDepth
 }
 
 func (w *AgentWorker) getLLMProviderConfig() (llm.Provider, llm.ProviderConfig, error) {
@@ -226,58 +342,71 @@ func (w *AgentWorker) getLLMProviderConfig() (llm.Provider, llm.ProviderConfig, 
 		return "", llm.ProviderConfig{}, fmt.Errorf("LLM configuration is missing")
 	}
 
-	// Prefer OpenAI if configured
-	if w.config.Providers.OpenAI.Enabled {
+	switch w.config.DefaultProvider {
+	case "openai":
+		if !w.config.Providers.OpenAI.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenAI is not enabled")
+		}
 		if w.config.Providers.OpenAI.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("OpenAI is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenAI has no API key configured")
 		}
-		return llm.ProviderOpenAI, llm.ProviderConfig{
-			APIKey:  w.config.Providers.OpenAI.APIKey,
-			Model:   w.config.Providers.OpenAI.Model,
-			BaseURL: w.config.Providers.OpenAI.BaseURL,
-		}, nil
-	}
-
-	if w.config.Providers.Anthropic.Enabled {
+		return llm.ProviderOpenAI, w.providerConfig(w.config.Providers.OpenAI), nil
+	case "anthropic":
+		if !w.config.Providers.Anthropic.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Anthropic is not enabled")
+		}
 		if w.config.Providers.Anthropic.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("Anthropic is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Anthropic has no API key configured")
 		}
-		return llm.ProviderAnthropic, llm.ProviderConfig{
-			APIKey:  w.config.Providers.Anthropic.APIKey,
-			Model:   w.config.Providers.Anthropic.Model,
-			BaseURL: w.config.Providers.Anthropic.BaseURL,
-		}, nil
-	}
-
-	if w.config.Providers.OpenRouter.Enabled {
+		return llm.ProviderAnthropic, w.providerConfig(w.config.Providers.Anthropic), nil
+	case "openrouter":
+		if !w.config.Providers.OpenRouter.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenRouter is not enabled")
+		}
 		if w.config.Providers.OpenRouter.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("OpenRouter is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenRouter has no API key configured")
 		}
-		return llm.ProviderOpenRouter, llm.ProviderConfig{
-			APIKey:  w.config.Providers.OpenRouter.APIKey,
-			Model:   w.config.Providers.OpenRouter.Model,
-			BaseURL: w.config.Providers.OpenRouter.BaseURL,
-		}, nil
-	}
-
-	if w.config.Providers.Ollama.Enabled {
+		return llm.ProviderOpenRouter, w.providerConfig(w.config.Providers.OpenRouter), nil
+	case "ollama":
+		if !w.config.Providers.Ollama.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Ollama is not enabled")
+		}
 		if w.config.Providers.Ollama.Cloud && w.config.Providers.Ollama.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("Ollama Cloud is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Ollama Cloud has no API key configured")
 		}
-		return llm.ProviderOllama, llm.ProviderConfig{
-			APIKey:  w.config.Providers.Ollama.APIKey,
-			Model:   w.config.Providers.Ollama.Model,
-			BaseURL: w.config.Providers.Ollama.BaseURL,
-			Cloud:   w.config.Providers.Ollama.Cloud,
-		}, nil
+		return llm.ProviderOllama, w.providerConfig(w.config.Providers.Ollama), nil
+	case "":
+		return "", llm.ProviderConfig{}, fmt.Errorf("no default LLM provider is configured")
+	default:
+		return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider %q is not supported", w.config.DefaultProvider)
 	}
-	if w.config.Providers.Gemini.Enabled {
-		return "", llm.ProviderConfig{}, fmt.Errorf("Gemini provider is not implemented; configure OpenAI, Anthropic, OpenRouter, or Ollama")
+}
+
+func (w *AgentWorker) providerConfig(provider config.ProviderConfig) llm.ProviderConfig {
+	return llm.ProviderConfig{
+		APIKey:                  provider.APIKey,
+		Model:                   provider.Model,
+		BaseURL:                 provider.BaseURL,
+		MaxTokens:               w.config.LLM.MaxOutputTokens,
+		Cloud:                   provider.Cloud,
+		TimeoutSeconds:          w.config.LLM.TimeoutSeconds,
+		RetryAttempts:           w.config.LLM.RetryAttempts,
+		StructuredOutputRetries: w.config.LLM.StructuredOutputRetries,
 	}
-	return "", llm.ProviderConfig{}, fmt.Errorf("no supported LLM provider is enabled")
 }
 
 // Stop stops the worker
 func (w *AgentWorker) Stop() {
-	close(w.stopCh)
+	w.lifecycleMu.Lock()
+	w.stopRequested = true
+	eng := w.engine
+	shouldStop := eng != nil && !w.engineStopIssued
+	if shouldStop {
+		w.engineStopIssued = true
+	}
+	w.lifecycleMu.Unlock()
+
+	if shouldStop {
+		w.stopEngine(eng)
+	}
 }

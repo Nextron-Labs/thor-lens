@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import {
   Box,
+  Alert,
   Group,
   Text,
   Tabs,
@@ -115,7 +116,7 @@ function formatJSON(jsonStr: string | undefined): string {
     const obj = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
     return syntaxHighlight(JSON.stringify(obj, null, 2));
   } catch {
-    return jsonStr;
+    return syntaxHighlight(jsonStr);
   }
 }
 
@@ -123,12 +124,14 @@ function getDetailContent(event: EventDetail, tab: string): string {
   switch (tab) {
     case 'overview':
       return `Type: ${event.object_type}\nTime: ${formatEventTime(event)}\nTime Kind: ${event.time_kind}\nEntity: ${event.entity}\nObject ID: ${event.object_id}`;
-    case 'json':
+    case 'subject':
       try {
         return JSON.stringify(JSON.parse(event.raw_object), null, 2);
       } catch {
         return event.raw_object;
       }
+    case 'raw':
+      return event.raw_record || '';
     case 'reasons':
       try {
         return JSON.stringify(JSON.parse(event.raw_reasons), null, 2);
@@ -271,9 +274,10 @@ export function DetailPane({
             >
               Comments
             </Tabs.Tab>
-            <Tabs.Tab value="json">JSON</Tabs.Tab>
+            <Tabs.Tab value="subject">Subject</Tabs.Tab>
             <Tabs.Tab value="reasons">Reasons</Tabs.Tab>
             <Tabs.Tab value="refs">Refs</Tabs.Tab>
+            <Tabs.Tab value="raw">Raw JSON</Tabs.Tab>
           </Tabs.List>
 
           <CopyButton value={getDetailContent(event, activeTab || 'overview')} timeout={2000}>
@@ -505,7 +509,7 @@ export function DetailPane({
           </Box>
         </Tabs.Panel>
 
-        <Tabs.Panel value="json">
+        <Tabs.Panel value="subject">
           <ScrollArea h="100%" p="sm" scrollbarSize={6}>
             <Box
               ff="monospace"
@@ -532,6 +536,22 @@ export function DetailPane({
               style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
               dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_references) }}
             />
+          </ScrollArea>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="raw">
+          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+            {event.raw_record ? (
+              <Box
+                ff="monospace"
+                style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_record) }}
+              />
+            ) : (
+              <Alert color="gray" variant="light">
+                Raw JSON is not available for this legacy case. Re-import the original log to preserve complete records.
+              </Alert>
+            )}
           </ScrollArea>
         </Tabs.Panel>
       </Tabs>

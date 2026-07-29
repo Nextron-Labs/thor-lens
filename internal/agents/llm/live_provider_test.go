@@ -32,16 +32,28 @@ func TestLiveConfiguredProviders(t *testing.T) {
 		t.Fatal("Ollama Cloud API key/cloud config is not configured")
 	}
 
-	testProviderLive(t, ProviderOpenRouter, ProviderConfig{
-		APIKey:  cfg.Providers.OpenRouter.APIKey,
-		Model:   cfg.Providers.OpenRouter.Model,
-		BaseURL: cfg.Providers.OpenRouter.BaseURL,
+	t.Run(string(ProviderOpenRouter), func(t *testing.T) {
+		testProviderLive(t, ProviderOpenRouter, ProviderConfig{
+			APIKey:                  cfg.Providers.OpenRouter.APIKey,
+			Model:                   cfg.Providers.OpenRouter.Model,
+			BaseURL:                 cfg.Providers.OpenRouter.BaseURL,
+			MaxTokens:               cfg.LLM.MaxOutputTokens,
+			TimeoutSeconds:          cfg.LLM.TimeoutSeconds,
+			RetryAttempts:           cfg.LLM.RetryAttempts,
+			StructuredOutputRetries: cfg.LLM.StructuredOutputRetries,
+		})
 	})
-	testProviderLive(t, ProviderOllama, ProviderConfig{
-		APIKey:  cfg.Providers.Ollama.APIKey,
-		Model:   cfg.Providers.Ollama.Model,
-		BaseURL: cfg.Providers.Ollama.BaseURL,
-		Cloud:   cfg.Providers.Ollama.Cloud,
+	t.Run(string(ProviderOllama), func(t *testing.T) {
+		testProviderLive(t, ProviderOllama, ProviderConfig{
+			APIKey:                  cfg.Providers.Ollama.APIKey,
+			Model:                   cfg.Providers.Ollama.Model,
+			BaseURL:                 cfg.Providers.Ollama.BaseURL,
+			Cloud:                   cfg.Providers.Ollama.Cloud,
+			MaxTokens:               cfg.LLM.MaxOutputTokens,
+			TimeoutSeconds:          cfg.LLM.TimeoutSeconds,
+			RetryAttempts:           cfg.LLM.RetryAttempts,
+			StructuredOutputRetries: cfg.LLM.StructuredOutputRetries,
+		})
 	})
 }
 
@@ -63,6 +75,7 @@ func testProviderLive(t *testing.T, provider Provider, providerConfig ProviderCo
 	if !strings.Contains(strings.ToLower(reply), "thorlens-live-ok") {
 		t.Fatalf("%s Chat reply did not include marker: %q", provider, reply)
 	}
+	t.Logf("%s Chat passed", provider)
 
 	plan, err := client.ParseMission(ctx, "Get a small set of seed events with score >= 70 for initial forensic triage.")
 	if err != nil {
@@ -75,4 +88,43 @@ func testProviderLive(t *testing.T, provider Provider, providerConfig ProviderCo
 	if !strings.HasPrefix(firstQuery, "get_high_score_events(") && !strings.HasPrefix(firstQuery, "search_events(") {
 		t.Fatalf("%s ParseMission returned unsupported first query %q", provider, plan.InitialTodos[0].Query)
 	}
+	t.Logf("%s ParseMission passed", provider)
+
+	event := EventData{
+		EventID:     "synthetic-live-event",
+		Timestamp:   "2026-07-21T08:00:00Z",
+		TsPrecision: "second",
+		ObjectType:  "File",
+		TimeKind:    "CREATED",
+		Title:       "Synthetic service.exe creation",
+		Entity:      `C:\Windows\Temp\service.exe`,
+		Score:       83,
+		Hostname:    "synthetic-host",
+		Details: map[string]interface{}{
+			"path":   `C:\Windows\Temp\service.exe`,
+			"source": "synthetic live-provider test",
+		},
+	}
+	analysis, err := client.AnalyzeEvent(ctx, event, nil)
+	if err != nil {
+		t.Fatalf("%s AnalyzeEvent: %v", provider, err)
+	}
+	if analysis == nil || strings.TrimSpace(analysis.Summary) == "" || strings.TrimSpace(analysis.Severity) == "" {
+		t.Fatalf("%s AnalyzeEvent returned incomplete structured output: %#v", provider, analysis)
+	}
+	t.Logf("%s AnalyzeEvent passed", provider)
+
+	actionPlan, err := client.DecideActions(ctx, event, analysis, []GoalData{{
+		ID:              "goal-live",
+		Description:     "Triage the synthetic event",
+		SuccessCriteria: "Return a structured action decision",
+		Priority:        1,
+	}})
+	if err != nil {
+		t.Fatalf("%s DecideActions: %v", provider, err)
+	}
+	if actionPlan == nil || strings.TrimSpace(actionPlan.Explanation) == "" {
+		t.Fatalf("%s DecideActions returned incomplete structured output: %#v", provider, actionPlan)
+	}
+	t.Logf("%s DecideActions passed", provider)
 }

@@ -414,6 +414,8 @@ function App() {
         loading={loading}
         loadingMore={loadingMore}
         hasMore={hasMore}
+        filters={filters}
+        exclusionFilters={exclusionFilters}
         onSelectEvent={selectEvent}
         onLoadMore={loadMoreEvents}
         onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
@@ -422,7 +424,7 @@ function App() {
   );
 
   // Right panel: Detail pane (conditionally rendered)
-  const rightPanel = showDetailPanel ? (
+  const rightPanel = showDetailPanel && eventDetail ? (
     <DetailPane
       event={eventDetail}
       tagInputRef={tagInputRef}

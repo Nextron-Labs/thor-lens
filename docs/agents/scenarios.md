@@ -13,6 +13,11 @@ version: "1.0"
 limits:
   max_events_per_step: 200
   max_total_actions: 1000
+  max_runtime: 10m
+  max_steps: 50
+  max_llm_calls: 40
+  max_depth: 4
+  skip_pattern_threshold: 5
 
 # Tagging rules: map verdict → tags
 tagging:
@@ -60,6 +65,11 @@ limits:
 
 - **max_events_per_step**: Maximum events to process per step
 - **max_total_actions**: Maximum total actions (tags/comments/bookmarks) for entire run
+- **max_runtime**: Maximum wall-clock runtime (for example, `10m` or `1h`)
+- **max_steps**: Maximum todo attempts, including skipped and failed work
+- **max_llm_calls**: Maximum model calls for the run
+- **max_depth**: Maximum number of relationship/context hops from a seed
+- **skip_pattern_threshold**: Repetition threshold used to suppress duplicate findings
 
 ### Tagging Rules
 

@@ -30,6 +30,8 @@ const (
 	StateStopped  ControlState = "stopped"
 	StateComplete ControlState = "complete"
 	StateFailed   ControlState = "failed"
+
+	maxTodoAttempts = 2
 )
 
 // Common errors
@@ -37,12 +39,45 @@ var (
 	ErrStopped      = errors.New("engine stopped")
 	ErrPaused       = errors.New("engine paused")
 	ErrLimitReached = errors.New("limit reached")
+	errTodoSkipped  = errors.New("todo skipped")
 )
+
+const (
+	highScoreSeedCap         = 500
+	defaultHighScorePageSize = 100
+	duplicateSeedPenalty     = 101
+	maxContextCandidates     = 500
+	maxContextPromotions     = 5
+)
+
+var progressiveContextWindows = []int{1, 2, 5, 10}
+
+// forensicClient is the subset of the THOR Lens MCP client used by the
+// investigation engine. Keeping the dependency behind an interface makes the
+// engine's retry and routing behavior independently testable.
+type forensicClient interface {
+	SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error)
+	GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error)
+	GetEvent(context.Context, string) (*mcpclient.Event, error)
+	GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error)
+	FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error)
+	AddTag(context.Context, string, string, string) error
+	AddComment(context.Context, string, string) error
+	SetBookmark(context.Context, string, bool) error
+}
+
+type paginatedHighScoreClient interface {
+	GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error)
+}
+
+type boundedTemporalClient interface {
+	GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error)
+}
 
 // Engine orchestrates the investigation process
 type Engine struct {
 	// Core components
-	mcpClient      *mcpclient.Client
+	mcpClient      forensicClient
 	llmClient      llm.Client
 	state          *InvestigationState
 	patternTracker *PatternTracker
@@ -72,8 +107,13 @@ type Engine struct {
 		maxLLMCalls      int
 		maxActions       int
 		maxTodos         int
+		maxSteps         int
+		maxDepth         int
 		patternThreshold int
 	}
+	completionReason string
+	limitReached     bool
+	stepsTaken       int
 
 	// Callbacks for status updates
 	onStateChange func(state ControlState)
@@ -91,6 +131,8 @@ type EngineConfig struct {
 	MaxLLMCalls      int
 	MaxActions       int
 	MaxTodos         int
+	MaxSteps         int
+	MaxDepth         int
 	PatternThreshold int
 	DryRun           bool
 }
@@ -119,6 +161,12 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	if cfg.MaxTodos <= 0 {
 		cfg.MaxTodos = 1000
 	}
+	if cfg.MaxSteps <= 0 {
+		cfg.MaxSteps = cfg.MaxTodos
+	}
+	if cfg.MaxDepth <= 0 {
+		cfg.MaxDepth = 4
+	}
 	if cfg.PatternThreshold <= 0 {
 		cfg.PatternThreshold = 5
 	}
@@ -143,6 +191,8 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	e.limits.maxLLMCalls = cfg.MaxLLMCalls
 	e.limits.maxActions = cfg.MaxActions
 	e.limits.maxTodos = cfg.MaxTodos
+	e.limits.maxSteps = cfg.MaxSteps
+	e.limits.maxDepth = cfg.MaxDepth
 	e.limits.patternThreshold = cfg.PatternThreshold
 
 	return e, nil
@@ -152,6 +202,9 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) error {
 	e.scenario = sc
 	e.runID = runID
+	e.completionReason = ""
+	e.limitReached = false
+	e.stepsTaken = 0
 
 	// Set up debug logging to file
 	if e.debugMode {
@@ -222,7 +275,21 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			e.debugLog("Investigation reached time limit")
-			e.thinkingLog.Add(PhaseComplete, "Time limit reached", "Investigation concluded due to max runtime")
+			e.limitReached = true
+			e.completionReason = fmt.Sprintf("max runtime (%s) reached", e.limits.maxRuntime)
+			e.thinkingLog.Add(PhaseComplete, "Investigation stopped at configured limit", e.completionReason)
+			return nil
+		}
+		if errors.Is(err, context.Canceled) {
+			e.debugLog("Investigation context canceled")
+			e.thinkingLog.Add(PhaseComplete, "Investigation canceled", "Pending work was preserved")
+			return nil
+		}
+		if errors.Is(err, ErrLimitReached) {
+			e.debugLog("Investigation reached execution limit: %v", err)
+			e.limitReached = true
+			e.completionReason = err.Error()
+			e.thinkingLog.Add(PhaseComplete, "Investigation stopped at configured limit", err.Error())
 			return nil
 		}
 		e.debugLog("ERROR: Investigation loop failed: %v", err)
@@ -243,6 +310,7 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	e.debugLog("MCP calls: %d", stats.MCPCalls)
 	e.debugLog("Todos processed: %d", stats.TodosProcessed)
 	e.debugLog("Todos skipped: %d", stats.TodosSkipped)
+	e.debugLog("Todos failed: %d", stats.TodosFailed)
 
 	return nil
 }
@@ -381,17 +449,29 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 			return err
 		}
 
-		// Check limits
-		if err := e.checkLimits(); err != nil {
-			e.debugLog("Limit reached: %v", err)
-			e.thinkingLog.Add(PhaseComplete, "Limit reached", err.Error())
-			return nil
+		// A limit only makes the run partial when work remains. If the final todo
+		// consumed the budget exactly, allow the empty-queue path below to report
+		// normal completion.
+		if e.state.HasPendingTodos() {
+			if err := e.checkLimits(); err != nil {
+				e.debugLog("Limit reached: %v", err)
+				e.limitReached = true
+				e.completionReason = err.Error()
+				e.thinkingLog.Add(PhaseComplete, "Investigation stopped at configured limit", err.Error())
+				return nil
+			}
 		}
 
 		// Get next todo
 		todo := e.state.PopTodo()
 		if todo == nil {
 			e.debugLog("No more todos in queue")
+			if failed := e.state.GetStats().TodosFailed; failed > 0 {
+				e.debugLog("Investigation ended with %d terminally failed todos", failed)
+				e.thinkingLog.Add(PhaseComplete, "Investigation partially complete",
+					fmt.Sprintf("No pending work remains, but %d todos failed after retries", failed))
+				return nil
+			}
 			// No more todos - check if goals are achieved
 			if e.state.AllGoalsAchieved() || !e.state.HasPendingTodos() {
 				e.debugLog("All tasks processed, investigation complete")
@@ -416,20 +496,75 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 		e.debugLog("Processing todo: [%s] %s (priority: %d, event: %s)",
 			todo.Type, todo.Description, todo.Priority, todo.EventID)
 
-		// Notify progress
+		// Notify progress. Callbacks may pause, stop, or cancel the run, so check
+		// control again before starting work on the popped todo.
 		if e.onProgress != nil {
 			e.onProgress(e.state.GetProgress())
 		}
+		if err := e.checkControlPoint(ctx); err != nil {
+			e.state.requeueTodo(todo)
+			return err
+		}
+		e.stepsTaken++
 
 		// Process the todo
 		if err := e.processTodo(ctx, todo); err != nil {
+			if errors.Is(err, errTodoSkipped) {
+				e.state.IncrementStat("todos_skipped")
+				continue
+			}
+
+			if interruption := e.todoInterruption(ctx, err); interruption != nil {
+				if !e.state.requeueTodo(todo) {
+					e.debugLog("Unable to preserve interrupted todo: %s", todo.Description)
+				}
+				e.thinkingLog.AddWithContext(PhaseComplete, "Todo interrupted", interruption.Error(), "", todo.ID)
+				return interruption
+			}
+
+			todo.Attempts++
 			e.debugLog("ERROR processing todo: %v", err)
-			log.Warn().Err(err).Str("todo", todo.Description).Msg("Failed to process todo")
-			e.thinkingLog.AddWithContext(PhaseError, "Todo failed", err.Error(), "", todo.ID)
-			// Continue with next todo
+			if todo.Attempts < maxTodoAttempts && e.state.requeueTodo(todo) {
+				log.Warn().Err(err).
+					Str("todo", todo.Description).
+					Int("attempt", todo.Attempts).
+					Int("max_attempts", maxTodoAttempts).
+					Msg("Todo attempt failed; retry scheduled")
+				e.thinkingLog.AddWithContext(PhaseError, "Todo retry scheduled", err.Error(), "", todo.ID)
+				continue
+			}
+
+			e.state.markTodoFailed(todo)
+			log.Warn().Err(err).
+				Str("todo", todo.Description).
+				Int("attempts", todo.Attempts).
+				Msg("Todo failed after retries")
+			e.thinkingLog.AddWithContext(PhaseError, "Todo failed after retries", err.Error(), "", todo.ID)
+			continue
 		}
 
 		e.state.IncrementStat("todos_processed")
+	}
+}
+
+// todoInterruption classifies errors that should conclude the current run
+// without consuming a retry or terminally failing the popped todo.
+func (e *Engine) todoInterruption(ctx context.Context, err error) error {
+	if errors.Is(err, ErrLimitReached) || errors.Is(err, ErrStopped) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+
+	switch e.getControlState() {
+	case StateStopping, StateStopped:
+		return ErrStopped
+	default:
+		return nil
 	}
 }
 
@@ -473,17 +608,35 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 
 	var events []mcpclient.Event
 	var err error
+	mcpCalls := 1
+	groupSeedCandidates := false
 
 	// Parse the query to determine which MCP tool to call
 	query = strings.ToLower(query)
 
 	switch {
 	case query == "" || strings.Contains(query, "high_score"):
-		// Default: get high score events
+		// Retrieve the bounded complete seed set instead of trusting the
+		// mission parser's illustrative limit (commonly just 20).
 		minScore := extractIntParam(query, "min_score", 70)
-		limit := extractIntParam(query, "limit", 20)
-		e.debugLog("Calling MCP GetHighScoreEvents (min_score=%d, limit=%d)", minScore, limit)
-		events, err = e.mcpClient.GetHighScoreEvents(ctx, minScore, limit)
+		requestedLimit := extractIntParam(query, "limit", defaultHighScorePageSize)
+		pageSize := max(requestedLimit, defaultHighScorePageSize)
+		if pageSize > highScoreSeedCap {
+			pageSize = highScoreSeedCap
+		}
+		e.debugLog("Calling paginated MCP high-score query (min_score=%d, page_size=%d, cap=%d)", minScore, pageSize, highScoreSeedCap)
+		var result *mcpclient.HighScoreEventsResult
+		result, err = e.getHighScoreSeeds(ctx, minScore, pageSize)
+		if result != nil {
+			events = result.Events
+			mcpCalls = result.Pages
+			if result.HasMore {
+				e.thinkingLog.AddWithContext(PhaseQuerying,
+					fmt.Sprintf("Seed retrieval capped at %d events", len(events)),
+					fmt.Sprintf("Additional score >= %d candidates exist beyond the safe %d-event cap", minScore, highScoreSeedCap), "", todo.ID)
+			}
+		}
+		groupSeedCandidates = true
 
 	case strings.Contains(query, "search_events") || strings.Contains(query, "search"):
 		// Extract search terms - look for query='...' or just use description keywords
@@ -527,7 +680,9 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		e.debugLog("MCP query failed: %v", err)
 		return fmt.Errorf("query failed: %w", err)
 	}
-	e.state.IncrementStat("mcp_calls")
+	for range max(mcpCalls, 1) {
+		e.state.IncrementStat("mcp_calls")
+	}
 
 	e.debugLog("MCP returned %d events", len(events))
 	e.thinkingLog.AddWithContext(PhaseQuerying,
@@ -536,17 +691,23 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 
 	// Add events to todo queue for investigation
 	addedCount := 0
+	groupOccurrences := make(map[string]int)
 	for _, event := range events {
 		if e.state.IsEventProcessed(event.EventID) {
 			continue
+		}
+		priority := priorityFromScore(event.Score)
+		if groupSeedCandidates {
+			priority = groupedSeedPriority(event, groupOccurrences)
 		}
 
 		if e.addTodo(TodoItem{
 			Type:        "investigate",
 			Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
-			Priority:    priorityFromScore(event.Score),
+			Priority:    priority,
 			Source:      "query",
 			EventID:     event.EventID,
+			Depth:       todo.Depth,
 		}) {
 			addedCount++
 		}
@@ -554,6 +715,15 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	e.debugLog("Added %d events to investigation queue", addedCount)
 
 	return nil
+}
+
+func groupedSeedPriority(event mcpclient.Event, groupOccurrences map[string]int) int {
+	groupKey := eventGroupKey(event)
+	occurrence := groupOccurrences[groupKey]
+	groupOccurrences[groupKey] = occurrence + 1
+	// Every distinct finding representative stays ahead of repeat rows, while
+	// score still orders representatives and duplicate tiers.
+	return priorityFromScore(event.Score) + occurrence*duplicateSeedPenalty
 }
 
 func priorityFromScore(score float64) int {
@@ -564,6 +734,23 @@ func priorityFromScore(score float64) int {
 		score = 100
 	}
 	return int(100 - score)
+}
+
+func (e *Engine) getHighScoreSeeds(ctx context.Context, minScore, pageSize int) (*mcpclient.HighScoreEventsResult, error) {
+	if client, ok := e.mcpClient.(paginatedHighScoreClient); ok {
+		return client.GetHighScoreEventsUpTo(ctx, minScore, pageSize, highScoreSeedCap)
+	}
+
+	// Test doubles and older clients still get the safe single-call behavior.
+	events, err := e.mcpClient.GetHighScoreEvents(ctx, minScore, highScoreSeedCap)
+	if err != nil {
+		return nil, err
+	}
+	return &mcpclient.HighScoreEventsResult{
+		Events:  events,
+		HasMore: len(events) >= highScoreSeedCap,
+		Pages:   1,
+	}, nil
 }
 
 // extractSearchQuery extracts a search query from the LLM's query string
@@ -658,7 +845,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	// Check if already processed
 	if e.state.IsEventProcessed(eventID) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Already processed", "", eventID, todo.ID)
-		return nil
+		return errTodoSkipped
 	}
 
 	// Get event details
@@ -679,22 +866,21 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		RawObject:  parseRawObject(event.RawObject),
 	}
 
-	shouldSkip, skipReason := e.patternTracker.CheckAndTrack(patternEvent)
-	if shouldSkip {
-		e.thinkingLog.AddWithContext(PhaseSkipping,
-			"Skipping repetitive pattern", skipReason, eventID, todo.ID)
-		e.state.IncrementStat("todos_skipped")
-		e.state.MarkEventProcessed(eventID)
-		return nil
+	// A retry is another attempt at the same event, not another pattern
+	// occurrence. Only track the event on its first processing attempt.
+	if todo.Attempts == 0 {
+		shouldSkip, skipReason := e.patternTracker.CheckAndTrack(patternEvent)
+		if shouldSkip {
+			e.thinkingLog.AddWithContext(PhaseSkipping,
+				"Skipping repetitive pattern", skipReason, eventID, todo.ID)
+			e.state.MarkEventProcessed(eventID)
+			return errTodoSkipped
+		}
 	}
 
-	// Get surrounding context
-	contextEvents, err := e.mcpClient.GetEventsAroundTime(ctx, eventID, 5)
-	if err != nil {
-		log.Warn().Err(err).Msg("Failed to get context events")
-		contextEvents = nil
-	}
-	e.state.IncrementStat("mcp_calls")
+	// Gather progressively wider temporal neighborhoods plus linked/reference
+	// evidence. Only ranked, bounded evidence is sent to the LLM below.
+	contextEvents := e.collectInvestigationContext(ctx, event, todo)
 
 	// Convert, redact, deduplicate, and bound evidence before sending it to the LLM.
 	eventData, contextData := e.buildLLMEvidence(event, contextEvents)
@@ -760,6 +946,10 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			eventID, todo.ID)
 	}
 
+	// Context remains read-only evidence until its exact event ID becomes a
+	// primary todo. This preserves strict exact-event annotation validation.
+	e.promoteContextEvents(todo, event, contextEvents, contextData, analysis, actionPlan)
+
 	// Add next steps to todo queue
 	for i, nextStep := range actionPlan.NextSteps {
 		if i >= maxNextStepsPerEvent {
@@ -774,11 +964,200 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			Description: nextStep,
 			Priority:    priorityFromScore(event.Score) + 20,
 			Source:      eventID,
+			Depth:       todo.Depth + 1,
 		})
 	}
 
 	e.state.MarkEventProcessed(eventID)
 	return nil
+}
+
+// collectInvestigationContext expands a timed pivot through ±1, ±2, ±5 and
+// ±10 minute windows, then merges reference/entity relationships. Raw
+// candidates never exceed the MCP's 500-event safety bound; evidence.go applies
+// the much smaller LLM/token cap only after relevance ranking.
+func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclient.Event, todo *TodoItem) []mcpclient.Event {
+	if event == nil {
+		return nil
+	}
+
+	byID := make(map[string]mcpclient.Event, maxContextCandidates)
+	merge := func(events []mcpclient.Event) {
+		for _, candidate := range events {
+			if candidate.EventID == "" || candidate.EventID == event.EventID {
+				continue
+			}
+			byID[candidate.EventID] = candidate
+		}
+	}
+
+	if eventHasUsableTimestamp(event) {
+		for _, windowMinutes := range progressiveContextWindows {
+			e.debugLog("Calling MCP GetEventsAroundTime (event_id=%s, window=%d, limit=%d)", event.EventID, windowMinutes, maxContextCandidates)
+			temporal, err := e.getTemporalContext(ctx, event.EventID, windowMinutes, maxContextCandidates)
+			e.state.IncrementStat("mcp_calls")
+			if err != nil {
+				log.Warn().Err(err).Int("window_minutes", windowMinutes).Msg("Failed to expand temporal context")
+				break
+			}
+			merge(temporal)
+			e.thinkingLog.AddWithContext(PhaseQuerying,
+				fmt.Sprintf("Expanded temporal context to ±%d minutes", windowMinutes),
+				fmt.Sprintf("%d unique candidate events", len(byID)), event.EventID, todo.ID)
+			if len(temporal) >= maxContextCandidates || len(byID) >= maxContextCandidates {
+				e.thinkingLog.AddWithContext(PhaseQuerying, "Temporal expansion cap reached",
+					fmt.Sprintf("Stopped expansion at ±%d minutes to keep the neighborhood at or below %d events", windowMinutes, maxContextCandidates),
+					event.EventID, todo.ID)
+				break
+			}
+		}
+	}
+
+	// Reference matches are returned first by the MCP client and also work for
+	// untimed evidence, so always ask for linked context.
+	relatedLimit := max(defaultContextEvents*5, 50)
+	if relatedLimit > maxContextCandidates {
+		relatedLimit = maxContextCandidates
+	}
+	related, err := e.mcpClient.FindRelatedEvents(ctx, event.EventID, "entity", relatedLimit)
+	e.state.IncrementStat("mcp_calls")
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to find linked context events")
+	} else {
+		merge(related)
+	}
+
+	combined := make([]mcpclient.Event, 0, len(byID))
+	for _, candidate := range byID {
+		combined = append(combined, candidate)
+	}
+	combined = prioritizeContextEvents(event, combined)
+	if len(combined) > maxContextCandidates {
+		combined = combined[:maxContextCandidates]
+	}
+	return combined
+}
+
+func (e *Engine) getTemporalContext(ctx context.Context, eventID string, windowMinutes, limit int) ([]mcpclient.Event, error) {
+	if client, ok := e.mcpClient.(boundedTemporalClient); ok {
+		return client.GetEventsAroundTimeWithLimit(ctx, eventID, windowMinutes, limit)
+	}
+	return e.mcpClient.GetEventsAroundTime(ctx, eventID, windowMinutes)
+}
+
+func eventHasUsableTimestamp(event *mcpclient.Event) bool {
+	if event == nil || event.Timestamp.IsZero() {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(event.TimeKind), "UNTIMED") &&
+		!strings.EqualFold(strings.TrimSpace(event.TsPrecision), "none")
+}
+
+func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, rawContext []mcpclient.Event, contextData []llm.EventData, analysis *llm.Analysis, actionPlan *llm.ActionPlan) {
+	if todo == nil || primary == nil || todo.Depth >= e.limits.maxDepth || len(contextData) == 0 {
+		return
+	}
+
+	rawByID := make(map[string]mcpclient.Event, len(rawContext))
+	for _, event := range rawContext {
+		rawByID[event.EventID] = event
+	}
+	candidates := make([]mcpclient.Event, 0, len(contextData))
+	for _, data := range contextData {
+		if event, ok := rawByID[data.EventID]; ok {
+			candidates = append(candidates, event)
+		}
+	}
+
+	modelDirections := make([]string, 0, len(actionPlan.NextSteps)+len(analysis.RelatedFindings))
+	modelDirections = append(modelDirections, actionPlan.NextSteps...)
+	modelDirections = append(modelDirections, analysis.RelatedFindings...)
+	modelText := normalizeEvidenceKey(strings.Join(modelDirections, "\n"))
+
+	promoted := 0
+	seenGroups := make(map[string]bool)
+	for pass := 0; pass < 2 && promoted < maxContextPromotions; pass++ {
+		for _, candidate := range candidates {
+			if promoted >= maxContextPromotions || e.state.IsEventProcessed(candidate.EventID) {
+				continue
+			}
+			explicit := modelRequestsEvent(modelText, candidate)
+			if (pass == 0 && !explicit) || (pass == 1 && explicit) {
+				continue
+			}
+			if !explicit && !deterministicallyRelevantContext(primary, &candidate) {
+				continue
+			}
+			group := eventGroupKey(candidate)
+			if !explicit && seenGroups[group] {
+				continue
+			}
+			seenGroups[group] = true
+
+			priority := priorityFromScore(candidate.Score) + (todo.Depth+1)*5
+			if explicit {
+				// An exact model-requested event is the immediate next pivot,
+				// regardless of its original detection score.
+				priority = min(priority, max(0, todo.Priority-1))
+			} else if contextLinkStrength(primary, &candidate) >= 2 {
+				// Strongly linked low-score evidence must not sit behind the
+				// remaining global seed backlog until the LLM budget is gone.
+				priority = min(priority, todo.Priority+1)
+			}
+			if e.queueContextInvestigation(candidate, priority, todo.Depth+1, primary.EventID) {
+				promoted++
+			}
+		}
+	}
+	if promoted > 0 {
+		e.thinkingLog.AddWithContext(PhasePlanning,
+			fmt.Sprintf("Promoted %d context events to investigation pivots", promoted),
+			"Each promoted event must be analyzed as the primary event before it can be annotated.", primary.EventID, todo.ID)
+	}
+}
+
+func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, depth int, sourceEventID string) bool {
+	if depth > e.limits.maxDepth || e.state.IsEventProcessed(event.EventID) {
+		return false
+	}
+	source := "context:" + sourceEventID
+	if e.state.PromoteQueuedEvent(event.EventID, priority, depth, source) {
+		return true
+	}
+	return e.addTodo(TodoItem{
+		Type:        "investigate",
+		Description: fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
+		Priority:    priority,
+		Depth:       depth,
+		Source:      source,
+		EventID:     event.EventID,
+	})
+}
+
+func deterministicallyRelevantContext(primary, candidate *mcpclient.Event) bool {
+	linkStrength := contextLinkStrength(primary, candidate)
+	return candidate.Score >= 70 || linkStrength >= 3 || (linkStrength >= 2 && candidate.Score >= 40)
+}
+
+func modelRequestsEvent(modelText string, event mcpclient.Event) bool {
+	if modelText == "" {
+		return false
+	}
+	for _, value := range []string{event.EventID, event.Title, contextEntityLeaf(event.Entity)} {
+		normalized := normalizeEvidenceKey(value)
+		if len(normalized) >= 4 && strings.Contains(modelText, normalized) {
+			return true
+		}
+	}
+	return false
+}
+
+func contextEntityLeaf(entity string) string {
+	normalized := normalizeEvidenceKey(entity)
+	if index := strings.LastIndex(normalized, "/"); index >= 0 {
+		return normalized[index+1:]
+	}
+	return normalized
 }
 
 // expandContext expands context around an investigation
@@ -787,21 +1166,19 @@ func (e *Engine) expandContext(ctx context.Context, todo *TodoItem) error {
 
 	// If we have an event ID, get related events
 	if todo.Source != "" && todo.Source != "mission" && todo.Source != "query" {
-		related, err := e.mcpClient.FindRelatedEvents(ctx, todo.Source, "entity", 10)
+		relatedLimit := max(defaultContextEvents*5, 50)
+		related, err := e.mcpClient.FindRelatedEvents(ctx, todo.Source, "entity", relatedLimit)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to find related events")
 		} else {
 			e.state.IncrementStat("mcp_calls")
+			groupOccurrences := make(map[string]int)
 			for _, event := range related {
-				if !e.state.IsEventProcessed(event.EventID) {
-					e.addTodo(TodoItem{
-						Type:        "investigate",
-						Description: fmt.Sprintf("Related: %s", event.Title),
-						Priority:    priorityFromScore(event.Score) + 20,
-						Source:      "expansion",
-						EventID:     event.EventID,
-					})
-				}
+				group := eventGroupKey(event)
+				occurrence := groupOccurrences[group]
+				groupOccurrences[group] = occurrence + 1
+				priority := priorityFromScore(event.Score) + 20 + occurrence*duplicateSeedPenalty
+				e.queueContextInvestigation(event, priority, todo.Depth, todo.Source)
 			}
 		}
 	}
@@ -928,8 +1305,8 @@ func (e *Engine) checkGoalProgress(ctx context.Context) error {
 func (e *Engine) generateSummary() {
 	stats := e.state.GetStats()
 	e.thinkingLog.Add(PhaseComplete, "Investigation Summary",
-		fmt.Sprintf("Events analyzed: %d, Tags applied: %d, Comments: %d, Patterns skipped: %d",
-			stats.EventsAnalyzed, stats.TagsApplied, stats.CommentsAdded, stats.TodosSkipped))
+		fmt.Sprintf("Events analyzed: %d, Tags applied: %d, Comments: %d, Patterns skipped: %d, Todos failed: %d",
+			stats.EventsAnalyzed, stats.TagsApplied, stats.CommentsAdded, stats.TodosSkipped, stats.TodosFailed))
 }
 
 // checkControlPoint checks for pause/stop signals
@@ -983,6 +1360,10 @@ func (e *Engine) checkLimits() error {
 		return fmt.Errorf("%w: max todos (%d)", ErrLimitReached, e.limits.maxTodos)
 	}
 
+	if e.stepsTaken >= e.limits.maxSteps {
+		return fmt.Errorf("%w: scenario max steps (%d)", ErrLimitReached, e.limits.maxSteps)
+	}
+
 	return nil
 }
 
@@ -1004,6 +1385,13 @@ func (e *Engine) ensureActionBudget() error {
 }
 
 func (e *Engine) addTodo(todo TodoItem) bool {
+	if todo.Depth < 0 {
+		todo.Depth = 0
+	}
+	if todo.Depth > e.limits.maxDepth {
+		e.debugLog("Skipping todo beyond max depth: depth=%d max=%d description=%s", todo.Depth, e.limits.maxDepth, todo.Description)
+		return false
+	}
 	return e.state.AddTodoWithLimit(todo, e.limits.maxTodos)
 }
 
@@ -1044,7 +1432,7 @@ func (e *Engine) Stop() error {
 	e.control.mu.Lock()
 	defer e.control.mu.Unlock()
 
-	if e.control.state == StateStopped || e.control.state == StateComplete {
+	if e.control.state == StateStopping || e.control.state == StateStopped || e.control.state == StateComplete {
 		return nil
 	}
 
@@ -1090,6 +1478,24 @@ func (e *Engine) GetProgress() TodoProgress {
 		return TodoProgress{}
 	}
 	return e.state.GetProgress()
+}
+
+// CompletionReason explains why a successful Run stopped early. An empty
+// string means the queue completed normally.
+func (e *Engine) CompletionReason() string {
+	return e.completionReason
+}
+
+// LimitReached reports whether Run completed partially at a configured bound.
+func (e *Engine) LimitReached() bool {
+	return e.limitReached
+}
+
+// HasIncompleteWork reports whether a run retained pending work or exhausted
+// retries for one or more todos. Callers can use this after Run returns nil to
+// distinguish a fully completed investigation from a partial result.
+func (e *Engine) HasIncompleteWork() bool {
+	return e.state != nil && e.state.HasIncompleteWork()
 }
 
 // SetOnStateChange sets the state change callback

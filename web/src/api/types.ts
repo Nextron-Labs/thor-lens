@@ -54,6 +54,7 @@ export interface EventDetail extends EventSummary {
   raw_object: string;
   raw_reasons: string;
   raw_references: string;
+  raw_record?: string;
   comments?: Comment[];
 }
 
@@ -87,6 +88,7 @@ export interface EventsResponse {
   events: EventSummary[];
   total: number;
   hidden_by_time_range: number;
+  selected_event_matches?: boolean;
 }
 
 // Filtered counts response
@@ -117,6 +119,7 @@ export interface EventsFilter {
   exclusionPatterns?: string[];
   hostname?: string;
   hostnames?: string[];
+  selectedEventId?: string;
   limit?: number;
   offset?: number;
 }
@@ -134,7 +137,7 @@ export interface AgentRun {
   run_id: string;
   scenario_name: string;
   scenario_path: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'pending' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
   started_at: string;
   completed_at?: string;
   error_message?: string;
@@ -148,7 +151,7 @@ export interface AgentStep {
   step_index: number;
   step_name: string;
   step_type: string;
-  status: 'pending' | 'running' | 'completed' | 'failed';
+  status: 'pending' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
   started_at?: string;
   completed_at?: string;
   error_message?: string;
@@ -163,9 +166,11 @@ export interface AgentStats {
   mcp_calls?: number;
   todos_processed?: number;
   todos_skipped?: number;
+  todos_failed?: number;
 }
 
 export interface AgentConfig {
+  default_provider: LLMProviderName | '';
   providers: {
     openai: ProviderConfig;
     anthropic: ProviderConfig;
@@ -173,8 +178,18 @@ export interface AgentConfig {
     ollama: ProviderConfig;
     gemini: ProviderConfig;
   };
+  llm: LLMConfig;
   default_limits: DefaultLimitsConfig;
   safety: SafetyConfig;
+}
+
+export type LLMProviderName = 'openai' | 'anthropic' | 'openrouter' | 'ollama';
+
+export interface LLMConfig {
+  timeout_seconds: number;
+  retry_attempts: number;
+  structured_output_retries: number;
+  max_output_tokens: number;
 }
 
 export interface ProviderConfig {
@@ -218,4 +233,9 @@ export interface ScenariosResponse {
   directory: string;
   count: number;
   errors?: string[]; // Validation and loading errors
+}
+
+export interface ScenarioDocument {
+  path: string;
+  content: string;
 }

@@ -25,6 +25,7 @@ type EventRow struct {
 	RawObject     string    `json:"raw_object,omitempty"`
 	RawReasons    string    `json:"raw_reasons,omitempty"`
 	RawReferences string    `json:"raw_references,omitempty"`
+	RawRecord     string    `json:"raw_record,omitempty"`
 	Score         float64   `json:"score"`
 	Hostname      string    `json:"hostname,omitempty"`
 	Level         string    `json:"level,omitempty"`
@@ -155,14 +156,18 @@ func (e *DuckDBEngine) createView() error {
 	if columns["level"] {
 		levelExpr = "COALESCE(level, '') AS level"
 	}
+	rawRecordExpr := "CAST('' AS VARCHAR) AS raw_record"
+	if columns["raw_record"] {
+		rawRecordExpr = "COALESCE(raw_record, '') AS raw_record"
+	}
 
 	query = fmt.Sprintf(`
 		CREATE OR REPLACE VIEW events AS
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
 		       title, entity, raw_object, raw_reasons, raw_references,
-		       %s, %s, %s
+		       %s, %s, %s, %s
 		FROM raw_events
-	`, scoreExpr, hostnameExpr, levelExpr)
+	`, rawRecordExpr, scoreExpr, hostnameExpr, levelExpr)
 
 	_, err = e.db.Exec(query)
 	return err
@@ -672,6 +677,14 @@ type EventsResult struct {
 	HasMore           bool       `json:"has_more"`
 }
 
+// EventsAroundTimeResult contains a balanced temporal neighborhood and its
+// truncation metadata.
+type EventsAroundTimeResult struct {
+	Events  []EventRow `json:"events"`
+	Total   int64      `json:"total"`
+	HasMore bool       `json:"has_more"`
+}
+
 // GetEvents returns paged events with optional filters
 func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	requestedLimit := f.Limit
@@ -866,6 +879,108 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	}, nil
 }
 
+// GetEventsAroundTime returns a balanced selection of events around center.
+// The pivot is always selected when it is present, and the remaining capacity
+// alternates between the nearest events before and after the center. Events at
+// the exact center that are not the pivot participate as a third group. The
+// final result is chronological for readability.
+func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+
+	query := `
+		WITH window_index AS (
+			SELECT event_id, ts,
+			       COUNT(*) OVER () AS total,
+			       CASE
+			           WHEN $4 <> '' AND event_id = $4 THEN 0
+			           WHEN ts < CAST($1 AS TIMESTAMP) THEN 1
+			           WHEN ts > CAST($1 AS TIMESTAMP) THEN 2
+			           ELSE 3
+			       END AS proximity_side,
+			       ABS(epoch(CAST(ts AS TIMESTAMP)) - epoch(CAST($1 AS TIMESTAMP))) AS proximity_distance
+			FROM events
+			WHERE ` + timedEventsPredicate + `
+			  AND ts >= CAST($2 AS TIMESTAMP)
+			  AND ts <= CAST($3 AS TIMESTAMP)
+		), ranked AS (
+			SELECT event_id, ts, total, proximity_side, proximity_distance,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY proximity_side
+			           ORDER BY proximity_distance, ts, event_id
+			       ) AS side_rank
+			FROM window_index
+		), selected_ids AS (
+			SELECT event_id, total
+			FROM ranked
+			ORDER BY
+			    CASE WHEN proximity_side = 0 THEN 0 ELSE 1 END,
+			    CASE WHEN $4 = '' AND proximity_side = 3 THEN 0 ELSE 1 END,
+			    CASE WHEN proximity_side = 0 THEN 0 ELSE side_rank END,
+			    CASE proximity_side WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 2 ELSE 0 END,
+			    proximity_distance,
+			    ts,
+			    event_id
+			LIMIT $5
+		)
+		SELECT e.event_id, e.object_id, e.ts, e.ts_precision, e.time_kind, e.object_type,
+		       e.title, e.entity, e.score, e.hostname, e.level,
+		       COALESCE(e.raw_object, ''), selected_ids.total
+		FROM selected_ids
+		JOIN events AS e ON e.event_id = selected_ids.event_id
+		ORDER BY e.ts, e.event_id
+	`
+
+	rows, err := e.db.Query(
+		query,
+		center.UTC().Format(time.RFC3339Nano),
+		from.UTC().Format(time.RFC3339Nano),
+		to.UTC().Format(time.RFC3339Nano),
+		pivotEventID,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := make([]EventRow, 0, limit)
+	var total int64
+	for rows.Next() {
+		var evt EventRow
+		var rawObject string
+		if err := rows.Scan(
+			&evt.EventID,
+			&evt.ObjectID,
+			&evt.Ts,
+			&evt.TsPrecision,
+			&evt.TimeKind,
+			&evt.ObjectType,
+			&evt.Title,
+			&evt.Entity,
+			&evt.Score,
+			&evt.Hostname,
+			&evt.Level,
+			&rawObject,
+			&total,
+		); err != nil {
+			return nil, err
+		}
+		evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, rawObject)
+		events = append(events, evt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &EventsAroundTimeResult{
+		Events:  events,
+		Total:   total,
+		HasMore: total > int64(len(events)),
+	}, nil
+}
+
 // countHiddenEvents counts events that match the search but are outside the min/max date range
 func (e *DuckDBEngine) countHiddenEvents(f EventsFilter) (int64, error) {
 	query := `
@@ -1051,7 +1166,7 @@ func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
 func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	query := `
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-		       title, entity, raw_object, raw_reasons, raw_references,
+		       title, entity, raw_object, raw_reasons, raw_references, raw_record,
 		       score, hostname, level
 		FROM events
 		WHERE event_id = $1
@@ -1059,7 +1174,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	`
 
 	var evt EventRow
-	var rawReasons, rawReferences sql.NullString
+	var rawReasons, rawReferences, rawRecord sql.NullString
 
 	err := e.db.QueryRow(query, eventID).Scan(
 		&evt.EventID,
@@ -1073,6 +1188,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 		&evt.RawObject,
 		&rawReasons,
 		&rawReferences,
+		&rawRecord,
 		&evt.Score,
 		&evt.Hostname,
 		&evt.Level,
@@ -1086,6 +1202,9 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	}
 	if rawReferences.Valid {
 		evt.RawReferences = rawReferences.String
+	}
+	if rawRecord.Valid {
+		evt.RawRecord = rawRecord.String
 	}
 	evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, evt.RawObject)
 

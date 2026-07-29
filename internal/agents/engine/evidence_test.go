@@ -73,6 +73,49 @@ func TestRedactEventDataAppliesConfiguredFields(t *testing.T) {
 	}
 }
 
+func TestBuildLLMEvidenceBalancesSidesAndKeepsHighSignalAfterPivot(t *testing.T) {
+	engine := &Engine{config: &agentconfig.Config{}}
+	engine.config.DefaultLimits.MaxEventsPerExpansion = 4
+	engine.config.DefaultLimits.MaxContextTokens = 8000
+	pivotTime := time.Date(2026, 1, 13, 9, 17, 12, 0, time.UTC)
+	primary := &mcpclient.Event{
+		EventID: "history", Timestamp: pivotTime, TsPrecision: "second", TimeKind: "CREATED",
+		ObjectType: "file", ObjectID: "history-object", Title: "ConsoleHost_history.txt", Score: 81,
+	}
+	context := []mcpclient.Event{
+		{EventID: "before-3", Timestamp: pivotTime.Add(-3 * time.Minute), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", ObjectID: "before-3", Title: "older", Score: 80},
+		{EventID: "before-2", Timestamp: pivotTime.Add(-2 * time.Minute), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", ObjectID: "before-2", Title: "older", Score: 80},
+		{EventID: "before-1", Timestamp: pivotTime.Add(-time.Minute), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", ObjectID: "before-1", Title: "near", Score: 80},
+		{EventID: "dbservice", Timestamp: pivotTime.Add(4 * time.Minute), TsPrecision: "second", TimeKind: "CREATED", ObjectType: "file", ObjectID: "dbservice", Title: "DBService", Score: 76},
+	}
+
+	_, evidence := engine.buildLLMEvidence(primary, context)
+	if len(evidence) != 4 {
+		t.Fatalf("evidence count = %d, want 4", len(evidence))
+	}
+	foundAfter := false
+	for _, event := range evidence {
+		if event.EventID == "dbservice" {
+			foundAfter = true
+		}
+	}
+	if !foundAfter {
+		t.Fatalf("balanced evidence omitted high-signal post-pivot event: %#v", evidence)
+	}
+}
+
+func TestContextRankingPrefersReferenceMetadataAndIgnoresRelationLabels(t *testing.T) {
+	primary := &mcpclient.Event{EventID: "pivot", RawReferences: `[{"relation_name":"origin","relation_names":["derived from"],"target_id":"object-a"}]`}
+	direct := &mcpclient.Event{EventID: "direct", Direct: true, MatchTypes: []string{"reverse_reference"}}
+	unrelated := &mcpclient.Event{EventID: "unrelated", RawReferences: `[{"relation_name":"origin","relation_names":["derived from"],"target_id":"object-b"}]`}
+	if got := contextLinkStrength(primary, direct); got < 6 {
+		t.Fatalf("direct reference strength = %d, want strongest rank", got)
+	}
+	if got := contextLinkStrength(primary, unrelated); got != 0 {
+		t.Fatalf("shared relation label produced link strength %d, want 0", got)
+	}
+}
+
 func TestPatternTrackerDoesNotGroupDistinctFilesInSameDirectory(t *testing.T) {
 	tracker := NewPatternTracker(1)
 	first := Event{EventID: "a", ObjectType: "file", Title: "Rule: Test matched", Entity: `C:\Temp\a.exe`}

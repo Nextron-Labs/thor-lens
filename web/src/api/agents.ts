@@ -3,6 +3,7 @@ import type {
   AgentStats,
   AgentStep,
   AgentConfig,
+  ScenarioDocument,
   ScenariosResponse,
 } from './types';
 
@@ -138,6 +139,7 @@ export interface AgentProgress {
   processed: number;
   pending: number;
   skipped: number;
+  failed: number;
   current_todo: string;
 }
 
@@ -168,4 +170,23 @@ export async function saveAgentConfig(config: AgentConfig): Promise<void> {
 // List available scenarios
 export async function listScenarios(): Promise<ScenariosResponse> {
   return fetchJSON<ScenariosResponse>(`${API_BASE}/agents/scenarios`);
+}
+
+// Load one scenario's editable YAML source.
+export async function getScenario(path: string): Promise<ScenarioDocument> {
+  return fetchJSON<ScenarioDocument>(
+    `${API_BASE}/agents/scenarios/content?path=${encodeURIComponent(path)}`
+  );
+}
+
+// Validate and save one scenario's YAML source.
+export async function saveScenario(path: string, content: string): Promise<void> {
+  await fetchJSON<{ status: string }>(
+    `${API_BASE}/agents/scenarios/content?path=${encodeURIComponent(path)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    }
+  );
 }

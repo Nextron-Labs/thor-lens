@@ -24,6 +24,7 @@ import {
   IconClock,
   IconBrain,
   IconTrash,
+  IconAlertTriangle,
 } from '@tabler/icons-react';
 import type { AgentRun, AgentStep } from '../api/types';
 import { 
@@ -49,6 +50,8 @@ function getStatusColor(status: AgentRun['status']): string {
       return 'forensicBlue';
     case 'completed':
       return 'forensicGreen';
+    case 'partial':
+      return 'orange';
     case 'failed':
       return 'forensicRed';
     case 'cancelled':
@@ -62,6 +65,8 @@ function getStatusIcon(status: AgentRun['status']) {
   switch (status) {
     case 'completed':
       return <IconCheck size={14} />;
+    case 'partial':
+      return <IconAlertTriangle size={14} />;
     case 'failed':
       return <IconX size={14} />;
     case 'running':
@@ -202,9 +207,10 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
     processed: progress.processed,
     pending: progress.pending,
     skipped: progress.skipped,
+    failed: progress.failed || 0,
     current: progress.current_todo,
-    percent: progress.total_discovered > 0 
-      ? ((progress.processed + progress.skipped) / progress.total_discovered) * 100 
+    percent: progress.total_discovered > 0
+      ? ((progress.processed + progress.skipped + (progress.failed || 0)) / progress.total_discovered) * 100
       : 0,
   } : null;
 
@@ -312,6 +318,7 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
               <Text size="xs" c="dimmed">
                 {todoProgress.processed}/{todoProgress.total} todos
                 {todoProgress.skipped > 0 && ` (${todoProgress.skipped} skipped)`}
+                {todoProgress.failed > 0 && ` (${todoProgress.failed} failed)`}
               </Text>
             </Group>
             <Progress.Root size="sm">
@@ -320,6 +327,9 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
               </Progress.Section>
               <Progress.Section value={(todoProgress.skipped / todoProgress.total) * 100} color="orange">
                 <Progress.Label>Skipped</Progress.Label>
+              </Progress.Section>
+              <Progress.Section value={(todoProgress.failed / todoProgress.total) * 100} color="red">
+                <Progress.Label>Failed</Progress.Label>
               </Progress.Section>
             </Progress.Root>
           </Box>
@@ -398,14 +408,21 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
                 <Text size="sm" fw={600}>{run.stats.mcp_calls}</Text>
               </Box>
             )}
-            {run.stats.todos_processed !== undefined && run.stats.todos_processed > 0 && (
+            {((run.stats.todos_processed || 0) > 0 ||
+              (run.stats.todos_skipped || 0) > 0 ||
+              (run.stats.todos_failed || 0) > 0) && (
               <Box>
                 <Text size="xs" c="dimmed">Todos</Text>
                 <Text size="sm" fw={600}>
-                  {run.stats.todos_processed}
+                  {run.stats.todos_processed || 0} processed
                   {run.stats.todos_skipped !== undefined && run.stats.todos_skipped > 0 && (
                     <Text component="span" size="xs" c="dimmed" ml={4}>
                       ({run.stats.todos_skipped} skipped)
+                    </Text>
+                  )}
+                  {run.stats.todos_failed !== undefined && run.stats.todos_failed > 0 && (
+                    <Text component="span" size="xs" c="red.5" ml={4}>
+                      ({run.stats.todos_failed} failed)
                     </Text>
                   )}
                 </Text>
@@ -421,10 +438,12 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
             style={{
               background: 'var(--mantine-color-dark-6)',
               borderRadius: 'var(--mantine-radius-sm)',
-              borderLeft: '3px solid var(--mantine-color-forensicRed-5)',
+              borderLeft: run.status === 'partial'
+                ? '3px solid var(--mantine-color-orange-6)'
+                : '3px solid var(--mantine-color-forensicRed-5)',
             }}
           >
-            <Text size="xs" c="forensicRed.5">
+            <Text size="xs" c={run.status === 'partial' ? 'orange.5' : 'forensicRed.5'}>
               {run.error_message}
             </Text>
           </Box>
@@ -448,7 +467,7 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
             </Text>
             {run.completed_at && (
               <Text size="xs" c="dimmed">
-                Completed: {new Date(run.completed_at).toLocaleString()}
+                Finished: {new Date(run.completed_at).toLocaleString()}
               </Text>
             )}
           </Stack>
@@ -491,6 +510,7 @@ function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
 
 function StepItem({ step }: { step: AgentStep }) {
   const statusColor = step.status === 'completed' ? 'forensicGreen' : 
+                     step.status === 'partial' ? 'orange' :
                      step.status === 'failed' ? 'forensicRed' :
                      step.status === 'running' ? 'forensicBlue' : 'gray';
   
