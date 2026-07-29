@@ -25,12 +25,20 @@ type ParquetWriter struct {
 	eventsDir string
 	mu        sync.Mutex
 
-	// Buffered events per partition (date)
+	// Buffered events per month partition.
 	partitions map[string][]timeline.Event
+	outputs    map[string]*parquetPartitionOutput
 
 	// Arrow schema
 	schema *arrow.Schema
 	alloc  memory.Allocator
+}
+
+type parquetPartitionOutput struct {
+	file      *os.File
+	writer    *pqarrow.FileWriter
+	tempPath  string
+	finalPath string
 }
 
 // NewParquetWriter creates a new Parquet writer
@@ -56,6 +64,7 @@ func NewParquetWriter(eventsDir string) (*ParquetWriter, error) {
 	return &ParquetWriter{
 		eventsDir:  eventsDir,
 		partitions: make(map[string][]timeline.Event),
+		outputs:    make(map[string]*parquetPartitionOutput),
 		schema:     schema,
 		alloc:      memory.NewGoAllocator(),
 	}, nil
@@ -66,13 +75,14 @@ func (w *ParquetWriter) Write(evt timeline.Event) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	// Partition by date
-	date := evt.Ts.UTC().Format("2006-01-02")
-	w.partitions[date] = append(w.partitions[date], evt)
+	// Month partitions avoid creating thousands of tiny files for noisy
+	// filesystem timestamps while retaining useful time-range pruning.
+	month := evt.Ts.UTC().Format("2006-01") + "-01"
+	w.partitions[month] = append(w.partitions[month], evt)
 
 	// Flush partition if it reaches batch size
-	if len(w.partitions[date]) >= batchSize {
-		return w.flushPartition(date)
+	if len(w.partitions[month]) >= batchSize {
+		return w.flushPartition(month)
 	}
 
 	return nil
@@ -83,39 +93,22 @@ func (w *ParquetWriter) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	for date := range w.partitions {
-		if err := w.flushPartition(date); err != nil {
+	for month := range w.partitions {
+		if err := w.flushPartition(month); err != nil {
+			w.abortOutputs()
 			return err
 		}
 	}
 
-	return nil
+	return w.finalizeOutputs()
 }
 
-// flushPartition writes events for a single date partition
-func (w *ParquetWriter) flushPartition(date string) error {
-	events := w.partitions[date]
+// flushPartition appends one sorted row group to a month partition.
+func (w *ParquetWriter) flushPartition(month string) error {
+	events := w.partitions[month]
 	if len(events) == 0 {
 		return nil
 	}
-
-	// Create partition directory
-	partDir := filepath.Join(w.eventsDir, fmt.Sprintf("date=%s", date))
-	if err := os.MkdirAll(partDir, 0755); err != nil {
-		return err
-	}
-
-	// Find next available part number
-	partNum := 0
-	for {
-		path := filepath.Join(partDir, fmt.Sprintf("part-%04d.parquet", partNum))
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			break
-		}
-		partNum++
-	}
-
-	path := filepath.Join(partDir, fmt.Sprintf("part-%04d.parquet", partNum))
 
 	// Sort events by timestamp
 	sort.Slice(events, func(i, j int) bool {
@@ -129,48 +122,89 @@ func (w *ParquetWriter) flushPartition(date string) error {
 	}
 	defer record.Release()
 
-	// Write to a temporary file so a failed flush can never leave a partial
-	// Parquet part at its final path.
-	file, err := os.CreateTemp(partDir, ".part-*.parquet.tmp")
+	output, err := w.partitionOutput(month)
 	if err != nil {
 		return err
 	}
-	tempPath := file.Name()
-	removeTemp := true
-	defer func() {
-		_ = file.Close()
-		if removeTemp {
-			_ = os.Remove(tempPath)
+
+	if err := output.writer.Write(record); err != nil {
+		return err
+	}
+
+	// Clear the partition buffer
+	delete(w.partitions, month)
+
+	return nil
+}
+
+func (w *ParquetWriter) partitionOutput(month string) (*parquetPartitionOutput, error) {
+	if output := w.outputs[month]; output != nil {
+		return output, nil
+	}
+
+	partDir := filepath.Join(w.eventsDir, fmt.Sprintf("month=%s", month))
+	if err := os.MkdirAll(partDir, 0755); err != nil {
+		return nil, err
+	}
+
+	partNum := 0
+	var finalPath string
+	for {
+		finalPath = filepath.Join(partDir, fmt.Sprintf("part-%04d.parquet", partNum))
+		if _, err := os.Stat(finalPath); os.IsNotExist(err) {
+			break
 		}
-	}()
+		partNum++
+	}
+
+	file, err := os.CreateTemp(partDir, ".part-*.parquet.tmp")
+	if err != nil {
+		return nil, err
+	}
 
 	writerProps := parquet.NewWriterProperties(
 		parquet.WithCompression(compress.Codecs.Snappy),
 	)
 	arrowProps := pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema())
-
 	writer, err := pqarrow.NewFileWriter(w.schema, file, writerProps, arrowProps)
 	if err != nil {
-		return err
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+		return nil, err
 	}
 
-	if err := writer.Write(record); err != nil {
-		writer.Close()
-		return err
+	output := &parquetPartitionOutput{
+		file:      file,
+		writer:    writer,
+		tempPath:  file.Name(),
+		finalPath: finalPath,
 	}
+	w.outputs[month] = output
+	return output, nil
+}
 
-	if err := writer.Close(); err != nil {
-		return err
+func (w *ParquetWriter) finalizeOutputs() error {
+	for month, output := range w.outputs {
+		if err := output.writer.Close(); err != nil {
+			w.abortOutputs()
+			return err
+		}
+		if err := os.Rename(output.tempPath, output.finalPath); err != nil {
+			w.abortOutputs()
+			return err
+		}
+		delete(w.outputs, month)
 	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return err
-	}
-	removeTemp = false
-
-	// Clear the partition buffer
-	delete(w.partitions, date)
-
 	return nil
+}
+
+func (w *ParquetWriter) abortOutputs() {
+	for month, output := range w.outputs {
+		_ = output.writer.Close()
+		_ = output.file.Close()
+		_ = os.Remove(output.tempPath)
+		delete(w.outputs, month)
+	}
 }
 
 // buildRecord creates an Arrow record from events

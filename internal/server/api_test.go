@@ -27,6 +27,8 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 		"tagged_by=human,robot",
 		"object_type_mode=invalid",
 		"selected_event_id=not-an-event-id",
+		"selected_event_ts=2026-01-08T00%3A00%3A00Z",
+		"selected_event_id=event-1&selected_event_ts=not-a-time",
 		"from=not-a-time",
 		"from=2026-01-09T00%3A00%3A00Z&to=2026-01-08T00%3A00%3A00Z",
 	}
