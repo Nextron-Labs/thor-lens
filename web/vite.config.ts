@@ -18,14 +18,20 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        manualChunks: {
-          // Split vendor libraries into separate chunks for better caching
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-mantine': ['@mantine/core', '@mantine/hooks', '@mantine/dates'],
-          'vendor-icons': ['@tabler/icons-react'],
+        // Rolldown (used by Vite 8) only supports the function form of
+        // manualChunks. Keep the existing vendor groups while using that API.
+        manualChunks(id) {
+          if (id.includes('/node_modules/react/') || id.includes('/node_modules/react-dom/')) {
+            return 'vendor-react'
+          }
+          if (id.includes('/node_modules/@mantine/')) {
+            return 'vendor-mantine'
+          }
+          if (id.includes('/node_modules/@tabler/icons-react/')) {
+            return 'vendor-icons'
+          }
         },
       },
     },
   },
 })
-
