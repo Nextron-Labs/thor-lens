@@ -52,7 +52,9 @@ function App() {
     scoreBuckets,
     bucketSize,
     bucketSizeOverride,
+    bucketSizeAvailability,
     setBucketSizeOverride,
+    setHistogramMaxBuckets,
     histogramMode,
     setHistogramMode,
     events,
@@ -468,7 +470,9 @@ function App() {
         scoreBuckets={scoreBuckets}
         bucketSize={bucketSize}
         bucketSizeOverride={bucketSizeOverride}
+        bucketSizeAvailability={bucketSizeAvailability}
         onBucketSizeChange={setBucketSizeOverride}
+        onMaxBucketsChange={setHistogramMaxBuckets}
         histogramMode={histogramMode}
         onHistogramModeChange={setHistogramMode}
         from={filters.from}

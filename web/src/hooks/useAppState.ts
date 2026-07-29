@@ -11,7 +11,9 @@ import type {
   AnnotationCategory,
 } from '../api/types';
 
-export type BucketSizeOption = 'auto' | 'minute' | 'hour' | 'day' | 'week' | 'month';
+export type ConcreteBucketSize = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
+export type BucketSizeOption = 'auto' | ConcreteBucketSize;
+export type BucketSizeAvailability = Record<ConcreteBucketSize, boolean>;
 export type HistogramMode = 'count' | 'score';
 
 // Brush selection for histogram sub-filtering
@@ -82,23 +84,63 @@ export const DEFAULT_FILTERS: Filters = {
 };
 
 const OUTLIER_MIN_DATE = '1970-01-01T00:00:00Z';
+const DEFAULT_HISTOGRAM_MAX_BUCKETS = 400;
+const CONCRETE_BUCKET_SIZES: ConcreteBucketSize[] = [
+  'minute',
+  'hour',
+  'day',
+  'week',
+  'month',
+  'year',
+];
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
-function calculateAutoBucketSize(from?: string, to?: string): Exclude<BucketSizeOption, 'auto'> {
-  if (!from || !to) return 'day';
+function estimateBucketCount(from: string, to: string, bucketSize: ConcreteBucketSize): number {
+  const start = new Date(from);
+  const end = new Date(to);
+  const durationMs = end.getTime() - start.getTime();
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return 1;
 
-  const durationMs = new Date(to).getTime() - new Date(from).getTime();
-  if (!Number.isFinite(durationMs) || durationMs <= 0) return 'day';
+  switch (bucketSize) {
+    case 'minute':
+      return Math.ceil(durationMs / (60 * 1000));
+    case 'hour':
+      return Math.ceil(durationMs / (60 * 60 * 1000));
+    case 'day':
+      return Math.ceil(durationMs / (24 * 60 * 60 * 1000));
+    case 'week':
+      return Math.ceil(durationMs / (7 * 24 * 60 * 60 * 1000));
+    case 'month':
+      return Math.max(
+        1,
+        (end.getUTCFullYear() - start.getUTCFullYear()) * 12
+          + end.getUTCMonth()
+          - start.getUTCMonth()
+          + 1,
+      );
+    case 'year':
+      return Math.max(1, end.getUTCFullYear() - start.getUTCFullYear() + 1);
+  }
+}
 
-  const durationDays = durationMs / (1000 * 60 * 60 * 24);
-  if (durationDays <= 1 / 24) return 'minute'; // 1 hour or less
-  if (durationDays < 30) return 'hour';
-  if (durationDays <= 90) return 'day';
-  if (durationDays <= 365) return 'week';
-  return 'month';
+function calculateBucketSizeAvailability(
+  from: string | undefined,
+  to: string | undefined,
+  maxBuckets: number,
+): BucketSizeAvailability {
+  return Object.fromEntries(
+    CONCRETE_BUCKET_SIZES.map((size) => [
+      size,
+      !from || !to || estimateBucketCount(from, to, size) <= maxBuckets,
+    ]),
+  ) as BucketSizeAvailability;
+}
+
+function calculateAutoBucketSize(availability: BucketSizeAvailability): ConcreteBucketSize {
+  return CONCRETE_BUCKET_SIZES.find((size) => availability[size]) || 'year';
 }
 
 export function useAppState() {
@@ -124,6 +166,7 @@ export function useAppState() {
   const [showDetailPanel, setShowDetailPanel] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [bucketSizeOverride, setBucketSizeOverride] = useState<BucketSizeOption>('auto');
+  const [histogramMaxBuckets, setHistogramMaxBuckets] = useState(DEFAULT_HISTOGRAM_MAX_BUCKETS);
   const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
   const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
   const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
@@ -201,17 +244,40 @@ export function useAppState() {
     return uiConfig.timeline_min_date;
   }, [includeOutliers, uiConfig.timeline_min_date]);
 
-  // Auto uses the effective timeline bounds when no explicit range is set.
-  // Falling back to a daily bucket for an entire case can create thousands of
-  // bars, leaving most of the histogram clipped outside the viewport.
-  const autoBucketSize = useMemo(() => {
-    const rangeFrom = filters.from || effectiveMinDate || meta?.min_ts;
-    const rangeTo = filters.to || effectiveMaxDate || meta?.max_ts;
-    return calculateAutoBucketSize(rangeFrom, rangeTo);
-  }, [filters.from, filters.to, effectiveMinDate, effectiveMaxDate, meta?.min_ts, meta?.max_ts]);
+  const histogramRangeFrom = filters.from || bucketMinDate || meta?.min_ts;
+  const histogramRangeTo = filters.to || effectiveMaxDate || meta?.max_ts;
 
-  // Effective bucket size (either auto-calculated or user override)
-  const bucketSize = bucketSizeOverride === 'auto' ? autoBucketSize : bucketSizeOverride;
+  const bucketSizeAvailability = useMemo(
+    () => calculateBucketSizeAvailability(
+      histogramRangeFrom,
+      histogramRangeTo,
+      histogramMaxBuckets,
+    ),
+    [histogramRangeFrom, histogramRangeTo, histogramMaxBuckets],
+  );
+
+  // Auto chooses the finest resolution that can be represented without
+  // clipping bars outside the visible histogram.
+  const autoBucketSize = useMemo(
+    () => calculateAutoBucketSize(bucketSizeAvailability),
+    [bucketSizeAvailability],
+  );
+
+  const bucketSizeOverrideIsValid = bucketSizeOverride === 'auto'
+    || bucketSizeAvailability[bucketSizeOverride];
+  const effectiveBucketSizeOverride = bucketSizeOverrideIsValid ? bucketSizeOverride : 'auto';
+
+  // Use Auto immediately when a range change makes the manual choice invalid,
+  // before any effect can issue an oversized histogram request.
+  const bucketSize = effectiveBucketSizeOverride === 'auto'
+    ? autoBucketSize
+    : effectiveBucketSizeOverride;
+
+  useEffect(() => {
+    if (!bucketSizeOverrideIsValid) {
+      setBucketSizeOverride('auto');
+    }
+  }, [bucketSizeOverrideIsValid]);
 
   // Load initial data
   useEffect(() => {
@@ -242,7 +308,7 @@ export function useAppState() {
     try {
       const data = await api.getBucketsByType(
         filters.from || undefined,
-        filters.to || undefined,
+        filters.to || effectiveMaxDate,
         bucketSize,
         bucketMinDate,
         controller.signal,
@@ -253,7 +319,7 @@ export function useAppState() {
       if (isAbortError(err)) return;
       console.error('Failed to load buckets:', err);
     }
-  }, [filters.from, filters.to, bucketSize, bucketMinDate]);
+  }, [filters.from, filters.to, effectiveMaxDate, bucketSize, bucketMinDate]);
 
   // Load score buckets
   const loadScoreBuckets = useCallback(async () => {
@@ -263,7 +329,7 @@ export function useAppState() {
     try {
       const data = await api.getBucketsByScore(
         filters.from || undefined,
-        filters.to || undefined,
+        filters.to || effectiveMaxDate,
         bucketSize,
         bucketMinDate,
         controller.signal,
@@ -274,7 +340,7 @@ export function useAppState() {
       if (isAbortError(err)) return;
       console.error('Failed to load score buckets:', err);
     }
-  }, [filters.from, filters.to, bucketSize, bucketMinDate]);
+  }, [filters.from, filters.to, effectiveMaxDate, bucketSize, bucketMinDate]);
 
   // Load filtered counts (uses brushSelection if set, otherwise main filters)
   const loadFilteredCounts = useCallback(async () => {
@@ -516,7 +582,8 @@ export function useAppState() {
     from: filters.from,
     to: filters.to,
     bucketMinDate,
-    bucketSize: bucketSize,
+    bucketMaxDate: effectiveMaxDate,
+    bucketSize,
   });
 
   // Events and counts use brush selection when active
@@ -702,7 +769,9 @@ export function useAppState() {
     eventLoadError,
     bucketSize,
     bucketSizeOverride,
+    bucketSizeAvailability,
     setBucketSizeOverride,
+    setHistogramMaxBuckets,
     histogramMode,
     setHistogramMode,
     
