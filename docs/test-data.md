@@ -1,22 +1,38 @@
 # Test Data and Audit Fixtures
 
-THOR Lens keeps shared audit-trail fixtures under `testdata/audit/`.
+THOR Lens keeps local audit-trail fixtures under `testdata/audit/`, but does not
+track the log files in this repository.
 
-## Committed fixture
+Shared gzip-compressed fixtures are maintained with Git LFS in the private
+[`Nextron-Labs/thor-sample-reports`](https://github.com/Nextron-Labs/thor-sample-reports/tree/main/audit-trail-logs)
+repository.
 
-The repository includes:
+## Fetching the fixtures
+
+```bash
+git lfs install
+git clone https://github.com/Nextron-Labs/thor-sample-reports.git
+
+mkdir -p ./testdata/audit
+cp ./thor-sample-reports/audit-trail-logs/*.jsonl.gz ./testdata/audit/
+```
+
+Both `demo-logs/` and local `testdata/audit/*.jsonl` or `*.jsonl.gz` files are
+ignored by THOR Lens.
+
+## Available fixtures
+
+### Sanitized EC2 audit trail
 
 ```text
 testdata/audit/EC2AMAZ-7OF8JSO_audit_2026-05-29_1439.jsonl.gz
 ```
 
-It is a compressed THOR audit-trail log from an internal demo system:
-
-- Compressed size: 14,260,956 bytes
-- Uncompressed size: 193,406,313 bytes
+- Compressed size: 14,292,745 bytes
+- Uncompressed size: 193,406,301 bytes
 - JSONL records: 180,013
 - SHA-256:
-  `214637a29de81cc198c30b0787d0d06d122303859f530b882a53b6ca5df3ce65`
+  `c044e88c4fef57e2181192b7e997a34954916bc98bb8dbcf2393fa72b105f94f`
 
 Import it with:
 
@@ -31,10 +47,25 @@ make build
 The expected import is 180,013 normalized lines and 286,840 timeline events
 with no parse errors.
 
-## Local and large fixtures
+The fixture comes from a disposable EC2 test VM. Query-string credentials are
+replaced with `<REDACTED_TOKEN>`, and its public source IP is mapped to the
+reserved TEST-NET address `192.0.2.190`.
+
+### Additional audit trail
+
+```text
+testdata/audit/audit_trail.jsonl.gz
+```
+
+- Compressed size: 138,254,890 bytes
+- SHA-256:
+  `31fc17704025e6c52aa5da4ebc36d8df6a9fe7fc9191dee66a96f84a5583f67f`
+
+## Adding fixtures
 
 Additional `.jsonl.gz` logs may be placed under `testdata/audit/` for local
-testing, but they are not automatically shared with colleagues.
+testing. Add shared fixtures to the private sample-reports repository instead
+of committing them to THOR Lens.
 
 Before committing a new fixture:
 
@@ -44,8 +75,8 @@ Before committing a new fixture:
 3. Check the compressed file size.
 4. Document its origin, checksum, expected import counts, and intended tests.
 
-GitHub rejects normal Git objects larger than 100 MB. Large fixtures should use
-an approved external artifact store or Git LFS rather than regular Git history.
+GitHub rejects normal Git objects larger than 100 MB. The sample-reports
+repository therefore stores audit-trail logs with Git LFS.
 
 Do not make tests depend on a local-only fixture. Shared tests must either use a
 committed fixture or generate their own data.
@@ -66,4 +97,4 @@ shasum -a 256 \
 ```
 
 The per-fixture metadata is also available in
-[`testdata/audit/README.md`](../testdata/audit/README.md).
+[`thor-sample-reports/audit-trail-logs/README.md`](https://github.com/Nextron-Labs/thor-sample-reports/blob/main/audit-trail-logs/README.md).
