@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +27,13 @@ func TestScenarioEditorReadsAndAtomicallySavesValidYAML(t *testing.T) {
 		t.Fatalf("write scenario: %v", err)
 	}
 	handler := &APIHandler{agentService: &AgentService{scenarioDir: root}}
+	clientPath := "editable.yaml"
 
-	getRequest := httptest.NewRequest(http.MethodGet, "/api/agents/scenarios/content?path="+path, nil)
+	getRequest := httptest.NewRequest(
+		http.MethodGet,
+		"/api/agents/scenarios/content?path="+url.QueryEscape(clientPath),
+		nil,
+	)
 	getResponse := httptest.NewRecorder()
 	handler.HandleGetScenario(getResponse, getRequest)
 	if getResponse.Code != http.StatusOK {
@@ -40,13 +46,20 @@ func TestScenarioEditorReadsAndAtomicallySavesValidYAML(t *testing.T) {
 	if document.Content != editableScenarioYAML {
 		t.Fatalf("scenario content changed during read")
 	}
+	if document.Path != clientPath {
+		t.Fatalf("scenario document path = %q, want %q", document.Path, clientPath)
+	}
 
 	updated := strings.Replace(editableScenarioYAML, "description: Original", "description: Updated", 1)
 	body, err := json.Marshal(map[string]string{"content": updated})
 	if err != nil {
 		t.Fatalf("marshal update: %v", err)
 	}
-	putRequest := httptest.NewRequest(http.MethodPut, "/api/agents/scenarios/content?path="+path, bytes.NewReader(body))
+	putRequest := httptest.NewRequest(
+		http.MethodPut,
+		"/api/agents/scenarios/content?path="+url.QueryEscape(clientPath),
+		bytes.NewReader(body),
+	)
 	putResponse := httptest.NewRecorder()
 	handler.HandleSaveScenario(putResponse, putRequest)
 	if putResponse.Code != http.StatusOK {
@@ -65,6 +78,33 @@ func TestScenarioEditorReadsAndAtomicallySavesValidYAML(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0640 {
 		t.Fatalf("saved scenario permissions = %o, want 640", info.Mode().Perm())
+	}
+}
+
+func TestScenarioListUsesRelativeClientPaths(t *testing.T) {
+	root := t.TempDir()
+	builtInDir := filepath.Join(root, "built-in")
+	if err := os.MkdirAll(builtInDir, 0755); err != nil {
+		t.Fatalf("create scenario directory: %v", err)
+	}
+	path := filepath.Join(builtInDir, "editable.yaml")
+	if err := os.WriteFile(path, []byte(editableScenarioYAML), 0644); err != nil {
+		t.Fatalf("write scenario: %v", err)
+	}
+	service := &AgentService{scenarioDir: root}
+
+	result, err := service.ListScenarios()
+	if err != nil {
+		t.Fatalf("list scenarios: %v", err)
+	}
+	if len(result.Scenarios) != 1 {
+		t.Fatalf("scenario count = %d, want 1", len(result.Scenarios))
+	}
+	if got, want := result.Scenarios[0].Path, "built-in/editable.yaml"; got != want {
+		t.Fatalf("scenario path = %q, want %q", got, want)
+	}
+	if filepath.IsAbs(result.Scenarios[0].Path) {
+		t.Fatalf("scenario path leaked an absolute server path: %q", result.Scenarios[0].Path)
 	}
 }
 

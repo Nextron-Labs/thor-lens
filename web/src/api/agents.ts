@@ -174,15 +174,18 @@ export async function listScenarios(): Promise<ScenariosResponse> {
 
 // Load one scenario's editable YAML source.
 export async function getScenario(path: string): Promise<ScenarioDocument> {
+  const params = new URLSearchParams({ path });
   return fetchJSON<ScenarioDocument>(
-    `${API_BASE}/agents/scenarios/content?path=${encodeURIComponent(path)}`
+    `${API_BASE}/agents/scenarios/content?${params}`,
+    { cache: 'no-store' }
   );
 }
 
 // Validate and save one scenario's YAML source.
 export async function saveScenario(path: string, content: string): Promise<void> {
+  const params = new URLSearchParams({ path });
   await fetchJSON<{ status: string }>(
-    `${API_BASE}/agents/scenarios/content?path=${encodeURIComponent(path)}`,
+    `${API_BASE}/agents/scenarios/content?${params}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

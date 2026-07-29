@@ -165,6 +165,24 @@ func (s *AgentService) resolveScenarioPath(scenarioPath string) (string, error) 
 	return candidate, nil
 }
 
+// scenarioClientPath converts a resolved scenario path into the stable,
+// slash-separated relative path used by API clients.
+func (s *AgentService) scenarioClientPath(resolvedPath string) (string, error) {
+	root, err := filepath.Abs(s.scenarioDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve scenario directory: %w", err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve scenario directory: %w", err)
+	}
+	relative, err := filepath.Rel(root, resolvedPath)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("scenario path must be inside %s", root)
+	}
+	return filepath.ToSlash(relative), nil
+}
+
 // SetMCPServerURL sets the MCP server URL for workers
 func (s *AgentService) SetMCPServerURL(url string) {
 	s.mu.Lock()
@@ -446,11 +464,15 @@ func (s *AgentService) ReadScenario(scenarioPath string) (*ScenarioDocument, err
 	if err != nil {
 		return nil, err
 	}
+	clientPath, err := s.scenarioClientPath(resolvedPath)
+	if err != nil {
+		return nil, err
+	}
 	content, err := os.ReadFile(resolvedPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read scenario: %w", err)
 	}
-	return &ScenarioDocument{Path: resolvedPath, Content: string(content)}, nil
+	return &ScenarioDocument{Path: clientPath, Content: string(content)}, nil
 }
 
 // SaveScenario validates and atomically replaces an existing scenario file.
@@ -540,8 +562,23 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	loadErrors := make([]string, 0)
 
 	for _, file := range validFiles {
-		log.Debug().Str("file", file).Msg("Loading scenario")
-		sc, err := scenario.LoadScenario(file)
+		resolvedFile, err := s.resolveScenarioPath(file)
+		if err != nil {
+			loadErr := fmt.Sprintf("%s: invalid scenario path - %v", file, err)
+			loadErrors = append(loadErrors, loadErr)
+			log.Warn().Err(err).Str("file", file).Msg("Rejected scenario path")
+			continue
+		}
+		clientPath, err := s.scenarioClientPath(resolvedFile)
+		if err != nil {
+			loadErr := fmt.Sprintf("%s: invalid scenario path - %v", file, err)
+			loadErrors = append(loadErrors, loadErr)
+			log.Warn().Err(err).Str("file", file).Msg("Could not create scenario client path")
+			continue
+		}
+
+		log.Debug().Str("file", resolvedFile).Msg("Loading scenario")
+		sc, err := scenario.LoadScenario(resolvedFile)
 		if err != nil {
 			loadErr := fmt.Sprintf("%s: failed to load - %v", file, err)
 			loadErrors = append(loadErrors, loadErr)
@@ -558,14 +595,15 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 		}
 
 		log.Debug().
-			Str("file", file).
+			Str("file", resolvedFile).
+			Str("client_path", clientPath).
 			Str("name", sc.Name).
 			Str("id", sc.ID).
 			Int("steps", len(sc.Steps)).
 			Msg("Scenario loaded successfully")
 
 		scenarios = append(scenarios, scenario.ScenarioInfo{
-			Path:        file,
+			Path:        clientPath,
 			Name:        sc.Name,
 			Description: sc.Description,
 			Version:     sc.Version,

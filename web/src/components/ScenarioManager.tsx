@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -37,10 +37,52 @@ export function ScenarioManager() {
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [documentError, setDocumentError] = useState<string | null>(null);
+  const [loadedPath, setLoadedPath] = useState('');
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const documentRequestId = useRef(0);
 
   const dirty = content !== savedContent;
   const selectedScenario = scenarios.find((scenario) => scenario.path === selectedPath);
+  const documentReady = selectedPath !== '' && loadedPath === selectedPath;
+
+  const loadScenarioDocument = useCallback(async (path: string) => {
+    const requestId = documentRequestId.current + 1;
+    documentRequestId.current = requestId;
+
+    if (!path) {
+      setContent('');
+      setSavedContent('');
+      setLoadedPath('');
+      setDocumentError(null);
+      setLoadingDocument(false);
+      return;
+    }
+
+    setLoadingDocument(true);
+    setError(null);
+    setDocumentError(null);
+    setSavedMessage(null);
+    setLoadedPath('');
+    try {
+      const document = await getScenario(path);
+      if (requestId !== documentRequestId.current) return;
+      setContent(document.content);
+      setSavedContent(document.content);
+      setLoadedPath(path);
+      setEditing(false);
+    } catch (err) {
+      if (requestId !== documentRequestId.current) return;
+      setContent('');
+      setSavedContent('');
+      setLoadedPath('');
+      setDocumentError(err instanceof Error ? err.message : 'Failed to load scenario');
+    } finally {
+      if (requestId === documentRequestId.current) {
+        setLoadingDocument(false);
+      }
+    }
+  }, []);
 
   const loadScenarioList = useCallback(async () => {
     setLoadingList(true);
@@ -68,35 +110,23 @@ export function ScenarioManager() {
   }, [loadScenarioList]);
 
   useEffect(() => {
-    if (!selectedPath) {
-      setContent('');
-      setSavedContent('');
-      return;
-    }
-
-    let cancelled = false;
-    setLoadingDocument(true);
-    setError(null);
-    setSavedMessage(null);
-    getScenario(selectedPath)
-      .then((document) => {
-        if (cancelled) return;
-        setContent(document.content);
-        setSavedContent(document.content);
-        setEditing(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'Failed to load scenario');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDocument(false);
-      });
+    void loadScenarioDocument(selectedPath);
 
     return () => {
-      cancelled = true;
+      documentRequestId.current += 1;
     };
-  }, [selectedPath]);
+  }, [loadScenarioDocument, selectedPath]);
+
+  const handleRefresh = async () => {
+    if (editing && dirty) {
+      setError('Save or cancel the current changes before refreshing scenarios.');
+      return;
+    }
+    await loadScenarioList();
+    if (selectedPath) {
+      await loadScenarioDocument(selectedPath);
+    }
+  };
 
   const selectScenario = (path: string) => {
     if (editing && dirty) {
@@ -152,7 +182,7 @@ export function ScenarioManager() {
             color="gray"
             size="compact-xs"
             leftSection={<IconRefresh size={14} />}
-            onClick={() => void loadScenarioList()}
+            onClick={() => void handleRefresh()}
             loading={loadingList}
           >
             Refresh
@@ -232,7 +262,7 @@ export function ScenarioManager() {
               <Text size="xs" c="dimmed" ff="monospace">{selectedScenario.path}</Text>
             ) : null}
           </Box>
-          {selectedScenario ? (
+          {selectedScenario && documentReady ? (
             <Group gap="xs">
               {editing ? (
                 <>
@@ -276,6 +306,28 @@ export function ScenarioManager() {
             {error}
           </Alert>
         ) : null}
+        {documentError ? (
+          <Alert
+            color="red"
+            variant="light"
+            m="sm"
+            icon={<IconAlertCircle size={16} />}
+            title="Failed to load scenario"
+          >
+            <Stack gap="xs" align="flex-start">
+              <Text size="sm">{documentError}</Text>
+              <Button
+                size="compact-xs"
+                variant="light"
+                color="red"
+                leftSection={<IconRefresh size={14} />}
+                onClick={() => void loadScenarioDocument(selectedPath)}
+              >
+                Retry
+              </Button>
+            </Stack>
+          </Alert>
+        ) : null}
         {savedMessage ? (
           <Alert color="green" variant="light" m="sm" icon={<IconCheck size={16} />}>
             {savedMessage}
@@ -284,7 +336,7 @@ export function ScenarioManager() {
 
         {loadingDocument ? (
           <Group justify="center" style={{ flex: 1 }}><Loader size="sm" /></Group>
-        ) : selectedScenario ? (
+        ) : selectedScenario && documentReady ? (
           <Textarea
             aria-label="Scenario YAML"
             value={content}
@@ -306,11 +358,11 @@ export function ScenarioManager() {
               },
             }}
           />
-        ) : (
+        ) : !documentError ? (
           <Group justify="center" style={{ flex: 1 }}>
             <Text size="sm" c="dimmed">Select a scenario to view or edit its YAML.</Text>
           </Group>
-        )}
+        ) : null}
       </Box>
     </Box>
   );
