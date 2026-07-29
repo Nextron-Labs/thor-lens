@@ -50,6 +50,7 @@ func NewParquetWriter(eventsDir string) (*ParquetWriter, error) {
 		{Name: "score", Type: arrow.PrimitiveTypes.Int64, Nullable: false},
 		{Name: "hostname", Type: arrow.BinaryTypes.String, Nullable: true},
 		{Name: "level", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "raw_record", Type: arrow.BinaryTypes.String, Nullable: true},
 	}, nil)
 
 	return &ParquetWriter{
@@ -191,6 +192,7 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 	scores := b.Field(11).(*array.Int64Builder)
 	hostnames := b.Field(12).(*array.StringBuilder)
 	levels := b.Field(13).(*array.StringBuilder)
+	rawRecords := b.Field(14).(*array.StringBuilder)
 
 	for _, evt := range events {
 		eventIDs.Append(evt.EventID)
@@ -227,6 +229,12 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 			levels.AppendNull()
 		} else {
 			levels.Append(evt.Level)
+		}
+
+		if evt.RawRecord == "" {
+			rawRecords.AppendNull()
+		} else {
+			rawRecords.Append(evt.RawRecord)
 		}
 	}
 

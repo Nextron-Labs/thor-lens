@@ -173,9 +173,13 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	var llmProvider llm.Provider
 	var llmConfig llm.ProviderConfig
 
-	if cfg.Providers.OpenAI.Enabled {
+	switch cfg.DefaultProvider {
+	case "openai":
+		if !cfg.Providers.OpenAI.Enabled {
+			return fmt.Errorf("default LLM provider OpenAI is not enabled")
+		}
 		if cfg.Providers.OpenAI.APIKey == "" {
-			return fmt.Errorf("OpenAI is enabled but no API key is configured")
+			return fmt.Errorf("default LLM provider OpenAI has no API key configured")
 		}
 		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
 			return fmt.Errorf("OpenAI requires explicit cloud approval; rerun with --allow-cloud")
@@ -187,9 +191,12 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			BaseURL: cfg.Providers.OpenAI.BaseURL,
 		}
 		debug("Using OpenAI provider, model: %s", llmConfig.Model)
-	} else if cfg.Providers.Anthropic.Enabled {
+	case "anthropic":
+		if !cfg.Providers.Anthropic.Enabled {
+			return fmt.Errorf("default LLM provider Anthropic is not enabled")
+		}
 		if cfg.Providers.Anthropic.APIKey == "" {
-			return fmt.Errorf("Anthropic is enabled but no API key is configured")
+			return fmt.Errorf("default LLM provider Anthropic has no API key configured")
 		}
 		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
 			return fmt.Errorf("Anthropic requires explicit cloud approval; rerun with --allow-cloud")
@@ -201,9 +208,12 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			BaseURL: cfg.Providers.Anthropic.BaseURL,
 		}
 		debug("Using Anthropic provider, model: %s", llmConfig.Model)
-	} else if cfg.Providers.OpenRouter.Enabled {
+	case "openrouter":
+		if !cfg.Providers.OpenRouter.Enabled {
+			return fmt.Errorf("default LLM provider OpenRouter is not enabled")
+		}
 		if cfg.Providers.OpenRouter.APIKey == "" {
-			return fmt.Errorf("OpenRouter is enabled but no API key is configured")
+			return fmt.Errorf("default LLM provider OpenRouter has no API key configured")
 		}
 		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
 			return fmt.Errorf("OpenRouter requires explicit cloud approval; rerun with --allow-cloud")
@@ -215,10 +225,13 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			BaseURL: cfg.Providers.OpenRouter.BaseURL,
 		}
 		debug("Using OpenRouter provider, model: %s", llmConfig.Model)
-	} else if cfg.Providers.Ollama.Enabled {
+	case "ollama":
+		if !cfg.Providers.Ollama.Enabled {
+			return fmt.Errorf("default LLM provider Ollama is not enabled")
+		}
 		if cfg.Providers.Ollama.Cloud {
 			if cfg.Providers.Ollama.APIKey == "" {
-				return fmt.Errorf("Ollama Cloud is enabled but no API key is configured")
+				return fmt.Errorf("default LLM provider Ollama Cloud has no API key configured")
 			}
 			if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
 				return fmt.Errorf("Ollama Cloud requires explicit cloud approval; rerun with --allow-cloud")
@@ -232,10 +245,10 @@ func runExecute(cmd *cobra.Command, args []string) error {
 			Cloud:   cfg.Providers.Ollama.Cloud,
 		}
 		debug("Using Ollama provider, model: %s", llmConfig.Model)
-	} else if cfg.Providers.Gemini.Enabled {
-		return fmt.Errorf("Gemini provider is not implemented; configure OpenAI, Anthropic, OpenRouter, or Ollama")
-	} else {
-		return fmt.Errorf("no LLM provider configured; configure OpenAI, Anthropic, OpenRouter, or Ollama")
+	case "":
+		return fmt.Errorf("no default LLM provider configured")
+	default:
+		return fmt.Errorf("default LLM provider %q is not supported", cfg.DefaultProvider)
 	}
 
 	// Apply the provider-independent reliability controls after selecting the

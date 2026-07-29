@@ -29,6 +29,7 @@ func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
 	cfg.Providers.Ollama.Enabled = true
 	cfg.Providers.Ollama.Cloud = true
 	cfg.Providers.Ollama.APIKey = "ollama-secret"
+	cfg.DefaultProvider = "openrouter"
 	cfg.LLM = agentconfig.LLMConfig{
 		TimeoutSeconds:          240,
 		RetryAttempts:           4,
@@ -54,6 +55,9 @@ func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
 	if saved.LLM != cfg.LLM {
 		t.Fatalf("saved LLM config = %#v, want %#v", saved.LLM, cfg.LLM)
 	}
+	if saved.DefaultProvider != "openrouter" {
+		t.Fatalf("saved default provider = %q, want openrouter", saved.DefaultProvider)
+	}
 
 	redacted := getAgentConfig(t, handler)
 	if redacted.Providers.OpenAI.APIKey != "" ||
@@ -67,6 +71,9 @@ func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
 	}
 	if redacted.LLM != cfg.LLM {
 		t.Fatalf("GET /agents/config LLM config = %#v, want %#v", redacted.LLM, cfg.LLM)
+	}
+	if redacted.DefaultProvider != "openrouter" {
+		t.Fatalf("GET /agents/config default provider = %q, want openrouter", redacted.DefaultProvider)
 	}
 
 	postAgentConfig(t, handler, redacted)
@@ -142,6 +149,56 @@ func TestAgentConfigSaveRejectsInvalidLLMReliability(t *testing.T) {
 	}
 	if !strings.Contains(res.Body.String(), "structured_output_retries") {
 		t.Fatalf("save invalid config response did not identify the field: %s", res.Body.String())
+	}
+}
+
+func TestAgentConfigSaveRejectsDisabledDefaultProvider(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	handler := &APIHandler{agentService: &AgentService{}}
+	cfg := agentconfig.Config{}
+	agentconfig.ApplyDefaults(&cfg)
+	cfg.Providers.OpenRouter.Enabled = true
+	cfg.DefaultProvider = "ollama"
+
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/agents/config", bytes.NewReader(body))
+	res := httptest.NewRecorder()
+	handler.HandleSaveAgentConfig(res, req)
+
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("save invalid default provider status = %d body=%s, want %d", res.Code, res.Body.String(), http.StatusBadRequest)
+	}
+	if !strings.Contains(res.Body.String(), "default_provider") {
+		t.Fatalf("save invalid default provider response did not identify the field: %s", res.Body.String())
+	}
+}
+
+func TestAgentConfigLoadMigratesLegacyDefaultProvider(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.yaml")
+	legacy := `providers:
+  openrouter:
+    enabled: true
+    model: test-openrouter
+  ollama:
+    enabled: true
+    model: test-ollama
+`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+
+	cfg, err := agentconfig.LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig() legacy error = %v", err)
+	}
+	if cfg.DefaultProvider != "openrouter" {
+		t.Fatalf("legacy default provider = %q, want openrouter", cfg.DefaultProvider)
 	}
 }
 

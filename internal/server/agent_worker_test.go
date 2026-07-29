@@ -115,8 +115,11 @@ func TestAgentWorkerSelectsSupportedProviderExplicitly(t *testing.T) {
 		MaxOutputTokens:         8192,
 	}
 	worker.config.Providers.Ollama.Enabled = true
+	worker.config.DefaultProvider = "ollama"
 	worker.config.Providers.Ollama.BaseURL = "http://localhost:11434"
 	worker.config.Providers.Ollama.Model = "test"
+	worker.config.Providers.OpenAI.Enabled = true
+	worker.config.Providers.OpenAI.APIKey = "unused-openai-key"
 
 	provider, providerConfig, err := worker.getLLMProviderConfig()
 	if err != nil {
@@ -144,6 +147,7 @@ func TestAgentWorkerSelectsSupportedProviderExplicitly(t *testing.T) {
 	worker.config.Providers.Ollama.Enabled = false
 	worker.config.Providers.Ollama.Cloud = false
 	worker.config.Providers.Anthropic.Enabled = true
+	worker.config.DefaultProvider = "anthropic"
 	if _, _, err := worker.getLLMProviderConfig(); err == nil {
 		t.Fatal("getLLMProviderConfig() accepted Anthropic without an API key")
 	}
@@ -161,6 +165,7 @@ func TestAgentWorkerSelectsSupportedProviderExplicitly(t *testing.T) {
 
 	worker.config.Providers.Anthropic.Enabled = false
 	worker.config.Providers.OpenRouter.Enabled = true
+	worker.config.DefaultProvider = "openrouter"
 	worker.config.Providers.OpenRouter.APIKey = "test-key"
 	worker.config.Providers.OpenRouter.Model = "openrouter-test"
 	provider, providerConfig, err = worker.getLLMProviderConfig()

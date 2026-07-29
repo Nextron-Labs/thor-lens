@@ -10,15 +10,15 @@ import (
 
 // Scenario represents a complete investigation scenario
 type Scenario struct {
-	ID          string            `yaml:"id" json:"id"`
-	Name        string            `yaml:"name" json:"name"`
-	Description string            `yaml:"description" json:"description"`
-	Version     string            `yaml:"version" json:"version"`
-	Limits      *ScenarioLimits   `yaml:"limits,omitempty" json:"limits,omitempty"`
-	Goals       []ScenarioGoal    `yaml:"goals,omitempty" json:"goals,omitempty"`
-	Mission     string            `yaml:"mission,omitempty" json:"mission,omitempty"`
+	ID          string             `yaml:"id" json:"id"`
+	Name        string             `yaml:"name" json:"name"`
+	Description string             `yaml:"description" json:"description"`
+	Version     string             `yaml:"version" json:"version"`
+	Limits      *ScenarioLimits    `yaml:"limits,omitempty" json:"limits,omitempty"`
+	Goals       []ScenarioGoal     `yaml:"goals,omitempty" json:"goals,omitempty"`
+	Mission     string             `yaml:"mission,omitempty" json:"mission,omitempty"`
 	Tagging     map[string]TagRule `yaml:"tagging,omitempty" json:"tagging,omitempty"`
-	Steps       []Step            `yaml:"steps,omitempty" json:"steps,omitempty"`
+	Steps       []Step             `yaml:"steps,omitempty" json:"steps,omitempty"`
 }
 
 // ScenarioGoal represents a specific objective to achieve
@@ -32,10 +32,10 @@ type ScenarioGoal struct {
 type ScenarioLimits struct {
 	MaxEventsPerStep     int    `yaml:"max_events_per_step" json:"max_events_per_step"`
 	MaxTotalActions      int    `yaml:"max_total_actions" json:"max_total_actions"`
-	MaxRuntime           string `yaml:"max_runtime,omitempty" json:"max_runtime,omitempty"`       // e.g., "8m", "1h"
+	MaxRuntime           string `yaml:"max_runtime,omitempty" json:"max_runtime,omitempty"` // e.g., "8m", "1h"
 	MaxSteps             int    `yaml:"max_steps,omitempty" json:"max_steps,omitempty"`
 	MaxLLMCalls          int    `yaml:"max_llm_calls,omitempty" json:"max_llm_calls,omitempty"`
-	MaxDepth             int    `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`           // how deep to follow links/references/entities
+	MaxDepth             int    `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`                           // how deep to follow links/references/entities
 	SkipPatternThreshold int    `yaml:"skip_pattern_threshold,omitempty" json:"skip_pattern_threshold,omitempty"` // Skip after N similar findings
 }
 
@@ -64,17 +64,17 @@ type Step struct {
 	Params    map[string]interface{} `yaml:"params,omitempty"`
 	PerEvent  bool                   `yaml:"per_event,omitempty"`
 	Method    string                 `yaml:"method,omitempty"` // llm or deterministic
-	
+
 	// LLM-based decision
 	LLM *LLMStepConfig `yaml:"llm,omitempty"`
-	
+
 	// Deterministic rules
 	Deterministic *DeterministicStepConfig `yaml:"deterministic,omitempty"`
-	
+
 	// Action configuration
-	Actions []ActionRule `yaml:"actions,omitempty"`
-	MaxActions int      `yaml:"max_actions,omitempty"`
-	
+	Actions    []ActionRule `yaml:"actions,omitempty"`
+	MaxActions int          `yaml:"max_actions,omitempty"`
+
 	// Report configuration
 	Format     string `yaml:"format,omitempty"` // markdown or json
 	OutputFile string `yaml:"output_file,omitempty"`
@@ -133,6 +133,11 @@ func LoadScenario(path string) (*Scenario, error) {
 		return nil, fmt.Errorf("failed to read scenario file: %w", err)
 	}
 
+	return ParseScenario(data)
+}
+
+// ParseScenario parses scenario YAML content.
+func ParseScenario(data []byte) (*Scenario, error) {
 	var scenario Scenario
 	if err := yaml.Unmarshal(data, &scenario); err != nil {
 		return nil, fmt.Errorf("failed to parse scenario YAML: %w", err)
@@ -173,11 +178,11 @@ func (s *Scenario) Validate() error {
 	}
 
 	validStepTypes := map[string]bool{
-		"query":      true,
-		"expand":     true,
-		"decide":     true,
-		"act":        true,
-		"report":     true,
+		"query":  true,
+		"expand": true,
+		"decide": true,
+		"act":    true,
+		"report": true,
 	}
 
 	for i, step := range s.Steps {

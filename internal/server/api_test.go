@@ -26,6 +26,7 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 		"bookmarked_by=robot",
 		"tagged_by=human,robot",
 		"object_type_mode=invalid",
+		"selected_event_id=not-an-event-id",
 		"from=not-a-time",
 		"from=2026-01-09T00%3A00%3A00Z&to=2026-01-08T00%3A00%3A00Z",
 	}
@@ -36,6 +37,57 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 			handler.HandleEvents(res, req)
 			if res.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400; body=%s", res.Code, res.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandleEventsReportsWhetherSelectedEventMatchesFilters(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 3})
+	if err != nil || len(result.Events) != 3 {
+		t.Fatalf("get fixture events: result=%#v err=%v", result, err)
+	}
+	selectedEventID := result.Events[1].EventID
+
+	tests := []struct {
+		name      string
+		minScore  int
+		wantMatch bool
+	}{
+		{name: "selected event remains outside current page", minScore: 70, wantMatch: true},
+		{name: "selected event is filtered out", minScore: 90, wantMatch: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			url := fmt.Sprintf(
+				"/api/events?limit=1&min_score=%d&selected_event_id=%s",
+				test.minScore,
+				selectedEventID,
+			)
+			res := httptest.NewRecorder()
+			handler.HandleEvents(res, httptest.NewRequest(http.MethodGet, url, nil))
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+			}
+
+			var response struct {
+				Events               []storage.EventRow `json:"events"`
+				SelectedEventMatches *bool              `json:"selected_event_matches"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if len(response.Events) != 1 {
+				t.Fatalf("events = %#v, want one paged event", response.Events)
+			}
+			if response.SelectedEventMatches == nil || *response.SelectedEventMatches != test.wantMatch {
+				t.Fatalf(
+					"selected_event_matches = %v, want %t",
+					response.SelectedEventMatches,
+					test.wantMatch,
+				)
 			}
 		})
 	}
