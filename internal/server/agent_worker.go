@@ -342,38 +342,44 @@ func (w *AgentWorker) getLLMProviderConfig() (llm.Provider, llm.ProviderConfig, 
 		return "", llm.ProviderConfig{}, fmt.Errorf("LLM configuration is missing")
 	}
 
-	// Prefer OpenAI if configured
-	if w.config.Providers.OpenAI.Enabled {
+	switch w.config.DefaultProvider {
+	case "openai":
+		if !w.config.Providers.OpenAI.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenAI is not enabled")
+		}
 		if w.config.Providers.OpenAI.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("OpenAI is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenAI has no API key configured")
 		}
 		return llm.ProviderOpenAI, w.providerConfig(w.config.Providers.OpenAI), nil
-	}
-
-	if w.config.Providers.Anthropic.Enabled {
+	case "anthropic":
+		if !w.config.Providers.Anthropic.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Anthropic is not enabled")
+		}
 		if w.config.Providers.Anthropic.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("Anthropic is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Anthropic has no API key configured")
 		}
 		return llm.ProviderAnthropic, w.providerConfig(w.config.Providers.Anthropic), nil
-	}
-
-	if w.config.Providers.OpenRouter.Enabled {
+	case "openrouter":
+		if !w.config.Providers.OpenRouter.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenRouter is not enabled")
+		}
 		if w.config.Providers.OpenRouter.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("OpenRouter is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenRouter has no API key configured")
 		}
 		return llm.ProviderOpenRouter, w.providerConfig(w.config.Providers.OpenRouter), nil
-	}
-
-	if w.config.Providers.Ollama.Enabled {
+	case "ollama":
+		if !w.config.Providers.Ollama.Enabled {
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Ollama is not enabled")
+		}
 		if w.config.Providers.Ollama.Cloud && w.config.Providers.Ollama.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("Ollama Cloud is enabled but no API key is configured")
+			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Ollama Cloud has no API key configured")
 		}
 		return llm.ProviderOllama, w.providerConfig(w.config.Providers.Ollama), nil
+	case "":
+		return "", llm.ProviderConfig{}, fmt.Errorf("no default LLM provider is configured")
+	default:
+		return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider %q is not supported", w.config.DefaultProvider)
 	}
-	if w.config.Providers.Gemini.Enabled {
-		return "", llm.ProviderConfig{}, fmt.Errorf("Gemini provider is not implemented; configure OpenAI, Anthropic, OpenRouter, or Ollama")
-	}
-	return "", llm.ProviderConfig{}, fmt.Errorf("no supported LLM provider is enabled")
 }
 
 func (w *AgentWorker) providerConfig(provider config.ProviderConfig) llm.ProviderConfig {

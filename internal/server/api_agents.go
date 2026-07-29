@@ -476,3 +476,54 @@ func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request)
 
 	writeJSON(w, response)
 }
+
+// HandleGetScenario returns the editable YAML source of one scenario.
+func (h *APIHandler) HandleGetScenario(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+	scenarioPath := r.URL.Query().Get("path")
+	if scenarioPath == "" {
+		writeError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	document, err := h.agentService.ReadScenario(scenarioPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, document)
+}
+
+// HandleSaveScenario validates and saves the YAML source of one scenario.
+func (h *APIHandler) HandleSaveScenario(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+	scenarioPath := r.URL.Query().Get("path")
+	if scenarioPath == "" {
+		writeError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	var request struct {
+		Content string `json:"content"`
+	}
+	if err := decodeJSONBody(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+	parsed, err := h.agentService.SaveScenario(scenarioPath, request.Content)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"status":      "ok",
+		"id":          parsed.ID,
+		"name":        parsed.Name,
+		"description": parsed.Description,
+		"version":     parsed.Version,
+	})
+}

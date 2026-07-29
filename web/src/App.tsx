@@ -424,7 +424,7 @@ function App() {
   );
 
   // Right panel: Detail pane (conditionally rendered)
-  const rightPanel = showDetailPanel ? (
+  const rightPanel = showDetailPanel && eventDetail ? (
     <DetailPane
       event={eventDetail}
       tagInputRef={tagInputRef}

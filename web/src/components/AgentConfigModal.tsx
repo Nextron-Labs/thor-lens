@@ -6,6 +6,7 @@ import {
   TextInput,
   Switch,
   NumberInput,
+  Select,
   Group,
   Button,
   Text,
@@ -14,7 +15,7 @@ import {
 } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
 import { getAgentConfig, saveAgentConfig } from '../api/agents';
-import type { AgentConfig, ProviderConfig } from '../api/types';
+import type { AgentConfig, LLMProviderName, ProviderConfig } from '../api/types';
 
 interface AgentConfigModalProps {
   opened: boolean;
@@ -46,6 +47,13 @@ const ollamaLocalBaseUrl = 'http://localhost:11434';
 const ollamaCloudBaseUrl = 'https://ollama.com/api';
 const ollamaLocalModel = 'gemma4:31b';
 const ollamaCloudModel = 'gemma4:cloud';
+const providerLabels: Record<LLMProviderName, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama',
+};
+const supportedProviders = Object.keys(providerLabels) as LLMProviderName[];
 
 function mergeProviderDefaults(provider: ProviderConfig | undefined, defaults: ProviderConfig): ProviderConfig {
   return {
@@ -77,8 +85,23 @@ function normalizeAgentConfig(data: AgentConfig): AgentConfig {
     ? setOllamaCloud(ollama, true)
     : setOllamaCloud(ollama, false);
 
+  const providers = {
+    openai: mergeProviderDefaults(data.providers?.openai, defaultProviders.openai),
+    anthropic: mergeProviderDefaults(data.providers?.anthropic, defaultProviders.anthropic),
+    openrouter: mergeProviderDefaults(data.providers?.openrouter, defaultProviders.openrouter),
+    ollama: normalizedOllama,
+    gemini: { ...mergeProviderDefaults(data.providers?.gemini, defaultProviders.gemini), enabled: false },
+  };
+  const enabledProviders = supportedProviders.filter((provider) => providers[provider].enabled);
+  const configuredDefault = data.default_provider;
+  const defaultProvider: AgentConfig['default_provider'] =
+    configuredDefault !== '' && enabledProviders.includes(configuredDefault)
+    ? configuredDefault
+    : enabledProviders[0] || '';
+
   return {
     ...data,
+    default_provider: defaultProvider,
     llm: {
       timeout_seconds: data.llm?.timeout_seconds || defaultLLMConfig.timeout_seconds,
       retry_attempts: data.llm?.retry_attempts || defaultLLMConfig.retry_attempts,
@@ -86,13 +109,7 @@ function normalizeAgentConfig(data: AgentConfig): AgentConfig {
         data.llm?.structured_output_retries || defaultLLMConfig.structured_output_retries,
       max_output_tokens: data.llm?.max_output_tokens || defaultLLMConfig.max_output_tokens,
     },
-    providers: {
-      openai: mergeProviderDefaults(data.providers?.openai, defaultProviders.openai),
-      anthropic: mergeProviderDefaults(data.providers?.anthropic, defaultProviders.anthropic),
-      openrouter: mergeProviderDefaults(data.providers?.openrouter, defaultProviders.openrouter),
-      ollama: normalizedOllama,
-      gemini: { ...mergeProviderDefaults(data.providers?.gemini, defaultProviders.gemini), enabled: false },
-    },
+    providers,
   };
 }
 
@@ -119,6 +136,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       setError(err instanceof Error ? err.message : 'Failed to load configuration');
       // If config fails to load, create a default config
       setConfig({
+        default_provider: '',
         providers: defaultProviders,
         llm: defaultLLMConfig,
         default_limits: {
@@ -145,6 +163,16 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
 
   const handleSave = async () => {
     if (!config) return;
+    const enabledProviders = supportedProviders.filter(
+      (provider) => config.providers[provider].enabled
+    );
+    if (
+      enabledProviders.length > 0 &&
+      (!config.default_provider || !enabledProviders.includes(config.default_provider))
+    ) {
+      setError('Select an enabled default LLM provider before saving.');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -177,6 +205,25 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     );
   }
 
+  const enabledProviderOptions = supportedProviders
+    .filter((provider) => config.providers[provider].enabled)
+    .map((provider) => ({ value: provider, label: providerLabels[provider] }));
+
+  const setProviderEnabled = (provider: LLMProviderName, enabled: boolean) => {
+    setConfig((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        default_provider:
+          !enabled && current.default_provider === provider ? '' : current.default_provider,
+        providers: {
+          ...current.providers,
+          [provider]: { ...current.providers[provider], enabled },
+        },
+      };
+    });
+  };
+
   return (
     <Modal
       opened={opened}
@@ -199,6 +246,28 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
 
         <Tabs.Panel value="providers" px="md" pb="md">
           <Stack gap="sm" mt="sm">
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-6)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Select
+                label="Default LLM provider"
+                description="New agent jobs use this provider."
+                placeholder={
+                  enabledProviderOptions.length === 0
+                    ? 'Enable a provider first'
+                    : 'Select the default provider'
+                }
+                data={enabledProviderOptions}
+                value={config.default_provider || null}
+                onChange={(value) =>
+                  setConfig({
+                    ...config,
+                    default_provider: (value || '') as AgentConfig['default_provider'],
+                  })
+                }
+                disabled={enabledProviderOptions.length === 0}
+                allowDeselect={false}
+              />
+            </Box>
+
             {/* OpenAI */}
             <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
               <Text fw={600} mb="xs" size="sm">OpenAI</Text>
@@ -206,15 +275,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <Switch
                   label="Enable OpenAI"
                   checked={config.providers.openai.enabled}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        openai: { ...config.providers.openai, enabled: e.currentTarget.checked },
-                      },
-                    })
-                  }
+                  onChange={(e) => setProviderEnabled('openai', e.currentTarget.checked)}
                 />
                 <TextInput
                   label="API Key"
@@ -254,15 +315,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <Switch
                   label="Enable Anthropic"
                   checked={config.providers.anthropic.enabled}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        anthropic: { ...config.providers.anthropic, enabled: e.currentTarget.checked },
-                      },
-                    })
-                  }
+                  onChange={(e) => setProviderEnabled('anthropic', e.currentTarget.checked)}
                 />
                 <TextInput
                   label="API Key"
@@ -316,15 +369,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <Switch
                   label="Enable OpenRouter"
                   checked={config.providers.openrouter.enabled}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        openrouter: { ...config.providers.openrouter, enabled: e.currentTarget.checked },
-                      },
-                    })
-                  }
+                  onChange={(e) => setProviderEnabled('openrouter', e.currentTarget.checked)}
                 />
                 <TextInput
                   label="API Key"
@@ -377,15 +422,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <Switch
                   label="Enable Ollama"
                   checked={config.providers.ollama.enabled}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        ollama: { ...config.providers.ollama, enabled: e.currentTarget.checked },
-                      },
-                    })
-                  }
+                  onChange={(e) => setProviderEnabled('ollama', e.currentTarget.checked)}
                 />
                 <Switch
                   label="Use Ollama Cloud"
