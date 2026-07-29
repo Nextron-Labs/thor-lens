@@ -110,6 +110,13 @@ export function useAppState() {
   const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
   const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
   const eventListRequestId = useRef(0);
+  const selectedEventRef = useRef<EventSummary | null>(null);
+
+  const clearSelectedEvent = useCallback(() => {
+    selectedEventRef.current = null;
+    setSelectedEvent(null);
+    setEventDetail(null);
+  }, []);
 
   const setBrushSelection = useCallback((selection: BrushSelection | null) => {
     setBrushSelectionState(selection);
@@ -279,6 +286,8 @@ export function useAppState() {
     const fromDate = brushSelection?.from || filters.from || undefined;
     const toDate = brushSelection?.to || filters.to || undefined;
     const includeUntimed = !fromDate && !toDate;
+    const selectedEventForFilter = selectedEventRef.current;
+    const selectedEventId = selectedEventForFilter?.event_id;
     
     const requestId = eventListRequestId.current + 1;
     eventListRequestId.current = requestId;
@@ -304,15 +313,30 @@ export function useAppState() {
         commentedBy: filters.commentedBy,
         minScore: filters.minScore > 0 ? filters.minScore : undefined,
         hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
+        selectedEventId,
         limit: PAGE_SIZE,
         offset: 0,
       });
       if (requestId !== eventListRequestId.current) return;
       const newEvents = data.events || [];
-      setEvents(newEvents);
+      const selectedEventIsCurrent =
+        selectedEventForFilter &&
+        selectedEventRef.current?.event_id === selectedEventId;
+      const selectedEventNeedsPinning =
+        selectedEventIsCurrent &&
+        data.selected_event_matches === true &&
+        !newEvents.some((event) => event.event_id === selectedEventId);
+      setEvents(selectedEventNeedsPinning ? [selectedEventForFilter, ...newEvents] : newEvents);
       setHiddenEventsCount(data.hidden_by_time_range || 0);
       setHasMore(newEvents.length >= PAGE_SIZE);
       setCurrentOffset(newEvents.length);
+      if (
+        selectedEventId &&
+        data.selected_event_matches === false &&
+        selectedEventRef.current?.event_id === selectedEventId
+      ) {
+        clearSelectedEvent();
+      }
     } catch (err) {
       if (requestId !== eventListRequestId.current) return;
       console.error('Failed to load events:', err);
@@ -325,7 +349,7 @@ export function useAppState() {
         setLoading(false);
       }
     }
-  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate]);
+  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, clearSelectedEvent]);
 
   // Load more events (infinite scroll) - uses brushSelection if set
   const loadMoreEvents = useCallback(async () => {
@@ -361,7 +385,11 @@ export function useAppState() {
         offset: currentOffset,
       });
       const newEvents = data.events || [];
-      setEvents(prev => [...prev, ...newEvents]);
+      setEvents(prev => {
+        const loadedEventIDs = new Set(prev.map((event) => event.event_id));
+        const uniqueNewEvents = newEvents.filter((event) => !loadedEventIDs.has(event.event_id));
+        return [...prev, ...uniqueNewEvents];
+      });
       setHasMore(newEvents.length >= PAGE_SIZE);
       setCurrentOffset(prev => prev + newEvents.length);
     } catch (err) {
@@ -384,6 +412,7 @@ export function useAppState() {
 
   // Select an event
   const selectEvent = useCallback((event: EventSummary) => {
+    selectedEventRef.current = event;
     setSelectedEvent(event);
     loadEventDetail(event.event_id);
     setShowDetailPanel(true); // Auto-show detail pane when selecting an event
@@ -457,13 +486,6 @@ export function useAppState() {
     loadFilteredCounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventFilterKey]);
-
-  useEffect(() => {
-    if (!selectedEvent) return;
-    if (events.some((event) => event.event_id === selectedEvent.event_id)) return;
-    setSelectedEvent(null);
-    setEventDetail(null);
-  }, [events, selectedEvent]);
 
   // Tag operations
   const addTag = useCallback(async (tag: string) => {

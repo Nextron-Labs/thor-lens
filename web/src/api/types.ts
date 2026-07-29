@@ -87,6 +87,7 @@ export interface EventsResponse {
   events: EventSummary[];
   total: number;
   hidden_by_time_range: number;
+  selected_event_matches?: boolean;
 }
 
 // Filtered counts response
@@ -117,6 +118,7 @@ export interface EventsFilter {
   exclusionPatterns?: string[];
   hostname?: string;
   hostnames?: string[];
+  selectedEventId?: string;
   limit?: number;
   offset?: number;
 }
