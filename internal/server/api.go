@@ -289,6 +289,7 @@ func (h *APIHandler) HandleBucketsByScore(w http.ResponseWriter, r *http.Request
 func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	from := r.URL.Query().Get("from")
 	to := r.URL.Query().Get("to")
+	selectedEventID := r.URL.Query().Get("selected_event_id")
 	objectType := r.URL.Query().Get("object_type")
 	objectTypesStr := r.URL.Query().Get("object_types")
 	objectTypeMode := r.URL.Query().Get("object_type_mode")
@@ -313,6 +314,10 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if hostname != "" && hostnamesStr != "" {
 		writeError(w, http.StatusBadRequest, "hostname and hostnames cannot be combined")
+		return
+	}
+	if selectedEventID != "" && !apiEventIDPattern.MatchString(selectedEventID) {
+		writeError(w, http.StatusBadRequest, "invalid selected event ID")
 		return
 	}
 	if err := validateRangeQuery("from", from, "to", to); err != nil {
@@ -510,10 +515,11 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 
 	// If we need to filter by event IDs but have none, return empty result
 	if needsEventIDFilter && len(eventIDFilter) == 0 {
-		writeJSON(w, &storage.EventsResult{
+		result := &storage.EventsResult{
 			Events:            []storage.EventRow{},
 			HiddenByTimeRange: 0,
-		})
+		}
+		writeEventsResponse(w, result, selectedEventID, false)
 		return
 	}
 
@@ -525,7 +531,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.query.GetEvents(storage.EventsFilter{
+	eventsFilter := storage.EventsFilter{
 		From:              from,
 		To:                to,
 		MinDate:           minDate,
@@ -544,7 +550,8 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		Hostnames:         hostnames,
 		Limit:             limit,
 		Offset:            offset,
-	})
+	}
+	result, err := h.query.GetEvents(eventsFilter)
 	if err != nil {
 		log.Error().Err(err).Msg("Event search failed")
 		writeError(w, http.StatusInternalServerError, "Event search failed")
@@ -574,7 +581,46 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		result.Events[i].CommentCount = annotations.CommentCount
 	}
 
-	writeJSON(w, result)
+	selectedEventMatches := false
+	if selectedEventID != "" {
+		selectedFilter := eventsFilter
+		selectedFilter.EventIDs = []string{selectedEventID}
+		if needsEventIDFilter {
+			selectedFilter.EventIDs = intersectSlices(eventIDFilter, selectedFilter.EventIDs)
+		}
+		selectedFilter.Limit = 1
+		selectedFilter.Offset = 0
+
+		if len(selectedFilter.EventIDs) > 0 {
+			selectedResult, err := h.query.GetEvents(selectedFilter)
+			if err != nil {
+				log.Error().Err(err).Msg("Selected event filter check failed")
+				writeError(w, http.StatusInternalServerError, "Selected event filter check failed")
+				return
+			}
+			selectedEventMatches = len(selectedResult.Events) == 1
+		}
+	}
+
+	writeEventsResponse(w, result, selectedEventID, selectedEventMatches)
+}
+
+func writeEventsResponse(
+	w http.ResponseWriter,
+	result *storage.EventsResult,
+	selectedEventID string,
+	selectedEventMatches bool,
+) {
+	response := struct {
+		*storage.EventsResult
+		SelectedEventMatches *bool `json:"selected_event_matches,omitempty"`
+	}{
+		EventsResult: result,
+	}
+	if selectedEventID != "" {
+		response.SelectedEventMatches = &selectedEventMatches
+	}
+	writeJSON(w, &response)
 }
 
 // intersectSlices returns elements that exist in both slices

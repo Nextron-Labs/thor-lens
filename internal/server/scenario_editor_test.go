@@ -1,0 +1,89 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const editableScenarioYAML = `version: "1"
+id: editable
+name: Editable scenario
+description: Original
+mission: |
+  Review the case.
+`
+
+func TestScenarioEditorReadsAndAtomicallySavesValidYAML(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "editable.yaml")
+	if err := os.WriteFile(path, []byte(editableScenarioYAML), 0640); err != nil {
+		t.Fatalf("write scenario: %v", err)
+	}
+	handler := &APIHandler{agentService: &AgentService{scenarioDir: root}}
+
+	getRequest := httptest.NewRequest(http.MethodGet, "/api/agents/scenarios/content?path="+path, nil)
+	getResponse := httptest.NewRecorder()
+	handler.HandleGetScenario(getResponse, getRequest)
+	if getResponse.Code != http.StatusOK {
+		t.Fatalf("get scenario status = %d body=%s", getResponse.Code, getResponse.Body.String())
+	}
+	var document ScenarioDocument
+	if err := json.Unmarshal(getResponse.Body.Bytes(), &document); err != nil {
+		t.Fatalf("decode scenario: %v", err)
+	}
+	if document.Content != editableScenarioYAML {
+		t.Fatalf("scenario content changed during read")
+	}
+
+	updated := strings.Replace(editableScenarioYAML, "description: Original", "description: Updated", 1)
+	body, err := json.Marshal(map[string]string{"content": updated})
+	if err != nil {
+		t.Fatalf("marshal update: %v", err)
+	}
+	putRequest := httptest.NewRequest(http.MethodPut, "/api/agents/scenarios/content?path="+path, bytes.NewReader(body))
+	putResponse := httptest.NewRecorder()
+	handler.HandleSaveScenario(putResponse, putRequest)
+	if putResponse.Code != http.StatusOK {
+		t.Fatalf("save scenario status = %d body=%s", putResponse.Code, putResponse.Body.String())
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read saved scenario: %v", err)
+	}
+	if string(saved) != updated {
+		t.Fatalf("saved scenario = %q, want %q", string(saved), updated)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat saved scenario: %v", err)
+	}
+	if info.Mode().Perm() != 0640 {
+		t.Fatalf("saved scenario permissions = %o, want 640", info.Mode().Perm())
+	}
+}
+
+func TestScenarioEditorRejectsInvalidYAMLWithoutChangingFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "editable.yaml")
+	if err := os.WriteFile(path, []byte(editableScenarioYAML), 0644); err != nil {
+		t.Fatalf("write scenario: %v", err)
+	}
+	service := &AgentService{scenarioDir: root}
+
+	if _, err := service.SaveScenario(path, "name: missing id and mission\n"); err == nil {
+		t.Fatal("SaveScenario() accepted an invalid scenario")
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read scenario after rejected save: %v", err)
+	}
+	if string(saved) != editableScenarioYAML {
+		t.Fatal("invalid save changed the scenario file")
+	}
+}

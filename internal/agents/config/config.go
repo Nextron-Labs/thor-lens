@@ -29,11 +29,12 @@ const (
 
 // Config represents the agent configuration
 type Config struct {
-	Providers     ProvidersConfig     `yaml:"providers" json:"providers"`
-	LLM           LLMConfig           `yaml:"llm" json:"llm"`
-	DefaultLimits DefaultLimitsConfig `yaml:"default_limits" json:"default_limits"`
-	Safety        SafetyConfig        `yaml:"safety" json:"safety"`
-	MCP           MCPConfig           `yaml:"mcp" json:"mcp"`
+	Providers       ProvidersConfig     `yaml:"providers" json:"providers"`
+	DefaultProvider string              `yaml:"default_provider,omitempty" json:"default_provider"`
+	LLM             LLMConfig           `yaml:"llm" json:"llm"`
+	DefaultLimits   DefaultLimitsConfig `yaml:"default_limits" json:"default_limits"`
+	Safety          SafetyConfig        `yaml:"safety" json:"safety"`
+	MCP             MCPConfig           `yaml:"mcp" json:"mcp"`
 }
 
 // LLMConfig controls request reliability for every configured provider.
@@ -109,6 +110,7 @@ func LoadConfig(path string) (*Config, error) {
 
 	// Apply defaults
 	applyDefaults(&config)
+	applyLegacyDefaultProvider(&config)
 	if err := Validate(&config); err != nil {
 		return nil, fmt.Errorf("invalid agent config: %w", err)
 	}
@@ -160,8 +162,74 @@ func Validate(config *Config) error {
 	if value := config.LLM.MaxOutputTokens; value < 1 || value > MaxLLMOutputTokens {
 		return fmt.Errorf("llm.max_output_tokens must be between 1 and %d", MaxLLMOutputTokens)
 	}
+	if config.DefaultProvider == "" {
+		if hasEnabledProvider(config) {
+			return fmt.Errorf("default_provider is required when an LLM provider is enabled")
+		}
+	} else {
+		if !IsSupportedProvider(config.DefaultProvider) {
+			return fmt.Errorf("default_provider %q is not supported", config.DefaultProvider)
+		}
+		if !ProviderEnabled(config, config.DefaultProvider) {
+			return fmt.Errorf("default_provider %q is not enabled", config.DefaultProvider)
+		}
+	}
 
 	return nil
+}
+
+var supportedProviderOrder = []string{"openai", "anthropic", "openrouter", "ollama"}
+
+// IsSupportedProvider reports whether the agent runtime implements a provider.
+func IsSupportedProvider(name string) bool {
+	for _, provider := range supportedProviderOrder {
+		if name == provider {
+			return true
+		}
+	}
+	return false
+}
+
+// ProviderEnabled reports whether a named provider is enabled.
+func ProviderEnabled(config *Config, name string) bool {
+	if config == nil {
+		return false
+	}
+	switch name {
+	case "openai":
+		return config.Providers.OpenAI.Enabled
+	case "anthropic":
+		return config.Providers.Anthropic.Enabled
+	case "openrouter":
+		return config.Providers.OpenRouter.Enabled
+	case "ollama":
+		return config.Providers.Ollama.Enabled
+	default:
+		return false
+	}
+}
+
+func hasEnabledProvider(config *Config) bool {
+	for _, provider := range supportedProviderOrder {
+		if ProviderEnabled(config, provider) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyLegacyDefaultProvider migrates configurations written before
+// default_provider existed while preserving their former provider priority.
+func applyLegacyDefaultProvider(config *Config) {
+	if config.DefaultProvider != "" {
+		return
+	}
+	for _, provider := range supportedProviderOrder {
+		if ProviderEnabled(config, provider) {
+			config.DefaultProvider = provider
+			return
+		}
+	}
 }
 
 // applyDefaults sets default values for configuration

@@ -610,6 +610,7 @@ func fallbackEvent(caseName string, work lineWork, diagnostic *lineDiagnostic) t
 		RawObject:     work.line,
 		RawReasons:    string(reasons),
 		RawReferences: "",
+		RawRecord:     work.line,
 		Level:         "ImportWarning",
 	}
 }
@@ -732,6 +733,7 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 			RawObject:     rawObject,
 			RawReasons:    rawReasons,
 			RawReferences: rawReferences,
+			RawRecord:     line,
 			Score:         score,
 		}}, diagnostic, nil
 	}
@@ -758,6 +760,7 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 			RawObject:     rawObject,
 			RawReasons:    rawReasons,
 			RawReferences: rawReferences,
+			RawRecord:     line,
 			Score:         score,
 		})
 	}

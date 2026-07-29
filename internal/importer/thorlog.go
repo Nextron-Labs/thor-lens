@@ -165,6 +165,7 @@ func processThorLogLineDetailed(caseName, line string) ([]timeline.Event, *lineD
 		RawObject:     rawObject,
 		RawReasons:    rawReasons,
 		RawReferences: "",
+		RawRecord:     line,
 		Score:         tl.Score,
 		Hostname:      hostname,
 		Level:         level,

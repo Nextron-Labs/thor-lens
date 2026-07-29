@@ -13,6 +13,7 @@ import { IconPlayerPlay, IconSettings, IconRefresh } from '@tabler/icons-react';
 import { AgentRunCard } from './AgentRunCard';
 import { AgentConfigModal } from './AgentConfigModal';
 import { AgentTaskModal } from './AgentTaskModal';
+import { ScenarioManager } from './ScenarioManager';
 import { listAgentRuns, getAgentRun } from '../api/agents';
 import type { AgentRun } from '../api/types';
 
@@ -167,6 +168,9 @@ export function AgentManagementPage() {
               <Tabs.Tab value="all">
                 All
               </Tabs.Tab>
+              <Tabs.Tab value="scenarios">
+                Scenarios
+              </Tabs.Tab>
             </Tabs.List>
           </Box>
 
@@ -243,6 +247,10 @@ export function AgentManagementPage() {
                 </SimpleGrid>
               )}
             </ScrollArea>
+          </Tabs.Panel>
+
+          <Tabs.Panel value="scenarios">
+            <ScenarioManager />
           </Tabs.Panel>
         </Tabs>
       </Box>

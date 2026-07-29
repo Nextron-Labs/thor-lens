@@ -54,6 +54,7 @@ export interface EventDetail extends EventSummary {
   raw_object: string;
   raw_reasons: string;
   raw_references: string;
+  raw_record?: string;
   comments?: Comment[];
 }
 
@@ -87,6 +88,7 @@ export interface EventsResponse {
   events: EventSummary[];
   total: number;
   hidden_by_time_range: number;
+  selected_event_matches?: boolean;
 }
 
 // Filtered counts response
@@ -117,6 +119,7 @@ export interface EventsFilter {
   exclusionPatterns?: string[];
   hostname?: string;
   hostnames?: string[];
+  selectedEventId?: string;
   limit?: number;
   offset?: number;
 }
@@ -167,6 +170,7 @@ export interface AgentStats {
 }
 
 export interface AgentConfig {
+  default_provider: LLMProviderName | '';
   providers: {
     openai: ProviderConfig;
     anthropic: ProviderConfig;
@@ -178,6 +182,8 @@ export interface AgentConfig {
   default_limits: DefaultLimitsConfig;
   safety: SafetyConfig;
 }
+
+export type LLMProviderName = 'openai' | 'anthropic' | 'openrouter' | 'ollama';
 
 export interface LLMConfig {
   timeout_seconds: number;
@@ -227,4 +233,9 @@ export interface ScenariosResponse {
   directory: string;
   count: number;
   errors?: string[]; // Validation and loading errors
+}
+
+export interface ScenarioDocument {
+  path: string;
+  content: string;
 }

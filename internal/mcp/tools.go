@@ -135,6 +135,7 @@ type EventDetailResponse struct {
 	RawObject     string            `json:"raw_object,omitempty"`
 	RawReasons    string            `json:"raw_reasons,omitempty"`
 	RawReferences string            `json:"raw_references,omitempty"`
+	RawRecord     string            `json:"raw_record,omitempty"`
 	Comments      []storage.Comment `json:"comments,omitempty"`
 }
 
@@ -196,6 +197,7 @@ func toEventDetailResponse(row *storage.EventRow) EventDetailResponse {
 		RawObject:     row.RawObject,
 		RawReasons:    row.RawReasons,
 		RawReferences: row.RawReferences,
+		RawRecord:     row.RawRecord,
 		Comments:      row.Comments,
 	}
 }

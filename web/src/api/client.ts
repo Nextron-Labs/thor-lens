@@ -124,6 +124,7 @@ export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
   if (filter.minScore && filter.minScore > 0) params.set('min_score', String(filter.minScore));
   if (filter.hostname) params.set('hostname', filter.hostname);
   if (filter.hostnames?.length) params.set('hostnames', filter.hostnames.join(','));
+  if (filter.selectedEventId) params.set('selected_event_id', filter.selectedEventId);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`);

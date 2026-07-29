@@ -25,6 +25,7 @@ type EventRow struct {
 	RawObject     string    `json:"raw_object,omitempty"`
 	RawReasons    string    `json:"raw_reasons,omitempty"`
 	RawReferences string    `json:"raw_references,omitempty"`
+	RawRecord     string    `json:"raw_record,omitempty"`
 	Score         float64   `json:"score"`
 	Hostname      string    `json:"hostname,omitempty"`
 	Level         string    `json:"level,omitempty"`
@@ -155,14 +156,18 @@ func (e *DuckDBEngine) createView() error {
 	if columns["level"] {
 		levelExpr = "COALESCE(level, '') AS level"
 	}
+	rawRecordExpr := "CAST('' AS VARCHAR) AS raw_record"
+	if columns["raw_record"] {
+		rawRecordExpr = "COALESCE(raw_record, '') AS raw_record"
+	}
 
 	query = fmt.Sprintf(`
 		CREATE OR REPLACE VIEW events AS
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
 		       title, entity, raw_object, raw_reasons, raw_references,
-		       %s, %s, %s
+		       %s, %s, %s, %s
 		FROM raw_events
-	`, scoreExpr, hostnameExpr, levelExpr)
+	`, rawRecordExpr, scoreExpr, hostnameExpr, levelExpr)
 
 	_, err = e.db.Exec(query)
 	return err
@@ -1161,7 +1166,7 @@ func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
 func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	query := `
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-		       title, entity, raw_object, raw_reasons, raw_references,
+		       title, entity, raw_object, raw_reasons, raw_references, raw_record,
 		       score, hostname, level
 		FROM events
 		WHERE event_id = $1
@@ -1169,7 +1174,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	`
 
 	var evt EventRow
-	var rawReasons, rawReferences sql.NullString
+	var rawReasons, rawReferences, rawRecord sql.NullString
 
 	err := e.db.QueryRow(query, eventID).Scan(
 		&evt.EventID,
@@ -1183,6 +1188,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 		&evt.RawObject,
 		&rawReasons,
 		&rawReferences,
+		&rawRecord,
 		&evt.Score,
 		&evt.Hostname,
 		&evt.Level,
@@ -1196,6 +1202,9 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	}
 	if rawReferences.Valid {
 		evt.RawReferences = rawReferences.String
+	}
+	if rawRecord.Valid {
+		evt.RawRecord = rawRecord.String
 	}
 	evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, evt.RawObject)
 
