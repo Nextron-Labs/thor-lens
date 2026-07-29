@@ -165,14 +165,14 @@ export function FiltersPanel({
             <Collapse in={typesExpanded}>
               <Group justify="space-between" align="center" mb="xs">
                 <Text size="xs" c="dimmed" fw={600}>
-                  Mode
+                  Filter
                 </Text>
                 <SegmentedControl
                   value={filters.objectTypeMode}
                   onChange={(value) => onFiltersChange({ ...filters, objectTypeMode: value as 'include' | 'exclude' })}
                   data={[
                     { label: 'Include', value: 'include' },
-                    { label: 'Filter', value: 'exclude' },
+                    { label: 'Exclude', value: 'exclude' },
                   ]}
                   size="xs"
                   color="forensicBlue"
@@ -241,14 +241,14 @@ export function FiltersPanel({
               <Collapse in={timeKindsExpanded}>
               <Group justify="space-between" align="center" mb="xs">
                 <Text size="xs" c="dimmed" fw={600}>
-                  Mode
+                  Filter
                 </Text>
                 <SegmentedControl
                   value={filters.timeKindMode}
                   onChange={(value) => onFiltersChange({ ...filters, timeKindMode: value as 'include' | 'exclude' })}
                   data={[
                     { label: 'Include', value: 'include' },
-                    { label: 'Filter', value: 'exclude' },
+                    { label: 'Exclude', value: 'exclude' },
                   ]}
                   size="xs"
                   color="forensicBlue"

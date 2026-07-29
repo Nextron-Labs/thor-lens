@@ -7,6 +7,25 @@ export type EventTimeState = 'timed' | 'untimed' | 'invalid';
 // Older case files may contain Go's zero time or the Windows FILETIME epoch.
 // Neither value is usable as forensic timeline evidence.
 const LATEST_SENTINEL_YEAR = 1601;
+const TIME_ZONE_SUFFIX = /(?:Z|[+-]\d{2}:?\d{2})$/;
+
+function parseAsUtc(value: string): Date {
+  const normalized = value.trim().replace(' ', 'T');
+  return new Date(TIME_ZONE_SUFFIX.test(normalized) ? normalized : `${normalized}Z`);
+}
+
+export function formatUtcDateTime(value: string, includeSeconds = true): string {
+  const date = parseAsUtc(value);
+  if (Number.isNaN(date.getTime())) return value;
+
+  const length = includeSeconds ? 19 : 16;
+  return `${date.toISOString().slice(0, length).replace('T', ' ')} UTC`;
+}
+
+export function formatUtcDate(value: string): string {
+  const date = parseAsUtc(value);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 10);
+}
 
 export function getEventTimeState(event: EventTimeFields): EventTimeState {
   if (event.time_kind === 'UNTIMED' || event.ts_precision === 'none') {
@@ -15,7 +34,7 @@ export function getEventTimeState(event: EventTimeFields): EventTimeState {
 
   if (!event.ts) return 'invalid';
 
-  const timestamp = new Date(event.ts);
+  const timestamp = parseAsUtc(event.ts);
   if (Number.isNaN(timestamp.getTime()) || timestamp.getUTCFullYear() <= LATEST_SENTINEL_YEAR) {
     return 'invalid';
   }
@@ -28,6 +47,6 @@ export function formatEventTime(event: EventTimeFields, compact = false): string
   if (state === 'untimed') return 'Untimed';
   if (state === 'invalid') return 'Invalid time';
 
-  if (!compact) return event.ts;
-  return new Date(event.ts).toISOString().slice(0, 19).replace('T', ' ');
+  if (!compact) return parseAsUtc(event.ts).toISOString();
+  return formatUtcDateTime(event.ts).replace(' UTC', '');
 }

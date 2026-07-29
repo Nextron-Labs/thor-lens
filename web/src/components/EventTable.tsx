@@ -7,11 +7,13 @@ import { getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
 import { ActiveFilterSummary } from './ActiveFilterSummary';
 
+const MIN_COLUMN_WIDTH = 50;
+
 // Available columns with default widths - adjusted for better fit
 const ALL_COLUMNS = [
-  { id: 'score', label: 'Score', defaultVisible: true, defaultWidth: 36 },
+  { id: 'score', label: 'Score', defaultVisible: true, defaultWidth: MIN_COLUMN_WIDTH },
   { id: 'level', label: 'Level', defaultVisible: false, defaultWidth: 55 },
-  { id: 'time', label: 'Time', defaultVisible: true, defaultWidth: 115 },
+  { id: 'time', label: 'Time (UTC)', defaultVisible: true, defaultWidth: 115 },
   { id: 'hostname', label: 'Host', defaultVisible: false, defaultWidth: 110 },
   { id: 'type', label: 'Type', defaultVisible: true, defaultWidth: 90 },
   { id: 'time_kind', label: 'Time Kind', defaultVisible: true, defaultWidth: 65 },
@@ -91,7 +93,7 @@ export function EventTable({
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const delta = moveEvent.clientX - startX;
-      const newWidth = Math.max(50, startWidth + delta);
+      const newWidth = Math.max(MIN_COLUMN_WIDTH, startWidth + delta);
       setColumnWidths(prev => ({ ...prev, [columnId]: newWidth }));
     };
 
