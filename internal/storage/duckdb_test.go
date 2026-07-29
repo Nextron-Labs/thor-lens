@@ -27,7 +27,7 @@ func TestLegacyParquetSchemaCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSchema() error = %v", err)
 	}
-	for _, name := range []string{"score", "hostname", "level"} {
+	for _, name := range []string{"score", "hostname", "level", "raw_record"} {
 		if !hasColumn(columns, name) {
 			t.Fatalf("normalized schema missing %q column: %#v", name, columns)
 		}
@@ -49,6 +49,13 @@ func TestLegacyParquetSchemaCompatibility(t *testing.T) {
 	}
 	if evt.Level != "" {
 		t.Fatalf("legacy event Level = %q, want empty string", evt.Level)
+	}
+	detail, err := engine.GetEventDetail(evt.EventID)
+	if err != nil {
+		t.Fatalf("GetEventDetail() legacy error = %v", err)
+	}
+	if detail.RawRecord != "" {
+		t.Fatalf("legacy event RawRecord = %q, want empty string", detail.RawRecord)
 	}
 
 	hostnames, err := engine.GetHostnameCounts()
@@ -161,6 +168,7 @@ func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
 			ObjectType:  "process handle",
 			Title:       "handle: Key",
 			RawObject:   `{"type":"process handle","name":"\\REGISTRY\\MACHINE\\SOFTWARE","handle":364,"handle_type":"Key"}`,
+			RawRecord:   `{"id":"handle-object","object":{"type":"process handle"}}`,
 		},
 		{
 			EventID:     "connection-event",
@@ -220,6 +228,9 @@ func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
 	}
 	if detail.RawObject == "" {
 		t.Fatal("detail did not include raw object")
+	}
+	if detail.RawRecord != events[1].RawRecord {
+		t.Fatalf("detail RawRecord = %q, want %q", detail.RawRecord, events[1].RawRecord)
 	}
 }
 

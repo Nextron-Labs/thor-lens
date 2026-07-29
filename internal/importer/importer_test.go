@@ -144,6 +144,9 @@ func TestProcessAuditTrailLine(t *testing.T) {
 	if evt.Score != 80 {
 		t.Fatalf("Score = %d, want 80", evt.Score)
 	}
+	if evt.RawRecord != auditTrailLine {
+		t.Fatalf("RawRecord did not preserve the complete audit trail line")
+	}
 }
 
 func TestProcessAuditTrailLineFallsBackToObjectTimestamps(t *testing.T) {
@@ -277,6 +280,9 @@ func TestProcessV3ThorFindingLine(t *testing.T) {
 	}
 	if evt.RawObject != `{"type":"file","path":"C:\\Temp\\evil.exe"}` {
 		t.Fatalf("RawObject = %q, want v3 subject JSON", evt.RawObject)
+	}
+	if evt.RawRecord != v3ThorFindingLine {
+		t.Fatalf("RawRecord did not preserve the complete THOR v3 line")
 	}
 }
 

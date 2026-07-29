@@ -21,6 +21,7 @@ type Event struct {
 	RawObject     string    `json:"raw_object,omitempty"`
 	RawReasons    string    `json:"raw_reasons,omitempty"`
 	RawReferences string    `json:"raw_references,omitempty"`
+	RawRecord     string    `json:"raw_record,omitempty"`
 	MatchTypes    []string  `json:"match_types,omitempty"`
 	Direct        bool      `json:"direct,omitempty"`
 }

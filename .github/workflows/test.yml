@@ -29,7 +29,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Run Go tests
-        run: go test ./internal/...
+        run: go test ./...
 
   frontend-lint:
     name: Frontend lint
