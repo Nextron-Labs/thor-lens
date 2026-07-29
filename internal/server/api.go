@@ -71,12 +71,8 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get object type counts from DuckDB for accuracy
-	counts, err := h.query.GetObjectTypeCounts()
-	if err != nil {
-		log.Warn().Err(err).Msg("Failed to get object type counts from DuckDB")
-		counts = h.meta.ObjectTypeCounts
-	}
+	// Imported case metadata already contains exact immutable object counts.
+	counts := h.meta.ObjectTypeCounts
 
 	response := map[string]interface{}{
 		"case_name":          h.meta.CaseName,
@@ -207,7 +203,7 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	result, err := h.query.GetFilteredCountsWithFilter(storage.EventsFilter{
+	result, err := h.query.GetFilteredCountsWithFilterContext(r.Context(), storage.EventsFilter{
 		From:           from,
 		To:             to,
 		MinDate:        minDate,
@@ -218,6 +214,9 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 		TimeKindMode:   timeKindMode,
 	})
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -256,8 +255,11 @@ func (h *APIHandler) HandleBucketsByType(w http.ResponseWriter, r *http.Request)
 		bucket = "hour"
 	}
 
-	buckets, err := h.query.GetBucketsByType(from, to, bucket, minDate)
+	buckets, err := h.query.GetBucketsByTypeContext(r.Context(), from, to, bucket, minDate)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -276,8 +278,11 @@ func (h *APIHandler) HandleBucketsByScore(w http.ResponseWriter, r *http.Request
 		bucket = "hour"
 	}
 
-	buckets, err := h.query.GetBucketsByScore(from, to, bucket, minDate)
+	buckets, err := h.query.GetBucketsByScoreContext(r.Context(), from, to, bucket, minDate)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -290,6 +295,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	from := r.URL.Query().Get("from")
 	to := r.URL.Query().Get("to")
 	selectedEventID := r.URL.Query().Get("selected_event_id")
+	selectedEventTs := r.URL.Query().Get("selected_event_ts")
 	objectType := r.URL.Query().Get("object_type")
 	objectTypesStr := r.URL.Query().Get("object_types")
 	objectTypeMode := r.URL.Query().Get("object_type_mode")
@@ -319,6 +325,16 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	if selectedEventID != "" && !apiEventIDPattern.MatchString(selectedEventID) {
 		writeError(w, http.StatusBadRequest, "invalid selected event ID")
 		return
+	}
+	if selectedEventTs != "" {
+		if selectedEventID == "" {
+			writeError(w, http.StatusBadRequest, "selected_event_ts requires selected_event_id")
+			return
+		}
+		if _, err := validateTimestampQuery("selected_event_ts", selectedEventTs); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if err := validateRangeQuery("from", from, "to", to); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -551,8 +567,11 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		Limit:             limit,
 		Offset:            offset,
 	}
-	result, err := h.query.GetEvents(eventsFilter)
+	result, err := h.query.GetEventsContext(r.Context(), eventsFilter)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		log.Error().Err(err).Msg("Event search failed")
 		writeError(w, http.StatusInternalServerError, "Event search failed")
 		return
@@ -583,6 +602,13 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 
 	selectedEventMatches := false
 	if selectedEventID != "" {
+		for i := range result.Events {
+			if result.Events[i].EventID == selectedEventID {
+				selectedEventMatches = true
+				break
+			}
+		}
+
 		selectedFilter := eventsFilter
 		selectedFilter.EventIDs = []string{selectedEventID}
 		if needsEventIDFilter {
@@ -590,10 +616,14 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		selectedFilter.Limit = 1
 		selectedFilter.Offset = 0
+		selectedFilter.PartitionMonth = selectedEventTs
 
-		if len(selectedFilter.EventIDs) > 0 {
-			selectedResult, err := h.query.GetEvents(selectedFilter)
+		if !selectedEventMatches && len(selectedFilter.EventIDs) > 0 {
+			selectedResult, err := h.query.GetEventsContext(r.Context(), selectedFilter)
 			if err != nil {
+				if r.Context().Err() != nil {
+					return
+				}
 				log.Error().Err(err).Msg("Selected event filter check failed")
 				writeError(w, http.StatusInternalServerError, "Selected event filter check failed")
 				return

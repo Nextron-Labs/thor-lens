@@ -120,6 +120,7 @@ export interface EventsFilter {
   hostname?: string;
   hostnames?: string[];
   selectedEventId?: string;
+  selectedEventTs?: string;
   limit?: number;
   offset?: number;
 }

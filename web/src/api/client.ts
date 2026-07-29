@@ -52,13 +52,14 @@ export async function getBucketsByType(
   from?: string,
   to?: string,
   bucket: string = 'day',
-  minDate?: string
+  minDate?: string,
+  signal?: AbortSignal,
 ): Promise<TimeBucket[]> {
   const params = new URLSearchParams({ bucket });
   if (from) params.set('from', from);
   if (to) params.set('to', to);
   if (minDate) params.set('min_date', minDate);
-  return fetchJSON<TimeBucket[]>(`${API_BASE}/buckets-by-type?${params}`);
+  return fetchJSON<TimeBucket[]>(`${API_BASE}/buckets-by-type?${params}`, { signal });
 }
 
 // Score buckets for histogram (score mode)
@@ -66,18 +67,20 @@ export async function getBucketsByScore(
   from?: string,
   to?: string,
   bucket: string = 'day',
-  minDate?: string
+  minDate?: string,
+  signal?: AbortSignal,
 ): Promise<ScoreBucket[]> {
   const params = new URLSearchParams({ bucket });
   if (from) params.set('from', from);
   if (to) params.set('to', to);
   if (minDate) params.set('min_date', minDate);
-  return fetchJSON<ScoreBucket[]>(`${API_BASE}/buckets-by-score?${params}`);
+  return fetchJSON<ScoreBucket[]>(`${API_BASE}/buckets-by-score?${params}`, { signal });
 }
 
 // Filtered counts (for sidebar)
 export async function getFilteredCounts(
-	filter: EventsFilter
+	filter: EventsFilter,
+	signal?: AbortSignal,
 ): Promise<FilteredCounts> {
 	const params = new URLSearchParams();
 	if (filter.from) params.set('from', filter.from);
@@ -92,11 +95,11 @@ export async function getFilteredCounts(
 	if (filter.timeKinds?.length && filter.timeKindMode) {
 		params.set('time_kind_mode', filter.timeKindMode);
 	}
-	return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`);
+	return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`, { signal });
 }
 
 // Events list
-export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
+export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Promise<EventsResponse> {
   const params = new URLSearchParams();
   if (filter.from) params.set('from', filter.from);
   if (filter.to) params.set('to', filter.to);
@@ -125,9 +128,10 @@ export async function getEvents(filter: EventsFilter): Promise<EventsResponse> {
   if (filter.hostname) params.set('hostname', filter.hostname);
   if (filter.hostnames?.length) params.set('hostnames', filter.hostnames.join(','));
   if (filter.selectedEventId) params.set('selected_event_id', filter.selectedEventId);
+  if (filter.selectedEventTs) params.set('selected_event_ts', filter.selectedEventTs);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
-  return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`);
+  return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`, { signal });
 }
 
 // Event detail

@@ -83,6 +83,24 @@ export const DEFAULT_FILTERS: Filters = {
 
 const OUTLIER_MIN_DATE = '1970-01-01T00:00:00Z';
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
+
+function calculateAutoBucketSize(from?: string, to?: string): Exclude<BucketSizeOption, 'auto'> {
+  if (!from || !to) return 'day';
+
+  const durationMs = new Date(to).getTime() - new Date(from).getTime();
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return 'day';
+
+  const durationDays = durationMs / (1000 * 60 * 60 * 24);
+  if (durationDays <= 1 / 24) return 'minute'; // 1 hour or less
+  if (durationDays < 30) return 'hour';
+  if (durationDays <= 90) return 'day';
+  if (durationDays <= 365) return 'week';
+  return 'month';
+}
+
 export function useAppState() {
   const [meta, setMeta] = useState<CaseMeta | null>(null);
   const [uiConfig, setUiConfig] = useState<UIConfig>(DEFAULT_CONFIG);
@@ -112,6 +130,17 @@ export function useAppState() {
   const eventListRequestId = useRef(0);
   const eventDetailRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
+  const eventListAbortController = useRef<AbortController | null>(null);
+  const eventPageAbortController = useRef<AbortController | null>(null);
+  const filteredCountsAbortController = useRef<AbortController | null>(null);
+  const histogramAbortController = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    eventListAbortController.current?.abort();
+    eventPageAbortController.current?.abort();
+    filteredCountsAbortController.current?.abort();
+    histogramAbortController.current?.abort();
+  }, []);
 
   const clearSelection = useCallback(() => {
     selectedEventRef.current = null;
@@ -127,24 +156,6 @@ export function useAppState() {
       setForceIncludeOutliers(false);
     }
   }, [setForceIncludeOutliers]);
-
-  // Calculate bucket size based on date range (when auto)
-  const autoBucketSize = useMemo(() => {
-    if (!filters.from || !filters.to) return 'day';
-    const from = new Date(filters.from);
-    const to = new Date(filters.to);
-    const durationMs = to.getTime() - from.getTime();
-    const durationDays = durationMs / (1000 * 60 * 60 * 24);
-    
-    if (durationDays <= 1/24) return 'minute'; // 1 hour or less
-    if (durationDays < 30) return 'hour';
-    if (durationDays <= 90) return 'day';
-    if (durationDays <= 365) return 'week';
-    return 'month';
-  }, [filters.from, filters.to]);
-
-  // Effective bucket size (either auto-calculated or user override)
-  const bucketSize = bucketSizeOverride === 'auto' ? autoBucketSize : bucketSizeOverride;
 
   // Calculate max date based on future days
   const maxDate = useMemo(() => {
@@ -190,6 +201,18 @@ export function useAppState() {
     return uiConfig.timeline_min_date;
   }, [includeOutliers, uiConfig.timeline_min_date]);
 
+  // Auto uses the effective timeline bounds when no explicit range is set.
+  // Falling back to a daily bucket for an entire case can create thousands of
+  // bars, leaving most of the histogram clipped outside the viewport.
+  const autoBucketSize = useMemo(() => {
+    const rangeFrom = filters.from || effectiveMinDate || meta?.min_ts;
+    const rangeTo = filters.to || effectiveMaxDate || meta?.max_ts;
+    return calculateAutoBucketSize(rangeFrom, rangeTo);
+  }, [filters.from, filters.to, effectiveMinDate, effectiveMaxDate, meta?.min_ts, meta?.max_ts]);
+
+  // Effective bucket size (either auto-calculated or user override)
+  const bucketSize = bucketSizeOverride === 'auto' ? autoBucketSize : bucketSizeOverride;
+
   // Load initial data
   useEffect(() => {
     async function init() {
@@ -213,30 +236,42 @@ export function useAppState() {
 
   // Load buckets
   const loadBuckets = useCallback(async () => {
+    histogramAbortController.current?.abort();
+    const controller = new AbortController();
+    histogramAbortController.current = controller;
     try {
       const data = await api.getBucketsByType(
         filters.from || undefined,
         filters.to || undefined,
         bucketSize,
-        bucketMinDate
+        bucketMinDate,
+        controller.signal,
       );
+      if (controller.signal.aborted) return;
       setBuckets(data || []);
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to load buckets:', err);
     }
   }, [filters.from, filters.to, bucketSize, bucketMinDate]);
 
   // Load score buckets
   const loadScoreBuckets = useCallback(async () => {
+    histogramAbortController.current?.abort();
+    const controller = new AbortController();
+    histogramAbortController.current = controller;
     try {
       const data = await api.getBucketsByScore(
         filters.from || undefined,
         filters.to || undefined,
         bucketSize,
-        bucketMinDate
+        bucketMinDate,
+        controller.signal,
       );
+      if (controller.signal.aborted) return;
       setScoreBuckets(data || []);
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to load score buckets:', err);
     }
   }, [filters.from, filters.to, bucketSize, bucketMinDate]);
@@ -247,6 +282,9 @@ export function useAppState() {
     const fromDate = brushSelection?.from || filters.from || undefined;
     const toDate = brushSelection?.to || filters.to || undefined;
     const includeUntimed = !fromDate && !toDate;
+    filteredCountsAbortController.current?.abort();
+    const controller = new AbortController();
+    filteredCountsAbortController.current = controller;
     
     try {
       const data = await api.getFilteredCounts({
@@ -260,13 +298,17 @@ export function useAppState() {
 			commentedBy: filters.commentedBy,
 			timeKinds: filters.selectedTimeKinds.length > 0 ? filters.selectedTimeKinds : undefined,
 			timeKindMode: filters.timeKindMode,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setObjectTypeCounts(data.object_types || {});
       setAllTimeKinds(data.time_kinds || {});
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to load filtered counts:', err);
     } finally {
-      setObjectTypeCountsReady(true);
+      if (filteredCountsAbortController.current === controller) {
+        setObjectTypeCountsReady(true);
+      }
     }
 	}, [
 		filters.from,
@@ -294,6 +336,10 @@ export function useAppState() {
     
     const requestId = eventListRequestId.current + 1;
     eventListRequestId.current = requestId;
+    eventListAbortController.current?.abort();
+    eventPageAbortController.current?.abort();
+    const controller = new AbortController();
+    eventListAbortController.current = controller;
     setLoading(true);
     setEventLoadError(null);
     setCurrentOffset(0);
@@ -317,9 +363,10 @@ export function useAppState() {
         minScore: filters.minScore > 0 ? filters.minScore : undefined,
         hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
         selectedEventId,
+        selectedEventTs: selectedEventForFilter?.ts,
         limit: PAGE_SIZE,
         offset: 0,
-      });
+      }, controller.signal);
       if (requestId !== eventListRequestId.current) return;
       const newEvents = data.events || [];
       const selectedEventIsCurrent =
@@ -341,6 +388,7 @@ export function useAppState() {
         clearSelection();
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       if (requestId !== eventListRequestId.current) return;
       console.error('Failed to load events:', err);
       setEvents([]);
@@ -348,7 +396,10 @@ export function useAppState() {
       setHasMore(false);
       setEventLoadError(err instanceof Error ? err.message : 'Failed to load events');
     } finally {
-      if (requestId === eventListRequestId.current) {
+      if (
+        requestId === eventListRequestId.current &&
+        eventListAbortController.current === controller
+      ) {
         setLoading(false);
       }
     }
@@ -362,6 +413,9 @@ export function useAppState() {
     const fromDate = brushSelection?.from || filters.from || undefined;
     const toDate = brushSelection?.to || filters.to || undefined;
     const includeUntimed = !fromDate && !toDate;
+    eventPageAbortController.current?.abort();
+    const controller = new AbortController();
+    eventPageAbortController.current = controller;
     
     setLoadingMore(true);
     setEventLoadError(null);
@@ -386,7 +440,8 @@ export function useAppState() {
         hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
         limit: PAGE_SIZE,
         offset: currentOffset,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       const newEvents = data.events || [];
       setEvents(prev => {
         const loadedEventIDs = new Set(prev.map((event) => event.event_id));
@@ -396,10 +451,13 @@ export function useAppState() {
       setHasMore(newEvents.length >= PAGE_SIZE);
       setCurrentOffset(prev => prev + newEvents.length);
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to load more events:', err);
       setEventLoadError(err instanceof Error ? err.message : 'Failed to load more events');
     } finally {
-      setLoadingMore(false);
+      if (eventPageAbortController.current === controller) {
+        setLoadingMore(false);
+      }
     }
   }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, currentOffset, loadingMore, hasMore]);
 
@@ -484,19 +542,42 @@ export function useAppState() {
     maxDate: effectiveMaxDate,
   });
 
-  // Load buckets when main filters change (not brush selection)
-  useEffect(() => {
-    loadBuckets();
-    loadScoreBuckets();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bucketFilterKey]);
+  const countsFilterKey = JSON.stringify({
+    from: filters.from,
+    to: filters.to,
+    brushFrom: brushSelection?.from,
+    brushTo: brushSelection?.to,
+    selectedTimeKinds: filters.selectedTimeKinds,
+    timeKindMode: filters.timeKindMode,
+    bookmarkedBy: filters.bookmarkedBy,
+    taggedBy: filters.taggedBy,
+    commentedBy: filters.commentedBy,
+    minDate: effectiveMinDate,
+    maxDate: effectiveMaxDate,
+  });
 
-  // Load events and counts when any filter (including brush) changes
+  // Only load the visible histogram mode. The other mode is fetched when the
+  // user switches to it, avoiding a second full aggregation on every range change.
   useEffect(() => {
-    loadEvents();
-    loadFilteredCounts();
+    if (histogramMode === 'count') {
+      void loadBuckets();
+    } else {
+      void loadScoreBuckets();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bucketFilterKey, histogramMode]);
+
+  // Event filters and facet-count filters are deliberately separate. Object
+  // type, search, score, and hostname changes do not affect the facet query.
+  useEffect(() => {
+    void loadEvents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventFilterKey]);
+
+  useEffect(() => {
+    void loadFilteredCounts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countsFilterKey]);
 
   // Tag operations
   const addTag = useCallback(async (tag: string) => {

@@ -1,82 +1,14 @@
 package storage
 
 import (
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
-	_ "github.com/marcboeker/go-duckdb"
 )
-
-func TestLegacyParquetSchemaCompatibility(t *testing.T) {
-	caseDir := t.TempDir()
-	writeLegacyParquet(t, caseDir)
-
-	engine, err := NewDuckDBEngine(caseDir)
-	if err != nil {
-		t.Fatalf("NewDuckDBEngine() error = %v", err)
-	}
-	defer engine.Close()
-
-	columns, err := engine.GetSchema()
-	if err != nil {
-		t.Fatalf("GetSchema() error = %v", err)
-	}
-	for _, name := range []string{"score", "hostname", "level", "raw_record"} {
-		if !hasColumn(columns, name) {
-			t.Fatalf("normalized schema missing %q column: %#v", name, columns)
-		}
-	}
-
-	result, err := engine.GetEvents(EventsFilter{Limit: 10})
-	if err != nil {
-		t.Fatalf("GetEvents() error = %v", err)
-	}
-	if len(result.Events) != 1 {
-		t.Fatalf("GetEvents() returned %d events, want 1", len(result.Events))
-	}
-	evt := result.Events[0]
-	if evt.Score != 0 {
-		t.Fatalf("legacy event Score = %v, want 0", evt.Score)
-	}
-	if evt.Hostname != "" {
-		t.Fatalf("legacy event Hostname = %q, want empty string", evt.Hostname)
-	}
-	if evt.Level != "" {
-		t.Fatalf("legacy event Level = %q, want empty string", evt.Level)
-	}
-	detail, err := engine.GetEventDetail(evt.EventID)
-	if err != nil {
-		t.Fatalf("GetEventDetail() legacy error = %v", err)
-	}
-	if detail.RawRecord != "" {
-		t.Fatalf("legacy event RawRecord = %q, want empty string", detail.RawRecord)
-	}
-
-	hostnames, err := engine.GetHostnameCounts()
-	if err != nil {
-		t.Fatalf("GetHostnameCounts() error = %v", err)
-	}
-	if hostnames["(unknown)"] != 1 {
-		t.Fatalf("GetHostnameCounts()[unknown] = %d, want 1", hostnames["(unknown)"])
-	}
-
-	buckets, err := engine.GetBucketsByScore("", "", "day", "")
-	if err != nil {
-		t.Fatalf("GetBucketsByScore() error = %v", err)
-	}
-	if len(buckets) != 1 {
-		t.Fatalf("GetBucketsByScore() returned %d buckets, want 1", len(buckets))
-	}
-	if buckets[0].MaxScore != 0 || buckets[0].SumScore != 0 {
-		t.Fatalf("legacy score bucket = max %v sum %v, want 0/0", buckets[0].MaxScore, buckets[0].SumScore)
-	}
-}
 
 func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	caseDir := t.TempDir()
@@ -139,7 +71,7 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	}
 }
 
-func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
+func TestGetEventsUsesImportedCanonicalEntities(t *testing.T) {
 	caseDir := t.TempDir()
 	eventsDir := filepath.Join(caseDir, "events")
 	writer, err := NewParquetWriter(eventsDir)
@@ -157,6 +89,7 @@ func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
 			TimeKind:    "TIMESTAMP",
 			ObjectType:  "environment variable",
 			Title:       "env",
+			Entity:      `TEMP=C:\Temp`,
 			RawObject:   `{"type":"environment variable","variable":"TEMP","value":"C:\\Temp"}`,
 		},
 		{
@@ -167,6 +100,7 @@ func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
 			TimeKind:    "TIMESTAMP",
 			ObjectType:  "process handle",
 			Title:       "handle: Key",
+			Entity:      `\REGISTRY\MACHINE\SOFTWARE`,
 			RawObject:   `{"type":"process handle","name":"\\REGISTRY\\MACHINE\\SOFTWARE","handle":364,"handle_type":"Key"}`,
 			RawRecord:   `{"id":"handle-object","object":{"type":"process handle"}}`,
 		},
@@ -178,7 +112,7 @@ func TestGetEventsUsesCanonicalEntityExtraction(t *testing.T) {
 			TimeKind:    "TIMESTAMP",
 			ObjectType:  "process connection",
 			Title:       "connection",
-			Entity:      "0.0.0.0",
+			Entity:      "0.0.0.0:49665",
 			RawObject:   `{"type":"process connection","ip":"0.0.0.0","port":49665,"remote_ip":"0.0.0.0","status":"LISTEN"}`,
 		},
 	}
@@ -518,50 +452,67 @@ func TestUntimedEventsAreSearchableButExcludedFromBuckets(t *testing.T) {
 	}
 }
 
-func writeLegacyParquet(t *testing.T, caseDir string) {
-	t.Helper()
-
-	partDir := filepath.Join(caseDir, "events", "date=2026-01-08")
-	if err := os.MkdirAll(partDir, 0755); err != nil {
-		t.Fatalf("create legacy parquet dir: %v", err)
+func BenchmarkLargeCaseFilters(b *testing.B) {
+	caseDir := os.Getenv("THOR_LENS_BENCH_CASE")
+	if caseDir == "" {
+		b.Skip("set THOR_LENS_BENCH_CASE to benchmark an imported case")
 	}
 
-	parquetPath := filepath.Join(partDir, "part-0000.parquet")
-	escapedPath := strings.ReplaceAll(parquetPath, "'", "''")
-
-	db, err := sql.Open("duckdb", "")
+	engine, err := NewDuckDBEngine(caseDir)
 	if err != nil {
-		t.Fatalf("open DuckDB writer: %v", err)
+		b.Fatalf("NewDuckDBEngine() error = %v", err)
 	}
-	defer db.Close()
+	b.Cleanup(func() {
+		_ = engine.Close()
+	})
 
-	query := fmt.Sprintf(`
-		COPY (
-			SELECT
-				'event-1'::VARCHAR AS event_id,
-				'object-1'::VARCHAR AS object_id,
-				TIMESTAMP '2026-01-08 14:05:07' AS ts,
-				'second'::VARCHAR AS ts_precision,
-				'MODIFIED'::VARCHAR AS time_kind,
-				'file'::VARCHAR AS object_type,
-				'evil.exe'::VARCHAR AS title,
-				'C:\Temp\evil.exe'::VARCHAR AS entity,
-				'{"type":"file","path":"C:\\Temp\\evil.exe"}'::VARCHAR AS raw_object,
-				NULL::VARCHAR AS raw_reasons,
-				NULL::VARCHAR AS raw_references
-		) TO '%s' (FORMAT PARQUET)
-	`, escapedPath)
-
-	if _, err := db.Exec(query); err != nil {
-		t.Fatalf("write legacy parquet: %v", err)
+	filter := EventsFilter{
+		MinDate:        "2000-01-01T00:00:00Z",
+		MaxDate:        "2026-08-05T00:00:00Z",
+		IncludeUntimed: true,
+		ObjectTypes:    []string{"file"},
+		ObjectTypeMode: "include",
+		Limit:          100,
 	}
-}
 
-func hasColumn(columns []ColumnInfo, name string) bool {
-	for _, col := range columns {
-		if col.Name == name {
-			return true
+	b.Run("events-by-object-type", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := engine.GetEvents(filter); err != nil {
+				b.Fatal(err)
+			}
 		}
-	}
-	return false
+	})
+
+	b.Run("filtered-counts", func(b *testing.B) {
+		countFilter := filter
+		countFilter.ObjectTypes = nil
+		for b.Loop() {
+			if _, err := engine.GetFilteredCountsWithFilter(countFilter); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("full-text-search", func(b *testing.B) {
+		searchFilter := EventsFilter{
+			Search:         "powershell",
+			IncludeUntimed: true,
+			Limit:          100,
+		}
+		for b.Loop() {
+			if _, err := engine.GetEvents(searchFilter); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("count-histogram", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := engine.GetBucketsByType(
+				"", "", "day", filter.MinDate,
+			); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

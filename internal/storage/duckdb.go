@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -128,72 +129,22 @@ func (e *DuckDBEngine) createView() error {
 	eventsPath := filepath.Join(e.caseDir, "events", "**", "*.parquet")
 	eventsPath = strings.ReplaceAll(eventsPath, "'", "''")
 
-	// Create a raw view first, then project a stable logical schema over it.
-	// Older cases may not contain newer optional columns like score, hostname, or level.
+	// Cases are immutable and use one canonical schema, so DuckDB can bind the
+	// dataset directly without inspecting and unioning every Parquet schema.
 	query := fmt.Sprintf(`
-		CREATE OR REPLACE VIEW raw_events AS
-		SELECT * FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)
-	`, eventsPath)
-
-	if _, err := e.db.Exec(query); err != nil {
-		return err
-	}
-
-	columns, err := e.getViewColumns("raw_events")
-	if err != nil {
-		return err
-	}
-
-	scoreExpr := "CAST(0 AS DOUBLE) AS score"
-	if columns["score"] {
-		scoreExpr = "CAST(score AS DOUBLE) AS score"
-	}
-	hostnameExpr := "CAST('' AS VARCHAR) AS hostname"
-	if columns["hostname"] {
-		hostnameExpr = "COALESCE(hostname, '') AS hostname"
-	}
-	levelExpr := "CAST('' AS VARCHAR) AS level"
-	if columns["level"] {
-		levelExpr = "COALESCE(level, '') AS level"
-	}
-	rawRecordExpr := "CAST('' AS VARCHAR) AS raw_record"
-	if columns["raw_record"] {
-		rawRecordExpr = "COALESCE(raw_record, '') AS raw_record"
-	}
-
-	query = fmt.Sprintf(`
 		CREATE OR REPLACE VIEW events AS
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
 		       title, entity, raw_object, raw_reasons, raw_references,
-		       %s, %s, %s, %s
-		FROM raw_events
-	`, rawRecordExpr, scoreExpr, hostnameExpr, levelExpr)
+		       COALESCE(raw_record, '') AS raw_record,
+		       CAST(score AS DOUBLE) AS score,
+		       COALESCE(hostname, '') AS hostname,
+		       COALESCE(level, '') AS level,
+		       CAST("month" AS DATE) AS event_month
+		FROM read_parquet('%s', hive_partitioning=true)
+	`, eventsPath)
 
-	_, err = e.db.Exec(query)
+	_, err := e.db.Exec(query)
 	return err
-}
-
-func (e *DuckDBEngine) getViewColumns(viewName string) (map[string]bool, error) {
-	rows, err := e.db.Query(fmt.Sprintf("PRAGMA table_info('%s')", viewName))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var cid int
-		var name, columnType string
-		var notNull bool
-		var defaultValue sql.NullString
-		var pk bool
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
-			return nil, err
-		}
-		columns[name] = true
-	}
-
-	return columns, rows.Err()
 }
 
 // GetSchema returns the normalized events view schema.
@@ -343,15 +294,22 @@ func appendConfiguredTimeBounds(query string, args []interface{}, argNum int, mi
 		return query, args, argNum
 	}
 	if includeUntimed {
-		query += " AND (NOT (" + timedEventsPredicate + ") OR (" + timedEventsPredicate
+		query += " AND ((event_month = DATE '1970-01-01' AND NOT (" +
+			timedEventsPredicate + ")) OR (" + timedEventsPredicate
 	}
 	if minDate != "" {
-		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, minDate)
 		argNum++
 	}
 	if maxDate != "" {
-		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, maxDate)
 		argNum++
 	}
@@ -367,12 +325,18 @@ func appendExplicitTimeBounds(query string, args []interface{}, argNum int, from
 	}
 	query += " AND " + timedEventsPredicate
 	if from != "" {
-		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, from)
 		argNum++
 	}
 	if to != "" {
-		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, to)
 		argNum++
 	}
@@ -402,6 +366,12 @@ func (e *DuckDBEngine) GetFilteredCountsForEventIDs(from, to, minDate, maxDate s
 
 // GetFilteredCountsWithFilter returns facet counts for the active event filter context.
 func (e *DuckDBEngine) GetFilteredCountsWithFilter(f EventsFilter) (*FilteredCountsResult, error) {
+	return e.GetFilteredCountsWithFilterContext(context.Background(), f)
+}
+
+// GetFilteredCountsWithFilterContext returns facet counts and cancels the
+// underlying DuckDB scan when the caller no longer needs the result.
+func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f EventsFilter) (*FilteredCountsResult, error) {
 	// Build WHERE clause for time filtering
 	whereClause := "WHERE 1=1"
 	args := []interface{}{}
@@ -442,58 +412,48 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilter(f EventsFilter) (*FilteredCou
 		TimeKinds:   make(map[string]int64),
 	}
 
-	// Get object type counts
+	// GROUPING SETS computes both facets from a single Parquet scan. Running two
+	// independent GROUP BY queries roughly doubled filter latency on large cases.
 	query := fmt.Sprintf(`
-		SELECT object_type, COUNT(*) as count
+		SELECT object_type, COALESCE(time_kind, '') AS time_kind,
+		       GROUPING_ID(object_type, COALESCE(time_kind, '')) AS facet,
+		       COUNT(*) AS count
 		FROM events
 		%s
-		GROUP BY object_type
-		ORDER BY count DESC
+		GROUP BY GROUPING SETS (
+			(object_type),
+			(COALESCE(time_kind, ''))
+		)
+		ORDER BY facet, count DESC
 	`, whereClause)
 
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
+
 	for rows.Next() {
-		var objectType string
+		var objectType, timeKind sql.NullString
+		var facet int64
 		var count int64
-		if err := rows.Scan(&objectType, &count); err != nil {
-			rows.Close()
+		if err := rows.Scan(&objectType, &timeKind, &facet, &count); err != nil {
 			return nil, err
 		}
-		result.ObjectTypes[objectType] = count
-	}
-	rows.Close()
-
-	// Get time kind counts
-	query = fmt.Sprintf(`
-		SELECT COALESCE(time_kind, '') as time_kind, COUNT(*) as count
-		FROM events
-		%s
-		GROUP BY time_kind
-		ORDER BY count DESC
-	`, whereClause)
-
-	rows, err = e.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var timeKind string
-		var count int64
-		if err := rows.Scan(&timeKind, &count); err != nil {
-			rows.Close()
-			return nil, err
+		switch facet {
+		case 1:
+			if objectType.Valid {
+				result.ObjectTypes[objectType.String] = count
+			}
+		case 2:
+			value := timeKind.String
+			if value == "" {
+				value = "(empty)"
+			}
+			result.TimeKinds[value] = count
 		}
-		if timeKind == "" {
-			timeKind = "(empty)"
-		}
-		result.TimeKinds[timeKind] = count
 	}
-	rows.Close()
-
-	return result, nil
+	return result, rows.Err()
 }
 
 // GetBuckets returns time-bucketed event counts (with min date filter for timeline)
@@ -514,18 +474,27 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 	if minDate == "" {
 		minDate = DefaultMinDate
 	}
-	query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+	query += fmt.Sprintf(
+		" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+		argNum, argNum,
+	)
 	args = append(args, minDate)
 	argNum++
 
 	if from != "" {
-		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, from)
 		argNum++
 	}
 
 	if to != "" {
-		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, to)
 		argNum++
 	}
@@ -560,6 +529,12 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 
 // GetBucketsByType returns time-bucketed event counts grouped by object type (for stacked histogram)
 func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]BucketByType, error) {
+	return e.GetBucketsByTypeContext(context.Background(), from, to, bucket, minDate)
+}
+
+// GetBucketsByTypeContext returns count histogram buckets and supports
+// cancellation when a newer UI request supersedes the current one.
+func (e *DuckDBEngine) GetBucketsByTypeContext(ctx context.Context, from, to, bucket, minDate string) ([]BucketByType, error) {
 	// Build query with optional filters
 	// Cast ts to TIMESTAMP to work with date_trunc (which doesn't accept TIMESTAMPTZ)
 	query := `
@@ -576,25 +551,34 @@ func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]Buc
 	if minDate == "" {
 		minDate = DefaultMinDate
 	}
-	query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+	query += fmt.Sprintf(
+		" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+		argNum, argNum,
+	)
 	args = append(args, minDate)
 	argNum++
 
 	if from != "" {
-		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, from)
 		argNum++
 	}
 
 	if to != "" {
-		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, to)
 		argNum++
 	}
 
 	query += " GROUP BY 1, 2 ORDER BY 1, 2"
 
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -664,6 +648,7 @@ type EventsFilter struct {
 	ExclusionPatterns []string // Patterns to exclude from results
 	Hostname          string   // Filter by single hostname
 	Hostnames         []string // Filter by multiple hostnames
+	PartitionMonth    string   // Optional month hint for a point lookup
 	SortBy            string   // "timestamp" (default) or "score"
 	SortDescending    bool
 	Limit             int
@@ -677,6 +662,11 @@ type EventsResult struct {
 	HasMore           bool       `json:"has_more"`
 }
 
+type eventPageKey struct {
+	eventID string
+	ts      time.Time
+}
+
 // EventsAroundTimeResult contains a balanced temporal neighborhood and its
 // truncation metadata.
 type EventsAroundTimeResult struct {
@@ -687,15 +677,19 @@ type EventsAroundTimeResult struct {
 
 // GetEvents returns paged events with optional filters
 func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
+	return e.GetEventsContext(context.Background(), f)
+}
+
+// GetEventsContext returns paged events and interrupts the DuckDB query when
+// its request context is cancelled.
+func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*EventsResult, error) {
 	requestedLimit := f.Limit
 	if requestedLimit <= 0 {
 		requestedLimit = 100
 	}
 	// Use CAST for timestamp comparison to handle various ISO 8601 formats.
-	// The events view supplies compatibility defaults for optional schema columns.
 	query := `
-		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type, title, entity,
-		       score, hostname, level, COALESCE(raw_object, '')
+		SELECT event_id, ts
 		FROM events
 		WHERE 1=1
 	`
@@ -706,6 +700,14 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 		query, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
 	)
 	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To)
+	if f.PartitionMonth != "" {
+		query += fmt.Sprintf(
+			" AND event_month = CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE)",
+			argNum,
+		)
+		args = append(args, f.PartitionMonth)
+		argNum++
+	}
 
 	if f.ObjectType != "" {
 		query += fmt.Sprintf(" AND object_type = $%d", argNum)
@@ -825,48 +827,37 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 	query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argNum, argNum+1)
 	args = append(args, requestedLimit+1, f.Offset)
 
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var events []EventRow
+	pageKeys := make([]eventPageKey, 0, requestedLimit+1)
 	for rows.Next() {
-		var evt EventRow
-		var rawObject string
-		if err := rows.Scan(
-			&evt.EventID,
-			&evt.ObjectID,
-			&evt.Ts,
-			&evt.TsPrecision,
-			&evt.TimeKind,
-			&evt.ObjectType,
-			&evt.Title,
-			&evt.Entity,
-			&evt.Score,
-			&evt.Hostname,
-			&evt.Level,
-			&rawObject,
-		); err != nil {
+		var key eventPageKey
+		if err := rows.Scan(&key.eventID, &key.ts); err != nil {
 			return nil, err
 		}
-		evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, rawObject)
-		events = append(events, evt)
+		pageKeys = append(pageKeys, key)
 	}
 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	hasMore := len(events) > requestedLimit
+	hasMore := len(pageKeys) > requestedLimit
 	if hasMore {
-		events = events[:requestedLimit]
+		pageKeys = pageKeys[:requestedLimit]
+	}
+	events, err := e.loadEventSummaries(ctx, pageKeys)
+	if err != nil {
+		return nil, err
 	}
 
 	// Count events that match filters but are outside time range
 	hiddenCount := int64(0)
 	if f.Search != "" && (f.MinDate != "" || f.MaxDate != "") {
-		hiddenCount, err = e.countHiddenEvents(f)
+		hiddenCount, err = e.countHiddenEvents(ctx, f)
 		if err != nil {
 			return nil, err
 		}
@@ -877,6 +868,80 @@ func (e *DuckDBEngine) GetEvents(f EventsFilter) (*EventsResult, error) {
 		HiddenByTimeRange: hiddenCount,
 		HasMore:           hasMore,
 	}, nil
+}
+
+// loadEventSummaries fetches the display columns only after the inexpensive
+// filtering/Top-N query has selected one page of event IDs.
+func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventPageKey) ([]EventRow, error) {
+	if len(pageKeys) == 0 {
+		return []EventRow{}, nil
+	}
+
+	minDate := pageKeys[0].ts.UTC().Format("2006-01-02")
+	maxDate := minDate
+	args := []interface{}{minDate, minDate}
+	placeholders := make([]string, 0, len(pageKeys))
+	for _, key := range pageKeys {
+		eventDate := key.ts.UTC().Format("2006-01-02")
+		if eventDate < minDate {
+			minDate = eventDate
+			args[0] = minDate
+		}
+		if eventDate > maxDate {
+			maxDate = eventDate
+			args[1] = maxDate
+		}
+		placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)+1))
+		args = append(args, key.eventID)
+	}
+
+	query := `
+		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
+		       title, entity, score, hostname, level
+		FROM events
+		WHERE event_month >= CAST(date_trunc('month', CAST($1 AS TIMESTAMP)) AS DATE)
+		  AND event_month <= CAST(date_trunc('month', CAST($2 AS TIMESTAMP)) AS DATE)
+		  AND event_id IN (` + strings.Join(placeholders, ", ") + `)
+	`
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	eventsByID := make(map[string]EventRow, len(pageKeys))
+	for rows.Next() {
+		var event EventRow
+		if err := rows.Scan(
+			&event.EventID,
+			&event.ObjectID,
+			&event.Ts,
+			&event.TsPrecision,
+			&event.TimeKind,
+			&event.ObjectType,
+			&event.Title,
+			&event.Entity,
+			&event.Score,
+			&event.Hostname,
+			&event.Level,
+		); err != nil {
+			return nil, err
+		}
+		eventsByID[event.EventID] = event
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	events := make([]EventRow, 0, len(pageKeys))
+	for _, key := range pageKeys {
+		event, ok := eventsByID[key.eventID]
+		if !ok {
+			return nil, fmt.Errorf("selected event %q disappeared while loading its summary", key.eventID)
+		}
+		events = append(events, event)
+	}
+	return events, nil
 }
 
 // GetEventsAroundTime returns a balanced selection of events around center.
@@ -902,6 +967,8 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 			       ABS(epoch(CAST(ts AS TIMESTAMP)) - epoch(CAST($1 AS TIMESTAMP))) AS proximity_distance
 			FROM events
 			WHERE ` + timedEventsPredicate + `
+			  AND event_month >= CAST(date_trunc('month', CAST($2 AS TIMESTAMP)) AS DATE)
+			  AND event_month <= CAST(date_trunc('month', CAST($3 AS TIMESTAMP)) AS DATE)
 			  AND ts >= CAST($2 AS TIMESTAMP)
 			  AND ts <= CAST($3 AS TIMESTAMP)
 		), ranked AS (
@@ -982,7 +1049,7 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 }
 
 // countHiddenEvents counts events that match the search but are outside the min/max date range
-func (e *DuckDBEngine) countHiddenEvents(f EventsFilter) (int64, error) {
+func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (int64, error) {
 	query := `
 		SELECT COUNT(*) 
 		FROM events
@@ -1114,7 +1181,7 @@ func (e *DuckDBEngine) countHiddenEvents(f EventsFilter) (int64, error) {
 	}
 
 	var count int64
-	err := e.db.QueryRow(query, args...).Scan(&count)
+	err := e.db.QueryRowContext(ctx, query, args...).Scan(&count)
 	return count, err
 }
 
@@ -1223,6 +1290,12 @@ func (e *DuckDBEngine) EventExists(eventID string) (bool, error) {
 
 // GetBucketsByScore returns time-bucketed max scores for score-based histogram
 func (e *DuckDBEngine) GetBucketsByScore(from, to, bucket, minDate string) ([]ScoreBucket, error) {
+	return e.GetBucketsByScoreContext(context.Background(), from, to, bucket, minDate)
+}
+
+// GetBucketsByScoreContext returns score histogram buckets and supports
+// cancellation when a newer UI request supersedes the current one.
+func (e *DuckDBEngine) GetBucketsByScoreContext(ctx context.Context, from, to, bucket, minDate string) ([]ScoreBucket, error) {
 	query := `
 		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, 
 		       MAX(score) as max_score,
@@ -1240,25 +1313,34 @@ func (e *DuckDBEngine) GetBucketsByScore(from, to, bucket, minDate string) ([]Sc
 	if minDate == "" {
 		minDate = DefaultMinDate
 	}
-	query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+	query += fmt.Sprintf(
+		" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+		argNum, argNum,
+	)
 	args = append(args, minDate)
 	argNum++
 
 	if from != "" {
-		query += fmt.Sprintf(" AND ts >= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, from)
 		argNum++
 	}
 
 	if to != "" {
-		query += fmt.Sprintf(" AND ts <= CAST($%d AS TIMESTAMP)", argNum)
+		query += fmt.Sprintf(
+			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
+			argNum, argNum,
+		)
 		args = append(args, to)
 		argNum++
 	}
 
 	query += " GROUP BY 1 ORDER BY 1"
 
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
