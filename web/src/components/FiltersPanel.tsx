@@ -48,7 +48,7 @@ export function FiltersPanel({
   onRemoveExclusionFilter,
 }: FiltersPanelProps) {
   const [exclusionsExpanded, setExclusionsExpanded] = useState(false);
-  const [typesExpanded, setTypesExpanded] = useState(true);
+  const [typesExpanded, setTypesExpanded] = useState(false);
   const [timeKindsExpanded, setTimeKindsExpanded] = useState(false);
   const [hostnamesExpanded, setHostnamesExpanded] = useState(false);
 
@@ -140,7 +140,7 @@ export function FiltersPanel({
 
       <ScrollArea style={{ flex: 1 }} scrollbarSize={6}>
         <Stack gap="md">
-          {/* Object Types - Collapsible */}
+          {/* Object Types - Collapsed by default */}
           <Box>
             <Group
               gap="xs"

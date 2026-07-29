@@ -1,29 +1,60 @@
 # Agent Configuration
 
-The agent configuration file defines LLM provider settings, default limits, safety settings, and MCP server connection details.
+THOR Lens uses one agent configuration for the Agent Management UI, embedded
+agent workers, and the optional standalone agent CLI. The configuration selects
+an enabled LLM provider, defines reliability controls and limits, and controls
+whether case data may be sent to cloud providers.
 
-## Location
+## Configuration locations
 
-Default location: `~/.thorlens-agents/config.yaml`
+When THOR Lens is started from the repository root:
 
-You can override with the `--config` flag when running scenarios.
+- The server and Agent Management UI read `./config/agent_config.yaml`.
+- If that file does not exist, the server falls back to
+  `~/.thorlens-agents/config.yaml`.
+- Saving from the UI writes `./config/agent_config.yaml`; a newly created file
+  uses mode `0600`.
+- `thorlens-agents run` reads `./config/agent_config.yaml` by default and accepts
+  an explicit path through `--config`.
 
-## Configuration Schema
+The `config/` directory is ignored by Git because configuration files may
+contain API keys. Do not commit a populated agent configuration.
+
+## Configuring agents in the UI
+
+Open **Agent Management** and select **Configure LLM** to enable providers and
+select the default provider used by agent jobs.
+
+The **Default provider** selector only shows supported providers that are
+enabled. Saving is rejected if a default provider is not enabled.
+
+Supported runtime providers:
+
+- `openai`
+- `anthropic`
+- `openrouter`
+- `ollama` in local or cloud mode
+
+Gemini fields remain in the data model for compatibility, but Gemini is not an
+implemented runtime provider and cannot be selected as the default.
+
+## Configuration example
 
 ```yaml
-# LLM Provider settings
+default_provider: ollama
+
 providers:
   openai:
     enabled: false
-    api_key: "${OPENAI_API_KEY}"  # Environment variable expansion
+    api_key: "${OPENAI_API_KEY}"
     model: "gpt-5.6-terra"
-    base_url: ""  # Optional custom endpoint
+    base_url: ""
 
   anthropic:
     enabled: false
     api_key: "${ANTHROPIC_API_KEY}"
     model: "claude-sonnet-4-6"
-    base_url: ""  # Optional custom endpoint
+    base_url: ""
 
   openrouter:
     enabled: false
@@ -32,153 +63,154 @@ providers:
     base_url: "https://openrouter.ai/api/v1"
 
   ollama:
-    enabled: false
+    enabled: true
     cloud: false
     base_url: "http://localhost:11434"
     model: "gemma4:31b"
-    api_key: ""  # Required only when cloud: true
+    api_key: ""
 
-# LLM request and response controls (apply to every provider)
 llm:
   timeout_seconds: 120
   retry_attempts: 2
   structured_output_retries: 1
   max_output_tokens: 4096
 
-# Default limits (can be overridden per scenario)
 default_limits:
   max_events_per_step: 100
   max_events_per_expansion: 10
   max_total_actions: 500
   max_context_tokens: 8000
-  rate_limit_rpm: 60  # Requests per minute
+  rate_limit_rpm: 60
 
-# Safety settings
 safety:
-  require_cloud_explicit: true  # Must pass --allow-cloud for cloud providers
+  require_cloud_explicit: true
   redaction:
     strip_hostnames: false
     strip_usernames: false
     strip_paths: false
     strip_ips: false
 
-# MCP server connection (can be overridden by --server flag)
 mcp:
-  server_url: "http://127.0.0.1:8080/sse"
+  server_url: "http://127.0.0.1:8080/mcp"
   timeout_seconds: 30
   retry_attempts: 3
 ```
 
-## Provider Configuration
+Environment variables in the form `${VAR_NAME}` are expanded when the file is
+loaded.
+
+## Default provider behavior
+
+`default_provider` is required when at least one supported provider is enabled.
+It must name an enabled provider.
+
+Configurations created before this field existed are migrated in memory by
+selecting the first enabled provider in this order:
+
+1. OpenAI
+2. Anthropic
+3. OpenRouter
+4. Ollama
+
+Save the configuration once to persist the explicit choice.
+
+## Provider settings
 
 ### OpenAI
 
-- **enabled**: Set to `true` to enable OpenAI provider
-- **api_key**: Your OpenAI API key (use `${OPENAI_API_KEY}` for env var)
-- **model**: Model name (default: `gpt-5.6-terra`)
-- **base_url**: Optional custom endpoint (leave empty for default)
+- `enabled`: Enables the provider.
+- `api_key`: OpenAI API key.
+- `model`: Model name.
+- `base_url`: Optional compatible endpoint override.
 
 ### Anthropic
 
-- **enabled**: Set to `true` to enable Anthropic provider
-- **api_key**: Your Anthropic API key (use `${ANTHROPIC_API_KEY}` for env var)
-- **model**: Model name (default: `claude-sonnet-4-6`)
-- **base_url**: Optional custom endpoint (leave empty for default)
+- `enabled`: Enables the provider.
+- `api_key`: Anthropic API key.
+- `model`: Model name.
+- `base_url`: Optional endpoint override.
 
 ### OpenRouter
 
-- **enabled**: Set to `true` to enable OpenRouter provider
-- **api_key**: Your OpenRouter API key (use `${OPENROUTER_API_KEY}` for env var)
-- **model**: OpenRouter model slug (default: `google/gemini-3.5-flash`)
-- **base_url**: OpenRouter OpenAI-compatible endpoint (default: `https://openrouter.ai/api/v1`)
+- `enabled`: Enables the provider.
+- `api_key`: OpenRouter API key.
+- `model`: OpenRouter model slug.
+- `base_url`: Defaults to `https://openrouter.ai/api/v1`.
 
-### Ollama (Local)
+### Ollama
 
-- **enabled**: Set to `true` to enable Ollama
-- **base_url**: Ollama server URL (default: `http://localhost:11434`)
-- **model**: Model name (default: `gemma4:31b`)
-- **cloud**: Set to `true` to use Ollama Cloud directly at `https://ollama.com/api`
-- **api_key**: Your Ollama Cloud API key. Required when `cloud` is `true`
+Local mode uses an Ollama server such as `http://localhost:11434`.
 
-When `cloud` is enabled, the default model is `gemma4:cloud` and the cloud API uses Ollama's native `/api/chat` endpoint.
-
-Gemini is not currently implemented. Existing Gemini configuration fields are retained only for compatibility.
-
-## LLM Request and Response Controls
-
-These top-level settings apply to whichever provider is selected:
-
-- **timeout_seconds**: Maximum time to wait for one LLM request, from 1 to 3600 seconds (default: 120).
-- **retry_attempts**: Total attempts for transient request or response-read failures, from 1 to 10. The default of `2` means the initial request plus one retry.
-- **structured_output_retries**: Corrective retries after an empty or malformed structured response, from 1 to 3. The default of `1` means at most two structured-output attempts in total: the initial attempt plus one corrective retry.
-- **max_output_tokens**: Maximum number of tokens requested for each LLM response, from 1 to 1,000,000 (default: 4096).
-
-Values outside these ranges are rejected when configuration is loaded or saved, so the displayed settings always match runtime behavior.
-
-## Default Limits
-
-These limits apply to all scenarios unless overridden in the scenario YAML:
-
-- **max_events_per_step**: Maximum events to process in a single step (default: 100)
-- **max_events_per_expansion**: Maximum events to fetch per expansion (default: 10)
-- **max_total_actions**: Maximum total actions (tags/comments/bookmarks) per run (default: 500)
-- **max_context_tokens**: Maximum context tokens for LLM calls (default: 8000)
-- **rate_limit_rpm**: Rate limit in requests per minute (default: 60)
-
-## Safety Settings
-
-- **require_cloud_explicit**: If `true`, you must pass `--allow-cloud` flag to use cloud providers (OpenAI, Anthropic, OpenRouter, Ollama Cloud, Gemini). Default: `true` for security.
-
-- **redaction**: Settings for redacting sensitive data before sending to LLM:
-  - **strip_hostnames**: Remove hostnames from event data
-  - **strip_usernames**: Remove usernames from event data
-  - **strip_paths**: Remove file paths from event data
-  - **strip_ips**: Remove IP addresses from event data
-
-## MCP Server Connection
-
-- **server_url**: MCP server SSE endpoint (default: `http://127.0.0.1:8080/sse`)
-- **timeout_seconds**: Request timeout in seconds (default: 30)
-- **retry_attempts**: Number of retry attempts on failure (default: 3)
-
-## Environment Variable Expansion
-
-You can use environment variables in the config file:
+Cloud mode:
 
 ```yaml
 providers:
-  openai:
-    api_key: "${OPENAI_API_KEY}"
-```
-
-The `${VAR_NAME}` syntax will be expanded to the actual environment variable value.
-
-## Example Configuration
-
-```yaml
-providers:
-  anthropic:
+  ollama:
     enabled: true
-    api_key: "${ANTHROPIC_API_KEY}"
-    model: "claude-sonnet-4-6"
-
-llm:
-  timeout_seconds: 180
-  retry_attempts: 2
-  structured_output_retries: 1
-  max_output_tokens: 4096
-
-default_limits:
-  max_events_per_step: 50
-  max_total_actions: 200
-
-safety:
-  require_cloud_explicit: true
-  redaction:
-    strip_hostnames: true
-    strip_usernames: true
-
-mcp:
-  server_url: "http://127.0.0.1:8080/sse"
-  timeout_seconds: 60
+    cloud: true
+    base_url: "https://ollama.com/api"
+    model: "gemma4:cloud"
+    api_key: "${OLLAMA_API_KEY}"
 ```
+
+Cloud mode requires an API key. It is treated as a cloud provider for safety
+approval.
+
+## LLM reliability controls
+
+These settings apply to every provider:
+
+| Setting | Valid range | Default | Meaning |
+|---|---:|---:|---|
+| `timeout_seconds` | 1–3600 | 120 | Maximum duration of one LLM request |
+| `retry_attempts` | 1–10 | 2 | Total attempts for transient request failures |
+| `structured_output_retries` | 1–3 | 1 | Corrective retries after malformed structured output |
+| `max_output_tokens` | 1–1,000,000 | 4096 | Requested response token limit |
+
+Out-of-range values are rejected when configuration is loaded or saved.
+
+## Default execution limits
+
+Scenario limits override these values when specified.
+
+| Setting | Default | Meaning |
+|---|---:|---|
+| `max_events_per_step` | 100 | Events processed in one operation |
+| `max_events_per_expansion` | 10 | Events fetched during one expansion |
+| `max_total_actions` | 500 | Tags, comments, and bookmarks allowed per run |
+| `max_context_tokens` | 8000 | Context budget for model calls |
+| `rate_limit_rpm` | 60 | Model requests per minute |
+
+## Safety and cloud approval
+
+When `require_cloud_explicit` is `true`, standalone CLI runs using OpenAI,
+Anthropic, OpenRouter, or Ollama Cloud require `--allow-cloud`.
+
+Redaction options remove selected data classes before model calls:
+
+- `strip_hostnames`
+- `strip_usernames`
+- `strip_paths`
+- `strip_ips`
+
+Review these settings before sending forensic case data to a cloud service.
+
+## Standalone CLI
+
+The Agent Management UI does not require a separate executable. It runs agent
+workers inside the main `thorlens serve` process.
+
+The standalone CLI is optional:
+
+```bash
+make build-agents
+
+./thorlens-agents run \
+  --server http://127.0.0.1:8080/mcp \
+  --config ./config/agent_config.yaml \
+  --scenario ./scenarios/built-in/top-score-neighborhood.yaml \
+  --dry-run
+```
+
+Build the CLI for the current operating system instead of relying on a binary
+compiled on another machine.

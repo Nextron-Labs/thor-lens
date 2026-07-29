@@ -3,7 +3,13 @@ import { ActionIcon, Box, Group, Button, Tooltip, Text, Stack, Select, Segmented
 import { DateTimePicker } from '@mantine/dates';
 import { IconArrowLeft, IconArrowRight, IconRefresh, IconFlame, IconChartBar, IconX } from '@tabler/icons-react';
 import type { TimeBucket, ScoreBucket } from '../api/types';
-import type { BucketSizeOption, HistogramMode, BrushSelection } from '../hooks/useAppState';
+import type {
+  BucketSizeAvailability,
+  BucketSizeOption,
+  ConcreteBucketSize,
+  HistogramMode,
+  BrushSelection,
+} from '../hooks/useAppState';
 import { getObjectTypeColor } from '../theme';
 
 interface TimelineHistogramProps {
@@ -11,7 +17,9 @@ interface TimelineHistogramProps {
   scoreBuckets: ScoreBucket[];
   bucketSize: string;
   bucketSizeOverride: BucketSizeOption;
+  bucketSizeAvailability: BucketSizeAvailability;
   onBucketSizeChange: (size: BucketSizeOption) => void;
+  onMaxBucketsChange: (maxBuckets: number) => void;
   histogramMode: HistogramMode;
   onHistogramModeChange: (mode: HistogramMode) => void;
   from: string | null;
@@ -35,14 +43,24 @@ function getSeverityBarColor(score: number): string {
   return 'var(--mantine-color-forensicRed-5)';
 }
 
-const BUCKET_SIZE_OPTIONS = [
+const BUCKET_SIZE_OPTIONS: Array<{ value: BucketSizeOption; label: string }> = [
   { value: 'auto', label: 'Auto' },
   { value: 'minute', label: 'Minutes' },
   { value: 'hour', label: 'Hours' },
   { value: 'day', label: 'Days' },
   { value: 'week', label: 'Weeks' },
   { value: 'month', label: 'Months' },
+  { value: 'year', label: 'Years' },
 ];
+
+const BUCKET_SIZE_LABELS = Object.fromEntries(
+  BUCKET_SIZE_OPTIONS.map(({ value, label }) => [value, label]),
+) as Record<BucketSizeOption, string>;
+
+const HISTOGRAM_HORIZONTAL_PADDING = 8;
+const HISTOGRAM_BAR_GAP = 1;
+const MIN_HISTOGRAM_BAR_WIDTH = 2;
+const MAX_HISTOGRAM_BAR_WIDTH = 24;
 
 function formatBucketLabel(bucket: string, bucketSize: string): string {
   try {
@@ -56,6 +74,8 @@ function formatBucketLabel(bucket: string, bucketSize: string): string {
         return `Week of ${d.toLocaleDateString()}`;
       case 'month':
         return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long' });
+      case 'year':
+        return String(d.getFullYear());
       default:
         return d.toLocaleDateString();
     }
@@ -174,7 +194,9 @@ export function TimelineHistogram({
   scoreBuckets,
   bucketSize,
   bucketSizeOverride,
+  bucketSizeAvailability,
   onBucketSizeChange,
+  onMaxBucketsChange,
   histogramMode,
   onHistogramModeChange,
   from,
@@ -205,13 +227,23 @@ export function TimelineHistogram({
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        setContainerWidth(entry.contentRect.width);
+        const width = entry.contentRect.width;
+        const availableWidth = Math.max(0, width - HISTOGRAM_HORIZONTAL_PADDING);
+        const maxBuckets = Math.max(
+          1,
+          Math.floor(
+            (availableWidth + HISTOGRAM_BAR_GAP)
+              / (MIN_HISTOGRAM_BAR_WIDTH + HISTOGRAM_BAR_GAP),
+          ),
+        );
+        setContainerWidth(width);
+        onMaxBucketsChange(maxBuckets);
       }
     });
 
     resizeObserver.observe(container);
     return () => resizeObserver.disconnect();
-  }, []);
+  }, [onMaxBucketsChange]);
 
   const maxCount = useMemo(
     () => Math.max(...buckets.map(b => b.total || 0), 1),
@@ -228,6 +260,18 @@ export function TimelineHistogram({
 
   const fromDate = useMemo(() => (from ? parseTimelineDateTime(from) : null), [from]);
   const toDate = useMemo(() => (to ? parseTimelineDateTime(to) : null), [to]);
+  const bucketSizeOptions = useMemo(
+    () => BUCKET_SIZE_OPTIONS.map((option) => {
+      if (option.value === 'auto') return option;
+      const disabled = !bucketSizeAvailability[option.value as ConcreteBucketSize];
+      return {
+        ...option,
+        disabled,
+        label: disabled ? `${option.label} — zoom in` : option.label,
+      };
+    }),
+    [bucketSizeAvailability],
+  );
 
   const handleFromChange = (date: Date | null) => {
     const newFrom = date ? formatLocalDateTime(date) : null;
@@ -304,12 +348,15 @@ export function TimelineHistogram({
     if (count === 0) return 16;
     
     // Available width minus gaps (1px per gap)
-    const availableWidth = containerWidth - 8; // 8px padding
-    const gaps = count - 1;
+    const availableWidth = containerWidth - HISTOGRAM_HORIZONTAL_PADDING;
+    const gaps = (count - 1) * HISTOGRAM_BAR_GAP;
     const widthPerBar = (availableWidth - gaps) / count;
     
     // Clamp between 2px and 24px
-    return Math.max(2, Math.min(24, widthPerBar));
+    return Math.max(
+      MIN_HISTOGRAM_BAR_WIDTH,
+      Math.min(MAX_HISTOGRAM_BAR_WIDTH, widthPerBar),
+    );
   }, [currentBuckets.length, containerWidth]);
 
   // Get bucket end time based on bucket size
@@ -328,6 +375,9 @@ export function TimelineHistogram({
       case 'month':
         date.setMonth(date.getMonth() + 1);
         break;
+      case 'year':
+        date.setFullYear(date.getFullYear() + 1);
+        break;
       default: // day
         date.setDate(date.getDate() + 1);
     }
@@ -341,10 +391,11 @@ export function TimelineHistogram({
     if (!container || currentBuckets.length === 0) return 0;
     
     const rect = container.getBoundingClientRect();
-    const padding = 4; // matches the container padding
-    const gap = 1; // matches the flex gap
-    const availableWidth = rect.width - padding * 2;
-    const contentWidth = currentBuckets.length * barWidth + (currentBuckets.length - 1) * gap;
+    const padding = HISTOGRAM_HORIZONTAL_PADDING / 2;
+    const gap = HISTOGRAM_BAR_GAP;
+    const availableWidth = rect.width - HISTOGRAM_HORIZONTAL_PADDING;
+    const contentWidth = currentBuckets.length * barWidth
+      + (currentBuckets.length - 1) * gap;
     const contentLeft = padding + Math.max(0, (availableWidth - contentWidth) / 2);
     const x = e.clientX - rect.left - contentLeft;
     const index = Math.floor(x / (barWidth + gap));
@@ -520,7 +571,7 @@ export function TimelineHistogram({
           display: 'flex',
           alignItems: 'flex-end',
           justifyContent: 'center',
-          gap: 1,
+          gap: HISTOGRAM_BAR_GAP,
           padding: 4,
           overflow: 'hidden',
           position: 'relative',
@@ -707,13 +758,15 @@ export function TimelineHistogram({
         <Stack gap={2}>
           <Text size="xs" c="dimmed">Bar size</Text>
           <Select
+            aria-label="Bar size"
             value={bucketSizeOverride}
             onChange={(value) => onBucketSizeChange((value || 'auto') as BucketSizeOption)}
-            data={BUCKET_SIZE_OPTIONS}
+            data={bucketSizeOptions}
             size="xs"
+            allowDeselect={false}
             styles={{
               input: {
-                width: 100,
+                width: 150,
                 fontSize: 11,
               },
             }}
@@ -723,7 +776,7 @@ export function TimelineHistogram({
         {/* Show effective bucket size when auto */}
         {bucketSizeOverride === 'auto' && (
           <Text size="xs" c="dimmed" style={{ alignSelf: 'center', paddingBottom: 6 }}>
-            ({bucketSize})
+            ({BUCKET_SIZE_LABELS[bucketSize as BucketSizeOption] || bucketSize})
           </Text>
         )}
 

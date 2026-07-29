@@ -13,13 +13,41 @@ The MCP server exposes THOR Lens functionality through a standardized protocol, 
 
 ## Transport Options
 
-### STDIO (Recommended for Claude Code)
+### HTTP (Recommended)
+
+```bash
+./thorlens serve --case ./cases/mycase --port 8080
+```
+
+THOR Lens exposes the standard, stateless Streamable HTTP transport at
+`http://localhost:8080/mcp`. Configure it in the project-level `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "thor-lens": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp"
+    }
+  }
+}
+```
+
+Compatibility endpoints for clients that still use the older SSE transport are
+also available:
+
+- `GET /mcp/sse` establishes the SSE connection.
+- `POST /mcp/message?sessionId=...` sends messages for that connection.
+- `POST /mcp/sse` is accepted as a compatibility alias for Streamable HTTP.
+
+### STDIO
+
+For a client that requires a child process instead of HTTP, start the server
+with STDIO transport:
 
 ```bash
 ./thorlens serve --case ./cases/mycase --mcp-stdio
 ```
-
-Configure in `.mcp.json` (project root) or `~/.claude.json` (user scope):
 
 ```json
 {
@@ -31,16 +59,6 @@ Configure in `.mcp.json` (project root) or `~/.claude.json` (user scope):
   }
 }
 ```
-
-### HTTP/SSE
-
-```bash
-./thorlens serve --case ./cases/mycase --port 8080
-```
-
-The MCP endpoints are available at:
-- SSE: `http://localhost:8080/sse`
-- Messages: `http://localhost:8080/message`
 
 ## Tool Reference
 
@@ -57,6 +75,7 @@ Search timeline events with comprehensive filtering.
 | `object_type` | string | No | Filter by object type |
 | `time_kinds` | string | No | Comma-separated time kinds |
 | `min_score` | number | No | Minimum detection score (0-100) |
+| `hostname` | string | No | Filter by hostname |
 | `limit` | number | No | Max results (default 100, max 500) |
 | `offset` | number | No | Pagination offset |
 
@@ -86,6 +105,11 @@ returned in chronological order. The response includes `total` and `has_more`.
 | `event_id` | string | One of `timestamp` or `event_id` | Event to use as the center and guaranteed pivot |
 | `window_minutes` | number | No | Window size in each direction (default 30) |
 | `limit` | number | No | Max results (default 50) |
+
+#### `get_hostname_counts`
+Get event counts grouped by hostname.
+
+No parameters required.
 
 #### `get_high_score_events`
 Get events with high detection scores.
@@ -156,6 +180,20 @@ Get object type and time kind counts for a time range.
 
 ### Analysis Tools
 
+#### `get_schema`
+Get the normalized timeline-event schema exposed by THOR Lens.
+
+No parameters required.
+
+#### `get_top_entities`
+Get the most frequent non-empty entities.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `object_type` | string | No | Filter by object type |
+| `min_score` | number | No | Minimum detection score |
+| `limit` | number | No | Max results (default 25, max 200) |
+
 #### `find_related_events`
 Find events related by direct/reverse references, shared object IDs, shared
 reference targets, entity match, or temporal proximity. Reference correlation
@@ -176,6 +214,25 @@ Get a summary including counts, score stats, and notable events.
 |-----------|------|----------|-------------|
 | `from` | string | Yes | Start timestamp |
 | `to` | string | Yes | End timestamp |
+
+#### `get_file_activity`
+Search file events with optional text, time, and score filters.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `query` | string | No | Search title, entity, and raw object |
+| `from` | string | No | Start timestamp |
+| `to` | string | No | End timestamp |
+| `min_score` | number | No | Minimum detection score |
+| `limit` | number | No | Max results (default 100, max 500) |
+
+#### `get_process_activity`
+Search process and process-start events. Parameters are the same as
+`get_file_activity`.
+
+#### `get_registry_activity`
+Search registry-key and registry-value events. Parameters are the same as
+`get_file_activity`.
 
 ### Tag Tools
 
@@ -349,23 +406,31 @@ Returns case metadata as JSON. Equivalent to `get_case_info` tool.
 | Max bulk items | 100 |
 | Max event IDs per batch | 50 |
 
-## Example: Claude Code Integration
+## Example: Client Integration
 
-1. Create `.mcp.json` in your project:
+1. Start THOR Lens with the case you want to investigate:
+
+```bash
+./thorlens serve --case ./cases/investigation --port 8080
+```
+
+2. Create `.mcp.json` in your project:
+
 ```json
 {
   "mcpServers": {
     "thor-lens": {
-      "command": "./thorlens",
-      "args": ["serve", "--case", "./cases/investigation", "--mcp-stdio"]
+      "type": "http",
+      "url": "http://localhost:8080/mcp"
     }
   }
 }
 ```
 
-2. Restart Claude Code
+3. Restart or reconnect the MCP client.
 
-3. Claude can now query the timeline:
+4. The client can now query the timeline:
+
 ```
 "Show me all high-score events from yesterday"
 "Find events related to this suspicious process"

@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import {
   Box,
   Alert,
@@ -120,6 +120,24 @@ function formatJSON(jsonStr: string | undefined): string {
   }
 }
 
+function hasReferences(rawReferences: string | undefined): boolean {
+  const value = rawReferences?.trim();
+  if (!value) return false;
+
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (parsed == null) return false;
+    if (Array.isArray(parsed)) return parsed.length > 0;
+    if (typeof parsed === 'object') {
+      return Object.keys(parsed as Record<string, unknown>).length > 0;
+    }
+    if (typeof parsed === 'string') return parsed.trim().length > 0;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 function getDetailContent(event: EventDetail, tab: string): string {
   switch (tab) {
     case 'overview':
@@ -162,6 +180,14 @@ export function DetailPane({
   const [activeTab, setActiveTab] = useState<string | null>('overview');
   const [newTag, setNewTag] = useState('');
   const [newComment, setNewComment] = useState('');
+  const referencesAvailable = hasReferences(event?.raw_references);
+  const visibleActiveTab = activeTab === 'refs' && !referencesAvailable ? 'overview' : activeTab;
+
+  useEffect(() => {
+    if (activeTab === 'refs' && !referencesAvailable) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, referencesAvailable]);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -239,7 +265,7 @@ export function DetailPane({
 
       {/* Tabs */}
       <Tabs
-        value={activeTab}
+        value={visibleActiveTab}
         onChange={setActiveTab}
         variant="default"
         styles={{
@@ -276,11 +302,11 @@ export function DetailPane({
             </Tabs.Tab>
             <Tabs.Tab value="subject">Subject</Tabs.Tab>
             <Tabs.Tab value="reasons">Reasons</Tabs.Tab>
-            <Tabs.Tab value="refs">Refs</Tabs.Tab>
+            {referencesAvailable && <Tabs.Tab value="refs">Refs</Tabs.Tab>}
             <Tabs.Tab value="raw">Raw JSON</Tabs.Tab>
           </Tabs.List>
 
-          <CopyButton value={getDetailContent(event, activeTab || 'overview')} timeout={2000}>
+          <CopyButton value={getDetailContent(event, visibleActiveTab || 'overview')} timeout={2000}>
             {({ copied, copy }) => (
               <Tooltip label={copied ? 'Copied!' : 'Copy'} withArrow position="left">
                 <ActionIcon
@@ -529,15 +555,17 @@ export function DetailPane({
           </ScrollArea>
         </Tabs.Panel>
 
-        <Tabs.Panel value="refs">
-          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
-            <Box
-              ff="monospace"
-              style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-              dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_references) }}
-            />
-          </ScrollArea>
-        </Tabs.Panel>
+        {referencesAvailable && (
+          <Tabs.Panel value="refs">
+            <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+              <Box
+                ff="monospace"
+                style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_references) }}
+              />
+            </ScrollArea>
+          </Tabs.Panel>
+        )}
 
         <Tabs.Panel value="raw">
           <ScrollArea h="100%" p="sm" scrollbarSize={6}>
