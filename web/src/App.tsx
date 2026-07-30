@@ -26,14 +26,8 @@ type TimelineSelectionSnapshot = {
 const EMPTY_TIMELINE_SELECTION: TimelineSelectionSnapshot = { from: null, to: null };
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
 
-function formatLocalDateTime(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const hours = String(d.getHours()).padStart(2, '0');
-  const minutes = String(d.getMinutes()).padStart(2, '0');
-  const seconds = String(d.getSeconds()).padStart(2, '0');
-  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
+function formatUtcFilterDateTime(d: Date): string {
+  return d.toISOString().slice(0, 19);
 }
 
 function App() {
@@ -190,8 +184,8 @@ function App() {
       if (Number.isNaN(eventTime.getTime())) return;
       const start = new Date(eventTime.getTime() - 30 * 60 * 1000);
       const end = new Date(eventTime.getTime() + 30 * 60 * 1000);
-      const from = formatLocalDateTime(start);
-      const to = formatLocalDateTime(end);
+      const from = formatUtcFilterDateTime(start);
+      const to = formatUtcFilterDateTime(end);
       resetFilters({ from, to });
       setBrushSelection({
         from,

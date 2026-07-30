@@ -1,6 +1,7 @@
 import { Badge, Group, Stack, Text } from '@mantine/core';
 import type { ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
+import { formatUtcDateTime } from '../utils/eventTime';
 
 interface ActiveFilterSummaryProps {
   filters: Filters;
@@ -17,11 +18,6 @@ interface ActiveFilterItem {
 
 const MAX_VISIBLE_VALUES = 3;
 const MAX_VISIBLE_TEXT_LENGTH = 56;
-
-function formatDateTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-}
 
 function truncateText(value: string): string {
   if (value.length <= MAX_VISIBLE_TEXT_LENGTH) return value;
@@ -49,11 +45,11 @@ function getActiveFilters(
   if (filters.from || filters.to) {
     let fullValue = '';
     if (filters.from && filters.to) {
-      fullValue = `${formatDateTime(filters.from)} – ${formatDateTime(filters.to)}`;
+      fullValue = `${formatUtcDateTime(filters.from, false)} – ${formatUtcDateTime(filters.to, false)}`;
     } else if (filters.from) {
-      fullValue = `from ${formatDateTime(filters.from)}`;
+      fullValue = `from ${formatUtcDateTime(filters.from, false)}`;
     } else if (filters.to) {
-      fullValue = `until ${formatDateTime(filters.to)}`;
+      fullValue = `until ${formatUtcDateTime(filters.to, false)}`;
     }
     items.push({
       key: 'time-range',

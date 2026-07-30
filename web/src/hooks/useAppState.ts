@@ -548,7 +548,8 @@ export function useAppState() {
   const selectEvent = useCallback((event: EventSummary) => {
     selectedEventRef.current = event;
     setSelectedEvent(event);
-    setEventDetail(null);
+    // Keep the current detail pane mounted until the next event is ready so
+    // keyboard navigation does not repeatedly collapse and expand the layout.
     void loadEventDetail(event.event_id);
     setShowDetailPanel(true); // Auto-show detail pane when selecting an event
   }, [loadEventDetail]);

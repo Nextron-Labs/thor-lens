@@ -11,6 +11,7 @@ import type {
   BrushSelection,
 } from '../hooks/useAppState';
 import { getObjectTypeColor } from '../theme';
+import { formatUtcDate, formatUtcDateTime } from '../utils/eventTime';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -61,30 +62,34 @@ const HISTOGRAM_HORIZONTAL_PADDING = 8;
 const HISTOGRAM_BAR_GAP = 1;
 const MIN_HISTOGRAM_BAR_WIDTH = 2;
 const MAX_HISTOGRAM_BAR_WIDTH = 24;
+const SELECTED_BAR_OUTLINE = '1px solid var(--mantine-color-gray-1)';
 
 function formatBucketLabel(bucket: string, bucketSize: string): string {
   try {
     const d = new Date(bucket);
     switch (bucketSize) {
       case 'minute':
-        return d.toLocaleString();
       case 'hour':
-        return `${d.toLocaleDateString()} ${d.getHours()}:00`;
+        return formatUtcDateTime(bucket, false);
       case 'week':
-        return `Week of ${d.toLocaleDateString()}`;
+        return `Week of ${formatUtcDate(bucket)} UTC`;
       case 'month':
-        return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long' });
+        return `${d.toLocaleDateString('en-US', {
+          year: 'numeric',
+          month: 'long',
+          timeZone: 'UTC',
+        })} UTC`;
       case 'year':
-        return String(d.getFullYear());
+        return `${d.getUTCFullYear()} UTC`;
       default:
-        return d.toLocaleDateString();
+        return `${formatUtcDate(bucket)} UTC`;
     }
   } catch {
     return bucket;
   }
 }
 
-function formatLocalDateTime(d: Date): string {
+function formatPickerDateTime(d: Date): string {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -94,13 +99,21 @@ function formatLocalDateTime(d: Date): string {
   return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
 }
 
+function formatUtcFilterDateTime(d: Date): string {
+  return d.toISOString().slice(0, 19);
+}
+
 function normalizeTimelineDateTime(value: string): string {
   const trimmed = value.trim().replace(' ', 'T');
   return trimmed.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').slice(0, 19);
 }
 
-function parseTimelineDateTime(value: string): Date {
+function parsePickerDateTime(value: string): Date {
   return new Date(normalizeTimelineDateTime(value));
+}
+
+function parseUtcTimelineDateTime(value: string): Date {
+  return new Date(`${normalizeTimelineDateTime(value)}Z`);
 }
 
 function getLogScaledHeightPercent(value: number, maxValue: number): number {
@@ -258,8 +271,8 @@ export function TimelineHistogram({
   // Current buckets and bar count based on mode
   const currentBuckets = histogramMode === 'count' ? buckets : scoreBuckets;
 
-  const fromDate = useMemo(() => (from ? parseTimelineDateTime(from) : null), [from]);
-  const toDate = useMemo(() => (to ? parseTimelineDateTime(to) : null), [to]);
+  const fromDate = useMemo(() => (from ? parsePickerDateTime(from) : null), [from]);
+  const toDate = useMemo(() => (to ? parsePickerDateTime(to) : null), [to]);
   const bucketSizeOptions = useMemo(
     () => BUCKET_SIZE_OPTIONS.map((option) => {
       if (option.value === 'auto') return option;
@@ -274,13 +287,15 @@ export function TimelineHistogram({
   );
 
   const handleFromChange = (date: Date | null) => {
-    const newFrom = date ? formatLocalDateTime(date) : null;
-    onDateRangeChange(newFrom, to);
+    const newFrom = date ? formatPickerDateTime(date) : null;
+    const newFromIsAfterTo = date && toDate && date.getTime() > toDate.getTime();
+    onDateRangeChange(newFrom, newFromIsAfterTo ? newFrom : to);
   };
 
   const handleToChange = (date: Date | null) => {
-    const newTo = date ? formatLocalDateTime(date) : null;
-    onDateRangeChange(from, newTo);
+    const newTo = date ? formatPickerDateTime(date) : null;
+    const newToIsBeforeFrom = date && fromDate && date.getTime() < fromDate.getTime();
+    onDateRangeChange(newToIsBeforeFrom ? newTo : from, newTo);
   };
 
   const handleResizeStart = (e: React.MouseEvent) => {
@@ -304,41 +319,37 @@ export function TimelineHistogram({
     document.addEventListener('mouseup', handleUp);
   };
 
-  // Quick date presets
-  const setLast2Days = () => {
+  // Quick date presets use complete UTC calendar days, including today.
+  const setLastDays = (days: number) => {
     const now = new Date();
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+    const end = new Date(Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate(),
+      23,
+      59,
+      59,
+    ));
     const start = new Date(end);
-    start.setDate(start.getDate() - 2);
-    start.setHours(0, 0, 0, 0);
-    onDateRangeChange(formatLocalDateTime(start), formatLocalDateTime(end));
-  };
-
-  const setLast7Days = () => {
-    const now = new Date();
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
-    const start = new Date(end);
-    start.setDate(start.getDate() - 7);
-    start.setHours(0, 0, 0, 0);
-    onDateRangeChange(formatLocalDateTime(start), formatLocalDateTime(end));
-  };
-
-  const setLast30Days = () => {
-    const now = new Date();
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
-    const start = new Date(end);
-    start.setDate(start.getDate() - 30);
-    start.setHours(0, 0, 0, 0);
-    onDateRangeChange(formatLocalDateTime(start), formatLocalDateTime(end));
+    start.setUTCDate(start.getUTCDate() - (days - 1));
+    start.setUTCHours(0, 0, 0, 0);
+    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcFilterDateTime(end));
   };
 
   const setLast3Months = () => {
     const now = new Date();
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+    const end = new Date(Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate(),
+      23,
+      59,
+      59,
+    ));
     const start = new Date(end);
-    start.setMonth(start.getMonth() - 3);
-    start.setHours(0, 0, 0, 0);
-    onDateRangeChange(formatLocalDateTime(start), formatLocalDateTime(end));
+    start.setUTCMonth(start.getUTCMonth() - 3);
+    start.setUTCHours(0, 0, 0, 0);
+    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcFilterDateTime(end));
   };
 
   // Calculate bar width based on bucket count and container width
@@ -361,27 +372,27 @@ export function TimelineHistogram({
 
   // Get bucket end time based on bucket size
   const getBucketEndTime = useCallback((bucketTime: string): string => {
-    const date = parseTimelineDateTime(bucketTime);
+    const date = parseUtcTimelineDateTime(bucketTime);
     switch (bucketSize) {
       case 'minute':
-        date.setMinutes(date.getMinutes() + 1);
+        date.setUTCMinutes(date.getUTCMinutes() + 1);
         break;
       case 'hour':
-        date.setHours(date.getHours() + 1);
+        date.setUTCHours(date.getUTCHours() + 1);
         break;
       case 'week':
-        date.setDate(date.getDate() + 7);
+        date.setUTCDate(date.getUTCDate() + 7);
         break;
       case 'month':
-        date.setMonth(date.getMonth() + 1);
+        date.setUTCMonth(date.getUTCMonth() + 1);
         break;
       case 'year':
-        date.setFullYear(date.getFullYear() + 1);
+        date.setUTCFullYear(date.getUTCFullYear() + 1);
         break;
       default: // day
-        date.setDate(date.getDate() + 1);
+        date.setUTCDate(date.getUTCDate() + 1);
     }
-    return formatLocalDateTime(date);
+    return formatUtcFilterDateTime(date);
   }, [bucketSize]);
 
   // Calculate bucket index from mouse X position, accounting for centered bars
@@ -475,15 +486,15 @@ export function TimelineHistogram({
     
     // If we have a brush selection, find matching bucket indices
     if (brushSelection && currentBuckets.length > 0) {
-      const brushFrom = parseTimelineDateTime(brushSelection.from).getTime();
-      const brushTo = parseTimelineDateTime(brushSelection.to).getTime();
+      const brushFrom = parseUtcTimelineDateTime(brushSelection.from).getTime();
+      const brushTo = parseUtcTimelineDateTime(brushSelection.to).getTime();
       
       let startIdx = -1;
       let endIdx = -1;
       
       for (let i = 0; i < currentBuckets.length; i++) {
-        const bucketTime = parseTimelineDateTime(currentBuckets[i].bucket).getTime();
-        const bucketEnd = parseTimelineDateTime(getBucketEndTime(currentBuckets[i].bucket)).getTime();
+        const bucketTime = parseUtcTimelineDateTime(currentBuckets[i].bucket).getTime();
+        const bucketEnd = parseUtcTimelineDateTime(getBucketEndTime(currentBuckets[i].bucket)).getTime();
         
         if (startIdx === -1 && bucketEnd > brushFrom) {
           startIdx = i;
@@ -505,8 +516,8 @@ export function TimelineHistogram({
 
   // Format duration for display
   const formatDuration = useCallback((fromStr: string, toStr: string): string => {
-    const fromDate = parseTimelineDateTime(fromStr);
-    const toDate = parseTimelineDateTime(toStr);
+    const fromDate = parseUtcTimelineDateTime(fromStr);
+    const toDate = parseUtcTimelineDateTime(toStr);
     const diffMs = toDate.getTime() - fromDate.getTime();
     
     const minutes = Math.floor(diffMs / 60000);
@@ -608,7 +619,7 @@ export function TimelineHistogram({
                     borderRadius: '2px 2px 0 0',
                     opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
                     transition: isDragging ? 'none' : 'opacity 0.15s',
-                    outline: isInSelection ? '1px solid var(--mantine-color-forensicBlue-5)' : 'none',
+                    outline: isInSelection ? SELECTED_BAR_OUTLINE : 'none',
                   }}
                 />
               </Tooltip>
@@ -640,7 +651,7 @@ export function TimelineHistogram({
                     borderRadius: '2px 2px 0 0',
                     opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
                     transition: isDragging ? 'none' : 'opacity 0.15s',
-                    outline: isInSelection ? '1px solid var(--mantine-color-forensicBlue-5)' : 'none',
+                    outline: isInSelection ? SELECTED_BAR_OUTLINE : 'none',
                   }}
                 />
               </Tooltip>
@@ -678,7 +689,7 @@ export function TimelineHistogram({
               }}
             >
               <Text size="xs" ff="monospace" c="forensicBlue.2">
-                {parseTimelineDateTime(currentSelection.from).toLocaleString()}
+                {formatUtcDateTime(currentSelection.from, false)}
               </Text>
               <Box
                 style={{
@@ -692,7 +703,7 @@ export function TimelineHistogram({
                 </Text>
               </Box>
               <Text size="xs" ff="monospace" c="forensicBlue.2">
-                {parseTimelineDateTime(currentSelection.to).toLocaleString()}
+                {formatUtcDateTime(currentSelection.to, false)}
               </Text>
             </Box>
           </Box>
@@ -717,7 +728,7 @@ export function TimelineHistogram({
       {/* Date range pickers and controls */}
       <Group mt="xs" gap="xs" align="flex-end">
         <Stack gap={2}>
-          <Text size="xs" c="dimmed">From</Text>
+          <Text size="xs" c="dimmed">From (UTC)</Text>
           <DateTimePicker
             value={fromDate}
             onChange={handleFromChange}
@@ -736,7 +747,7 @@ export function TimelineHistogram({
         </Stack>
 
         <Stack gap={2}>
-          <Text size="xs" c="dimmed">To</Text>
+          <Text size="xs" c="dimmed">To (UTC)</Text>
           <DateTimePicker
             value={toDate}
             onChange={handleToChange}
@@ -775,9 +786,14 @@ export function TimelineHistogram({
 
         {/* Show effective bucket size when auto */}
         {bucketSizeOverride === 'auto' && (
-          <Text size="xs" c="dimmed" style={{ alignSelf: 'center', paddingBottom: 6 }}>
-            ({BUCKET_SIZE_LABELS[bucketSize as BucketSizeOption] || bucketSize})
-          </Text>
+          <Box
+            h="var(--input-height-xs)"
+            style={{ display: 'flex', alignItems: 'center' }}
+          >
+            <Text size="xs" c="dimmed">
+              ({BUCKET_SIZE_LABELS[bucketSize as BucketSizeOption] || bucketSize})
+            </Text>
+          </Box>
         )}
 
         {/* Histogram mode toggle */}
@@ -841,9 +857,9 @@ export function TimelineHistogram({
         {/* Clear selection button (when active) */}
         {brushSelection && (
           <Button
-            variant="light"
+            variant="subtle"
             size="xs"
-            color="forensicYellow"
+            color="gray"
             leftSection={<IconX size={14} />}
             onClick={() => onBrushSelectionChange(null)}
           >
@@ -857,7 +873,7 @@ export function TimelineHistogram({
             variant="subtle"
             size="xs"
             color="gray"
-            onClick={setLast2Days}
+            onClick={() => setLastDays(2)}
           >
             2 days
           </Button>
@@ -865,7 +881,7 @@ export function TimelineHistogram({
             variant="subtle"
             size="xs"
             color="gray"
-            onClick={setLast7Days}
+            onClick={() => setLastDays(7)}
           >
             7 days
           </Button>
@@ -873,7 +889,7 @@ export function TimelineHistogram({
             variant="subtle"
             size="xs"
             color="gray"
-            onClick={setLast30Days}
+            onClick={() => setLastDays(30)}
           >
             30 days
           </Button>
