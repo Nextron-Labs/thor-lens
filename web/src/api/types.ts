@@ -88,6 +88,8 @@ export interface EventsResponse {
   events: EventSummary[];
   total: number;
   hidden_by_time_range: number;
+  has_more: boolean;
+  offset: number;
   selected_event_matches?: boolean;
 }
 

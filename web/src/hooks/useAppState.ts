@@ -435,17 +435,10 @@ export function useAppState() {
       }, controller.signal);
       if (requestId !== eventListRequestId.current) return;
       const newEvents = data.events || [];
-      const selectedEventIsCurrent =
-        selectedEventForFilter &&
-        selectedEventRef.current?.event_id === selectedEventId;
-      const selectedEventNeedsPinning =
-        selectedEventIsCurrent &&
-        data.selected_event_matches === true &&
-        !newEvents.some((event) => event.event_id === selectedEventId);
-      setEvents(selectedEventNeedsPinning ? [selectedEventForFilter, ...newEvents] : newEvents);
+      setEvents(newEvents);
       setHiddenEventsCount(data.hidden_by_time_range || 0);
-      setHasMore(newEvents.length >= PAGE_SIZE);
-      setCurrentOffset(newEvents.length);
+      setHasMore(data.has_more);
+      setCurrentOffset(data.offset + newEvents.length);
       if (
         selectedEventId &&
         data.selected_event_matches === false &&
@@ -514,8 +507,8 @@ export function useAppState() {
         const uniqueNewEvents = newEvents.filter((event) => !loadedEventIDs.has(event.event_id));
         return [...prev, ...uniqueNewEvents];
       });
-      setHasMore(newEvents.length >= PAGE_SIZE);
-      setCurrentOffset(prev => prev + newEvents.length);
+      setHasMore(data.has_more);
+      setCurrentOffset(data.offset + newEvents.length);
     } catch (err) {
       if (isAbortError(err)) return;
       console.error('Failed to load more events:', err);

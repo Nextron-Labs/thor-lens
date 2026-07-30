@@ -53,12 +53,13 @@ func TestHandleEventsReportsWhetherSelectedEventMatchesFilters(t *testing.T) {
 	selectedEventID := result.Events[1].EventID
 
 	tests := []struct {
-		name      string
-		minScore  int
-		wantMatch bool
+		name       string
+		minScore   int
+		wantMatch  bool
+		wantOffset int
 	}{
-		{name: "selected event remains outside current page", minScore: 70, wantMatch: true},
-		{name: "selected event is filtered out", minScore: 90, wantMatch: false},
+		{name: "selected event anchors its result page", minScore: 70, wantMatch: true, wantOffset: 1},
+		{name: "selected event is filtered out", minScore: 90, wantMatch: false, wantOffset: 0},
 	}
 
 	for _, test := range tests {
@@ -77,6 +78,7 @@ func TestHandleEventsReportsWhetherSelectedEventMatchesFilters(t *testing.T) {
 			var response struct {
 				Events               []storage.EventRow `json:"events"`
 				SelectedEventMatches *bool              `json:"selected_event_matches"`
+				Offset               int                `json:"offset"`
 			}
 			if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
 				t.Fatalf("decode response: %v", err)
@@ -89,6 +91,16 @@ func TestHandleEventsReportsWhetherSelectedEventMatchesFilters(t *testing.T) {
 					"selected_event_matches = %v, want %t",
 					response.SelectedEventMatches,
 					test.wantMatch,
+				)
+			}
+			if response.Offset != test.wantOffset {
+				t.Fatalf("offset = %d, want %d", response.Offset, test.wantOffset)
+			}
+			if test.wantMatch && response.Events[0].EventID != selectedEventID {
+				t.Fatalf(
+					"anchored event = %q, want selected event %q",
+					response.Events[0].EventID,
+					selectedEventID,
 				)
 			}
 		})

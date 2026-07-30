@@ -108,12 +108,17 @@ export function EventTable({
     document.addEventListener('mouseup', handleMouseUp);
   }, [columnWidths]);
 
-  // Scroll selected row into view
+  const selectedEventIndex = selectedEventId
+    ? events.findIndex(event => event.event_id === selectedEventId)
+    : -1;
+
+  // Center the selected row after a filter reload. Depending on the selected
+  // index avoids jumping back when infinite scrolling merely appends rows.
   useEffect(() => {
-    if (selectedRef.current) {
-      selectedRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (!loading && selectedEventIndex >= 0 && selectedRef.current) {
+      selectedRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [selectedEventId]);
+  }, [selectedEventId, selectedEventIndex, loading]);
 
   // Infinite scroll: load more when near bottom
   const handleScroll = useCallback(() => {

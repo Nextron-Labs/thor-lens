@@ -653,6 +653,9 @@ type EventsFilter struct {
 	SortDescending    bool
 	Limit             int
 	Offset            int
+	AnchorEventID     string    // Center timestamp-sorted results around this event
+	AnchorTimestamp   time.Time // Timestamp of AnchorEventID
+	AnchorUntimed     bool      // Whether the anchor sorts after all timed events
 }
 
 // EventsResult contains the events and metadata about hidden events
@@ -660,6 +663,7 @@ type EventsResult struct {
 	Events            []EventRow `json:"events"`
 	HiddenByTimeRange int64      `json:"hidden_by_time_range"`
 	HasMore           bool       `json:"has_more"`
+	Offset            int        `json:"offset"`
 }
 
 type eventPageKey struct {
@@ -810,7 +814,27 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders)
 	}
 
-	switch strings.ToLower(f.SortBy) {
+	pageOffset := f.Offset
+	sortBy := strings.ToLower(f.SortBy)
+	if f.AnchorEventID != "" && !f.AnchorTimestamp.IsZero() &&
+		(sortBy == "" || sortBy == "timestamp") && !f.SortDescending {
+		anchoredOffset, err := e.timestampAnchorOffset(
+			ctx,
+			query,
+			args,
+			argNum,
+			f.AnchorEventID,
+			f.AnchorTimestamp,
+			f.AnchorUntimed,
+			requestedLimit,
+		)
+		if err != nil {
+			return nil, err
+		}
+		pageOffset = anchoredOffset
+	}
+
+	switch sortBy {
 	case "score":
 		direction := "ASC"
 		if f.SortDescending {
@@ -825,7 +849,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		query += " ORDER BY CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
 	}
 	query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argNum, argNum+1)
-	args = append(args, requestedLimit+1, f.Offset)
+	args = append(args, requestedLimit+1, pageOffset)
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -867,7 +891,69 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		Events:            events,
 		HiddenByTimeRange: hiddenCount,
 		HasMore:           hasMore,
+		Offset:            pageOffset,
 	}, nil
+}
+
+// timestampAnchorOffset returns an offset for a full page centered as closely
+// as possible on the selected event. filteredQuery must contain the complete
+// event WHERE clause but no ORDER BY or LIMIT.
+func (e *DuckDBEngine) timestampAnchorOffset(
+	ctx context.Context,
+	filteredQuery string,
+	filterArgs []interface{},
+	nextArg int,
+	anchorEventID string,
+	anchorTimestamp time.Time,
+	anchorUntimed bool,
+	limit int,
+) (int, error) {
+	anchorSource := strings.Replace(
+		filteredQuery,
+		"SELECT event_id, ts",
+		"SELECT event_id, ts, "+timedEventsPredicate+" AS is_timed",
+		1,
+	)
+	timestampArg := fmt.Sprintf("$%d", nextArg)
+	eventIDArg := fmt.Sprintf("$%d", nextArg+1)
+	withinGroupPrecedes := fmt.Sprintf(
+		"(ts < CAST(%s AS TIMESTAMP) OR (ts = CAST(%s AS TIMESTAMP) AND event_id < %s))",
+		timestampArg,
+		timestampArg,
+		eventIDArg,
+	)
+	precedesAnchor := "(is_timed AND " + withinGroupPrecedes + ")"
+	if anchorUntimed {
+		precedesAnchor = "(is_timed OR (NOT is_timed AND " + withinGroupPrecedes + "))"
+	}
+
+	query := `
+		SELECT
+			COUNT(*) AS total,
+			COUNT(*) FILTER (WHERE ` + precedesAnchor + `) AS preceding
+		FROM (` + anchorSource + `) AS filtered_events
+	`
+	args := append([]interface{}{}, filterArgs...)
+	args = append(args, anchorTimestamp, anchorEventID)
+
+	var total int64
+	var preceding int64
+	if err := e.db.QueryRowContext(ctx, query, args...).Scan(&total, &preceding); err != nil {
+		return 0, err
+	}
+
+	offset := int(preceding) - limit/2
+	if offset < 0 {
+		offset = 0
+	}
+	maxOffset := int(total) - limit
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	return offset, nil
 }
 
 // loadEventSummaries fetches the display columns only after the inexpensive
