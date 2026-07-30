@@ -73,11 +73,24 @@ USER_DOMAIN_PATTERN = re.compile(
     r'\b(?:[A-Z][A-Z0-9 _-]*\\[A-Za-z][A-Za-z0-9._-]*)\b'
 )
 
+# Credentials embedded in URLs. Redact these before path and hostname
+# normalization so query-string secrets cannot survive sample generation.
+QUERY_CREDENTIAL_PATTERN = re.compile(
+    r'(?i)([?&](?:sig|signature|jwt|token|access_token|api_key|key|'
+    r'password|passwd|pwd)=)([^&#\s"\'<>]+)'
+)
+
 
 def redact_value(value: Any) -> Any:
     """Redact sensitive values while preserving structure."""
     if isinstance(value, str):
         result = value
+
+        # Redact download/API credentials embedded in query strings.
+        result = QUERY_CREDENTIAL_PATTERN.sub(
+            lambda match: f'{match.group(1)}<REDACTED_TOKEN>',
+            result,
+        )
         
         # Redact IPs
         result = IP_V4_PATTERN.sub('<REDACTED_IP>', result)
@@ -650,4 +663,3 @@ if __name__ == "__main__":
     print(f"OS detected: {schema_hints['os_hint']}")
     print(f"Timestamp fields found: {len(schema_hints['timestamp_fields'])}")
     print(f"Unique kinds: {schema_hints['kind_count']}")
-

@@ -1,6 +1,8 @@
 # THOR Audit Trail Reference Library
 
-This directory contains pre-computed statistics, schema analysis, and redacted samples derived from THOR v11 audit trail logs.
+This directory contains pre-computed statistics, schema analysis, and redacted
+samples derived from THOR v11 audit trail logs produced on disposable EC2 test
+VMs.
 
 **Purpose**: Provide a compact reference for developing THOR Lens features without requiring access to raw logs.
 
@@ -118,6 +120,12 @@ Per-object-type key frequency including nested keys up to depth 3. Shows which f
 - Windows/Unix paths → `<REDACTED_PATH>/basename`
 - Hostnames → `<REDACTED_HOST>`
 - DOMAIN\user → `<REDACTED_USER>`
+- URL query credentials (`token`, `sig`, `jwt`, API keys, passwords) →
+  `<REDACTED_TOKEN>`
+
+Non-secret test identifiers such as Windows SIDs, timestamps, file hashes, and
+disposable EC2 hostnames may remain when they are useful for schema and
+correlation testing.
 
 ### `schema_hint.md`
 
@@ -149,4 +157,3 @@ For future development work:
 | `jq` | Quick shell recon (`explore.sh`) |
 
 Both tools are used by `explore.sh`. Only Python is required for `explore.py`.
-
