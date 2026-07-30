@@ -224,11 +224,14 @@ cases/
 config/
 logs/
 /thorlens
+/thorlens-agents
+*.test
 
 # Node.js / Frontend
 web/node_modules/
 web/dist/
 web/.vite/
+*.tsbuildinfo
 .vscode/settings.json
 
 # Local AI assistant configuration

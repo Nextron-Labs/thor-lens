@@ -567,6 +567,40 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		Limit:             limit,
 		Offset:            offset,
 	}
+
+	selectedEventMatches := false
+	if selectedEventID != "" {
+		selectedFilter := eventsFilter
+		selectedFilter.EventIDs = []string{selectedEventID}
+		if needsEventIDFilter {
+			selectedFilter.EventIDs = intersectSlices(eventIDFilter, selectedFilter.EventIDs)
+		}
+		selectedFilter.Limit = 1
+		selectedFilter.Offset = 0
+		selectedFilter.PartitionMonth = selectedEventTs
+
+		if len(selectedFilter.EventIDs) > 0 {
+			selectedResult, err := h.query.GetEventsContext(r.Context(), selectedFilter)
+			if err != nil {
+				if r.Context().Err() != nil {
+					return
+				}
+				log.Error().Err(err).Msg("Selected event filter check failed")
+				writeError(w, http.StatusInternalServerError, "Selected event filter check failed")
+				return
+			}
+			if len(selectedResult.Events) == 1 {
+				selectedEventMatches = true
+				selectedEvent := selectedResult.Events[0]
+				eventsFilter.AnchorEventID = selectedEvent.EventID
+				eventsFilter.AnchorTimestamp = selectedEvent.Ts
+				eventsFilter.AnchorUntimed =
+					selectedEvent.TimeKind == timeline.UntimedTimeKind ||
+						selectedEvent.TsPrecision == timeline.UntimedTsPrecision
+			}
+		}
+	}
+
 	result, err := h.query.GetEventsContext(r.Context(), eventsFilter)
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -598,38 +632,6 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		result.Events[i].Bookmarked = annotations.Bookmarked
 		result.Events[i].BookmarkCategories = annotations.BookmarkCategories
 		result.Events[i].CommentCount = annotations.CommentCount
-	}
-
-	selectedEventMatches := false
-	if selectedEventID != "" {
-		for i := range result.Events {
-			if result.Events[i].EventID == selectedEventID {
-				selectedEventMatches = true
-				break
-			}
-		}
-
-		selectedFilter := eventsFilter
-		selectedFilter.EventIDs = []string{selectedEventID}
-		if needsEventIDFilter {
-			selectedFilter.EventIDs = intersectSlices(eventIDFilter, selectedFilter.EventIDs)
-		}
-		selectedFilter.Limit = 1
-		selectedFilter.Offset = 0
-		selectedFilter.PartitionMonth = selectedEventTs
-
-		if !selectedEventMatches && len(selectedFilter.EventIDs) > 0 {
-			selectedResult, err := h.query.GetEventsContext(r.Context(), selectedFilter)
-			if err != nil {
-				if r.Context().Err() != nil {
-					return
-				}
-				log.Error().Err(err).Msg("Selected event filter check failed")
-				writeError(w, http.StatusInternalServerError, "Selected event filter check failed")
-				return
-			}
-			selectedEventMatches = len(selectedResult.Events) == 1
-		}
 	}
 
 	writeEventsResponse(w, result, selectedEventID, selectedEventMatches)

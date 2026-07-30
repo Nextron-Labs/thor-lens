@@ -71,6 +71,128 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	}
 }
 
+func TestGetEventsCentersTimestampAnchor(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	base := time.Date(2026, 1, 8, 14, 0, 0, 0, time.UTC)
+	for i := 0; i < 12; i++ {
+		eventID := fmt.Sprintf("event-%02d", i)
+		if err := writer.Write(timeline.Event{
+			EventID:     eventID,
+			ObjectID:    "object-" + eventID,
+			Ts:          base.Add(time.Duration(i) * time.Minute),
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       eventID,
+			Entity:      eventID,
+		}); err != nil {
+			t.Fatalf("write event %d: %v", i, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	result, err := engine.GetEvents(EventsFilter{
+		Limit:           5,
+		AnchorEventID:   "event-08",
+		AnchorTimestamp: base.Add(8 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if result.Offset != 6 {
+		t.Fatalf("Offset = %d, want 6", result.Offset)
+	}
+	if len(result.Events) != 5 {
+		t.Fatalf("events = %d, want 5", len(result.Events))
+	}
+	if result.Events[2].EventID != "event-08" {
+		t.Fatalf("center event = %q, want event-08", result.Events[2].EventID)
+	}
+	if !result.HasMore {
+		t.Fatal("HasMore = false, want true")
+	}
+
+	endResult, err := engine.GetEvents(EventsFilter{
+		Limit:           5,
+		AnchorEventID:   "event-11",
+		AnchorTimestamp: base.Add(11 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() at end error = %v", err)
+	}
+	if endResult.Offset != 7 {
+		t.Fatalf("end Offset = %d, want 7", endResult.Offset)
+	}
+	if endResult.Events[4].EventID != "event-11" {
+		t.Fatalf("last event = %q, want event-11", endResult.Events[4].EventID)
+	}
+	if endResult.HasMore {
+		t.Fatal("end HasMore = true, want false")
+	}
+}
+
+func TestGetEventsAnchorUsesEventIDTieBreak(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	timestamp := time.Date(2026, 1, 8, 14, 0, 0, 0, time.UTC)
+	for i := 0; i < 7; i++ {
+		eventID := fmt.Sprintf("same-time-%02d", i)
+		if err := writer.Write(timeline.Event{
+			EventID:     eventID,
+			ObjectID:    "object-" + eventID,
+			Ts:          timestamp,
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       eventID,
+			Entity:      eventID,
+		}); err != nil {
+			t.Fatalf("write event %d: %v", i, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	result, err := engine.GetEvents(EventsFilter{
+		Limit:           3,
+		AnchorEventID:   "same-time-04",
+		AnchorTimestamp: timestamp,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if result.Offset != 3 {
+		t.Fatalf("Offset = %d, want 3", result.Offset)
+	}
+	if result.Events[1].EventID != "same-time-04" {
+		t.Fatalf("center event = %q, want same-time-04", result.Events[1].EventID)
+	}
+}
+
 func TestGetEventsUsesImportedCanonicalEntities(t *testing.T) {
 	caseDir := t.TempDir()
 	eventsDir := filepath.Join(caseDir, "events")

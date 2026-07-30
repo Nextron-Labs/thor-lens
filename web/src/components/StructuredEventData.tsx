@@ -1,0 +1,999 @@
+import { useMemo } from 'react';
+import {
+  Alert,
+  Badge,
+  Box,
+  Group,
+  Stack,
+  Text,
+  ThemeIcon,
+} from '@mantine/core';
+import {
+  IconAlertTriangle,
+  IconArrowRight,
+  IconExternalLink,
+  IconFingerprint,
+  IconInfoCircle,
+  IconListDetails,
+  IconLink,
+} from '@tabler/icons-react';
+
+type StructuredScalar = string | number | boolean | null;
+type StructuredValue = StructuredScalar | StructuredValue[] | StructuredRecord;
+type StructuredRecord = { [key: string]: StructuredValue };
+
+interface ParsedData {
+  value: StructuredValue;
+  valid: boolean;
+  empty: boolean;
+}
+
+const URL_PATTERN = /^https?:\/\//i;
+const HANDLED_REASON_FIELDS = new Set([
+  'name',
+  'summary',
+  'type',
+  'score',
+  'signature',
+  'matched',
+  'sigtype',
+  'sigclass',
+]);
+const HANDLED_SIGNATURE_FIELDS = new Set([
+  'score',
+  'reference',
+  'ref',
+  'tags',
+  'description',
+  'rule_name',
+  'rulename',
+]);
+const HANDLED_MATCH_FIELDS = new Set(['data', 'context', 'field', 'offset', 'encoding']);
+const HANDLED_MATCH_DATA_FIELDS = new Set([
+  'data',
+  'value',
+  'match',
+  'string',
+  'encoding',
+]);
+const HANDLED_REFERENCE_FIELDS = new Set([
+  'target_id',
+  'target',
+  'id',
+  'relation_name',
+  'relation_names',
+  'relation_type',
+]);
+const NO_FIELDS = new Set<string>();
+
+function isRecord(value: StructuredValue | undefined): value is StructuredRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isScalar(value: StructuredValue): value is StructuredScalar {
+  return value === null || typeof value !== 'object';
+}
+
+function scalarEntries(
+  record: StructuredRecord,
+  excludedFields: Set<string> = NO_FIELDS
+): Array<[string, StructuredScalar]> {
+  const entries: Array<[string, StructuredScalar]> = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (!excludedFields.has(key) && isScalar(value)) {
+      entries.push([key, value]);
+    }
+  }
+  return entries;
+}
+
+function parseStructuredData(raw: string | undefined): ParsedData {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed === 'null') {
+    return { value: null, valid: true, empty: true };
+  }
+
+  try {
+    const value = JSON.parse(trimmed) as StructuredValue;
+    const empty =
+      value === null ||
+      (Array.isArray(value) && value.length === 0) ||
+      (isRecord(value) && Object.keys(value).length === 0);
+    return { value, valid: true, empty };
+  } catch {
+    return { value: trimmed, valid: false, empty: false };
+  }
+}
+
+function humanizeKey(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
+function scalarText(value: StructuredScalar): string {
+  if (value === null) return 'Not set';
+  if (typeof value === 'boolean') return value ? 'True' : 'False';
+  return String(value);
+}
+
+function scalarClass(value: StructuredScalar): string {
+  if (value === null) return 'structured-value structured-value--null';
+  return `structured-value structured-value--${typeof value}`;
+}
+
+function EmptyStructuredState({
+  title,
+  description,
+}: {
+  title: string;
+  description: string;
+}) {
+  return (
+    <Box className="structured-empty-state">
+      <ThemeIcon variant="light" color="gray" size="lg">
+        <IconListDetails size={18} />
+      </ThemeIcon>
+      <Text size="sm" fw={600}>
+        {title}
+      </Text>
+      <Text size="xs" c="dimmed" ta="center">
+        {description}
+      </Text>
+    </Box>
+  );
+}
+
+function UnstructuredData({ value }: { value: StructuredValue }) {
+  return (
+    <Stack gap="sm">
+      <Alert
+        color="forensicYellow"
+        variant="light"
+        icon={<IconAlertTriangle size={16} />}
+        title="This data could not be structured"
+      >
+        The stored value is not valid JSON, so it is shown as plain text.
+      </Alert>
+      <Box className="structured-plain-text">
+        <ScalarValue value={isScalar(value) ? value : JSON.stringify(value)} />
+      </Box>
+    </Stack>
+  );
+}
+
+function ScalarValue({ value }: { value: StructuredScalar }) {
+  const content = scalarText(value);
+  if (typeof value === 'string' && URL_PATTERN.test(value)) {
+    return (
+      <Text
+        component="a"
+        href={value}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={`${scalarClass(value)} structured-value--link`}
+      >
+        <span>{content}</span>
+        <IconExternalLink size={12} aria-hidden="true" />
+      </Text>
+    );
+  }
+
+  return (
+    <Text component="span" className={scalarClass(value)}>
+      {content}
+    </Text>
+  );
+}
+
+function FieldGrid({ entries }: { entries: Array<[string, StructuredScalar]> }) {
+  if (entries.length === 0) return null;
+
+  const wideFields = entries.map(
+    ([, value]) => typeof value === 'string' && value.length > 60
+  );
+  let pendingHalfWidthIndex: number | null = null;
+  for (let index = 0; index < entries.length; index += 1) {
+    if (wideFields[index]) {
+      if (pendingHalfWidthIndex !== null) {
+        wideFields[pendingHalfWidthIndex] = true;
+        pendingHalfWidthIndex = null;
+      }
+      continue;
+    }
+
+    pendingHalfWidthIndex =
+      pendingHalfWidthIndex === null ? index : null;
+  }
+  if (pendingHalfWidthIndex !== null) {
+    wideFields[pendingHalfWidthIndex] = true;
+  }
+
+  return (
+    <Box component="dl" className="structured-field-grid">
+      {entries.map(([key, value], index) => {
+        return (
+          <Box
+            component="div"
+            className={`structured-field${wideFields[index] ? ' structured-field--wide' : ''}`}
+            key={key}
+          >
+            <Text component="dt" className="structured-key">
+              {humanizeKey(key)}
+            </Text>
+            <Box component="dd">
+              <ScalarValue value={value} />
+            </Box>
+          </Box>
+        );
+      })}
+    </Box>
+  );
+}
+
+function getFlatRecordColumns(records: StructuredRecord[]): string[] | null {
+  if (records.length === 0) return null;
+
+  const columns: string[] = [];
+  const seen = new Set<string>();
+  for (const record of records) {
+    for (const [key, value] of Object.entries(record)) {
+      if (!isScalar(value)) return null;
+      if (!seen.has(key)) {
+        seen.add(key);
+        columns.push(key);
+      }
+    }
+  }
+
+  return columns.length > 0 && columns.length <= 6 ? columns : null;
+}
+
+function CompactRecordTable({
+  records,
+  columns,
+}: {
+  records: StructuredRecord[];
+  columns: string[];
+}) {
+  return (
+    <Box className="structured-table-wrap">
+      <table className="structured-table">
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column}>{humanizeKey(column)}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {records.map((record, rowIndex) => (
+            <tr key={rowIndex}>
+              {columns.map((column) => {
+                const value = optionalScalar(record[column]) ?? null;
+                return (
+                  <td key={column}>
+                    <ScalarValue value={value} />
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Box>
+  );
+}
+
+function ScalarList({ values }: { values: StructuredScalar[] }) {
+  return (
+    <Group gap={6} className="structured-chip-list">
+      {values.map((value, index) => (
+        <Badge
+          key={`${scalarText(value)}-${index}`}
+          size="sm"
+          variant="light"
+          color={
+            typeof value === 'number'
+              ? 'forensicYellow'
+              : typeof value === 'boolean'
+                ? 'forensicPurple'
+                : 'forensicGreen'
+          }
+          tt="none"
+          className="structured-chip"
+        >
+          {scalarText(value)}
+        </Badge>
+      ))}
+    </Group>
+  );
+}
+
+function StructuredObject({
+  value,
+  label,
+  depth = 0,
+  bare = false,
+}: {
+  value: StructuredRecord;
+  label?: string;
+  depth?: number;
+  bare?: boolean;
+}) {
+  const entries = Object.entries(value);
+  const scalarEntries = entries.filter(
+    (entry): entry is [string, StructuredScalar] => isScalar(entry[1])
+  );
+  const nestedEntries = entries.filter(([, entryValue]) => !isScalar(entryValue));
+
+  const content = (
+    <Stack gap="xs">
+      <FieldGrid entries={scalarEntries} />
+      {nestedEntries.map(([key, entryValue]) => (
+        <StructuredProperty
+          key={key}
+          name={key}
+          value={entryValue}
+          depth={depth + 1}
+        />
+      ))}
+    </Stack>
+  );
+
+  if (bare) {
+    return <Box>{content}</Box>;
+  }
+
+  return (
+    <Box component="details" className="structured-section" data-depth={depth}>
+      <Box component="summary" className="structured-section-summary">
+        <Text component="span" className="structured-section-title">
+          {humanizeKey(label ?? 'Details')}
+        </Text>
+        <Text component="span" size="xs" c="dimmed">
+          {entries.length} {entries.length === 1 ? 'field' : 'fields'}
+        </Text>
+      </Box>
+      <Box className="structured-section-body">
+        {content}
+      </Box>
+    </Box>
+  );
+}
+
+function StructuredProperty({
+  name,
+  value,
+  depth,
+}: {
+  name: string;
+  value: StructuredValue;
+  depth: number;
+}) {
+  if (isScalar(value)) {
+    return <FieldGrid entries={[[name, value]]} />;
+  }
+
+  if (Array.isArray(value)) {
+    const scalarValues = value.filter(isScalar);
+    const complexValues = value.filter(
+      (entry): entry is StructuredValue[] | StructuredRecord => !isScalar(entry)
+    );
+    const flatRecords = complexValues.filter(isRecord);
+    const flatRecordColumns =
+      flatRecords.length === complexValues.length
+        ? getFlatRecordColumns(flatRecords)
+        : null;
+
+    return (
+      <Box component="details" className="structured-section" data-depth={depth}>
+        <Box component="summary" className="structured-section-summary">
+          <Text component="span" className="structured-section-title">
+            {humanizeKey(name)}
+          </Text>
+          <Text component="span" size="xs" c="dimmed">
+            {value.length} {value.length === 1 ? 'item' : 'items'}
+          </Text>
+        </Box>
+        <Box className="structured-section-body">
+          <Stack gap="xs">
+            {scalarValues.length > 0 ? <ScalarList values={scalarValues} /> : null}
+            {flatRecordColumns ? (
+              <CompactRecordTable records={flatRecords} columns={flatRecordColumns} />
+            ) : (
+              complexValues.map((entry, index) =>
+                Array.isArray(entry) ? (
+                  <StructuredProperty
+                    key={index}
+                    name={`Item ${index + 1}`}
+                    value={entry}
+                    depth={depth + 1}
+                  />
+                ) : (
+                  <StructuredObject
+                    key={index}
+                    value={entry}
+                    label={`Item ${index + 1}`}
+                    depth={depth + 1}
+                  />
+                )
+              )
+            )}
+          </Stack>
+        </Box>
+      </Box>
+    );
+  }
+
+  return <StructuredObject value={value} label={name} depth={depth} />;
+}
+
+function StructuredValueView({ value }: { value: StructuredValue }) {
+  if (isScalar(value)) {
+    return (
+      <Box className="structured-plain-text">
+        <ScalarValue value={value} />
+      </Box>
+    );
+  }
+  if (Array.isArray(value)) {
+    return <StructuredProperty name="Items" value={value} depth={0} />;
+  }
+  return <StructuredObject value={value} bare />;
+}
+
+function ViewHeading({
+  icon,
+  title,
+  count,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  count?: number;
+}) {
+  return (
+    <Group className="structured-view-heading" gap="xs" wrap="nowrap">
+      <ThemeIcon variant="light" color="forensicBlue" size="md">
+        {icon}
+      </ThemeIcon>
+      <Group gap="xs" style={{ minWidth: 0, flex: 1 }}>
+        <Text size="xs" fw={700}>
+          {title}
+        </Text>
+        {count !== undefined ? (
+          <Badge size="xs" variant="light" color="forensicBlue">
+            {count}
+          </Badge>
+        ) : null}
+      </Group>
+    </Group>
+  );
+}
+
+export function OverviewDetails({
+  score,
+  objectType,
+  time,
+  timeKind,
+  hostname,
+  level,
+  entity,
+  objectId,
+}: {
+  score: number;
+  objectType: string;
+  time: string;
+  timeKind: string;
+  hostname?: string;
+  level?: string;
+  entity: string;
+  objectId: string;
+}) {
+  const fields: Array<[string, StructuredScalar]> = [
+    ['type', objectType],
+    ['time', time],
+    ['time_kind', timeKind],
+  ];
+  if (hostname) fields.push(['hostname', hostname]);
+  if (level) fields.push(['level', level]);
+  fields.push(['entity', entity], ['object_id', objectId]);
+
+  return (
+    <Stack gap="xs">
+      <ViewHeading
+        icon={<IconInfoCircle size={15} />}
+        title="Event overview"
+      />
+      {score > 0 ? (
+        <Box
+          className="overview-score-card"
+          style={{ borderLeftColor: `var(--mantine-color-${getScoreColor(score)}-5)` }}
+        >
+          <Badge
+            size="md"
+            variant="filled"
+            color={getScoreColor(score)}
+            className="overview-score-badge"
+          >
+            {Math.round(score)}
+          </Badge>
+          <Box style={{ minWidth: 0 }}>
+            <Text size="xs" fw={700}>
+              {getScoreLabel(score)}
+            </Text>
+            <Text size="xs" c="dimmed">
+              Aggregated score from findings
+            </Text>
+          </Box>
+        </Box>
+      ) : null}
+      <FieldGrid entries={fields} />
+    </Stack>
+  );
+}
+
+export function SubjectDetails({ raw }: { raw: string | undefined }) {
+  const parsed = useMemo(() => parseStructuredData(raw), [raw]);
+
+  if (parsed.empty) {
+    return (
+      <EmptyStructuredState
+        title="No subject details"
+        description="This event does not include a structured subject."
+      />
+    );
+  }
+
+  return (
+    <Stack gap="xs">
+      <ViewHeading
+        icon={<IconFingerprint size={15} />}
+        title="Subject details"
+      />
+      {parsed.valid ? <StructuredValueView value={parsed.value} /> : <UnstructuredData value={parsed.value} />}
+    </Stack>
+  );
+}
+
+function getScoreColor(score: number): string {
+  if (score < 40) return 'forensicGreen';
+  if (score < 60) return 'forensicBlue';
+  if (score < 85) return 'forensicYellow';
+  return 'forensicRed';
+}
+
+function getScoreLabel(score: number): string {
+  if (score === 0) return 'No findings';
+  if (score < 30) return 'Low';
+  if (score < 50) return 'Moderate';
+  if (score < 70) return 'Elevated';
+  if (score < 85) return 'High';
+  return 'Critical';
+}
+
+function optionalScalar(
+  value: StructuredValue | undefined
+): StructuredScalar | undefined {
+  return value === undefined || !isScalar(value) ? undefined : value;
+}
+
+function firstScalar(
+  record: StructuredRecord,
+  keys: string[]
+): StructuredScalar | undefined {
+  for (const key of keys) {
+    const value = optionalScalar(record[key]);
+    if (value !== undefined && value !== null && value !== '') return value;
+  }
+  return undefined;
+}
+
+function referenceValues(signature: StructuredRecord): StructuredValue[] {
+  const value = signature.reference ?? signature.ref;
+  if (value === undefined || value === null) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function ReasonReferences({ values }: { values: StructuredValue[] }) {
+  if (values.length === 0) return null;
+
+  return (
+    <Box>
+      <Text className="structured-key" mb={5}>
+        References
+      </Text>
+      <Stack gap={5}>
+        {values.map((value, index) => (
+          <Group key={index} gap={6} wrap="nowrap" className="reason-reference">
+            <IconLink size={13} aria-hidden="true" />
+            {isScalar(value) ? <ScalarValue value={value} /> : <StructuredValueView value={value} />}
+          </Group>
+        ))}
+      </Stack>
+    </Box>
+  );
+}
+
+function MatchedStrings({ matched }: { matched: StructuredValue }) {
+  const matches = Array.isArray(matched) ? matched : [matched];
+  if (matches.length === 0) return null;
+
+  return (
+    <Box>
+      <Group gap="xs" mb="xs">
+        <Text className="structured-section-title">Matched strings</Text>
+        <Badge size="xs" variant="light" color="forensicGreen">
+          {matches.length}
+        </Badge>
+      </Group>
+      <Stack gap="xs">
+        {matches.map((match, index) => {
+          if (!isRecord(match)) {
+            return (
+              <Box className="evidence-card" key={index}>
+                <Text className="matched-string-index" mb={5}>
+                  String {index + 1}
+                </Text>
+                <Box className="matched-string-value">
+                  <ScalarValue value={isScalar(match) ? match : JSON.stringify(match)} />
+                </Box>
+              </Box>
+            );
+          }
+
+          const data = match.data;
+          const dataRecord = isRecord(data) ? data : undefined;
+          const matchedValue = dataRecord
+            ? firstScalar(dataRecord, ['data', 'value', 'match', 'string'])
+            : optionalScalar(data);
+          const encoding =
+            (dataRecord ? firstScalar(dataRecord, ['encoding']) : undefined) ??
+            firstScalar(match, ['encoding']);
+          const context = optionalScalar(match.context);
+          const field = optionalScalar(match.field);
+          const offset = optionalScalar(match.offset);
+          const extraEntries = scalarEntries(match, HANDLED_MATCH_FIELDS);
+          const extraDataEntries = dataRecord
+            ? scalarEntries(dataRecord, HANDLED_MATCH_DATA_FIELDS)
+            : [];
+          const hasDetails =
+            context !== undefined ||
+            extraEntries.length > 0 ||
+            extraDataEntries.length > 0;
+
+          return (
+            <Box className="evidence-card" key={index}>
+              <Text className="matched-string-index" mb={5}>
+                String {index + 1}
+              </Text>
+
+              {data !== undefined ? (
+                <Box className="matched-string-value">
+                  {matchedValue !== undefined ? (
+                    <ScalarValue value={matchedValue} />
+                  ) : (
+                    <StructuredValueView value={data} />
+                  )}
+                </Box>
+              ) : null}
+
+              {field !== undefined || offset !== undefined || encoding !== undefined ? (
+                <Group gap={8} className="matched-string-meta" mt={4}>
+                  {field !== undefined ? (
+                    <Text component="span">
+                      field <strong>{scalarText(field)}</strong>
+                    </Text>
+                  ) : null}
+                  {offset !== undefined ? (
+                    <Text component="span">
+                      offset <strong>{scalarText(offset)}</strong>
+                    </Text>
+                  ) : null}
+                  {encoding !== undefined ? (
+                    <Text component="span" className="matched-string-encoding">
+                      encoding <strong>{scalarText(encoding)}</strong>
+                    </Text>
+                  ) : null}
+                </Group>
+              ) : null}
+
+              {hasDetails ? (
+                <Box component="details" className="matched-string-details">
+                  <Text component="summary" className="structured-key">
+                    String details
+                  </Text>
+                  <Stack gap="xs" mt={5}>
+                    {context !== undefined ? (
+                      <Box className="evidence-context">
+                        <Text className="structured-key" mb={4}>
+                          Context
+                        </Text>
+                        <Text component="pre">{scalarText(context)}</Text>
+                      </Box>
+                    ) : null}
+                    <FieldGrid entries={[...extraDataEntries, ...extraEntries]} />
+                  </Stack>
+                </Box>
+              ) : null}
+            </Box>
+          );
+        })}
+      </Stack>
+    </Box>
+  );
+}
+
+function descriptionFromSummary(
+  summary: StructuredScalar,
+  ruleName: StructuredScalar | undefined
+): string | undefined {
+  if (typeof summary !== 'string' || typeof ruleName !== 'string') return undefined;
+
+  const slashIndex = summary.indexOf(' / ');
+  if (slashIndex >= 0) {
+    const afterSlash = summary.slice(slashIndex + 3).trim();
+    if (afterSlash) return afterSlash;
+  }
+
+  const ruleIndex = summary.indexOf(ruleName);
+  if (ruleIndex >= 0) {
+    const afterRuleName = summary
+      .slice(ruleIndex + ruleName.length)
+      .replace(/^[\s:–—/-]+/, '')
+      .trim();
+    if (afterRuleName) return afterRuleName;
+  }
+
+  return undefined;
+}
+
+function ReasonCard({
+  reason,
+  index,
+}: {
+  reason: StructuredRecord;
+  index: number;
+}) {
+  const signature = isRecord(reason.signature) ? reason.signature : {};
+  const summary =
+    firstScalar(reason, ['summary', 'name', 'message']) ?? `Finding ${index + 1}`;
+  const ruleName = firstScalar(signature, ['rule_name', 'rulename']);
+  const title = ruleName ?? summary;
+  const description =
+    firstScalar(signature, ['description']) ??
+    descriptionFromSummary(summary, ruleName);
+  const scoreValue = firstScalar(signature, ['score']) ?? firstScalar(reason, ['score']);
+  const score = typeof scoreValue === 'number' ? scoreValue : Number(scoreValue);
+  const validScore = Number.isFinite(score);
+  const kind =
+    firstScalar(signature, ['kind']) ??
+    firstScalar(reason, ['sigclass']);
+  const origin =
+    firstScalar(signature, ['origin']) ??
+    firstScalar(reason, ['sigtype']);
+  const tags = Array.isArray(signature.tags)
+    ? signature.tags.filter(isScalar)
+    : [];
+  const detailEntries = scalarEntries(signature, HANDLED_SIGNATURE_FIELDS);
+  if (origin !== undefined && !detailEntries.some(([key]) => key === 'origin')) {
+    detailEntries.push(['origin', origin]);
+  }
+  if (
+    kind !== undefined &&
+    !detailEntries.some(([key]) => key === 'kind' || key === 'sigclass')
+  ) {
+    detailEntries.push(['kind', kind]);
+  }
+  const extraReasonEntries = scalarEntries(reason, HANDLED_REASON_FIELDS);
+  const references = referenceValues(signature);
+  const hasRuleDetails =
+    detailEntries.length > 0 ||
+    extraReasonEntries.length > 0 ||
+    tags.length > 0 ||
+    references.length > 0;
+
+  return (
+    <Box
+      className="reason-card"
+      style={{
+        borderLeftColor: validScore
+          ? `var(--mantine-color-${getScoreColor(score)}-5)`
+          : 'var(--mantine-color-dark-4)',
+      }}
+    >
+      <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
+        <Box style={{ minWidth: 0, flex: 1 }}>
+          <Text className="structured-eyebrow" mb={5}>
+            Finding {index + 1}
+          </Text>
+          <Text className="reason-rule-name">{scalarText(title)}</Text>
+          {description !== undefined ? (
+            <Text className="reason-primary-description" mt={4}>
+              {scalarText(description)}
+            </Text>
+          ) : null}
+        </Box>
+        {validScore ? (
+          <Badge
+            size="lg"
+            variant="filled"
+            color={getScoreColor(score)}
+            className="reason-score"
+            aria-label={`Score ${score}`}
+          >
+            {Math.round(score)}
+          </Badge>
+        ) : null}
+      </Group>
+
+      <Stack gap="xs" mt="xs">
+        {reason.matched !== undefined ? <MatchedStrings matched={reason.matched} /> : null}
+        {hasRuleDetails ? (
+          <Box component="details" className="reason-details">
+            <Text component="summary" className="structured-key">
+              Rule details
+            </Text>
+            <Stack gap="xs" mt={6}>
+              <FieldGrid entries={detailEntries} />
+              {tags.length > 0 ? (
+                <Box>
+                  <Text className="structured-key" mb={5}>
+                    Tags
+                  </Text>
+                  <ScalarList values={tags} />
+                </Box>
+              ) : null}
+              <ReasonReferences values={references} />
+              <FieldGrid entries={extraReasonEntries} />
+            </Stack>
+          </Box>
+        ) : null}
+      </Stack>
+    </Box>
+  );
+}
+
+export function ReasonsDetails({ raw }: { raw: string | undefined }) {
+  const parsed = useMemo(() => parseStructuredData(raw), [raw]);
+  const reasons = parsed.valid
+    ? Array.isArray(parsed.value)
+      ? parsed.value.filter(isRecord)
+      : isRecord(parsed.value)
+        ? [parsed.value]
+        : []
+    : [];
+
+  if (parsed.empty) {
+    return (
+      <EmptyStructuredState
+        title="No detection reasons"
+        description="This event has no rules, heuristics, or indicators attached to it."
+      />
+    );
+  }
+
+  if (!parsed.valid || reasons.length === 0) {
+    return <UnstructuredData value={parsed.value} />;
+  }
+
+  return (
+    <Stack gap="xs">
+      <ViewHeading
+        icon={<IconAlertTriangle size={15} />}
+        title="Detection reasons"
+        count={reasons.length}
+      />
+      {reasons.map((reason, index) => (
+        <ReasonCard key={index} reason={reason} index={index} />
+      ))}
+    </Stack>
+  );
+}
+
+function ReferenceCard({
+  reference,
+  index,
+}: {
+  reference: StructuredRecord;
+  index: number;
+}) {
+  const relationName = firstScalar(reference, ['relation_name']);
+  const relationNames = Array.isArray(reference.relation_names)
+    ? reference.relation_names.filter(isScalar)
+    : [];
+  const relationType = firstScalar(reference, ['relation_type']);
+  const target = firstScalar(reference, ['target_id', 'target', 'id']);
+  const extraEntries = scalarEntries(reference, HANDLED_REFERENCE_FIELDS);
+
+  return (
+    <Box className="reference-card">
+      <Group gap="sm" wrap="nowrap" align="flex-start">
+        <ThemeIcon variant="light" color="forensicBlue" size="md">
+          <IconArrowRight size={15} />
+        </ThemeIcon>
+        <Box style={{ minWidth: 0, flex: 1 }}>
+          <Group gap="xs" mb={6}>
+            <Text className="structured-eyebrow">Reference {index + 1}</Text>
+            {relationName !== undefined ? (
+              <Badge size="xs" variant="light" color="forensicBlue" tt="none">
+                {scalarText(relationName)}
+              </Badge>
+            ) : null}
+            {relationType !== undefined ? (
+              <Badge size="xs" variant="outline" color="gray" tt="none">
+                {scalarText(relationType)}
+              </Badge>
+            ) : null}
+          </Group>
+
+          {target !== undefined ? (
+            <Box className="reference-target">
+              <Text className="structured-key" mb={3}>
+                Target
+              </Text>
+              <ScalarValue value={target} />
+            </Box>
+          ) : null}
+
+          {relationNames.length > 0 ? (
+            <Box mt="xs">
+              <Text className="structured-key" mb={5}>
+                Also known as
+              </Text>
+              <ScalarList values={relationNames} />
+            </Box>
+          ) : null}
+
+          {extraEntries.length > 0 ? (
+            <Box mt="xs">
+              <FieldGrid entries={extraEntries} />
+            </Box>
+          ) : null}
+        </Box>
+      </Group>
+    </Box>
+  );
+}
+
+export function ReferencesDetails({ raw }: { raw: string | undefined }) {
+  const parsed = useMemo(() => parseStructuredData(raw), [raw]);
+  const references = parsed.valid
+    ? Array.isArray(parsed.value)
+      ? parsed.value.filter(isRecord)
+      : isRecord(parsed.value)
+        ? [parsed.value]
+        : []
+    : [];
+
+  if (parsed.empty) {
+    return (
+      <EmptyStructuredState
+        title="No references"
+        description="This event does not point to related timeline objects."
+      />
+    );
+  }
+
+  if (!parsed.valid) {
+    return <UnstructuredData value={parsed.value} />;
+  }
+
+  return (
+    <Stack gap="xs">
+      <ViewHeading
+        icon={<IconLink size={15} />}
+        title="Related objects"
+        count={Array.isArray(parsed.value) ? parsed.value.length : 1}
+      />
+      {references.length > 0 ? (
+        references.map((reference, index) => (
+          <ReferenceCard key={index} reference={reference} index={index} />
+        ))
+      ) : (
+        <StructuredValueView value={parsed.value} />
+      )}
+    </Stack>
+  );
+}

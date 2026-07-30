@@ -28,6 +28,12 @@ import {
 import ReactMarkdown from 'react-markdown';
 import type { Comment, EventDetail } from '../api/types';
 import { formatEventTime } from '../utils/eventTime';
+import {
+  OverviewDetails,
+  ReasonsDetails,
+  ReferencesDetails,
+  SubjectDetails,
+} from './StructuredEventData';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -81,15 +87,6 @@ function getScoreColor(score: number): string {
   if (score < 70) return 'forensicYellow.4';
   if (score < 85) return 'forensicYellow.6';
   return 'forensicRed.5';
-}
-
-function getScoreLabel(score: number): string {
-  if (score === 0) return 'No findings';
-  if (score < 30) return 'Low';
-  if (score < 50) return 'Moderate';
-  if (score < 70) return 'Elevated';
-  if (score < 85) return 'High';
-  return 'Critical';
 }
 
 function syntaxHighlight(json: string): string {
@@ -253,9 +250,6 @@ export function DetailPane({
                 {event.title}
               </Text>
             </Group>
-            <Text size="xs" c="dimmed" ff="monospace" mt={2}>
-              {event.event_id}
-            </Text>
           </Box>
           <ActionIcon variant="subtle" color="gray" size="sm" onClick={onClose}>
             <IconX size={16} />
@@ -273,10 +267,16 @@ export function DetailPane({
           list: {
             background: 'var(--mantine-color-dark-6)',
             borderBottom: 'none',
+            flexWrap: 'nowrap',
+            minWidth: 0,
+            overflowX: 'auto',
+            scrollbarWidth: 'none',
           },
           tab: {
-            fontSize: 11,
-            padding: '6px 10px',
+            flex: '0 0 auto',
+            fontSize: 10,
+            padding: '5px 7px',
+            whiteSpace: 'nowrap',
           },
           panel: {
             flex: 1,
@@ -284,12 +284,12 @@ export function DetailPane({
           },
         }}
       >
-        <Group justify="space-between" pr="xs">
+        <Group justify="space-between" gap={0} pr={4} wrap="nowrap">
           <Tabs.List>
             <Tabs.Tab value="overview">Overview</Tabs.Tab>
             <Tabs.Tab 
               value="comments"
-              leftSection={<IconMessageCircle size={14} />}
+              leftSection={<IconMessageCircle size={12} />}
               rightSection={
                 event.comments && event.comments.length > 0 ? (
                   <Badge size="xs" variant="filled" color="forensicBlue" style={{ minWidth: 18, height: 18, padding: 0 }}>
@@ -323,42 +323,17 @@ export function DetailPane({
         </Group>
 
         <Tabs.Panel value="overview">
-          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
-            <Stack gap="xs">
-              {event.score > 0 && (
-                <Box 
-                  p="xs" 
-                  mb="xs"
-                  style={{ 
-                    background: 'var(--mantine-color-dark-6)', 
-                    borderRadius: 'var(--mantine-radius-sm)',
-                    borderLeft: `3px solid var(--mantine-color-${getScoreColor(event.score)})`,
-                  }}
-                >
-                  <Group gap="sm">
-                    <Badge 
-                      size="lg" 
-                      variant="filled"
-                      color={getScoreColor(event.score)}
-                      style={{ fontWeight: 700, fontSize: 14, minWidth: 42 }}
-                    >
-                      {Math.round(event.score)}
-                    </Badge>
-                    <Box>
-                      <Text size="xs" fw={600}>{getScoreLabel(event.score)}</Text>
-                      <Text size="xs" c="dimmed">Aggregated score from findings</Text>
-                    </Box>
-                  </Group>
-                </Box>
-              )}
-              <DetailField label="Type" value={event.object_type} />
-              <DetailField label="Time" value={formatEventTime(event)} />
-              <DetailField label="Time Kind" value={event.time_kind} />
-              {event.hostname && <DetailField label="Hostname" value={event.hostname} mono />}
-              {event.level && <DetailField label="Level" value={event.level} />}
-              <DetailField label="Entity" value={event.entity} />
-              <DetailField label="Object ID" value={event.object_id} mono />
-            </Stack>
+          <ScrollArea h="100%" p="xs" scrollbarSize={6}>
+            <OverviewDetails
+              score={event.score}
+              objectType={event.object_type}
+              time={formatEventTime(event)}
+              timeKind={event.time_kind}
+              hostname={event.hostname}
+              level={event.level}
+              entity={event.entity}
+              objectId={event.object_id}
+            />
           </ScrollArea>
         </Tabs.Panel>
 
@@ -536,33 +511,21 @@ export function DetailPane({
         </Tabs.Panel>
 
         <Tabs.Panel value="subject">
-          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
-            <Box
-              ff="monospace"
-              style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-              dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_object) }}
-            />
+          <ScrollArea h="100%" p="xs" scrollbarSize={6}>
+            <SubjectDetails raw={event.raw_object} />
           </ScrollArea>
         </Tabs.Panel>
 
         <Tabs.Panel value="reasons">
-          <ScrollArea h="100%" p="sm" scrollbarSize={6}>
-            <Box
-              ff="monospace"
-              style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-              dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_reasons) }}
-            />
+          <ScrollArea h="100%" p="xs" scrollbarSize={6}>
+            <ReasonsDetails raw={event.raw_reasons} />
           </ScrollArea>
         </Tabs.Panel>
 
         {referencesAvailable && (
           <Tabs.Panel value="refs">
-            <ScrollArea h="100%" p="sm" scrollbarSize={6}>
-              <Box
-                ff="monospace"
-                style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-                dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_references) }}
-              />
+            <ScrollArea h="100%" p="xs" scrollbarSize={6}>
+              <ReferencesDetails raw={event.raw_references} />
             </ScrollArea>
           </Tabs.Panel>
         )}
@@ -661,23 +624,6 @@ export function DetailPane({
           ))}
         </Group>
       </Box>
-    </Box>
-  );
-}
-
-function DetailField({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <Box>
-      <Text size="xs" c="dimmed" fw={500}>
-        {label}
-      </Text>
-      <Text
-        size="xs"
-        ff={mono ? 'monospace' : undefined}
-        style={{ wordBreak: 'break-all' }}
-      >
-        {value}
-      </Text>
     </Box>
   );
 }
