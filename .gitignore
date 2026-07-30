@@ -215,6 +215,9 @@ references/logs/*.json
 references/logs/*.jsonl
 references/reference-library/top_keys.sample.txt
 references/default-logs/
+/demo-logs/
+/testdata/audit/*.jsonl
+/testdata/audit/*.jsonl.gz
 
 # THOR Lens Runtime
 cases/

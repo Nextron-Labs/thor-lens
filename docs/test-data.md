@@ -1,54 +1,42 @@
-# Test Data and Audit Fixtures
+# Demo and Test Logs
 
-THOR Lens keeps shared audit-trail fixtures under `testdata/audit/`.
+## Release demo logs
 
-## Committed fixture
+`demo-logs/` is reserved for a curated, realistic audit-trail report that can be
+distributed with THOR Lens.
 
-The repository includes:
+The previous constructed sample reports have been removed while a more
+representative demo report is prepared. The directory remains ignored until
+that replacement has been reviewed and approved for redistribution.
 
-```text
-testdata/audit/EC2AMAZ-7OF8JSO_audit_2026-05-29_1439.jsonl.gz
-```
+Before adding a release demo log:
 
-It is a compressed THOR audit-trail log from an internal demo system:
+1. Confirm that redistribution is permitted.
+2. Review paths, hostnames, usernames, email addresses, IP addresses, SIDs,
+   credentials, tokens, and command lines for sensitive data.
+3. Prefer a gzip-compressed `.jsonl.gz` file.
+4. Document its origin, checksum, expected import counts, and intended use.
+5. Remove or narrow the `demo-logs/` ignore rule so only the approved fixture is
+   tracked.
 
-- Compressed size: 14,260,956 bytes
-- Uncompressed size: 193,406,313 bytes
-- JSONL records: 180,013
-- SHA-256:
-  `214637a29de81cc198c30b0787d0d06d122303859f530b882a53b6ca5df3ce65`
+## Local audit fixtures
 
-Import it with:
+Developers can place local `.jsonl` and `.jsonl.gz` files under
+`testdata/audit/`. These files are ignored and must not be treated as shared
+fixtures.
+
+Do not make automated tests depend on a local-only log. Shared tests must use an
+approved committed fixture or generate their own data.
+
+Import a local fixture with:
 
 ```bash
 make build
 
 ./thorlens import \
-  --log ./testdata/audit/EC2AMAZ-7OF8JSO_audit_2026-05-29_1439.jsonl.gz \
+  --log ./testdata/audit/<report>.jsonl.gz \
   --case audit-fixture
 ```
-
-The expected import is 180,013 normalized lines and 286,840 timeline events
-with no parse errors.
-
-## Local and large fixtures
-
-Additional `.jsonl.gz` logs may be placed under `testdata/audit/` for local
-testing, but they are not automatically shared with colleagues.
-
-Before committing a new fixture:
-
-1. Confirm that redistribution is permitted.
-2. Review paths, hostnames, usernames, email addresses, IP addresses, SIDs, and
-   command lines for sensitive data.
-3. Check the compressed file size.
-4. Document its origin, checksum, expected import counts, and intended tests.
-
-GitHub rejects normal Git objects larger than 100 MB. Large fixtures should use
-an approved external artifact store or Git LFS rather than regular Git history.
-
-Do not make tests depend on a local-only fixture. Shared tests must either use a
-committed fixture or generate their own data.
 
 ## Raw JSON and existing cases
 
@@ -57,13 +45,3 @@ the **Raw JSON** detail tab.
 
 Cases imported by older versions do not contain this field. Re-import the
 original audit log with v0.3 or newer to make complete Raw JSON available.
-
-## Integrity check
-
-```bash
-shasum -a 256 \
-  ./testdata/audit/EC2AMAZ-7OF8JSO_audit_2026-05-29_1439.jsonl.gz
-```
-
-The per-fixture metadata is also available in
-[`testdata/audit/README.md`](../testdata/audit/README.md).

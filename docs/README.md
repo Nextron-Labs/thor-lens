@@ -9,8 +9,8 @@ These documents describe the current THOR Lens v0.3 behavior.
   reliability controls, limits, and cloud safety
 - [Agent scenarios](agents/scenarios.md): mission-based scenario format,
   editor workflow, validation, and execution
-- [Test data](test-data.md): shared audit fixtures, local large logs, importing,
-  privacy, and Raw JSON compatibility
+- [Demo and test logs](test-data.md): release-log curation, local fixtures,
+  importing, and Raw JSON compatibility
 
 ## Runtime components
 
