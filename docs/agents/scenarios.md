@@ -1,6 +1,6 @@
 # Agent Scenarios
 
-Scenarios describe an investigation mission for a THOR Lens agent. In v0.3,
+Scenarios describe an investigation mission for a THOR Lens agent. In v0.4,
 mission-based scenarios are the executable format: the LLM turns the mission
 into bounded investigation tasks, uses MCP tools to inspect the active case,
 and may apply annotations when the scenario permits it.
@@ -95,7 +95,7 @@ runner reject step-only scenarios with:
 step-based scenarios are not implemented; use a mission-based scenario
 ```
 
-Do not author new step pipelines for v0.3.
+Do not author new step pipelines for v0.4.
 
 ## Goals
 
