@@ -129,6 +129,10 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   if (filter.hostnames?.length) params.set('hostnames', filter.hostnames.join(','));
   if (filter.selectedEventId) params.set('selected_event_id', filter.selectedEventId);
   if (filter.selectedEventTs) params.set('selected_event_ts', filter.selectedEventTs);
+  if (filter.sortBy) params.set('sort_by', filter.sortBy);
+  if (filter.sortDescending !== undefined) {
+    params.set('sort_direction', filter.sortDescending ? 'desc' : 'asc');
+  }
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`, { signal });

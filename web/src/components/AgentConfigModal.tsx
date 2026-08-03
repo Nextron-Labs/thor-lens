@@ -189,7 +189,13 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
 
   if (loading || !config) {
     return (
-      <Modal opened={opened} onClose={onClose} title="Agent Configuration" size="xl">
+      <Modal
+        opened={opened}
+        onClose={onClose}
+        title="Agent Configuration"
+        size="xl"
+        closeButtonProps={{ 'aria-label': 'Close agent configuration' }}
+      >
         <Stack gap="md">
           <Text>Loading configuration...</Text>
           {error && (
@@ -230,6 +236,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       onClose={onClose}
       title="Agent Configuration"
       size="xl"
+      closeButtonProps={{ 'aria-label': 'Close agent configuration' }}
     >
       {error && (
         <Alert icon={<IconAlertCircle size={16} />} title="Error" color="red" variant="light" mb="md">

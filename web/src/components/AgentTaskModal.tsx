@@ -12,11 +12,17 @@ import {
   Text,
   Box,
   Alert,
+  Badge,
   Divider,
 } from '@mantine/core';
-import { IconInfoCircle } from '@tabler/icons-react';
-import { listScenarios, startAgentRun, startMultipleAgentRuns } from '../api/agents';
-import type { ScenarioInfo } from '../api/types';
+import { IconInfoCircle, IconShieldCheck } from '@tabler/icons-react';
+import {
+  getAgentConfig,
+  listScenarios,
+  startAgentRun,
+  startMultipleAgentRuns,
+} from '../api/agents';
+import type { AgentConfig, ScenarioInfo } from '../api/types';
 
 interface AgentTaskModalProps {
   opened: boolean;
@@ -36,15 +42,19 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
   const [mode, setMode] = useState<ExecutionMode>('single');
   const [selectedScenario, setSelectedScenario] = useState<string>('');
   const [selectedScenarios, setSelectedScenarios] = useState<string[]>([]);
-  const [dryRun, setDryRun] = useState(false);
+  const [dryRun, setDryRun] = useState(true);
   const [maxActions, setMaxActions] = useState<number | string>('');
+  const [agentConfig, setAgentConfig] = useState<AgentConfig | null>(null);
 
   const loadScenarios = useCallback(async () => {
     setLoading(true);
     setError(null);
     setValidationErrors([]);
     try {
-      const data = await listScenarios();
+      const [data, config] = await Promise.all([
+        listScenarios(),
+        getAgentConfig().catch(() => null),
+      ]);
       // Defensive: ensure scenarios is always an array (backend might return null)
       const loadedScenarios = data.scenarios ?? [];
       const loadedErrors = data.errors ?? [];
@@ -52,6 +62,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
       
       setScenarios(loadedScenarios);
       setScenarioDir(loadedDir);
+      setAgentConfig(config);
       
       // Always show validation errors if present
       if (loadedErrors.length > 0) {
@@ -123,6 +134,15 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
     value: s.path,
     label: s.name,
   }));
+  const configuredProvider = agentConfig?.default_provider || '';
+  const providerModel = configuredProvider
+    ? agentConfig?.providers[configuredProvider]?.model
+    : '';
+  const enabledRedactions = agentConfig
+    ? Object.entries(agentConfig.safety.redaction)
+        .filter(([, enabled]) => enabled)
+        .map(([name]) => name.replace('strip_', '').replace(/_/g, ' '))
+    : [];
 
   return (
     <Modal
@@ -130,6 +150,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
       onClose={onClose}
       title="Start Agent"
       size="lg"
+      closeButtonProps={{ 'aria-label': 'Close start agent dialog' }}
     >
       <Stack gap="md">
         {loading && (
@@ -243,9 +264,40 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
 
         <Divider />
 
+        {agentConfig ? (
+          <Alert
+            icon={<IconShieldCheck size={16} />}
+            color="forensicBlue"
+            variant="light"
+            title="Run context"
+          >
+            <Group gap="xs" mb={6}>
+              <Badge variant="light" color="forensicBlue" tt="none">
+                {configuredProvider
+                  ? `${configuredProvider}${providerModel ? ` · ${providerModel}` : ''}`
+                  : 'No default provider'}
+              </Badge>
+              <Badge
+                variant="light"
+                color={agentConfig.safety.require_cloud_explicit ? 'forensicGreen' : 'gray'}
+                tt="none"
+              >
+                {agentConfig.safety.require_cloud_explicit
+                  ? 'Cloud use requires confirmation'
+                  : 'Cloud confirmation disabled'}
+              </Badge>
+            </Group>
+            <Text size="xs" c="dimmed">
+              {enabledRedactions.length > 0
+                ? `Cloud redaction removes: ${enabledRedactions.join(', ')}.`
+                : 'No cloud redaction fields are enabled.'}
+            </Text>
+          </Alert>
+        ) : null}
+
         <Switch
-          label="Dry Run"
-          description="Print planned actions without executing"
+          label="Dry run (recommended)"
+          description="Preview planned actions without changing evidence annotations"
           checked={dryRun}
           onChange={(e) => setDryRun(e.currentTarget.checked)}
         />
@@ -269,7 +321,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
             loading={starting}
             disabled={loading || scenarios.length === 0 || (mode === 'single' && !selectedScenario)}
           >
-            Start
+            {dryRun ? 'Preview Plan' : mode === 'multiple' ? 'Start Agents' : 'Start Agent'}
           </Button>
         </Group>
       </Stack>

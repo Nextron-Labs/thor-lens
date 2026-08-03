@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useDebouncedValue, useLocalStorage } from '@mantine/hooks';
 import * as api from '../api/client';
 import type {
   CaseMeta,
@@ -15,6 +16,7 @@ export type ConcreteBucketSize = 'minute' | 'hour' | 'day' | 'week' | 'month' | 
 export type BucketSizeOption = 'auto' | ConcreteBucketSize;
 export type BucketSizeAvailability = Record<ConcreteBucketSize, boolean>;
 export type HistogramMode = 'count' | 'score';
+export type EventSortMode = 'time-asc' | 'time-desc' | 'score-desc' | 'score-asc';
 
 // Brush selection for histogram sub-filtering
 export interface BrushSelection {
@@ -150,6 +152,7 @@ export function useAppState() {
   const [scoreBuckets, setScoreBuckets] = useState<ScoreBucket[]>([]);
   const [histogramMode, setHistogramMode] = useState<HistogramMode>('count');
   const [events, setEvents] = useState<EventSummary[]>([]);
+  const [totalEvents, setTotalEvents] = useState<number | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<EventSummary | null>(null);
   const [eventDetail, setEventDetail] = useState<EventDetail | null>(null);
   const [objectTypeCounts, setObjectTypeCounts] = useState<Record<string, number>>({});
@@ -165,6 +168,11 @@ export function useAppState() {
   const [showSettings, setShowSettings] = useState(false);
   const [showDetailPanel, setShowDetailPanel] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const [sortMode, setSortMode] = useLocalStorage<EventSortMode>({
+    key: 'thor-lens:event-sort:v1',
+    defaultValue: 'time-asc',
+  });
+  const [debouncedSearch] = useDebouncedValue(filters.search, 300);
   const [bucketSizeOverride, setBucketSizeOverride] = useState<BucketSizeOption>('auto');
   const [histogramMaxBuckets, setHistogramMaxBuckets] = useState(DEFAULT_HISTOGRAM_MAX_BUCKETS);
   const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
@@ -239,13 +247,13 @@ export function useAppState() {
     return maxDate;
   }, [includeOutliers, uiConfig.timeline_future_days, maxDate]);
 
-  const bucketMinDate = useMemo(() => {
-    if (includeOutliers || !uiConfig.timeline_min_date) return OUTLIER_MIN_DATE;
-    return uiConfig.timeline_min_date;
-  }, [includeOutliers, uiConfig.timeline_min_date]);
-
-  const histogramRangeFrom = filters.from || bucketMinDate || meta?.min_ts;
-  const histogramRangeTo = filters.to || effectiveMaxDate || meta?.max_ts;
+  // Table filters can deliberately include matching outliers, but they must not
+  // change the timeline's case scope. Only an explicit timeline range or the
+  // configured timeline bounds should determine the histogram domain.
+  const histogramMinDate = uiConfig.timeline_min_date || OUTLIER_MIN_DATE;
+  const histogramMaxDate = uiConfig.timeline_future_days < 0 ? undefined : maxDate;
+  const histogramRangeFrom = filters.from || histogramMinDate || meta?.min_ts;
+  const histogramRangeTo = filters.to || histogramMaxDate || meta?.max_ts;
 
   const bucketSizeAvailability = useMemo(
     () => calculateBucketSizeAvailability(
@@ -308,9 +316,9 @@ export function useAppState() {
     try {
       const data = await api.getBucketsByType(
         filters.from || undefined,
-        filters.to || effectiveMaxDate,
+        filters.to || histogramMaxDate,
         bucketSize,
-        bucketMinDate,
+        histogramMinDate,
         controller.signal,
       );
       if (controller.signal.aborted) return;
@@ -319,7 +327,7 @@ export function useAppState() {
       if (isAbortError(err)) return;
       console.error('Failed to load buckets:', err);
     }
-  }, [filters.from, filters.to, effectiveMaxDate, bucketSize, bucketMinDate]);
+  }, [filters.from, filters.to, histogramMaxDate, bucketSize, histogramMinDate]);
 
   // Load score buckets
   const loadScoreBuckets = useCallback(async () => {
@@ -329,9 +337,9 @@ export function useAppState() {
     try {
       const data = await api.getBucketsByScore(
         filters.from || undefined,
-        filters.to || effectiveMaxDate,
+        filters.to || histogramMaxDate,
         bucketSize,
-        bucketMinDate,
+        histogramMinDate,
         controller.signal,
       );
       if (controller.signal.aborted) return;
@@ -340,7 +348,7 @@ export function useAppState() {
       if (isAbortError(err)) return;
       console.error('Failed to load score buckets:', err);
     }
-  }, [filters.from, filters.to, effectiveMaxDate, bucketSize, bucketMinDate]);
+  }, [filters.from, filters.to, histogramMaxDate, bucketSize, histogramMinDate]);
 
   // Load filtered counts (uses brushSelection if set, otherwise main filters)
   const loadFilteredCounts = useCallback(async () => {
@@ -430,12 +438,15 @@ export function useAppState() {
         hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
         selectedEventId,
         selectedEventTs: selectedEventForFilter?.ts,
+        sortBy: sortMode.startsWith('score') ? 'score' : 'timestamp',
+        sortDescending: sortMode === 'time-desc' || sortMode === 'score-desc',
         limit: PAGE_SIZE,
         offset: 0,
       }, controller.signal);
       if (requestId !== eventListRequestId.current) return;
       const newEvents = data.events || [];
       setEvents(newEvents);
+      setTotalEvents(typeof data.total === 'number' ? data.total : null);
       setHiddenEventsCount(data.hidden_by_time_range || 0);
       setHasMore(data.has_more);
       setCurrentOffset(data.offset + newEvents.length);
@@ -451,6 +462,7 @@ export function useAppState() {
       if (requestId !== eventListRequestId.current) return;
       console.error('Failed to load events:', err);
       setEvents([]);
+      setTotalEvents(null);
       setHiddenEventsCount(0);
       setHasMore(false);
       setEventLoadError(err instanceof Error ? err.message : 'Failed to load events');
@@ -462,7 +474,7 @@ export function useAppState() {
         setLoading(false);
       }
     }
-  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, clearSelection]);
+  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, sortMode, clearSelection]);
 
   // Load more events (infinite scroll) - uses brushSelection if set
   const loadMoreEvents = useCallback(async () => {
@@ -497,6 +509,8 @@ export function useAppState() {
         commentedBy: filters.commentedBy,
         minScore: filters.minScore > 0 ? filters.minScore : undefined,
         hostnames: filters.selectedHostnames.length > 0 ? filters.selectedHostnames : undefined,
+        sortBy: sortMode.startsWith('score') ? 'score' : 'timestamp',
+        sortDescending: sortMode === 'time-desc' || sortMode === 'score-desc',
         limit: PAGE_SIZE,
         offset: currentOffset,
       }, controller.signal);
@@ -518,7 +532,7 @@ export function useAppState() {
         setLoadingMore(false);
       }
     }
-  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, currentOffset, loadingMore, hasMore]);
+  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, sortMode, currentOffset, loadingMore, hasMore]);
 
   // Load event detail
   const loadEventDetail = useCallback(async (eventId: string) => {
@@ -575,8 +589,8 @@ export function useAppState() {
   const bucketFilterKey = JSON.stringify({
     from: filters.from,
     to: filters.to,
-    bucketMinDate,
-    bucketMaxDate: effectiveMaxDate,
+    histogramMinDate,
+    histogramMaxDate,
     bucketSize,
   });
 
@@ -586,7 +600,7 @@ export function useAppState() {
     to: filters.to,
     brushFrom: brushSelection?.from,
     brushTo: brushSelection?.to,
-    search: filters.search,
+    search: debouncedSearch,
     selectedTypes: filters.selectedTypes,
     objectTypeMode: filters.objectTypeMode,
     selectedTimeKinds: filters.selectedTimeKinds,
@@ -598,6 +612,7 @@ export function useAppState() {
     commentedBy: filters.commentedBy,
     minScore: filters.minScore,
     selectedHostnames: filters.selectedHostnames,
+    sortMode,
     includeOutliers,
     minDate: effectiveMinDate,
     maxDate: effectiveMaxDate,
@@ -641,21 +656,35 @@ export function useAppState() {
   }, [countsFilterKey]);
 
   // Tag operations
-  const addTag = useCallback(async (tag: string) => {
-    if (!selectedEvent || !tag.trim()) return;
-    await api.addTag(selectedEvent.event_id, tag.trim());
-    await loadEventDetail(selectedEvent.event_id);
+  const addTagToEvent = useCallback(async (eventId: string, tag: string) => {
+    const normalizedTag = tag.trim();
+    if (!normalizedTag) return;
+    await api.addTag(eventId, normalizedTag);
+    if (selectedEventRef.current?.event_id === eventId) {
+      await loadEventDetail(eventId);
+    }
     const tags = await api.getAllTags();
     setAllTags(tags || {});
-  }, [selectedEvent, loadEventDetail]);
+  }, [loadEventDetail]);
+
+  const removeTagFromEvent = useCallback(async (eventId: string, tag: string) => {
+    await api.removeTag(eventId, tag);
+    if (selectedEventRef.current?.event_id === eventId) {
+      await loadEventDetail(eventId);
+    }
+    const tags = await api.getAllTags();
+    setAllTags(tags || {});
+  }, [loadEventDetail]);
+
+  const addTag = useCallback(async (tag: string) => {
+    if (!selectedEvent) return;
+    await addTagToEvent(selectedEvent.event_id, tag);
+  }, [selectedEvent, addTagToEvent]);
 
   const removeTag = useCallback(async (tag: string) => {
     if (!selectedEvent) return;
-    await api.removeTag(selectedEvent.event_id, tag);
-    await loadEventDetail(selectedEvent.event_id);
-    const tags = await api.getAllTags();
-    setAllTags(tags || {});
-  }, [selectedEvent, loadEventDetail]);
+    await removeTagFromEvent(selectedEvent.event_id, tag);
+  }, [selectedEvent, removeTagFromEvent]);
 
   const clearAllTags = useCallback(async () => {
     await api.clearAllTags();
@@ -679,49 +708,68 @@ export function useAppState() {
   }, [selectedEvent, loadEventDetail]);
 
   // Exclusion filter operations
-  const addExclusionFilter = useCallback(async (pattern: string, filterType: 'entity' | 'path' = 'entity') => {
-    if (!pattern.trim()) return;
-    await api.addExclusionFilter(pattern.trim(), filterType);
-    const filters = await api.getExclusionFilters();
-    setExclusionFilters(filters || []);
+  const addExclusionFilter = useCallback(async (
+    pattern: string,
+    filterType: 'entity' | 'path' = 'entity',
+  ): Promise<ExclusionFilter | undefined> => {
+    const normalizedPattern = pattern.trim();
+    if (!normalizedPattern) return;
+    const created = await api.addExclusionFilter(normalizedPattern, filterType);
+    const updatedFilters = await api.getExclusionFilters();
+    setExclusionFilters(updatedFilters || []);
     // Reload events to apply the new filter
-    loadEvents();
+    void loadEvents();
+    return updatedFilters.find((filter) => filter.id === created.id);
   }, [loadEvents]);
 
-  const removeExclusionFilter = useCallback(async (id: number) => {
+  const removeExclusionFilter = useCallback(async (id: number): Promise<ExclusionFilter | undefined> => {
+    const removedFilter = exclusionFilters.find((filter) => filter.id === id);
     await api.removeExclusionFilter(id);
-    const filters = await api.getExclusionFilters();
-    setExclusionFilters(filters || []);
+    const updatedFilters = await api.getExclusionFilters();
+    setExclusionFilters(updatedFilters || []);
     // Reload events to apply the filter removal
-    loadEvents();
-  }, [loadEvents]);
+    void loadEvents();
+    return removedFilter;
+  }, [exclusionFilters, loadEvents]);
 
   // Bookmark operations
-  const toggleBookmark = useCallback(async () => {
-    if (!selectedEvent) return;
-    const currentCategories = eventDetail?.bookmark_categories || [];
-    const newState = !currentCategories.includes('human');
-    if (newState) {
-      await api.setBookmark(selectedEvent.event_id);
+  const setHumanBookmark = useCallback(async (eventId: string, bookmarked: boolean) => {
+    if (bookmarked) {
+      await api.setBookmark(eventId);
     } else {
-      await api.deleteBookmark(selectedEvent.event_id);
+      await api.deleteBookmark(eventId);
     }
-    // Update local state
-    const idx = events.findIndex(e => e.event_id === selectedEvent.event_id);
-    if (idx >= 0) {
-      const updated = [...events];
-      const bookmarkCategories = newState
+    setEvents((previousEvents) => previousEvents.map((event) => {
+      if (event.event_id !== eventId) return event;
+      const currentCategories = event.bookmark_categories || [];
+      const bookmarkCategories = bookmarked
         ? [...new Set([...currentCategories, 'human' as const])]
         : currentCategories.filter((category) => category !== 'human');
-      updated[idx] = {
-        ...updated[idx],
+      return {
+        ...event,
         bookmarked: bookmarkCategories.length > 0,
         bookmark_categories: bookmarkCategories,
       };
-      setEvents(updated);
+    }));
+    if (selectedEventRef.current?.event_id === eventId) {
+      await loadEventDetail(eventId);
     }
-    await loadEventDetail(selectedEvent.event_id);
-  }, [selectedEvent, eventDetail, events, loadEventDetail]);
+  }, [loadEventDetail]);
+
+  const toggleBookmark = useCallback(async () => {
+    if (!selectedEvent) return;
+    const detailMatchesSelection = eventDetail?.event_id === selectedEvent.event_id;
+    const currentCategories = detailMatchesSelection
+      ? eventDetail.bookmark_categories || []
+      : selectedEvent.bookmark_categories || [];
+    const previousState = currentCategories.includes('human');
+    await setHumanBookmark(selectedEvent.event_id, !previousState);
+    return {
+      eventId: selectedEvent.event_id,
+      previousState,
+      nextState: !previousState,
+    };
+  }, [selectedEvent, eventDetail, setHumanBookmark]);
 
   // Set date range from bucket click
   const resetDateRange = useCallback(() => {
@@ -753,6 +801,7 @@ export function useAppState() {
     buckets,
     scoreBuckets,
     events,
+    totalEvents,
     selectedEvent,
     eventDetail,
     objectTypeCounts,
@@ -781,6 +830,11 @@ export function useAppState() {
     // Filters
     filters,
     setFilters,
+    sortMode,
+    setSortMode,
+    effectiveMinDate,
+    effectiveMaxDate,
+    includeOutliers,
     
     // Brush selection
     brushSelection,
@@ -807,9 +861,12 @@ export function useAppState() {
     saveSettings,
     addTag,
     removeTag,
+    addTagToEvent,
+    removeTagFromEvent,
     clearAllTags,
     addComment,
     toggleBookmark,
+    setHumanBookmark,
     resetDateRange,
   };
 }

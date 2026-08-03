@@ -11,10 +11,9 @@ import './index.css';
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <MantineProvider theme={theme} defaultColorScheme="dark">
-      <DatesProvider settings={{ firstDayOfWeek: 1 }}>
+      <DatesProvider settings={{ firstDayOfWeek: 1, timezone: 'UTC' }}>
         <App />
       </DatesProvider>
     </MantineProvider>
   </StrictMode>
 );
-

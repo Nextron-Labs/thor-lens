@@ -86,7 +86,8 @@ export interface ScoreBucket {
 // Events response with pagination info
 export interface EventsResponse {
   events: EventSummary[];
-  total: number;
+  // Older servers do not include the exact filtered total.
+  total?: number;
   hidden_by_time_range: number;
   has_more: boolean;
   offset: number;
@@ -123,6 +124,8 @@ export interface EventsFilter {
   hostnames?: string[];
   selectedEventId?: string;
   selectedEventTs?: string;
+  sortBy?: 'timestamp' | 'score';
+  sortDescending?: boolean;
   limit?: number;
   offset?: number;
 }

@@ -10,10 +10,16 @@ html, body, #root {
 }
 
 body {
-  font-size: 12px;
+  font-size: 13px;
   overflow: hidden;
   color: var(--mantine-color-dark-0);
   font-variant-numeric: tabular-nums;
+}
+
+[role="separator"]:focus-visible,
+[data-timeline-bucket]:focus-visible {
+  outline: 2px solid var(--mantine-color-forensicBlue-4);
+  outline-offset: 2px;
 }
 
 ::-webkit-scrollbar {
@@ -110,7 +116,7 @@ body {
 }
 
 .structured-key {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.045em;
   line-height: 1.25;
@@ -125,7 +131,7 @@ body {
 }
 
 .structured-eyebrow {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.075em;
   line-height: 1.2;
@@ -136,7 +142,7 @@ body {
   display: inline;
   min-width: 0;
   font-family: var(--mantine-font-family-monospace);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.35;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -300,7 +306,7 @@ body {
   color: var(--mantine-color-forensicBlue-2);
   background: var(--mantine-color-dark-8);
   font-family: var(--mantine-font-family-monospace);
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.045em;
   text-transform: uppercase;

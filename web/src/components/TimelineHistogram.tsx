@@ -1,7 +1,15 @@
 import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
 import { ActionIcon, Box, Group, Button, Tooltip, Text, Stack, Select, SegmentedControl } from '@mantine/core';
-import { DateTimePicker } from '@mantine/dates';
-import { IconArrowLeft, IconArrowRight, IconRefresh, IconFlame, IconChartBar, IconX } from '@tabler/icons-react';
+import { useLocalStorage } from '@mantine/hooks';
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconRefresh,
+  IconFlame,
+  IconChartBar,
+  IconInfoCircle,
+  IconX,
+} from '@tabler/icons-react';
 import type { TimeBucket, ScoreBucket } from '../api/types';
 import type {
   BucketSizeAvailability,
@@ -89,16 +97,6 @@ function formatBucketLabel(bucket: string, bucketSize: string): string {
   }
 }
 
-function formatPickerDateTime(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const hours = String(d.getHours()).padStart(2, '0');
-  const minutes = String(d.getMinutes()).padStart(2, '0');
-  const seconds = String(d.getSeconds()).padStart(2, '0');
-  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
-}
-
 function formatUtcFilterDateTime(d: Date): string {
   return d.toISOString().slice(0, 19);
 }
@@ -108,10 +106,6 @@ function normalizeTimelineDateTime(value: string): string {
   return trimmed.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').slice(0, 19);
 }
 
-function parsePickerDateTime(value: string): Date {
-  return new Date(normalizeTimelineDateTime(value));
-}
-
 function parseUtcTimelineDateTime(value: string): Date {
   return new Date(`${normalizeTimelineDateTime(value)}Z`);
 }
@@ -119,6 +113,31 @@ function parseUtcTimelineDateTime(value: string): Date {
 function getLogScaledHeightPercent(value: number, maxValue: number): number {
   if (value <= 0 || maxValue <= 0) return 0;
   return (Math.log1p(value) / Math.log1p(maxValue)) * 100;
+}
+
+function getBucketRangeEnd(bucketTime: string, bucketSize: string): Date {
+  const date = parseUtcTimelineDateTime(bucketTime);
+  switch (bucketSize) {
+    case 'minute':
+      date.setUTCMinutes(date.getUTCMinutes() + 1);
+      break;
+    case 'hour':
+      date.setUTCHours(date.getUTCHours() + 1);
+      break;
+    case 'week':
+      date.setUTCDate(date.getUTCDate() + 7);
+      break;
+    case 'month':
+      date.setUTCMonth(date.getUTCMonth() + 1);
+      break;
+    case 'year':
+      date.setUTCFullYear(date.getUTCFullYear() + 1);
+      break;
+    default:
+      date.setUTCDate(date.getUTCDate() + 1);
+  }
+  date.setUTCSeconds(date.getUTCSeconds() - 1);
+  return date;
 }
 
 function CountBucketTooltip({ bucket, bucketSize }: { bucket: TimeBucket; bucketSize: string }) {
@@ -223,10 +242,16 @@ export function TimelineHistogram({
   onNavigateSelectionForward,
   onReset,
 }: TimelineHistogramProps) {
-  const [histogramHeight, setHistogramHeight] = useState(120);
+  const [histogramHeight, setHistogramHeight] = useLocalStorage({
+    key: 'thor-lens:histogram-height:v1',
+    defaultValue: 120,
+  });
   const [isResizing, setIsResizing] = useState(false);
   const [containerWidth, setContainerWidth] = useState(800);
+  const [focusedBucketIndex, setFocusedBucketIndex] = useState(0);
+  const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
   const histogramContainerRef = useRef<HTMLDivElement>(null);
+  const bucketRefs = useRef<Array<HTMLDivElement | null>>([]);
   
   // Brush selection state
   const [isDragging, setIsDragging] = useState(false);
@@ -270,12 +295,19 @@ export function TimelineHistogram({
 
   // Current buckets and bar count based on mode
   const currentBuckets = histogramMode === 'count' ? buckets : scoreBuckets;
+  const chartEventCount = useMemo(
+    () => histogramMode === 'count'
+      ? buckets.reduce((sum, bucket) => sum + (bucket.total || 0), 0)
+      : scoreBuckets.reduce((sum, bucket) => sum + (bucket.count || 0), 0),
+    [buckets, histogramMode, scoreBuckets],
+  );
 
-  const fromDate = useMemo(() => (from ? parsePickerDateTime(from) : null), [from]);
-  const toDate = useMemo(() => (to ? parsePickerDateTime(to) : null), [to]);
   const bucketSizeOptions = useMemo(
     () => BUCKET_SIZE_OPTIONS.map((option) => {
-      if (option.value === 'auto') return option;
+      if (option.value === 'auto') {
+        const automaticUnit = BUCKET_SIZE_LABELS[bucketSize as BucketSizeOption] || bucketSize;
+        return { ...option, label: `Auto · ${automaticUnit}` };
+      }
       const disabled = !bucketSizeAvailability[option.value as ConcreteBucketSize];
       return {
         ...option,
@@ -283,20 +315,8 @@ export function TimelineHistogram({
         label: disabled ? `${option.label} — zoom in` : option.label,
       };
     }),
-    [bucketSizeAvailability],
+    [bucketSize, bucketSizeAvailability],
   );
-
-  const handleFromChange = (date: Date | null) => {
-    const newFrom = date ? formatPickerDateTime(date) : null;
-    const newFromIsAfterTo = date && toDate && date.getTime() > toDate.getTime();
-    onDateRangeChange(newFrom, newFromIsAfterTo ? newFrom : to);
-  };
-
-  const handleToChange = (date: Date | null) => {
-    const newTo = date ? formatPickerDateTime(date) : null;
-    const newToIsBeforeFrom = date && fromDate && date.getTime() < fromDate.getTime();
-    onDateRangeChange(newToIsBeforeFrom ? newTo : from, newTo);
-  };
 
   const handleResizeStart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -319,13 +339,27 @@ export function TimelineHistogram({
     document.addEventListener('mouseup', handleUp);
   };
 
-  // Quick date presets use complete UTC calendar days, including today.
+  const adjustHistogramHeight = useCallback((delta: number) => {
+    setHistogramHeight((height) => Math.max(40, Math.min(300, height + delta)));
+  }, [setHistogramHeight]);
+
+  useEffect(() => {
+    if (from || to || currentBuckets.length === 0) return;
+    const lastBucket = currentBuckets[currentBuckets.length - 1];
+    setPresetAnchorTimestamp(getBucketRangeEnd(lastBucket.bucket, bucketSize).toISOString());
+  }, [bucketSize, currentBuckets, from, to]);
+
+  const presetAnchor = useMemo(
+    () => presetAnchorTimestamp ? new Date(presetAnchorTimestamp) : new Date(),
+    [presetAnchorTimestamp],
+  );
+
+  // Presets use complete UTC calendar days relative to the latest case evidence.
   const setLastDays = (days: number) => {
-    const now = new Date();
     const end = new Date(Date.UTC(
-      now.getUTCFullYear(),
-      now.getUTCMonth(),
-      now.getUTCDate(),
+      presetAnchor.getUTCFullYear(),
+      presetAnchor.getUTCMonth(),
+      presetAnchor.getUTCDate(),
       23,
       59,
       59,
@@ -337,11 +371,10 @@ export function TimelineHistogram({
   };
 
   const setLast3Months = () => {
-    const now = new Date();
     const end = new Date(Date.UTC(
-      now.getUTCFullYear(),
-      now.getUTCMonth(),
-      now.getUTCDate(),
+      presetAnchor.getUTCFullYear(),
+      presetAnchor.getUTCMonth(),
+      presetAnchor.getUTCDate(),
       23,
       59,
       59,
@@ -372,27 +405,7 @@ export function TimelineHistogram({
 
   // Get bucket end time based on bucket size
   const getBucketEndTime = useCallback((bucketTime: string): string => {
-    const date = parseUtcTimelineDateTime(bucketTime);
-    switch (bucketSize) {
-      case 'minute':
-        date.setUTCMinutes(date.getUTCMinutes() + 1);
-        break;
-      case 'hour':
-        date.setUTCHours(date.getUTCHours() + 1);
-        break;
-      case 'week':
-        date.setUTCDate(date.getUTCDate() + 7);
-        break;
-      case 'month':
-        date.setUTCMonth(date.getUTCMonth() + 1);
-        break;
-      case 'year':
-        date.setUTCFullYear(date.getUTCFullYear() + 1);
-        break;
-      default: // day
-        date.setUTCDate(date.getUTCDate() + 1);
-    }
-    return formatUtcFilterDateTime(date);
+    return formatUtcFilterDateTime(getBucketRangeEnd(bucketTime, bucketSize));
   }, [bucketSize]);
 
   // Calculate bucket index from mouse X position, accounting for centered bars
@@ -441,17 +454,39 @@ export function TimelineHistogram({
     }
 
     const fromTime = normalizeTimelineDateTime(startBucket.bucket);
-    let toTime = getBucketEndTime(endBucket.bucket);
-
-    if (startIdx === endIdx) {
-      const nextBucket = currentBuckets[endIdx + 1];
-      if (nextBucket) {
-        toTime = normalizeTimelineDateTime(nextBucket.bucket);
-      }
-    }
+    const toTime = getBucketEndTime(endBucket.bucket);
 
     return { from: fromTime, to: toTime };
   }, [currentBuckets, getBucketEndTime]);
+
+  const handleBucketKeyDown = useCallback((
+    event: React.KeyboardEvent<HTMLDivElement>,
+    index: number,
+  ) => {
+    let nextIndex = index;
+    if (event.key === 'ArrowRight') nextIndex = Math.min(currentBuckets.length - 1, index + 1);
+    if (event.key === 'ArrowLeft') nextIndex = Math.max(0, index - 1);
+    if (event.key === 'Home') nextIndex = 0;
+    if (event.key === 'End') nextIndex = currentBuckets.length - 1;
+
+    if (nextIndex !== index) {
+      event.preventDefault();
+      setFocusedBucketIndex(nextIndex);
+      bucketRefs.current[nextIndex]?.focus();
+      return;
+    }
+
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      const selection = getSelectionTimes(index, index);
+      if (selection) onBrushSelectionChange(selection);
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onBrushSelectionChange(null);
+    }
+  }, [currentBuckets.length, getSelectionTimes, onBrushSelectionChange]);
 
   const handleBrushEnd = useCallback(() => {
     if (isDragging && dragStartIndex !== null && dragEndIndex !== null) {
@@ -547,6 +582,18 @@ export function TimelineHistogram({
   }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, brushSelection]);
 
   const currentSelection = getCurrentSelectionTimes();
+  const axisLabels = useMemo(() => {
+    if (currentBuckets.length === 0) return [];
+    const indices = Array.from(new Set([
+      0,
+      Math.floor((currentBuckets.length - 1) / 2),
+      currentBuckets.length - 1,
+    ]));
+    return indices.map((index) => ({
+      index,
+      label: formatBucketLabel(currentBuckets[index].bucket, bucketSize),
+    }));
+  }, [currentBuckets, bucketSize]);
 
   // Add global mouse up listener to handle drag ending outside component
   useEffect(() => {
@@ -569,6 +616,51 @@ export function TimelineHistogram({
         borderBottom: '1px solid var(--mantine-color-dark-5)',
       }}
     >
+      <Group justify="space-between" gap="xs" mb={6}>
+        <Group gap={5}>
+          <Text size="xs" fw={600}>Evidence over time</Text>
+          {chartEventCount > 0 ? (
+            <Text size="xs" c="dimmed">
+              · {chartEventCount.toLocaleString()} dated {chartEventCount === 1 ? 'event' : 'events'}
+            </Text>
+          ) : null}
+          <Tooltip
+            label="Bars show all dated evidence in the selected range. Search, object type, score, hostname, tag, bookmark, comment, and exclusion filters apply only to the table below."
+            multiline
+            maw={340}
+            withArrow
+          >
+            <ActionIcon
+              size="xs"
+              variant="transparent"
+              color="gray"
+              aria-label="Explain timeline scope"
+            >
+              <IconInfoCircle size={13} />
+            </ActionIcon>
+          </Tooltip>
+        </Group>
+        <Group gap={8} visibleFrom="sm">
+          <Text size="xs" c="dimmed">Log height</Text>
+          <Group gap={4}>
+            {[
+              ['var(--mantine-color-dark-3)', 'Unscored'],
+              ['var(--mantine-color-forensicGreen-5)', '<40'],
+              ['var(--mantine-color-forensicBlue-5)', '40–59'],
+              ['var(--mantine-color-forensicYellow-6)', '60–84'],
+              ['var(--mantine-color-forensicRed-5)', '85+'],
+            ].map(([color, label]) => (
+              <Tooltip key={label} label={`Highest score ${label}`} withArrow>
+                <Box
+                  aria-label={`Highest score ${label}`}
+                  style={{ width: 9, height: 9, borderRadius: 2, background: color }}
+                />
+              </Tooltip>
+            ))}
+          </Group>
+        </Group>
+      </Group>
+
       {/* Histogram with brush selection */}
       <Box
         ref={histogramContainerRef}
@@ -609,7 +701,13 @@ export function TimelineHistogram({
                 styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
               >
                 <Box
+                  ref={(node) => { bucketRefs.current[i] = node; }}
                   data-timeline-bucket={i}
+                  role="button"
+                  tabIndex={focusedBucketIndex === i ? 0 : -1}
+                  aria-label={`${formatBucketLabel(bucket.bucket, bucketSize)}, ${bucket.total.toLocaleString()} events, highest score ${Math.round(bucket.max_score || 0)}`}
+                  onFocus={() => setFocusedBucketIndex(i)}
+                  onKeyDown={(event) => handleBucketKeyDown(event, i)}
                   style={{
                     width: barWidth,
                     flexShrink: 0,
@@ -641,7 +739,13 @@ export function TimelineHistogram({
                 styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
               >
                 <Box
+                  ref={(node) => { bucketRefs.current[i] = node; }}
                   data-timeline-bucket={i}
+                  role="button"
+                  tabIndex={focusedBucketIndex === i ? 0 : -1}
+                  aria-label={`${formatBucketLabel(bucket.bucket, bucketSize)}, ${bucket.count.toLocaleString()} events, total score ${Math.round(bucket.sum_score).toLocaleString()}, highest score ${Math.round(bucket.max_score)}`}
+                  onFocus={() => setFocusedBucketIndex(i)}
+                  onKeyDown={(event) => handleBucketKeyDown(event, i)}
                   style={{
                     width: barWidth,
                     flexShrink: 0,
@@ -710,9 +814,36 @@ export function TimelineHistogram({
         )}
       </Box>
 
+      {axisLabels.length > 0 ? (
+        <Group justify="space-between" gap="xs" px={4} mt={2} wrap="nowrap">
+          {axisLabels.map(({ index, label }) => (
+            <Text key={index} size="xs" c="dimmed" ff="monospace" truncate>
+              {label}
+            </Text>
+          ))}
+        </Group>
+      ) : null}
+
       {/* Resize handle */}
       <Box
         onMouseDown={handleResizeStart}
+        role="separator"
+        aria-label="Resize timeline height"
+        aria-orientation="horizontal"
+        aria-valuemin={40}
+        aria-valuemax={300}
+        aria-valuenow={histogramHeight}
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            adjustHistogramHeight(-10);
+          }
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            adjustHistogramHeight(10);
+          }
+        }}
         style={{
           height: 4,
           background: isResizing ? 'var(--mantine-color-forensicBlue-5)' : 'var(--mantine-color-dark-5)',
@@ -725,192 +856,143 @@ export function TimelineHistogram({
         onMouseLeave={(e) => !isResizing && (e.currentTarget.style.background = 'var(--mantine-color-dark-5)')}
       />
 
-      {/* Date range pickers and controls */}
-      <Group mt="xs" gap="xs" align="flex-end">
-        <Stack gap={2}>
-          <Text size="xs" c="dimmed">From (UTC)</Text>
-          <DateTimePicker
-            value={fromDate}
-            onChange={handleFromChange}
-            placeholder="Start date"
-            size="xs"
-            clearable
-            valueFormat="YYYY-MM-DD HH:mm"
-            styles={{
-              input: {
-                width: 180,
-                fontFamily: 'var(--mantine-font-family-monospace)',
-                fontSize: 11,
-              },
-            }}
-          />
-        </Stack>
+      {/* Timeline controls */}
+      <Group mt="xs" gap="xs" align="flex-end" justify="space-between">
+        <Group gap="xs" align="flex-end">
+          <Stack gap={2}>
+            <Text size="xs" c="dimmed">Bar size</Text>
+            <Select
+              aria-label="Bar size"
+              value={bucketSizeOverride}
+              onChange={(value) => onBucketSizeChange((value || 'auto') as BucketSizeOption)}
+              data={bucketSizeOptions}
+              size="xs"
+              allowDeselect={false}
+              styles={{
+                input: {
+                  width: 150,
+                  fontSize: 12,
+                },
+              }}
+            />
+          </Stack>
 
-        <Stack gap={2}>
-          <Text size="xs" c="dimmed">To (UTC)</Text>
-          <DateTimePicker
-            value={toDate}
-            onChange={handleToChange}
-            placeholder="End date"
-            size="xs"
-            clearable
-            valueFormat="YYYY-MM-DD HH:mm"
-            styles={{
-              input: {
-                width: 180,
-                fontFamily: 'var(--mantine-font-family-monospace)',
-                fontSize: 11,
-              },
-            }}
-          />
-        </Stack>
+          <Stack gap={2}>
+            <Text size="xs" c="dimmed">View</Text>
+            <SegmentedControl
+              value={histogramMode}
+              onChange={(value) => onHistogramModeChange(value as HistogramMode)}
+              data={[
+                {
+                  label: (
+                    <Group gap={4} wrap="nowrap">
+                      <IconChartBar size={12} />
+                      <span>Event volume</span>
+                    </Group>
+                  ),
+                  value: 'count',
+                },
+                {
+                  label: (
+                    <Group gap={4} wrap="nowrap">
+                      <IconFlame size={12} />
+                      <span>Total score</span>
+                    </Group>
+                  ),
+                  value: 'score',
+                },
+              ]}
+              size="xs"
+              color={histogramMode === 'score' ? 'forensicYellow' : 'forensicBlue'}
+            />
+          </Stack>
 
-        {/* Bucket size selector */}
-        <Stack gap={2}>
-          <Text size="xs" c="dimmed">Bar size</Text>
-          <Select
-            aria-label="Bar size"
-            value={bucketSizeOverride}
-            onChange={(value) => onBucketSizeChange((value || 'auto') as BucketSizeOption)}
-            data={bucketSizeOptions}
-            size="xs"
-            allowDeselect={false}
-            styles={{
-              input: {
-                width: 150,
-                fontSize: 11,
-              },
-            }}
-          />
-        </Stack>
+          <Group gap={2}>
+            <Tooltip label="Back to previous selection" withArrow>
+              <ActionIcon
+                variant="subtle"
+                size="lg"
+                color="gray"
+                disabled={!canNavigateSelectionBack}
+                onClick={onNavigateSelectionBack}
+                aria-label="Back to previous selection"
+              >
+                <IconArrowLeft size={16} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label="Forward to next selection" withArrow>
+              <ActionIcon
+                variant="subtle"
+                size="lg"
+                color="gray"
+                disabled={!canNavigateSelectionForward}
+                onClick={onNavigateSelectionForward}
+                aria-label="Forward to next selection"
+              >
+                <IconArrowRight size={16} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
 
-        {/* Show effective bucket size when auto */}
-        {bucketSizeOverride === 'auto' && (
-          <Box
-            h="var(--input-height-xs)"
-            style={{ display: 'flex', alignItems: 'center' }}
-          >
-            <Text size="xs" c="dimmed">
-              ({BUCKET_SIZE_LABELS[bucketSize as BucketSizeOption] || bucketSize})
-            </Text>
-          </Box>
-        )}
-
-        {/* Histogram mode toggle */}
-        <Stack gap={2}>
-          <Text size="xs" c="dimmed">View</Text>
-          <SegmentedControl
-            value={histogramMode}
-            onChange={(value) => onHistogramModeChange(value as HistogramMode)}
-            data={[
-              { 
-                label: (
-                  <Group gap={4} wrap="nowrap">
-                    <IconChartBar size={12} />
-                    <span>Count</span>
-                  </Group>
-                ), 
-                value: 'count' 
-              },
-              { 
-                label: (
-                  <Group gap={4} wrap="nowrap">
-                    <IconFlame size={12} />
-                    <span>Score</span>
-                  </Group>
-                ), 
-                value: 'score' 
-              },
-            ]}
-            size="xs"
-            color={histogramMode === 'score' ? 'forensicYellow' : 'forensicBlue'}
-          />
-        </Stack>
-
-        <Group gap={2}>
-          <Tooltip label="Back to previous selection" withArrow>
-            <ActionIcon
+          {brushSelection && (
+            <Button
               variant="subtle"
-              size="lg"
+              size="xs"
               color="gray"
-              disabled={!canNavigateSelectionBack}
-              onClick={onNavigateSelectionBack}
-              aria-label="Back to previous selection"
+              leftSection={<IconX size={14} />}
+              onClick={() => onBrushSelectionChange(null)}
             >
-              <IconArrowLeft size={16} />
-            </ActionIcon>
-          </Tooltip>
-          <Tooltip label="Forward to next selection" withArrow>
-            <ActionIcon
-              variant="subtle"
-              size="lg"
-              color="gray"
-              disabled={!canNavigateSelectionForward}
-              onClick={onNavigateSelectionForward}
-              aria-label="Forward to next selection"
-            >
-              <IconArrowRight size={16} />
-            </ActionIcon>
-          </Tooltip>
+              Clear Selection
+            </Button>
+          )}
         </Group>
 
-        {/* Clear selection button (when active) */}
-        {brushSelection && (
-          <Button
-            variant="subtle"
-            size="xs"
-            color="gray"
-            leftSection={<IconX size={14} />}
-            onClick={() => onBrushSelectionChange(null)}
-          >
-            Clear Selection
-          </Button>
-        )}
-
-        {/* Quick date presets */}
-        <Group gap={4} style={{ marginLeft: 'auto' }}>
-          <Button
-            variant="subtle"
-            size="xs"
-            color="gray"
-            onClick={() => setLastDays(2)}
-          >
-            2 days
-          </Button>
-          <Button
-            variant="subtle"
-            size="xs"
-            color="gray"
-            onClick={() => setLastDays(7)}
-          >
-            7 days
-          </Button>
-          <Button
-            variant="subtle"
-            size="xs"
-            color="gray"
-            onClick={() => setLastDays(30)}
-          >
-            30 days
-          </Button>
-          <Button
-            variant="subtle"
-            size="xs"
-            color="gray"
-            onClick={setLast3Months}
-          >
-            3 months
-          </Button>
-          <Button
-            variant="subtle"
-            size="xs"
-            color="gray"
-            leftSection={<IconRefresh size={14} />}
-            onClick={onReset}
-          >
-            All
-          </Button>
-        </Group>
+        <Stack gap={2}>
+          <Text size="xs" c="dimmed">Range</Text>
+          <Group gap={4}>
+            <Button
+              variant="subtle"
+              size="xs"
+              color="gray"
+              onClick={() => setLastDays(2)}
+            >
+              Last 2 days
+            </Button>
+            <Button
+              variant="subtle"
+              size="xs"
+              color="gray"
+              onClick={() => setLastDays(7)}
+            >
+              Last 7 days
+            </Button>
+            <Button
+              variant="subtle"
+              size="xs"
+              color="gray"
+              onClick={() => setLastDays(30)}
+            >
+              Last 30 days
+            </Button>
+            <Button
+              variant="subtle"
+              size="xs"
+              color="gray"
+              onClick={setLast3Months}
+            >
+              Last 3 months
+            </Button>
+            <Button
+              variant="subtle"
+              size="xs"
+              color="gray"
+              leftSection={<IconRefresh size={14} />}
+              onClick={onReset}
+            >
+              Case range
+            </Button>
+          </Group>
+        </Stack>
       </Group>
     </Box>
   );

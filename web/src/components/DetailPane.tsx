@@ -24,6 +24,9 @@ import {
   IconMessageCircle,
   IconRobot,
   IconUser,
+  IconClock,
+  IconFolder,
+  IconSearch,
 } from '@tabler/icons-react';
 import ReactMarkdown from 'react-markdown';
 import type { Comment, EventDetail } from '../api/types';
@@ -34,6 +37,7 @@ import {
   ReferencesDetails,
   SubjectDetails,
 } from './StructuredEventData';
+import { extractParentPath } from '../hooks/useKeyboard';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -43,6 +47,9 @@ interface DetailPaneProps {
   onRemoveTag: (tag: string) => void;
   onAddComment: (comment: string) => void;
   onToggleBookmark: () => void;
+  onShowRelatedLocation: (parentPath: string) => void;
+  onShowRelatedTime: (timestamp: string) => void;
+  onShowRelatedElement: (value: string) => void;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -172,6 +179,9 @@ export function DetailPane({
   onRemoveTag,
   onAddComment,
   onToggleBookmark,
+  onShowRelatedLocation,
+  onShowRelatedTime,
+  onShowRelatedElement,
   onOpenContextMenu,
 }: DetailPaneProps) {
   const [activeTab, setActiveTab] = useState<string | null>('overview');
@@ -219,6 +229,9 @@ export function DetailPane({
 
   const humanBookmarked = event.bookmark_categories?.includes('human') || false;
   const agentBookmarked = event.bookmark_categories?.includes('agent') || false;
+  const parentPath = extractParentPath(event.entity);
+  const hasDistinctParentPath = Boolean(parentPath && parentPath !== event.entity);
+  const hasTimestamp = Boolean(event.ts && !Number.isNaN(new Date(event.ts).getTime()));
 
   return (
     <Box
@@ -251,11 +264,61 @@ export function DetailPane({
               </Text>
             </Group>
           </Box>
-          <ActionIcon variant="subtle" color="gray" size="sm" onClick={onClose}>
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="sm"
+            onClick={onClose}
+            aria-label="Close evidence details"
+          >
             <IconX size={16} />
           </ActionIcon>
         </Group>
       </Box>
+
+      <Group
+        gap={4}
+        px="sm"
+        py={5}
+        wrap="nowrap"
+        style={{
+          overflowX: 'auto',
+          background: 'var(--mantine-color-dark-6)',
+          borderBottom: '1px solid var(--mantine-color-dark-5)',
+        }}
+      >
+        <Text size="xs" c="dimmed" mr={2} style={{ whiteSpace: 'nowrap' }}>Related:</Text>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          leftSection={<IconFolder size={13} />}
+          disabled={!hasDistinctParentPath}
+          onClick={() => onShowRelatedLocation(parentPath)}
+        >
+          Location
+        </Button>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          leftSection={<IconClock size={13} />}
+          disabled={!hasTimestamp}
+          onClick={() => onShowRelatedTime(event.ts)}
+        >
+          ±30 min
+        </Button>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          leftSection={<IconSearch size={13} />}
+          disabled={!event.entity.trim()}
+          onClick={() => onShowRelatedElement(event.entity)}
+        >
+          Entity
+        </Button>
+      </Group>
 
       {/* Tabs */}
       <Tabs
@@ -274,8 +337,8 @@ export function DetailPane({
           },
           tab: {
             flex: '0 0 auto',
-            fontSize: 10,
-            padding: '5px 7px',
+            fontSize: 12,
+            padding: '6px 8px',
             whiteSpace: 'nowrap',
           },
           panel: {
@@ -314,6 +377,7 @@ export function DetailPane({
                   color={copied ? 'forensicGreen' : 'gray'}
                   size="sm"
                   onClick={copy}
+                  aria-label={copied ? 'Copied evidence details' : 'Copy evidence details'}
                 >
                   {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
                 </ActionIcon>
@@ -535,7 +599,7 @@ export function DetailPane({
             {event.raw_record ? (
               <Box
                 ff="monospace"
-                style={{ fontSize: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
                 dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_record) }}
               />
             ) : (
@@ -597,6 +661,7 @@ export function DetailPane({
                     variant="transparent"
                     color="gray"
                     onClick={() => onRemoveTag(tag)}
+                    aria-label={`Remove tag ${tag}`}
                   >
                     <IconX size={10} />
                   </ActionIcon>
@@ -611,16 +676,16 @@ export function DetailPane({
         {/* Suggested tags */}
         <Group gap={4}>
           {SUGGESTED_TAGS.filter((t) => !event.tags?.includes(t)).map((tag) => (
-            <Badge
+            <Button
               key={tag}
-              size="xs"
+              size="compact-xs"
               variant="outline"
               color="gray"
-              style={{ cursor: 'pointer', borderStyle: 'dashed' }}
+              style={{ borderStyle: 'dashed' }}
               onClick={() => onAddTag(tag)}
             >
               {tag}
-            </Badge>
+            </Button>
           ))}
         </Group>
       </Box>

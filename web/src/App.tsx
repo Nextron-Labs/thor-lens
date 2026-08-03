@@ -1,5 +1,6 @@
 import { useRef, useCallback, useMemo, useState } from 'react';
-import { Box, Alert, Group, Button } from '@mantine/core';
+import { Box, Alert, Group, Button, Drawer } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 import { Header } from './components/Header';
 import { TimelineHistogram } from './components/TimelineHistogram';
@@ -12,6 +13,8 @@ import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
 import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
+import { EvidenceScopeBar } from './components/EvidenceScopeBar';
+import { UndoToast } from './components/UndoToast';
 import type { EventSummary } from './api/types';
 import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
@@ -23,6 +26,12 @@ type TimelineSelectionSnapshot = {
   to: string | null;
 };
 
+type UndoNotice = {
+  id: number;
+  message: string;
+  onUndo: () => void | Promise<void>;
+};
+
 const EMPTY_TIMELINE_SELECTION: TimelineSelectionSnapshot = { from: null, to: null };
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
 
@@ -32,6 +41,9 @@ function formatUtcFilterDateTime(d: Date): string {
 
 function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
+  const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
+  const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
+  const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineSelectionSnapshot[];
     index: number;
@@ -52,6 +64,7 @@ function App() {
     histogramMode,
     setHistogramMode,
     events,
+    totalEvents,
     selectedEvent,
     eventDetail,
     objectTypeCounts,
@@ -69,6 +82,8 @@ function App() {
     setShowDetailPanel,
     filters,
     setFilters,
+    sortMode,
+    setSortMode,
     brushSelection,
     setBrushSelection,
     exclusionFilters,
@@ -83,8 +98,11 @@ function App() {
     saveSettings,
     addTag,
     removeTag,
+    addTagToEvent,
+    removeTagFromEvent,
     addComment,
     toggleBookmark,
+    setHumanBookmark,
     setForceIncludeOutliers,
     clearAllTags,
   } = useAppState();
@@ -111,6 +129,63 @@ function App() {
     },
     [setFilters]
   );
+
+  const showUndo = useCallback((message: string, onUndo: UndoNotice['onUndo']) => {
+    setUndoNotice({
+      id: Date.now(),
+      message,
+      onUndo,
+    });
+  }, []);
+
+  const handleToggleBookmark = useCallback(async () => {
+    const change = await toggleBookmark();
+    if (!change) return;
+    showUndo(
+      change.nextState ? 'Analyst bookmark added' : 'Analyst bookmark removed',
+      () => setHumanBookmark(change.eventId, change.previousState),
+    );
+  }, [setHumanBookmark, showUndo, toggleBookmark]);
+
+  const handleAddTag = useCallback(async (tag: string) => {
+    const eventId = selectedEvent?.event_id;
+    const normalizedTag = tag.trim();
+    if (!eventId || !normalizedTag) return;
+    await addTag(normalizedTag);
+    showUndo(`Tag “${normalizedTag}” added`, () => removeTagFromEvent(eventId, normalizedTag));
+  }, [addTag, removeTagFromEvent, selectedEvent, showUndo]);
+
+  const handleRemoveTag = useCallback(async (tag: string) => {
+    const eventId = selectedEvent?.event_id;
+    if (!eventId) return;
+    await removeTag(tag);
+    showUndo(`Tag “${tag}” removed`, () => addTagToEvent(eventId, tag));
+  }, [addTagToEvent, removeTag, selectedEvent, showUndo]);
+
+  const handleAddExclusion = useCallback(async (
+    pattern: string,
+    filterType: 'entity' | 'path' = 'entity',
+  ) => {
+    const created = await addExclusionFilter(pattern, filterType);
+    if (!created) return;
+    showUndo(
+      filterType === 'path' ? 'Path exclusion added' : 'Entity exclusion added',
+      async () => {
+        await removeExclusionFilter(created.id);
+      },
+    );
+  }, [addExclusionFilter, removeExclusionFilter, showUndo]);
+
+  const handleRemoveExclusion = useCallback(async (id: number) => {
+    const removed = await removeExclusionFilter(id);
+    if (!removed) return;
+    showUndo(
+      'Exclusion removed',
+      async () => {
+        await addExclusionFilter(removed.pattern, removed.filter_type);
+      },
+    );
+  }, [addExclusionFilter, removeExclusionFilter, showUndo]);
 
   const selectionsEqual = useCallback(
     (a: TimelineSelectionSnapshot, b: TimelineSelectionSnapshot) =>
@@ -221,19 +296,19 @@ function App() {
   // Add entity to exclusion filters
   const addEntityToExclusion = useCallback(() => {
     if (selectedEvent?.entity) {
-      addExclusionFilter(selectedEvent.entity, 'entity');
+      void handleAddExclusion(selectedEvent.entity, 'entity');
     }
-  }, [selectedEvent, addExclusionFilter]);
+  }, [selectedEvent, handleAddExclusion]);
 
   // Add parent path to exclusion filters
   const addPathToExclusion = useCallback(() => {
     if (selectedEvent?.entity) {
       const parentPath = extractParentPath(selectedEvent.entity);
       if (parentPath && parentPath !== selectedEvent.entity) {
-        addExclusionFilter(parentPath, 'path');
+        void handleAddExclusion(parentPath, 'path');
       }
     }
-  }, [selectedEvent, addExclusionFilter]);
+  }, [selectedEvent, handleAddExclusion]);
 
   // Clear search
   const clearSearch = useCallback(() => {
@@ -245,7 +320,7 @@ function App() {
     () => ({
       onNext: selectNext,
       onPrev: selectPrev,
-      onToggleBookmark: toggleBookmark,
+      onToggleBookmark: () => void handleToggleBookmark(),
       onFocusSearch: () => searchInputRef.current?.focus(),
       onFocusTag: () => tagInputRef.current?.focus(),
       onOpenDetail: () => setShowDetailPanel(true),
@@ -255,7 +330,7 @@ function App() {
       onAddPathToExclusion: addPathToExclusion,
       onClearSearch: clearSearch,
     }),
-    [selectNext, selectPrev, toggleBookmark, setShowDetailPanel, setBrushSelection, addEntityToExclusion, addPathToExclusion, clearSearch]
+    [selectNext, selectPrev, handleToggleBookmark, setShowDetailPanel, setBrushSelection, addEntityToExclusion, addPathToExclusion, clearSearch]
   );
 
   useKeyboard(keyboardHandlers);
@@ -278,6 +353,27 @@ function App() {
     [applyTimelineSelection]
   );
 
+  const clearAllEvidenceFilters = useCallback(() => {
+    resetFilters();
+    setBrushSelection(null);
+    setTimelineSelectionHistory({
+      entries: [EMPTY_TIMELINE_SELECTION],
+      index: 0,
+    });
+  }, [resetFilters, setBrushSelection]);
+
+  const showUntimedEvidence = useCallback(() => {
+    resetFilters({
+      selectedTimeKinds: ['UNTIMED'],
+      timeKindMode: 'include',
+    });
+    setBrushSelection(null);
+    setTimelineSelectionHistory({
+      entries: [EMPTY_TIMELINE_SELECTION],
+      index: 0,
+    });
+  }, [resetFilters, setBrushSelection]);
+
   // Left panel: Filters
   const leftPanel = (
     <FiltersPanel
@@ -293,7 +389,7 @@ function App() {
       onSearch={loadEvents}
       onRefresh={refreshData}
       refreshing={loading}
-      onRemoveExclusionFilter={removeExclusionFilter}
+      onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
     />
   );
 
@@ -404,6 +500,20 @@ function App() {
         </Alert>
       )}
 
+      <EvidenceScopeBar
+        meta={meta}
+        totalEvents={totalEvents}
+        shownEvents={events.length}
+        loading={loading}
+        filters={filters}
+        exclusionFilters={exclusionFilters}
+        hiddenEventsCount={hiddenEventsCount}
+        compact={compactLayout}
+        onClearAll={clearAllEvidenceFilters}
+        onShowUntimed={showUntimedEvidence}
+        onOpenFilters={() => setFiltersDrawerOpen(true)}
+      />
+
       <EventTable
         events={events}
         selectedEventId={selectedEvent?.event_id || null}
@@ -411,9 +521,11 @@ function App() {
         loadingMore={loadingMore}
         hasMore={hasMore}
         filters={filters}
+        sortMode={sortMode}
         exclusionFilters={exclusionFilters}
         onSelectEvent={selectEvent}
         onLoadMore={loadMoreEvents}
+        onSortModeChange={setSortMode}
         onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
       />
     </Box>
@@ -425,10 +537,13 @@ function App() {
       event={eventDetail}
       tagInputRef={tagInputRef}
       onClose={() => setShowDetailPanel(false)}
-      onAddTag={addTag}
-      onRemoveTag={removeTag}
+      onAddTag={(tag) => void handleAddTag(tag)}
+      onRemoveTag={(tag) => void handleRemoveTag(tag)}
       onAddComment={addComment}
-      onToggleBookmark={toggleBookmark}
+      onToggleBookmark={() => void handleToggleBookmark()}
+      onShowRelatedLocation={showRelatedByLocation}
+      onShowRelatedTime={showRelatedByTime}
+      onShowRelatedElement={showRelatedByElement}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
@@ -440,10 +555,26 @@ function App() {
         <Header
           meta={meta}
           onSettingsClick={() => setShowSettings(true)}
-          onNavigateAgents={() => setViewMode('timeline')}
+          onNavigateTimeline={() => setViewMode('timeline')}
+          onNavigateAgents={() => setViewMode('agents')}
           currentView="agents"
         />
         <AgentManagementPage />
+        <SettingsModal
+          opened={showSettings}
+          config={uiConfig}
+          exclusionFilters={exclusionFilters}
+          onClose={() => setShowSettings(false)}
+          onSave={saveSettings}
+          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
+          onClearAllTags={clearAllTags}
+        />
+        {undoNotice ? (
+          <UndoToast
+            {...undoNotice}
+            onDismiss={() => setUndoNotice(null)}
+          />
+        ) : null}
       </Box>
     );
   }
@@ -454,6 +585,7 @@ function App() {
       <Header
         meta={meta}
         onSettingsClick={() => setShowSettings(true)}
+        onNavigateTimeline={() => setViewMode('timeline')}
         onNavigateAgents={() => setViewMode('agents')}
         currentView="timeline"
       />
@@ -484,17 +616,53 @@ function App() {
       />
 
       {/* Main content area with resizable panels */}
-      <ResizableLayout
-        leftPanel={leftPanel}
-        centerPanel={centerPanel}
-        rightPanel={rightPanel}
-        defaultLeftWidth={220}
-        defaultRightWidth={350}
-        minLeftWidth={150}
-        maxLeftWidth={400}
-        minRightWidth={280}
-        maxRightWidth={600}
-      />
+      {compactLayout ? (
+        <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          {centerPanel}
+        </Box>
+      ) : (
+        <ResizableLayout
+          leftPanel={leftPanel}
+          centerPanel={centerPanel}
+          rightPanel={rightPanel}
+          defaultLeftWidth={240}
+          defaultRightWidth={390}
+          minLeftWidth={190}
+          maxLeftWidth={420}
+          minRightWidth={320}
+          maxRightWidth={720}
+        />
+      )}
+
+      <Drawer
+        opened={compactLayout && filtersDrawerOpen}
+        onClose={() => setFiltersDrawerOpen(false)}
+        title="Filters"
+        position="left"
+        size="min(360px, 92vw)"
+        closeButtonProps={{ 'aria-label': 'Close filters' }}
+        styles={{
+          content: { display: 'flex', flexDirection: 'column' },
+          body: { display: 'flex', flex: 1, minHeight: 0, padding: 0 },
+        }}
+      >
+        {leftPanel}
+      </Drawer>
+
+      <Drawer
+        opened={compactLayout && Boolean(showDetailPanel && eventDetail)}
+        onClose={() => setShowDetailPanel(false)}
+        position="right"
+        size="min(620px, 94vw)"
+        withCloseButton={false}
+        padding={0}
+        styles={{
+          content: { display: 'flex', flexDirection: 'column' },
+          body: { display: 'flex', flex: 1, minHeight: 0, padding: 0 },
+        }}
+      >
+        {rightPanel}
+      </Drawer>
 
       {/* Settings Modal */}
       <SettingsModal
@@ -503,7 +671,7 @@ function App() {
         exclusionFilters={exclusionFilters}
         onClose={() => setShowSettings(false)}
         onSave={saveSettings}
-        onRemoveExclusionFilter={removeExclusionFilter}
+        onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
         onClearAllTags={clearAllTags}
       />
 
@@ -512,7 +680,7 @@ function App() {
 
       {/* Text selection context menu */}
       <TextSelectionMenu
-        onAddToExclusion={addExclusionFilter}
+        onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
         onSearchFor={(text) => setFilters((f) => ({ ...f, search: text }))}
       />
 
@@ -531,6 +699,13 @@ function App() {
         onShowRelatedTime={showRelatedByTime}
         onShowRelatedElement={showRelatedByElement}
       />
+
+      {undoNotice ? (
+        <UndoToast
+          {...undoNotice}
+          onDismiss={() => setUndoNotice(null)}
+        />
+      ) : null}
     </Box>
   );
 }

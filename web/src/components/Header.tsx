@@ -1,23 +1,23 @@
 import { Group, Title, Text, ActionIcon, Badge, Button } from '@mantine/core';
-import { IconSettings, IconRobot } from '@tabler/icons-react';
+import { IconListSearch, IconRobot, IconSettings } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 import { APP_VERSION } from '../version';
 
 interface HeaderProps {
   meta: CaseMeta | null;
   onSettingsClick: () => void;
-  onNavigateAgents?: () => void;
+  onNavigateTimeline: () => void;
+  onNavigateAgents: () => void;
   currentView?: 'timeline' | 'agents';
 }
 
-function formatDateRange(from: string, to: string): string {
-  if (!from || !to) return '';
-  const f = new Date(from);
-  const t = new Date(to);
-  return `${f.toLocaleDateString()} - ${t.toLocaleDateString()}`;
-}
-
-export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }: HeaderProps) {
+export function Header({
+  meta,
+  onSettingsClick,
+  onNavigateTimeline,
+  onNavigateAgents,
+  currentView,
+}: HeaderProps) {
   return (
     <Group
       h={42}
@@ -38,36 +38,35 @@ export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }:
       </Group>
 
       <Group gap="md">
-        <Group gap="xs">
+        <Group gap="xs" visibleFrom="sm">
           <Text size="xs" c="dimmed">Case:</Text>
           <Badge variant="light" size="sm" color="gray">
             {meta?.case_name || 'Loading...'}
           </Badge>
         </Group>
-        
-        {meta?.min_ts && meta?.max_ts && currentView === 'timeline' && (
-          <Text size="xs" c="dimmed">
-            {formatDateRange(meta.min_ts, meta.max_ts)}
-          </Text>
-        )}
 
-        {(meta?.untimed_rows || 0) > 0 && currentView === 'timeline' && (
-          <Badge variant="light" size="sm" color="forensicYellow">
-            {meta?.untimed_rows} untimed
-          </Badge>
-        )}
-
-        {onNavigateAgents && (
+        <Group gap={2}>
+          <Button
+            variant={currentView === 'timeline' ? 'filled' : 'subtle'}
+            color={currentView === 'timeline' ? 'forensicBlue' : 'gray'}
+            size="xs"
+            leftSection={<IconListSearch size={14} />}
+            onClick={onNavigateTimeline}
+            aria-current={currentView === 'timeline' ? 'page' : undefined}
+          >
+            Timeline
+          </Button>
           <Button
             variant={currentView === 'agents' ? 'filled' : 'subtle'}
             color={currentView === 'agents' ? 'forensicBlue' : 'gray'}
             size="xs"
             leftSection={<IconRobot size={14} />}
             onClick={onNavigateAgents}
+            aria-current={currentView === 'agents' ? 'page' : undefined}
           >
             Agents
           </Button>
-        )}
+        </Group>
 
         <ActionIcon 
           variant="subtle" 
@@ -75,6 +74,7 @@ export function Header({ meta, onSettingsClick, onNavigateAgents, currentView }:
           size="sm"
           onClick={onSettingsClick}
           title="Settings"
+          aria-label="Settings"
         >
           <IconSettings size={16} />
         </ActionIcon>

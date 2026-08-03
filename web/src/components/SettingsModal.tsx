@@ -39,6 +39,8 @@ function ExclusionFilterItem({
               color="gray" 
               size="xs"
               onClick={() => setIsExpanded(!isExpanded)}
+              aria-label={isExpanded ? 'Collapse exclusion pattern' : 'Expand exclusion pattern'}
+              aria-expanded={isExpanded}
             >
               {isExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
             </ActionIcon>
@@ -73,6 +75,7 @@ function ExclusionFilterItem({
             color="red" 
             size="sm"
             onClick={onRemove}
+            aria-label={`Remove exclusion ${filter.pattern}`}
           >
             <IconTrash size={14} />
           </ActionIcon>
@@ -166,6 +169,7 @@ export function SettingsModal({
         </Group>
       }
       size="xl"
+      closeButtonProps={{ 'aria-label': 'Close settings' }}
       styles={{
         title: { fontWeight: 600 },
         body: { padding: 0 },

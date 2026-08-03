@@ -308,6 +308,8 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	tagLogic := r.URL.Query().Get("tag_logic")
 	hostname := r.URL.Query().Get("hostname")
 	hostnamesStr := r.URL.Query().Get("hostnames")
+	sortBy := r.URL.Query().Get("sort_by")
+	sortDirection := r.URL.Query().Get("sort_direction")
 	includeUntimed, err := parseBoolQuery(r, "include_untimed")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -341,6 +343,20 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateRangeQuery("min_date", minDate, "max_date", maxDate); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if sortBy == "" {
+		sortBy = "timestamp"
+	}
+	if err := validateEnum(sortBy, "sort_by", "timestamp", "score"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if sortDirection == "" {
+		sortDirection = "asc"
+	}
+	if err := validateEnum(sortDirection, "sort_direction", "asc", "desc"); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -564,6 +580,8 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		ExclusionPatterns: exclusionPatterns,
 		Hostname:          hostname,
 		Hostnames:         hostnames,
+		SortBy:            sortBy,
+		SortDescending:    sortDirection == "desc",
 		Limit:             limit,
 		Offset:            offset,
 	}
