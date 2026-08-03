@@ -1,6 +1,6 @@
 # THOR Lens Documentation
 
-These documents describe the current THOR Lens v0.3 behavior.
+These documents describe the current THOR Lens v0.4 behavior.
 
 - [MCP server](MCP.md): transports, tools, resources, and client setup
 - [Timeline interface](timeline-ui.md): filters, histogram controls, and event
