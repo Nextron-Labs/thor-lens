@@ -1,12 +1,58 @@
-import { Box, Group, Kbd, Text } from '@mantine/core';
+import { useEffect, useRef } from 'react';
+import { ActionIcon, Box, Group, Kbd, Text, Tooltip } from '@mantine/core';
+import { useLocalStorage } from '@mantine/hooks';
+import { IconKeyboard, IconX } from '@tabler/icons-react';
 
 interface KeyboardHintsProps {
   visible?: boolean;
 }
 
 export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
+  const [visitCount, setVisitCount] = useLocalStorage({
+    key: 'thor-lens:keyboard-hint-visits:v1',
+    defaultValue: 0,
+  });
+  const [collapsed, setCollapsed] = useLocalStorage({
+    key: 'thor-lens:keyboard-hints-collapsed:v1',
+    defaultValue: false,
+  });
+  const countedVisit = useRef(false);
+
+  useEffect(() => {
+    if (countedVisit.current) return;
+    countedVisit.current = true;
+    const sessionKey = 'thor-lens:keyboard-hints-session-counted:v1';
+    if (window.sessionStorage.getItem(sessionKey)) return;
+    window.sessionStorage.setItem(sessionKey, 'true');
+    const nextVisitCount = visitCount + 1;
+    setVisitCount(nextVisitCount);
+    if (nextVisitCount >= 3) {
+      setCollapsed(true);
+    }
+  }, [setCollapsed, setVisitCount, visitCount]);
+
   if (!visible) return null;
-  
+
+  if (collapsed) {
+    return (
+      <Tooltip label="Show keyboard shortcuts" withArrow>
+        <ActionIcon
+          pos="fixed"
+          bottom={8}
+          right={8}
+          size="lg"
+          variant="light"
+          color="gray"
+          onClick={() => setCollapsed(false)}
+          aria-label="Show keyboard shortcuts"
+          style={{ zIndex: 200 }}
+        >
+          <IconKeyboard size={18} />
+        </ActionIcon>
+      </Tooltip>
+    );
+  }
+
   return (
     <Box
       pos="fixed"
@@ -15,12 +61,13 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
       px="sm"
       py="xs"
       style={{
+        zIndex: 200,
         background: 'var(--mantine-color-dark-7)',
         border: '1px solid var(--mantine-color-dark-5)',
         borderRadius: 'var(--mantine-radius-sm)',
       }}
     >
-      <Group gap="md">
+      <Group gap="md" wrap="nowrap">
         <Group gap={4}>
           <Kbd size="xs">↑</Kbd>
           <Text size="xs" c="dimmed">/</Text>
@@ -55,6 +102,17 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
           <Kbd size="xs">/</Kbd>
           <Text size="xs" c="dimmed">search</Text>
         </Group>
+        <Tooltip label="Collapse keyboard shortcuts" withArrow>
+          <ActionIcon
+            size="xs"
+            variant="subtle"
+            color="gray"
+            onClick={() => setCollapsed(true)}
+            aria-label="Collapse keyboard shortcuts"
+          >
+            <IconX size={12} />
+          </ActionIcon>
+        </Tooltip>
       </Group>
     </Box>
   );

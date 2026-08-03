@@ -26,6 +26,8 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 		"bookmarked_by=robot",
 		"tagged_by=human,robot",
 		"object_type_mode=invalid",
+		"sort_by=invalid",
+		"sort_direction=sideways",
 		"selected_event_id=not-an-event-id",
 		"selected_event_ts=2026-01-08T00%3A00%3A00Z",
 		"selected_event_id=event-1&selected_event_ts=not-a-time",
@@ -270,8 +272,8 @@ func TestHandleEventsReturnsExactHasMore(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &first); err != nil {
 		t.Fatalf("decode first page: %v", err)
 	}
-	if len(first.Events) != 2 || !first.HasMore {
-		t.Fatalf("first page = %#v, want 2 events and has_more", first)
+	if len(first.Events) != 2 || !first.HasMore || first.Total != 3 {
+		t.Fatalf("first page = %#v, want 2 of 3 events and has_more", first)
 	}
 
 	res = httptest.NewRecorder()
@@ -280,8 +282,36 @@ func TestHandleEventsReturnsExactHasMore(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &second); err != nil {
 		t.Fatalf("decode second page: %v", err)
 	}
-	if len(second.Events) != 1 || second.HasMore {
-		t.Fatalf("second page = %#v, want 1 event and no more pages", second)
+	if len(second.Events) != 1 || second.HasMore || second.Total != 3 {
+		t.Fatalf("second page = %#v, want final event from total of 3", second)
+	}
+}
+
+func TestHandleEventsSortsByScore(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	res := httptest.NewRecorder()
+	handler.HandleEvents(
+		res,
+		httptest.NewRequest(
+			http.MethodGet,
+			"/api/events?limit=3&sort_by=score&sort_direction=desc",
+			nil,
+		),
+	)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+	}
+	var result storage.EventsResult
+	if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode sorted result: %v", err)
+	}
+	if len(result.Events) != 3 {
+		t.Fatalf("events = %d, want 3", len(result.Events))
+	}
+	for i, wantScore := range []float64{90, 80, 70} {
+		if result.Events[i].Score != wantScore {
+			t.Fatalf("event %d score = %.0f, want %.0f", i, result.Events[i].Score, wantScore)
+		}
 	}
 }
 

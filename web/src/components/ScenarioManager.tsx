@@ -7,10 +7,13 @@ import {
   Group,
   Loader,
   ScrollArea,
+  SegmentedControl,
+  SimpleGrid,
   Stack,
   Text,
   Textarea,
 } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import {
   IconAlertCircle,
   IconCheck,
@@ -24,6 +27,16 @@ import type { ScenarioInfo } from '../api/types';
 
 function scenarioFileName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
+}
+
+function getYamlScalar(content: string, key: string): string | null {
+  const match = content.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]+)`, 'm'));
+  return match?.[1]?.trim().replace(/^['"]|['"]$/g, '') || null;
+}
+
+function countScenarioGoals(content: string): number {
+  const goalsSection = content.match(/^goals:\s*\n([\s\S]*?)^limits:\s*/m)?.[1] || '';
+  return goalsSection.match(/^\s+-\s+id:\s*/gm)?.length || 0;
 }
 
 export function ScenarioManager() {
@@ -40,11 +53,25 @@ export function ScenarioManager() {
   const [documentError, setDocumentError] = useState<string | null>(null);
   const [loadedPath, setLoadedPath] = useState('');
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const [documentView, setDocumentView] = useState<'overview' | 'yaml'>('overview');
+  const stackedLayout = useMediaQuery('(max-width: 56em)') ?? false;
   const documentRequestId = useRef(0);
 
   const dirty = content !== savedContent;
   const selectedScenario = scenarios.find((scenario) => scenario.path === selectedPath);
   const documentReady = selectedPath !== '' && loadedPath === selectedPath;
+  const scenarioLimits = [
+    ['Runtime', getYamlScalar(content, 'max_runtime')],
+    ['Max steps', getYamlScalar(content, 'max_steps')],
+    ['LLM calls', getYamlScalar(content, 'max_llm_calls')],
+    ['Depth', getYamlScalar(content, 'max_depth')],
+  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+  const scenarioOutcomes = [
+    /\btag(?:s|ged|ging)?\b/i.test(content) ? 'May add tags' : null,
+    /\bcomment(?:s|ed|ing)?\b/i.test(content) ? 'May add comments' : null,
+    /\bbookmark(?:s|ed|ing)?\b/i.test(content) ? 'May add bookmarks' : null,
+  ].filter((outcome): outcome is string => Boolean(outcome));
+  const scenarioGoalCount = countScenarioGoals(content);
 
   const loadScenarioDocument = useCallback(async (path: string) => {
     const requestId = documentRequestId.current + 1;
@@ -71,6 +98,7 @@ export function ScenarioManager() {
       setSavedContent(document.content);
       setLoadedPath(path);
       setEditing(false);
+      setDocumentView('overview');
     } catch (err) {
       if (requestId !== documentRequestId.current) return;
       setContent('');
@@ -161,14 +189,23 @@ export function ScenarioManager() {
   };
 
   return (
-    <Box style={{ height: '100%', display: 'flex', minHeight: 0 }}>
+    <Box
+      style={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: stackedLayout ? 'column' : 'row',
+        minHeight: 0,
+      }}
+    >
       <Box
         style={{
-          width: 320,
+          width: stackedLayout ? '100%' : 320,
+          maxHeight: stackedLayout ? 250 : undefined,
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
-          borderRight: '1px solid var(--mantine-color-dark-5)',
+          borderRight: stackedLayout ? undefined : '1px solid var(--mantine-color-dark-5)',
+          borderBottom: stackedLayout ? '1px solid var(--mantine-color-dark-5)' : undefined,
           background: 'var(--mantine-color-dark-7)',
         }}
       >
@@ -264,6 +301,16 @@ export function ScenarioManager() {
           </Box>
           {selectedScenario && documentReady ? (
             <Group gap="xs">
+              <SegmentedControl
+                size="xs"
+                value={editing ? 'yaml' : documentView}
+                onChange={(value) => setDocumentView(value as 'overview' | 'yaml')}
+                data={[
+                  { label: 'Overview', value: 'overview' },
+                  { label: 'YAML', value: 'yaml' },
+                ]}
+                disabled={editing}
+              />
               {editing ? (
                 <>
                   <Button
@@ -292,7 +339,10 @@ export function ScenarioManager() {
                   size="xs"
                   variant="light"
                   leftSection={<IconEdit size={14} />}
-                  onClick={() => setEditing(true)}
+                  onClick={() => {
+                    setDocumentView('yaml');
+                    setEditing(true);
+                  }}
                 >
                   Edit
                 </Button>
@@ -336,7 +386,7 @@ export function ScenarioManager() {
 
         {loadingDocument ? (
           <Group justify="center" style={{ flex: 1 }}><Loader size="sm" /></Group>
-        ) : selectedScenario && documentReady ? (
+        ) : selectedScenario && documentReady && (editing || documentView === 'yaml') ? (
           <Textarea
             aria-label="Scenario YAML"
             value={content}
@@ -358,6 +408,78 @@ export function ScenarioManager() {
               },
             }}
           />
+        ) : selectedScenario && documentReady ? (
+          <ScrollArea style={{ flex: 1 }} p="lg">
+            <Stack gap="lg" maw={900}>
+              <Box>
+                <Group gap="xs" mb={6}>
+                  <Text size="lg" fw={650}>{selectedScenario.name}</Text>
+                  <Badge size="sm" variant="light" color="forensicBlue">
+                    v{selectedScenario.version}
+                  </Badge>
+                  {scenarioGoalCount > 0 ? (
+                    <Badge size="sm" variant="light" color="gray">
+                      {scenarioGoalCount} goal{scenarioGoalCount === 1 ? '' : 's'}
+                    </Badge>
+                  ) : null}
+                </Group>
+                <Text size="sm" c="gray.2">
+                  {selectedScenario.description || 'This scenario does not include a description.'}
+                </Text>
+              </Box>
+
+              <Box>
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+                  Safety limits
+                </Text>
+                {scenarioLimits.length > 0 ? (
+                  <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
+                    {scenarioLimits.map(([label, value]) => (
+                      <Box
+                        key={label}
+                        p="sm"
+                        style={{
+                          background: 'var(--mantine-color-dark-7)',
+                          border: '1px solid var(--mantine-color-dark-5)',
+                          borderRadius: 'var(--mantine-radius-sm)',
+                        }}
+                      >
+                        <Text size="xs" c="dimmed">{label}</Text>
+                        <Text size="sm" fw={600} ff="monospace">{value}</Text>
+                      </Box>
+                    ))}
+                  </SimpleGrid>
+                ) : (
+                  <Text size="sm" c="dimmed">No scenario-specific limits declared.</Text>
+                )}
+              </Box>
+
+              <Box>
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+                  Possible outputs
+                </Text>
+                <Group gap="xs">
+                  {scenarioOutcomes.length > 0 ? scenarioOutcomes.map((outcome) => (
+                    <Badge key={outcome} variant="light" color="forensicGreen" tt="none">
+                      {outcome}
+                    </Badge>
+                  )) : (
+                    <Text size="sm" c="dimmed">No annotation actions are described.</Text>
+                  )}
+                </Group>
+                <Text size="xs" c="dimmed" mt="xs">
+                  Run in dry-run mode first to preview planned actions without changing evidence annotations.
+                </Text>
+              </Box>
+
+              <Box>
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb={4}>
+                  File
+                </Text>
+                <Text size="xs" ff="monospace" c="dimmed">{selectedScenario.path}</Text>
+              </Box>
+            </Stack>
+          </ScrollArea>
         ) : !documentError ? (
           <Group justify="center" style={{ flex: 1 }}>
             <Text size="sm" c="dimmed">Select a scenario to view or edit its YAML.</Text>

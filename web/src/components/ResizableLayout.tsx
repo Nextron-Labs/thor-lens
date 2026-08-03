@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, ReactNode } from 'react';
 import { Box } from '@mantine/core';
+import { useLocalStorage } from '@mantine/hooks';
 
 interface ResizableLayoutProps {
   leftPanel: ReactNode;
@@ -24,8 +25,14 @@ export function ResizableLayout({
   minRightWidth = 280,
   maxRightWidth = 600,
 }: ResizableLayoutProps) {
-  const [leftWidth, setLeftWidth] = useState(defaultLeftWidth);
-  const [rightWidth, setRightWidth] = useState(defaultRightWidth);
+  const [leftWidth, setLeftWidth] = useLocalStorage({
+    key: 'thor-lens:left-panel-width:v1',
+    defaultValue: defaultLeftWidth,
+  });
+  const [rightWidth, setRightWidth] = useLocalStorage({
+    key: 'thor-lens:right-panel-width:v1',
+    defaultValue: defaultRightWidth,
+  });
   const [isResizingLeft, setIsResizingLeft] = useState(false);
   const [isResizingRight, setIsResizingRight] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -51,7 +58,7 @@ export function ResizableLayout({
 
     document.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mouseup', handleMouseUp);
-  }, [leftWidth, minLeftWidth, maxLeftWidth]);
+  }, [leftWidth, minLeftWidth, maxLeftWidth, setLeftWidth]);
 
   const handleRightMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -74,7 +81,15 @@ export function ResizableLayout({
 
     document.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mouseup', handleMouseUp);
-  }, [rightWidth, minRightWidth, maxRightWidth]);
+  }, [rightWidth, minRightWidth, maxRightWidth, setRightWidth]);
+
+  const adjustLeftWidth = useCallback((delta: number) => {
+    setLeftWidth((width) => Math.max(minLeftWidth, Math.min(maxLeftWidth, width + delta)));
+  }, [maxLeftWidth, minLeftWidth, setLeftWidth]);
+
+  const adjustRightWidth = useCallback((delta: number) => {
+    setRightWidth((width) => Math.max(minRightWidth, Math.min(maxRightWidth, width + delta)));
+  }, [maxRightWidth, minRightWidth, setRightWidth]);
 
   return (
     <Box
@@ -94,6 +109,23 @@ export function ResizableLayout({
       {/* Left Resize Handle */}
       <Box
         onMouseDown={handleLeftMouseDown}
+        role="separator"
+        aria-label="Resize filters panel"
+        aria-orientation="vertical"
+        aria-valuemin={minLeftWidth}
+        aria-valuemax={maxLeftWidth}
+        aria-valuenow={leftWidth}
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+            adjustLeftWidth(-10);
+          }
+          if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            adjustLeftWidth(10);
+          }
+        }}
         style={{
           width: 4,
           cursor: 'col-resize',
@@ -116,6 +148,23 @@ export function ResizableLayout({
           {/* Right Resize Handle */}
           <Box
             onMouseDown={handleRightMouseDown}
+            role="separator"
+            aria-label="Resize evidence detail panel"
+            aria-orientation="vertical"
+            aria-valuemin={minRightWidth}
+            aria-valuemax={maxRightWidth}
+            aria-valuenow={rightWidth}
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                adjustRightWidth(10);
+              }
+              if (event.key === 'ArrowRight') {
+                event.preventDefault();
+                adjustRightWidth(-10);
+              }
+            }}
             style={{
               width: 4,
               cursor: 'col-resize',
@@ -136,4 +185,3 @@ export function ResizableLayout({
     </Box>
   );
 }
-

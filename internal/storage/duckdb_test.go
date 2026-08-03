@@ -71,6 +71,69 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	}
 }
 
+func TestGetEventsScoreSortKeepsUnscoredEvidenceLast(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	base := time.Date(2026, 1, 8, 14, 0, 0, 0, time.UTC)
+	for i, score := range []int{0, 10, 20} {
+		eventID := fmt.Sprintf("score-%02d", score)
+		if err := writer.Write(timeline.Event{
+			EventID:     eventID,
+			ObjectID:    "object-" + eventID,
+			Ts:          base.Add(time.Duration(i) * time.Minute),
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       eventID,
+			Entity:      eventID,
+			Score:       score,
+		}); err != nil {
+			t.Fatalf("write event %d: %v", i, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	for _, test := range []struct {
+		name       string
+		descending bool
+		want       []float64
+	}{
+		{name: "lowest scored first", want: []float64{10, 20, 0}},
+		{name: "highest scored first", descending: true, want: []float64{20, 10, 0}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := engine.GetEvents(EventsFilter{
+				SortBy:         "score",
+				SortDescending: test.descending,
+				Limit:          10,
+			})
+			if err != nil {
+				t.Fatalf("GetEvents() error = %v", err)
+			}
+			if len(result.Events) != len(test.want) {
+				t.Fatalf("events = %d, want %d", len(result.Events), len(test.want))
+			}
+			for i, wantScore := range test.want {
+				if result.Events[i].Score != wantScore {
+					t.Fatalf("event %d score = %.0f, want %.0f", i, result.Events[i].Score, wantScore)
+				}
+			}
+		})
+	}
+}
+
 func TestGetEventsCentersTimestampAnchor(t *testing.T) {
 	caseDir := t.TempDir()
 	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))

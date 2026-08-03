@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader } from '@mantine/core';
+import { useEffect, useState } from 'react';
+import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader, UnstyledButton } from '@mantine/core';
 import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
 import type { AnnotationCategory, ExclusionFilter } from '../api/types';
@@ -51,6 +51,11 @@ export function FiltersPanel({
   const [typesExpanded, setTypesExpanded] = useState(false);
   const [timeKindsExpanded, setTimeKindsExpanded] = useState(false);
   const [hostnamesExpanded, setHostnamesExpanded] = useState(false);
+  const [minScoreDraft, setMinScoreDraft] = useState(filters.minScore);
+
+  useEffect(() => {
+    setMinScoreDraft(filters.minScore);
+  }, [filters.minScore]);
 
   const handleTypeChange = (type: string, checked: boolean) => {
     const newTypes = checked
@@ -105,7 +110,8 @@ export function FiltersPanel({
       <Group gap="xs" mb="sm" align="flex-start" wrap="nowrap">
         <TextInput
           ref={searchInputRef}
-          placeholder="Search... (/)"
+          placeholder="Search evidence… (/)"
+          aria-label="Search evidence"
           size="xs"
           leftSection={<IconSearch size={14} />}
           rightSection={
@@ -142,26 +148,28 @@ export function FiltersPanel({
         <Stack gap="md">
           {/* Object Types - Collapsed by default */}
           <Box>
-            <Group
-              gap="xs"
+            <UnstyledButton
+              w="100%"
               mb="xs"
-              style={{ cursor: 'pointer' }}
               onClick={() => setTypesExpanded(!typesExpanded)}
+              aria-expanded={typesExpanded}
             >
-              {typesExpanded ? (
-                <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-              ) : (
-                <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-              )}
-              <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                Object Types
-              </Text>
-              {filters.selectedTypes.length > 0 && (
-                <Badge size="xs" variant="filled" color="forensicBlue">
-                  {filters.selectedTypes.length}
-                </Badge>
-              )}
-            </Group>
+              <Group gap="xs">
+                {typesExpanded ? (
+                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                ) : (
+                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                )}
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                  Object Types
+                </Text>
+                {filters.selectedTypes.length > 0 && (
+                  <Badge size="xs" variant="filled" color="forensicBlue">
+                    {filters.selectedTypes.length}
+                  </Badge>
+                )}
+              </Group>
+            </UnstyledButton>
             <Collapse in={typesExpanded}>
               <Group justify="space-between" align="center" mb="xs">
                 <Text size="xs" c="dimmed" fw={600}>
@@ -218,26 +226,28 @@ export function FiltersPanel({
           {/* Time Kinds - Collapsible (collapsed by default) */}
           {Object.keys(timeKindCounts).length > 0 && (
             <Box>
-              <Group
-                gap="xs"
+              <UnstyledButton
+                w="100%"
                 mb="xs"
-                style={{ cursor: 'pointer' }}
                 onClick={() => setTimeKindsExpanded(!timeKindsExpanded)}
+                aria-expanded={timeKindsExpanded}
               >
-                {timeKindsExpanded ? (
-                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                ) : (
-                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                )}
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                  Time Kind
-                </Text>
-                {filters.selectedTimeKinds.length > 0 && (
-                  <Badge size="xs" variant="filled" color="forensicBlue">
-                    {filters.selectedTimeKinds.length}
-                  </Badge>
-                )}
-              </Group>
+                <Group gap="xs">
+                  {timeKindsExpanded ? (
+                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  ) : (
+                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  )}
+                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                    Time Kind
+                  </Text>
+                  {filters.selectedTimeKinds.length > 0 && (
+                    <Badge size="xs" variant="filled" color="forensicBlue">
+                      {filters.selectedTimeKinds.length}
+                    </Badge>
+                  )}
+                </Group>
+              </UnstyledButton>
               <Collapse in={timeKindsExpanded}>
               <Group justify="space-between" align="center" mb="xs">
                 <Text size="xs" c="dimmed" fw={600}>
@@ -289,26 +299,28 @@ export function FiltersPanel({
           {/* Hostnames - only shown for multi-host cases */}
           {hostnames.length > 1 && (
             <Box>
-              <Group
-                gap="xs"
+              <UnstyledButton
+                w="100%"
                 mb="xs"
-                style={{ cursor: 'pointer' }}
                 onClick={() => setHostnamesExpanded(!hostnamesExpanded)}
+                aria-expanded={hostnamesExpanded}
               >
-                {hostnamesExpanded ? (
-                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                ) : (
-                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                )}
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                  Hostnames
-                </Text>
-                {filters.selectedHostnames.length > 0 && (
-                  <Badge size="xs" variant="filled" color="forensicBlue">
-                    {filters.selectedHostnames.length}
-                  </Badge>
-                )}
-              </Group>
+                <Group gap="xs">
+                  {hostnamesExpanded ? (
+                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  ) : (
+                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  )}
+                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                    Hostnames
+                  </Text>
+                  {filters.selectedHostnames.length > 0 && (
+                    <Badge size="xs" variant="filled" color="forensicBlue">
+                      {filters.selectedHostnames.length}
+                    </Badge>
+                  )}
+                </Group>
+              </UnstyledButton>
               <Collapse in={hostnamesExpanded}>
                 <Stack gap={4}>
                   {hostnames.map((hostname) => (
@@ -354,8 +366,9 @@ export function FiltersPanel({
             </Group>
             <Box px={10} mb="xs">
               <Slider
-                value={filters.minScore}
-                onChange={(value) => onFiltersChange({ ...filters, minScore: value })}
+                value={minScoreDraft}
+                onChange={setMinScoreDraft}
+                onChangeEnd={(value) => onFiltersChange({ ...filters, minScore: value })}
                 min={0}
                 max={100}
                 step={5}
@@ -381,10 +394,13 @@ export function FiltersPanel({
                   size="xs"
                   variant={filters.minScore === val ? 'filled' : 'subtle'}
                   color={val === 0 ? 'gray' : 'forensicYellow'}
-                  onClick={() => onFiltersChange({ ...filters, minScore: val })}
+                  onClick={() => {
+                    setMinScoreDraft(val);
+                    onFiltersChange({ ...filters, minScore: val });
+                  }}
                   px="xs"
                 >
-                  {val === 0 ? 'All' : `${val}+`}
+                  {val === 0 ? '0+' : `${val}+`}
                 </Button>
               ))}
             </Group>
@@ -476,25 +492,27 @@ export function FiltersPanel({
           {/* Exclusion Filters - Collapsed by default */}
           {exclusionFilters.length > 0 && (
             <Box>
-              <Group
-                gap="xs"
+              <UnstyledButton
+                w="100%"
                 mb="xs"
-                style={{ cursor: 'pointer' }}
                 onClick={() => setExclusionsExpanded(!exclusionsExpanded)}
+                aria-expanded={exclusionsExpanded}
               >
-                {exclusionsExpanded ? (
-                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                ) : (
-                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                )}
-                <IconFilter size={14} style={{ color: 'var(--mantine-color-forensicYellow-4)' }} />
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                  Exclusions
-                </Text>
-                <Badge size="xs" variant="filled" color="forensicYellow">
-                  {exclusionFilters.length}
-                </Badge>
-              </Group>
+                <Group gap="xs">
+                  {exclusionsExpanded ? (
+                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  ) : (
+                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  )}
+                  <IconFilter size={14} style={{ color: 'var(--mantine-color-forensicYellow-4)' }} />
+                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                    Exclusions
+                  </Text>
+                  <Badge size="xs" variant="filled" color="forensicYellow">
+                    {exclusionFilters.length}
+                  </Badge>
+                </Group>
+              </UnstyledButton>
               <Collapse in={exclusionsExpanded}>
                 <Stack gap={4}>
                   {exclusionFilters.map((filter) => (
@@ -517,6 +535,7 @@ export function FiltersPanel({
                           color="red"
                           size="xs"
                           onClick={() => onRemoveExclusionFilter(filter.id)}
+                          aria-label={`Remove exclusion ${filter.pattern}`}
                         >
                           <IconTrash size={12} />
                         </ActionIcon>

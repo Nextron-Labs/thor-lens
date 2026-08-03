@@ -8,14 +8,56 @@ import {
   Badge,
   Tabs,
   ScrollArea,
+  Stack,
 } from '@mantine/core';
-import { IconPlayerPlay, IconSettings, IconRefresh } from '@tabler/icons-react';
+import { IconPlayerPlay, IconSettings, IconRefresh, IconRobot } from '@tabler/icons-react';
 import { AgentRunCard } from './AgentRunCard';
 import { AgentConfigModal } from './AgentConfigModal';
 import { AgentTaskModal } from './AgentTaskModal';
 import { ScenarioManager } from './ScenarioManager';
 import { listAgentRuns, getAgentRun } from '../api/agents';
 import type { AgentRun } from '../api/types';
+
+function EmptyRuns({
+  title,
+  description,
+  loading,
+  onStart,
+}: {
+  title: string;
+  description: string;
+  loading: boolean;
+  onStart: () => void;
+}) {
+  return (
+    <Stack
+      p="xl"
+      gap="sm"
+      align="center"
+      style={{
+        background: 'var(--mantine-color-dark-7)',
+        borderRadius: 'var(--mantine-radius-md)',
+        textAlign: 'center',
+      }}
+    >
+      <IconRobot size={30} color="var(--mantine-color-dimmed)" />
+      <Box>
+        <Text size="sm" fw={600}>{loading ? 'Checking agent runs…' : title}</Text>
+        {!loading ? <Text size="xs" c="dimmed" mt={4}>{description}</Text> : null}
+      </Box>
+      {!loading ? (
+        <Button
+          size="xs"
+          color="forensicBlue"
+          leftSection={<IconPlayerPlay size={14} />}
+          onClick={onStart}
+        >
+          Choose a scenario
+        </Button>
+      ) : null}
+    </Stack>
+  );
+}
 
 export function AgentManagementPage() {
   const [runs, setRuns] = useState<AgentRun[]>([]);
@@ -87,7 +129,7 @@ export function AgentManagementPage() {
           borderBottom: '1px solid var(--mantine-color-dark-5)',
         }}
       >
-        <Group justify="space-between" align="center">
+        <Group justify="space-between" align="center" wrap="wrap">
           <Box>
             <Text size="lg" fw={600} mb={4}>
               Agent Management
@@ -177,18 +219,12 @@ export function AgentManagementPage() {
           <Tabs.Panel value="active">
             <ScrollArea h="100%" p="md">
               {activeRuns.length === 0 ? (
-                <Box
-                  p="xl"
-                  style={{
-                    background: 'var(--mantine-color-dark-7)',
-                    borderRadius: 'var(--mantine-radius-md)',
-                    textAlign: 'center',
-                  }}
-                >
-                  <Text size="sm" c="dimmed">
-                    No active agents
-                  </Text>
-                </Box>
+                <EmptyRuns
+                  title="No agents are running"
+                  description="Choose a scenario to start a bounded investigation. Dry-run mode previews its actions first."
+                  loading={loading}
+                  onStart={() => setTaskModalOpen(true)}
+                />
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {activeRuns.map((run) => (
@@ -202,18 +238,12 @@ export function AgentManagementPage() {
           <Tabs.Panel value="completed">
             <ScrollArea h="100%" p="md">
               {finishedRuns.length === 0 ? (
-                <Box
-                  p="xl"
-                  style={{
-                    background: 'var(--mantine-color-dark-7)',
-                    borderRadius: 'var(--mantine-radius-md)',
-                    textAlign: 'center',
-                  }}
-                >
-                  <Text size="sm" c="dimmed">
-                    No finished runs
-                  </Text>
-                </Box>
+                <EmptyRuns
+                  title="No finished runs yet"
+                  description="Completed, partial, cancelled, and failed investigations will appear here."
+                  loading={loading}
+                  onStart={() => setTaskModalOpen(true)}
+                />
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {finishedRuns.map((run) => (
@@ -227,18 +257,12 @@ export function AgentManagementPage() {
           <Tabs.Panel value="all">
             <ScrollArea h="100%" p="md">
               {runs.length === 0 ? (
-                <Box
-                  p="xl"
-                  style={{
-                    background: 'var(--mantine-color-dark-7)',
-                    borderRadius: 'var(--mantine-radius-md)',
-                    textAlign: 'center',
-                  }}
-                >
-                  <Text size="sm" c="dimmed">
-                    No agent runs
-                  </Text>
-                </Box>
+                <EmptyRuns
+                  title="No agent history"
+                  description="Start with a dry run to see what a scenario plans to investigate and annotate."
+                  loading={loading}
+                  onStart={() => setTaskModalOpen(true)}
+                />
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {runs.map((run) => (

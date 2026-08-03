@@ -661,6 +661,7 @@ type EventsFilter struct {
 // EventsResult contains the events and metadata about hidden events
 type EventsResult struct {
 	Events            []EventRow `json:"events"`
+	Total             int64      `json:"total"`
 	HiddenByTimeRange int64      `json:"hidden_by_time_range"`
 	HasMore           bool       `json:"has_more"`
 	Offset            int        `json:"offset"`
@@ -834,13 +835,25 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		pageOffset = anchoredOffset
 	}
 
+	// Include the exact filtered result count with the page. This avoids a
+	// second count query while giving the UI trustworthy scope information.
+	query = strings.Replace(
+		query,
+		"SELECT event_id, ts",
+		"SELECT event_id, ts, COUNT(*) OVER() AS total",
+		1,
+	)
+
 	switch sortBy {
 	case "score":
 		direction := "ASC"
 		if f.SortDescending {
 			direction = "DESC"
 		}
-		query += " ORDER BY score " + direction + ", CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts, event_id"
+		// A zero score means that no detection score was assigned. Keep those
+		// records after scored evidence in both directions so "lowest score"
+		// remains useful instead of opening with millions of visually blank rows.
+		query += " ORDER BY CASE WHEN COALESCE(score, 0) > 0 THEN 0 ELSE 1 END, score " + direction + ", CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts, event_id"
 	default:
 		direction := "ASC"
 		if f.SortDescending {
@@ -858,9 +871,10 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	defer rows.Close()
 
 	pageKeys := make([]eventPageKey, 0, requestedLimit+1)
+	var total int64
 	for rows.Next() {
 		var key eventPageKey
-		if err := rows.Scan(&key.eventID, &key.ts); err != nil {
+		if err := rows.Scan(&key.eventID, &key.ts, &total); err != nil {
 			return nil, err
 		}
 		pageKeys = append(pageKeys, key)
@@ -889,6 +903,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 
 	return &EventsResult{
 		Events:            events,
+		Total:             total,
 		HiddenByTimeRange: hiddenCount,
 		HasMore:           hasMore,
 		Offset:            pageOffset,
