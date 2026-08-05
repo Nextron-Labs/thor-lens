@@ -715,8 +715,10 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 		tagNames[i] = tag.Name
 	}
 	event.Tags = tagNames
+	event.TagDetails = annotations.Tags
 	event.Bookmarked = annotations.Bookmarked
 	event.BookmarkCategories = annotations.BookmarkCategories
+	event.Bookmarks = annotations.Bookmarks
 	event.Comments, err = h.annotations.GetComments(eventID)
 	if err != nil {
 		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event comments")
@@ -985,7 +987,7 @@ func (h *APIHandler) HandleListAllTags(w http.ResponseWriter, r *http.Request) {
 
 // HandleClearAllTags deletes all tags for all events
 func (h *APIHandler) HandleClearAllTags(w http.ResponseWriter, r *http.Request) {
-	if err := h.annotations.DeleteAllTags(); err != nil {
+	if err := h.annotations.DeleteAllTagsWithCategory(storage.AnnotationCategoryHuman); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

@@ -85,6 +85,13 @@ func validateAnalysis(analysis *llm.Analysis) error {
 	if analysis.Confidence < 0 || analysis.Confidence > 1 {
 		return fmt.Errorf("confidence %.3f is outside 0..1", analysis.Confidence)
 	}
+	if disposition := strings.ToLower(strings.TrimSpace(analysis.Disposition)); disposition != "" {
+		switch disposition {
+		case "malicious", "suspicious", "unknown", "benign", "routine", "false_positive":
+		default:
+			return fmt.Errorf("unsupported disposition %q", analysis.Disposition)
+		}
+	}
 	switch strings.ToLower(analysis.Severity) {
 	case "critical", "high", "medium", "low", "info":
 		return nil

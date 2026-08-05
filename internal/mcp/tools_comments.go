@@ -17,11 +17,13 @@ func (h *Handler) registerCommentTools() {
 	), h.handleGetEventComments)
 
 	// add_comment - Add a comment to an event
-	h.server.AddTool(mcp.NewTool("add_comment",
+	addCommentOptions := []mcp.ToolOption{
 		mcp.WithDescription("Add a comment to an event. Use comments to record analysis notes and findings."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to comment on")),
 		mcp.WithString("comment", mcp.Required(), mcp.Description("The comment text")),
-	), h.handleAddComment)
+	}
+	addCommentOptions = append(addCommentOptions, annotationProvenanceToolOptions()...)
+	h.server.AddTool(mcp.NewTool("add_comment", addCommentOptions...), h.handleAddComment)
 }
 
 // handleGetEventComments handles the get_event_comments tool
@@ -66,7 +68,16 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 		return errResult, nil
 	}
 
-	err := h.annotations.AddCommentWithCategory(eventID, comment, storage.AnnotationCategoryAgent)
+	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
+	if provenanceError != "" {
+		return toolError(provenanceError), nil
+	}
+	var err error
+	if hasProvenance {
+		err = h.annotations.AddCommentWithProvenance(eventID, comment, provenance)
+	} else {
+		err = h.annotations.AddCommentWithCategory(eventID, comment, storage.AnnotationCategoryAgent)
+	}
 	if err != nil {
 		return toolError("Failed to add comment", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -74,6 +85,12 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 	return toolResult(map[string]interface{}{
 		"success":  true,
 		"event_id": eventID,
-		"message":  fmt.Sprintf("Comment added to event %s", eventID),
+		"provenance": func() interface{} {
+			if hasProvenance {
+				return provenance
+			}
+			return nil
+		}(),
+		"message": fmt.Sprintf("Comment added to event %s", eventID),
 	}), nil
 }

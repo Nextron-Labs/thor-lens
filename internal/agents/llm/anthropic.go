@@ -21,6 +21,7 @@ type AnthropicClient struct {
 	requestAttempts         int
 	structuredOutputRetries int
 	httpClient              *http.Client
+	telemetry               *telemetryTracker
 }
 
 // NewAnthropicClient creates a new Anthropic client.
@@ -50,6 +51,7 @@ func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
 		httpClient: &http.Client{
 			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
 		},
+		telemetry: newTelemetryTracker(ProviderAnthropic, model),
 	}
 }
 
@@ -66,6 +68,7 @@ type anthropicMessage struct {
 }
 
 type anthropicResponse struct {
+	Model   string `json:"model,omitempty"`
 	Content []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -75,6 +78,12 @@ type anthropicResponse struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+	Usage *struct {
+		InputTokens              int64 `json:"input_tokens"`
+		OutputTokens             int64 `json:"output_tokens"`
+		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	} `json:"usage,omitempty"`
 }
 
 // Chat sends a generic chat message and returns the response.
@@ -94,6 +103,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 	}
 
 	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/v1/messages", body, c.requestAttempts, func(req *http.Request) {
+		c.telemetry.recordHTTPRequest()
 		req.Header.Set("x-api-key", c.apiKey)
 		req.Header.Set("anthropic-version", anthropicAPIVersion)
 	})
@@ -108,6 +118,15 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 	var anthropicResp anthropicResponse
 	if err := json.Unmarshal(respBody, &anthropicResp); err != nil {
 		return "", fmt.Errorf("failed to parse response: %w", err)
+	}
+	if anthropicResp.Usage != nil {
+		inputTokens := anthropicResp.Usage.InputTokens +
+			anthropicResp.Usage.CacheCreationInputTokens +
+			anthropicResp.Usage.CacheReadInputTokens
+		anthropicRespUsage := anthropicResp.Usage
+		c.telemetry.recordUsage(anthropicResp.Model, inputTokens, anthropicRespUsage.OutputTokens, 0)
+	} else if anthropicResp.Model != "" {
+		c.telemetry.recordUsage(anthropicResp.Model, 0, 0, 0)
 	}
 
 	if anthropicResp.Error != nil {
@@ -129,6 +148,11 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 	}
 
 	return strings.Join(textParts, "\n"), nil
+}
+
+// Telemetry returns cumulative transport attempts and provider-reported usage.
+func (c *AnthropicClient) Telemetry() ClientTelemetry {
+	return c.telemetry.snapshot()
 }
 
 // ChatStructured sends a chat message and parses JSON response into the provided schema.

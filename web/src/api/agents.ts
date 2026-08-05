@@ -122,10 +122,16 @@ export async function getAgentProgress(runId: string): Promise<AgentProgress> {
 export interface ThinkingEntry {
   timestamp: string;
   phase: string;
+  kind?: string;
   summary: string;
   details?: string;
   event_id?: string;
   todo_id?: string;
+  tool_name?: string;
+  query?: string;
+  result_count?: number;
+  decision?: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface ThinkingLogResponse {

@@ -19,6 +19,7 @@ type OllamaClient struct {
 	requestAttempts         int
 	structuredOutputRetries int
 	httpClient              *http.Client
+	telemetry               *telemetryTracker
 }
 
 // NewOllamaClient creates a new Ollama native API client.
@@ -47,6 +48,7 @@ func NewOllamaClient(config ProviderConfig) *OllamaClient {
 		httpClient: &http.Client{
 			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
 		},
+		telemetry: newTelemetryTracker(ProviderOllama, model),
 	}
 }
 
@@ -68,13 +70,16 @@ type ollamaMessage struct {
 }
 
 type ollamaChatResponse struct {
+	Model   string `json:"model,omitempty"`
 	Message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	} `json:"message"`
-	Error      string `json:"error,omitempty"`
-	Done       bool   `json:"done"`
-	DoneReason string `json:"done_reason,omitempty"`
+	Error           string `json:"error,omitempty"`
+	Done            bool   `json:"done"`
+	DoneReason      string `json:"done_reason,omitempty"`
+	PromptEvalCount int64  `json:"prompt_eval_count,omitempty"`
+	EvalCount       int64  `json:"eval_count,omitempty"`
 }
 
 // Chat sends a generic chat message and returns the response.
@@ -105,6 +110,7 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 	}
 
 	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat", body, c.requestAttempts, func(req *http.Request) {
+		c.telemetry.recordHTTPRequest()
 		if c.apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		}
@@ -121,6 +127,7 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
 		return "", fmt.Errorf("failed to parse response: %w", err)
 	}
+	c.telemetry.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0)
 	if chatResp.Error != "" {
 		return "", fmt.Errorf("API error: %s", chatResp.Error)
 	}
@@ -133,6 +140,11 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 	}
 
 	return chatResp.Message.Content, nil
+}
+
+// Telemetry returns cumulative transport attempts and provider-reported usage.
+func (c *OllamaClient) Telemetry() ClientTelemetry {
+	return c.telemetry.snapshot()
 }
 
 // ChatStructured sends a chat message and parses JSON response into the provided schema.

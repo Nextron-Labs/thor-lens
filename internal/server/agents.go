@@ -104,7 +104,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	runID := generateRunID()
 
 	// Create run record
-	if err := s.statusStore.CreateRun(runID, sc.Name, scenarioPath, dryRun); err != nil {
+	if err := s.statusStore.CreateRunWithScenarioID(runID, sc.ID, sc.Name, scenarioPath, dryRun); err != nil {
 		return "", fmt.Errorf("failed to create run record: %w", err)
 	}
 
@@ -237,26 +237,62 @@ func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]int
 	worker, exists := s.workers[runID]
 	s.mu.RUnlock()
 
-	if !exists {
-		return nil, fmt.Errorf("run not found or completed: %s", runID)
+	if exists {
+		eng := worker.getEngine()
+		if eng != nil {
+			entries := eng.GetThinkingLog().GetRecent(limit)
+			result := make([]map[string]interface{}, 0, len(entries))
+			for _, e := range entries {
+				result = append(result, map[string]interface{}{
+					"timestamp": e.Timestamp,
+					"phase":     e.Phase,
+					"kind":      e.Kind,
+					"summary":   e.Summary,
+					"details":   e.Details,
+					"event_id":  e.EventID,
+					"todo_id":   e.TodoID,
+					"tool_name": e.ToolName,
+					"query":     e.Query,
+					"decision":  e.Decision,
+					"metadata":  e.Metadata,
+				})
+				if e.ResultCount != nil {
+					result[len(result)-1]["result_count"] = *e.ResultCount
+				}
+			}
+			return result, nil
+		}
 	}
 
-	eng := worker.getEngine()
-	if eng == nil {
-		return nil, fmt.Errorf("engine not available for run: %s", runID)
+	// Completed workers are removed from memory. Fall back to the durable
+	// operational trace so the existing endpoint remains useful after exit.
+	if _, err := s.statusStore.GetRun(runID); err != nil {
+		return nil, err
 	}
-
-	entries := eng.GetThinkingLog().GetRecent(limit)
+	entries, err := s.statusStore.GetInvestigationTrace(runID, limit)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]map[string]interface{}, 0, len(entries))
-	for _, e := range entries {
-		result = append(result, map[string]interface{}{
-			"timestamp": e.Timestamp,
-			"phase":     e.Phase,
-			"summary":   e.Summary,
-			"details":   e.Details,
-			"event_id":  e.EventID,
-			"todo_id":   e.TodoID,
-		})
+	for _, entry := range entries {
+		item := map[string]interface{}{
+			"sequence":  entry.Sequence,
+			"timestamp": entry.Timestamp,
+			"phase":     entry.Phase,
+			"kind":      entry.Kind,
+			"summary":   entry.Summary,
+			"details":   entry.Details,
+			"event_id":  entry.EventID,
+			"todo_id":   entry.TodoID,
+			"tool_name": entry.ToolName,
+			"query":     entry.Query,
+			"decision":  entry.Decision,
+			"metadata":  entry.Metadata,
+		}
+		if entry.ResultCount != nil {
+			item["result_count"] = *entry.ResultCount
+		}
+		result = append(result, item)
 	}
 	return result, nil
 }

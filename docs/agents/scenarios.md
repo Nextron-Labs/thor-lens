@@ -86,6 +86,7 @@ mission: |
 | `mission` | Yes for execution | Instructions the agent plans and executes |
 | `goals` | No | Structured objectives and success criteria |
 | `limits` | No | Per-scenario safety and resource limits |
+| `score_shadow` | No | Deterministic high-score seed and low-score correlation policy |
 | `tagging` | No | Optional verdict-to-annotation mapping retained by the schema |
 
 The schema can parse legacy `steps`, but the current server and standalone
@@ -139,6 +140,41 @@ limits:
 
 Missing or zero values fall back to agent configuration or runtime defaults,
 depending on the limit.
+
+## Score-shadow correlation
+
+`score_shadow` adds a deterministic first phase before model assessment. It
+deduplicates high-score seeds, paginates bounded low-score searches, hydrates
+the selected evidence, fills independent behavior-family quotas, and reviews
+those candidates before the remaining root-seed backlog.
+
+```yaml
+score_shadow:
+  seed_min_score: 60
+  child_max_score: 20
+  max_seed_findings: 15
+  max_children_per_seed: 6
+  max_followups_per_seed: 8
+  candidate_harvest:
+    page_size: 100
+    max_pages_per_query: 5
+    families:
+      - id: remote_access
+        quota: 4
+        queries: ["remote access", "rmm"]
+        match_terms: ["remote access", "rmm"]
+        seed_terms: ["remote access", "service"]
+        derive_seed_queries: true
+        max_derived_seed_queries: 8
+```
+
+Static `queries` describe generic behavior signatures. With
+`derive_seed_queries`, THOR Lens additionally extracts bounded, specific
+artifact paths, filenames, hashes, and identifiers from matching high-score
+seeds. Common system binaries and shared log containers are excluded. A search
+or family match is only candidate discovery: annotation still requires an
+engine-verified structured relationship, a malicious or suspicious model
+disposition, at least medium severity, and an atomic tag-plus-comment bundle.
 
 ## Writing effective missions
 
@@ -215,6 +251,7 @@ The built-in directory currently provides:
 
 - Highlights and rabbit hole investigation
 - Persistence sweep triage
+- Score shadow correlation
 - Top score neighborhood triage
 
 Use these files as working examples for new mission-based scenarios.

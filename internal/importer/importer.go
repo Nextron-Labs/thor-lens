@@ -701,8 +701,15 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	// Get type handler
 	handler := registry.Get(objectType)
 
-	// Extract timestamps from the timestamps map
-	timestamps := handler.ExtractTimestamps(record.Object, record.Timestamps)
+	// Extract timestamps from the timestamps map. Source-specific log grammars
+	// also receive origin references so lookalike lines from unrelated files are
+	// not assigned incorrect occurrence times.
+	var timestamps []timeline.TimestampCandidate
+	if referenceAware, ok := handler.(types.ReferenceAwareTypeHandler); ok {
+		timestamps = referenceAware.ExtractTimestampsWithReferences(record.Object, record.Timestamps, record.References)
+	} else {
+		timestamps = handler.ExtractTimestamps(record.Object, record.Timestamps)
+	}
 	if len(timestamps) == 0 {
 		timestamps = types.ExtractObjectTimestamps(record.Object)
 	}

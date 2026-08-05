@@ -22,12 +22,14 @@ func (h *Handler) registerTagTools() {
 	), h.handleGetEventTags)
 
 	// add_tag - Add a tag to an event
-	h.server.AddTool(mcp.NewTool("add_tag",
+	addTagOptions := []mcp.ToolOption{
 		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add (e.g., 'suspicious', 'ioc', 'reviewed')")),
 		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'")),
-	), h.handleAddTag)
+	}
+	addTagOptions = append(addTagOptions, annotationProvenanceToolOptions()...)
+	h.server.AddTool(mcp.NewTool("add_tag", addTagOptions...), h.handleAddTag)
 
 	// remove_tag - Remove a tag from an event
 	h.server.AddTool(mcp.NewTool("remove_tag",
@@ -129,7 +131,17 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		category = storage.AnnotationCategoryAgent
 	}
 
-	err := h.annotations.AddTag(eventID, tag, category)
+	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
+	if provenanceError != "" {
+		return toolError(provenanceError), nil
+	}
+	var err error
+	if hasProvenance {
+		err = h.annotations.AddTagWithProvenance(eventID, tag, provenance)
+		category = storage.AnnotationCategoryAgent
+	} else {
+		err = h.annotations.AddTag(eventID, tag, category)
+	}
 	if err != nil {
 		return toolError("Failed to add tag", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -139,7 +151,13 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		"event_id": eventID,
 		"tag":      tag,
 		"category": category,
-		"message":  fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID),
+		"provenance": func() interface{} {
+			if hasProvenance {
+				return provenance
+			}
+			return nil
+		}(),
+		"message": fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID),
 	}), nil
 }
 
@@ -155,7 +173,7 @@ func (h *Handler) handleRemoveTag(ctx context.Context, request mcp.CallToolReque
 		return toolError("tag is required"), nil
 	}
 
-	err := h.annotations.DeleteTag(eventID, tag)
+	err := h.annotations.DeleteTagWithCategory(eventID, tag, storage.AnnotationCategoryAgent)
 	if err != nil {
 		return toolError("Failed to remove tag", map[string]interface{}{"details": err.Error()}), nil
 	}

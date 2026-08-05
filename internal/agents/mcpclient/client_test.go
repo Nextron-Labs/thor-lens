@@ -11,6 +11,7 @@ import (
 
 func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 	var receivedArgs map[string]interface{}
+	maxScore := 80
 
 	server := newMCPTestServer(t, func(req toolCallRequest) string {
 		if req.Params.Name != "search_events" {
@@ -23,12 +24,14 @@ func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 
 	client := NewClient(server.URL + "/sse")
 	_, err := client.SearchEvents(context.Background(), SearchParams{
-		Query:      "evil.exe",
-		MinScore:   70,
-		ObjectType: "file",
-		TimeFrom:   "2026-01-08T14:00:00Z",
-		TimeTo:     "2026-01-08T15:00:00Z",
-		Limit:      25,
+		Query:          "evil.exe",
+		MinScore:       70,
+		MaxScore:       &maxScore,
+		IncludeUntimed: true,
+		ObjectType:     "file",
+		TimeFrom:       "2026-01-08T14:00:00Z",
+		TimeTo:         "2026-01-08T15:00:00Z",
+		Limit:          25,
 	})
 	if err != nil {
 		t.Fatalf("SearchEvents() error = %v", err)
@@ -45,6 +48,12 @@ func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 	}
 	if _, ok := receivedArgs["time_to"]; ok {
 		t.Fatal("SearchEvents() sent deprecated time_to argument")
+	}
+	if receivedArgs["max_score"] != float64(80) {
+		t.Fatalf("max_score arg = %#v, want 80", receivedArgs["max_score"])
+	}
+	if receivedArgs["include_untimed"] != true {
+		t.Fatalf("include_untimed arg = %#v, want true", receivedArgs["include_untimed"])
 	}
 }
 
@@ -146,6 +155,74 @@ func TestFindRelatedEventsParsesNestedMatches(t *testing.T) {
 	}
 }
 
+func TestFindRelatedEventsWithWindowPreservesRequestedWindow(t *testing.T) {
+	var receivedArgs map[string]interface{}
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		receivedArgs = req.Params.Arguments
+		return `{"reference_matches":{"events":[]},"entity_matches":{"events":[]},"temporal_matches":{"events":[]}}`
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	if _, err := client.FindRelatedEventsWithWindow(context.Background(), "source-event", 5, 20); err != nil {
+		t.Fatalf("FindRelatedEventsWithWindow() error = %v", err)
+	}
+	if receivedArgs["time_window_minutes"] != float64(5) {
+		t.Fatalf("time_window_minutes arg = %#v, want 5", receivedArgs["time_window_minutes"])
+	}
+}
+
+func TestGetLogLineNeighborhoodUsesPivotAndParsesMatchMetadata(t *testing.T) {
+	var receivedArgs map[string]interface{}
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		if req.Params.Name != "get_log_line_neighborhood" {
+			t.Fatalf("tool name = %q, want get_log_line_neighborhood", req.Params.Name)
+		}
+		receivedArgs = req.Params.Arguments
+		return `{
+			"pivot":{"event_id":"pivot","line_index":721,"line":"pivot line","origin_ids":["file:c:\\logs\\access.log"]},
+			"events":[{
+				"event_id":"neighbor","object_type":"log line","time_kind":"UNTIMED","ts_precision":"none",
+				"line_index":719,"line":"nearby line","line_offset":-2,"line_distance":2,"direction":"before",
+				"raw_object":"{\"type\":\"log line\",\"line_index\":719,\"line\":\"nearby line\"}",
+				"shared_origin_ids":["file:c:\\logs\\access.log"],
+				"match_types":["shared_origin_reference","line_index_proximity"]
+			}],
+			"count":1,"total":3,"has_more":true,"radius":20,"include_pivot":false,
+			"ordering":"line_distance,line_index,event_id"
+		}`
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	result, err := client.GetLogLineNeighborhood(context.Background(), "pivot", 20, 1)
+	if err != nil {
+		t.Fatalf("GetLogLineNeighborhood() error = %v", err)
+	}
+	if receivedArgs["event_id"] != "pivot" || receivedArgs["radius"] != float64(20) || receivedArgs["limit"] != float64(1) {
+		t.Fatalf("arguments = %#v", receivedArgs)
+	}
+	if include, ok := receivedArgs["include_pivot"].(bool); !ok || include {
+		t.Fatalf("include_pivot = %#v, want false", receivedArgs["include_pivot"])
+	}
+	if result.Pivot.EventID != "pivot" || result.Pivot.LineIndex != 721 || len(result.Pivot.OriginIDs) != 1 {
+		t.Fatalf("pivot = %#v", result.Pivot)
+	}
+	if result.Count != 1 || result.Total != 3 || !result.HasMore || result.Radius != 20 {
+		t.Fatalf("result metadata = %#v", result)
+	}
+	neighbor := result.Events[0]
+	if neighbor.EventID != "neighbor" || neighbor.LineIndex != 719 || neighbor.LineOffset != -2 || neighbor.LineDistance != 2 || neighbor.Direction != "before" {
+		t.Fatalf("neighbor = %#v", neighbor)
+	}
+	if neighbor.RawObject == "" {
+		t.Fatalf("neighbor raw object was not preserved: %#v", neighbor)
+	}
+	if len(neighbor.SharedOriginIDs) != 1 || len(neighbor.MatchTypes) != 2 {
+		t.Fatalf("neighbor correlation metadata = %#v", neighbor)
+	}
+}
+
 func TestCallToolReturnsProtocolToolError(t *testing.T) {
 	server := newMCPResultTestServer(t, func(req toolCallRequest) ToolCallResult {
 		return ToolCallResult{
@@ -198,6 +275,139 @@ func TestGetEventPreservesFractionalScore(t *testing.T) {
 	}
 	if event.Score != 80.5 {
 		t.Fatalf("score = %v, want 80.5", event.Score)
+	}
+}
+
+func TestAnnotationCallsIncludeConfiguredProvenance(t *testing.T) {
+	var calls []toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		calls = append(calls, req)
+		return `{}`
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	client.SetAnnotationProvenance(AnnotationProvenance{
+		RunID:            "run-42",
+		ScenarioID:       "score-shadow",
+		SeedEventID:      "seed-event",
+		ParentEventID:    "parent-event",
+		Relationship:     "same payload path",
+		RelationType:     "same_artifact_path",
+		EvidenceEventIDs: []string{"event-1", "seed-event", "parent-event"},
+		CandidateFamily:  "payload",
+		Severity:         "high",
+		Disposition:      "suspicious",
+		GateVersion:      "score-shadow-v1",
+		Reason:           "Correlated with a high-score download",
+	})
+	ctx := context.Background()
+	if err := client.AddTag(ctx, "event-1", "related_activity", "agent"); err != nil {
+		t.Fatalf("AddTag() error = %v", err)
+	}
+	if err := client.AddComment(ctx, "event-1", "related evidence"); err != nil {
+		t.Fatalf("AddComment() error = %v", err)
+	}
+	if err := client.SetBookmark(ctx, "event-1", true); err != nil {
+		t.Fatalf("SetBookmark() error = %v", err)
+	}
+
+	if len(calls) != 3 {
+		t.Fatalf("annotation calls = %d, want 3", len(calls))
+	}
+	for _, call := range calls {
+		args := call.Params.Arguments
+		for key, want := range map[string]interface{}{
+			"run_id": "run-42", "scenario_id": "score-shadow", "seed_event_id": "seed-event",
+			"parent_event_id": "parent-event", "relationship": "same payload path", "relation_type": "same_artifact_path",
+			"candidate_family": "payload", "severity": "high", "disposition": "suspicious", "gate_version": "score-shadow-v1",
+			"reason": "Correlated with a high-score download",
+		} {
+			if got := args[key]; got != want {
+				t.Fatalf("%s %s = %#v, want %#v", call.Params.Name, key, got, want)
+			}
+		}
+		evidence, ok := args["evidence_event_ids"].([]interface{})
+		if !ok || len(evidence) != 3 || evidence[0] != "event-1" || evidence[2] != "parent-event" {
+			t.Fatalf("%s evidence_event_ids = %#v", call.Params.Name, args["evidence_event_ids"])
+		}
+	}
+}
+
+func TestApplyAgentAnnotationBundleUsesExplicitProvenance(t *testing.T) {
+	var call toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		call = req
+		return `{"success":true}`
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	client.SetAnnotationProvenance(AnnotationProvenance{RunID: "stale-run", ScenarioID: "stale-scenario"})
+	provenance := AnnotationProvenance{
+		RunID:            "run-bundle",
+		ScenarioID:       "score-shadow-correlation",
+		SeedEventID:      "seed-event",
+		ParentEventID:    "parent-event",
+		Relationship:     "same source log",
+		RelationType:     "same_source_log",
+		EvidenceEventIDs: []string{"child-event", "seed-event", "parent-event"},
+		CandidateFamily:  "apache-webshell",
+		Severity:         "medium",
+		Disposition:      "suspicious",
+		GateVersion:      "score-shadow-v1",
+		Reason:           "Verified correlated activity",
+	}
+	if err := client.ApplyAgentAnnotationBundle(
+		context.Background(),
+		"child-event",
+		[]string{"correlated", "needs-review"},
+		"Factual relationship comment",
+		true,
+		"Score shadow",
+		provenance,
+	); err != nil {
+		t.Fatalf("ApplyAgentAnnotationBundle() error = %v", err)
+	}
+
+	if call.Params.Name != "apply_agent_annotation_bundle" {
+		t.Fatalf("tool name = %q, want apply_agent_annotation_bundle", call.Params.Name)
+	}
+	args := call.Params.Arguments
+	for key, want := range map[string]interface{}{
+		"event_id": "child-event", "comment": "Factual relationship comment", "bookmark": true,
+		"bookmark_label": "Score shadow", "run_id": "run-bundle", "scenario_id": "score-shadow-correlation",
+		"seed_event_id": "seed-event", "parent_event_id": "parent-event", "relationship": "same source log",
+		"relation_type": "same_source_log", "candidate_family": "apache-webshell", "severity": "medium",
+		"disposition": "suspicious", "gate_version": "score-shadow-v1", "reason": "Verified correlated activity",
+	} {
+		if got := args[key]; got != want {
+			t.Fatalf("%s = %#v, want %#v; args=%#v", key, got, want, args)
+		}
+	}
+	if tags, ok := args["tags"].([]interface{}); !ok || len(tags) != 2 || tags[0] != "correlated" {
+		t.Fatalf("tags = %#v", args["tags"])
+	}
+	if evidence, ok := args["evidence_event_ids"].([]interface{}); !ok || len(evidence) != 3 || evidence[2] != "parent-event" {
+		t.Fatalf("evidence_event_ids = %#v", args["evidence_event_ids"])
+	}
+}
+
+func TestAnnotationCallsOmitIncompleteProvenance(t *testing.T) {
+	var receivedArgs map[string]interface{}
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		receivedArgs = req.Params.Arguments
+		return `{}`
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	client.SetAnnotationProvenance(AnnotationProvenance{RunID: "run-without-scenario"})
+	if err := client.AddComment(context.Background(), "event-1", "legacy-compatible"); err != nil {
+		t.Fatalf("AddComment() error = %v", err)
+	}
+	if _, ok := receivedArgs["run_id"]; ok {
+		t.Fatalf("incomplete provenance was sent: %#v", receivedArgs)
 	}
 }
 

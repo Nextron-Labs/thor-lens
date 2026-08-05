@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
 )
 
@@ -62,8 +63,11 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 
 	response := map[string]interface{}{
 		"run_id":        run.RunID,
+		"scenario_id":   run.ScenarioID,
 		"scenario_name": run.ScenarioName,
 		"scenario_path": run.ScenarioPath,
+		"llm_provider":  run.LLMProvider,
+		"llm_model":     run.LLMModel,
 		"status":        run.Status,
 		"started_at":    run.StartedAt,
 		"dry_run":       run.DryRun,
@@ -285,6 +289,59 @@ func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, map[string]interface{}{
 		"entries": entries,
 		"count":   len(entries),
+	})
+}
+
+// HandleGetAgentRunAnnotations returns the annotations attributed to one
+// durable run. The optional type query parameter accepts tag, comment, or
+// bookmark; limit defaults to 1000 and is capped by the storage layer.
+func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+	if h.annotations == nil {
+		writeError(w, http.StatusServiceUnavailable, "Annotations store not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+	if _, err := h.agentService.GetRunStatus(runID); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	limit := 1000
+	if value := r.URL.Query().Get("limit"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		limit = parsed
+	}
+	annotationType := r.URL.Query().Get("type")
+	if annotationType != "" && annotationType != "tag" && annotationType != "comment" && annotationType != "bookmark" {
+		writeError(w, http.StatusBadRequest, "type must be tag, comment, or bookmark")
+		return
+	}
+	records, err := h.annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{
+		RunID:          runID,
+		AnnotationType: annotationType,
+		Limit:          limit,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"run_id":      runID,
+		"annotations": records,
+		"count":       len(records),
 	})
 }
 

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -10,24 +11,82 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// Tag represents a tag with its category
+// AnnotationProvenance identifies the agent investigation that produced an
+// annotation and explains how the annotated event relates to its seed. Human
+// annotations intentionally have no provenance record.
+type AnnotationProvenance struct {
+	RunID            string         `json:"run_id"`
+	ScenarioID       string         `json:"scenario_id"`
+	SeedEventID      string         `json:"seed_event_id,omitempty"`
+	ParentEventID    string         `json:"parent_event_id,omitempty"`
+	Relationship     string         `json:"relationship,omitempty"`
+	RelationType     string         `json:"relation_type,omitempty"`
+	EvidenceEventIDs []string       `json:"evidence_event_ids,omitempty"`
+	CandidateFamily  string         `json:"candidate_family,omitempty"`
+	Severity         string         `json:"severity,omitempty"`
+	Disposition      string         `json:"disposition,omitempty"`
+	GateVersion      string         `json:"gate_version,omitempty"`
+	Reason           string         `json:"reason,omitempty"`
+	Metadata         map[string]any `json:"metadata,omitempty"`
+}
+
+// AnnotationProvenanceRecord is an append-only attribution record for an
+// agent-created annotation. Value is the tag, comment, or bookmark label.
+type AnnotationProvenanceRecord struct {
+	ID              int64                `json:"id"`
+	AnnotationType  string               `json:"annotation_type"`
+	AnnotationRowID *int64               `json:"annotation_row_id,omitempty"`
+	EventID         string               `json:"event_id"`
+	Value           string               `json:"value"`
+	Category        string               `json:"category"`
+	Provenance      AnnotationProvenance `json:"provenance"`
+	CreatedAt       time.Time            `json:"created_at"`
+}
+
+// AnnotationProvenanceFilter limits attribution queries. Empty fields match
+// all values; Limit defaults to 1000 and is capped at 10,000.
+type AnnotationProvenanceFilter struct {
+	RunID          string
+	ScenarioID     string
+	SeedEventID    string
+	EventID        string
+	AnnotationType string
+	CurrentOnly    bool
+	Limit          int
+}
+
+// Tag represents a tag with its category and, for agent tags, the most recent
+// attribution. Complete attribution history is available through
+// GetAnnotationProvenance.
 type Tag struct {
-	Name     string `json:"name"`
-	Category string `json:"category"`
+	Name       string                `json:"name"`
+	Category   string                `json:"category"`
+	Provenance *AnnotationProvenance `json:"provenance,omitempty"`
 }
 
 const (
-	AnnotationCategoryHuman = "human"
-	AnnotationCategoryAgent = "agent"
+	AnnotationCategoryHuman     = "human"
+	AnnotationCategoryAgent     = "agent"
+	AnnotationGateScoreShadowV1 = "score-shadow-v1"
 )
 
 // Comment represents a comment on an event
 type Comment struct {
-	ID        int64     `json:"id"`
-	EventID   string    `json:"event_id"`
-	Comment   string    `json:"comment"`
-	Category  string    `json:"category"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         int64                 `json:"id"`
+	EventID    string                `json:"event_id"`
+	Comment    string                `json:"comment"`
+	Category   string                `json:"category"`
+	CreatedAt  time.Time             `json:"created_at"`
+	Provenance *AnnotationProvenance `json:"provenance,omitempty"`
+}
+
+// Bookmark represents a bookmark and its most recent agent attribution.
+type Bookmark struct {
+	EventID    string                `json:"event_id"`
+	Label      string                `json:"label"`
+	Category   string                `json:"category"`
+	CreatedAt  time.Time             `json:"created_at"`
+	Provenance *AnnotationProvenance `json:"provenance,omitempty"`
 }
 
 // Selection represents a named set of events
@@ -42,6 +101,7 @@ type EventAnnotations struct {
 	Tags               []Tag
 	Bookmarked         bool
 	BookmarkCategories []string
+	Bookmarks          []Bookmark
 	CommentCount       int
 }
 
@@ -83,7 +143,7 @@ func (s *AnnotationsStore) migrate() error {
 			tag TEXT NOT NULL,
 			category TEXT NOT NULL DEFAULT 'human',
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (event_id, tag)
+			PRIMARY KEY (event_id, tag, category)
 		);
 
 		CREATE TABLE IF NOT EXISTS comments (
@@ -131,6 +191,30 @@ func (s *AnnotationsStore) migrate() error {
 			filter_type TEXT NOT NULL DEFAULT 'entity',
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP
 		);
+
+		CREATE TABLE IF NOT EXISTS annotation_provenance (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			annotation_type TEXT NOT NULL CHECK(annotation_type IN ('tag', 'comment', 'bookmark')),
+			annotation_row_id INTEGER,
+			event_id TEXT NOT NULL,
+			value TEXT NOT NULL,
+			category TEXT NOT NULL DEFAULT 'agent',
+			run_id TEXT NOT NULL,
+			scenario_id TEXT NOT NULL,
+			seed_event_id TEXT,
+			relationship TEXT,
+			reason TEXT,
+			metadata_json TEXT,
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_event
+			ON annotation_provenance(event_id, annotation_type);
+		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_run
+			ON annotation_provenance(run_id, id);
+		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_scenario
+			ON annotation_provenance(scenario_id, id);
+		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_seed
+			ON annotation_provenance(seed_event_id, id);
 	`
 
 	_, err := s.db.Exec(schema)
@@ -171,6 +255,9 @@ func (s *AnnotationsStore) migrate() error {
 		  )
 	`)
 
+	if err := s.migrateTagPrimaryKey(); err != nil {
+		return err
+	}
 	if err := s.migrateBookmarkPrimaryKey(); err != nil {
 		return err
 	}
@@ -181,6 +268,68 @@ func (s *AnnotationsStore) migrate() error {
 		CREATE INDEX IF NOT EXISTS idx_bookmarks_category ON bookmarks(category);
 	`)
 	return err
+}
+
+// migrateTagPrimaryKey allows the same tag text to coexist as a human and an
+// agent annotation. Databases created before annotation categories used
+// (event_id, tag), which made INSERT OR REPLACE silently change ownership.
+func (s *AnnotationsStore) migrateTagPrimaryKey() error {
+	rows, err := s.db.Query("PRAGMA table_info(tags)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	primaryKey := make(map[int]string)
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			return err
+		}
+		if pk > 0 {
+			primaryKey[pk] = name
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if primaryKey[1] == "event_id" && primaryKey[2] == "tag" && primaryKey[3] == "category" {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	statements := []string{
+		"ALTER TABLE tags RENAME TO tags_legacy",
+		`CREATE TABLE tags (
+			event_id TEXT NOT NULL,
+			tag TEXT NOT NULL,
+			category TEXT NOT NULL DEFAULT 'human',
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (event_id, tag, category)
+		)`,
+		`INSERT OR REPLACE INTO tags (event_id, tag, category, created_at)
+		 SELECT event_id, tag,
+		        CASE WHEN category = 'human' THEN 'human' ELSE 'agent' END,
+		        created_at
+		 FROM tags_legacy`,
+		"DROP TABLE tags_legacy",
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // migrateBookmarkPrimaryKey allows one human and one agent bookmark per event.
@@ -254,6 +403,272 @@ func normalizeAnnotationCategory(category string) (string, error) {
 	return "", fmt.Errorf("annotation category must be human or agent")
 }
 
+func validateAgentProvenance(provenance AnnotationProvenance) error {
+	if strings.TrimSpace(provenance.RunID) == "" {
+		return fmt.Errorf("agent annotation provenance requires run_id")
+	}
+	if strings.TrimSpace(provenance.ScenarioID) == "" {
+		return fmt.Errorf("agent annotation provenance requires scenario_id")
+	}
+	if gateVersion := strings.TrimSpace(provenance.GateVersion); gateVersion != "" && gateVersion != AnnotationGateScoreShadowV1 {
+		return fmt.Errorf("unsupported annotation gate version %q", gateVersion)
+	}
+	return nil
+}
+
+func rejectIndividualScoreShadowMutation(provenance AnnotationProvenance) error {
+	if strings.TrimSpace(provenance.GateVersion) == AnnotationGateScoreShadowV1 {
+		return fmt.Errorf("%s annotations must use the atomic agent annotation bundle", AnnotationGateScoreShadowV1)
+	}
+	return nil
+}
+
+const (
+	provenanceMetadataParentEventID    = "parent_event_id"
+	provenanceMetadataRelationType     = "relation_type"
+	provenanceMetadataEvidenceEventIDs = "evidence_event_ids"
+	provenanceMetadataCandidateFamily  = "candidate_family"
+	provenanceMetadataSeverity         = "severity"
+	provenanceMetadataDisposition      = "disposition"
+	provenanceMetadataGateVersion      = "gate_version"
+)
+
+func validateScoreShadowProvenance(eventID string, provenance AnnotationProvenance) error {
+	if err := validateAgentProvenance(provenance); err != nil {
+		return err
+	}
+	if strings.TrimSpace(provenance.GateVersion) != AnnotationGateScoreShadowV1 {
+		return fmt.Errorf("agent annotation bundle requires gate_version %q", AnnotationGateScoreShadowV1)
+	}
+	eventID = strings.TrimSpace(eventID)
+	if eventID == "" {
+		return fmt.Errorf("agent annotation bundle requires event_id")
+	}
+	seedEventID := strings.TrimSpace(provenance.SeedEventID)
+	if seedEventID == "" {
+		return fmt.Errorf("%s provenance requires seed_event_id", AnnotationGateScoreShadowV1)
+	}
+	if seedEventID == eventID {
+		return fmt.Errorf("%s provenance requires a non-seed child event", AnnotationGateScoreShadowV1)
+	}
+	parentEventID := strings.TrimSpace(provenance.ParentEventID)
+	if parentEventID == "" {
+		return fmt.Errorf("%s provenance requires parent_event_id", AnnotationGateScoreShadowV1)
+	}
+	if parentEventID == eventID {
+		return fmt.Errorf("%s provenance parent_event_id must differ from the child event", AnnotationGateScoreShadowV1)
+	}
+	if strings.TrimSpace(provenance.Relationship) == "" {
+		return fmt.Errorf("%s provenance requires a factual relationship", AnnotationGateScoreShadowV1)
+	}
+	relationType := normalizeProvenanceEnum(provenance.RelationType)
+	if relationType == "" {
+		return fmt.Errorf("%s provenance requires relation_type", AnnotationGateScoreShadowV1)
+	}
+	switch relationType {
+	case "direct_reference", "same_object", "same_source_log", "shared_artifact_path", "same_entity", "tool_artifact":
+		// Only relation types established by the deterministic engine are safe
+		// enough to cross the annotation boundary. Search, family, temporal, and
+		// model-proposed relationships remain useful context but are not proof.
+	default:
+		return fmt.Errorf("%s provenance relation_type %q is not mutation-safe", AnnotationGateScoreShadowV1, provenance.RelationType)
+	}
+	if strings.TrimSpace(provenance.CandidateFamily) == "" {
+		return fmt.Errorf("%s provenance requires candidate_family", AnnotationGateScoreShadowV1)
+	}
+	switch normalizeProvenanceEnum(provenance.Severity) {
+	case "medium", "high", "critical":
+	default:
+		return fmt.Errorf("%s provenance severity must be medium, high, or critical", AnnotationGateScoreShadowV1)
+	}
+	switch normalizeProvenanceEnum(provenance.Disposition) {
+	case "malicious", "suspicious":
+	default:
+		return fmt.Errorf("%s provenance disposition must be malicious or suspicious", AnnotationGateScoreShadowV1)
+	}
+	if strings.TrimSpace(provenance.Reason) == "" {
+		return fmt.Errorf("%s provenance requires reason", AnnotationGateScoreShadowV1)
+	}
+
+	evidenceEventIDs, err := normalizeProvenanceEventIDs(provenance.EvidenceEventIDs)
+	if err != nil {
+		return fmt.Errorf("%s provenance: %w", AnnotationGateScoreShadowV1, err)
+	}
+	evidence := make(map[string]struct{}, len(evidenceEventIDs))
+	for _, evidenceEventID := range evidenceEventIDs {
+		evidence[evidenceEventID] = struct{}{}
+	}
+	for name, requiredEventID := range map[string]string{
+		"child event_id":  eventID,
+		"seed_event_id":   seedEventID,
+		"parent_event_id": parentEventID,
+	} {
+		if _, present := evidence[requiredEventID]; !present {
+			return fmt.Errorf("%s provenance evidence_event_ids must include %s %q", AnnotationGateScoreShadowV1, name, requiredEventID)
+		}
+	}
+	return nil
+}
+
+func normalizeProvenanceEnum(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	value = strings.NewReplacer("-", "_", " ", "_").Replace(value)
+	return strings.Join(strings.FieldsFunc(value, func(r rune) bool { return r == '_' }), "_")
+}
+
+func normalizeProvenanceEventIDs(eventIDs []string) ([]string, error) {
+	if len(eventIDs) == 0 {
+		return nil, fmt.Errorf("evidence_event_ids must not be empty")
+	}
+	result := make([]string, 0, len(eventIDs))
+	seen := make(map[string]struct{}, len(eventIDs))
+	for _, eventID := range eventIDs {
+		eventID = strings.TrimSpace(eventID)
+		if eventID == "" {
+			return nil, fmt.Errorf("evidence_event_ids must not contain empty values")
+		}
+		if _, duplicate := seen[eventID]; duplicate {
+			continue
+		}
+		seen[eventID] = struct{}{}
+		result = append(result, eventID)
+	}
+	return result, nil
+}
+
+func provenanceMetadataJSON(provenance AnnotationProvenance) (*string, error) {
+	metadata := make(map[string]any, len(provenance.Metadata)+7)
+	for key, value := range provenance.Metadata {
+		metadata[key] = value
+	}
+	for key, value := range map[string]string{
+		provenanceMetadataParentEventID:   strings.TrimSpace(provenance.ParentEventID),
+		provenanceMetadataRelationType:    strings.TrimSpace(provenance.RelationType),
+		provenanceMetadataCandidateFamily: strings.TrimSpace(provenance.CandidateFamily),
+		provenanceMetadataSeverity:        strings.TrimSpace(provenance.Severity),
+		provenanceMetadataDisposition:     strings.TrimSpace(provenance.Disposition),
+		provenanceMetadataGateVersion:     strings.TrimSpace(provenance.GateVersion),
+	} {
+		if value != "" {
+			metadata[key] = value
+		}
+	}
+	if len(provenance.EvidenceEventIDs) > 0 {
+		evidenceEventIDs, err := normalizeProvenanceEventIDs(provenance.EvidenceEventIDs)
+		if err != nil {
+			return nil, err
+		}
+		metadata[provenanceMetadataEvidenceEventIDs] = evidenceEventIDs
+	}
+	if len(metadata) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, fmt.Errorf("marshal annotation provenance metadata: %w", err)
+	}
+	value := string(encoded)
+	return &value, nil
+}
+
+func insertAnnotationProvenance(
+	tx *sql.Tx,
+	annotationType string,
+	annotationRowID *int64,
+	eventID, value, category string,
+	provenance AnnotationProvenance,
+) error {
+	if category != AnnotationCategoryAgent {
+		return fmt.Errorf("annotation provenance is only valid for agent annotations")
+	}
+	if err := validateAgentProvenance(provenance); err != nil {
+		return err
+	}
+	if strings.TrimSpace(provenance.GateVersion) == AnnotationGateScoreShadowV1 {
+		if err := validateScoreShadowProvenance(eventID, provenance); err != nil {
+			return err
+		}
+	}
+	metadataJSON, err := provenanceMetadataJSON(provenance)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`
+		INSERT INTO annotation_provenance (
+			annotation_type, annotation_row_id, event_id, value, category,
+			run_id, scenario_id, seed_event_id, relationship, reason, metadata_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		annotationType, annotationRowID, eventID, value, category,
+		strings.TrimSpace(provenance.RunID), strings.TrimSpace(provenance.ScenarioID),
+		strings.TrimSpace(provenance.SeedEventID), strings.TrimSpace(provenance.Relationship),
+		strings.TrimSpace(provenance.Reason), metadataJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("record annotation provenance: %w", err)
+	}
+	return nil
+}
+
+func scanAnnotationProvenance(
+	runID, scenarioID string,
+	seedEventID, relationship, reason, metadataJSON sql.NullString,
+) (*AnnotationProvenance, error) {
+	if runID == "" || scenarioID == "" {
+		return nil, nil
+	}
+	provenance := &AnnotationProvenance{
+		RunID:        runID,
+		ScenarioID:   scenarioID,
+		SeedEventID:  seedEventID.String,
+		Relationship: relationship.String,
+		Reason:       reason.String,
+	}
+	if metadataJSON.Valid && strings.TrimSpace(metadataJSON.String) != "" {
+		if err := json.Unmarshal([]byte(metadataJSON.String), &provenance.Metadata); err != nil {
+			return nil, fmt.Errorf("parse annotation provenance metadata: %w", err)
+		}
+		provenance.ParentEventID = provenanceMetadataString(provenance.Metadata, provenanceMetadataParentEventID)
+		provenance.RelationType = provenanceMetadataString(provenance.Metadata, provenanceMetadataRelationType)
+		provenance.EvidenceEventIDs = provenanceMetadataStringSlice(provenance.Metadata, provenanceMetadataEvidenceEventIDs)
+		provenance.CandidateFamily = provenanceMetadataString(provenance.Metadata, provenanceMetadataCandidateFamily)
+		provenance.Severity = provenanceMetadataString(provenance.Metadata, provenanceMetadataSeverity)
+		provenance.Disposition = provenanceMetadataString(provenance.Metadata, provenanceMetadataDisposition)
+		provenance.GateVersion = provenanceMetadataString(provenance.Metadata, provenanceMetadataGateVersion)
+	}
+	return provenance, nil
+}
+
+func provenanceMetadataString(metadata map[string]any, key string) string {
+	value, _ := metadata[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func provenanceMetadataStringSlice(metadata map[string]any, key string) []string {
+	value, present := metadata[key]
+	if !present {
+		return nil
+	}
+	var values []string
+	switch typed := value.(type) {
+	case []string:
+		values = append(values, typed...)
+	case []any:
+		for _, item := range typed {
+			if text, ok := item.(string); ok {
+				values = append(values, text)
+			}
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	normalized, err := normalizeProvenanceEventIDs(values)
+	if err != nil {
+		return nil
+	}
+	return normalized
+}
+
 func parseSQLiteTimestamp(value string) (time.Time, error) {
 	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
 		return parsed, nil
@@ -273,7 +688,22 @@ func parseSQLiteTimestamp(value string) (time.Time, error) {
 
 // GetTags returns all tags for an event
 func (s *AnnotationsStore) GetTags(eventID string) ([]Tag, error) {
-	rows, err := s.db.Query("SELECT tag, category FROM tags WHERE event_id = ?", eventID)
+	rows, err := s.db.Query(`
+		SELECT t.tag, t.category,
+		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
+		FROM tags t
+		LEFT JOIN annotation_provenance p ON p.id = (
+			SELECT latest.id
+			FROM annotation_provenance latest
+			WHERE latest.annotation_type = 'tag'
+			  AND latest.event_id = t.event_id
+			  AND latest.value = t.tag
+			  AND latest.category = t.category
+			ORDER BY latest.id DESC
+			LIMIT 1
+		)
+		WHERE t.event_id = ?
+		ORDER BY t.tag`, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -282,12 +712,22 @@ func (s *AnnotationsStore) GetTags(eventID string) ([]Tag, error) {
 	var tags []Tag
 	for rows.Next() {
 		var tag Tag
-		if err := rows.Scan(&tag.Name, &tag.Category); err != nil {
+		var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
+		if err := rows.Scan(
+			&tag.Name, &tag.Category,
+			&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
+		); err != nil {
 			return nil, err
 		}
 		// Default to "human" if category is empty
 		if tag.Category == "" {
 			tag.Category = "human"
+		}
+		tag.Provenance, err = scanAnnotationProvenance(
+			runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
+		)
+		if err != nil {
+			return nil, err
 		}
 		tags = append(tags, tag)
 	}
@@ -300,9 +740,14 @@ func (s *AnnotationsStore) GetTagNames(eventID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, len(tags))
-	for i, tag := range tags {
-		names[i] = tag.Name
+	names := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		if _, duplicate := seen[tag.Name]; duplicate {
+			continue
+		}
+		seen[tag.Name] = struct{}{}
+		names = append(names, tag.Name)
 	}
 	return names, nil
 }
@@ -314,17 +759,169 @@ func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
 		return err
 	}
 	_, err = s.db.Exec(
-		"INSERT OR REPLACE INTO tags (event_id, tag, category) VALUES (?, ?, ?)",
+		`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
+		 ON CONFLICT(event_id, tag, category) DO NOTHING`,
 		eventID, tag, category,
 	)
 	return err
 }
 
-// DeleteTag removes a tag from an event
+// AddTagWithProvenance adds an agent tag and records append-only run and
+// scenario attribution. The existing AddTag method remains unchanged for
+// human and legacy callers.
+func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance AnnotationProvenance) error {
+	if err := validateAgentProvenance(provenance); err != nil {
+		return err
+	}
+	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
+		 ON CONFLICT(event_id, tag, category) DO NOTHING`,
+		eventID, tag, AnnotationCategoryAgent,
+	); err != nil {
+		return err
+	}
+	if err := insertAnnotationProvenance(
+		tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ApplyAgentAnnotationBundle records a score-shadow tag/comment pair and an
+// optional bookmark in one transaction. It is deliberately stricter than the
+// legacy single-annotation methods: every bundle must carry complete
+// score-shadow-v1 provenance, and no partial annotation survives a failure.
+func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
+	eventID string,
+	tags []string,
+	comment string,
+	bookmark bool,
+	bookmarkLabel string,
+	provenance AnnotationProvenance,
+) error {
+	normalizedTags, err := normalizeAgentAnnotationBundleTags(tags)
+	if err != nil {
+		return err
+	}
+	comment = strings.TrimSpace(comment)
+	if comment == "" {
+		return fmt.Errorf("agent annotation bundle requires a non-empty comment")
+	}
+	evidenceEventIDs, err := normalizeProvenanceEventIDs(provenance.EvidenceEventIDs)
+	if err != nil {
+		return fmt.Errorf("agent annotation bundle: %w", err)
+	}
+	provenance.EvidenceEventIDs = evidenceEventIDs
+	if err := validateScoreShadowProvenance(eventID, provenance); err != nil {
+		return err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for _, tag := range normalizedTags {
+		if _, err := tx.Exec(
+			`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
+			 ON CONFLICT(event_id, tag, category) DO NOTHING`,
+			eventID, tag, AnnotationCategoryAgent,
+		); err != nil {
+			return err
+		}
+		if err := insertAnnotationProvenance(
+			tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
+		); err != nil {
+			return err
+		}
+	}
+
+	result, err := tx.Exec(
+		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
+		eventID, comment, AnnotationCategoryAgent,
+	)
+	if err != nil {
+		return err
+	}
+	commentID, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := insertAnnotationProvenance(
+		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
+	); err != nil {
+		return err
+	}
+
+	if bookmark {
+		bookmarkLabel = strings.TrimSpace(bookmarkLabel)
+		if _, err := tx.Exec(
+			`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
+			 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
+			eventID, bookmarkLabel, AnnotationCategoryAgent,
+		); err != nil {
+			return err
+		}
+		if err := insertAnnotationProvenance(
+			tx, "bookmark", nil, eventID, bookmarkLabel, AnnotationCategoryAgent, provenance,
+		); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func normalizeAgentAnnotationBundleTags(tags []string) ([]string, error) {
+	if len(tags) == 0 {
+		return nil, fmt.Errorf("agent annotation bundle requires at least one tag")
+	}
+	result := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			return nil, fmt.Errorf("agent annotation bundle tags must not contain empty values")
+		}
+		if _, duplicate := seen[tag]; duplicate {
+			continue
+		}
+		seen[tag] = struct{}{}
+		result = append(result, tag)
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("agent annotation bundle requires at least one tag")
+	}
+	return result, nil
+}
+
+// DeleteTag removes a human tag from an event. Agent callers must use
+// DeleteTagWithCategory so an identical human tag is never removed by an
+// automated action.
 func (s *AnnotationsStore) DeleteTag(eventID, tag string) error {
-	_, err := s.db.Exec(
-		"DELETE FROM tags WHERE event_id = ? AND tag = ?",
-		eventID, tag,
+	return s.DeleteTagWithCategory(eventID, tag, AnnotationCategoryHuman)
+}
+
+// DeleteTagWithCategory removes only the tag owned by the given category.
+func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) error {
+	category, err := normalizeAnnotationCategory(category)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		"DELETE FROM tags WHERE event_id = ? AND tag = ? AND category = ?",
+		eventID, tag, category,
 	)
 	return err
 }
@@ -355,12 +952,34 @@ func (s *AnnotationsStore) DeleteAllTags() error {
 	return err
 }
 
+// DeleteAllTagsWithCategory removes all tags owned by one category.
+func (s *AnnotationsStore) DeleteAllTagsWithCategory(category string) error {
+	category, err := normalizeAnnotationCategory(category)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("DELETE FROM tags WHERE category = ?", category)
+	return err
+}
+
 // Comment operations
 
 // GetComments returns all comments for an event
 func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
 	rows, err := s.db.Query(
-		"SELECT id, event_id, comment, category, created_at FROM comments WHERE event_id = ? ORDER BY created_at",
+		`SELECT c.id, c.event_id, c.comment, c.category, c.created_at,
+		        p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
+		 FROM comments c
+		 LEFT JOIN annotation_provenance p ON p.id = (
+			 SELECT latest.id
+			 FROM annotation_provenance latest
+			 WHERE latest.annotation_type = 'comment'
+			   AND latest.annotation_row_id = c.id
+			 ORDER BY latest.id DESC
+			 LIMIT 1
+		 )
+		 WHERE c.event_id = ?
+		 ORDER BY c.created_at, c.id`,
 		eventID,
 	)
 	if err != nil {
@@ -372,12 +991,22 @@ func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
 	for rows.Next() {
 		var c Comment
 		var createdAt string
-		if err := rows.Scan(&c.ID, &c.EventID, &c.Comment, &c.Category, &createdAt); err != nil {
+		var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
+		if err := rows.Scan(
+			&c.ID, &c.EventID, &c.Comment, &c.Category, &createdAt,
+			&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
+		); err != nil {
 			return nil, err
 		}
 		c.CreatedAt, err = parseSQLiteTimestamp(createdAt)
 		if err != nil {
 			return nil, fmt.Errorf("parse comment timestamp: %w", err)
+		}
+		c.Provenance, err = scanAnnotationProvenance(
+			runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
+		)
+		if err != nil {
+			return nil, err
 		}
 		comments = append(comments, c)
 	}
@@ -402,6 +1031,40 @@ func (s *AnnotationsStore) AddCommentWithCategory(eventID, comment, category str
 	return err
 }
 
+// AddCommentWithProvenance adds an agent comment and records its run,
+// scenario, seed, and relationship attribution atomically.
+func (s *AnnotationsStore) AddCommentWithProvenance(eventID, comment string, provenance AnnotationProvenance) error {
+	if err := validateAgentProvenance(provenance); err != nil {
+		return err
+	}
+	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.Exec(
+		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
+		eventID, comment, AnnotationCategoryAgent,
+	)
+	if err != nil {
+		return err
+	}
+	commentID, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := insertAnnotationProvenance(
+		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Bookmark operations
 
 // SetBookmark bookmarks an event
@@ -421,6 +1084,87 @@ func (s *AnnotationsStore) SetBookmarkWithCategory(eventID, label, category stri
 		eventID, label, category,
 	)
 	return err
+}
+
+// SetBookmarkWithProvenance sets an agent bookmark and records append-only
+// attribution for the run that selected it.
+func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, provenance AnnotationProvenance) error {
+	if err := validateAgentProvenance(provenance); err != nil {
+		return err
+	}
+	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
+		 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
+		eventID, label, AnnotationCategoryAgent,
+	); err != nil {
+		return err
+	}
+	if err := insertAnnotationProvenance(
+		tx, "bookmark", nil, eventID, label, AnnotationCategoryAgent, provenance,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetBookmarks returns the human and agent bookmark records for an event.
+// For agent bookmarks, Provenance contains the most recent attribution;
+// callers needing every contributing run should use GetAnnotationProvenance.
+func (s *AnnotationsStore) GetBookmarks(eventID string) ([]Bookmark, error) {
+	rows, err := s.db.Query(`
+		SELECT b.event_id, COALESCE(b.label, ''), b.category, b.created_at,
+		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
+		FROM bookmarks b
+		LEFT JOIN annotation_provenance p ON p.id = (
+			SELECT latest.id
+			FROM annotation_provenance latest
+			WHERE latest.annotation_type = 'bookmark'
+			  AND latest.event_id = b.event_id
+			  AND latest.category = b.category
+			  AND latest.value = COALESCE(b.label, '')
+			ORDER BY latest.id DESC
+			LIMIT 1
+		)
+		WHERE b.event_id = ?
+		ORDER BY b.category`, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	bookmarks := make([]Bookmark, 0, 2)
+	for rows.Next() {
+		var bookmark Bookmark
+		var createdAt string
+		var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
+		if err := rows.Scan(
+			&bookmark.EventID, &bookmark.Label, &bookmark.Category, &createdAt,
+			&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
+		); err != nil {
+			return nil, err
+		}
+		bookmark.CreatedAt, err = parseSQLiteTimestamp(createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse bookmark timestamp: %w", err)
+		}
+		bookmark.Provenance, err = scanAnnotationProvenance(
+			runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
+		)
+		if err != nil {
+			return nil, err
+		}
+		bookmarks = append(bookmarks, bookmark)
+	}
+	return bookmarks, rows.Err()
 }
 
 // DeleteBookmark removes a bookmark
@@ -459,26 +1203,15 @@ func (s *AnnotationsStore) GetEventAnnotations(eventID string) (*EventAnnotation
 	}
 	annotations.Tags = tags
 
-	// Check bookmark
-	bookmarked, err := s.IsBookmarked(eventID)
+	// Load bookmarks and retain the legacy merged fields.
+	bookmarks, err := s.GetBookmarks(eventID)
 	if err != nil {
 		return nil, err
 	}
-	annotations.Bookmarked = bookmarked
-	bookmarkRows, err := s.db.Query("SELECT category FROM bookmarks WHERE event_id = ? ORDER BY category", eventID)
-	if err != nil {
-		return nil, err
-	}
-	for bookmarkRows.Next() {
-		var category string
-		if err := bookmarkRows.Scan(&category); err != nil {
-			bookmarkRows.Close()
-			return nil, err
-		}
-		annotations.BookmarkCategories = append(annotations.BookmarkCategories, category)
-	}
-	if err := bookmarkRows.Close(); err != nil {
-		return nil, err
+	annotations.Bookmarks = bookmarks
+	annotations.Bookmarked = len(bookmarks) > 0
+	for _, bookmark := range bookmarks {
+		annotations.BookmarkCategories = append(annotations.BookmarkCategories, bookmark.Category)
 	}
 
 	// Count comments
@@ -789,6 +1522,115 @@ func (s *AnnotationsStore) GetCommentedEventIDs() ([]string, error) {
 // GetCommentedEventIDsByCategories returns commented event IDs matching either category.
 func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string) ([]string, error) {
 	return s.getEventIDsByAnnotationCategories("comments", categories)
+}
+
+// GetAnnotationProvenance returns append-only agent attribution records. This
+// is the authoritative read path when multiple runs or scenarios annotate the
+// same logical tag or bookmark. Empty filter fields match all records.
+func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFilter) ([]AnnotationProvenanceRecord, error) {
+	query := `
+		SELECT p.id, p.annotation_type, p.annotation_row_id, p.event_id, p.value, p.category,
+		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json, p.created_at
+		FROM annotation_provenance p`
+	conditions := make([]string, 0, 6)
+	args := make([]any, 0, 6)
+	if filter.RunID != "" {
+		conditions = append(conditions, "p.run_id = ?")
+		args = append(args, filter.RunID)
+	}
+	if filter.ScenarioID != "" {
+		conditions = append(conditions, "p.scenario_id = ?")
+		args = append(args, filter.ScenarioID)
+	}
+	if filter.SeedEventID != "" {
+		conditions = append(conditions, "p.seed_event_id = ?")
+		args = append(args, filter.SeedEventID)
+	}
+	if filter.EventID != "" {
+		conditions = append(conditions, "p.event_id = ?")
+		args = append(args, filter.EventID)
+	}
+	if filter.AnnotationType != "" {
+		switch filter.AnnotationType {
+		case "tag", "comment", "bookmark":
+		default:
+			return nil, fmt.Errorf("annotation type must be tag, comment, or bookmark")
+		}
+		conditions = append(conditions, "p.annotation_type = ?")
+		args = append(args, filter.AnnotationType)
+	}
+	if filter.CurrentOnly {
+		conditions = append(conditions, `(
+			(p.annotation_type = 'tag' AND EXISTS (
+				SELECT 1 FROM tags t
+				WHERE t.event_id = p.event_id AND t.tag = p.value AND t.category = p.category
+			)) OR
+			(p.annotation_type = 'comment' AND EXISTS (
+				SELECT 1 FROM comments c
+				WHERE c.id = p.annotation_row_id AND c.event_id = p.event_id
+				  AND c.comment = p.value AND c.category = p.category
+			)) OR
+			(p.annotation_type = 'bookmark' AND EXISTS (
+				SELECT 1 FROM bookmarks b
+				WHERE b.event_id = p.event_id AND b.category = p.category
+				  AND COALESCE(b.label, '') = p.value
+			))
+		)`)
+	}
+	if len(conditions) > 0 {
+		query += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	if limit > 10000 {
+		limit = 10000
+	}
+	query += " ORDER BY p.id ASC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	records := make([]AnnotationProvenanceRecord, 0)
+	for rows.Next() {
+		var record AnnotationProvenanceRecord
+		var annotationRowID sql.NullInt64
+		var runID, scenarioID string
+		var seedEventID, relationship, reason, metadataJSON sql.NullString
+		var createdAt string
+		if err := rows.Scan(
+			&record.ID, &record.AnnotationType, &annotationRowID, &record.EventID,
+			&record.Value, &record.Category, &runID, &scenarioID, &seedEventID,
+			&relationship, &reason, &metadataJSON, &createdAt,
+		); err != nil {
+			return nil, err
+		}
+		if annotationRowID.Valid {
+			value := annotationRowID.Int64
+			record.AnnotationRowID = &value
+		}
+		provenance, err := scanAnnotationProvenance(
+			runID, scenarioID, seedEventID, relationship, reason, metadataJSON,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if provenance == nil {
+			return nil, fmt.Errorf("annotation provenance record %d has incomplete attribution", record.ID)
+		}
+		record.Provenance = *provenance
+		record.CreatedAt, err = parseSQLiteTimestamp(createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse annotation provenance timestamp: %w", err)
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
 }
 
 // Exclusion filter operations

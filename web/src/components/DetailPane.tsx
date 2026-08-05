@@ -29,7 +29,7 @@ import {
   IconSearch,
 } from '@tabler/icons-react';
 import ReactMarkdown from 'react-markdown';
-import type { Comment, EventDetail } from '../api/types';
+import type { AnnotationProvenance, Comment, EventDetail, TagAnnotation } from '../api/types';
 import { formatEventTime } from '../utils/eventTime';
 import {
   OverviewDetails,
@@ -83,6 +83,33 @@ function getCommentPresentation(comment: Comment) {
       ? comment.comment.slice(AI_COMMENT_PREFIX.length).trimStart()
       : comment.comment,
   };
+}
+
+function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenance) {
+  if (!provenance) {
+    return (
+      <Text size="xs">
+        {kind} created by an AI agent. Run attribution is unavailable for this legacy annotation.
+      </Text>
+    );
+  }
+
+  return (
+    <Stack gap={2}>
+      <Text size="xs" fw={600}>{kind}</Text>
+      <Text size="xs">Scenario: {provenance.scenario_id}</Text>
+      <Text size="xs" ff="monospace">Run: {provenance.run_id}</Text>
+      {provenance.seed_event_id && (
+        <Text size="xs" ff="monospace">Seed: {provenance.seed_event_id}</Text>
+      )}
+      {provenance.relationship && (
+        <Text size="xs">Relationship: {provenance.relationship}</Text>
+      )}
+      {provenance.reason && (
+        <Text size="xs">Reason: {provenance.reason}</Text>
+      )}
+    </Stack>
+  );
 }
 
 // Get color for score value (0 = gray, higher = warmer colors)
@@ -229,6 +256,10 @@ export function DetailPane({
 
   const humanBookmarked = event.bookmark_categories?.includes('human') || false;
   const agentBookmarked = event.bookmark_categories?.includes('agent') || false;
+  const agentBookmark = event.bookmarks?.find((bookmark) => bookmark.category === 'agent');
+  const tagDetails: TagAnnotation[] = event.tag_details?.length
+    ? event.tag_details
+    : (event.tags || []).map((name) => ({ name, category: 'human' }));
   const parentPath = extractParentPath(event.entity);
   const hasDistinctParentPath = Boolean(parentPath && parentPath !== event.entity);
   const hasTimestamp = Boolean(event.ts && !Number.isNaN(new Date(event.ts).getTime()));
@@ -438,6 +469,30 @@ export function DetailPane({
                             {new Date(comment.created_at).toLocaleString()}
                           </Text>
                         </Group>
+                        {comment.provenance && (
+                          <Box
+                            mb="xs"
+                            p="xs"
+                            style={{
+                              background: 'rgba(0, 0, 0, 0.16)',
+                              borderRadius: 'var(--mantine-radius-xs)',
+                            }}
+                          >
+                            <Text size="xs" c="dimmed">
+                              Scenario: {comment.provenance.scenario_id} · Run: {comment.provenance.run_id}
+                            </Text>
+                            {comment.provenance.seed_event_id && (
+                              <Text size="xs" c="dimmed" ff="monospace">
+                                Seed: {comment.provenance.seed_event_id}
+                              </Text>
+                            )}
+                            {comment.provenance.relationship && (
+                              <Text size="xs" c="dimmed">
+                                Relationship: {comment.provenance.relationship}
+                              </Text>
+                            )}
+                          </Box>
+                        )}
                         <Box
                           style={{
                             fontSize: 13,
@@ -627,7 +682,12 @@ export function DetailPane({
             Add
           </Button>
           {agentBookmarked && (
-            <Tooltip label="Bookmarked by AI">
+            <Tooltip
+              label={annotationProvenanceLabel('AI bookmark', agentBookmark?.provenance)}
+              multiline
+              w={360}
+              withArrow
+            >
               <Badge size="sm" variant="light" color="forensicBlue" leftSection={<IconRobot size={12} />}>
                 AI
               </Badge>
@@ -647,29 +707,46 @@ export function DetailPane({
         </Group>
 
         {/* Existing tags */}
-        {event.tags && event.tags.length > 0 && (
+        {tagDetails.length > 0 && (
           <Group gap={4} mb="xs">
-            {event.tags.map((tag) => (
-              <Badge
-                key={tag}
-                size="sm"
-                variant="light"
-                color="gray"
-                rightSection={
-                  <ActionIcon
-                    size="xs"
-                    variant="transparent"
-                    color="gray"
-                    onClick={() => onRemoveTag(tag)}
-                    aria-label={`Remove tag ${tag}`}
-                  >
-                    <IconX size={10} />
-                  </ActionIcon>
-                }
-              >
-                {tag}
-              </Badge>
-            ))}
+            {tagDetails.map((tag, index) => {
+              const isAgentTag = tag.category === 'agent';
+              const badge = (
+                <Badge
+                  size="sm"
+                  variant="light"
+                  color={isAgentTag ? 'forensicBlue' : 'gray'}
+                  leftSection={isAgentTag ? <IconRobot size={11} /> : undefined}
+                  rightSection={!isAgentTag ? (
+                    <ActionIcon
+                      size="xs"
+                      variant="transparent"
+                      color="gray"
+                      onClick={() => onRemoveTag(tag.name)}
+                      aria-label={`Remove tag ${tag.name}`}
+                    >
+                      <IconX size={10} />
+                    </ActionIcon>
+                  ) : undefined}
+                >
+                  {tag.name}
+                </Badge>
+              );
+
+              return isAgentTag ? (
+                <Tooltip
+                  key={`${tag.category}:${tag.name}:${index}`}
+                  label={annotationProvenanceLabel('AI tag', tag.provenance)}
+                  multiline
+                  w={360}
+                  withArrow
+                >
+                  {badge}
+                </Tooltip>
+              ) : (
+                <Box key={`${tag.category}:${tag.name}:${index}`}>{badge}</Box>
+              );
+            })}
           </Group>
         )}
 

@@ -44,6 +44,8 @@ interface AgentRunCardProps {
   onDelete?: () => void;
 }
 
+const PERSISTED_TRACE_ENTRY_LIMIT = 200;
+
 function getStatusColor(status: AgentRun['status']): string {
   switch (status) {
     case 'running':
@@ -111,6 +113,9 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
   const [resuming, setResuming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [thinkingLog, setThinkingLog] = useState<ThinkingEntry[]>([]);
+  const [thinkingLoaded, setThinkingLoaded] = useState(false);
+  const [thinkingError, setThinkingError] = useState<string | null>(null);
+  const [thinkingTruncated, setThinkingTruncated] = useState(false);
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
 
@@ -132,6 +137,9 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
           getAgentProgress(run.run_id),
         ]);
         setThinkingLog(thinkingData.entries || []);
+        setThinkingLoaded(true);
+        setThinkingError(null);
+        setThinkingTruncated(false);
         setProgress(progressData);
         setIsPaused(progressData.control_state === 'paused');
       } catch (err) {
@@ -142,8 +150,53 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
 
     fetchData();
     const interval = setInterval(fetchData, 2000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      // Force one durable-trace refresh if this active run becomes terminal.
+      setThinkingLoaded(false);
+    };
   }, [run.run_id, isRunning]);
+
+  // Completed workers are removed from memory, but their operational trace is
+  // durable. Load it lazily when the analyst opens the trace panel.
+  useEffect(() => {
+    if (isRunning || !thinkingExpanded || thinkingLoaded) return;
+
+    let cancelled = false;
+    const fetchPersistedThinking = async () => {
+      try {
+        // Request one extra row so the UI can distinguish a complete trace
+        // from a bounded latest-N view without requiring a separate count API.
+        const thinkingData = await getAgentThinking(run.run_id, PERSISTED_TRACE_ENTRY_LIMIT + 1);
+        if (!cancelled) {
+          const entries = thinkingData.entries || [];
+          const truncated = entries.length > PERSISTED_TRACE_ENTRY_LIMIT;
+          setThinkingLog(truncated ? entries.slice(-PERSISTED_TRACE_ENTRY_LIMIT) : entries);
+          setThinkingTruncated(truncated);
+          setThinkingError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setThinkingError(err instanceof Error ? err.message : 'Failed to load investigation trace');
+        }
+      } finally {
+        if (!cancelled) setThinkingLoaded(true);
+      }
+    };
+
+    fetchPersistedThinking();
+    return () => {
+      cancelled = true;
+    };
+  }, [run.run_id, isRunning, thinkingExpanded, thinkingLoaded]);
+
+  useEffect(() => {
+    setThinkingLog([]);
+    setThinkingLoaded(false);
+    setThinkingError(null);
+    setThinkingTruncated(false);
+    setThinkingExpanded(false);
+  }, [run.run_id]);
 
   const handleStop = async () => {
     if (stopping) return;
@@ -235,6 +288,13 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
                 <Badge color="gray" variant="outline" size="xs">
                   Dry Run
                 </Badge>
+              )}
+              {run.llm_provider && (
+                <Tooltip label={run.llm_model || run.llm_provider}>
+                  <Badge color="violet" variant="outline" size="xs">
+                    {run.llm_provider}{run.llm_model ? ` · ${run.llm_model}` : ''}
+                  </Badge>
+                </Tooltip>
               )}
             </Group>
             <Text size="sm" fw={600} lineClamp={1}>
@@ -350,8 +410,8 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
           </Box>
         )}
 
-        {/* Thinking Log Preview (for running agents) */}
-        {isRunning && thinkingLog.length > 0 && (
+        {/* Live thinking for active workers; durable operational trace afterward. */}
+        {(isRunning ? thinkingLog.length > 0 : run.status !== 'pending') && (
           <Box>
             <Button
               variant="subtle"
@@ -363,15 +423,31 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
               fullWidth
               justify="space-between"
             >
-              Thinking Log ({thinkingLog.length} entries)
+              {isRunning ? 'Thinking Log' : 'Investigation Trace'}
+              {thinkingLoaded || thinkingLog.length > 0
+                ? thinkingTruncated
+                  ? ` (latest ${thinkingLog.length} entries)`
+                  : ` (${thinkingLog.length} entries)`
+                : ''}
             </Button>
             <Collapse in={thinkingExpanded}>
               <ScrollArea h={150} mt="xs">
-                <Stack gap={4}>
-                  {thinkingLog.slice().reverse().map((entry, idx) => (
-                    <ThinkingEntryItem key={idx} entry={entry} />
-                  ))}
-                </Stack>
+                {thinkingError ? (
+                  <Text size="xs" c="red.5">{thinkingError}</Text>
+                ) : thinkingLoaded && thinkingLog.length === 0 ? (
+                  <Text size="xs" c="dimmed">No persisted trace entries.</Text>
+                ) : (
+                  <Stack gap={4}>
+                    {thinkingTruncated && (
+                      <Text size="xs" c="dimmed">
+                        Showing the latest {thinkingLog.length} trace entries.
+                      </Text>
+                    )}
+                    {thinkingLog.slice().reverse().map((entry, idx) => (
+                      <ThinkingEntryItem key={idx} entry={entry} />
+                    ))}
+                  </Stack>
+                )}
               </ScrollArea>
             </Collapse>
           </Box>
@@ -401,6 +477,22 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
                 <Text size="xs" c="dimmed">LLM Calls</Text>
                 <Text size="sm" fw={600}>{run.stats.llm_calls}</Text>
               </Box>
+            )}
+            {run.stats.http_requests !== undefined && run.stats.http_requests > 0 && (
+              <Box>
+                <Text size="xs" c="dimmed">HTTP Requests</Text>
+                <Text size="sm" fw={600}>{run.stats.http_requests}</Text>
+              </Box>
+            )}
+            {run.stats.total_tokens !== undefined && run.stats.total_tokens > 0 && (
+              <Tooltip
+                label={`${(run.stats.input_tokens || 0).toLocaleString()} input · ${(run.stats.output_tokens || 0).toLocaleString()} output`}
+              >
+                <Box>
+                  <Text size="xs" c="dimmed">Tokens</Text>
+                  <Text size="sm" fw={600}>{run.stats.total_tokens.toLocaleString()}</Text>
+                </Box>
+              </Tooltip>
             )}
             {run.stats.mcp_calls !== undefined && run.stats.mcp_calls > 0 && (
               <Box>
@@ -495,6 +587,14 @@ function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
           {entry.phase}
         </Badge>
         <Text size="xs" c="dimmed">{time}</Text>
+        {entry.tool_name && (
+          <Badge size="xs" color="cyan" variant="outline">
+            {entry.tool_name}
+          </Badge>
+        )}
+        {entry.result_count !== undefined && (
+          <Text size="xs" c="dimmed">{entry.result_count} results</Text>
+        )}
       </Group>
       <Text size="xs" fw={500} lineClamp={2}>
         {entry.summary}
@@ -502,6 +602,11 @@ function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
       {entry.details && (
         <Text size="xs" c="dimmed" lineClamp={1} mt={2}>
           {entry.details}
+        </Text>
+      )}
+      {entry.query && (
+        <Text size="xs" c="cyan.2" lineClamp={2} mt={2} ff="monospace">
+          {entry.query}
         </Text>
       )}
     </Box>

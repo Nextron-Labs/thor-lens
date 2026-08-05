@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,48 @@ import (
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
+
+func TestEventRowMarshalsAnnotationProvenanceDetails(t *testing.T) {
+	provenance := &AnnotationProvenance{
+		RunID:        "run-score-shadow",
+		ScenarioID:   "score-shadow-correlation",
+		SeedEventID:  "seed-60",
+		Relationship: "same web-shell path",
+	}
+	row := EventRow{
+		EventID: "event-0",
+		Tags:    []string{"correlated"},
+		TagDetails: []Tag{{
+			Name:       "correlated",
+			Category:   AnnotationCategoryAgent,
+			Provenance: provenance,
+		}},
+		Bookmarks: []Bookmark{{
+			EventID:    "event-0",
+			Label:      "score shadow",
+			Category:   AnnotationCategoryAgent,
+			Provenance: provenance,
+		}},
+	}
+
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("json.Marshal(EventRow) error = %v", err)
+	}
+	var response struct {
+		TagDetails []Tag      `json:"tag_details"`
+		Bookmarks  []Bookmark `json:"bookmarks"`
+	}
+	if err := json.Unmarshal(encoded, &response); err != nil {
+		t.Fatalf("json.Unmarshal(EventRow) error = %v", err)
+	}
+	if len(response.TagDetails) != 1 || response.TagDetails[0].Provenance == nil || response.TagDetails[0].Provenance.RunID != provenance.RunID {
+		t.Fatalf("tag details = %#v, want run provenance", response.TagDetails)
+	}
+	if len(response.Bookmarks) != 1 || response.Bookmarks[0].Provenance == nil || response.Bookmarks[0].Provenance.SeedEventID != provenance.SeedEventID {
+		t.Fatalf("bookmarks = %#v, want seed provenance", response.Bookmarks)
+	}
+}
 
 func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	caseDir := t.TempDir()
@@ -68,6 +111,14 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	}
 	if result.Events[0].EventID != "event-underscore" {
 		t.Fatalf("matched event = %q, want event-underscore", result.Events[0].EventID)
+	}
+
+	byObjectID, err := engine.GetEvents(EventsFilter{Search: "object-underscore", Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents(object ID) error = %v", err)
+	}
+	if len(byObjectID.Events) != 1 || byObjectID.Events[0].EventID != "event-underscore" {
+		t.Fatalf("object ID search events = %#v, want event-underscore", byObjectID.Events)
 	}
 }
 

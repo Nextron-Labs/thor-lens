@@ -21,10 +21,15 @@ type OpenAIClient struct {
 	requestAttempts         int
 	structuredOutputRetries int
 	httpClient              *http.Client
+	telemetry               *telemetryTracker
 }
 
 // NewOpenAIClient creates a new OpenAI client
 func NewOpenAIClient(config ProviderConfig) *OpenAIClient {
+	return newOpenAIClient(config, ProviderOpenAI)
+}
+
+func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 	baseURL := config.BaseURL
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -51,6 +56,7 @@ func NewOpenAIClient(config ProviderConfig) *OpenAIClient {
 		httpClient: &http.Client{
 			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
 		},
+		telemetry: newTelemetryTracker(provider, model),
 	}
 }
 
@@ -74,6 +80,7 @@ type chatMessage struct {
 }
 
 type chatResponse struct {
+	Model   string `json:"model,omitempty"`
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`
@@ -87,6 +94,13 @@ type chatResponse struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+	Usage *struct {
+		PromptTokens     int64 `json:"prompt_tokens"`
+		CompletionTokens int64 `json:"completion_tokens"`
+		TotalTokens      int64 `json:"total_tokens"`
+		InputTokens      int64 `json:"input_tokens"`
+		OutputTokens     int64 `json:"output_tokens"`
+	} `json:"usage,omitempty"`
 }
 
 // Chat sends a generic chat message and returns the response
@@ -119,6 +133,7 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 	}
 
 	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat/completions", body, c.requestAttempts, func(req *http.Request) {
+		c.telemetry.recordHTTPRequest()
 		if c.apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		}
@@ -134,6 +149,19 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 	var chatResp chatResponse
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
 		return "", fmt.Errorf("failed to parse response: %w", err)
+	}
+	if chatResp.Usage != nil {
+		inputTokens := chatResp.Usage.PromptTokens
+		if inputTokens == 0 {
+			inputTokens = chatResp.Usage.InputTokens
+		}
+		outputTokens := chatResp.Usage.CompletionTokens
+		if outputTokens == 0 {
+			outputTokens = chatResp.Usage.OutputTokens
+		}
+		c.telemetry.recordUsage(chatResp.Model, inputTokens, outputTokens, chatResp.Usage.TotalTokens)
+	} else if chatResp.Model != "" {
+		c.telemetry.recordUsage(chatResp.Model, 0, 0, 0)
 	}
 
 	if chatResp.Error != nil {
@@ -153,6 +181,11 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 	}
 
 	return choice.Message.Content, nil
+}
+
+// Telemetry returns cumulative transport attempts and provider-reported usage.
+func (c *OpenAIClient) Telemetry() ClientTelemetry {
+	return c.telemetry.snapshot()
 }
 
 func openAIEmptyChoiceDiagnostic(finishReason string, nativeFinishReason json.RawMessage) string {

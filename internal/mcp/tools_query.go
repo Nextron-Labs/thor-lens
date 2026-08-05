@@ -21,6 +21,8 @@ func (h *Handler) registerQueryTools() {
 		mcp.WithString("object_type", mcp.Description("Filter by object type (e.g., File, Process, WinEventLog)")),
 		mcp.WithString("time_kinds", mcp.Description("Comma-separated time_kind filter (e.g., CREATED,MODIFIED)")),
 		mcp.WithNumber("min_score", mcp.Description("Minimum detection score (0-100)")),
+		mcp.WithNumber("max_score", mcp.Description("Optional inclusive maximum detection score (0-100); use 0 to retrieve unscored evidence")),
+		mcp.WithBoolean("include_untimed", mcp.Description("Include untimed evidence even when from/to filters are present (default false)")),
 		mcp.WithString("hostname", mcp.Description("Filter by hostname (for multi-host cases)")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results to return (default 100, max 500)")),
 		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)")),
@@ -72,17 +74,32 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
 	}
+	var maxScore *float64
+	if mcp.ParseArgument(request, "max_score", nil) != nil {
+		parsed := mcp.ParseFloat64(request, "max_score", -1)
+		if parsed < 0 || parsed > 100 {
+			return toolError("max_score must be between 0 and 100"), nil
+		}
+		if minScore > parsed {
+			return toolError("min_score must be less than or equal to max_score"), nil
+		}
+		maxScore = &parsed
+	}
 
 	// Build filter
+	includeUntimed := mcp.ParseBoolean(request, "include_untimed", false)
 	filter := storage.EventsFilter{
-		From:       mcp.ParseString(request, "from", ""),
-		To:         mcp.ParseString(request, "to", ""),
-		ObjectType: mcp.ParseString(request, "object_type", ""),
-		Search:     mcp.ParseString(request, "query", ""),
-		MinScore:   minScore,
-		Hostname:   mcp.ParseString(request, "hostname", ""),
-		Limit:      requestedLimit + 1,
-		Offset:     offset,
+		From:                  mcp.ParseString(request, "from", ""),
+		To:                    mcp.ParseString(request, "to", ""),
+		ObjectType:            mcp.ParseString(request, "object_type", ""),
+		Search:                mcp.ParseString(request, "query", ""),
+		MinScore:              minScore,
+		MaxScore:              maxScore,
+		IncludeUntimed:        includeUntimed,
+		IncludeUntimedInRange: includeUntimed,
+		Hostname:              mcp.ParseString(request, "hostname", ""),
+		Limit:                 requestedLimit + 1,
+		Offset:                offset,
 	}
 
 	// Parse time_kinds

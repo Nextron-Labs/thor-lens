@@ -18,8 +18,8 @@ func TestAnthropicChatStructuredCorrectsMalformedOutput(t *testing.T) {
 
 	var requests []anthropicRequest
 	responses := []string{
-		`{"content":[{"type":"text","text":"not JSON"}],"stop_reason":"end_turn"}`,
-		`{"content":[{"type":"text","text":"{\"ok\":true}"}],"stop_reason":"end_turn"}`,
+		`{"model":"claude-resolved-1","content":[{"type":"text","text":"not JSON"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":4}}`,
+		`{"model":"claude-resolved-2","content":[{"type":"text","text":"{\"ok\":true}"}],"stop_reason":"end_turn","usage":{"input_tokens":20,"cache_creation_input_tokens":1,"output_tokens":6}}`,
 	}
 	client.httpClient.Transport = testRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		var payload anthropicRequest
@@ -45,6 +45,12 @@ func TestAnthropicChatStructuredCorrectsMalformedOutput(t *testing.T) {
 	if got := requests[1].Messages[0].Content; !strings.Contains(got, "CORRECTION REQUIRED") {
 		t.Fatalf("second request did not ask for JSON correction: %q", got)
 	}
+	telemetry := client.Telemetry()
+	if telemetry.Provider != ProviderAnthropic || telemetry.Model != "claude-resolved-2" ||
+		telemetry.HTTPRequests != 2 || telemetry.InputTokens != 36 ||
+		telemetry.OutputTokens != 10 || telemetry.TotalTokens != 46 {
+		t.Fatalf("Anthropic telemetry = %#v", telemetry)
+	}
 }
 
 func TestOllamaChatStructuredRequestsJSONModeAndCorrectsEmptyOutput(t *testing.T) {
@@ -57,8 +63,8 @@ func TestOllamaChatStructuredRequestsJSONModeAndCorrectsEmptyOutput(t *testing.T
 
 	var requests []ollamaChatRequest
 	responses := []string{
-		`{"message":{"role":"assistant","content":""},"done":true,"done_reason":"length"}`,
-		`{"message":{"role":"assistant","content":"{\"ok\":true}"},"done":true,"done_reason":"stop"}`,
+		`{"model":"ollama-resolved-1","message":{"role":"assistant","content":""},"done":true,"done_reason":"length","prompt_eval_count":12,"eval_count":2}`,
+		`{"model":"ollama-resolved-2","message":{"role":"assistant","content":"{\"ok\":true}"},"done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":5}`,
 	}
 	client.httpClient.Transport = testRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		var payload ollamaChatRequest
@@ -88,6 +94,12 @@ func TestOllamaChatStructuredRequestsJSONModeAndCorrectsEmptyOutput(t *testing.T
 	}
 	if got := requests[1].Messages[len(requests[1].Messages)-1].Content; !strings.Contains(got, "CORRECTION REQUIRED") || !strings.Contains(got, "<empty>") {
 		t.Fatalf("second request did not diagnose empty response: %q", got)
+	}
+	telemetry := client.Telemetry()
+	if telemetry.Provider != ProviderOllama || telemetry.Model != "ollama-resolved-2" ||
+		telemetry.HTTPRequests != 2 || telemetry.InputTokens != 32 ||
+		telemetry.OutputTokens != 7 || telemetry.TotalTokens != 39 {
+		t.Fatalf("Ollama telemetry = %#v", telemetry)
 	}
 }
 

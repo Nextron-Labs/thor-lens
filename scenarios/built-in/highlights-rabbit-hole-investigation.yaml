@@ -17,9 +17,9 @@ goals:
     success_criteria: "Relevant related activity is identified without excessive expansion"
 
 limits:
-  max_runtime: 10m
-  max_steps: 50
-  max_llm_calls: 40
+  max_runtime: 30m
+  max_steps: 160
+  max_llm_calls: 120
   max_depth: 4
   skip_pattern_threshold: 5
 

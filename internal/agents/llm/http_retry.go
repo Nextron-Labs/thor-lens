@@ -6,10 +6,30 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
+const (
+	standardRetryDelayBase  = 750 * time.Millisecond
+	rateLimitRetryDelayBase = 5 * time.Second
+	maxRateLimitRetryDelay  = 30 * time.Second
+)
+
+type httpRetryPolicy struct {
+	now  func() time.Time
+	wait func(context.Context, time.Duration) error
+}
+
 func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body []byte, attempts int, configure func(*http.Request)) ([]byte, int, error) {
+	return doLLMJSONRequestWithRetryPolicy(ctx, client, url, body, attempts, configure, httpRetryPolicy{
+		now:  time.Now,
+		wait: waitForRetryDelay,
+	})
+}
+
+func doLLMJSONRequestWithRetryPolicy(ctx context.Context, client *http.Client, url string, body []byte, attempts int, configure func(*http.Request), retryPolicy httpRetryPolicy) ([]byte, int, error) {
 	attempts = configuredRequestAttempts(attempts)
 
 	var lastErr error
@@ -17,6 +37,9 @@ func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body
 	var lastStatus int
 
 	for attempt := 1; attempt <= attempts; attempt++ {
+		retryStatus := 0
+		retryAfter := ""
+
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to create request: %w", err)
@@ -35,6 +58,13 @@ func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body
 			lastBody = nil
 			lastStatus = 0
 		} else {
+			if isRetryableStatus(resp.StatusCode) {
+				retryStatus = resp.StatusCode
+				if retryStatus == http.StatusTooManyRequests {
+					retryAfter = resp.Header.Get("Retry-After")
+				}
+			}
+
 			respBody, readErr := io.ReadAll(resp.Body)
 			closeErr := resp.Body.Close()
 			if readErr != nil {
@@ -56,7 +86,8 @@ func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body
 		}
 
 		if attempt < attempts {
-			if err := waitBeforeRetry(ctx, attempt); err != nil {
+			delay := retryDelay(retryStatus, retryAfter, attempt, retryPolicy.now())
+			if err := retryPolicy.wait(ctx, delay); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -74,8 +105,59 @@ func isRetryableStatus(status int) bool {
 		status >= http.StatusInternalServerError
 }
 
-func waitBeforeRetry(ctx context.Context, attempt int) error {
-	delay := time.Duration(attempt) * 750 * time.Millisecond
+func retryDelay(status int, retryAfter string, attempt int, now time.Time) time.Duration {
+	if status != http.StatusTooManyRequests {
+		return time.Duration(attempt) * standardRetryDelayBase
+	}
+	if delay, ok := parseRetryAfter(retryAfter, now); ok {
+		return delay
+	}
+	return rateLimitFallbackDelay(attempt)
+}
+
+func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, false
+	}
+
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		maxSeconds := uint64(maxRateLimitRetryDelay / time.Second)
+		if seconds >= maxSeconds {
+			return maxRateLimitRetryDelay, true
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+
+	retryAt, err := http.ParseTime(value)
+	if err != nil {
+		return 0, false
+	}
+	delay := retryAt.Sub(now)
+	if delay <= 0 {
+		return 0, true
+	}
+	if delay > maxRateLimitRetryDelay {
+		return maxRateLimitRetryDelay, true
+	}
+	return delay, true
+}
+
+func rateLimitFallbackDelay(attempt int) time.Duration {
+	delay := rateLimitRetryDelayBase
+	for currentAttempt := 1; currentAttempt < attempt; currentAttempt++ {
+		if delay >= maxRateLimitRetryDelay/2 {
+			return maxRateLimitRetryDelay
+		}
+		delay *= 2
+	}
+	if delay > maxRateLimitRetryDelay {
+		return maxRateLimitRetryDelay
+	}
+	return delay
+}
+
+func waitForRetryDelay(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 

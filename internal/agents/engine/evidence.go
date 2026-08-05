@@ -41,6 +41,9 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 	}
 
 	prioritized := prioritizeContextEvents(event, contextEvents)
+	if policy := e.scoreShadowPolicy(); policy != nil {
+		prioritized = stratifyScoreShadowContext(prioritized, maxEvents, float64(policy.ChildMaxScore))
+	}
 	contextData := make([]llm.EventData, 0, min(len(prioritized), maxEvents))
 	for i := range prioritized {
 		if len(contextData) >= maxEvents {
@@ -56,6 +59,121 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 		used += size
 	}
 	return primary, contextData
+}
+
+// ensureLineageEvidence reserves existing context capacity for the exact root
+// seed and immediate parent of a score-shadow child. Their IDs alone are not
+// enough for the model to compare concrete commands, paths, users, and other
+// pivots, and re-fetching them wastes a follow-up call. Required lineage rows
+// are moved to the front without increasing the configured event/token caps.
+func (e *Engine) ensureLineageEvidence(primary llm.EventData, context []llm.EventData, todo *TodoItem) []llm.EventData {
+	if e.scoreShadowPolicy() == nil || todo == nil {
+		return context
+	}
+
+	requiredIDs := make([]string, 0, 2)
+	seenIDs := map[string]struct{}{primary.EventID: {}}
+	for _, eventID := range []string{todo.SeedEventID, todo.ParentEventID} {
+		eventID = strings.TrimSpace(eventID)
+		if eventID == "" {
+			continue
+		}
+		if _, seen := seenIDs[eventID]; seen {
+			continue
+		}
+		seenIDs[eventID] = struct{}{}
+		requiredIDs = append(requiredIDs, eventID)
+	}
+	if len(requiredIDs) == 0 {
+		return context
+	}
+
+	existing := make(map[string]llm.EventData, len(context))
+	for _, candidate := range context {
+		if candidate.EventID != "" {
+			existing[candidate.EventID] = candidate
+		}
+	}
+	type evidenceCandidate struct {
+		data     llm.EventData
+		required bool
+	}
+	candidates := make([]evidenceCandidate, 0, len(context)+len(requiredIDs))
+	added := map[string]struct{}{primary.EventID: {}}
+	for _, eventID := range requiredIDs {
+		candidate, ok := existing[eventID]
+		if !ok {
+			cached, cachedOK := e.eventCache[eventID]
+			if !cachedOK {
+				continue
+			}
+			candidate = e.prepareEventData(&cached)
+		}
+		candidates = append(candidates, evidenceCandidate{data: candidate, required: true})
+		added[eventID] = struct{}{}
+	}
+	for _, candidate := range context {
+		if _, seen := added[candidate.EventID]; seen {
+			continue
+		}
+		added[candidate.EventID] = struct{}{}
+		candidates = append(candidates, evidenceCandidate{data: candidate})
+	}
+
+	maxEvents, maxBytes := e.evidenceLimits()
+	used := encodedSize(primary)
+	result := make([]llm.EventData, 0, min(maxEvents, len(candidates)))
+	for _, candidate := range candidates {
+		if len(result) >= maxEvents {
+			break
+		}
+		data := candidate.data
+		size := encodedSize(data)
+		if used+size > maxBytes && candidate.required {
+			// Preserve the identifying lineage fields when one unusually rich
+			// event would otherwise displace the lineage entirely.
+			data.Details = nil
+			data.Reasons = nil
+			data.References = nil
+			size = encodedSize(data)
+		}
+		if used+size > maxBytes {
+			continue
+		}
+		result = append(result, data)
+		used += size
+	}
+	return result
+}
+
+// stratifyScoreShadowContext reserves a bounded portion of the existing event
+// budget for score-shadow candidates. It does not increase the raw candidate,
+// event, or token limits; it prevents a dense set of higher-score neighbors
+// from crowding all low-score evidence out of the model input.
+func stratifyScoreShadowContext(ranked []mcpclient.Event, maxEvents int, childMaxScore float64) []mcpclient.Event {
+	if len(ranked) == 0 || maxEvents <= 0 {
+		return ranked
+	}
+	low := make([]mcpclient.Event, 0, len(ranked))
+	other := make([]mcpclient.Event, 0, len(ranked))
+	for _, event := range ranked {
+		if event.Score >= 0 && event.Score <= childMaxScore {
+			low = append(low, event)
+		} else {
+			other = append(other, event)
+		}
+	}
+	if len(low) == 0 || len(other) == 0 {
+		return ranked
+	}
+
+	lowReserve := max(1, maxEvents/2)
+	lowReserve = min(lowReserve, len(low))
+	result := make([]mcpclient.Event, 0, len(ranked))
+	result = append(result, low[:lowReserve]...)
+	result = append(result, other...)
+	result = append(result, low[lowReserve:]...)
+	return result
 }
 
 // prioritizeContextEvents de-duplicates and ranks evidence before the LLM cap
@@ -239,6 +357,13 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 		return 7
 	}
 	if len(candidate.MatchTypes) > 0 {
+		// A shared evidence-container target (for example Security.evtx) can
+		// connect tens of thousands of unrelated records. Keep that metadata
+		// visible to the model, but never rank it as a factual relationship by
+		// itself or fall through to the generic shared-reference bonus below.
+		if hasOnlySharedContainerMatch(candidate.MatchTypes) {
+			return 0
+		}
 		return 6
 	}
 	if referencesEvent(candidateRefs, primary) || referencesEvent(primaryRefs, candidate) {
@@ -247,7 +372,7 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 	if primary.ObjectID != "" && strings.EqualFold(primary.ObjectID, candidate.ObjectID) {
 		return 4
 	}
-	if normalizeEvidenceKey(primary.Entity) != "" && normalizeEvidenceKey(primary.Entity) == normalizeEvidenceKey(candidate.Entity) {
+	if entitiesMatchSpecifically(primary, candidate) {
 		return 3
 	}
 	for value := range primaryRefs {
@@ -259,6 +384,37 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 		return 1
 	}
 	return 0
+}
+
+// entitiesMatchSpecifically rejects the EventLog fallback where entity is only
+// the computer name. A shared host is useful temporal context, but it is not a
+// factual process, user, path, or attack-chain relationship.
+func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
+	if primary == nil || candidate == nil {
+		return false
+	}
+	entity := normalizeEvidenceKey(primary.Entity)
+	if entity == "" || entity != normalizeEvidenceKey(candidate.Entity) {
+		return false
+	}
+	for _, hostname := range []string{primary.Hostname, candidate.Hostname} {
+		if normalizedHost := normalizeEvidenceKey(hostname); normalizedHost != "" && entity == normalizedHost {
+			return false
+		}
+	}
+	return true
+}
+
+func hasOnlySharedContainerMatch(matchTypes []string) bool {
+	if len(matchTypes) == 0 {
+		return false
+	}
+	for _, matchType := range matchTypes {
+		if !strings.EqualFold(strings.TrimSpace(matchType), "shared_reference_target") {
+			return false
+		}
+	}
+	return true
 }
 
 func referencesEvent(references map[string]struct{}, event *mcpclient.Event) bool {

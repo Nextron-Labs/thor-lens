@@ -47,6 +47,46 @@ func TestNewOpenAIClientConfiguresReliabilityControls(t *testing.T) {
 	}
 }
 
+func TestOpenRouterTelemetryCountsRetriesAndProviderUsage(t *testing.T) {
+	rawClient, err := NewClient(ProviderOpenRouter, ProviderConfig{
+		APIKey:        "test-key",
+		BaseURL:       "http://llm.test/v1",
+		Model:         "provider/model-alias",
+		RetryAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	client, ok := rawClient.(*OpenAIClient)
+	if !ok {
+		t.Fatalf("client type = %T, want *OpenAIClient", rawClient)
+	}
+
+	attempts := 0
+	client.httpClient.Transport = testRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return testHTTPResponse(http.StatusInternalServerError, "retry"), nil
+		}
+		return testHTTPResponse(http.StatusOK, `{
+			"model":"provider/resolved-model",
+			"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}],
+			"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}
+		}`), nil
+	})
+
+	response, err := client.Chat(context.Background(), "system", "user")
+	if err != nil || response != "hello" {
+		t.Fatalf("Chat() = %q, %v; want hello, nil", response, err)
+	}
+	telemetry := client.Telemetry()
+	if telemetry.Provider != ProviderOpenRouter || telemetry.Model != "provider/resolved-model" ||
+		telemetry.HTTPRequests != 2 || telemetry.InputTokens != 120 ||
+		telemetry.OutputTokens != 30 || telemetry.TotalTokens != 150 {
+		t.Fatalf("telemetry = %#v", telemetry)
+	}
+}
+
 func TestOpenAIChatStructuredRequestsJSONModeAndCorrectsMalformedOutput(t *testing.T) {
 	client := NewOpenAIClient(ProviderConfig{
 		BaseURL:                 "http://llm.test/v1",
@@ -80,6 +120,9 @@ func TestOpenAIChatStructuredRequestsJSONModeAndCorrectsMalformedOutput(t *testi
 	}
 	if len(requests) != 2 {
 		t.Fatalf("request count = %d, want 2", len(requests))
+	}
+	if telemetry := client.Telemetry(); telemetry.HTTPRequests != 2 {
+		t.Fatalf("HTTP request telemetry = %d, want 2 corrective attempts", telemetry.HTTPRequests)
 	}
 	for i, request := range requests {
 		if request.ResponseFormat == nil || request.ResponseFormat.Type != "json_object" {

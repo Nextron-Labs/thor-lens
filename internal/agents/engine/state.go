@@ -3,6 +3,7 @@ package engine
 import (
 	"container/heap"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,6 +19,7 @@ type InvestigationState struct {
 	ProcessedEvents map[string]bool // Event IDs already handled
 	QueuedEvents    map[string]bool // Event IDs already waiting for investigation
 	failedEvents    map[string]bool // Event IDs whose todos exhausted their retries
+	rootSeedEvents  map[string]struct{}
 	Stats           ExecutionStats
 	StartedAt       time.Time
 	mu              sync.RWMutex
@@ -34,23 +36,47 @@ type Goal struct {
 
 // TodoItem represents an item in the investigation queue
 type TodoItem struct {
-	ID          string                 `json:"id"`
-	Type        string                 `json:"type"` // "query", "investigate", "action"
-	Description string                 `json:"description"`
-	Priority    int                    `json:"priority"` // Lower = more important (1 = highest priority)
-	Depth       int                    `json:"depth"`    // Link-expansion depth; seed events start at zero
-	Source      string                 `json:"source"`   // What triggered this todo
-	EventID     string                 `json:"event_id,omitempty"`
-	Metadata    map[string]interface{} `json:"metadata,omitempty"`
-	CreatedAt   time.Time              `json:"created_at"`
-	Attempts    int                    `json:"attempts,omitempty"` // Failed processing attempts
-	index       int                    // Used by heap
+	ID               string                 `json:"id"`
+	Type             string                 `json:"type"` // "query", "investigate", "action"
+	Description      string                 `json:"description"`
+	Priority         int                    `json:"priority"` // Lower = more important (1 = highest priority)
+	Depth            int                    `json:"depth"`    // Link-expansion depth; seed events start at zero
+	Source           string                 `json:"source"`   // What triggered this todo
+	EventID          string                 `json:"event_id,omitempty"`
+	SeedEventID      string                 `json:"seed_event_id,omitempty"`      // Root high-score pivot for this branch
+	ParentEventID    string                 `json:"parent_event_id,omitempty"`    // Exact event that discovered this item
+	Relationship     string                 `json:"relationship,omitempty"`       // Why the child may be related to its parent/seed
+	CandidateFamily  string                 `json:"candidate_family,omitempty"`   // Independent score-shadow behavior/artifact budget
+	RelationType     string                 `json:"relation_type,omitempty"`      // Engine-verified structured relationship class
+	EvidenceEventIDs []string               `json:"evidence_event_ids,omitempty"` // Exact evidence rows supporting the relationship
+	Metadata         map[string]interface{} `json:"metadata,omitempty"`
+	CreatedAt        time.Time              `json:"created_at"`
+	Attempts         int                    `json:"attempts,omitempty"` // Failed processing attempts
+	index            int                    // Used by heap
 }
 
 // PromoteQueuedEvent raises an already queued investigation to a more urgent
 // priority. This lets an event first seen as a deferred duplicate become a real
 // pivot when later context or an LLM next step identifies that exact event.
 func (s *InvestigationState) PromoteQueuedEvent(eventID string, priority, depth int, source string) bool {
+	return s.PromoteQueuedEventWithLineage(eventID, priority, depth, source, "", "", "")
+}
+
+// PromoteQueuedEventWithLineage raises an existing event todo while preserving
+// the seed branch and relationship that made it relevant.
+func (s *InvestigationState) PromoteQueuedEventWithLineage(eventID string, priority, depth int, source, seedEventID, parentEventID, relationship string) bool {
+	return s.PromoteQueuedEventWithProof(eventID, priority, depth, source, seedEventID, parentEventID, relationship, "", "", nil)
+}
+
+// PromoteQueuedEventWithProof promotes an existing event while replacing its
+// lineage with a stronger engine-owned, structured proof. Model prose is never
+// allowed to populate RelationType or EvidenceEventIDs.
+func (s *InvestigationState) PromoteQueuedEventWithProof(
+	eventID string,
+	priority, depth int,
+	source, seedEventID, parentEventID, relationship, candidateFamily, relationType string,
+	evidenceEventIDs []string,
+) bool {
 	if eventID == "" {
 		return false
 	}
@@ -74,12 +100,48 @@ func (s *InvestigationState) PromoteQueuedEvent(eventID string, priority, depth 
 		if source != "" {
 			item.Source = source
 		}
+		if seedEventID != "" {
+			item.SeedEventID = seedEventID
+		}
+		if parentEventID != "" {
+			item.ParentEventID = parentEventID
+		}
+		if relationship != "" {
+			item.Relationship = relationship
+		}
+		if candidateFamily != "" {
+			item.CandidateFamily = candidateFamily
+		}
+		if relationType != "" {
+			item.RelationType = relationType
+		}
+		if len(evidenceEventIDs) > 0 {
+			item.EvidenceEventIDs = append([]string(nil), evidenceEventIDs...)
+		}
 		if changed {
 			heap.Fix(s.todoQueue, i)
 		}
 		return true
 	}
 	return false
+}
+
+// GetQueuedEvent returns a copy of an investigation todo already waiting for
+// the event. Callers use the copy to compare branch ownership before changing
+// priority or lineage.
+func (s *InvestigationState) GetQueuedEvent(eventID string) *TodoItem {
+	if eventID == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, item := range s.todoQueue.items {
+		if item.EventID == eventID && (item.Type == "investigate" || item.Type == "event") {
+			copy := *item
+			return &copy
+		}
+	}
+	return nil
 }
 
 // ExecutionStats tracks statistics during execution
@@ -118,8 +180,38 @@ func NewInvestigationState(runID, scenarioID, mission string, goals []Goal) *Inv
 		ProcessedEvents: make(map[string]bool),
 		QueuedEvents:    make(map[string]bool),
 		failedEvents:    make(map[string]bool),
+		rootSeedEvents:  make(map[string]struct{}),
 		StartedAt:       time.Now(),
 	}
+}
+
+// RegisterScoreShadowRootSeed records an exact event selected by the engine's
+// initial high-score harvest. A todo cannot make itself a trusted root merely
+// by copying its event ID into SeedEventID.
+func (s *InvestigationState) RegisterScoreShadowRootSeed(eventID string) {
+	eventID = strings.ToLower(strings.TrimSpace(eventID))
+	if eventID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rootSeedEvents == nil {
+		s.rootSeedEvents = make(map[string]struct{})
+	}
+	s.rootSeedEvents[eventID] = struct{}{}
+}
+
+// IsScoreShadowRootSeedRegistered reports whether the engine admitted the
+// exact event ID as an initial high-score root in this investigation run.
+func (s *InvestigationState) IsScoreShadowRootSeedRegistered(eventID string) bool {
+	eventID = strings.ToLower(strings.TrimSpace(eventID))
+	if eventID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, registered := s.rootSeedEvents[eventID]
+	return registered
 }
 
 // AddTodo adds an item to the investigation queue.

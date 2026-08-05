@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,13 @@ type TypeHandler interface {
 
 	// ExtractEntity returns the primary entity (path, name, PID, etc.)
 	ExtractEntity(obj json.RawMessage) string
+}
+
+// ReferenceAwareTypeHandler can use audit-trail origin references when a
+// timestamp syntax is only meaningful for a particular source file. This is
+// optional so existing handlers and callers keep the compact TypeHandler API.
+type ReferenceAwareTypeHandler interface {
+	ExtractTimestampsWithReferences(obj json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate
 }
 
 // Registry holds type handlers indexed by object.type
@@ -673,7 +681,29 @@ func (h *RegistryHandler) ExtractEntity(obj json.RawMessage) string {
 type EventlogHandler struct{}
 
 func (h *EventlogHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
+	candidates := extractTimestampsFromMap(timestamps, "timestamps")
+
+	// The provider-native timestamp is the canonical occurrence time for a
+	// Windows event. Some audit-trail producers also add a locally-normalized
+	// envelope value; emitting both would duplicate the event and place one copy
+	// at the wrong instant. The raw record still preserves both values for clock
+	// discrepancy analysis.
+	if native := firstScalarField(obj, "entry.TimeCreated_SystemTime"); native != "" {
+		if parsed, ok := parseTimestamp(native); ok {
+			for _, candidate := range candidates {
+				if candidate.Value.Equal(parsed) {
+					return candidates
+				}
+			}
+			return []timeline.TimestampCandidate{{
+				TimeKind: "EVENT_TIME_NATIVE",
+				Value:    parsed,
+				Source:   "object.entry.TimeCreated_SystemTime",
+			}}
+		}
+	}
+
+	return candidates
 }
 
 func (h *EventlogHandler) ExtractTitle(obj json.RawMessage) string {
@@ -706,19 +736,107 @@ func (h *EventlogHandler) ExtractEntity(obj json.RawMessage) string {
 // LogLineHandler handles "log line" objects
 type LogLineHandler struct{}
 
+var (
+	// Apache's common/combined log timestamp is enclosed in square brackets and
+	// followed by a quoted HTTP request. Requiring both parts avoids interpreting
+	// arbitrary dates embedded in IOC feeds or application messages as event time.
+	apacheAccessLogTimestamp = regexp.MustCompile(`\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]\s+"[A-Z]+\s`)
+	// AnyDesk trace records use a fixed, level-prefixed timestamp at the start of
+	// each line. AnyDesk writes this timestamp in UTC even though it omits a zone.
+	anyDeskTraceTimestamp = regexp.MustCompile(`^\s*(?:trace|debug|info|warning|error|fatal)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3,9})(?:\s|$)`)
+)
+
 func (h *LogLineHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+	return h.extractTimestamps(obj, timestamps, nil)
+}
+
+// ExtractTimestampsWithReferences gates source-specific timestamp grammars on
+// the file that produced the line. A generic application log that happens to
+// resemble an AnyDesk or Apache line must remain untimed.
+func (h *LogLineHandler) ExtractTimestampsWithReferences(obj json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
+	return h.extractTimestamps(obj, timestamps, references)
+}
+
+func (h *LogLineHandler) extractTimestamps(obj json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
 	candidates := extractTimestampsFromMap(timestamps, "timestamps")
+	if len(candidates) > 0 {
+		return candidates
+	}
+
 	// Also check object.time
 	if t := getStringField(obj, "time"); t != "" {
 		if parsed, ok := parseTimestamp(t); ok {
-			candidates = append(candidates, timeline.TimestampCandidate{
+			return []timeline.TimestampCandidate{{
 				TimeKind: "LOG_TIME",
 				Value:    parsed,
 				Source:   "object.time",
-			})
+			}}
 		}
 	}
-	return candidates
+
+	line := getStringField(obj, "line")
+	source := identifyLogSource(references)
+	if source == "apache_access" {
+		match := apacheAccessLogTimestamp.FindStringSubmatch(line)
+		if len(match) != 2 {
+			return nil
+		}
+		if parsed, err := time.Parse("02/Jan/2006:15:04:05 -0700", match[1]); err == nil {
+			return []timeline.TimestampCandidate{{
+				TimeKind: "LOG_TIME_APACHE",
+				Value:    parsed,
+				Source:   "object.line.apache_access",
+			}}
+		}
+	}
+
+	if source == "anydesk_trace" {
+		match := anyDeskTraceTimestamp.FindStringSubmatch(line)
+		if len(match) != 2 {
+			return nil
+		}
+		if parsed, err := parseFractionalTimestampInLocation(match[1], time.UTC); err == nil {
+			return []timeline.TimestampCandidate{{
+				TimeKind: "LOG_TIME_ANYDESK",
+				Value:    parsed,
+				Source:   "object.line.anydesk_trace_utc",
+			}}
+		}
+	}
+
+	return nil
+}
+
+func identifyLogSource(references json.RawMessage) string {
+	if len(references) == 0 || string(references) == "null" {
+		return ""
+	}
+	var values []struct {
+		TargetID     string `json:"target_id"`
+		RelationName string `json:"relation_name"`
+	}
+	if err := json.Unmarshal(references, &values); err != nil {
+		return ""
+	}
+	for _, reference := range values {
+		if !strings.EqualFold(strings.TrimSpace(reference.RelationName), "origin") {
+			continue
+		}
+		target := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(reference.TargetID), `\`, "/"))
+		switch {
+		case strings.Contains(target, "/apache/logs/") && (strings.HasSuffix(target, "/access.log") || strings.HasSuffix(target, "/access_log")):
+			return "apache_access"
+		case strings.Contains(target, "/anydesk/") && strings.HasSuffix(target, "/ad.trace"):
+			return "anydesk_trace"
+		}
+	}
+	return ""
+}
+
+func parseFractionalTimestampInLocation(value string, location *time.Location) (time.Time, error) {
+	// Go accepts a fractional-second component after seconds even when the layout
+	// omits one, which covers the millisecond and higher-resolution AnyDesk forms.
+	return time.ParseInLocation("2006-01-02 15:04:05", value, location)
 }
 
 func (h *LogLineHandler) ExtractTitle(obj json.RawMessage) string {

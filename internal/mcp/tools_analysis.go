@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -34,6 +36,15 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60)")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
 	), h.handleFindRelatedEvents)
+
+	// get_log_line_neighborhood - Correlate lines from one source file
+	h.server.AddTool(mcp.NewTool("get_log_line_neighborhood",
+		mcp.WithDescription("Get nearby timed and untimed log-line events from the same origin file, ordered by absolute object.line_index distance. Use this to reconstruct source-file context independently of timestamp availability."),
+		mcp.WithString("event_id", mcp.Required(), mcp.Description("Timed or untimed log-line event ID to use as the pivot")),
+		mcp.WithNumber("radius", mcp.Description("Maximum line-index distance on either side of the pivot (default 20, max 10000)")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
+		mcp.WithBoolean("include_pivot", mcp.Description("Include the pivot event in the returned events (default false)")),
+	), h.handleGetLogLineNeighborhood)
 
 	// summarize_time_range - Get a summary of events in a time range
 	h.server.AddTool(mcp.NewTool("summarize_time_range",
@@ -68,6 +79,129 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
 	), h.handleGetRegistryActivity)
+}
+
+const (
+	defaultLogLineRadius = 20
+	maxLogLineRadius     = 10000
+)
+
+type logLineNeighborhoodEventResponse struct {
+	EventResponse
+	LineIndex       int64    `json:"line_index"`
+	Line            string   `json:"line"`
+	LineOffset      int64    `json:"line_offset"`
+	LineDistance    int64    `json:"line_distance"`
+	Direction       string   `json:"direction"`
+	SharedOriginIDs []string `json:"shared_origin_ids"`
+	MatchTypes      []string `json:"match_types"`
+	RawObject       string   `json:"raw_object,omitempty"`
+	RawReasons      string   `json:"raw_reasons,omitempty"`
+	RawReferences   string   `json:"raw_references,omitempty"`
+}
+
+type logLineNeighborhoodPivotResponse struct {
+	EventResponse
+	LineIndex     int64    `json:"line_index"`
+	Line          string   `json:"line"`
+	OriginIDs     []string `json:"origin_ids"`
+	RawObject     string   `json:"raw_object,omitempty"`
+	RawReasons    string   `json:"raw_reasons,omitempty"`
+	RawReferences string   `json:"raw_references,omitempty"`
+}
+
+// handleGetLogLineNeighborhood handles the get_log_line_neighborhood tool.
+func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	eventID := strings.TrimSpace(mcp.ParseString(request, "event_id", ""))
+	if eventID == "" {
+		return toolError("event_id is required"), nil
+	}
+	radius := mcp.ParseInt(request, "radius", defaultLogLineRadius)
+	if radius < 0 {
+		return toolError("radius must be zero or greater"), nil
+	}
+	if radius > maxLogLineRadius {
+		radius = maxLogLineRadius
+	}
+	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	includePivot := mcp.ParseBoolean(request, "include_pivot", false)
+
+	result, err := h.query.GetLogLineNeighborhood(eventID, radius, limit, includePivot)
+	if err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
+		case errors.Is(err, storage.ErrLogLinePivotNotLogLine):
+			return toolError("Event is not a log-line pivot", map[string]interface{}{"event_id": eventID}), nil
+		case errors.Is(err, storage.ErrLogLinePivotMissingLineIndex):
+			return toolError("Event has no valid object.line_index", map[string]interface{}{"event_id": eventID}), nil
+		case errors.Is(err, storage.ErrLogLinePivotMissingOrigin):
+			return toolError("Event has no origin reference", map[string]interface{}{"event_id": eventID}), nil
+		default:
+			return toolError("Failed to get log-line neighborhood", map[string]interface{}{"event_id": eventID, "details": err.Error()}), nil
+		}
+	}
+
+	pivot := result.Pivot
+	h.enrichWithAnnotations(&pivot)
+	events := make([]logLineNeighborhoodEventResponse, 0, len(result.Neighbors))
+	for _, neighbor := range result.Neighbors {
+		event := neighbor.Event
+		h.enrichWithAnnotations(&event)
+		events = append(events, logLineNeighborhoodEventResponse{
+			EventResponse:   toEventResponse(&event),
+			LineIndex:       neighbor.LineIndex,
+			Line:            neighbor.Line,
+			LineOffset:      neighbor.LineOffset,
+			LineDistance:    neighbor.LineDistance,
+			Direction:       logLineDirection(neighbor.Event.EventID == eventID, neighbor.LineOffset),
+			SharedOriginIDs: neighbor.SharedOriginIDs,
+			MatchTypes:      logLineMatchTypes(neighbor.Event.EventID == eventID),
+			RawObject:       neighbor.Event.RawObject,
+			RawReasons:      neighbor.Event.RawReasons,
+			RawReferences:   neighbor.Event.RawReferences,
+		})
+	}
+
+	return toolResult(map[string]interface{}{
+		"pivot": logLineNeighborhoodPivotResponse{
+			EventResponse: toEventResponse(&pivot),
+			LineIndex:     result.PivotLineIndex,
+			Line:          result.PivotLine,
+			OriginIDs:     result.OriginIDs,
+			RawObject:     result.Pivot.RawObject,
+			RawReasons:    result.Pivot.RawReasons,
+			RawReferences: result.Pivot.RawReferences,
+		},
+		"events":        events,
+		"count":         len(events),
+		"total":         result.Total,
+		"has_more":      result.HasMore,
+		"radius":        result.Radius,
+		"include_pivot": result.IncludesPivot,
+		"ordering":      "line_distance,line_index,event_id",
+	}), nil
+}
+
+func logLineDirection(isPivot bool, lineOffset int64) string {
+	if isPivot {
+		return "pivot"
+	}
+	switch {
+	case lineOffset < 0:
+		return "before"
+	case lineOffset > 0:
+		return "after"
+	default:
+		return "same_line"
+	}
+}
+
+func logLineMatchTypes(isPivot bool) []string {
+	if isPivot {
+		return []string{"pivot", "shared_origin_reference", "line_index_proximity"}
+	}
+	return []string{"shared_origin_reference", "line_index_proximity"}
 }
 
 func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {

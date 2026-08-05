@@ -1,0 +1,177 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/status"
+	"github.com/NextronSystems/thor-lens/internal/storage"
+)
+
+func TestAgentServiceReturnsPersistedThinkingAfterCompletion(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.CreateRunWithScenarioID("run-complete", "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatalf("CreateRunWithScenarioID() error = %v", err)
+	}
+	if err := store.SaveInvestigationTrace("run-complete", []status.InvestigationTraceEntry{
+		{
+			Timestamp: time.Date(2026, time.August, 5, 11, 0, 0, 0, time.UTC),
+			Phase:     "querying",
+			Kind:      "query",
+			Summary:   "Executing query",
+			Query:     "score_min=60",
+		},
+	}); err != nil {
+		t.Fatalf("SaveInvestigationTrace() error = %v", err)
+	}
+	if err := store.UpdateRunStatus("run-complete", "completed", ""); err != nil {
+		t.Fatalf("UpdateRunStatus() error = %v", err)
+	}
+
+	service := &AgentService{statusStore: store, workers: make(map[string]*AgentWorker)}
+	entries, err := service.GetThinkingLog("run-complete", 50)
+	if err != nil {
+		t.Fatalf("GetThinkingLog() error = %v", err)
+	}
+	if len(entries) != 1 || entries[0]["kind"] != "query" || entries[0]["query"] != "score_min=60" {
+		t.Fatalf("persisted thinking entries = %#v", entries)
+	}
+}
+
+func TestAgentRunAPIsExposeLLMTelemetry(t *testing.T) {
+	statusStore, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = statusStore.Close() })
+	const runID = "run-telemetry"
+	if err := statusStore.CreateRunWithScenarioID(runID, "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := statusStore.UpdateRunLLM(runID, "openrouter", "provider/resolved-model"); err != nil {
+		t.Fatal(err)
+	}
+	wantStats := status.AgentStats{
+		LLMCalls:     3,
+		HTTPRequests: 5,
+		InputTokens:  1200,
+		OutputTokens: 300,
+		TotalTokens:  1500,
+	}
+	if err := statusStore.UpdateStats(runID, wantStats); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := &APIHandler{agentService: &AgentService{
+		statusStore: statusStore,
+		workers:     make(map[string]*AgentWorker),
+	}}
+
+	runRequest := httptest.NewRequest(http.MethodGet, "/api/agents/runs/"+runID, nil)
+	runRequest.SetPathValue("run_id", runID)
+	runResponse := httptest.NewRecorder()
+	handler.HandleGetAgentRun(runResponse, runRequest)
+	if runResponse.Code != http.StatusOK {
+		t.Fatalf("run status = %d body=%s", runResponse.Code, runResponse.Body.String())
+	}
+	var runPayload struct {
+		LLMProvider string            `json:"llm_provider"`
+		LLMModel    string            `json:"llm_model"`
+		Stats       status.AgentStats `json:"stats"`
+	}
+	if err := json.Unmarshal(runResponse.Body.Bytes(), &runPayload); err != nil {
+		t.Fatalf("decode run response: %v", err)
+	}
+	if runPayload.LLMProvider != "openrouter" || runPayload.LLMModel != "provider/resolved-model" ||
+		runPayload.Stats.HTTPRequests != wantStats.HTTPRequests || runPayload.Stats.TotalTokens != wantStats.TotalTokens {
+		t.Fatalf("run payload = %#v", runPayload)
+	}
+
+	statsRequest := httptest.NewRequest(http.MethodGet, "/api/agents/runs/"+runID+"/stats", nil)
+	statsRequest.SetPathValue("run_id", runID)
+	statsResponse := httptest.NewRecorder()
+	handler.HandleGetAgentRunStats(statsResponse, statsRequest)
+	if statsResponse.Code != http.StatusOK {
+		t.Fatalf("stats status = %d body=%s", statsResponse.Code, statsResponse.Body.String())
+	}
+	var statsPayload status.AgentStats
+	if err := json.Unmarshal(statsResponse.Body.Bytes(), &statsPayload); err != nil {
+		t.Fatalf("decode stats response: %v", err)
+	}
+	if statsPayload.HTTPRequests != wantStats.HTTPRequests || statsPayload.InputTokens != wantStats.InputTokens ||
+		statsPayload.OutputTokens != wantStats.OutputTokens || statsPayload.TotalTokens != wantStats.TotalTokens {
+		t.Fatalf("stats payload = %#v", statsPayload)
+	}
+}
+
+func TestHandleGetAgentRunAnnotationsFiltersByRunAndType(t *testing.T) {
+	caseDir := t.TempDir()
+	statusStore, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = statusStore.Close() })
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+
+	if err := statusStore.CreateRunWithScenarioID("run-1", "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := statusStore.CreateRunWithScenarioID("run-2", "scenario-2", "Scenario 2", "scenario-2.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := annotations.AddTagWithProvenance("event-1", "correlated", storage.AnnotationProvenance{
+		RunID: "run-1", ScenarioID: "scenario-1", SeedEventID: "seed-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := annotations.AddCommentWithProvenance("event-1", "comment", storage.AnnotationProvenance{
+		RunID: "run-1", ScenarioID: "scenario-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := annotations.AddTagWithProvenance("event-2", "other", storage.AnnotationProvenance{
+		RunID: "run-2", ScenarioID: "scenario-2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := &APIHandler{
+		annotations: annotations,
+		agentService: &AgentService{
+			statusStore: statusStore,
+			workers:     make(map[string]*AgentWorker),
+		},
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/agents/runs/run-1/annotations?type=tag", nil)
+	request.SetPathValue("run_id", "run-1")
+	response := httptest.NewRecorder()
+	handler.HandleGetAgentRunAnnotations(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		RunID       string                               `json:"run_id"`
+		Annotations []storage.AnnotationProvenanceRecord `json:"annotations"`
+		Count       int                                  `json:"count"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.RunID != "run-1" || payload.Count != 1 || len(payload.Annotations) != 1 {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if payload.Annotations[0].AnnotationType != "tag" || payload.Annotations[0].Provenance.SeedEventID != "seed-1" {
+		t.Fatalf("annotation = %#v", payload.Annotations[0])
+	}
+}

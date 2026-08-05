@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -173,6 +174,64 @@ func TestAnnotationEventIDsByCategory(t *testing.T) {
 	}
 }
 
+func TestIdenticalHumanAndAgentTagsCoexistAndDeleteIndependently(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const (
+		eventID = "event-1"
+		tagName = "correlated"
+	)
+	if err := store.AddTag(eventID, tagName, AnnotationCategoryHuman); err != nil {
+		t.Fatalf("AddTag(human) error = %v", err)
+	}
+	if err := store.AddTagWithProvenance(eventID, tagName, AnnotationProvenance{
+		RunID: "run-1", ScenarioID: "score-shadow", SeedEventID: "seed-1",
+	}); err != nil {
+		t.Fatalf("AddTagWithProvenance(agent) error = %v", err)
+	}
+
+	tags, err := store.GetTags(eventID)
+	if err != nil {
+		t.Fatalf("GetTags() error = %v", err)
+	}
+	if len(tags) != 2 {
+		t.Fatalf("tags = %#v, want identical human and agent rows", tags)
+	}
+	byCategory := make(map[string]Tag, len(tags))
+	for _, tag := range tags {
+		byCategory[tag.Category] = tag
+	}
+	if byCategory[AnnotationCategoryHuman].Provenance != nil {
+		t.Fatalf("human tag provenance = %#v, want nil", byCategory[AnnotationCategoryHuman].Provenance)
+	}
+	if provenance := byCategory[AnnotationCategoryAgent].Provenance; provenance == nil || provenance.RunID != "run-1" {
+		t.Fatalf("agent tag provenance = %#v, want run-1", provenance)
+	}
+	names, err := store.GetTagNames(eventID)
+	if err != nil || len(names) != 1 || names[0] != tagName {
+		t.Fatalf("legacy tag names = %#v, err = %v; want one deduplicated name", names, err)
+	}
+
+	if err := store.DeleteTagWithCategory(eventID, tagName, AnnotationCategoryAgent); err != nil {
+		t.Fatalf("DeleteTagWithCategory(agent) error = %v", err)
+	}
+	tags, err = store.GetTags(eventID)
+	if err != nil || len(tags) != 1 || tags[0].Category != AnnotationCategoryHuman {
+		t.Fatalf("tags after agent delete = %#v, err = %v; want human tag", tags, err)
+	}
+	if err := store.DeleteTag(eventID, tagName); err != nil {
+		t.Fatalf("DeleteTag(human) error = %v", err)
+	}
+	tags, err = store.GetTags(eventID)
+	if err != nil || len(tags) != 0 {
+		t.Fatalf("tags after human delete = %#v, err = %v; want none", tags, err)
+	}
+}
+
 func TestAnnotationCategoryMigrationPreservesLegacyData(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite3", filepath.Join(dir, "annotations.sqlite"))
@@ -222,6 +281,13 @@ func TestAnnotationCategoryMigrationPreservesLegacyData(t *testing.T) {
 	if len(annotations.Tags) != 1 || annotations.Tags[0].Category != AnnotationCategoryHuman {
 		t.Fatalf("migrated tags = %#v", annotations.Tags)
 	}
+	if err := store.AddTag("legacy-event", "reviewed", AnnotationCategoryAgent); err != nil {
+		t.Fatalf("add same agent tag after migration: %v", err)
+	}
+	migratedTags, err := store.GetTags("legacy-event")
+	if err != nil || len(migratedTags) != 2 {
+		t.Fatalf("same-text tags after migration = %#v, err = %v; want both categories", migratedTags, err)
+	}
 	if len(annotations.BookmarkCategories) != 2 {
 		t.Fatalf("migrated bookmark categories = %#v", annotations.BookmarkCategories)
 	}
@@ -243,5 +309,432 @@ func TestSelectionForeignKeysAreEnforced(t *testing.T) {
 
 	if err := store.AddToSelection(999, "event-1"); err == nil {
 		t.Fatal("AddToSelection() accepted a missing selection")
+	}
+}
+
+func TestAgentAnnotationProvenancePersistsAcrossRuns(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	first := AnnotationProvenance{
+		RunID:        "run-1",
+		ScenarioID:   "score-shadow",
+		SeedEventID:  "seed-60",
+		Relationship: "same-process-chain",
+		Reason:       "Child process of the high-score seed",
+		Metadata:     map[string]any{"score": float64(0)},
+	}
+	second := AnnotationProvenance{
+		RunID:        "run-2",
+		ScenarioID:   "persistence-sweep",
+		SeedEventID:  "seed-81",
+		Relationship: "same-path",
+		Reason:       "Shares the web-shell directory",
+	}
+
+	if err := store.AddTagWithProvenance("event-1", "correlated", first); err != nil {
+		t.Fatalf("AddTagWithProvenance(first) error = %v", err)
+	}
+	if err := store.AddTagWithProvenance("event-1", "correlated", second); err != nil {
+		t.Fatalf("AddTagWithProvenance(second) error = %v", err)
+	}
+	if err := store.AddCommentWithProvenance("event-1", "Correlated evidence", first); err != nil {
+		t.Fatalf("AddCommentWithProvenance() error = %v", err)
+	}
+	if err := store.SetBookmarkWithProvenance("event-1", "Score shadow", first); err != nil {
+		t.Fatalf("SetBookmarkWithProvenance() error = %v", err)
+	}
+	if err := store.AddTag("event-human", "reviewed", AnnotationCategoryHuman); err != nil {
+		t.Fatalf("AddTag(human) error = %v", err)
+	}
+
+	tags, err := store.GetTags("event-1")
+	if err != nil {
+		t.Fatalf("GetTags() error = %v", err)
+	}
+	if len(tags) != 1 || tags[0].Provenance == nil || tags[0].Provenance.RunID != "run-2" {
+		t.Fatalf("latest tag provenance = %#v, want run-2", tags)
+	}
+	humanTags, err := store.GetTags("event-human")
+	if err != nil || len(humanTags) != 1 || humanTags[0].Provenance != nil {
+		t.Fatalf("human tags = %#v, err = %v", humanTags, err)
+	}
+
+	comments, err := store.GetComments("event-1")
+	if err != nil {
+		t.Fatalf("GetComments() error = %v", err)
+	}
+	if len(comments) != 1 || comments[0].Provenance == nil || comments[0].Provenance.Reason != first.Reason {
+		t.Fatalf("comment provenance = %#v", comments)
+	}
+	bookmarks, err := store.GetBookmarks("event-1")
+	if err != nil {
+		t.Fatalf("GetBookmarks() error = %v", err)
+	}
+	if len(bookmarks) != 1 || bookmarks[0].Provenance == nil || bookmarks[0].Provenance.SeedEventID != "seed-60" {
+		t.Fatalf("bookmark provenance = %#v", bookmarks)
+	}
+
+	all, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{EventID: "event-1"})
+	if err != nil {
+		t.Fatalf("GetAnnotationProvenance(event) error = %v", err)
+	}
+	if len(all) != 4 {
+		t.Fatalf("provenance records = %#v, want 4", all)
+	}
+	runOne, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{RunID: "run-1"})
+	if err != nil {
+		t.Fatalf("GetAnnotationProvenance(run) error = %v", err)
+	}
+	if len(runOne) != 3 {
+		t.Fatalf("run-1 provenance records = %#v, want 3", runOne)
+	}
+	if runOne[0].Provenance.Metadata["score"] != float64(0) {
+		t.Fatalf("metadata = %#v", runOne[0].Provenance.Metadata)
+	}
+}
+
+func TestBookmarkProvenanceMatchesCurrentLabelAndCategory(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	provenance := AnnotationProvenance{
+		RunID: "run-1", ScenarioID: "score-shadow", SeedEventID: "seed-1",
+	}
+	if err := store.SetBookmarkWithProvenance("event-1", "old label", provenance); err != nil {
+		t.Fatalf("SetBookmarkWithProvenance() error = %v", err)
+	}
+	if err := store.SetBookmarkWithCategory("event-1", "new label", AnnotationCategoryAgent); err != nil {
+		t.Fatalf("SetBookmarkWithCategory() error = %v", err)
+	}
+	if err := store.SetBookmark("event-1", "old label"); err != nil {
+		t.Fatalf("SetBookmark(human) error = %v", err)
+	}
+
+	bookmarks, err := store.GetBookmarks("event-1")
+	if err != nil {
+		t.Fatalf("GetBookmarks() error = %v", err)
+	}
+	if len(bookmarks) != 2 {
+		t.Fatalf("bookmarks = %#v, want human and agent rows", bookmarks)
+	}
+	for _, bookmark := range bookmarks {
+		if bookmark.Provenance != nil {
+			t.Fatalf("bookmark %s/%q inherited stale provenance %#v", bookmark.Category, bookmark.Label, bookmark.Provenance)
+		}
+	}
+
+	second := AnnotationProvenance{
+		RunID: "run-2", ScenarioID: "score-shadow", SeedEventID: "seed-2",
+	}
+	if err := store.SetBookmarkWithProvenance("event-1", "new label", second); err != nil {
+		t.Fatalf("SetBookmarkWithProvenance(second) error = %v", err)
+	}
+	bookmarks, err = store.GetBookmarks("event-1")
+	if err != nil {
+		t.Fatalf("GetBookmarks(second) error = %v", err)
+	}
+	for _, bookmark := range bookmarks {
+		if bookmark.Category == AnnotationCategoryAgent {
+			if bookmark.Provenance == nil || bookmark.Provenance.RunID != "run-2" {
+				t.Fatalf("agent bookmark provenance = %#v, want matching run-2 label", bookmark.Provenance)
+			}
+		} else if bookmark.Provenance != nil {
+			t.Fatalf("human bookmark provenance = %#v, want nil", bookmark.Provenance)
+		}
+	}
+}
+
+func TestAgentAnnotationProvenanceRequiresRunAndScenario(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if err := store.AddTagWithProvenance("event-1", "invalid", AnnotationProvenance{ScenarioID: "scenario"}); err == nil {
+		t.Fatal("AddTagWithProvenance() accepted missing run_id")
+	}
+	if err := store.AddCommentWithProvenance("event-1", "invalid", AnnotationProvenance{RunID: "run"}); err == nil {
+		t.Fatal("AddCommentWithProvenance() accepted missing scenario_id")
+	}
+	tags, err := store.GetTags("event-1")
+	if err != nil || len(tags) != 0 {
+		t.Fatalf("invalid annotation wrote data: tags=%#v err=%v", tags, err)
+	}
+}
+
+func TestApplyAgentAnnotationBundleIsAtomicAndRoundTripsStructuredProvenance(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	provenance := validScoreShadowBundleProvenance("child-event", "seed-event", "seed-event")
+	provenance.EvidenceEventIDs = append(provenance.EvidenceEventIDs, "child-event")
+	provenance.Metadata = map[string]any{"custom": "preserved"}
+	if err := store.ApplyAgentAnnotationBundle(
+		"child-event",
+		[]string{" correlated ", "needs-review", "correlated"},
+		" factual relationship comment ",
+		true,
+		"Score shadow",
+		provenance,
+	); err != nil {
+		t.Fatalf("ApplyAgentAnnotationBundle() error = %v", err)
+	}
+
+	tags, err := store.GetTags("child-event")
+	if err != nil || len(tags) != 2 {
+		t.Fatalf("tags = %#v, err = %v; want two deduplicated tags", tags, err)
+	}
+	comments, err := store.GetComments("child-event")
+	if err != nil || len(comments) != 1 || comments[0].Comment != "factual relationship comment" {
+		t.Fatalf("comments = %#v, err = %v", comments, err)
+	}
+	bookmarks, err := store.GetBookmarks("child-event")
+	if err != nil || len(bookmarks) != 1 || bookmarks[0].Label != "Score shadow" {
+		t.Fatalf("bookmarks = %#v, err = %v", bookmarks, err)
+	}
+
+	records, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{EventID: "child-event"})
+	if err != nil {
+		t.Fatalf("GetAnnotationProvenance() error = %v", err)
+	}
+	if len(records) != 4 {
+		t.Fatalf("provenance records = %#v, want two tags, one comment, and one bookmark", records)
+	}
+	for _, record := range records {
+		got := record.Provenance
+		if got.ParentEventID != "seed-event" || got.RelationType != "same_source_log" ||
+			got.CandidateFamily != "apache-webshell" || got.Severity != "high" ||
+			got.Disposition != "suspicious" || got.GateVersion != AnnotationGateScoreShadowV1 {
+			t.Fatalf("structured provenance did not round trip: %#v", got)
+		}
+		if len(got.EvidenceEventIDs) != 2 || got.EvidenceEventIDs[0] != "child-event" || got.EvidenceEventIDs[1] != "seed-event" {
+			t.Fatalf("evidence IDs = %#v, want deduplicated child and seed/parent", got.EvidenceEventIDs)
+		}
+		if got.Metadata["custom"] != "preserved" || got.Metadata[provenanceMetadataGateVersion] != AnnotationGateScoreShadowV1 {
+			t.Fatalf("metadata_json = %#v, want custom and structured fields", got.Metadata)
+		}
+	}
+}
+
+func TestApplyAgentAnnotationBundleRollsBackEveryWrite(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if _, err := store.db.Exec(`
+		CREATE TRIGGER fail_bundle_comment
+		BEFORE INSERT ON comments
+		BEGIN
+			SELECT RAISE(ABORT, 'synthetic comment failure');
+		END`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+	err = store.ApplyAgentAnnotationBundle(
+		"child-event",
+		[]string{"correlated"},
+		"factual relationship comment",
+		true,
+		"Score shadow",
+		validScoreShadowBundleProvenance("child-event", "seed-event", "seed-event"),
+	)
+	if err == nil {
+		t.Fatal("ApplyAgentAnnotationBundle() succeeded despite synthetic comment failure")
+	}
+
+	tags, tagErr := store.GetTags("child-event")
+	comments, commentErr := store.GetComments("child-event")
+	bookmarks, bookmarkErr := store.GetBookmarks("child-event")
+	records, provenanceErr := store.GetAnnotationProvenance(AnnotationProvenanceFilter{EventID: "child-event"})
+	if tagErr != nil || commentErr != nil || bookmarkErr != nil || provenanceErr != nil {
+		t.Fatalf("read after rollback: tag=%v comment=%v bookmark=%v provenance=%v", tagErr, commentErr, bookmarkErr, provenanceErr)
+	}
+	if len(tags) != 0 || len(comments) != 0 || len(bookmarks) != 0 || len(records) != 0 {
+		t.Fatalf("partial bundle survived rollback: tags=%#v comments=%#v bookmarks=%#v provenance=%#v", tags, comments, bookmarks, records)
+	}
+}
+
+func TestApplyAgentAnnotationBundleRejectsIncompleteOrUnsafeInput(t *testing.T) {
+	tests := []struct {
+		name       string
+		tags       []string
+		comment    string
+		provenance func() AnnotationProvenance
+	}{
+		{name: "missing tag", comment: "comment", provenance: func() AnnotationProvenance {
+			return validScoreShadowBundleProvenance("child", "seed", "seed")
+		}},
+		{name: "missing comment", tags: []string{"correlated"}, provenance: func() AnnotationProvenance {
+			return validScoreShadowBundleProvenance("child", "seed", "seed")
+		}},
+		{name: "missing gate version", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.GateVersion = ""
+			return value
+		}},
+		{name: "missing parent", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.ParentEventID = ""
+			return value
+		}},
+		{name: "evidence omits child", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.EvidenceEventIDs = []string{"seed"}
+			return value
+		}},
+		{name: "low severity", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.Severity = "low"
+			return value
+		}},
+		{name: "routine disposition", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.Disposition = "routine"
+			return value
+		}},
+		{name: "temporal-only relation", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.RelationType = "temporal_only"
+			return value
+		}},
+		{name: "family match is not proof", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.RelationType = "family_match"
+			return value
+		}},
+		{name: "unknown relation is not proof", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.RelationType = "same_campaign_probably"
+			return value
+		}},
+		{name: "unknown disposition", tags: []string{"correlated"}, comment: "comment", provenance: func() AnnotationProvenance {
+			value := validScoreShadowBundleProvenance("child", "seed", "seed")
+			value.Disposition = "unknown"
+			return value
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store, err := NewAnnotationsStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewAnnotationsStore() error = %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			err = store.ApplyAgentAnnotationBundle("child", test.tags, test.comment, false, "", test.provenance())
+			if err == nil {
+				t.Fatal("ApplyAgentAnnotationBundle() accepted invalid input")
+			}
+			records, readErr := store.GetAnnotationProvenance(AnnotationProvenanceFilter{EventID: "child"})
+			if readErr != nil || len(records) != 0 {
+				t.Fatalf("invalid bundle wrote provenance: records=%#v err=%v", records, readErr)
+			}
+		})
+	}
+}
+
+func TestScoreShadowGateRejectsIndividualAnnotationMutations(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	provenance := validScoreShadowBundleProvenance("child", "seed", "seed")
+	mutations := []struct {
+		name string
+		run  func() error
+	}{
+		{name: "tag", run: func() error {
+			return store.AddTagWithProvenance("child", "correlated", provenance)
+		}},
+		{name: "comment", run: func() error {
+			return store.AddCommentWithProvenance("child", "relationship", provenance)
+		}},
+		{name: "bookmark", run: func() error {
+			return store.SetBookmarkWithProvenance("child", "Score shadow", provenance)
+		}},
+	}
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			if err := mutation.run(); err == nil || !strings.Contains(err.Error(), "atomic") {
+				t.Fatalf("individual %s mutation error = %v, want atomic-bundle rejection", mutation.name, err)
+			}
+		})
+	}
+
+	tags, tagErr := store.GetTags("child")
+	comments, commentErr := store.GetComments("child")
+	bookmarks, bookmarkErr := store.GetBookmarks("child")
+	records, provenanceErr := store.GetAnnotationProvenance(AnnotationProvenanceFilter{EventID: "child"})
+	if tagErr != nil || commentErr != nil || bookmarkErr != nil || provenanceErr != nil {
+		t.Fatalf("read after rejection: tag=%v comment=%v bookmark=%v provenance=%v", tagErr, commentErr, bookmarkErr, provenanceErr)
+	}
+	if len(tags) != 0 || len(comments) != 0 || len(bookmarks) != 0 || len(records) != 0 {
+		t.Fatalf("individual mutations wrote data: tags=%#v comments=%#v bookmarks=%#v provenance=%#v", tags, comments, bookmarks, records)
+	}
+}
+
+func TestStructuredProvenanceHydratesFromLegacyMetadataJSON(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	legacy := AnnotationProvenance{
+		RunID: "run-legacy", ScenarioID: "score-shadow", SeedEventID: "seed",
+		Relationship: "same source log", Reason: "legacy metadata producer",
+		Metadata: map[string]any{
+			provenanceMetadataParentEventID:    "parent",
+			provenanceMetadataRelationType:     "same_source_log",
+			provenanceMetadataEvidenceEventIDs: []any{"child", "seed", "parent"},
+			provenanceMetadataCandidateFamily:  "apache-webshell",
+			provenanceMetadataSeverity:         "medium",
+			provenanceMetadataDisposition:      "suspicious",
+			provenanceMetadataGateVersion:      AnnotationGateScoreShadowV1,
+		},
+	}
+	if err := store.AddCommentWithProvenance("child", "legacy structured metadata", legacy); err != nil {
+		t.Fatalf("AddCommentWithProvenance() error = %v", err)
+	}
+	comments, err := store.GetComments("child")
+	if err != nil || len(comments) != 1 || comments[0].Provenance == nil {
+		t.Fatalf("comments = %#v, err = %v", comments, err)
+	}
+	got := comments[0].Provenance
+	if got.ParentEventID != "parent" || got.RelationType != "same_source_log" ||
+		len(got.EvidenceEventIDs) != 3 || got.CandidateFamily != "apache-webshell" ||
+		got.Severity != "medium" || got.Disposition != "suspicious" || got.GateVersion != AnnotationGateScoreShadowV1 {
+		t.Fatalf("legacy metadata did not hydrate structured provenance: %#v", got)
+	}
+}
+
+func validScoreShadowBundleProvenance(childEventID, seedEventID, parentEventID string) AnnotationProvenance {
+	return AnnotationProvenance{
+		RunID:            "run-score-shadow",
+		ScenarioID:       "score-shadow-correlation",
+		SeedEventID:      seedEventID,
+		ParentEventID:    parentEventID,
+		Relationship:     "same Apache source log and web-shell endpoint",
+		RelationType:     "same_source_log",
+		EvidenceEventIDs: []string{childEventID, seedEventID, parentEventID},
+		CandidateFamily:  "apache-webshell",
+		Severity:         "high",
+		Disposition:      "suspicious",
+		GateVersion:      AnnotationGateScoreShadowV1,
+		Reason:           "Verified correlated activity",
 	}
 }

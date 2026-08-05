@@ -22,11 +22,13 @@ func (h *Handler) registerBookmarkTools() {
 	), h.handleGetBookmarkedEvents)
 
 	// set_bookmark - Bookmark an event
-	h.server.AddTool(mcp.NewTool("set_bookmark",
+	setBookmarkOptions := []mcp.ToolOption{
 		mcp.WithDescription("Bookmark an event for quick reference. Optionally add a label."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to bookmark")),
 		mcp.WithString("label", mcp.Description("Optional label for the bookmark")),
-	), h.handleSetBookmark)
+	}
+	setBookmarkOptions = append(setBookmarkOptions, annotationProvenanceToolOptions()...)
+	h.server.AddTool(mcp.NewTool("set_bookmark", setBookmarkOptions...), h.handleSetBookmark)
 
 	// remove_bookmark - Remove a bookmark
 	h.server.AddTool(mcp.NewTool("remove_bookmark",
@@ -113,7 +115,16 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 
 	label := mcp.ParseString(request, "label", "")
 
-	err := h.annotations.SetBookmarkWithCategory(eventID, label, storage.AnnotationCategoryAgent)
+	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
+	if provenanceError != "" {
+		return toolError(provenanceError), nil
+	}
+	var err error
+	if hasProvenance {
+		err = h.annotations.SetBookmarkWithProvenance(eventID, label, provenance)
+	} else {
+		err = h.annotations.SetBookmarkWithCategory(eventID, label, storage.AnnotationCategoryAgent)
+	}
 	if err != nil {
 		return toolError("Failed to set bookmark", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -121,7 +132,13 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 	return toolResult(map[string]interface{}{
 		"success":  true,
 		"event_id": eventID,
-		"message":  fmt.Sprintf("Event %s bookmarked", eventID),
+		"provenance": func() interface{} {
+			if hasProvenance {
+				return provenance
+			}
+			return nil
+		}(),
+		"message": fmt.Sprintf("Event %s bookmarked", eventID),
 	}), nil
 }
 

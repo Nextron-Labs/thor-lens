@@ -25,7 +25,7 @@ func NewClient(provider Provider, config ProviderConfig) (Client, error) {
 		if strings.TrimSpace(config.APIKey) == "" {
 			return nil, fmt.Errorf("OpenAI API key is required")
 		}
-		return NewOpenAIClient(config), nil
+		return newOpenAIClient(config, ProviderOpenAI), nil
 	case ProviderAnthropic:
 		if strings.TrimSpace(config.APIKey) == "" {
 			return nil, fmt.Errorf("Anthropic API key is required")
@@ -42,7 +42,7 @@ func NewClient(provider Provider, config ProviderConfig) (Client, error) {
 		if strings.TrimSpace(config.Model) == "" {
 			config.Model = agentconfig.DefaultOpenRouterModel
 		}
-		return NewOpenAIClient(config), nil
+		return newOpenAIClient(config, ProviderOpenRouter), nil
 	case ProviderOllama:
 		baseURL := strings.TrimRight(config.BaseURL, "/")
 		if isOllamaCloudConfig(config, baseURL) {
@@ -69,7 +69,7 @@ func NewClient(provider Provider, config ProviderConfig) (Client, error) {
 		if strings.TrimSpace(config.Model) == "" {
 			config.Model = agentconfig.DefaultOllamaModel
 		}
-		return NewOpenAIClient(config), nil
+		return newOpenAIClient(config, ProviderOllama), nil
 	case ProviderGemini:
 		return nil, fmt.Errorf("LLM provider %q is not implemented", provider)
 	default:
