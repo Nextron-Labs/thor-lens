@@ -170,7 +170,7 @@ export function useAppState() {
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [sortMode, setSortMode] = useLocalStorage<EventSortMode>({
     key: 'thor-lens:event-sort:v1',
-    defaultValue: 'time-asc',
+    defaultValue: 'time-desc',
   });
   const [debouncedSearch] = useDebouncedValue(filters.search, 300);
   const [bucketSizeOverride, setBucketSizeOverride] = useState<BucketSizeOption>('auto');

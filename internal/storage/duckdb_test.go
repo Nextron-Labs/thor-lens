@@ -71,7 +71,7 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	}
 }
 
-func TestGetEventsScoreSortKeepsUnscoredEvidenceLast(t *testing.T) {
+func TestGetEventsScoreSortIncludesUnscoredEvidenceAtLowEnd(t *testing.T) {
 	caseDir := t.TempDir()
 	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
 	if err != nil {
@@ -110,7 +110,7 @@ func TestGetEventsScoreSortKeepsUnscoredEvidenceLast(t *testing.T) {
 		descending bool
 		want       []float64
 	}{
-		{name: "lowest scored first", want: []float64{10, 20, 0}},
+		{name: "lowest scored first", want: []float64{0, 10, 20}},
 		{name: "highest scored first", descending: true, want: []float64{20, 10, 0}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

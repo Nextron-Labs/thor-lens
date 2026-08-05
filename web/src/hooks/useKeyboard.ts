@@ -74,6 +74,12 @@ export function useKeyboard(
     if (!enabled) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Leave browser and operating-system shortcuts such as Command/Ctrl+C
+      // untouched. The shortcuts below are intentionally single-key actions.
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+
       // Don't handle if we're in an input
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {

@@ -484,7 +484,7 @@ function TableHeader({
           <Select
             aria-label="Sort events"
             value={sortMode}
-            onChange={(value) => onSortModeChange((value || 'time-asc') as EventSortMode)}
+            onChange={(value) => onSortModeChange((value || 'time-desc') as EventSortMode)}
             allowDeselect={false}
             size="xs"
             w={190}

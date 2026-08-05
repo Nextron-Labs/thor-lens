@@ -847,13 +847,15 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	switch sortBy {
 	case "score":
 		direction := "ASC"
+		unscoredRank := "CASE WHEN COALESCE(score, 0) > 0 THEN 1 ELSE 0 END"
 		if f.SortDescending {
 			direction = "DESC"
+			unscoredRank = "CASE WHEN COALESCE(score, 0) > 0 THEN 0 ELSE 1 END"
 		}
-		// A zero score means that no detection score was assigned. Keep those
-		// records after scored evidence in both directions so "lowest score"
-		// remains useful instead of opening with millions of visually blank rows.
-		query += " ORDER BY CASE WHEN COALESCE(score, 0) > 0 THEN 0 ELSE 1 END, score " + direction + ", CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts, event_id"
+		// A zero score means that no detection score was assigned. Treat it as
+		// the lowest value for ascending order, but keep it after scored evidence
+		// when showing the highest scores first.
+		query += " ORDER BY " + unscoredRank + ", score " + direction + ", CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts, event_id"
 	default:
 		direction := "ASC"
 		if f.SortDescending {
