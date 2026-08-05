@@ -49,3 +49,32 @@ func TestSearchEventsRejectsInvertedScoreRange(t *testing.T) {
 		t.Fatalf("error = %#v", response)
 	}
 }
+
+func TestSearchEventsMatchesOriginSourcePath(t *testing.T) {
+	auditLines := []string{
+		`{"id":"trace-start-line","object":{"type":"log line","line_index":5,"line":"Process started. PID 3596."},"timestamps":{},"reasons":null,"references":[{"target_id":"File:C:\\Users\\wpadmin\\AppData\\Roaming\\AnyDesk\\ad.trace","relation_name":"origin","relation_type":"derived from"}]}`,
+		`{"id":"trace-line","object":{"type":"log line","line_index":14,"line":"Installation cancelled. Invalid parameters."},"timestamps":{},"reasons":null,"references":[{"target_id":"File:C:\\Users\\wpadmin\\AppData\\Roaming\\AnyDesk\\ad.trace","relation_name":"origin","relation_type":"derived from"}]}`,
+		`{"id":"other-line","object":{"type":"log line","line_index":1,"line":"unrelated"},"timestamps":{},"reasons":null,"references":[{"target_id":"File:C:\\xampp\\apache\\logs\\access.log","relation_name":"origin","relation_type":"derived from"}]}`,
+	}
+	handler := newContractHandlerFromContent(t, strings.Join(auditLines, "\n")+"\n", "")
+
+	var response struct {
+		Events []EventResponse `json:"events"`
+		Count  int             `json:"count"`
+	}
+	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+		"query":           "ad.trace",
+		"object_type":     "log line",
+		"max_score":       0,
+		"include_untimed": true,
+		"limit":           10,
+	}))
+	decodeToolResult(t, mustCall(t, result, err), &response)
+	seen := make(map[string]bool, len(response.Events))
+	for _, event := range response.Events {
+		seen[event.ObjectID] = true
+	}
+	if response.Count != 2 || len(response.Events) != 2 || !seen["trace-start-line"] || !seen["trace-line"] {
+		t.Fatalf("events = %#v, want both log lines from matching origin reference", response.Events)
+	}
+}

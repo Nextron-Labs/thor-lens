@@ -69,7 +69,7 @@ Search timeline events with comprehensive filtering.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `query` | string | No | Text search on title and entity |
+| `query` | string | No | Text search on object ID, title, entity, raw object data, and source/reference paths |
 | `from` | string | No | Start timestamp (ISO 8601) |
 | `to` | string | No | End timestamp (ISO 8601) |
 | `object_type` | string | No | Filter by object type |

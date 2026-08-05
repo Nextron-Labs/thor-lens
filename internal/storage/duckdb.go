@@ -770,12 +770,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		}
 	}
 
-	if f.Search != "" {
-		query += fmt.Sprintf(" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2, argNum+3)
-		searchPattern := containsLikePattern(f.Search)
-		args = append(args, searchPattern, searchPattern, searchPattern, searchPattern)
-		argNum += 4
-	}
+	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
 
 	// Filter by minimum score
 	if f.MinScore > 0 {
@@ -1246,12 +1241,7 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		}
 	}
 
-	if f.Search != "" {
-		query += fmt.Sprintf(" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2, argNum+3)
-		searchPattern := containsLikePattern(f.Search)
-		args = append(args, searchPattern, searchPattern, searchPattern, searchPattern)
-		argNum += 4
-	}
+	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
 
 	if f.MinScore > 0 {
 		query += fmt.Sprintf(" AND score >= $%d", argNum)
@@ -1308,6 +1298,20 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 
 func containsLikePattern(value string) string {
 	return "%" + escapeLike(value) + "%"
+}
+
+func appendSearchFilter(query string, args []interface{}, argNum int, search string) (string, []interface{}, int) {
+	if search == "" {
+		return query, args, argNum
+	}
+
+	query += fmt.Sprintf(
+		" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~' OR COALESCE(raw_references, '') ILIKE $%d ESCAPE '~')",
+		argNum, argNum+1, argNum+2, argNum+3, argNum+4,
+	)
+	searchPattern := containsLikePattern(search)
+	args = append(args, searchPattern, searchPattern, searchPattern, searchPattern, searchPattern)
+	return query, args, argNum + 5
 }
 
 func escapeLike(value string) string {
