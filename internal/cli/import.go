@@ -13,11 +13,12 @@ import (
 )
 
 var (
-	importLogPaths []string
-	importLogDir   string
-	importCase     string
-	importWorkers  int
-	importReplace  bool
+	importLogPaths    []string
+	importLogDir      string
+	importCase        string
+	importWorkers     int
+	importReplace     bool
+	importLogTimezone string
 )
 
 var importCmd = &cobra.Command{
@@ -49,6 +50,7 @@ func init() {
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
 	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, "Number of parallel workers")
 	importCmd.Flags().BoolVar(&importReplace, "replace", false, "Replace an existing case after a successful staged import")
+	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for log timestamps without an offset (IANA name or Local)")
 
 	importCmd.MarkFlagRequired("case")
 }
@@ -141,16 +143,18 @@ func runImport(cmd *cobra.Command, args []string) error {
 		Str("case", importCase).
 		Str("case_dir", caseDir).
 		Int("workers", importWorkers).
+		Str("log_timezone", importLogTimezone).
 		Msg("Starting import")
 
 	// Run the importer
 	cfg := importer.Config{
-		LogPaths:  paths,
-		CaseName:  importCase,
-		CaseDir:   caseDir,
-		EventsDir: eventsDir,
-		Workers:   importWorkers,
-		Replace:   importReplace,
+		LogPaths:    paths,
+		CaseName:    importCase,
+		CaseDir:     caseDir,
+		EventsDir:   eventsDir,
+		Workers:     importWorkers,
+		Replace:     importReplace,
+		LogTimezone: importLogTimezone,
 	}
 
 	result, err := importer.Run(cfg)
@@ -195,6 +199,10 @@ func runImport(cmd *cobra.Command, args []string) error {
 	if result.UntimedRows > 0 {
 		fmt.Printf("  Untimed rows:  %d\n", result.UntimedRows)
 	}
+	if result.ExtractedLogTimes > 0 {
+		fmt.Printf("  Extracted log times: %d\n", result.ExtractedLogTimes)
+	}
+	fmt.Printf("  Log timezone: %s\n", importLogTimezone)
 	fmt.Printf("  Diagnostics:   %d\n", result.Diagnostics)
 	if result.Diagnostics > 0 && result.ParseErrorReport != "" {
 		fmt.Printf("  Diagnostic report: %s\n", filepath.Join(caseDir, result.ParseErrorReport))

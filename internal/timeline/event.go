@@ -11,6 +11,10 @@ const (
 	// UntimedTimeKind marks records that are searchable but cannot be placed on a timeline.
 	UntimedTimeKind = "UNTIMED"
 
+	// ExtractedLogTimeKind marks occurrence times parsed from the text of a log line.
+	// It stays distinct from timestamps supplied by THOR or structured object fields.
+	ExtractedLogTimeKind = "LOG_TIME_EXTRACTED"
+
 	// UntimedTsPrecision marks the synthetic timestamp used for untimed records.
 	UntimedTsPrecision = "none"
 )
@@ -42,7 +46,7 @@ type Event struct {
 	TsPrecision string `json:"ts_precision" parquet:"ts_precision"`
 
 	// TimeKind indicates which timestamp field produced this event
-	// e.g., "CREATED", "MODIFIED", "ACCESSED", "IMAGE_CREATED", "UNTIMED"
+	// e.g., "CREATED", "MODIFIED", "LOG_TIME_EXTRACTED", "UNTIMED"
 	TimeKind string `json:"time_kind" parquet:"time_kind"`
 
 	// ObjectType is from object.type (34 possible kinds)

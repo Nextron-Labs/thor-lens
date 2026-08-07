@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -47,6 +48,76 @@ func TestRunRejectsInvalidWorkerCount(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "workers must be at least 1") {
 		t.Fatalf("Run() error = %v, want worker validation error", err)
+	}
+}
+
+func TestRunRejectsInvalidLogTimezone(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "input.jsonl")
+	if err := os.WriteFile(logPath, []byte(auditTrailLine+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	_, err := Run(Config{
+		LogPaths:    []string{logPath},
+		CaseName:    "invalid-timezone",
+		CaseDir:     filepath.Join(dir, "case"),
+		EventsDir:   filepath.Join(dir, "case", "events"),
+		Workers:     1,
+		LogTimezone: "Mars/Olympus_Mons",
+	})
+	if err == nil || !strings.Contains(err.Error(), "load log timezone") {
+		t.Fatalf("Run() error = %v, want log timezone validation error", err)
+	}
+}
+
+func TestRunRecordsExtractedLogTimestampsAndTimezone(t *testing.T) {
+	dir := t.TempDir()
+	caseDir := filepath.Join(dir, "case")
+	logPath := filepath.Join(dir, "input.jsonl")
+	line := `{"id":"cbs-line","object":{"type":"log line","line_index":1,"line":"2026-07-20 11:41:18, Info CBS Starting TrustedInstaller initialization."},"timestamps":{},"reasons":null,"references":[{"target_id":"File:/mnt/Windows/Logs/CBS/CBS.log","relation_name":"origin"}]}`
+	if err := os.WriteFile(logPath, []byte(line+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	result, err := Run(Config{
+		LogPaths:    []string{logPath},
+		CaseName:    "extracted-log-time",
+		CaseDir:     caseDir,
+		EventsDir:   filepath.Join(caseDir, "events"),
+		Workers:     1,
+		LogTimezone: "Europe/Berlin",
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.ExtractedLogTimes != 1 || result.UntimedRows != 0 {
+		t.Fatalf("extracted=%d untimed=%d, want 1 and 0", result.ExtractedLogTimes, result.UntimedRows)
+	}
+
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatalf("LoadCaseMeta() error = %v", err)
+	}
+	if meta.ExtractedLogTimes != 1 || meta.LogTimezone != "Europe/Berlin" {
+		t.Fatalf("case metadata extracted=%d timezone=%q", meta.ExtractedLogTimes, meta.LogTimezone)
+	}
+
+	engine, err := storage.NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+	events, err := engine.GetEvents(storage.EventsFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if len(events.Events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events.Events))
+	}
+	got := events.Events[0]
+	if got.TimeKind != timeline.ExtractedLogTimeKind || got.Ts.UTC().Format(time.RFC3339) != "2026-07-20T09:41:18Z" {
+		t.Fatalf("event time kind=%q timestamp=%s", got.TimeKind, got.Ts.UTC().Format(time.RFC3339Nano))
 	}
 }
 

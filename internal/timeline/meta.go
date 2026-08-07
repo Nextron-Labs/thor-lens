@@ -23,6 +23,8 @@ type CaseMeta struct {
 	ParseErrorReport  string           `json:"parse_error_report,omitempty"`
 	TimelineRows      int64            `json:"timeline_rows"`
 	UntimedRows       int64            `json:"untimed_rows,omitempty"`
+	ExtractedLogTimes int64            `json:"extracted_log_times,omitempty"`
+	LogTimezone       string           `json:"log_timezone,omitempty"`
 	ObjectTypeCounts  map[string]int64 `json:"object_type_counts"`
 	MinTs             *time.Time       `json:"min_ts,omitempty"`
 	MaxTs             *time.Time       `json:"max_ts,omitempty"`

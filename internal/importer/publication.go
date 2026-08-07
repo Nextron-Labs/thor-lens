@@ -15,6 +15,8 @@ import (
 
 var ErrCaseExists = errors.New("case already exists")
 
+const DefaultLogTimezone = "Local"
+
 // Run imports all configured files into a private staging directory and only
 // publishes the case after every event, diagnostic, and metadata write has
 // completed successfully.
@@ -90,7 +92,22 @@ func validateConfig(cfg Config) error {
 			return fmt.Errorf("events directory must be %s", wantEventsDir)
 		}
 	}
+	if _, _, err := resolveLogTimezone(cfg.LogTimezone); err != nil {
+		return err
+	}
 	return nil
+}
+
+func resolveLogTimezone(name string) (*time.Location, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = DefaultLogTimezone
+	}
+	location, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, "", fmt.Errorf("load log timezone %q: %w", name, err)
+	}
+	return location, name, nil
 }
 
 func pathExists(path string) (bool, error) {
