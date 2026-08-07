@@ -655,6 +655,45 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	writeEventsResponse(w, result, selectedEventID, selectedEventMatches)
 }
 
+// HandleCaseEvents returns the annotated evidence used by the case narrative.
+// Annotation types are combined with OR semantics so an event appears once
+// even when it has comments, tags, and bookmarks from multiple authors.
+func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
+	selection, err := h.parseCaseEventsSelection(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	limit, err := parseIntQuery(r, "limit", 50, 1, 200)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	offset, err := parseIntQuery(r, "offset", 0, 0, 10_000_000)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	eventIDs, err := h.caseEventIDs(selection)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to load case event IDs")
+		writeError(w, http.StatusInternalServerError, "Failed to load case events")
+		return
+	}
+	result, err := h.loadCaseEvents(r.Context(), eventIDs, limit, offset)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		log.Error().Err(err).Msg("Case event search failed")
+		writeError(w, http.StatusInternalServerError, "Failed to load case events")
+		return
+	}
+
+	writeJSON(w, result)
+}
+
 func writeEventsResponse(
 	w http.ResponseWriter,
 	result *storage.EventsResult,

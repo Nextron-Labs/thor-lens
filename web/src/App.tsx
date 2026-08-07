@@ -13,13 +13,15 @@ import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
 import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
+import { CaseView } from './components/CaseView';
+import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { UndoToast } from './components/UndoToast';
 import type { EventSummary } from './api/types';
 import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 
-type ViewMode = 'timeline' | 'agents';
+type ViewMode = 'timeline' | 'case' | 'agents';
 
 type TimelineSelectionSnapshot = {
   from: string | null;
@@ -44,6 +46,7 @@ function App() {
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
+  const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineSelectionSnapshot[];
     index: number;
@@ -123,6 +126,20 @@ function App() {
     setContextMenuState(null);
   }, []);
 
+  const closeDetailPanel = useCallback(() => {
+    setShowDetailPanel(false);
+  }, [setShowDetailPanel]);
+
+  const navigateToCase = useCallback(() => {
+    if (viewMode !== 'case') setShowDetailPanel(false);
+    setViewMode('case');
+  }, [setShowDetailPanel, viewMode]);
+
+  const handleAgentAnnotationsChanged = useCallback(async () => {
+    setCaseRefreshVersion((version) => version + 1);
+    await refreshData();
+  }, [refreshData]);
+
   const resetFilters = useCallback(
     (overrides: Partial<Filters> = {}) => {
       setFilters({ ...DEFAULT_FILTERS, ...overrides });
@@ -141,9 +158,13 @@ function App() {
   const handleToggleBookmark = useCallback(async () => {
     const change = await toggleBookmark();
     if (!change) return;
+    setCaseRefreshVersion((version) => version + 1);
     showUndo(
       change.nextState ? 'Analyst bookmark added' : 'Analyst bookmark removed',
-      () => setHumanBookmark(change.eventId, change.previousState),
+      async () => {
+        await setHumanBookmark(change.eventId, change.previousState);
+        setCaseRefreshVersion((version) => version + 1);
+      },
     );
   }, [setHumanBookmark, showUndo, toggleBookmark]);
 
@@ -152,15 +173,33 @@ function App() {
     const normalizedTag = tag.trim();
     if (!eventId || !normalizedTag) return;
     await addTag(normalizedTag);
-    showUndo(`Tag “${normalizedTag}” added`, () => removeTagFromEvent(eventId, normalizedTag));
+    setCaseRefreshVersion((version) => version + 1);
+    showUndo(`Tag “${normalizedTag}” added`, async () => {
+      await removeTagFromEvent(eventId, normalizedTag);
+      setCaseRefreshVersion((version) => version + 1);
+    });
   }, [addTag, removeTagFromEvent, selectedEvent, showUndo]);
 
   const handleRemoveTag = useCallback(async (tag: string) => {
     const eventId = selectedEvent?.event_id;
     if (!eventId) return;
     await removeTag(tag);
-    showUndo(`Tag “${tag}” removed`, () => addTagToEvent(eventId, tag));
+    setCaseRefreshVersion((version) => version + 1);
+    showUndo(`Tag “${tag}” removed`, async () => {
+      await addTagToEvent(eventId, tag);
+      setCaseRefreshVersion((version) => version + 1);
+    });
   }, [addTagToEvent, removeTag, selectedEvent, showUndo]);
+
+  const handleAddComment = useCallback(async (comment: string) => {
+    await addComment(comment);
+    setCaseRefreshVersion((version) => version + 1);
+  }, [addComment]);
+
+  const handleClearAllTags = useCallback(async () => {
+    await clearAllTags();
+    setCaseRefreshVersion((version) => version + 1);
+  }, [clearAllTags]);
 
   const handleAddExclusion = useCallback(async (
     pattern: string,
@@ -333,7 +372,7 @@ function App() {
     [selectNext, selectPrev, handleToggleBookmark, setShowDetailPanel, setBrushSelection, addEntityToExclusion, addPathToExclusion, clearSearch]
   );
 
-  useKeyboard(keyboardHandlers);
+  useKeyboard(keyboardHandlers, viewMode === 'timeline');
 
   const handleDateRangeChange = useCallback(
     (from: string | null, to: string | null) => {
@@ -536,17 +575,111 @@ function App() {
     <DetailPane
       event={eventDetail}
       tagInputRef={tagInputRef}
-      onClose={() => setShowDetailPanel(false)}
+      onClose={closeDetailPanel}
       onAddTag={(tag) => void handleAddTag(tag)}
       onRemoveTag={(tag) => void handleRemoveTag(tag)}
-      onAddComment={addComment}
+      onAddComment={(comment) => void handleAddComment(comment)}
       onToggleBookmark={() => void handleToggleBookmark()}
-      onShowRelatedLocation={showRelatedByLocation}
-      onShowRelatedTime={showRelatedByTime}
-      onShowRelatedElement={showRelatedByElement}
+      onShowRelatedLocation={(value) => {
+        showRelatedByLocation(value);
+        if (viewMode === 'case') setViewMode('timeline');
+      }}
+      onShowRelatedTime={(value) => {
+        showRelatedByTime(value);
+        if (viewMode === 'case') setViewMode('timeline');
+      }}
+      onShowRelatedElement={(value) => {
+        showRelatedByElement(value);
+        if (viewMode === 'case') setViewMode('timeline');
+      }}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
+
+  const casePanel = (
+    <CaseView
+      selectedEventId={selectedEvent?.event_id || null}
+      refreshVersion={caseRefreshVersion}
+      onSelectEvent={selectEvent}
+      onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
+    />
+  );
+
+  if (viewMode === 'case') {
+    return (
+      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+        <Header
+          meta={meta}
+          onSettingsClick={() => setShowSettings(true)}
+          onNavigateTimeline={() => setViewMode('timeline')}
+          onNavigateCase={navigateToCase}
+          onNavigateAgents={() => setViewMode('agents')}
+          currentView="case"
+        />
+
+        {compactLayout ? (
+          <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            {casePanel}
+          </Box>
+        ) : (
+          <ResizableLayout
+            centerPanel={casePanel}
+            rightPanel={rightPanel}
+            defaultRightWidth={430}
+            minRightWidth={340}
+            maxRightWidth={720}
+          />
+        )}
+
+        <CompactDetailDrawer
+          opened={compactLayout && Boolean(showDetailPanel && eventDetail)}
+          onClose={closeDetailPanel}
+        >
+          {rightPanel}
+        </CompactDetailDrawer>
+
+        <SettingsModal
+          opened={showSettings}
+          config={uiConfig}
+          exclusionFilters={exclusionFilters}
+          onClose={() => setShowSettings(false)}
+          onSave={saveSettings}
+          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
+          onClearAllTags={() => void handleClearAllTags()}
+        />
+
+        <TextSelectionMenu
+          onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
+          onSearchFor={(text) => {
+            setFilters((current) => ({ ...current, search: text }));
+            setViewMode('timeline');
+          }}
+        />
+
+        <EventContextMenu
+          event={contextMenuState?.event || null}
+          position={contextMenuState ? { x: contextMenuState.x, y: contextMenuState.y } : null}
+          onClose={closeContextMenu}
+          onShowRelatedLocation={(value) => {
+            showRelatedByLocation(value);
+            setViewMode('timeline');
+          }}
+          onShowRelatedTime={(value) => {
+            showRelatedByTime(value);
+            setViewMode('timeline');
+          }}
+          onShowRelatedElement={(value) => {
+            showRelatedByElement(value);
+            setViewMode('timeline');
+          }}
+        />
+
+        {undoNotice ? (
+          <UndoToast {...undoNotice} onDismiss={() => setUndoNotice(null)} />
+        ) : null}
+      </Box>
+    );
+  }
 
   // Show agent management page
   if (viewMode === 'agents') {
@@ -556,10 +689,11 @@ function App() {
           meta={meta}
           onSettingsClick={() => setShowSettings(true)}
           onNavigateTimeline={() => setViewMode('timeline')}
+          onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
           currentView="agents"
         />
-        <AgentManagementPage />
+        <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
         <SettingsModal
           opened={showSettings}
           config={uiConfig}
@@ -567,7 +701,7 @@ function App() {
           onClose={() => setShowSettings(false)}
           onSave={saveSettings}
           onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-          onClearAllTags={clearAllTags}
+          onClearAllTags={() => void handleClearAllTags()}
         />
         {undoNotice ? (
           <UndoToast
@@ -586,6 +720,7 @@ function App() {
         meta={meta}
         onSettingsClick={() => setShowSettings(true)}
         onNavigateTimeline={() => setViewMode('timeline')}
+        onNavigateCase={navigateToCase}
         onNavigateAgents={() => setViewMode('agents')}
         currentView="timeline"
       />
@@ -649,20 +784,12 @@ function App() {
         {leftPanel}
       </Drawer>
 
-      <Drawer
+      <CompactDetailDrawer
         opened={compactLayout && Boolean(showDetailPanel && eventDetail)}
-        onClose={() => setShowDetailPanel(false)}
-        position="right"
-        size="min(620px, 94vw)"
-        withCloseButton={false}
-        padding={0}
-        styles={{
-          content: { display: 'flex', flexDirection: 'column' },
-          body: { display: 'flex', flex: 1, minHeight: 0, padding: 0 },
-        }}
+        onClose={closeDetailPanel}
       >
         {rightPanel}
-      </Drawer>
+      </CompactDetailDrawer>
 
       {/* Settings Modal */}
       <SettingsModal
@@ -672,7 +799,7 @@ function App() {
         onClose={() => setShowSettings(false)}
         onSave={saveSettings}
         onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-        onClearAllTags={clearAllTags}
+        onClearAllTags={() => void handleClearAllTags()}
       />
 
       {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}

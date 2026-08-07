@@ -3,7 +3,7 @@ import { Box } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 
 interface ResizableLayoutProps {
-  leftPanel: ReactNode;
+  leftPanel?: ReactNode;
   centerPanel: ReactNode;
   rightPanel?: ReactNode;
   defaultLeftWidth?: number;
@@ -101,41 +101,45 @@ export function ResizableLayout({
         overflow: 'hidden',
       }}
     >
-      {/* Left Panel */}
-      <Box style={{ width: leftWidth, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
-        {leftPanel}
-      </Box>
+      {leftPanel !== undefined && (
+        <>
+          {/* Left Panel */}
+          <Box style={{ width: leftWidth, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+            {leftPanel}
+          </Box>
 
-      {/* Left Resize Handle */}
-      <Box
-        onMouseDown={handleLeftMouseDown}
-        role="separator"
-        aria-label="Resize filters panel"
-        aria-orientation="vertical"
-        aria-valuemin={minLeftWidth}
-        aria-valuemax={maxLeftWidth}
-        aria-valuenow={leftWidth}
-        tabIndex={0}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowLeft') {
-            event.preventDefault();
-            adjustLeftWidth(-10);
-          }
-          if (event.key === 'ArrowRight') {
-            event.preventDefault();
-            adjustLeftWidth(10);
-          }
-        }}
-        style={{
-          width: 4,
-          cursor: 'col-resize',
-          background: isResizingLeft ? 'var(--mantine-color-forensicBlue-5)' : 'var(--mantine-color-dark-5)',
-          transition: isResizingLeft ? 'none' : 'background 0.2s',
-          flexShrink: 0,
-        }}
-        onMouseEnter={(e) => !isResizingLeft && (e.currentTarget.style.background = 'var(--mantine-color-forensicBlue-5)')}
-        onMouseLeave={(e) => !isResizingLeft && (e.currentTarget.style.background = 'var(--mantine-color-dark-5)')}
-      />
+          {/* Left Resize Handle */}
+          <Box
+            onMouseDown={handleLeftMouseDown}
+            role="separator"
+            aria-label="Resize filters panel"
+            aria-orientation="vertical"
+            aria-valuemin={minLeftWidth}
+            aria-valuemax={maxLeftWidth}
+            aria-valuenow={leftWidth}
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                adjustLeftWidth(-10);
+              }
+              if (event.key === 'ArrowRight') {
+                event.preventDefault();
+                adjustLeftWidth(10);
+              }
+            }}
+            style={{
+              width: 4,
+              cursor: 'col-resize',
+              background: isResizingLeft ? 'var(--mantine-color-forensicBlue-5)' : 'var(--mantine-color-dark-5)',
+              transition: isResizingLeft ? 'none' : 'background 0.2s',
+              flexShrink: 0,
+            }}
+            onMouseEnter={(e) => !isResizingLeft && (e.currentTarget.style.background = 'var(--mantine-color-forensicBlue-5)')}
+            onMouseLeave={(e) => !isResizingLeft && (e.currentTarget.style.background = 'var(--mantine-color-dark-5)')}
+          />
+        </>
+      )}
 
       {/* Center Panel */}
       <Box style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>

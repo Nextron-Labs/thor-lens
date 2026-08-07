@@ -62,6 +62,40 @@ func TestStatusStorePersistsPartialRunAndFailedTodos(t *testing.T) {
 	}
 }
 
+func TestStatusStorePersistsAnnotationRevertState(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const runID = "run-reverted"
+	if err := store.CreateRun(runID, "Reverted run", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus(runID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkRunAnnotationsReverted(runID, "completed"); err != nil {
+		t.Fatal(err)
+	}
+
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.AnnotationsRevertedAt == nil || run.AnnotationRevertStatus != "completed" {
+		t.Fatalf("run revert state = %#v", run)
+	}
+	runs, err := store.ListRuns("completed", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].AnnotationsRevertedAt == nil || runs[0].AnnotationRevertStatus != "completed" {
+		t.Fatalf("listed run revert state = %#v", runs)
+	}
+}
+
 func TestStatusStoreMigratesTodosFailedColumn(t *testing.T) {
 	caseDir := t.TempDir()
 	dbPath := filepath.Join(caseDir, "agent_status.sqlite")

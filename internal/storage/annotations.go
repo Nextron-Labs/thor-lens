@@ -41,6 +41,28 @@ type AnnotationProvenanceRecord struct {
 	Category        string               `json:"category"`
 	Provenance      AnnotationProvenance `json:"provenance"`
 	CreatedAt       time.Time            `json:"created_at"`
+	RevertedAt      *time.Time           `json:"reverted_at,omitempty"`
+}
+
+// AgentAnnotationRevertResult summarizes the visible annotation changes made
+// while undoing one agent run. Shared annotations are retained until the last
+// contributing run is reverted.
+type AgentAnnotationRevertResult struct {
+	RunID              string `json:"run_id"`
+	TagsRemoved        int    `json:"tags_removed"`
+	TagsPreserved      int    `json:"tags_preserved"`
+	CommentsRemoved    int    `json:"comments_removed"`
+	BookmarksRemoved   int    `json:"bookmarks_removed"`
+	BookmarksRestored  int    `json:"bookmarks_restored"`
+	BookmarksPreserved int    `json:"bookmarks_preserved"`
+	Skipped            int    `json:"skipped"`
+}
+
+type annotationMutation struct {
+	recorded       bool
+	created        bool
+	previousExists bool
+	previousValue  *string
 }
 
 // AnnotationProvenanceFilter limits attribution queries. Empty fields match
@@ -103,6 +125,7 @@ type EventAnnotations struct {
 	BookmarkCategories []string
 	Bookmarks          []Bookmark
 	CommentCount       int
+	Comments           []Comment
 }
 
 // ExclusionFilter represents a pattern to exclude from search results
@@ -205,6 +228,11 @@ func (s *AnnotationsStore) migrate() error {
 			relationship TEXT,
 			reason TEXT,
 			metadata_json TEXT,
+			mutation_recorded BOOLEAN NOT NULL DEFAULT 0,
+			mutation_created BOOLEAN NOT NULL DEFAULT 0,
+			previous_exists BOOLEAN NOT NULL DEFAULT 0,
+			previous_value TEXT,
+			reverted_at TEXT,
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP
 		);
 		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_event
@@ -226,6 +254,11 @@ func (s *AnnotationsStore) migrate() error {
 	_, _ = s.db.Exec("ALTER TABLE tags ADD COLUMN category TEXT DEFAULT 'human'")
 	_, _ = s.db.Exec("ALTER TABLE comments ADD COLUMN category TEXT DEFAULT 'human'")
 	_, _ = s.db.Exec("ALTER TABLE bookmarks ADD COLUMN category TEXT DEFAULT 'human'")
+	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN mutation_recorded BOOLEAN NOT NULL DEFAULT 0")
+	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN mutation_created BOOLEAN NOT NULL DEFAULT 0")
+	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN previous_exists BOOLEAN NOT NULL DEFAULT 0")
+	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN previous_value TEXT")
+	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN reverted_at TEXT")
 
 	_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
 	_, _ = s.db.Exec("UPDATE tags SET category = 'agent' WHERE category <> 'human'")
@@ -577,6 +610,7 @@ func insertAnnotationProvenance(
 	annotationRowID *int64,
 	eventID, value, category string,
 	provenance AnnotationProvenance,
+	mutation annotationMutation,
 ) error {
 	if category != AnnotationCategoryAgent {
 		return fmt.Errorf("annotation provenance is only valid for agent annotations")
@@ -596,12 +630,14 @@ func insertAnnotationProvenance(
 	_, err = tx.Exec(`
 		INSERT INTO annotation_provenance (
 			annotation_type, annotation_row_id, event_id, value, category,
-			run_id, scenario_id, seed_event_id, relationship, reason, metadata_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			run_id, scenario_id, seed_event_id, relationship, reason, metadata_json,
+			mutation_recorded, mutation_created, previous_exists, previous_value
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		annotationType, annotationRowID, eventID, value, category,
 		strings.TrimSpace(provenance.RunID), strings.TrimSpace(provenance.ScenarioID),
 		strings.TrimSpace(provenance.SeedEventID), strings.TrimSpace(provenance.Relationship),
-		strings.TrimSpace(provenance.Reason), metadataJSON,
+		strings.TrimSpace(provenance.Reason), metadataJSON, mutation.recorded,
+		mutation.created, mutation.previousExists, mutation.previousValue,
 	)
 	if err != nil {
 		return fmt.Errorf("record annotation provenance: %w", err)
@@ -699,6 +735,7 @@ func (s *AnnotationsStore) GetTags(eventID string) ([]Tag, error) {
 			  AND latest.event_id = t.event_id
 			  AND latest.value = t.tag
 			  AND latest.category = t.category
+			  AND latest.reverted_at IS NULL
 			ORDER BY latest.id DESC
 			LIMIT 1
 		)
@@ -782,15 +819,21 @@ func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance 
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(
+	result, err := tx.Exec(
 		`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
 		 ON CONFLICT(event_id, tag, category) DO NOTHING`,
 		eventID, tag, AnnotationCategoryAgent,
-	); err != nil {
+	)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
 		return err
 	}
 	if err := insertAnnotationProvenance(
 		tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
+		annotationMutation{recorded: true, created: rowsAffected > 0},
 	); err != nil {
 		return err
 	}
@@ -833,15 +876,21 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 	defer tx.Rollback()
 
 	for _, tag := range normalizedTags {
-		if _, err := tx.Exec(
+		result, err := tx.Exec(
 			`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
 			 ON CONFLICT(event_id, tag, category) DO NOTHING`,
 			eventID, tag, AnnotationCategoryAgent,
-		); err != nil {
+		)
+		if err != nil {
+			return err
+		}
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
 			return err
 		}
 		if err := insertAnnotationProvenance(
 			tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
+			annotationMutation{recorded: true, created: rowsAffected > 0},
 		); err != nil {
 			return err
 		}
@@ -860,12 +909,17 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 	}
 	if err := insertAnnotationProvenance(
 		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
+		annotationMutation{recorded: true, created: true},
 	); err != nil {
 		return err
 	}
 
 	if bookmark {
 		bookmarkLabel = strings.TrimSpace(bookmarkLabel)
+		previousLabel, previousExists, err := bookmarkStateTx(tx, eventID, AnnotationCategoryAgent)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(
 			`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
 			 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
@@ -875,6 +929,12 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 		}
 		if err := insertAnnotationProvenance(
 			tx, "bookmark", nil, eventID, bookmarkLabel, AnnotationCategoryAgent, provenance,
+			annotationMutation{
+				recorded:       true,
+				created:        !previousExists,
+				previousExists: previousExists,
+				previousValue:  previousLabel,
+			},
 		); err != nil {
 			return err
 		}
@@ -975,6 +1035,7 @@ func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
 			 FROM annotation_provenance latest
 			 WHERE latest.annotation_type = 'comment'
 			   AND latest.annotation_row_id = c.id
+			   AND latest.reverted_at IS NULL
 			 ORDER BY latest.id DESC
 			 LIMIT 1
 		 )
@@ -1059,6 +1120,7 @@ func (s *AnnotationsStore) AddCommentWithProvenance(eventID, comment string, pro
 	}
 	if err := insertAnnotationProvenance(
 		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
+		annotationMutation{recorded: true, created: true},
 	); err != nil {
 		return err
 	}
@@ -1101,6 +1163,10 @@ func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, prov
 	}
 	defer tx.Rollback()
 
+	previousLabel, previousExists, err := bookmarkStateTx(tx, eventID, AnnotationCategoryAgent)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(
 		`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
 		 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
@@ -1110,10 +1176,31 @@ func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, prov
 	}
 	if err := insertAnnotationProvenance(
 		tx, "bookmark", nil, eventID, label, AnnotationCategoryAgent, provenance,
+		annotationMutation{
+			recorded:       true,
+			created:        !previousExists,
+			previousExists: previousExists,
+			previousValue:  previousLabel,
+		},
 	); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func bookmarkStateTx(tx *sql.Tx, eventID, category string) (*string, bool, error) {
+	var label string
+	err := tx.QueryRow(
+		"SELECT COALESCE(label, '') FROM bookmarks WHERE event_id = ? AND category = ?",
+		eventID, category,
+	).Scan(&label)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &label, true, nil
 }
 
 // GetBookmarks returns the human and agent bookmark records for an event.
@@ -1131,6 +1218,7 @@ func (s *AnnotationsStore) GetBookmarks(eventID string) ([]Bookmark, error) {
 			  AND latest.event_id = b.event_id
 			  AND latest.category = b.category
 			  AND latest.value = COALESCE(b.label, '')
+			  AND latest.reverted_at IS NULL
 			ORDER BY latest.id DESC
 			LIMIT 1
 		)
@@ -1308,6 +1396,94 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 			return nil, err
 		}
 	}
+	return result, nil
+}
+
+// GetEventAnnotationsFullBatch returns the annotation content needed by the
+// case view. The normal event list deliberately uses GetEventAnnotationsBatch
+// so it does not transfer every comment and bookmark label for table rows.
+func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[string]*EventAnnotations, error) {
+	result, err := s.GetEventAnnotationsBatch(eventIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	unique := make([]string, 0, len(result))
+	for eventID := range result {
+		unique = append(unique, eventID)
+	}
+
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		chunk := unique[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]interface{}, len(chunk))
+		for i, eventID := range chunk {
+			args[i] = eventID
+		}
+
+		bookmarkRows, err := s.db.Query(
+			"SELECT event_id, COALESCE(label, ''), category, created_at FROM bookmarks WHERE event_id IN ("+placeholders+") ORDER BY created_at, category",
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for bookmarkRows.Next() {
+			var bookmark Bookmark
+			var createdAt string
+			if err := bookmarkRows.Scan(
+				&bookmark.EventID, &bookmark.Label, &bookmark.Category, &createdAt,
+			); err != nil {
+				bookmarkRows.Close()
+				return nil, err
+			}
+			bookmark.CreatedAt, err = parseSQLiteTimestamp(createdAt)
+			if err != nil {
+				bookmarkRows.Close()
+				return nil, fmt.Errorf("parse bookmark timestamp: %w", err)
+			}
+			result[bookmark.EventID].Bookmarks = append(
+				result[bookmark.EventID].Bookmarks,
+				bookmark,
+			)
+		}
+		if err := bookmarkRows.Close(); err != nil {
+			return nil, err
+		}
+
+		commentRows, err := s.db.Query(
+			"SELECT id, event_id, comment, category, created_at FROM comments WHERE event_id IN ("+placeholders+") ORDER BY created_at, id",
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for commentRows.Next() {
+			var comment Comment
+			var createdAt string
+			if err := commentRows.Scan(
+				&comment.ID, &comment.EventID, &comment.Comment, &comment.Category, &createdAt,
+			); err != nil {
+				commentRows.Close()
+				return nil, err
+			}
+			comment.CreatedAt, err = parseSQLiteTimestamp(createdAt)
+			if err != nil {
+				commentRows.Close()
+				return nil, fmt.Errorf("parse comment timestamp: %w", err)
+			}
+			result[comment.EventID].Comments = append(
+				result[comment.EventID].Comments,
+				comment,
+			)
+		}
+		if err := commentRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+
 	return result, nil
 }
 
@@ -1524,13 +1700,273 @@ func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string)
 	return s.getEventIDsByAnnotationCategories("comments", categories)
 }
 
+// RevertAgentAnnotations removes the current case annotations attributable to
+// one run while retaining the append-only provenance as an audit record. Tags
+// shared with another active run remain visible, and bookmarks fall back to
+// the latest non-reverted agent value.
+func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotationRevertResult, error) {
+	runID = strings.TrimSpace(runID)
+	result := AgentAnnotationRevertResult{RunID: runID}
+	if runID == "" {
+		return result, fmt.Errorf("run_id is required")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+
+	type annotationKey struct {
+		eventID  string
+		value    string
+		category string
+	}
+
+	tagRows, err := tx.Query(`
+		SELECT DISTINCT event_id, value, category
+		FROM annotation_provenance
+		WHERE run_id = ? AND annotation_type = 'tag' AND reverted_at IS NULL`, runID)
+	if err != nil {
+		return result, err
+	}
+	tagKeys := make([]annotationKey, 0)
+	for tagRows.Next() {
+		var key annotationKey
+		if err := tagRows.Scan(&key.eventID, &key.value, &key.category); err != nil {
+			tagRows.Close()
+			return result, err
+		}
+		tagKeys = append(tagKeys, key)
+	}
+	if err := tagRows.Close(); err != nil {
+		return result, err
+	}
+
+	for _, key := range tagKeys {
+		var otherActive bool
+		if err := tx.QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM annotation_provenance
+				WHERE annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?
+				  AND run_id <> ? AND reverted_at IS NULL
+			)`, key.eventID, key.value, key.category, runID).Scan(&otherActive); err != nil {
+			return result, err
+		}
+		if otherActive {
+			result.TagsPreserved++
+			continue
+		}
+
+		var mutationRecorded, provenanceCreated bool
+		if err := tx.QueryRow(`
+			SELECT COALESCE(MAX(mutation_recorded), 0),
+			       COALESCE(MAX(CASE WHEN mutation_recorded = 1 AND mutation_created = 1 THEN 1 ELSE 0 END), 0)
+			FROM annotation_provenance
+			WHERE annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?`,
+			key.eventID, key.value, key.category,
+		).Scan(&mutationRecorded, &provenanceCreated); err != nil {
+			return result, err
+		}
+		if !provenanceCreated {
+			result.TagsPreserved++
+			if !mutationRecorded {
+				result.Skipped++
+			}
+			continue
+		}
+		deleteResult, err := tx.Exec(
+			"DELETE FROM tags WHERE event_id = ? AND tag = ? AND category = ?",
+			key.eventID, key.value, key.category,
+		)
+		if err != nil {
+			return result, err
+		}
+		removed, err := deleteResult.RowsAffected()
+		if err != nil {
+			return result, err
+		}
+		result.TagsRemoved += int(removed)
+	}
+
+	commentRows, err := tx.Query(`
+		SELECT DISTINCT annotation_row_id
+		FROM annotation_provenance
+		WHERE run_id = ? AND annotation_type = 'comment'
+		  AND annotation_row_id IS NOT NULL AND reverted_at IS NULL`, runID)
+	if err != nil {
+		return result, err
+	}
+	commentIDs := make([]int64, 0)
+	for commentRows.Next() {
+		var commentID int64
+		if err := commentRows.Scan(&commentID); err != nil {
+			commentRows.Close()
+			return result, err
+		}
+		commentIDs = append(commentIDs, commentID)
+	}
+	if err := commentRows.Close(); err != nil {
+		return result, err
+	}
+	for _, commentID := range commentIDs {
+		deleteResult, err := tx.Exec(
+			"DELETE FROM comments WHERE id = ? AND category = ?",
+			commentID, AnnotationCategoryAgent,
+		)
+		if err != nil {
+			return result, err
+		}
+		removed, err := deleteResult.RowsAffected()
+		if err != nil {
+			return result, err
+		}
+		result.CommentsRemoved += int(removed)
+	}
+
+	bookmarkRows, err := tx.Query(`
+		SELECT DISTINCT event_id, category
+		FROM annotation_provenance
+		WHERE run_id = ? AND annotation_type = 'bookmark' AND reverted_at IS NULL`, runID)
+	if err != nil {
+		return result, err
+	}
+	bookmarkKeys := make([]annotationKey, 0)
+	skippedBookmarkKeys := make([]annotationKey, 0)
+	for bookmarkRows.Next() {
+		var key annotationKey
+		if err := bookmarkRows.Scan(&key.eventID, &key.category); err != nil {
+			bookmarkRows.Close()
+			return result, err
+		}
+		bookmarkKeys = append(bookmarkKeys, key)
+	}
+	if err := bookmarkRows.Close(); err != nil {
+		return result, err
+	}
+
+	for _, key := range bookmarkKeys {
+		var currentValue string
+		if err := tx.QueryRow(
+			"SELECT COALESCE(label, '') FROM bookmarks WHERE event_id = ? AND category = ?",
+			key.eventID, key.category,
+		).Scan(&currentValue); err != nil {
+			if err == sql.ErrNoRows {
+				continue
+			}
+			return result, err
+		}
+
+		var latestRunID, latestValue string
+		if err := tx.QueryRow(`
+			SELECT run_id, value FROM annotation_provenance
+			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+			  AND reverted_at IS NULL
+			ORDER BY id DESC LIMIT 1`, key.eventID, key.category,
+		).Scan(&latestRunID, &latestValue); err != nil {
+			if err == sql.ErrNoRows {
+				result.BookmarksPreserved++
+				continue
+			}
+			return result, err
+		}
+		if latestRunID != runID || currentValue != latestValue {
+			result.BookmarksPreserved++
+			continue
+		}
+
+		var fallbackValue string
+		fallbackErr := tx.QueryRow(`
+			SELECT value FROM annotation_provenance
+			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+			  AND run_id <> ? AND reverted_at IS NULL
+			ORDER BY id DESC LIMIT 1`, key.eventID, key.category, runID,
+		).Scan(&fallbackValue)
+		if fallbackErr == nil {
+			if _, err := tx.Exec(
+				"UPDATE bookmarks SET label = ? WHERE event_id = ? AND category = ?",
+				fallbackValue, key.eventID, key.category,
+			); err != nil {
+				return result, err
+			}
+			result.BookmarksRestored++
+			continue
+		}
+		if fallbackErr != sql.ErrNoRows {
+			return result, fallbackErr
+		}
+
+		var previousExists bool
+		var previousValue sql.NullString
+		baselineErr := tx.QueryRow(`
+			SELECT previous_exists, previous_value
+			FROM annotation_provenance
+			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+			  AND mutation_recorded = 1
+			ORDER BY id ASC LIMIT 1`, key.eventID, key.category,
+		).Scan(&previousExists, &previousValue)
+		if baselineErr == sql.ErrNoRows {
+			result.BookmarksPreserved++
+			result.Skipped++
+			skippedBookmarkKeys = append(skippedBookmarkKeys, key)
+			continue
+		}
+		if baselineErr != nil {
+			return result, baselineErr
+		}
+		if previousExists {
+			if _, err := tx.Exec(
+				"UPDATE bookmarks SET label = ? WHERE event_id = ? AND category = ?",
+				previousValue.String, key.eventID, key.category,
+			); err != nil {
+				return result, err
+			}
+			result.BookmarksRestored++
+		} else {
+			deleteResult, err := tx.Exec(
+				"DELETE FROM bookmarks WHERE event_id = ? AND category = ?",
+				key.eventID, key.category,
+			)
+			if err != nil {
+				return result, err
+			}
+			removed, err := deleteResult.RowsAffected()
+			if err != nil {
+				return result, err
+			}
+			result.BookmarksRemoved += int(removed)
+		}
+	}
+
+	if _, err := tx.Exec(
+		"UPDATE annotation_provenance SET reverted_at = ? WHERE run_id = ? AND reverted_at IS NULL",
+		time.Now().UTC().Format(time.RFC3339), runID,
+	); err != nil {
+		return result, err
+	}
+	for _, key := range skippedBookmarkKeys {
+		if _, err := tx.Exec(`
+			UPDATE annotation_provenance SET reverted_at = NULL
+			WHERE run_id = ? AND annotation_type = 'bookmark' AND event_id = ? AND category = ?`,
+			runID, key.eventID, key.category,
+		); err != nil {
+			return result, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
 // GetAnnotationProvenance returns append-only agent attribution records. This
 // is the authoritative read path when multiple runs or scenarios annotate the
 // same logical tag or bookmark. Empty filter fields match all records.
 func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFilter) ([]AnnotationProvenanceRecord, error) {
 	query := `
 		SELECT p.id, p.annotation_type, p.annotation_row_id, p.event_id, p.value, p.category,
-		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json, p.created_at
+		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json,
+		       p.created_at, p.reverted_at
 		FROM annotation_provenance p`
 	conditions := make([]string, 0, 6)
 	args := make([]any, 0, 6)
@@ -1560,7 +1996,7 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 		args = append(args, filter.AnnotationType)
 	}
 	if filter.CurrentOnly {
-		conditions = append(conditions, `(
+		conditions = append(conditions, `p.reverted_at IS NULL AND (
 			(p.annotation_type = 'tag' AND EXISTS (
 				SELECT 1 FROM tags t
 				WHERE t.event_id = p.event_id AND t.tag = p.value AND t.category = p.category
@@ -1603,10 +2039,11 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 		var runID, scenarioID string
 		var seedEventID, relationship, reason, metadataJSON sql.NullString
 		var createdAt string
+		var revertedAt sql.NullString
 		if err := rows.Scan(
 			&record.ID, &record.AnnotationType, &annotationRowID, &record.EventID,
 			&record.Value, &record.Category, &runID, &scenarioID, &seedEventID,
-			&relationship, &reason, &metadataJSON, &createdAt,
+			&relationship, &reason, &metadataJSON, &createdAt, &revertedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1627,6 +2064,13 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 		record.CreatedAt, err = parseSQLiteTimestamp(createdAt)
 		if err != nil {
 			return nil, fmt.Errorf("parse annotation provenance timestamp: %w", err)
+		}
+		if revertedAt.Valid {
+			reverted, err := parseSQLiteTimestamp(revertedAt.String)
+			if err != nil {
+				return nil, fmt.Errorf("parse reverted annotation provenance timestamp: %w", err)
+			}
+			record.RevertedAt = &reverted
 		}
 		records = append(records, record)
 	}

@@ -25,6 +25,7 @@ import {
   IconBrain,
   IconTrash,
   IconAlertTriangle,
+  IconRestore,
 } from '@tabler/icons-react';
 import type { AgentRun, AgentStep } from '../api/types';
 import { 
@@ -34,6 +35,7 @@ import {
   getAgentThinking, 
   getAgentProgress,
   deleteAgentRun,
+  revertAgentRunAnnotations,
   type ThinkingEntry,
   type AgentProgress,
 } from '../api/agents';
@@ -42,6 +44,7 @@ interface AgentRunCardProps {
   run: AgentRun;
   onStop?: () => void;
   onDelete?: () => void;
+  onAnnotationsReverted?: () => void | Promise<void>;
 }
 
 const PERSISTED_TRACE_ENTRY_LIMIT = 200;
@@ -105,13 +108,14 @@ function getPhaseColor(phase: string): string {
   }
 }
 
-export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
+export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: AgentRunCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [reverting, setReverting] = useState(false);
   const [thinkingLog, setThinkingLog] = useState<ThinkingEntry[]>([]);
   const [thinkingLoaded, setThinkingLoaded] = useState(false);
   const [thinkingError, setThinkingError] = useState<string | null>(null);
@@ -239,7 +243,12 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
 
   const handleDelete = async () => {
     if (deleting) return;
-    if (!confirm(`Are you sure you want to delete this agent run?\n\nScenario: ${run.scenario_name}\nRun ID: ${run.run_id}\n\nThis action cannot be undone.`)) {
+    const annotationWarning = !run.dry_run && run.annotation_revert_status !== 'completed'
+      ? run.annotation_revert_status === 'partial'
+        ? '\n\nSome legacy annotations could not be restored safely and remain in the case.'
+        : '\n\nThis deletes only the run history. Its case annotations will remain. Use “Undo run changes” first if you also want to clean up the case.'
+      : '';
+    if (!confirm(`Are you sure you want to delete this agent run?\n\nScenario: ${run.scenario_name}\nRun ID: ${run.run_id}${annotationWarning}\n\nThis action cannot be undone.`)) {
       return;
     }
     setDeleting(true);
@@ -251,6 +260,40 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
       alert('Failed to delete agent run. Please try again.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleRevertAnnotations = async () => {
+    if (reverting || run.dry_run || run.annotation_revert_status) return;
+    const stats = run.stats;
+    const expected = stats
+      ? `\n\nRecorded by this run: ${stats.tags_applied} tags, ${stats.comments_added} comments, ${stats.bookmarks_set} bookmarks.`
+      : '';
+    if (!confirm(
+      `Undo this run’s changes to the case?\n\nScenario: ${run.scenario_name}\nRun ID: ${run.run_id}${expected}\n\nHuman annotations and annotations still used by other agent runs will be preserved. The run and its investigation trace will remain for audit.`
+    )) {
+      return;
+    }
+
+    setReverting(true);
+    try {
+      const response = await revertAgentRunAnnotations(run.run_id);
+      const result = response.result;
+      const removed = result.tags_removed + result.comments_removed + result.bookmarks_removed;
+      const restored = result.bookmarks_restored;
+      const preserved = result.tags_preserved + result.bookmarks_preserved;
+      const warning = response.status === 'partial'
+        ? `\n\n${result.skipped} legacy annotation change${result.skipped === 1 ? '' : 's'} could not be matched safely and may need manual review.`
+        : '';
+      alert(
+        `Run changes undone.\n\nRemoved: ${removed}\nRestored previous bookmarks: ${restored}\nPreserved shared or newer annotations: ${preserved}${warning}`
+      );
+      await onAnnotationsReverted?.();
+    } catch (err) {
+      console.error('Failed to undo agent run annotations:', err);
+      alert(err instanceof Error ? err.message : 'Failed to undo run changes. Please try again.');
+    } finally {
+      setReverting(false);
     }
   };
 
@@ -287,6 +330,15 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
               {run.dry_run && (
                 <Badge color="gray" variant="outline" size="xs">
                   Dry Run
+                </Badge>
+              )}
+              {run.annotation_revert_status && (
+                <Badge
+                  color={run.annotation_revert_status === 'completed' ? 'forensicGreen' : 'orange'}
+                  variant="outline"
+                  size="xs"
+                >
+                  {run.annotation_revert_status === 'completed' ? 'Changes undone' : 'Undo incomplete'}
                 </Badge>
               )}
               {run.llm_provider && (
@@ -345,17 +397,34 @@ export function AgentRunCard({ run, onStop, onDelete }: AgentRunCardProps) {
               </Tooltip>
             )}
             {!isRunning && !isPaused && (
-              <Tooltip label="Delete run">
-                <ActionIcon
-                  variant="subtle"
-                  color="red"
-                  size="sm"
-                  onClick={handleDelete}
-                  loading={deleting}
-                >
-                  <IconTrash size={16} />
-                </ActionIcon>
-              </Tooltip>
+              <>
+                {!run.dry_run && !run.annotation_revert_status && (
+                  <Tooltip label="Undo run changes">
+                    <ActionIcon
+                      variant="subtle"
+                      color="orange"
+                      size="sm"
+                      onClick={handleRevertAnnotations}
+                      loading={reverting}
+                      aria-label="Undo run changes"
+                    >
+                      <IconRestore size={16} />
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+                <Tooltip label="Delete run">
+                  <ActionIcon
+                    variant="subtle"
+                    color="red"
+                    size="sm"
+                    onClick={handleDelete}
+                    loading={deleting}
+                    aria-label="Delete run"
+                  >
+                    <IconTrash size={16} />
+                  </ActionIcon>
+                </Tooltip>
+              </>
             )}
             <ActionIcon
               variant="subtle"

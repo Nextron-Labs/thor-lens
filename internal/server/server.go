@@ -85,6 +85,8 @@ func Run(cfg Config) error {
 	mux.HandleFunc("GET /api/config", api.HandleGetConfig)
 	mux.HandleFunc("POST /api/config", api.HandleSetConfig)
 	mux.HandleFunc("GET /api/events", api.HandleEvents)
+	mux.HandleFunc("GET /api/case-events", api.HandleCaseEvents)
+	mux.HandleFunc("GET /api/case-events/export", api.HandleCaseEventsExport)
 	mux.HandleFunc("GET /api/event/{id}", api.HandleEventDetail)
 
 	// Annotation routes
@@ -126,6 +128,7 @@ func Run(cfg Config) error {
 		mux.HandleFunc("GET /api/agents/runs/{run_id}/stats", api.HandleGetAgentRunStats)
 		mux.HandleFunc("GET /api/agents/runs/{run_id}/thinking", api.HandleGetAgentThinking)
 		mux.HandleFunc("GET /api/agents/runs/{run_id}/annotations", api.HandleGetAgentRunAnnotations)
+		mux.HandleFunc("POST /api/agents/runs/{run_id}/revert-annotations", api.HandleRevertAgentRunAnnotations)
 		mux.HandleFunc("GET /api/agents/runs/{run_id}/progress", api.HandleGetAgentProgress)
 		mux.HandleFunc("DELETE /api/agents/runs/{run_id}", api.HandleDeleteAgentRun)
 		mux.HandleFunc("GET /api/agents/config", api.HandleGetAgentConfig)

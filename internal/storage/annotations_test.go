@@ -397,6 +397,126 @@ func TestAgentAnnotationProvenancePersistsAcrossRuns(t *testing.T) {
 	}
 }
 
+func TestRevertAgentAnnotationsPreservesSharedAndHumanAnnotations(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	first := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
+	second := AnnotationProvenance{RunID: "run-2", ScenarioID: "scenario-2"}
+	if err := store.AddTag("event-1", "correlated", AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddTagWithProvenance("event-1", "correlated", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddTagWithProvenance("event-1", "correlated", second); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddCommentWithProvenance("event-1", "first run comment", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetBookmark("event-1", "human bookmark"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetBookmarkWithProvenance("event-1", "first run", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetBookmarkWithProvenance("event-1", "second run", second); err != nil {
+		t.Fatal(err)
+	}
+
+	secondResult, err := store.RevertAgentAnnotations("run-2")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations(run-2) error = %v", err)
+	}
+	if secondResult.TagsPreserved != 1 || secondResult.BookmarksRestored != 1 || secondResult.Skipped != 0 {
+		t.Fatalf("run-2 result = %#v", secondResult)
+	}
+	tags, err := store.GetTags("event-1")
+	if err != nil || len(tags) != 2 {
+		t.Fatalf("tags after run-2 revert = %#v, err=%v", tags, err)
+	}
+	bookmarks, err := store.GetBookmarks("event-1")
+	if err != nil || len(bookmarks) != 2 {
+		t.Fatalf("bookmarks after run-2 revert = %#v, err=%v", bookmarks, err)
+	}
+	for _, bookmark := range bookmarks {
+		if bookmark.Category == AnnotationCategoryAgent && bookmark.Label != "first run" {
+			t.Fatalf("agent bookmark after run-2 revert = %#v", bookmark)
+		}
+		if bookmark.Category == AnnotationCategoryHuman && bookmark.Label != "human bookmark" {
+			t.Fatalf("human bookmark changed = %#v", bookmark)
+		}
+	}
+	currentSecond, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{
+		RunID: "run-2", CurrentOnly: true,
+	})
+	if err != nil || len(currentSecond) != 0 {
+		t.Fatalf("current run-2 provenance = %#v, err=%v", currentSecond, err)
+	}
+
+	firstResult, err := store.RevertAgentAnnotations("run-1")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations(run-1) error = %v", err)
+	}
+	if firstResult.TagsRemoved != 1 || firstResult.CommentsRemoved != 1 || firstResult.BookmarksRemoved != 1 || firstResult.Skipped != 0 {
+		t.Fatalf("run-1 result = %#v", firstResult)
+	}
+	tags, err = store.GetTags("event-1")
+	if err != nil || len(tags) != 1 || tags[0].Category != AnnotationCategoryHuman {
+		t.Fatalf("tags after run-1 revert = %#v, err=%v", tags, err)
+	}
+	comments, err := store.GetComments("event-1")
+	if err != nil || len(comments) != 0 {
+		t.Fatalf("comments after run-1 revert = %#v, err=%v", comments, err)
+	}
+	bookmarks, err = store.GetBookmarks("event-1")
+	if err != nil || len(bookmarks) != 1 || bookmarks[0].Category != AnnotationCategoryHuman {
+		t.Fatalf("bookmarks after run-1 revert = %#v, err=%v", bookmarks, err)
+	}
+
+	history, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{RunID: "run-1"})
+	if err != nil || len(history) != 3 {
+		t.Fatalf("run-1 audit history = %#v, err=%v", history, err)
+	}
+	for _, record := range history {
+		if record.RevertedAt == nil {
+			t.Fatalf("provenance was not marked reverted: %#v", record)
+		}
+	}
+}
+
+func TestRevertAgentAnnotationsRestoresPreexistingAgentBookmark(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if err := store.SetBookmarkWithCategory("event-1", "legacy agent bookmark", AnnotationCategoryAgent); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetBookmarkWithProvenance("event-1", "new run bookmark", AnnotationProvenance{
+		RunID: "run-1", ScenarioID: "scenario-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.RevertAgentAnnotations("run-1")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations() error = %v", err)
+	}
+	if result.BookmarksRestored != 1 || result.BookmarksRemoved != 0 || result.Skipped != 0 {
+		t.Fatalf("result = %#v", result)
+	}
+	bookmarks, err := store.GetBookmarks("event-1")
+	if err != nil || len(bookmarks) != 1 || bookmarks[0].Label != "legacy agent bookmark" {
+		t.Fatalf("bookmarks = %#v, err=%v", bookmarks, err)
+	}
+}
+
 func TestBookmarkProvenanceMatchesCurrentLabelAndCategory(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {

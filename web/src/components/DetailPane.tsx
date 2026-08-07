@@ -141,14 +141,18 @@ function syntaxHighlight(json: string): string {
   );
 }
 
+function prettifyJSON(jsonStr: string | undefined): string {
+  if (!jsonStr) return '';
+  try {
+    return JSON.stringify(JSON.parse(jsonStr), null, 2);
+  } catch {
+    return jsonStr;
+  }
+}
+
 function formatJSON(jsonStr: string | undefined): string {
   if (!jsonStr) return '<span class="json-null">null</span>';
-  try {
-    const obj = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
-    return syntaxHighlight(JSON.stringify(obj, null, 2));
-  } catch {
-    return syntaxHighlight(jsonStr);
-  }
+  return syntaxHighlight(prettifyJSON(jsonStr));
 }
 
 function hasReferences(rawReferences: string | undefined): boolean {
@@ -174,25 +178,13 @@ function getDetailContent(event: EventDetail, tab: string): string {
     case 'overview':
       return `Type: ${event.object_type}\nTime: ${formatEventTime(event)}\nTime Kind: ${event.time_kind}\nEntity: ${event.entity}\nObject ID: ${event.object_id}`;
     case 'subject':
-      try {
-        return JSON.stringify(JSON.parse(event.raw_object), null, 2);
-      } catch {
-        return event.raw_object;
-      }
+      return prettifyJSON(event.raw_object);
     case 'raw':
-      return event.raw_record || '';
+      return prettifyJSON(event.raw_record);
     case 'reasons':
-      try {
-        return JSON.stringify(JSON.parse(event.raw_reasons), null, 2);
-      } catch {
-        return event.raw_reasons || '';
-      }
+      return prettifyJSON(event.raw_reasons);
     case 'refs':
-      try {
-        return JSON.stringify(JSON.parse(event.raw_references), null, 2);
-      } catch {
-        return event.raw_references || '';
-      }
+      return prettifyJSON(event.raw_references);
     default:
       return '';
   }

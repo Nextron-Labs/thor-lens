@@ -175,3 +175,76 @@ func TestHandleGetAgentRunAnnotationsFiltersByRunAndType(t *testing.T) {
 		t.Fatalf("annotation = %#v", payload.Annotations[0])
 	}
 }
+
+func TestHandleRevertAgentRunAnnotationsKeepsAuditRun(t *testing.T) {
+	caseDir := t.TempDir()
+	statusStore, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = statusStore.Close() })
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+
+	const runID = "run-revert"
+	if err := statusStore.CreateRunWithScenarioID(runID, "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := statusStore.UpdateRunStatus(runID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	provenance := storage.AnnotationProvenance{RunID: runID, ScenarioID: "scenario-1"}
+	if err := annotations.AddTagWithProvenance("event-1", "correlated", provenance); err != nil {
+		t.Fatal(err)
+	}
+	if err := annotations.AddCommentWithProvenance("event-1", "agent comment", provenance); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := &APIHandler{
+		annotations: annotations,
+		agentService: &AgentService{
+			statusStore: statusStore,
+			workers:     make(map[string]*AgentWorker),
+		},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/agents/runs/"+runID+"/revert-annotations", nil)
+	request.SetPathValue("run_id", runID)
+	response := httptest.NewRecorder()
+	handler.HandleRevertAgentRunAnnotations(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Status string                              `json:"status"`
+		Result storage.AgentAnnotationRevertResult `json:"result"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Status != "completed" || payload.Result.TagsRemoved != 1 || payload.Result.CommentsRemoved != 1 {
+		t.Fatalf("payload = %#v", payload)
+	}
+	run, err := statusStore.GetRun(runID)
+	if err != nil {
+		t.Fatalf("audit run was deleted: %v", err)
+	}
+	if run.AnnotationRevertStatus != "completed" || run.AnnotationsRevertedAt == nil {
+		t.Fatalf("run revert state = %#v", run)
+	}
+	current, err := annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{
+		RunID: runID, CurrentOnly: true,
+	})
+	if err != nil || len(current) != 0 {
+		t.Fatalf("current annotations = %#v, err=%v", current, err)
+	}
+
+	retry := httptest.NewRecorder()
+	handler.HandleRevertAgentRunAnnotations(retry, request)
+	if retry.Code != http.StatusConflict {
+		t.Fatalf("retry status = %d, want conflict; body=%s", retry.Code, retry.Body.String())
+	}
+}

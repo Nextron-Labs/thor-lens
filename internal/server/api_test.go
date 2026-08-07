@@ -208,6 +208,87 @@ func TestHandleEventsFiltersAnnotationOrigins(t *testing.T) {
 	}
 }
 
+func TestHandleCaseEventsReturnsAnnotationUnionAndContent(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 3})
+	if err != nil || len(result.Events) != 3 {
+		t.Fatalf("get fixture events: result=%#v err=%v", result, err)
+	}
+	taggedID := result.Events[0].EventID
+	commentedID := result.Events[1].EventID
+	bookmarkedID := result.Events[2].EventID
+
+	if err := handler.annotations.AddTag(taggedID, "persistence", storage.AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.AddCommentWithCategory(
+		commentedID,
+		"agent correlation",
+		storage.AnnotationCategoryAgent,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.SetBookmark(bookmarkedID, "reviewed evidence"); err != nil {
+		t.Fatal(err)
+	}
+
+	res := httptest.NewRecorder()
+	handler.HandleCaseEvents(res, httptest.NewRequest(http.MethodGet, "/api/case-events?limit=10", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+	}
+	var caseResult storage.EventsResult
+	if err := json.Unmarshal(res.Body.Bytes(), &caseResult); err != nil {
+		t.Fatalf("decode case result: %v", err)
+	}
+	if caseResult.Total != 3 || len(caseResult.Events) != 3 {
+		t.Fatalf("case result = %#v, want three annotated events", caseResult)
+	}
+	eventsByID := make(map[string]storage.EventRow, len(caseResult.Events))
+	for _, event := range caseResult.Events {
+		eventsByID[event.EventID] = event
+	}
+	if tags := eventsByID[taggedID].TagDetails; len(tags) != 1 || tags[0].Name != "persistence" || tags[0].Category != storage.AnnotationCategoryHuman {
+		t.Fatalf("tag details = %#v", tags)
+	}
+	if comments := eventsByID[commentedID].Comments; len(comments) != 1 || comments[0].Comment != "agent correlation" || comments[0].Category != storage.AnnotationCategoryAgent {
+		t.Fatalf("comments = %#v", comments)
+	}
+	if bookmarks := eventsByID[bookmarkedID].Bookmarks; len(bookmarks) != 1 || bookmarks[0].Label != "reviewed evidence" || bookmarks[0].Category != storage.AnnotationCategoryHuman {
+		t.Fatalf("bookmarks = %#v", bookmarks)
+	}
+
+	res = httptest.NewRecorder()
+	handler.HandleCaseEvents(res, httptest.NewRequest(
+		http.MethodGet,
+		"/api/case-events?types=comment&categories=agent&limit=10",
+		nil,
+	))
+	if res.Code != http.StatusOK {
+		t.Fatalf("filtered status = %d body=%s", res.Code, res.Body.String())
+	}
+	caseResult = storage.EventsResult{}
+	if err := json.Unmarshal(res.Body.Bytes(), &caseResult); err != nil {
+		t.Fatalf("decode filtered case result: %v", err)
+	}
+	if len(caseResult.Events) != 1 || caseResult.Events[0].EventID != commentedID {
+		t.Fatalf("filtered case events = %#v, want %s", caseResult.Events, commentedID)
+	}
+}
+
+func TestHandleCaseEventsRejectsInvalidFilters(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	for _, query := range []string{"types=selection", "categories=robot", "limit=0", "offset=-1"} {
+		t.Run(query, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			handler.HandleCaseEvents(res, httptest.NewRequest(http.MethodGet, "/api/case-events?"+query, nil))
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", res.Code, res.Body.String())
+			}
+		})
+	}
+}
+
 func TestHandleFilteredCountsFiltersAnnotationOrigins(t *testing.T) {
 	handler := newAPIContractHandler(t)
 	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 3})

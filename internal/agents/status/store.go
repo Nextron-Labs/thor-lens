@@ -66,7 +66,9 @@ func (s *StatusStore) migrate() error {
 			started_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			completed_at TEXT,
 			error_message TEXT,
-			dry_run BOOLEAN DEFAULT 0
+			dry_run BOOLEAN DEFAULT 0,
+			annotations_reverted_at TEXT,
+			annotation_revert_status TEXT NOT NULL DEFAULT ''
 		);
 
 		CREATE TABLE IF NOT EXISTS agent_steps (
@@ -156,6 +158,8 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_runs ADD COLUMN scenario_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE agent_runs ADD COLUMN llm_provider TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE agent_runs ADD COLUMN llm_model TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE agent_runs ADD COLUMN annotations_reverted_at TEXT",
+		"ALTER TABLE agent_runs ADD COLUMN annotation_revert_status TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN http_requests INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN input_tokens INTEGER DEFAULT 0",
@@ -240,6 +244,29 @@ func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
 
 	if err != nil {
 		return fmt.Errorf("failed to update run status: %w", err)
+	}
+	return nil
+}
+
+// MarkRunAnnotationsReverted records whether an annotation rollback completed
+// fully or had legacy annotations that could not be restored safely.
+func (s *StatusStore) MarkRunAnnotationsReverted(runID, revertStatus string) error {
+	if revertStatus != "completed" && revertStatus != "partial" {
+		return fmt.Errorf("annotation revert status must be completed or partial")
+	}
+	result, err := s.db.Exec(
+		"UPDATE agent_runs SET annotations_reverted_at = ?, annotation_revert_status = ? WHERE run_id = ?",
+		time.Now().UTC().Format(time.RFC3339), revertStatus, runID,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to mark annotations reverted: %w", err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return fmt.Errorf("run not found: %s", runID)
 	}
 	return nil
 }
@@ -329,13 +356,14 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 // GetRun retrieves a run by ID
 func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 	var run AgentRun
-	var startedAt, completedAt, errorMsg sql.NullString
+	var startedAt, completedAt, errorMsg, annotationsRevertedAt sql.NullString
 	var stats AgentStats
 
 	err := s.db.QueryRow(
 		`SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
 			r.llm_provider, r.llm_model, r.status,
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
+			r.annotations_reverted_at, r.annotation_revert_status,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
 			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
 			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
@@ -347,6 +375,7 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 		&run.ID, &run.RunID, &run.ScenarioID, &run.ScenarioName, &run.ScenarioPath,
 		&run.LLMProvider, &run.LLMModel, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
+		&annotationsRevertedAt, &run.AnnotationRevertStatus,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 		&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 		&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
@@ -369,6 +398,10 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 	if errorMsg.Valid {
 		run.ErrorMessage = errorMsg.String
 	}
+	if annotationsRevertedAt.Valid {
+		revertedAt := parseTimeString(annotationsRevertedAt.String)
+		run.AnnotationsRevertedAt = &revertedAt
+	}
 
 	// Only include stats if at least one field is non-zero
 	if hasStats(stats) {
@@ -385,9 +418,10 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 
 	if statusFilter != "" {
 		query = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
-			r.llm_provider, r.llm_model, r.status,
-			r.started_at, r.completed_at, r.error_message, r.dry_run,
-			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
+				r.llm_provider, r.llm_model, r.status,
+				r.started_at, r.completed_at, r.error_message, r.dry_run,
+				r.annotations_reverted_at, r.annotation_revert_status,
+				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
 			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
 			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
@@ -396,9 +430,10 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		args = []interface{}{statusFilter, limit}
 	} else {
 		query = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
-			r.llm_provider, r.llm_model, r.status,
-			r.started_at, r.completed_at, r.error_message, r.dry_run,
-			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
+				r.llm_provider, r.llm_model, r.status,
+				r.started_at, r.completed_at, r.error_message, r.dry_run,
+				r.annotations_reverted_at, r.annotation_revert_status,
+				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
 			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
 			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
@@ -417,13 +452,14 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 	runs := make([]AgentRun, 0)
 	for rows.Next() {
 		var run AgentRun
-		var startedAt, completedAt, errorMsg sql.NullString
+		var startedAt, completedAt, errorMsg, annotationsRevertedAt sql.NullString
 		var stats AgentStats
 
 		err := rows.Scan(
 			&run.ID, &run.RunID, &run.ScenarioID, &run.ScenarioName, &run.ScenarioPath,
 			&run.LLMProvider, &run.LLMModel, &run.Status,
 			&startedAt, &completedAt, &errorMsg, &run.DryRun,
+			&annotationsRevertedAt, &run.AnnotationRevertStatus,
 			&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 			&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 			&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
@@ -441,6 +477,10 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		}
 		if errorMsg.Valid {
 			run.ErrorMessage = errorMsg.String
+		}
+		if annotationsRevertedAt.Valid {
+			revertedAt := parseTimeString(annotationsRevertedAt.String)
+			run.AnnotationsRevertedAt = &revertedAt
 		}
 
 		// Only include stats if at least one field is non-zero

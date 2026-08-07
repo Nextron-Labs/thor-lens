@@ -108,6 +108,26 @@ export async function deleteAgentRun(runId: string): Promise<void> {
   });
 }
 
+export interface AgentAnnotationRevertResult {
+  run_id: string;
+  tags_removed: number;
+  tags_preserved: number;
+  comments_removed: number;
+  bookmarks_removed: number;
+  bookmarks_restored: number;
+  bookmarks_preserved: number;
+  skipped: number;
+}
+
+export async function revertAgentRunAnnotations(runId: string): Promise<{
+  status: 'completed' | 'partial';
+  result: AgentAnnotationRevertResult;
+}> {
+  return fetchJSON(`${API_BASE}/agents/runs/${runId}/revert-annotations`, {
+    method: 'POST',
+  });
+}
+
 // Get thinking log for a run
 export async function getAgentThinking(runId: string, limit = 50): Promise<ThinkingLogResponse> {
   return fetchJSON<ThinkingLogResponse>(`${API_BASE}/agents/runs/${runId}/thinking?limit=${limit}`);
