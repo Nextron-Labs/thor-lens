@@ -17,6 +17,11 @@ import {
   IconListDetails,
   IconLink,
 } from '@tabler/icons-react';
+import {
+  getThorScoreBand,
+  THOR_ALERT_SCORE_MIN,
+  type ThorScoreBand,
+} from '../utils/thorScore';
 
 type StructuredScalar = string | number | boolean | null;
 type StructuredValue = StructuredScalar | StructuredValue[] | StructuredRecord;
@@ -509,13 +514,13 @@ export function OverviewDetails({
       {score > 0 ? (
         <Box
           className="overview-score-card"
-          style={{ borderLeftColor: `var(--mantine-color-${getScoreColor(score)}-5)` }}
+          style={{ borderLeftColor: getScoreColor(score) }}
         >
           <Badge
             size="md"
             variant="filled"
-            color={getScoreColor(score)}
             className="overview-score-badge"
+            style={{ backgroundColor: getScoreColor(score), color: '#000' }}
           >
             {Math.round(score)}
           </Badge>
@@ -557,19 +562,25 @@ export function SubjectDetails({ raw }: { raw: string | undefined }) {
   );
 }
 
+const SCORE_BAND_COLORS = {
+  unscored: 'var(--mantine-color-gray-6)',
+  info: 'var(--mantine-color-forensicGreen-5)',
+  notice: 'var(--mantine-color-forensicBlue-5)',
+  warning: 'var(--mantine-color-forensicYellow-5)',
+  alert: 'var(--mantine-color-red-6)',
+} satisfies Record<ThorScoreBand, string>;
+
 function getScoreColor(score: number): string {
-  if (score < 40) return 'forensicGreen';
-  if (score < 60) return 'forensicBlue';
-  if (score < 85) return 'forensicYellow';
-  return 'forensicRed';
+  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 function getScoreLabel(score: number): string {
-  if (score === 0) return 'No findings';
-  if (score < 30) return 'Low';
-  if (score < 50) return 'Moderate';
-  if (score < 70) return 'Elevated';
-  if (score < 85) return 'High';
+  const displayedScore = Math.round(score);
+  if (displayedScore === 0) return 'No findings';
+  if (displayedScore < 30) return 'Low';
+  if (displayedScore < 50) return 'Moderate';
+  if (displayedScore < 70) return 'Elevated';
+  if (displayedScore < THOR_ALERT_SCORE_MIN) return 'High';
   return 'Critical';
 }
 
@@ -799,7 +810,7 @@ function ReasonCard({
       className="reason-card"
       style={{
         borderLeftColor: validScore
-          ? `var(--mantine-color-${getScoreColor(score)}-5)`
+          ? getScoreColor(score)
           : 'var(--mantine-color-dark-4)',
       }}
     >
@@ -819,9 +830,9 @@ function ReasonCard({
           <Badge
             size="lg"
             variant="filled"
-            color={getScoreColor(score)}
             className="reason-score"
-            aria-label={`Score ${score}`}
+            aria-label={`Score ${Math.round(score)}`}
+            style={{ backgroundColor: getScoreColor(score), color: '#000' }}
           >
             {Math.round(score)}
           </Badge>

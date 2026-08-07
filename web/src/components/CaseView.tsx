@@ -39,6 +39,7 @@ import type {
 } from '../api/types';
 import { getObjectTypeColor } from '../theme';
 import { getEventTimeState } from '../utils/eventTime';
+import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 
 type CaseTypeFilter = 'all' | CaseAnnotationType;
 
@@ -79,11 +80,16 @@ function formatEventClock(event: CaseEvent): string {
   return date.toISOString().slice(11, 16);
 }
 
+const SCORE_BAND_COLORS = {
+  unscored: 'dark.4',
+  info: 'forensicGreen.4',
+  notice: 'forensicBlue.4',
+  warning: 'forensicYellow.5',
+  alert: 'red.6',
+} satisfies Record<ThorScoreBand, string>;
+
 function scoreColor(score: number): string {
-  if (score < 40) return 'forensicGreen';
-  if (score < 60) return 'forensicBlue';
-  if (score < 85) return 'forensicYellow';
-  return 'forensicRed';
+  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 function categoryColor(category: AnnotationCategory): 'forensicGreen' | 'forensicBlue' {
