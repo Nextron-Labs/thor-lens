@@ -32,12 +32,13 @@ type EventRow struct {
 	Level         string    `json:"level,omitempty"`
 
 	// Merged from annotations
-	Tags               []string  `json:"tags,omitempty"`
-	TagDetails         []Tag     `json:"-"`
-	Bookmarked         bool      `json:"bookmarked,omitempty"`
-	BookmarkCategories []string  `json:"bookmark_categories,omitempty"`
-	CommentCount       int       `json:"comment_count,omitempty"`
-	Comments           []Comment `json:"comments,omitempty"`
+	Tags               []string   `json:"tags,omitempty"`
+	TagDetails         []Tag      `json:"tag_details,omitempty"`
+	Bookmarked         bool       `json:"bookmarked,omitempty"`
+	BookmarkCategories []string   `json:"bookmark_categories,omitempty"`
+	Bookmarks          []Bookmark `json:"bookmarks,omitempty"`
+	CommentCount       int        `json:"comment_count,omitempty"`
+	Comments           []Comment  `json:"comments,omitempty"`
 }
 
 // Bucket represents a time-bucket aggregation result
@@ -319,11 +320,15 @@ func appendConfiguredTimeBounds(query string, args []interface{}, argNum int, mi
 	return query, args, argNum
 }
 
-func appendExplicitTimeBounds(query string, args []interface{}, argNum int, from, to string) (string, []interface{}, int) {
+func appendExplicitTimeBounds(query string, args []interface{}, argNum int, from, to string, includeUntimed bool) (string, []interface{}, int) {
 	if from == "" && to == "" {
 		return query, args, argNum
 	}
-	query += " AND " + timedEventsPredicate
+	if includeUntimed {
+		query += " AND (NOT (" + timedEventsPredicate + ") OR (" + timedEventsPredicate
+	} else {
+		query += " AND " + timedEventsPredicate
+	}
 	if from != "" {
 		query += fmt.Sprintf(
 			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
@@ -339,6 +344,9 @@ func appendExplicitTimeBounds(query string, args []interface{}, argNum int, from
 		)
 		args = append(args, to)
 		argNum++
+	}
+	if includeUntimed {
+		query += "))"
 	}
 	return query, args, argNum
 }
@@ -380,7 +388,7 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 	whereClause, args, argNum = appendConfiguredTimeBounds(
 		whereClause, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
 	)
-	whereClause, args, argNum = appendExplicitTimeBounds(whereClause, args, argNum, f.From, f.To)
+	whereClause, args, argNum = appendExplicitTimeBounds(whereClause, args, argNum, f.From, f.To, f.IncludeUntimedInRange)
 	if len(f.TimeKinds) > 0 {
 		placeholders := make([]string, 0, len(f.TimeKinds))
 		for _, timeKind := range f.TimeKinds {
@@ -632,30 +640,32 @@ func (e *DuckDBEngine) GetBucketsByTypeContext(ctx context.Context, from, to, bu
 
 // EventsFilter holds all filter parameters for GetEvents
 type EventsFilter struct {
-	From              string // User-selected from date
-	To                string // User-selected to date
-	MinDate           string // Global min date from settings (excludes old events)
-	MaxDate           string // Global max date from settings (excludes future events)
-	IncludeUntimed    bool   // Include untimed evidence alongside the configured global range
-	ObjectType        string
-	ObjectTypes       []string
-	ObjectTypeMode    string   // "include" or "exclude"
-	TimeKinds         []string // Filter by time_kind values
-	TimeKindMode      string   // "include" or "exclude"
-	Search            string
-	EventIDs          []string // Filter to only these event IDs (for tag/bookmark filtering)
-	MinScore          float64  // Filter events with score >= MinScore
-	ExclusionPatterns []string // Patterns to exclude from results
-	Hostname          string   // Filter by single hostname
-	Hostnames         []string // Filter by multiple hostnames
-	PartitionMonth    string   // Optional month hint for a point lookup
-	SortBy            string   // "timestamp" (default) or "score"
-	SortDescending    bool
-	Limit             int
-	Offset            int
-	AnchorEventID     string    // Center timestamp-sorted results around this event
-	AnchorTimestamp   time.Time // Timestamp of AnchorEventID
-	AnchorUntimed     bool      // Whether the anchor sorts after all timed events
+	From                  string // User-selected from date
+	To                    string // User-selected to date
+	MinDate               string // Global min date from settings (excludes old events)
+	MaxDate               string // Global max date from settings (excludes future events)
+	IncludeUntimed        bool   // Include untimed evidence alongside the configured global range
+	IncludeUntimedInRange bool   // Include untimed evidence alongside explicit From/To bounds
+	ObjectType            string
+	ObjectTypes           []string
+	ObjectTypeMode        string   // "include" or "exclude"
+	TimeKinds             []string // Filter by time_kind values
+	TimeKindMode          string   // "include" or "exclude"
+	Search                string
+	EventIDs              []string // Filter to only these event IDs (for tag/bookmark filtering)
+	MinScore              float64  // Filter events with score >= MinScore
+	MaxScore              *float64 // Optional inclusive maximum score; pointer preserves max_score=0
+	ExclusionPatterns     []string // Patterns to exclude from results
+	Hostname              string   // Filter by single hostname
+	Hostnames             []string // Filter by multiple hostnames
+	PartitionMonth        string   // Optional month hint for a point lookup
+	SortBy                string   // "timestamp" (default) or "score"
+	SortDescending        bool
+	Limit                 int
+	Offset                int
+	AnchorEventID         string    // Center timestamp-sorted results around this event
+	AnchorTimestamp       time.Time // Timestamp of AnchorEventID
+	AnchorUntimed         bool      // Whether the anchor sorts after all timed events
 }
 
 // EventsResult contains the events and metadata about hidden events
@@ -704,7 +714,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	query, args, argNum = appendConfiguredTimeBounds(
 		query, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
 	)
-	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To)
+	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, f.IncludeUntimedInRange)
 	if f.PartitionMonth != "" {
 		query += fmt.Sprintf(
 			" AND event_month = CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE)",
@@ -715,8 +725,8 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	}
 
 	if f.ObjectType != "" {
-		query += fmt.Sprintf(" AND object_type = $%d", argNum)
-		args = append(args, f.ObjectType)
+		query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) = $%d", argNum)
+		args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
 		argNum++
 	} else if len(f.ObjectTypes) > 0 {
 		placeholders := ""
@@ -725,14 +735,14 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 				placeholders += ", "
 			}
 			placeholders += fmt.Sprintf("$%d", argNum)
-			args = append(args, ot)
+			args = append(args, strings.ToLower(strings.TrimSpace(ot)))
 			argNum++
 		}
 		mode := strings.ToLower(f.ObjectTypeMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND object_type NOT IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders)
 		} else {
-			query += fmt.Sprintf(" AND object_type IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders)
 		}
 	}
 
@@ -760,17 +770,17 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		}
 	}
 
-	if f.Search != "" {
-		query += fmt.Sprintf(" AND (title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
-		searchPattern := containsLikePattern(f.Search)
-		args = append(args, searchPattern, searchPattern, searchPattern)
-		argNum += 3
-	}
+	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
 
 	// Filter by minimum score
 	if f.MinScore > 0 {
 		query += fmt.Sprintf(" AND score >= $%d", argNum)
 		args = append(args, f.MinScore)
+		argNum++
+	}
+	if f.MaxScore != nil {
+		query += fmt.Sprintf(" AND score <= $%d", argNum)
+		args = append(args, *f.MaxScore)
 		argNum++
 	}
 
@@ -1190,8 +1200,8 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 
 	// Apply other filters (object type, time kinds, search)
 	if f.ObjectType != "" {
-		query += fmt.Sprintf(" AND object_type = $%d", argNum)
-		args = append(args, f.ObjectType)
+		query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) = $%d", argNum)
+		args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
 		argNum++
 	} else if len(f.ObjectTypes) > 0 {
 		placeholders := ""
@@ -1200,14 +1210,14 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 				placeholders += ", "
 			}
 			placeholders += fmt.Sprintf("$%d", argNum)
-			args = append(args, ot)
+			args = append(args, strings.ToLower(strings.TrimSpace(ot)))
 			argNum++
 		}
 		mode := strings.ToLower(f.ObjectTypeMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND object_type NOT IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders)
 		} else {
-			query += fmt.Sprintf(" AND object_type IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders)
 		}
 	}
 
@@ -1233,16 +1243,16 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		}
 	}
 
-	if f.Search != "" {
-		query += fmt.Sprintf(" AND (title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
-		searchPattern := containsLikePattern(f.Search)
-		args = append(args, searchPattern, searchPattern, searchPattern)
-		argNum += 3
-	}
+	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
 
 	if f.MinScore > 0 {
 		query += fmt.Sprintf(" AND score >= $%d", argNum)
 		args = append(args, f.MinScore)
+		argNum++
+	}
+	if f.MaxScore != nil {
+		query += fmt.Sprintf(" AND score <= $%d", argNum)
+		args = append(args, *f.MaxScore)
 		argNum++
 	}
 
@@ -1290,6 +1300,20 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 
 func containsLikePattern(value string) string {
 	return "%" + escapeLike(value) + "%"
+}
+
+func appendSearchFilter(query string, args []interface{}, argNum int, search string) (string, []interface{}, int) {
+	if search == "" {
+		return query, args, argNum
+	}
+
+	query += fmt.Sprintf(
+		" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~' OR COALESCE(raw_references, '') ILIKE $%d ESCAPE '~')",
+		argNum, argNum+1, argNum+2, argNum+3, argNum+4,
+	)
+	searchPattern := containsLikePattern(search)
+	args = append(args, searchPattern, searchPattern, searchPattern, searchPattern, searchPattern)
+	return query, args, argNum + 5
 }
 
 func escapeLike(value string) string {

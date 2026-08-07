@@ -200,9 +200,25 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		}
 		return "", "", fmt.Errorf("failed to create engine: %w", err)
 	}
+	if err := w.persistEngineStats(eng); err != nil {
+		log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to persist initial LLM telemetry")
+	}
 	if !w.publishEngine(eng) {
 		return "cancelled", "Stopped by user", nil
 	}
+	defer func() {
+		if err := w.persistEngineStats(eng); err != nil {
+			log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to persist final agent statistics")
+		}
+	}()
+	stopIncrementalTrace := w.persistInvestigationTraceIncrementally(eng)
+	defer func() {
+		lastSequence := stopIncrementalTrace()
+		if err := w.persistInvestigationTrace(eng, lastSequence); err != nil {
+			log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to persist investigation trace")
+			_ = w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Failed to persist investigation trace: %v", err))
+		}
+	}()
 
 	// Set up callbacks
 	eng.SetOnStateChange(func(state engine.ControlState) {
@@ -210,19 +226,9 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 	})
 
 	eng.SetOnProgress(func(progress engine.TodoProgress) {
-		// Update stats
-		stats := eng.GetState().GetStats()
-		w.statusStore.UpdateStats(w.runID, status.AgentStats{
-			EventsAnalyzed: stats.EventsAnalyzed,
-			TagsApplied:    stats.TagsApplied,
-			CommentsAdded:  stats.CommentsAdded,
-			BookmarksSet:   stats.BookmarksSet,
-			LLMCalls:       stats.LLMCalls,
-			MCPCalls:       stats.MCPCalls,
-			TodosProcessed: stats.TodosProcessed,
-			TodosSkipped:   stats.TodosSkipped,
-			TodosFailed:    stats.TodosFailed,
-		})
+		if err := w.persistEngineStats(eng); err != nil {
+			log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to persist agent statistics")
+		}
 	})
 
 	// Add initial step for tracking
@@ -241,17 +247,9 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 	var finalStats engine.ExecutionStats
 	if eng.GetState() != nil {
 		finalStats = eng.GetState().GetStats()
-		w.statusStore.UpdateStats(w.runID, status.AgentStats{
-			EventsAnalyzed: finalStats.EventsAnalyzed,
-			TagsApplied:    finalStats.TagsApplied,
-			CommentsAdded:  finalStats.CommentsAdded,
-			BookmarksSet:   finalStats.BookmarksSet,
-			LLMCalls:       finalStats.LLMCalls,
-			MCPCalls:       finalStats.MCPCalls,
-			TodosProcessed: finalStats.TodosProcessed,
-			TodosSkipped:   finalStats.TodosSkipped,
-			TodosFailed:    finalStats.TodosFailed,
-		})
+		if err := w.persistEngineStats(eng); err != nil {
+			log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to persist agent statistics")
+		}
 	}
 
 	progress := eng.GetProgress()
@@ -267,6 +265,143 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		log.Warn().Err(err).Str("run_id", w.runID).Str("status", terminalStatus).Msg("Failed to update mission step")
 	}
 	return terminalStatus, terminalMessage, nil
+}
+
+func (w *AgentWorker) persistEngineStats(eng *engine.Engine) error {
+	telemetry := eng.GetLLMTelemetry()
+	if err := w.statusStore.UpdateRunLLM(w.runID, string(telemetry.Provider), telemetry.Model); err != nil {
+		return err
+	}
+
+	var executionStats engine.ExecutionStats
+	if eng.GetState() != nil {
+		executionStats = eng.GetState().GetStats()
+	}
+	return w.statusStore.UpdateStats(w.runID, status.AgentStats{
+		EventsAnalyzed: executionStats.EventsAnalyzed,
+		TagsApplied:    executionStats.TagsApplied,
+		CommentsAdded:  executionStats.CommentsAdded,
+		BookmarksSet:   executionStats.BookmarksSet,
+		LLMCalls:       executionStats.LLMCalls,
+		HTTPRequests:   telemetry.HTTPRequests,
+		InputTokens:    telemetry.InputTokens,
+		OutputTokens:   telemetry.OutputTokens,
+		TotalTokens:    telemetry.TotalTokens,
+		MCPCalls:       executionStats.MCPCalls,
+		TodosProcessed: executionStats.TodosProcessed,
+		TodosSkipped:   executionStats.TodosSkipped,
+		TodosFailed:    executionStats.TodosFailed,
+	})
+}
+
+func traceEntryFromThinking(thinking engine.ThinkingEntry, sequence int64) status.InvestigationTraceEntry {
+	entry := status.InvestigationTraceEntry{
+		Sequence:    sequence,
+		Timestamp:   thinking.Timestamp,
+		Phase:       string(thinking.Phase),
+		Kind:        thinking.Kind,
+		Summary:     thinking.Summary,
+		Details:     thinking.Details,
+		EventID:     thinking.EventID,
+		TodoID:      thinking.TodoID,
+		ToolName:    thinking.ToolName,
+		Query:       thinking.Query,
+		ResultCount: thinking.ResultCount,
+		Decision:    thinking.Decision,
+		Metadata:    safeTraceMetadata(thinking.Metadata),
+	}
+	if entry.Kind == "" {
+		entry.Kind = traceKind(thinking.Phase, thinking.Summary)
+	}
+	if entry.Query == "" && thinking.Phase == engine.PhaseQuerying {
+		entry.Query = thinking.Details
+	}
+	if entry.Decision == "" && thinking.Phase == engine.PhaseDeciding {
+		entry.Decision = thinking.Details
+	}
+	return entry
+}
+
+func safeTraceMetadata(metadata map[string]any) map[string]any {
+	if len(metadata) == 0 {
+		return nil
+	}
+	safe := make(map[string]any, len(metadata))
+	for key, value := range metadata {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "llm_prompt", "llm_response":
+			continue
+		default:
+			safe[key] = value
+		}
+	}
+	if len(safe) == 0 {
+		return nil
+	}
+	return safe
+}
+
+// persistInvestigationTraceIncrementally writes each operational entry while
+// the worker is alive. The final full save below remains an idempotent repair
+// pass for any buffered listener entry that was not written before shutdown.
+func (w *AgentWorker) persistInvestigationTraceIncrementally(eng *engine.Engine) func() int64 {
+	listenerID, entries := eng.GetThinkingLog().Subscribe()
+	done := make(chan int64, 1)
+	go func() {
+		var sequence int64
+		for thinking := range entries {
+			sequence++
+			if _, err := w.statusStore.AppendInvestigationTrace(w.runID, traceEntryFromThinking(thinking, sequence)); err != nil {
+				log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to append investigation trace entry")
+			}
+		}
+		done <- sequence
+	}()
+	return func() int64 {
+		// Engine.Run has returned before this closure is invoked, so no producer
+		// remains. Closing the subscription lets the writer drain every buffered
+		// entry before the final repair snapshot is reconciled.
+		eng.GetThinkingLog().Unsubscribe(listenerID)
+		return <-done
+	}
+}
+
+func (w *AgentWorker) persistInvestigationTrace(eng *engine.Engine, lastSequence int64) error {
+	thinkingEntries := eng.GetThinkingLog().GetAll()
+	entries := make([]status.InvestigationTraceEntry, 0, len(thinkingEntries))
+	// ThinkingLog intentionally retains only its latest bounded window. Align
+	// that tail with the absolute sequence assigned by the incremental writer;
+	// rebasing it to one would overwrite the durable head on long runs.
+	sequenceOffset := lastSequence - int64(len(thinkingEntries))
+	if sequenceOffset < 0 {
+		sequenceOffset = 0
+	}
+	for index, thinking := range thinkingEntries {
+		entries = append(entries, traceEntryFromThinking(thinking, sequenceOffset+int64(index+1)))
+	}
+	return w.statusStore.SaveInvestigationTrace(w.runID, entries)
+}
+
+func traceKind(phase engine.ThinkingPhase, summary string) string {
+	switch phase {
+	case engine.PhaseQuerying:
+		if strings.Contains(strings.ToLower(summary), "executing") {
+			return "query"
+		}
+		return "retrieval"
+	case engine.PhaseDeciding, engine.PhaseChecking:
+		return "decision"
+	case engine.PhaseActing:
+		return "action"
+	case engine.PhaseAnalyzing:
+		return "analysis"
+	case engine.PhasePlanning:
+		return "plan"
+	case engine.PhaseError:
+		return "error"
+	default:
+		return "lifecycle"
+	}
 }
 
 func (w *AgentWorker) publishEngine(eng *engine.Engine) bool {

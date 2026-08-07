@@ -2,28 +2,54 @@ package mcpclient
 
 import "time"
 
+const AnnotationGateScoreShadowV1 = "score-shadow-v1"
+
+// AnnotationProvenance identifies the investigation branch responsible for an
+// annotation. RunID and ScenarioID are required as a pair by the MCP server;
+// the remaining fields explain the evidence relationship within that run.
+type AnnotationProvenance struct {
+	RunID            string   `json:"run_id,omitempty"`
+	ScenarioID       string   `json:"scenario_id,omitempty"`
+	SeedEventID      string   `json:"seed_event_id,omitempty"`
+	ParentEventID    string   `json:"parent_event_id,omitempty"`
+	Relationship     string   `json:"relationship,omitempty"`
+	RelationType     string   `json:"relation_type,omitempty"`
+	EvidenceEventIDs []string `json:"evidence_event_ids,omitempty"`
+	CandidateFamily  string   `json:"candidate_family,omitempty"`
+	Severity         string   `json:"severity,omitempty"`
+	Disposition      string   `json:"disposition,omitempty"`
+	GateVersion      string   `json:"gate_version,omitempty"`
+	Reason           string   `json:"reason,omitempty"`
+}
+
 // Event represents a forensic event from the MCP server
 type Event struct {
-	EventID       string    `json:"event_id"`
-	Timestamp     time.Time `json:"ts"`
-	TsPrecision   string    `json:"ts_precision"`
-	ObjectType    string    `json:"object_type"`
-	ObjectID      string    `json:"object_id"`
-	TimeKind      string    `json:"time_kind"`
-	Title         string    `json:"title"`
-	Entity        string    `json:"entity"`
-	Score         float64   `json:"score"`
-	Hostname      string    `json:"hostname,omitempty"`
-	Level         string    `json:"level,omitempty"`
-	Tags          []Tag     `json:"tags,omitempty"`
-	Bookmarked    bool      `json:"bookmarked,omitempty"`
-	Comments      []Comment `json:"comments,omitempty"`
-	RawObject     string    `json:"raw_object,omitempty"`
-	RawReasons    string    `json:"raw_reasons,omitempty"`
-	RawReferences string    `json:"raw_references,omitempty"`
-	RawRecord     string    `json:"raw_record,omitempty"`
-	MatchTypes    []string  `json:"match_types,omitempty"`
-	Direct        bool      `json:"direct,omitempty"`
+	EventID         string    `json:"event_id"`
+	Timestamp       time.Time `json:"ts"`
+	TsPrecision     string    `json:"ts_precision"`
+	ObjectType      string    `json:"object_type"`
+	ObjectID        string    `json:"object_id"`
+	TimeKind        string    `json:"time_kind"`
+	Title           string    `json:"title"`
+	Entity          string    `json:"entity"`
+	Score           float64   `json:"score"`
+	Hostname        string    `json:"hostname,omitempty"`
+	Level           string    `json:"level,omitempty"`
+	Tags            []Tag     `json:"tags,omitempty"`
+	Bookmarked      bool      `json:"bookmarked,omitempty"`
+	Comments        []Comment `json:"comments,omitempty"`
+	RawObject       string    `json:"raw_object,omitempty"`
+	RawReasons      string    `json:"raw_reasons,omitempty"`
+	RawReferences   string    `json:"raw_references,omitempty"`
+	RawRecord       string    `json:"raw_record,omitempty"`
+	MatchTypes      []string  `json:"match_types,omitempty"`
+	Direct          bool      `json:"direct,omitempty"`
+	LineIndex       int64     `json:"line_index,omitempty"`
+	Line            string    `json:"line,omitempty"`
+	LineOffset      int64     `json:"line_offset,omitempty"`
+	LineDistance    int64     `json:"line_distance,omitempty"`
+	Direction       string    `json:"direction,omitempty"`
+	SharedOriginIDs []string  `json:"shared_origin_ids,omitempty"`
 }
 
 // Tag represents a tag with category
@@ -54,13 +80,15 @@ type CaseInfo struct {
 
 // SearchParams defines parameters for searching events
 type SearchParams struct {
-	Query      string `json:"query,omitempty"`
-	MinScore   int    `json:"min_score,omitempty"`
-	ObjectType string `json:"object_type,omitempty"`
-	TimeFrom   string `json:"from,omitempty"`
-	TimeTo     string `json:"to,omitempty"`
-	Limit      int    `json:"limit,omitempty"`
-	Offset     int    `json:"offset,omitempty"`
+	Query          string `json:"query,omitempty"`
+	MinScore       int    `json:"min_score,omitempty"`
+	MaxScore       *int   `json:"max_score,omitempty"`
+	IncludeUntimed bool   `json:"include_untimed,omitempty"`
+	ObjectType     string `json:"object_type,omitempty"`
+	TimeFrom       string `json:"from,omitempty"`
+	TimeTo         string `json:"to,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
+	Offset         int    `json:"offset,omitempty"`
 }
 
 // HighScoreEventsResult is a bounded, score-ordered high-score query result.
@@ -70,4 +98,24 @@ type HighScoreEventsResult struct {
 	Events  []Event
 	HasMore bool
 	Pages   int
+}
+
+// LogLinePivot describes the timed or untimed log-line event used as the center
+// of a source-file line-index neighborhood.
+type LogLinePivot struct {
+	Event
+	OriginIDs []string `json:"origin_ids"`
+}
+
+// LogLineNeighborhoodResult is returned by get_log_line_neighborhood. Events
+// are ordered by line distance, then line index, then event ID.
+type LogLineNeighborhoodResult struct {
+	Pivot        LogLinePivot `json:"pivot"`
+	Events       []Event      `json:"events"`
+	Count        int          `json:"count"`
+	Total        int          `json:"total"`
+	HasMore      bool         `json:"has_more"`
+	Radius       int          `json:"radius"`
+	IncludePivot bool         `json:"include_pivot"`
+	Ordering     string       `json:"ordering"`
 }

@@ -1,0 +1,155 @@
+version: 1
+id: score-shadow-correlation
+name: Score shadow correlation
+description: >
+  Start from distinct THOR findings scored 60 or higher, then deliberately investigate
+  low-score and unscored evidence that may complete each finding's attack chain.
+
+score_shadow:
+  seed_min_score: 60
+  child_max_score: 20
+  max_seed_findings: 15
+  max_children_per_seed: 6
+  max_followups_per_seed: 8
+  candidate_harvest:
+    page_size: 100
+    max_pages_per_query: 5
+    families:
+      - id: discovery
+        quota: 4
+        queries:
+          - "c=whoami"
+          - "c=ipconfig"
+          - "c=net%20user"
+          - "c=net%20localgroup%20administrators"
+        match_terms:
+          - "net localgroup administrators"
+          - "net user"
+          - "whoami"
+          - "ipconfig"
+          - "hostname"
+          - "systeminfo"
+        seed_terms:
+          - "web shell"
+          - "webshell"
+          - "wp2shell"
+          - "add-mppreference"
+      - id: defender_evasion
+        quota: 2
+        queries:
+          - "Get-MpPreference"
+          - "Windows Defender\\Exclusions\\Paths"
+        match_terms:
+          - "get-mppreference"
+          - "add-mppreference"
+          - "exclusionpath"
+          - "exclusion path"
+          - "exclusions/paths"
+          - "defender exclusion"
+        seed_terms:
+          - "add-mppreference"
+          - "defender"
+          - "exclusion"
+        derive_seed_queries: true
+        max_derived_seed_queries: 8
+      - id: anydesk
+        quota: 5
+        queries:
+          - "anydesk.exe%20--install%20--silent"
+          - "AnyDesk/system.conf"
+          - "AnyDesk/ad.trace"
+          - "AnyDesk"
+        match_terms:
+          - "system.conf"
+          - "ad.trace"
+          - "--install"
+          - "anydesk"
+        seed_terms:
+          - "anydesk"
+          - "remote access"
+          - "rmm"
+          - "wp2shell"
+        derive_seed_queries: true
+        max_derived_seed_queries: 8
+      - id: payload
+        quota: 6
+        queries:
+          - "metasploit"
+          - "meterpreter"
+          - "wp2shell"
+          - "wp-content/plugins"
+        match_terms:
+          - ".exe"
+          - "metasploit"
+          - "meterpreter"
+          - "payload"
+          - "wp-content/plugins"
+        seed_terms:
+          - "metasploit"
+          - "meterpreter"
+          - "payload"
+          - "wp-content/plugins"
+          - "wp2shell"
+        derive_seed_queries: true
+        max_derived_seed_queries: 12
+
+goals:
+  - id: distinct-seeds
+    description: "Cluster score >= 60 events into distinct findings and select one representative seed per object"
+    success_criteria: "Equivalent timeline rows do not consume separate investigation budgets"
+  - id: correlate-score-shadow
+    description: "Find score 0-20 events that are factually related to each selected seed"
+    success_criteria: "Low-score candidates are inspected before moving through the remaining global seed backlog"
+  - id: annotate-correlation
+    description: "Annotate low-score events only when their relationship to a seed is supported by case evidence"
+    success_criteria: "Every annotated score-shadow child is at least medium severity and names a concrete verified non-temporal-only relationship"
+
+limits:
+  max_runtime: 60m
+  max_steps: 360
+  max_llm_calls: 300
+  max_depth: 5
+  skip_pattern_threshold: 4
+
+mission: |
+  Investigate the score shadow around THOR findings.
+
+  Begin with distinct seed events whose THOR score is at least 60. Treat multiple timeline
+  rows for the same underlying object or finding as one seed, retaining the strongest
+  representative. For each seed, investigate its score 0-20 children before moving through
+  the remaining global seed backlog.
+
+  Before the first model assessment, use the configured deterministic candidate harvest to
+  collect and hydrate the discovery, defender-evasion, AnyDesk, and payload families with
+  their independent quotas. Review that family-interleaved candidate set before root seeds.
+  A family or search match is discovery evidence only; it never proves correlation by itself.
+
+  Extract specific pivots from the seed: process and parent identifiers, users, executable
+  and directory paths, URLs and domains, services, tasks, registry locations, object and
+  reference identifiers, and source log origins. Request focused searches for those pivots.
+  Do not ask for a larger generic timeline window simply to obtain more raw events.
+
+  Examine a balanced, bounded set of evidence. Prefer direct references, parent/child or
+  same-object links, shared rare entities, and close low-score events from different object
+  types. For log lines, use their source and neighboring line positions when that
+  evidence is available.
+
+  A low score is not evidence of innocence, and temporal proximity is not evidence of
+  maliciousness. Keep proximity-only events as read-only context unless an exact follow-up or
+  stronger relationship promotes them. Tag, comment, or bookmark a low-score child only when it
+  is at least medium severity, has malicious or suspicious disposition, and the case establishes
+  a concrete verified relationship to a seed. For every child, copy seed_event_id,
+  parent_event_id, relation_type, evidence_event_ids, and relationship exactly from the engine's
+  investigation context into the structured correlation claim; do not invent or strengthen it.
+  Do not annotate lineage described as temporal-only, potential, possible, unverified, requiring
+  verification, not sufficient, or generic related context. Comments must state the accepted
+  relationship factually. A valid child annotation always proposes at least one tag and exactly
+  one comment for the same event; THOR Lens commits that pair atomically with complete provenance.
+  When a root seed is assessed as low or informational, request at most one narrow verification
+  using a specific search pivot or a small source-log neighborhood. Do not request a generic
+  timeline window, related-event expansion, single-event lookup, or case metadata. A low or
+  informational score-shadow child is terminal and must not generate more follow-ups. If the
+  analysis concludes that activity is benign, a false positive, routine, or expected normal
+  activity, stop that branch without promoting context or requesting further evidence.
+  Leave unrelated provisioning, routine operating-system activity, and ambiguous proximity
+  noise unannotated.

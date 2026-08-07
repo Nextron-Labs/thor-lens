@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/engine"
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
+	"github.com/NextronSystems/thor-lens/internal/agents/status"
 )
 
 func TestAgentWorkerStopBeforeEngineSkipsEngineCreation(t *testing.T) {
@@ -228,6 +230,135 @@ func TestScenarioTraversalLimitsAreForwarded(t *testing.T) {
 	steps, depth := scenarioTraversalLimits(&scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxSteps: 40, MaxDepth: 3}})
 	if steps != 40 || depth != 3 {
 		t.Fatalf("scenario traversal limits = (%d, %d), want (40, 3)", steps, depth)
+	}
+}
+
+func TestAgentWorkerPersistsEffectiveLLMMetadata(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const runID = "run-telemetry"
+	if err := store.CreateRunWithScenarioID(runID, "scenario", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatalf("CreateRunWithScenarioID() error = %v", err)
+	}
+	eng, err := engine.NewEngine(engine.EngineConfig{
+		MCPServerURL: "http://127.0.0.1:8080/mcp",
+		LLMProvider:  llm.ProviderOpenRouter,
+		LLMConfig: llm.ProviderConfig{
+			APIKey: "test-key",
+			Model:  "provider/model-alias",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine() error = %v", err)
+	}
+	worker := &AgentWorker{runID: runID, statusStore: store}
+	if err := worker.persistEngineStats(eng); err != nil {
+		t.Fatalf("persistEngineStats() error = %v", err)
+	}
+
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if run.LLMProvider != "openrouter" || run.LLMModel != "provider/model-alias" {
+		t.Fatalf("run LLM metadata = %#v", run)
+	}
+	stats, err := store.GetRunStats(runID)
+	if err != nil {
+		t.Fatalf("GetRunStats() error = %v", err)
+	}
+	if stats.HTTPRequests != 0 || stats.TotalTokens != 0 {
+		t.Fatalf("initial telemetry stats = %#v, want zero usage", stats)
+	}
+}
+
+func TestTraceEntryFromThinkingOmitsRawLLMContent(t *testing.T) {
+	entry := traceEntryFromThinking(engine.ThinkingEntry{
+		Phase:   engine.PhaseAnalyzing,
+		Summary: "Safe operational summary",
+		Metadata: map[string]any{
+			"source":       "timeline",
+			"llm_prompt":   "metadata prompt",
+			"llm_response": "metadata response",
+		},
+		LLMPrompt:   "sensitive case prompt",
+		LLMResponse: "sensitive model response",
+	}, 7)
+
+	if entry.Sequence != 7 || entry.Metadata["source"] != "timeline" {
+		t.Fatalf("safe trace data = %#v", entry)
+	}
+	if _, exists := entry.Metadata["llm_prompt"]; exists {
+		t.Fatalf("trace metadata exposed raw LLM prompt: %#v", entry.Metadata)
+	}
+	if _, exists := entry.Metadata["llm_response"]; exists {
+		t.Fatalf("trace metadata exposed raw LLM response: %#v", entry.Metadata)
+	}
+}
+
+func TestPersistInvestigationTracePreservesAbsoluteTailSequences(t *testing.T) {
+	caseDir := t.TempDir()
+	store, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const runID = "run-long-trace"
+	const totalEntries = 1205
+	if err := store.CreateRunWithScenarioID(runID, "scenario", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatalf("CreateRunWithScenarioID() error = %v", err)
+	}
+	eng, err := engine.NewEngine(engine.EngineConfig{
+		MCPServerURL: "http://127.0.0.1:8080/mcp",
+		LLMProvider:  llm.ProviderOllama,
+		LLMConfig: llm.ProviderConfig{
+			BaseURL: "http://127.0.0.1:11434",
+			Model:   "test",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine() error = %v", err)
+	}
+
+	durable := make([]status.InvestigationTraceEntry, 0, totalEntries)
+	for sequence := 1; sequence <= totalEntries; sequence++ {
+		summary := fmt.Sprintf("entry-%04d", sequence)
+		eng.GetThinkingLog().AddStructured(engine.ThinkingEntry{
+			Phase:   engine.PhaseQuerying,
+			Summary: summary,
+		})
+		durable = append(durable, status.InvestigationTraceEntry{
+			Sequence: int64(sequence),
+			Phase:    string(engine.PhaseQuerying),
+			Summary:  summary,
+		})
+	}
+	if err := store.SaveInvestigationTrace(runID, durable); err != nil {
+		t.Fatalf("SaveInvestigationTrace() error = %v", err)
+	}
+
+	worker := &AgentWorker{runID: runID, statusStore: store}
+	if err := worker.persistInvestigationTrace(eng, totalEntries); err != nil {
+		t.Fatalf("persistInvestigationTrace() error = %v", err)
+	}
+	trace, err := store.GetInvestigationTrace(runID, 5000)
+	if err != nil {
+		t.Fatalf("GetInvestigationTrace() error = %v", err)
+	}
+	if len(trace) != totalEntries {
+		t.Fatalf("trace length = %d, want %d", len(trace), totalEntries)
+	}
+	for index, entry := range trace {
+		wantSequence := int64(index + 1)
+		wantSummary := fmt.Sprintf("entry-%04d", index+1)
+		if entry.Sequence != wantSequence || entry.Summary != wantSummary {
+			t.Fatalf("trace[%d] = sequence %d summary %q, want %d %q", index, entry.Sequence, entry.Summary, wantSequence, wantSummary)
+		}
 	}
 }
 

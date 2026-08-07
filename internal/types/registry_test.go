@@ -241,6 +241,119 @@ func TestRegistryHandler(t *testing.T) {
 	}
 }
 
+func TestEventlogHandlerUsesDisagreeingNativeTimestampAsCanonical(t *testing.T) {
+	handler := &EventlogHandler{}
+	obj := json.RawMessage(`{
+		"type":"eventlog entry",
+		"entry":{
+			"Provider_Name":"Microsoft-Windows-Security-Auditing",
+			"EventID":"4688",
+			"TimeCreated_SystemTime":"2026-08-03T18:52:12.751214504Z"
+		}
+	}`)
+	got := handler.ExtractTimestamps(obj, map[string]string{"EVENT_TIME": "2026-08-03T20:52:12Z"})
+	if len(got) != 1 {
+		t.Fatalf("ExtractTimestamps() returned %d candidates, want only the provider-native timestamp", len(got))
+	}
+	if got[0].TimeKind != "EVENT_TIME_NATIVE" || got[0].Source != "object.entry.TimeCreated_SystemTime" {
+		t.Fatalf("native candidate = %#v", got[0])
+	}
+	if formatted := got[0].Value.UTC().Format(time.RFC3339Nano); formatted != "2026-08-03T18:52:12.751214504Z" {
+		t.Fatalf("native timestamp = %q", formatted)
+	}
+}
+
+func TestEventlogHandlerSuppressesDuplicateNativeTimestamp(t *testing.T) {
+	handler := &EventlogHandler{}
+	obj := json.RawMessage(`{"type":"eventlog entry","entry":{"TimeCreated_SystemTime":"2026-08-03T18:52:12Z"}}`)
+	got := handler.ExtractTimestamps(obj, map[string]string{"EVENT_TIME": "2026-08-03T18:52:12Z"})
+	if len(got) != 1 || got[0].TimeKind != "EVENT_TIME" {
+		t.Fatalf("ExtractTimestamps() = %#v, want one normalized candidate", got)
+	}
+}
+
+func TestLogLineHandlerExtractsKnownSourceTimestamps(t *testing.T) {
+	handler := &LogLineHandler{}
+	tests := []struct {
+		name     string
+		line     string
+		wantKind string
+		wantTime string
+	}{
+		{
+			name:     "Apache combined access log",
+			line:     `127.0.0.1 - - [03/Aug/2026:20:48:41 +0200] "GET /wp-content/plugins/wp2shell_316380ef/?wppass=whoami HTTP/1.1" 200 12 "-" "curl"`,
+			wantKind: "LOG_TIME_APACHE",
+			wantTime: "2026-08-03T18:48:41Z",
+		},
+		{
+			name:     "AnyDesk trace",
+			line:     `   info 2026-08-03 18:54:22.141  installer   3596   8596  main - Command Line params: anydesk.exe --install --silent`,
+			wantKind: "LOG_TIME_ANYDESK",
+			wantTime: "2026-08-03T18:54:22.141Z",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			obj, err := json.Marshal(map[string]interface{}{
+				"type":       "log line",
+				"line_index": 1,
+				"line":       test.line,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin := "File:/mnt/xampp/apache/logs/access.log"
+			if test.wantKind == "LOG_TIME_ANYDESK" {
+				origin = `File:/mnt/Users/test/AppData/Roaming/AnyDesk/ad.trace`
+			}
+			references, err := json.Marshal([]map[string]string{{
+				"target_id": origin, "relation_name": "origin", "relation_type": "derived from",
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := handler.ExtractTimestampsWithReferences(obj, map[string]string{}, references)
+			if len(got) != 1 {
+				t.Fatalf("ExtractTimestamps() returned %d candidates, want 1", len(got))
+			}
+			if got[0].TimeKind != test.wantKind {
+				t.Fatalf("TimeKind = %q, want %q", got[0].TimeKind, test.wantKind)
+			}
+			if formatted := got[0].Value.UTC().Format(time.RFC3339Nano); formatted != test.wantTime {
+				t.Fatalf("timestamp = %q, want %q", formatted, test.wantTime)
+			}
+		})
+	}
+}
+
+func TestLogLineHandlerRequiresMatchingOrigin(t *testing.T) {
+	handler := &LogLineHandler{}
+	obj := json.RawMessage(`{"type":"log line","line_index":1,"line":"info 2026-08-03 18:54:22.141 service - ordinary application message"}`)
+	references := json.RawMessage(`[{"target_id":"File:/var/log/application.log","relation_name":"origin"}]`)
+	if got := handler.ExtractTimestampsWithReferences(obj, map[string]string{}, references); len(got) != 0 {
+		t.Fatalf("ExtractTimestampsWithReferences() = %#v, want no candidates for unrelated source", got)
+	}
+}
+
+func TestLogLineHandlerDoesNotParseArbitraryEmbeddedDates(t *testing.T) {
+	handler := &LogLineHandler{}
+	obj := json.RawMessage(`{"type":"log line","line_index":7,"line":"IOC published 2026-08-03 18:54:22.141 and reviewed [03/Aug/2026:20:48:41 +0200]"}`)
+	if got := handler.ExtractTimestamps(obj, map[string]string{}); len(got) != 0 {
+		t.Fatalf("ExtractTimestamps() = %#v, want no candidates", got)
+	}
+}
+
+func TestLogLineHandlerPrefersStructuredTimestamp(t *testing.T) {
+	handler := &LogLineHandler{}
+	obj := json.RawMessage(`{"type":"log line","line_index":1,"line":"127.0.0.1 - - [03/Aug/2026:20:48:41 +0200] \"GET / HTTP/1.1\" 200 1"}`)
+	got := handler.ExtractTimestamps(obj, map[string]string{"LOG_TIME": "2026-08-03T19:00:00Z"})
+	if len(got) != 1 || got[0].TimeKind != "LOG_TIME" || got[0].Source != "timestamps" {
+		t.Fatalf("ExtractTimestamps() = %#v, want the structured timestamp only", got)
+	}
+}
+
 func TestDefaultHandler(t *testing.T) {
 	sampleObject := json.RawMessage(`{
 		"type": "unknown type",

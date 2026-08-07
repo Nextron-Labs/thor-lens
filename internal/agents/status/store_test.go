@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -96,14 +97,183 @@ func TestStatusStoreMigratesTodosFailedColumn(t *testing.T) {
 	if err := store.CreateRun("run-migrated", "Migrated", "scenario.yaml", false); err != nil {
 		t.Fatalf("CreateRun() after migration error = %v", err)
 	}
-	if err := store.UpdateStats("run-migrated", AgentStats{TodosFailed: 1}); err != nil {
+	wantStats := AgentStats{
+		TodosFailed:  1,
+		HTTPRequests: 7,
+		InputTokens:  1200,
+		OutputTokens: 345,
+		TotalTokens:  1545,
+	}
+	if err := store.UpdateStats("run-migrated", wantStats); err != nil {
 		t.Fatalf("UpdateStats() after migration error = %v", err)
 	}
 	stats, err := store.GetRunStats("run-migrated")
 	if err != nil {
 		t.Fatalf("GetRunStats() after migration error = %v", err)
 	}
-	if stats.TodosFailed != 1 {
-		t.Fatalf("TodosFailed = %d, want 1", stats.TodosFailed)
+	if stats.TodosFailed != wantStats.TodosFailed ||
+		stats.HTTPRequests != wantStats.HTTPRequests ||
+		stats.InputTokens != wantStats.InputTokens ||
+		stats.OutputTokens != wantStats.OutputTokens ||
+		stats.TotalTokens != wantStats.TotalTokens {
+		t.Fatalf("migrated stats = %#v, want telemetry %#v", stats, wantStats)
+	}
+}
+
+func TestStatusStorePersistsInvestigationTrace(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const runID = "run-trace"
+	if err := store.CreateRunWithScenarioID(runID, "score-shadow", "Score shadow", "scenario.yaml", false); err != nil {
+		t.Fatalf("CreateRunWithScenarioID() error = %v", err)
+	}
+	count := 37
+	started := time.Date(2026, time.August, 5, 10, 0, 0, 0, time.UTC)
+	entries := []InvestigationTraceEntry{
+		{Timestamp: started, Phase: "querying", Kind: "query", Summary: "Executing query", Query: "score_min=60"},
+		{Timestamp: started.Add(time.Second), Phase: "querying", Kind: "retrieval", Summary: "Context retrieved", ResultCount: &count, Metadata: map[string]any{"source": "timeline"}},
+		{Timestamp: started.Add(2 * time.Second), Phase: "deciding", Kind: "decision", Summary: "Correlated event", Decision: "annotate", EventID: "event-0", TodoID: "todo-1"},
+	}
+	if err := store.SaveInvestigationTrace(runID, entries); err != nil {
+		t.Fatalf("SaveInvestigationTrace() error = %v", err)
+	}
+
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if run.ScenarioID != "score-shadow" {
+		t.Fatalf("ScenarioID = %q, want score-shadow", run.ScenarioID)
+	}
+	trace, err := store.GetInvestigationTrace(runID, 2)
+	if err != nil {
+		t.Fatalf("GetInvestigationTrace() error = %v", err)
+	}
+	if len(trace) != 2 || trace[0].Sequence != 2 || trace[1].Sequence != 3 {
+		t.Fatalf("recent trace = %#v", trace)
+	}
+	if trace[0].ResultCount == nil || *trace[0].ResultCount != count || trace[0].Metadata["source"] != "timeline" {
+		t.Fatalf("retrieval trace = %#v", trace[0])
+	}
+	if trace[1].Decision != "annotate" || trace[1].EventID != "event-0" {
+		t.Fatalf("decision trace = %#v", trace[1])
+	}
+
+	sequence, err := store.AppendInvestigationTrace(runID, InvestigationTraceEntry{
+		Phase: "acting", Kind: "action", Summary: "Annotation written",
+	})
+	if err != nil {
+		t.Fatalf("AppendInvestigationTrace() error = %v", err)
+	}
+	if sequence != 4 {
+		t.Fatalf("appended sequence = %d, want 4", sequence)
+	}
+	if err := store.DeleteRun(runID); err != nil {
+		t.Fatalf("DeleteRun() error = %v", err)
+	}
+	trace, err = store.GetInvestigationTrace(runID, 10)
+	if err != nil {
+		t.Fatalf("GetInvestigationTrace(after delete) error = %v", err)
+	}
+	if len(trace) != 0 {
+		t.Fatalf("trace survived run deletion: %#v", trace)
+	}
+}
+
+func TestStatusStoreMigratesScenarioIDOnLegacyRunTable(t *testing.T) {
+	caseDir := t.TempDir()
+	dbPath := filepath.Join(caseDir, "agent_status.sqlite")
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy database: %v", err)
+	}
+	_, err = db.Exec(`CREATE TABLE agent_runs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		run_id TEXT NOT NULL UNIQUE,
+		scenario_name TEXT NOT NULL,
+		scenario_path TEXT NOT NULL,
+		status TEXT NOT NULL,
+		started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+		completed_at TEXT,
+		error_message TEXT,
+		dry_run BOOLEAN DEFAULT 0
+	)`)
+	if err != nil {
+		t.Fatalf("create legacy agent_runs: %v", err)
+	}
+	_, err = db.Exec(`CREATE TABLE agent_stats (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		run_id TEXT NOT NULL UNIQUE,
+		events_analyzed INTEGER DEFAULT 0,
+		tags_applied INTEGER DEFAULT 0,
+		comments_added INTEGER DEFAULT 0,
+		bookmarks_set INTEGER DEFAULT 0,
+		llm_calls INTEGER DEFAULT 0,
+		mcp_calls INTEGER DEFAULT 0,
+		todos_processed INTEGER DEFAULT 0,
+		todos_skipped INTEGER DEFAULT 0,
+		todos_failed INTEGER DEFAULT 0,
+		updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+	)`)
+	if err != nil {
+		t.Fatalf("create legacy agent_stats: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_runs
+		(run_id, scenario_name, scenario_path, status, dry_run)
+		VALUES ('run-existing', 'Existing', 'old.yaml', 'completed', 0)`); err != nil {
+		t.Fatalf("insert legacy run: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_stats (run_id, events_analyzed, llm_calls)
+		VALUES ('run-existing', 4, 2)`); err != nil {
+		t.Fatalf("insert legacy stats: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close legacy database: %v", err)
+	}
+
+	store, err := NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatalf("NewStatusStore() migration error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	existing, err := store.GetRun("run-existing")
+	if err != nil {
+		t.Fatalf("GetRun(existing) after migration error = %v", err)
+	}
+	if existing.ScenarioID != "" || existing.LLMProvider != "" || existing.LLMModel != "" ||
+		existing.Stats == nil || existing.Stats.EventsAnalyzed != 4 || existing.Stats.LLMCalls != 2 ||
+		existing.Stats.HTTPRequests != 0 || existing.Stats.TotalTokens != 0 {
+		t.Fatalf("existing run after migration = %#v", existing)
+	}
+	if err := store.CreateRunWithScenarioID("run-new", "scenario-id", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatalf("CreateRunWithScenarioID() after migration error = %v", err)
+	}
+	if err := store.UpdateRunLLM("run-new", "openrouter", "provider/resolved-model"); err != nil {
+		t.Fatalf("UpdateRunLLM() after migration error = %v", err)
+	}
+	run, err := store.GetRun("run-new")
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if run.ScenarioID != "scenario-id" || run.LLMProvider != "openrouter" || run.LLMModel != "provider/resolved-model" {
+		t.Fatalf("migrated run metadata = %#v", run)
+	}
+	runs, err := store.ListRuns("", 10)
+	if err != nil {
+		t.Fatalf("ListRuns() error = %v", err)
+	}
+	var listedNew *AgentRun
+	for index := range runs {
+		if runs[index].RunID == "run-new" {
+			listedNew = &runs[index]
+			break
+		}
+	}
+	if len(runs) != 2 || listedNew == nil || listedNew.LLMProvider != "openrouter" || listedNew.LLMModel != "provider/resolved-model" {
+		t.Fatalf("listed migrated run metadata = %#v", runs)
 	}
 }

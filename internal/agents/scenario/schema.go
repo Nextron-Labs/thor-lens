@@ -3,6 +3,7 @@ package scenario
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -19,6 +20,43 @@ type Scenario struct {
 	Mission     string             `yaml:"mission,omitempty" json:"mission,omitempty"`
 	Tagging     map[string]TagRule `yaml:"tagging,omitempty" json:"tagging,omitempty"`
 	Steps       []Step             `yaml:"steps,omitempty" json:"steps,omitempty"`
+	ScoreShadow *ScoreShadowConfig `yaml:"score_shadow,omitempty" json:"score_shadow,omitempty"`
+}
+
+// ScoreShadowConfig enables a seed-first workflow that deliberately searches
+// for low-scoring evidence related to each high-scoring finding.
+type ScoreShadowConfig struct {
+	SeedMinScore        int                                `yaml:"seed_min_score" json:"seed_min_score"`
+	ChildMaxScore       int                                `yaml:"child_max_score" json:"child_max_score"`
+	MaxSeedFindings     int                                `yaml:"max_seed_findings,omitempty" json:"max_seed_findings,omitempty"`
+	MaxChildrenPerSeed  int                                `yaml:"max_children_per_seed,omitempty" json:"max_children_per_seed,omitempty"`
+	MaxFollowUpsPerSeed int                                `yaml:"max_followups_per_seed,omitempty" json:"max_followups_per_seed,omitempty"`
+	CandidateHarvest    *ScoreShadowCandidateHarvestConfig `yaml:"candidate_harvest,omitempty" json:"candidate_harvest,omitempty"`
+}
+
+// ScoreShadowCandidateHarvestConfig defines the deterministic first phase of
+// a score-shadow investigation. Search results are collected and de-duplicated
+// before any LLM call, then admitted fairly according to the configured family
+// quotas. The second phase asks the LLM to assess only those concrete events.
+type ScoreShadowCandidateHarvestConfig struct {
+	PageSize         int                          `yaml:"page_size,omitempty" json:"page_size,omitempty"`
+	MaxPagesPerQuery int                          `yaml:"max_pages_per_query,omitempty" json:"max_pages_per_query,omitempty"`
+	Families         []ScoreShadowCandidateFamily `yaml:"families" json:"families"`
+}
+
+// ScoreShadowCandidateFamily describes one behavior/artifact family whose
+// low-score candidates deserve an independent budget. Queries retrieve a
+// bounded candidate pool, match_terms classify returned evidence, and
+// seed_terms help select the most relevant high-score root without relying on
+// temporal proximity alone.
+type ScoreShadowCandidateFamily struct {
+	ID                    string   `yaml:"id" json:"id"`
+	Quota                 int      `yaml:"quota" json:"quota"`
+	Queries               []string `yaml:"queries" json:"queries"`
+	MatchTerms            []string `yaml:"match_terms" json:"match_terms"`
+	SeedTerms             []string `yaml:"seed_terms,omitempty" json:"seed_terms,omitempty"`
+	DeriveSeedQueries     bool     `yaml:"derive_seed_queries,omitempty" json:"derive_seed_queries,omitempty"`
+	MaxDerivedSeedQueries int      `yaml:"max_derived_seed_queries,omitempty" json:"max_derived_seed_queries,omitempty"`
 }
 
 // ScenarioGoal represents a specific objective to achieve
@@ -154,6 +192,74 @@ func (s *Scenario) Validate() error {
 
 	if s.Name == "" {
 		return fmt.Errorf("scenario name is required")
+	}
+
+	if s.ScoreShadow != nil {
+		if s.ScoreShadow.SeedMinScore < 1 || s.ScoreShadow.SeedMinScore > 100 {
+			return fmt.Errorf("score_shadow.seed_min_score must be between 1 and 100")
+		}
+		if s.ScoreShadow.ChildMaxScore < 0 || s.ScoreShadow.ChildMaxScore >= s.ScoreShadow.SeedMinScore {
+			return fmt.Errorf("score_shadow.child_max_score must be between 0 and seed_min_score-1")
+		}
+		if s.ScoreShadow.MaxSeedFindings < 0 || s.ScoreShadow.MaxSeedFindings > 500 {
+			return fmt.Errorf("score_shadow.max_seed_findings must be between 0 and 500")
+		}
+		if s.ScoreShadow.MaxChildrenPerSeed < 0 || s.ScoreShadow.MaxChildrenPerSeed > 50 {
+			return fmt.Errorf("score_shadow.max_children_per_seed must be between 0 and 50")
+		}
+		if s.ScoreShadow.MaxFollowUpsPerSeed < 0 || s.ScoreShadow.MaxFollowUpsPerSeed > 100 {
+			return fmt.Errorf("score_shadow.max_followups_per_seed must be between 0 and 100")
+		}
+		if harvest := s.ScoreShadow.CandidateHarvest; harvest != nil {
+			if harvest.PageSize < 0 || harvest.PageSize > 500 {
+				return fmt.Errorf("score_shadow.candidate_harvest.page_size must be between 0 and 500")
+			}
+			if harvest.MaxPagesPerQuery < 0 || harvest.MaxPagesPerQuery > 20 {
+				return fmt.Errorf("score_shadow.candidate_harvest.max_pages_per_query must be between 0 and 20")
+			}
+			if len(harvest.Families) == 0 {
+				return fmt.Errorf("score_shadow.candidate_harvest.families must not be empty")
+			}
+			if len(harvest.Families) > 32 {
+				return fmt.Errorf("score_shadow.candidate_harvest.families must contain at most 32 entries")
+			}
+			seenFamilies := make(map[string]struct{}, len(harvest.Families))
+			for index, family := range harvest.Families {
+				familyID := strings.TrimSpace(family.ID)
+				if familyID == "" {
+					return fmt.Errorf("score_shadow.candidate_harvest.families[%d].id is required", index)
+				}
+				familyKey := strings.ToLower(familyID)
+				if _, exists := seenFamilies[familyKey]; exists {
+					return fmt.Errorf("score_shadow.candidate_harvest family id %q is duplicated", family.ID)
+				}
+				seenFamilies[familyKey] = struct{}{}
+				if family.Quota < 1 || family.Quota > 50 {
+					return fmt.Errorf("score_shadow.candidate_harvest family %q quota must be between 1 and 50", family.ID)
+				}
+				if len(family.Queries) == 0 || len(family.Queries) > 32 {
+					return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 32 queries", family.ID)
+				}
+				if len(family.MatchTerms) == 0 || len(family.MatchTerms) > 64 {
+					return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 64 match_terms", family.ID)
+				}
+				if len(family.SeedTerms) > 64 {
+					return fmt.Errorf("score_shadow.candidate_harvest family %q must contain at most 64 seed_terms", family.ID)
+				}
+				if family.MaxDerivedSeedQueries < 0 || family.MaxDerivedSeedQueries > 32 {
+					return fmt.Errorf("score_shadow.candidate_harvest family %q max_derived_seed_queries must be between 0 and 32", family.ID)
+				}
+				if family.DeriveSeedQueries && len(family.SeedTerms) == 0 {
+					return fmt.Errorf("score_shadow.candidate_harvest family %q requires seed_terms when derive_seed_queries is enabled", family.ID)
+				}
+				values := append(append(append([]string(nil), family.Queries...), family.MatchTerms...), family.SeedTerms...)
+				for _, value := range values {
+					if strings.TrimSpace(value) == "" {
+						return fmt.Errorf("score_shadow.candidate_harvest family %q contains an empty query, match term, or seed term", family.ID)
+					}
+				}
+			}
+		}
 	}
 
 	// Scenario must have either mission OR steps (or both, but at least one)

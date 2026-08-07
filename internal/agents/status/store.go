@@ -2,8 +2,10 @@ package status
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -35,7 +37,7 @@ type StatusStore struct {
 // NewStatusStore creates a new status store
 func NewStatusStore(caseDir string) (*StatusStore, error) {
 	dbPath := filepath.Join(caseDir, "agent_status.sqlite")
-	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL")
+	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open status database: %w", err)
 	}
@@ -55,8 +57,11 @@ func (s *StatusStore) migrate() error {
 		CREATE TABLE IF NOT EXISTS agent_runs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			run_id TEXT NOT NULL UNIQUE,
+			scenario_id TEXT NOT NULL DEFAULT '',
 			scenario_name TEXT NOT NULL,
 			scenario_path TEXT NOT NULL,
+			llm_provider TEXT NOT NULL DEFAULT '',
+			llm_model TEXT NOT NULL DEFAULT '',
 			status TEXT NOT NULL,
 			started_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			completed_at TEXT,
@@ -85,6 +90,10 @@ func (s *StatusStore) migrate() error {
 			comments_added INTEGER DEFAULT 0,
 			bookmarks_set INTEGER DEFAULT 0,
 			llm_calls INTEGER DEFAULT 0,
+			http_requests INTEGER DEFAULT 0,
+			input_tokens INTEGER DEFAULT 0,
+			output_tokens INTEGER DEFAULT 0,
+			total_tokens INTEGER DEFAULT 0,
 			mcp_calls INTEGER DEFAULT 0,
 			todos_processed INTEGER DEFAULT 0,
 			todos_skipped INTEGER DEFAULT 0,
@@ -103,10 +112,35 @@ func (s *StatusStore) migrate() error {
 			FOREIGN KEY (run_id) REFERENCES agent_runs(run_id) ON DELETE CASCADE
 		);
 
+		CREATE TABLE IF NOT EXISTS agent_investigation_trace (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			run_id TEXT NOT NULL,
+			sequence INTEGER NOT NULL,
+			timestamp TEXT NOT NULL,
+			phase TEXT NOT NULL,
+			kind TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL,
+			details TEXT,
+			event_id TEXT,
+			todo_id TEXT,
+			tool_name TEXT,
+			query TEXT,
+			result_count INTEGER,
+			decision TEXT,
+			metadata_json TEXT,
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(run_id, sequence),
+			FOREIGN KEY (run_id) REFERENCES agent_runs(run_id) ON DELETE CASCADE
+		);
+
 		CREATE INDEX IF NOT EXISTS idx_agent_runs_status ON agent_runs(status);
 		CREATE INDEX IF NOT EXISTS idx_agent_runs_started_at ON agent_runs(started_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_agent_steps_run_id ON agent_steps(run_id);
 		CREATE INDEX IF NOT EXISTS idx_agent_logs_run_id ON agent_logs(run_id);
+		CREATE INDEX IF NOT EXISTS idx_agent_trace_run_sequence
+			ON agent_investigation_trace(run_id, sequence);
+		CREATE INDEX IF NOT EXISTS idx_agent_trace_event_id
+			ON agent_investigation_trace(event_id);
 	`
 
 	_, err := s.db.Exec(schema)
@@ -114,17 +148,28 @@ func (s *StatusStore) migrate() error {
 		return err
 	}
 
-	// Migrate: Add new columns to agent_stats if they don't exist
+	// Add columns introduced after the original status schema. SQLite does not
+	// support IF NOT EXISTS for ALTER TABLE ADD COLUMN, so duplicate-column
+	// errors are the expected no-op when reopening a current case. Other errors
+	// must remain fatal so a partially migrated case is never opened silently.
 	migrations := []string{
+		"ALTER TABLE agent_runs ADD COLUMN scenario_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE agent_runs ADD COLUMN llm_provider TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE agent_runs ADD COLUMN llm_model TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
+		"ALTER TABLE agent_stats ADD COLUMN http_requests INTEGER DEFAULT 0",
+		"ALTER TABLE agent_stats ADD COLUMN input_tokens INTEGER DEFAULT 0",
+		"ALTER TABLE agent_stats ADD COLUMN output_tokens INTEGER DEFAULT 0",
+		"ALTER TABLE agent_stats ADD COLUMN total_tokens INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN todos_processed INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN todos_skipped INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN todos_failed INTEGER DEFAULT 0",
 	}
 	for _, migration := range migrations {
-		// SQLite doesn't support IF NOT EXISTS for ALTER TABLE ADD COLUMN
-		// So we'll just ignore errors (column already exists)
-		s.db.Exec(migration)
+		if _, err := s.db.Exec(migration); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+			return fmt.Errorf("apply status migration %q: %w", migration, err)
+		}
 	}
 
 	return nil
@@ -137,9 +182,15 @@ func (s *StatusStore) Close() error {
 
 // CreateRun creates a new agent run record
 func (s *StatusStore) CreateRun(runID, scenarioName, scenarioPath string, dryRun bool) error {
+	return s.CreateRunWithScenarioID(runID, "", scenarioName, scenarioPath, dryRun)
+}
+
+// CreateRunWithScenarioID creates a run while retaining the stable scenario
+// identifier used by annotation provenance and evaluation tooling.
+func (s *StatusStore) CreateRunWithScenarioID(runID, scenarioID, scenarioName, scenarioPath string, dryRun bool) error {
 	_, err := s.db.Exec(
-		"INSERT INTO agent_runs (run_id, scenario_name, scenario_path, status, dry_run) VALUES (?, ?, ?, 'pending', ?)",
-		runID, scenarioName, scenarioPath, dryRun,
+		"INSERT INTO agent_runs (run_id, scenario_id, scenario_name, scenario_path, status, dry_run) VALUES (?, ?, ?, ?, 'pending', ?)",
+		runID, scenarioID, scenarioName, scenarioPath, dryRun,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create run: %w", err)
@@ -154,6 +205,19 @@ func (s *StatusStore) CreateRun(runID, scenarioName, scenarioPath string, dryRun
 		return fmt.Errorf("failed to initialize stats: %w", err)
 	}
 
+	return nil
+}
+
+// UpdateRunLLM records the effective provider and model used by a run. The
+// model may become more specific after a provider resolves an alias.
+func (s *StatusStore) UpdateRunLLM(runID, provider, model string) error {
+	_, err := s.db.Exec(
+		"UPDATE agent_runs SET llm_provider = ?, llm_model = ? WHERE run_id = ?",
+		provider, model, runID,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update run LLM metadata: %w", err)
+	}
 	return nil
 }
 
@@ -230,6 +294,10 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 			comments_added = ?,
 			bookmarks_set = ?,
 			llm_calls = ?,
+			http_requests = ?,
+			input_tokens = ?,
+			output_tokens = ?,
+			total_tokens = ?,
 			mcp_calls = ?,
 			todos_processed = ?,
 			todos_skipped = ?,
@@ -241,6 +309,10 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 		stats.CommentsAdded,
 		stats.BookmarksSet,
 		stats.LLMCalls,
+		stats.HTTPRequests,
+		stats.InputTokens,
+		stats.OutputTokens,
+		stats.TotalTokens,
 		stats.MCPCalls,
 		stats.TodosProcessed,
 		stats.TodosSkipped,
@@ -261,19 +333,23 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 	var stats AgentStats
 
 	err := s.db.QueryRow(
-		`SELECT r.id, r.run_id, r.scenario_name, r.scenario_path, r.status, 
+		`SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
+			r.llm_provider, r.llm_model, r.status,
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
+			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
+			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.run_id = ?`,
 		runID,
 	).Scan(
-		&run.ID, &run.RunID, &run.ScenarioName, &run.ScenarioPath, &run.Status,
+		&run.ID, &run.RunID, &run.ScenarioID, &run.ScenarioName, &run.ScenarioPath,
+		&run.LLMProvider, &run.LLMModel, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
-		&stats.LLMCalls, &stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
+		&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
+		&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -308,19 +384,23 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 	var args []interface{}
 
 	if statusFilter != "" {
-		query = `SELECT r.id, r.run_id, r.scenario_name, r.scenario_path, r.status, 
+		query = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
+			r.llm_provider, r.llm_model, r.status,
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
+			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
+			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?`
 		args = []interface{}{statusFilter, limit}
 	} else {
-		query = `SELECT r.id, r.run_id, r.scenario_name, r.scenario_path, r.status, 
+		query = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
+			r.llm_provider, r.llm_model, r.status,
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
+			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
+			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		ORDER BY r.started_at DESC LIMIT ?`
@@ -341,10 +421,12 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		var stats AgentStats
 
 		err := rows.Scan(
-			&run.ID, &run.RunID, &run.ScenarioName, &run.ScenarioPath, &run.Status,
+			&run.ID, &run.RunID, &run.ScenarioID, &run.ScenarioName, &run.ScenarioPath,
+			&run.LLMProvider, &run.LLMModel, &run.Status,
 			&startedAt, &completedAt, &errorMsg, &run.DryRun,
 			&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
-			&stats.LLMCalls, &stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
+			&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
+			&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan run: %w", err)
@@ -420,11 +502,17 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 	var updatedAt sql.NullString
 
 	err := s.db.QueryRow(
-		"SELECT id, run_id, events_analyzed, tags_applied, comments_added, bookmarks_set, llm_calls, mcp_calls, todos_processed, todos_skipped, todos_failed, updated_at FROM agent_stats WHERE run_id = ?",
+		`SELECT id, run_id, events_analyzed, tags_applied, comments_added,
+			bookmarks_set, llm_calls, http_requests, input_tokens, output_tokens,
+			total_tokens, mcp_calls, todos_processed, todos_skipped, todos_failed,
+			updated_at
+		FROM agent_stats WHERE run_id = ?`,
 		runID,
 	).Scan(
 		&stats.ID, &stats.RunID, &stats.EventsAnalyzed, &stats.TagsApplied,
-		&stats.CommentsAdded, &stats.BookmarksSet, &stats.LLMCalls, &stats.MCPCalls,
+		&stats.CommentsAdded, &stats.BookmarksSet, &stats.LLMCalls,
+		&stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
+		&stats.MCPCalls,
 		&stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed, &updatedAt,
 	)
 	if err != nil {
@@ -444,8 +532,174 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 func hasStats(stats AgentStats) bool {
 	return stats.EventsAnalyzed > 0 || stats.TagsApplied > 0 ||
 		stats.CommentsAdded > 0 || stats.BookmarksSet > 0 || stats.LLMCalls > 0 ||
+		stats.HTTPRequests > 0 || stats.InputTokens > 0 || stats.OutputTokens > 0 ||
+		stats.TotalTokens > 0 ||
 		stats.MCPCalls > 0 || stats.TodosProcessed > 0 || stats.TodosSkipped > 0 ||
 		stats.TodosFailed > 0
+}
+
+func traceMetadataJSON(metadata map[string]any) (any, error) {
+	if len(metadata) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, fmt.Errorf("marshal trace metadata: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func insertInvestigationTrace(tx *sql.Tx, runID string, entry InvestigationTraceEntry) error {
+	metadataJSON, err := traceMetadataJSON(entry.Metadata)
+	if err != nil {
+		return err
+	}
+	timestamp := entry.Timestamp
+	if timestamp.IsZero() {
+		timestamp = time.Now().UTC()
+	}
+	resultCount := any(nil)
+	if entry.ResultCount != nil {
+		resultCount = *entry.ResultCount
+	}
+	_, err = tx.Exec(`
+		INSERT INTO agent_investigation_trace (
+			run_id, sequence, timestamp, phase, kind, summary, details,
+			event_id, todo_id, tool_name, query, result_count, decision, metadata_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(run_id, sequence) DO UPDATE SET
+			timestamp = excluded.timestamp,
+			phase = excluded.phase,
+			kind = excluded.kind,
+			summary = excluded.summary,
+			details = excluded.details,
+			event_id = excluded.event_id,
+			todo_id = excluded.todo_id,
+			tool_name = excluded.tool_name,
+			query = excluded.query,
+			result_count = excluded.result_count,
+			decision = excluded.decision,
+			metadata_json = excluded.metadata_json`,
+		runID, entry.Sequence, timestamp.UTC().Format(time.RFC3339Nano),
+		entry.Phase, entry.Kind, entry.Summary, entry.Details, entry.EventID,
+		entry.TodoID, entry.ToolName, entry.Query, resultCount, entry.Decision, metadataJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("persist investigation trace entry %d: %w", entry.Sequence, err)
+	}
+	return nil
+}
+
+// SaveInvestigationTrace persists a complete structured trace. Sequence
+// numbers may be supplied by callers; zero values are assigned in slice order.
+// Re-saving a sequence is idempotent and updates that entry.
+func (s *StatusStore) SaveInvestigationTrace(runID string, entries []InvestigationTraceEntry) error {
+	if runID == "" {
+		return fmt.Errorf("run_id is required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for index, entry := range entries {
+		if entry.Sequence <= 0 {
+			entry.Sequence = int64(index + 1)
+		}
+		if err := insertInvestigationTrace(tx, runID, entry); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AppendInvestigationTrace appends one structured trace entry and returns its
+// assigned sequence number.
+func (s *StatusStore) AppendInvestigationTrace(runID string, entry InvestigationTraceEntry) (int64, error) {
+	if runID == "" {
+		return 0, fmt.Errorf("run_id is required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if entry.Sequence <= 0 {
+		if err := tx.QueryRow(
+			"SELECT COALESCE(MAX(sequence), 0) + 1 FROM agent_investigation_trace WHERE run_id = ?",
+			runID,
+		).Scan(&entry.Sequence); err != nil {
+			return 0, fmt.Errorf("allocate investigation trace sequence: %w", err)
+		}
+	}
+	if err := insertInvestigationTrace(tx, runID, entry); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return entry.Sequence, nil
+}
+
+// GetInvestigationTrace returns the most recent entries in chronological
+// order. It remains available after the worker has left memory.
+func (s *StatusStore) GetInvestigationTrace(runID string, limit int) ([]InvestigationTraceEntry, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	rows, err := s.db.Query(`
+		SELECT id, run_id, sequence, timestamp, phase, kind, summary, details,
+		       event_id, todo_id, tool_name, query, result_count, decision, metadata_json
+		FROM (
+			SELECT id, run_id, sequence, timestamp, phase, kind, summary, details,
+			       event_id, todo_id, tool_name, query, result_count, decision, metadata_json
+			FROM agent_investigation_trace
+			WHERE run_id = ?
+			ORDER BY sequence DESC
+			LIMIT ?
+		)
+		ORDER BY sequence ASC`, runID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("get investigation trace: %w", err)
+	}
+	defer rows.Close()
+
+	entries := make([]InvestigationTraceEntry, 0)
+	for rows.Next() {
+		var entry InvestigationTraceEntry
+		var timestamp string
+		var details, eventID, todoID, toolName, query, decision, metadataJSON sql.NullString
+		var resultCount sql.NullInt64
+		if err := rows.Scan(
+			&entry.ID, &entry.RunID, &entry.Sequence, &timestamp, &entry.Phase,
+			&entry.Kind, &entry.Summary, &details, &eventID, &todoID, &toolName,
+			&query, &resultCount, &decision, &metadataJSON,
+		); err != nil {
+			return nil, fmt.Errorf("scan investigation trace: %w", err)
+		}
+		entry.Timestamp = parseTimeString(timestamp)
+		entry.Details = details.String
+		entry.EventID = eventID.String
+		entry.TodoID = todoID.String
+		entry.ToolName = toolName.String
+		entry.Query = query.String
+		entry.Decision = decision.String
+		if resultCount.Valid {
+			value := int(resultCount.Int64)
+			entry.ResultCount = &value
+		}
+		if metadataJSON.Valid && metadataJSON.String != "" {
+			if err := json.Unmarshal([]byte(metadataJSON.String), &entry.Metadata); err != nil {
+				return nil, fmt.Errorf("parse investigation trace metadata: %w", err)
+			}
+		}
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
 }
 
 // AddLog adds a log entry

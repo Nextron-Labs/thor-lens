@@ -5,6 +5,7 @@ import (
 	"time"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
+	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 )
 
@@ -128,5 +129,38 @@ func TestPatternTrackerDoesNotGroupDistinctFilesInSameDirectory(t *testing.T) {
 	}
 	if skip, _ := tracker.CheckAndTrack(first); !skip {
 		t.Fatal("exact repeated entity was not skipped at the configured threshold")
+	}
+}
+
+func TestEnsureLineageEvidenceReservesSeedAndParentWithinExistingCaps(t *testing.T) {
+	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
+	engine.config = &agentconfig.Config{}
+	engine.config.DefaultLimits.MaxEventsPerExpansion = 3
+	engine.config.DefaultLimits.MaxContextTokens = 8000
+	engine.eventCache["seed"] = mcpclient.Event{EventID: "seed", Title: "seed command", Score: 60}
+	engine.eventCache["parent"] = mcpclient.Event{EventID: "parent", Title: "parent process", Score: 0}
+
+	context := []llm.EventData{
+		{EventID: "noise-1", Title: "noise"},
+		{EventID: "noise-2", Title: "noise"},
+		{EventID: "noise-3", Title: "noise"},
+	}
+	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, context, &TodoItem{
+		EventID: "child", SeedEventID: "seed", ParentEventID: "parent", Depth: 2,
+	})
+	if len(result) != 3 {
+		t.Fatalf("context count = %d, want configured cap 3", len(result))
+	}
+	if result[0].EventID != "seed" || result[1].EventID != "parent" || result[2].EventID != "noise-1" {
+		t.Fatalf("lineage context order = %#v, want seed, parent, then ranked context", result)
+	}
+}
+
+func TestEnsureLineageEvidenceDoesNotChangeNonShadowContext(t *testing.T) {
+	engine := &Engine{}
+	context := []llm.EventData{{EventID: "context"}}
+	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, context, &TodoItem{SeedEventID: "seed"})
+	if len(result) != 1 || result[0].EventID != "context" {
+		t.Fatalf("non-score-shadow context changed: %#v", result)
 	}
 }

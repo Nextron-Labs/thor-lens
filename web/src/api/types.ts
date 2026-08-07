@@ -55,7 +55,23 @@ export interface EventDetail extends EventSummary {
   raw_reasons: string;
   raw_references: string;
   raw_record?: string;
+  tag_details?: TagAnnotation[];
+  bookmarks?: BookmarkAnnotation[];
   comments?: Comment[];
+}
+
+export interface TagAnnotation {
+  name: string;
+  category: AnnotationCategory;
+  provenance?: AnnotationProvenance;
+}
+
+export interface BookmarkAnnotation {
+  event_id: string;
+  label: string;
+  category: AnnotationCategory;
+  created_at: string;
+  provenance?: AnnotationProvenance;
 }
 
 // Comment on an event
@@ -65,6 +81,16 @@ export interface Comment {
   comment: string;
   category: AnnotationCategory;
   created_at: string;
+  provenance?: AnnotationProvenance;
+}
+
+export interface AnnotationProvenance {
+  run_id: string;
+  scenario_id: string;
+  seed_event_id?: string;
+  relationship?: string;
+  reason?: string;
+  metadata?: Record<string, unknown>;
 }
 
 // Time bucket for histogram
@@ -143,6 +169,8 @@ export interface AgentRun {
   run_id: string;
   scenario_name: string;
   scenario_path: string;
+  llm_provider?: string;
+  llm_model?: string;
   status: 'pending' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
   started_at: string;
   completed_at?: string;
@@ -169,6 +197,10 @@ export interface AgentStats {
   comments_added: number;
   bookmarks_set: number;
   llm_calls: number;
+  http_requests?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
   mcp_calls?: number;
   todos_processed?: number;
   todos_skipped?: number;

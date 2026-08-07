@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,11 +45,14 @@ var (
 )
 
 const (
-	highScoreSeedCap         = 500
-	defaultHighScorePageSize = 100
-	duplicateSeedPenalty     = 101
-	maxContextCandidates     = 500
-	maxContextPromotions     = 5
+	highScoreSeedCap           = 500
+	defaultHighScorePageSize   = 100
+	duplicateSeedPenalty       = 101
+	maxContextCandidates       = 500
+	maxContextPromotions       = 5
+	defaultScoreShadowChildren = 5
+	maxFollowUpResults         = 100
+	scoreShadowDynamicFamily   = "dynamic-pivot"
 )
 
 var progressiveContextWindows = []int{1, 2, 5, 10}
@@ -74,17 +79,37 @@ type boundedTemporalClient interface {
 	GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error)
 }
 
+type windowedRelatedClient interface {
+	FindRelatedEventsWithWindow(context.Context, string, int, int) ([]mcpclient.Event, error)
+}
+
+type logLineNeighborhoodClient interface {
+	GetLogLineNeighborhood(context.Context, string, int, int) (*mcpclient.LogLineNeighborhoodResult, error)
+}
+
+type caseInfoClient interface {
+	GetCaseInfo(context.Context) (*mcpclient.CaseInfo, error)
+}
+
+type annotationProvenanceClient interface {
+	SetAnnotationProvenance(mcpclient.AnnotationProvenance)
+}
+
 // Engine orchestrates the investigation process
 type Engine struct {
 	// Core components
-	mcpClient      forensicClient
-	llmClient      llm.Client
-	state          *InvestigationState
-	patternTracker *PatternTracker
-	thinkingLog    *ThinkingLog
-	config         *config.Config
-	scenario       *scenario.Scenario
-	dryRun         bool
+	mcpClient       forensicClient
+	llmClient       llm.Client
+	state           *InvestigationState
+	patternTracker  *PatternTracker
+	thinkingLog     *ThinkingLog
+	config          *config.Config
+	scenario        *scenario.Scenario
+	dryRun          bool
+	eventCache      map[string]mcpclient.Event
+	queuedFollowUps map[string]struct{}
+	shadowChildren  map[string]map[string]struct{}
+	shadowFollowUps map[string]int
 
 	// Debug logging
 	debugMode   bool
@@ -172,14 +197,18 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 
 	e := &Engine{
-		mcpClient:      mcpClient,
-		llmClient:      llmClient,
-		patternTracker: NewPatternTracker(cfg.PatternThreshold),
-		thinkingLog:    NewThinkingLog(cfg.DebugMode),
-		config:         cfg.AgentConfig,
-		dryRun:         cfg.DryRun,
-		debugMode:      cfg.DebugMode,
-		debugLogger:    log.Logger, // Will be replaced if debug mode enabled
+		mcpClient:       mcpClient,
+		llmClient:       llmClient,
+		patternTracker:  NewPatternTracker(cfg.PatternThreshold),
+		thinkingLog:     NewThinkingLog(cfg.DebugMode),
+		config:          cfg.AgentConfig,
+		dryRun:          cfg.DryRun,
+		eventCache:      make(map[string]mcpclient.Event),
+		queuedFollowUps: make(map[string]struct{}),
+		shadowChildren:  make(map[string]map[string]struct{}),
+		shadowFollowUps: make(map[string]int),
+		debugMode:       cfg.DebugMode,
+		debugLogger:     log.Logger, // Will be replaced if debug mode enabled
 	}
 
 	e.control.state = StateIdle
@@ -205,6 +234,10 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	e.completionReason = ""
 	e.limitReached = false
 	e.stepsTaken = 0
+	e.eventCache = make(map[string]mcpclient.Event)
+	e.queuedFollowUps = make(map[string]struct{})
+	e.shadowChildren = make(map[string]map[string]struct{})
+	e.shadowFollowUps = make(map[string]int)
 
 	// Set up debug logging to file
 	if e.debugMode {
@@ -366,6 +399,19 @@ func (e *Engine) parseMission(ctx context.Context) error {
 		e.thinkingLog.Add(PhasePlanning, "No mission defined", "Using scenario defaults")
 		return nil
 	}
+	if policy := e.scoreShadowPolicy(); policy != nil {
+		query := fmt.Sprintf("get_high_score_events(min_score=%d, limit=%d)", policy.SeedMinScore, defaultHighScorePageSize)
+		e.addTodo(TodoItem{
+			Type:        "query",
+			Description: fmt.Sprintf("Get distinct score-shadow seeds with score >= %d", policy.SeedMinScore),
+			Priority:    1,
+			Source:      "mission",
+			Metadata:    map[string]interface{}{"query": query},
+		})
+		e.thinkingLog.Add(PhasePlanning, "Prepared deterministic score-shadow seed query",
+			fmt.Sprintf("Seed score >= %d; low-score child ceiling %d", policy.SeedMinScore, policy.ChildMaxScore))
+		return nil
+	}
 
 	e.debugLog("Calling LLM to parse mission...")
 	e.debugLog("Mission text: %s", e.scenario.Mission)
@@ -379,6 +425,9 @@ func (e *Engine) parseMission(ctx context.Context) error {
 	if err != nil {
 		e.debugLog("LLM ParseMission failed: %v", err)
 		return fmt.Errorf("LLM failed to parse mission: %w", err)
+	}
+	if plan == nil {
+		return fmt.Errorf("LLM returned an empty mission plan")
 	}
 	initialTodoCount := len(plan.InitialTodos)
 	if err := validateMissionPlan(plan); err != nil {
@@ -434,6 +483,24 @@ func (e *Engine) parseMission(ctx context.Context) error {
 		Msg("Mission parsed")
 
 	return nil
+}
+
+func (e *Engine) scoreShadowPolicy() *scenario.ScoreShadowConfig {
+	if e == nil || e.scenario == nil {
+		return nil
+	}
+	return e.scenario.ScoreShadow
+}
+
+func (e *Engine) isInitialScoreShadowSeedHarvest(todo *TodoItem) bool {
+	if e.scoreShadowPolicy() == nil || todo == nil {
+		return false
+	}
+	return (todo.Type == "query" || todo.Type == "initial_query") &&
+		todo.Source == "mission" && todo.Depth == 0 &&
+		strings.TrimSpace(todo.EventID) == "" &&
+		strings.TrimSpace(todo.SeedEventID) == "" &&
+		strings.TrimSpace(todo.ParentEventID) == ""
 }
 
 // investigationLoop is the main investigation loop
@@ -606,77 +673,30 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	}
 	e.debugLog("Query string: '%s'", query)
 
-	var events []mcpclient.Event
-	var err error
-	mcpCalls := 1
-	groupSeedCandidates := false
-
-	// Parse the query to determine which MCP tool to call
-	query = strings.ToLower(query)
-
-	switch {
-	case query == "" || strings.Contains(query, "high_score"):
-		// Retrieve the bounded complete seed set instead of trusting the
-		// mission parser's illustrative limit (commonly just 20).
-		minScore := extractIntParam(query, "min_score", 70)
-		requestedLimit := extractIntParam(query, "limit", defaultHighScorePageSize)
-		pageSize := max(requestedLimit, defaultHighScorePageSize)
-		if pageSize > highScoreSeedCap {
-			pageSize = highScoreSeedCap
-		}
-		e.debugLog("Calling paginated MCP high-score query (min_score=%d, page_size=%d, cap=%d)", minScore, pageSize, highScoreSeedCap)
-		var result *mcpclient.HighScoreEventsResult
-		result, err = e.getHighScoreSeeds(ctx, minScore, pageSize)
-		if result != nil {
-			events = result.Events
-			mcpCalls = result.Pages
-			if result.HasMore {
-				e.thinkingLog.AddWithContext(PhaseQuerying,
-					fmt.Sprintf("Seed retrieval capped at %d events", len(events)),
-					fmt.Sprintf("Additional score >= %d candidates exist beyond the safe %d-event cap", minScore, highScoreSeedCap), "", todo.ID)
-			}
-		}
-		groupSeedCandidates = true
-
-	case strings.Contains(query, "search_events") || strings.Contains(query, "search"):
-		// Extract search terms - look for query='...' or just use description keywords
-		searchQuery := extractSearchQuery(query, todo.Description)
-		objectType := extractParam(query, "object_type")
-		e.debugLog("Calling MCP SearchEvents (query='%s', object_type='%s')", searchQuery, objectType)
-		events, err = e.mcpClient.SearchEvents(ctx, mcpclient.SearchParams{
-			Query:      searchQuery,
-			ObjectType: objectType,
-			Limit:      50,
-		})
-
-	case strings.Contains(query, "get_events_around_time"):
-		// Need an event ID - skip if we don't have one yet
-		if todo.EventID == "" {
-			e.debugLog("get_events_around_time requires event_id, skipping")
-			return nil
-		}
-		windowMins := 5
-		e.debugLog("Calling MCP GetEventsAroundTime (event_id=%s, window=%d)", todo.EventID, windowMins)
-		events, err = e.mcpClient.GetEventsAroundTime(ctx, todo.EventID, windowMins)
-
-	case strings.Contains(query, "find_related"):
-		// Need an event ID
-		if todo.EventID == "" {
-			e.debugLog("find_related_events requires event_id, skipping")
-			return nil
-		}
-		method := "entity"
-		if strings.Contains(query, "time") {
-			method = "time"
-		}
-		e.debugLog("Calling MCP FindRelatedEvents (event_id=%s, method=%s)", todo.EventID, method)
-		events, err = e.mcpClient.FindRelatedEvents(ctx, todo.EventID, method, 20)
-
-	default:
-		return fmt.Errorf("unsupported query %q", query)
+	request, err := e.toolRequestFromTodo(todo, query)
+	if err != nil {
+		return err
+	}
+	request, err = normalizeToolRequest(request, todo)
+	if err != nil {
+		return err
 	}
 
+	events, mcpCalls, groupSeedCandidates, err := e.executeToolRequest(ctx, request, todo)
+	encodedArguments, _ := json.Marshal(request.Arguments)
+	resultCount := len(events)
+
 	if err != nil {
+		e.thinkingLog.AddStructured(ThinkingEntry{
+			Phase:       PhaseError,
+			Kind:        "tool_error",
+			Summary:     fmt.Sprintf("%s failed", request.Tool),
+			Details:     err.Error(),
+			TodoID:      todo.ID,
+			ToolName:    request.Tool,
+			Query:       string(encodedArguments),
+			ResultCount: &resultCount,
+		})
 		e.debugLog("MCP query failed: %v", err)
 		return fmt.Errorf("query failed: %w", err)
 	}
@@ -685,36 +705,669 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	}
 
 	e.debugLog("MCP returned %d events", len(events))
-	e.thinkingLog.AddWithContext(PhaseQuerying,
-		fmt.Sprintf("Found %d events", len(events)),
-		"Adding to investigation queue", "", todo.ID)
+	e.thinkingLog.AddStructured(ThinkingEntry{
+		Phase:       PhaseQuerying,
+		Kind:        "tool_result",
+		Summary:     fmt.Sprintf("%s returned %d events", request.Tool, len(events)),
+		Details:     "Adding bounded results to the investigation queue",
+		TodoID:      todo.ID,
+		ToolName:    request.Tool,
+		Query:       string(encodedArguments),
+		ResultCount: &resultCount,
+		Metadata: map[string]any{
+			"mcp_calls": mcpCalls,
+		},
+	})
 
-	// Add events to todo queue for investigation
+	for _, event := range events {
+		e.cacheEvent(event)
+	}
+	deduplicatedSeeds := 0
+	cappedSeeds := 0
+	var harvestedCandidates []scoreShadowHarvestCandidate
+	if groupSeedCandidates {
+		events, deduplicatedSeeds = distinctSeedRepresentatives(events)
+		if policy := e.scoreShadowPolicy(); policy != nil {
+			events = stratifyScoreShadowSeeds(events, policy.SeedMinScore)
+			if policy.MaxSeedFindings > 0 && len(events) > policy.MaxSeedFindings {
+				cappedSeeds = len(events) - policy.MaxSeedFindings
+				events = events[:policy.MaxSeedFindings]
+			}
+			if policy.CandidateHarvest != nil {
+				var hydrateCalls int
+				events, hydrateCalls = e.hydrateScoreShadowEvents(ctx, events)
+				for range hydrateCalls {
+					e.state.IncrementStat("mcp_calls")
+				}
+				var harvestCalls int
+				harvestedCandidates, harvestCalls, err = e.harvestScoreShadowCandidates(ctx, events)
+				for range harvestCalls {
+					e.state.IncrementStat("mcp_calls")
+				}
+				if err != nil {
+					return fmt.Errorf("score-shadow candidate harvest failed: %w", err)
+				}
+			}
+		}
+	}
+	registerRootSeeds := groupSeedCandidates && e.isInitialScoreShadowSeedHarvest(todo)
+
+	// Candidate harvesting is phase one of the scenario. Its family-interleaved
+	// children are queued ahead of every root seed, so phase two (LLM assessment)
+	// cannot spend the run budget on the global seed backlog first.
+	harvestedAdded := 0
+	for index, candidate := range harvestedCandidates {
+		e.cacheEvent(candidate.Event)
+		e.cacheEvent(candidate.Seed)
+		if e.addTodo(TodoItem{
+			Type:             "investigate",
+			Description:      fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
+			Priority:         -10000 + index,
+			Source:           "candidate_harvest:" + candidate.Family,
+			EventID:          candidate.Event.EventID,
+			Depth:            1,
+			SeedEventID:      candidate.Seed.EventID,
+			ParentEventID:    candidate.Seed.EventID,
+			Relationship:     candidate.Relationship,
+			CandidateFamily:  candidate.Family,
+			RelationType:     candidate.RelationType,
+			EvidenceEventIDs: append([]string(nil), candidate.EvidenceEventIDs...),
+		}) {
+			harvestedAdded++
+		}
+	}
+	if len(harvestedCandidates) > 0 {
+		e.thinkingLog.AddStructured(ThinkingEntry{
+			Phase:   PhasePlanning,
+			Kind:    "candidate_harvest_queued",
+			Summary: fmt.Sprintf("Queued %d/%d harvested candidates before root analysis", harvestedAdded, len(harvestedCandidates)),
+			Details: "Each candidate carries an engine-owned structured lineage proof and an independent family quota.",
+			Metadata: map[string]any{
+				"selected_candidates": len(harvestedCandidates),
+				"queued_candidates":   harvestedAdded,
+			},
+		})
+	}
+
+	// Add events to todo queue for investigation. High-score seed rows are
+	// clustered by underlying object/finding and only one representative is
+	// admitted, so duplicate timestamp rows do not consume the LLM budget.
 	addedCount := 0
 	groupOccurrences := make(map[string]int)
-	for _, event := range events {
+	for seedIndex, event := range events {
 		if e.state.IsEventProcessed(event.EventID) {
 			continue
 		}
 		priority := priorityFromScore(event.Score)
 		if groupSeedCandidates {
-			priority = groupedSeedPriority(event, groupOccurrences)
+			if e.scoreShadowPolicy() != nil {
+				// The score-shadow scheduler already interleaves score bands and
+				// object types. Preserve that fair order in the priority queue;
+				// related low-score children still preempt it with negative values.
+				priority = seedIndex
+			} else {
+				priority = groupedSeedPriority(event, groupOccurrences)
+			}
+		} else if policy := e.scoreShadowPolicy(); policy != nil && event.Score <= float64(policy.ChildMaxScore) && todo.SeedEventID != "" {
+			priority = scoreShadowChildPriority(event, todo.Relationship, todo.Depth)
+		}
+
+		seedEventID := todo.SeedEventID
+		parentEventID := todo.ParentEventID
+		relationship := todo.Relationship
+		candidateFamily := todo.CandidateFamily
+		relationType := todo.RelationType
+		evidenceEventIDs := append([]string(nil), todo.EvidenceEventIDs...)
+		if groupSeedCandidates || seedEventID == "" {
+			seedEventID = event.EventID
+			parentEventID = ""
+			relationship = fmt.Sprintf("distinct seed with THOR score %g", event.Score)
+			candidateFamily = ""
+			relationType = ""
+			evidenceEventIDs = nil
+		} else if e.scoreShadowPolicy() != nil {
+			// A dynamic query result must earn its candidate family from an
+			// engine-owned structured proof. Never inherit a configured family
+			// into an unverified child merely because its parent had one.
+			candidateFamily = ""
+			var parent *mcpclient.Event
+			if cached, ok := e.eventCache[parentEventID]; ok {
+				parentCopy := cached
+				parent = &parentCopy
+			}
+			proof := e.scoreShadowProofForCandidate(todo, parent, &event)
+			if proof.Relationship != "" {
+				seedEventID = proof.SeedEventID
+				parentEventID = proof.ParentEventID
+				relationship = proof.Relationship
+				relationType = proof.RelationType
+				evidenceEventIDs = proof.EvidenceEventIDs
+				candidateFamily = scoreShadowDynamicCandidateFamily(proof.RelationType)
+			}
 		}
 
 		if e.addTodo(TodoItem{
-			Type:        "investigate",
-			Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
-			Priority:    priority,
-			Source:      "query",
-			EventID:     event.EventID,
-			Depth:       todo.Depth,
+			Type:             "investigate",
+			Description:      fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
+			Priority:         priority,
+			Source:           "query",
+			EventID:          event.EventID,
+			Depth:            todo.Depth,
+			SeedEventID:      seedEventID,
+			ParentEventID:    parentEventID,
+			Relationship:     relationship,
+			CandidateFamily:  candidateFamily,
+			RelationType:     relationType,
+			EvidenceEventIDs: evidenceEventIDs,
 		}) {
 			addedCount++
+			if registerRootSeeds && event.Score >= float64(e.scoreShadowPolicy().SeedMinScore) {
+				e.state.RegisterScoreShadowRootSeed(event.EventID)
+			}
 		}
+	}
+	if deduplicatedSeeds > 0 {
+		e.thinkingLog.AddWithContext(PhasePlanning,
+			fmt.Sprintf("Clustered %d duplicate seed rows", deduplicatedSeeds),
+			"Only one representative per equivalent object/finding was queued.", "", todo.ID)
+	}
+	if cappedSeeds > 0 {
+		e.thinkingLog.AddStructured(ThinkingEntry{
+			Phase:   PhasePlanning,
+			Kind:    "seed_cap",
+			Summary: fmt.Sprintf("Capped score-shadow seeds at %d findings", len(events)),
+			Details: fmt.Sprintf("Omitted %d distinct seed findings after deduplication and fair score/type stratification.", cappedSeeds),
+			TodoID:  todo.ID,
+			Metadata: map[string]any{
+				"queued_seed_findings": len(events),
+				"capped_seed_findings": cappedSeeds,
+			},
+		})
 	}
 	e.debugLog("Added %d events to investigation queue", addedCount)
 
 	return nil
+}
+
+func distinctSeedRepresentatives(events []mcpclient.Event) ([]mcpclient.Event, int) {
+	representatives := make([]mcpclient.Event, 0, len(events))
+	groupIndex := make(map[string]int, len(events))
+	duplicates := 0
+	for _, event := range events {
+		group := eventGroupKey(event)
+		index, exists := groupIndex[group]
+		if !exists {
+			groupIndex[group] = len(representatives)
+			representatives = append(representatives, event)
+			continue
+		}
+		duplicates++
+		current := representatives[index]
+		if event.Score > current.Score || (event.Score == current.Score && event.EventID < current.EventID) {
+			representatives[index] = event
+		}
+	}
+	return representatives, duplicates
+}
+
+// stratifyScoreShadowSeeds prevents threshold findings and rare evidence types
+// from being starved behind hundreds of higher-score file/EventLog rows. It
+// round-robins object types inside ten-point score bands, then interleaves the
+// lowest threshold band, highest band, and remaining bands. No seed is dropped.
+func stratifyScoreShadowSeeds(events []mcpclient.Event, seedMinScore int) []mcpclient.Event {
+	if len(events) < 2 {
+		return append([]mcpclient.Event(nil), events...)
+	}
+	typeBuckets := make(map[int]map[string][]mcpclient.Event)
+	minBand, maxBand := 10, -1
+	for _, event := range events {
+		score := int(event.Score)
+		if score < seedMinScore {
+			score = seedMinScore
+		}
+		if score > 100 {
+			score = 100
+		}
+		band := score / 10
+		if typeBuckets[band] == nil {
+			typeBuckets[band] = make(map[string][]mcpclient.Event)
+		}
+		objectType := strings.ToLower(strings.TrimSpace(event.ObjectType))
+		if objectType == "" {
+			objectType = "(unknown)"
+		}
+		typeBuckets[band][objectType] = append(typeBuckets[band][objectType], event)
+		minBand = min(minBand, band)
+		maxBand = max(maxBand, band)
+	}
+
+	bandOrder := []int{minBand}
+	if maxBand != minBand {
+		bandOrder = append(bandOrder, maxBand)
+	}
+	for band := maxBand - 1; band > minBand; band-- {
+		if _, ok := typeBuckets[band]; ok {
+			bandOrder = append(bandOrder, band)
+		}
+	}
+
+	typeOrder := make(map[int][]string, len(typeBuckets))
+	maxRounds := 0
+	for band, buckets := range typeBuckets {
+		for objectType, bucket := range buckets {
+			typeOrder[band] = append(typeOrder[band], objectType)
+			maxRounds = max(maxRounds, len(bucket))
+		}
+		sort.Slice(typeOrder[band], func(i, j int) bool {
+			left, right := typeOrder[band][i], typeOrder[band][j]
+			if len(buckets[left]) != len(buckets[right]) {
+				return len(buckets[left]) < len(buckets[right])
+			}
+			return left < right
+		})
+	}
+
+	stratified := make([]mcpclient.Event, 0, len(events))
+	for round := 0; round < maxRounds; round++ {
+		for _, band := range bandOrder {
+			for _, objectType := range typeOrder[band] {
+				bucket := typeBuckets[band][objectType]
+				if round < len(bucket) {
+					stratified = append(stratified, bucket[round])
+				}
+			}
+		}
+	}
+	return stratified
+}
+
+func (e *Engine) toolRequestFromTodo(todo *TodoItem, query string) (llm.ToolRequest, error) {
+	if todo != nil && todo.Metadata != nil {
+		if raw, ok := todo.Metadata["tool_request"]; ok {
+			switch typed := raw.(type) {
+			case llm.ToolRequest:
+				return typed, nil
+			case *llm.ToolRequest:
+				if typed != nil {
+					return *typed, nil
+				}
+			default:
+				encoded, err := json.Marshal(raw)
+				if err == nil {
+					var request llm.ToolRequest
+					if json.Unmarshal(encoded, &request) == nil && request.Tool != "" {
+						return request, nil
+					}
+				}
+			}
+			return llm.ToolRequest{}, fmt.Errorf("invalid structured tool request")
+		}
+	}
+	if strings.TrimSpace(query) == "" {
+		return llm.ToolRequest{Tool: "get_high_score_events", Arguments: map[string]interface{}{
+			"min_score": 70,
+			"limit":     defaultHighScorePageSize,
+		}}, nil
+	}
+	return parseToolRequestString(query)
+}
+
+func parseToolRequestString(query string) (llm.ToolRequest, error) {
+	query = strings.TrimSpace(query)
+	open := strings.IndexByte(query, '(')
+	close := strings.LastIndex(query, ")")
+	if open <= 0 || close < open {
+		return llm.ToolRequest{}, fmt.Errorf("unsupported query %q", query)
+	}
+	request := llm.ToolRequest{
+		Tool:      strings.ToLower(strings.TrimSpace(query[:open])),
+		Arguments: make(map[string]interface{}),
+	}
+	for _, part := range splitQueryArguments(query[open+1 : close]) {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok {
+			return llm.ToolRequest{}, fmt.Errorf("invalid query argument %q", part)
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && ((value[0] == '\'' && value[len(value)-1] == '\'') || (value[0] == '"' && value[len(value)-1] == '"')) {
+			value = value[1 : len(value)-1]
+		}
+		if parsed, err := strconv.Atoi(value); err == nil {
+			request.Arguments[key] = parsed
+		} else {
+			request.Arguments[key] = value
+		}
+	}
+	return request, nil
+}
+
+func splitQueryArguments(value string) []string {
+	parts := make([]string, 0)
+	start := 0
+	var quote byte
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '\'', '"':
+			if quote == 0 {
+				quote = value[i]
+			} else if quote == value[i] {
+				quote = 0
+			}
+		case ',':
+			if quote == 0 {
+				if part := strings.TrimSpace(value[start:i]); part != "" {
+					parts = append(parts, part)
+				}
+				start = i + 1
+			}
+		}
+	}
+	if part := strings.TrimSpace(value[start:]); part != "" {
+		parts = append(parts, part)
+	}
+	return parts
+}
+
+var allowedToolArguments = map[string]map[string]struct{}{
+	"get_high_score_events":     {"min_score": {}, "limit": {}},
+	"search_events":             {"query": {}, "min_score": {}, "max_score": {}, "include_untimed": {}, "object_type": {}, "from": {}, "to": {}, "limit": {}},
+	"get_event":                 {"event_id": {}},
+	"get_events_around_time":    {"event_id": {}, "window_minutes": {}, "max_score": {}, "limit": {}},
+	"find_related_events":       {"event_id": {}, "time_window_minutes": {}, "max_score": {}, "limit": {}},
+	"get_log_line_neighborhood": {"event_id": {}, "radius": {}, "limit": {}},
+	"get_case_info":             {},
+}
+
+func normalizeToolRequest(request llm.ToolRequest, todo *TodoItem) (llm.ToolRequest, error) {
+	request.Tool = strings.ToLower(strings.TrimSpace(request.Tool))
+	allowed, ok := allowedToolArguments[request.Tool]
+	if !ok {
+		return llm.ToolRequest{}, fmt.Errorf("tool %q is not allow-listed for agent follow-ups", request.Tool)
+	}
+	if request.Arguments == nil {
+		request.Arguments = make(map[string]interface{})
+	}
+	normalized := make(map[string]interface{}, len(request.Arguments))
+	for key, value := range request.Arguments {
+		key = strings.ToLower(strings.TrimSpace(key))
+		if _, ok := allowed[key]; !ok {
+			return llm.ToolRequest{}, fmt.Errorf("argument %q is not allowed for %s", key, request.Tool)
+		}
+		normalized[key] = value
+	}
+	request.Arguments = normalized
+
+	if toolRequiresEventID(request.Tool) && strings.TrimSpace(toolStringArgument(request, "event_id", "")) == "" {
+		fallback := ""
+		if todo != nil {
+			fallback = todo.ParentEventID
+			if fallback == "" && todo.EventID != "" {
+				fallback = todo.EventID
+			}
+		}
+		if fallback == "" {
+			return llm.ToolRequest{}, fmt.Errorf("%s requires event_id", request.Tool)
+		}
+		request.Arguments["event_id"] = fallback
+	}
+	return request, nil
+}
+
+func toolRequiresEventID(tool string) bool {
+	switch tool {
+	case "get_event", "get_events_around_time", "find_related_events", "get_log_line_neighborhood":
+		return true
+	default:
+		return false
+	}
+}
+
+func toolStringArgument(request llm.ToolRequest, name, fallback string) string {
+	value, ok := request.Arguments[name]
+	if !ok {
+		return fallback
+	}
+	if text, ok := value.(string); ok {
+		text = strings.TrimSpace(text)
+		if text != "" {
+			return text
+		}
+	}
+	return fallback
+}
+
+func toolIntArgument(request llm.ToolRequest, name string, fallback int) int {
+	value, ok := request.Arguments[name]
+	if !ok {
+		return fallback
+	}
+	switch typed := value.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	case json.Number:
+		if parsed, err := typed.Int64(); err == nil {
+			return int(parsed)
+		}
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func toolBoolArgument(request llm.ToolRequest, name string, fallback bool) bool {
+	value, ok := request.Arguments[name]
+	if !ok {
+		return fallback
+	}
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case string:
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(typed)); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func boundedToolLimit(request llm.ToolRequest, fallback int) int {
+	limit := toolIntArgument(request, "limit", fallback)
+	if limit < 1 {
+		limit = fallback
+	}
+	return min(limit, maxFollowUpResults)
+}
+
+// requestMaxScore applies an explicit result ceiling to any supporting tool.
+// Score-shadow branch follow-ups get the configured child ceiling by default,
+// so a broad MCP response cannot silently reintroduce high-score seed events.
+func (e *Engine) requestMaxScore(request llm.ToolRequest, todo *TodoItem) (int, bool) {
+	if request.Arguments == nil {
+		request.Arguments = make(map[string]interface{})
+	}
+	_, requested := request.Arguments["max_score"]
+	if !requested {
+		policy := e.scoreShadowPolicy()
+		if policy == nil || todo == nil || strings.TrimSpace(todo.SeedEventID) == "" {
+			return 0, false
+		}
+		request.Arguments["max_score"] = policy.ChildMaxScore
+	}
+	maxScore := max(0, min(100, toolIntArgument(request, "max_score", 100)))
+	request.Arguments["max_score"] = maxScore
+	return maxScore, true
+}
+
+func filterEventsByMaxScore(events []mcpclient.Event, maxScore int) []mcpclient.Event {
+	filtered := events[:0]
+	for _, event := range events {
+		if event.Score <= float64(maxScore) {
+			filtered = append(filtered, event)
+		}
+	}
+	return filtered
+}
+
+func (e *Engine) executeToolRequest(ctx context.Context, request llm.ToolRequest, todo *TodoItem) ([]mcpclient.Event, int, bool, error) {
+	switch request.Tool {
+	case "get_high_score_events":
+		minScore := toolIntArgument(request, "min_score", 70)
+		if policy := e.scoreShadowPolicy(); policy != nil && (todo == nil || todo.Source == "mission") {
+			minScore = policy.SeedMinScore
+		}
+		minScore = max(0, min(100, minScore))
+		pageSize := max(boundedToolLimit(request, defaultHighScorePageSize), defaultHighScorePageSize)
+		pageSize = min(pageSize, highScoreSeedCap)
+		e.debugLog("Calling paginated MCP high-score query (min_score=%d, page_size=%d, cap=%d)", minScore, pageSize, highScoreSeedCap)
+		result, err := e.getHighScoreSeeds(ctx, minScore, pageSize)
+		if result == nil {
+			return nil, 1, true, err
+		}
+		if result.HasMore {
+			e.thinkingLog.AddWithContext(PhaseQuerying,
+				fmt.Sprintf("Seed retrieval capped at %d events", len(result.Events)),
+				fmt.Sprintf("Additional score >= %d candidates exist beyond the safe %d-event cap", minScore, highScoreSeedCap), "", todo.ID)
+		}
+		return result.Events, max(1, result.Pages), true, err
+
+	case "search_events":
+		searchQuery := toolStringArgument(request, "query", "")
+		if searchQuery == "" {
+			return nil, 0, false, fmt.Errorf("search_events requires a non-empty query")
+		}
+		minScore := max(0, min(100, toolIntArgument(request, "min_score", 0)))
+		maxScore := toolIntArgument(request, "max_score", 100)
+		includeUntimed := toolBoolArgument(request, "include_untimed", false)
+		_, maxScoreRequested := request.Arguments["max_score"]
+		if policy := e.scoreShadowPolicy(); policy != nil && todo != nil && todo.SeedEventID != "" {
+			if !maxScoreRequested {
+				maxScore = policy.ChildMaxScore
+				maxScoreRequested = true
+			}
+			if _, requested := request.Arguments["include_untimed"]; !requested {
+				includeUntimed = true
+			}
+		}
+		maxScore = max(0, min(100, maxScore))
+		if maxScoreRequested && maxScore < minScore {
+			return nil, 0, false, fmt.Errorf("search_events max_score %d is below min_score %d", maxScore, minScore)
+		}
+		params := mcpclient.SearchParams{
+			Query:          searchQuery,
+			MinScore:       minScore,
+			IncludeUntimed: includeUntimed,
+			ObjectType:     toolStringArgument(request, "object_type", ""),
+			TimeFrom:       toolStringArgument(request, "from", ""),
+			TimeTo:         toolStringArgument(request, "to", ""),
+			Limit:          boundedToolLimit(request, 50),
+		}
+		if maxScoreRequested {
+			params.MaxScore = &maxScore
+		}
+		e.debugLog("Calling MCP SearchEvents (query='%s', object_type='%s', limit=%d)", params.Query, params.ObjectType, params.Limit)
+		events, err := e.mcpClient.SearchEvents(ctx, params)
+		if maxScoreRequested {
+			filtered := events[:0]
+			for _, event := range events {
+				if event.Score <= float64(maxScore) {
+					filtered = append(filtered, event)
+				}
+			}
+			events = filtered
+		}
+		return events, 1, false, err
+
+	case "get_event":
+		event, err := e.mcpClient.GetEvent(ctx, toolStringArgument(request, "event_id", ""))
+		if event == nil {
+			return nil, 1, false, err
+		}
+		return []mcpclient.Event{*event}, 1, false, err
+
+	case "get_events_around_time":
+		eventID := toolStringArgument(request, "event_id", "")
+		window := max(1, min(60, toolIntArgument(request, "window_minutes", 5)))
+		limit := boundedToolLimit(request, 50)
+		events, err := e.getTemporalContext(ctx, eventID, window, limit)
+		if maxScore, requested := e.requestMaxScore(request, todo); requested {
+			events = filterEventsByMaxScore(events, maxScore)
+		}
+		return events, 1, false, err
+
+	case "find_related_events":
+		eventID := toolStringArgument(request, "event_id", "")
+		timeWindowMinutes := max(1, min(60, toolIntArgument(request, "time_window_minutes", 60)))
+		limit := boundedToolLimit(request, 50)
+		var events []mcpclient.Event
+		var err error
+		if client, ok := e.mcpClient.(windowedRelatedClient); ok {
+			events, err = client.FindRelatedEventsWithWindow(ctx, eventID, timeWindowMinutes, limit)
+		} else {
+			// Compatibility for older clients and test doubles. They cannot express
+			// arbitrary windows, so only the historical 60-minute behavior is exact.
+			events, err = e.mcpClient.FindRelatedEvents(ctx, eventID, "time", limit)
+		}
+		if maxScore, requested := e.requestMaxScore(request, todo); requested {
+			events = filterEventsByMaxScore(events, maxScore)
+		}
+		return events, 1, false, err
+
+	case "get_log_line_neighborhood":
+		client, ok := e.mcpClient.(logLineNeighborhoodClient)
+		if !ok {
+			return nil, 0, false, fmt.Errorf("get_log_line_neighborhood is unavailable from this MCP client")
+		}
+		radius := max(1, min(100, toolIntArgument(request, "radius", 10)))
+		result, err := client.GetLogLineNeighborhood(ctx, toolStringArgument(request, "event_id", ""), radius, boundedToolLimit(request, 50))
+		if result == nil {
+			return nil, 1, false, err
+		}
+		events := result.Events
+		if maxScore, requested := e.requestMaxScore(request, todo); requested {
+			events = filterEventsByMaxScore(events, maxScore)
+		}
+		return events, 1, false, err
+
+	case "get_case_info":
+		client, ok := e.mcpClient.(caseInfoClient)
+		if !ok {
+			return nil, 0, false, fmt.Errorf("get_case_info is unavailable from this MCP client")
+		}
+		_, err := client.GetCaseInfo(ctx)
+		return nil, 1, false, err
+	default:
+		return nil, 0, false, fmt.Errorf("tool %q is not allow-listed", request.Tool)
+	}
+}
+
+func (e *Engine) cacheEvent(event mcpclient.Event) {
+	if event.EventID == "" {
+		return
+	}
+	if e.eventCache == nil {
+		e.eventCache = make(map[string]mcpclient.Event)
+	}
+	e.eventCache[event.EventID] = event
+}
+
+func scoreShadowChildPriority(event mcpclient.Event, relationship string, depth int) int {
+	priority := -80 + depth*3
+	normalized := strings.ToLower(relationship)
+	weakContainer := hasOnlySharedContainerMatch(event.MatchTypes) || strings.Contains(normalized, "not sufficient")
+	switch {
+	case !weakContainer && (event.Direct || len(event.MatchTypes) > 0 || strings.Contains(normalized, "reference") || strings.Contains(normalized, "parent") || strings.Contains(normalized, "child")):
+		priority -= 20
+	case strings.Contains(normalized, "same underlying object") || strings.Contains(normalized, "same entity") || strings.Contains(normalized, "path"):
+		priority -= 10
+	}
+	return priority
 }
 
 func groupedSeedPriority(event mcpclient.Event, groupOccurrences map[string]int) int {
@@ -753,88 +1406,6 @@ func (e *Engine) getHighScoreSeeds(ctx context.Context, minScore, pageSize int) 
 	}, nil
 }
 
-// extractSearchQuery extracts a search query from the LLM's query string
-func extractSearchQuery(query, description string) string {
-	// Try to find query='...' or query="..."
-	patterns := []string{"query='", "query=\"", "query="}
-	for _, p := range patterns {
-		if idx := strings.Index(query, p); idx >= 0 {
-			start := idx + len(p)
-			end := start
-			delimiter := byte('\'')
-			if p == "query=\"" {
-				delimiter = '"'
-			} else if p == "query=" {
-				delimiter = ','
-			}
-			for end < len(query) && query[end] != delimiter && query[end] != ')' {
-				end++
-			}
-			if end > start {
-				return query[start:end]
-			}
-		}
-	}
-	// Fall back to extracting keywords from description
-	return extractKeywords(description)
-}
-
-// extractKeywords extracts meaningful search keywords from a description
-func extractKeywords(desc string) string {
-	// Remove common filler words and extract potential search terms
-	lower := strings.ToLower(desc)
-	// Look for quoted terms first
-	if idx := strings.Index(lower, "'"); idx >= 0 {
-		end := strings.Index(lower[idx+1:], "'")
-		if end >= 0 {
-			return lower[idx+1 : idx+1+end]
-		}
-	}
-	if idx := strings.Index(lower, "\""); idx >= 0 {
-		end := strings.Index(lower[idx+1:], "\"")
-		if end >= 0 {
-			return lower[idx+1 : idx+1+end]
-		}
-	}
-	return ""
-}
-
-// extractParam extracts a parameter value from a function call string
-func extractParam(query, param string) string {
-	patterns := []string{param + "='", param + "=\"", param + "="}
-	for _, p := range patterns {
-		if idx := strings.Index(query, p); idx >= 0 {
-			start := idx + len(p)
-			end := start
-			delimiter := byte('\'')
-			if strings.HasSuffix(p, "=\"") {
-				delimiter = '"'
-			} else if strings.HasSuffix(p, "=") {
-				delimiter = ','
-			}
-			for end < len(query) && query[end] != delimiter && query[end] != ')' {
-				end++
-			}
-			if end > start {
-				return query[start:end]
-			}
-		}
-	}
-	return ""
-}
-
-func extractIntParam(query, param string, fallback int) int {
-	value := extractParam(query, param)
-	if value == "" {
-		return fallback
-	}
-	var parsed int
-	if _, err := fmt.Sscanf(value, "%d", &parsed); err != nil {
-		return fallback
-	}
-	return parsed
-}
-
 // investigateEvent investigates a single event
 func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	eventID := todo.EventID
@@ -854,6 +1425,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		return fmt.Errorf("failed to get event: %w", err)
 	}
 	e.state.IncrementStat("mcp_calls")
+	e.cacheEvent(*event)
 
 	// Check for pattern (repetitive work)
 	patternEvent := Event{
@@ -885,6 +1457,36 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	// Convert, redact, deduplicate, and bound evidence before sending it to the LLM.
 	eventData, contextData := e.buildLLMEvidence(event, contextEvents)
 
+	goalData := make([]llm.GoalData, 0, len(e.state.Goals))
+	for _, g := range e.state.Goals {
+		goalData = append(goalData, llm.GoalData{
+			ID:              g.ID,
+			Description:     g.Description,
+			SuccessCriteria: g.SuccessCriteria,
+		})
+	}
+	seedEventID := todo.SeedEventID
+	if seedEventID == "" {
+		seedEventID = event.EventID
+	}
+	eventData.Investigation = &llm.InvestigationContext{
+		Mission:          e.state.Mission,
+		Goals:            goalData,
+		SeedEventID:      seedEventID,
+		ParentEventID:    todo.ParentEventID,
+		Relationship:     todo.Relationship,
+		CandidateFamily:  todo.CandidateFamily,
+		RelationType:     todo.RelationType,
+		EvidenceEventIDs: append([]string(nil), todo.EvidenceEventIDs...),
+		Depth:            todo.Depth,
+	}
+	if policy := e.scoreShadowPolicy(); policy != nil {
+		eventData.Investigation.ScoreShadow = true
+		eventData.Investigation.SeedMinScore = float64(policy.SeedMinScore)
+		eventData.Investigation.ChildMaxScore = float64(policy.ChildMaxScore)
+	}
+	contextData = e.ensureLineageEvidence(eventData, contextData, todo)
+
 	// Analyze with LLM
 	e.thinkingLog.AddWithContext(PhaseAnalyzing,
 		fmt.Sprintf("Analyzing event with %d context events", len(contextData)),
@@ -907,15 +1509,6 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		analysis.Reasoning, eventID, todo.ID)
 
 	// Decide on actions
-	goalData := make([]llm.GoalData, 0, len(e.state.Goals))
-	for _, g := range e.state.Goals {
-		goalData = append(goalData, llm.GoalData{
-			ID:              g.ID,
-			Description:     g.Description,
-			SuccessCriteria: g.SuccessCriteria,
-		})
-	}
-
 	if err := e.beginLLMCall(); err != nil {
 		return err
 	}
@@ -930,8 +1523,44 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
 		actionPlan.Explanation, eventID, todo.ID)
 
-	// Execute actions
-	if analysis.Confidence >= minimumActionConfidence {
+	// Bind every mutation to the exact run and investigation branch that
+	// produced it. This makes scenario results attributable even when several
+	// workers annotate the same case sequentially.
+	if client, ok := e.mcpClient.(annotationProvenanceClient); ok && e.state != nil && e.state.RunID != "" && e.state.ScenarioID != "" {
+		relationship := strings.TrimSpace(todo.Relationship)
+		if relationship == "" {
+			relationship = "seed event selected by scenario policy"
+		}
+		client.SetAnnotationProvenance(mcpclient.AnnotationProvenance{
+			RunID:        e.state.RunID,
+			ScenarioID:   e.state.ScenarioID,
+			SeedEventID:  seedEventID,
+			Relationship: relationship,
+			Reason:       strings.TrimSpace(analysis.Summary),
+		})
+	}
+
+	// Score-shadow children use one fail-closed, atomic mutation path. The LLM's
+	// structured claim must exactly match the engine-owned lineage proof, and a
+	// tag plus factual comment are committed together or not at all.
+	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
+	if len(actionPlan.Actions) == 0 {
+		// Nothing to mutate.
+	} else if isScoreShadowChild {
+		bundle, allowed, skipReason := e.scoreShadowAnnotationBundleAllowed(todo, event, analysis, actionPlan)
+		if !allowed {
+			e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow annotations skipped", skipReason, eventID, todo.ID)
+		} else if err := e.applyScoreShadowAnnotationBundle(ctx, eventID, bundle); err != nil {
+			if errors.Is(err, ErrLimitReached) {
+				return err
+			}
+			return fmt.Errorf("apply atomic score-shadow annotations: %w", err)
+		}
+	} else if analysis.Confidence < minimumActionConfidence {
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Annotations skipped",
+			fmt.Sprintf("Analysis confidence %.2f is below the %.2f mutation threshold", analysis.Confidence, minimumActionConfidence),
+			eventID, todo.ID)
+	} else {
 		for _, action := range actionPlan.Actions {
 			if err := e.executeAction(ctx, action, eventID); err != nil {
 				if errors.Is(err, ErrLimitReached) {
@@ -940,36 +1569,240 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 				log.Warn().Err(err).Str("action", action.Type).Msg("Action failed")
 			}
 		}
-	} else if len(actionPlan.Actions) > 0 {
-		e.thinkingLog.AddWithContext(PhaseSkipping, "Annotations skipped",
-			fmt.Sprintf("Analysis confidence %.2f is below the %.2f mutation threshold", analysis.Confidence, minimumActionConfidence),
-			eventID, todo.ID)
 	}
 
-	// Context remains read-only evidence until its exact event ID becomes a
-	// primary todo. This preserves strict exact-event annotation validation.
-	e.promoteContextEvents(todo, event, contextEvents, contextData, analysis, actionPlan)
+	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow branch expansion stopped",
+			"The analysis explicitly concluded that the activity is benign, a false positive, routine, or expected normal activity.",
+			eventID, todo.ID)
+	} else {
+		// Context remains read-only evidence until its exact event ID becomes a
+		// primary todo. This preserves strict exact-event annotation validation.
+		e.promoteContextEvents(todo, event, contextEvents, contextData, analysis, actionPlan)
 
-	// Add next steps to todo queue
-	for i, nextStep := range actionPlan.NextSteps {
-		if i >= maxNextStepsPerEvent {
-			break
-		}
-		nextStep = strings.TrimSpace(nextStep)
-		if nextStep == "" {
-			continue
-		}
-		e.addTodo(TodoItem{
-			Type:        "expand",
-			Description: nextStep,
-			Priority:    priorityFromScore(event.Score) + 20,
-			Source:      eventID,
-			Depth:       todo.Depth + 1,
-		})
+		// Structured follow-up requests are executable work. Legacy string fields
+		// remain useful as narrative, but only strings that parse as an allow-listed
+		// request are admitted to the queue; they are never reduced to a generic
+		// entity expansion.
+		e.queueModelFollowUps(todo, event, analysis, actionPlan)
 	}
 
 	e.state.MarkEventProcessed(eventID)
 	return nil
+}
+
+func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, analysis *llm.Analysis, actionPlan *llm.ActionPlan) {
+	if todo == nil || event == nil || analysis == nil || actionPlan == nil || todo.Depth >= e.limits.maxDepth {
+		return
+	}
+	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
+		return
+	}
+	rootSeed := e.isScoreShadowRootSeed(todo, event)
+	lowOrInfo := scoreShadowAnalysisIsLowOrInfo(analysis)
+	if e.scoreShadowPolicy() != nil && lowOrInfo && !rootSeed && event.Score <= float64(e.scoreShadowPolicy().ChildMaxScore) {
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow follow-ups suppressed",
+			"Low/informational score-shadow children are terminal investigation pivots.", event.EventID, todo.ID)
+		return
+	}
+	rootVerificationOnly := e.scoreShadowPolicy() != nil && lowOrInfo && rootSeed
+	if e.shadowFollowUps == nil {
+		e.shadowFollowUps = make(map[string]int)
+	}
+	requests := make([]llm.ToolRequest, 0, len(analysis.FollowUpRequests)+len(actionPlan.FollowUpRequests))
+	requests = append(requests, analysis.FollowUpRequests...)
+	requests = append(requests, actionPlan.FollowUpRequests...)
+	for _, legacy := range append(append([]string(nil), analysis.RelatedFindings...), actionPlan.NextSteps...) {
+		legacy = strings.TrimSpace(legacy)
+		if !looksLikeToolRequest(legacy) {
+			continue
+		}
+		if parsed, err := parseToolRequestString(legacy); err == nil {
+			requests = append(requests, parsed)
+		}
+	}
+
+	queued := 0
+	rejectedBroad := 0
+	for requestIndex, request := range requests {
+		if queued >= maxNextStepsPerEvent || (rootVerificationOnly && queued >= 1) {
+			break
+		}
+		normalized, err := normalizeToolRequest(request, &TodoItem{ParentEventID: event.EventID})
+		if err != nil {
+			e.debugLog("Rejected model follow-up: %v", err)
+			continue
+		}
+		normalized = e.canonicalizeScoreShadowRequest(normalized, todo)
+		if rootVerificationOnly {
+			var narrow bool
+			normalized, narrow = narrowScoreShadowVerification(normalized)
+			if !narrow {
+				rejectedBroad++
+				continue
+			}
+		}
+		seedEventID := todo.SeedEventID
+		if seedEventID == "" {
+			seedEventID = event.EventID
+		}
+		if rootVerificationOnly && e.shadowFollowUps[seedEventID] >= 1 {
+			break
+		}
+		keyData, _ := json.Marshal(struct {
+			Seed      string                 `json:"seed"`
+			Tool      string                 `json:"tool"`
+			Arguments map[string]interface{} `json:"arguments"`
+		}{Seed: seedEventID, Tool: normalized.Tool, Arguments: normalized.Arguments})
+		key := string(keyData)
+		if e.queuedFollowUps == nil {
+			e.queuedFollowUps = make(map[string]struct{})
+		}
+		if _, exists := e.queuedFollowUps[key]; exists {
+			continue
+		}
+		if policy := e.scoreShadowPolicy(); policy != nil {
+			cap := policy.MaxFollowUpsPerSeed
+			if cap <= 0 {
+				cap = max(maxNextStepsPerEvent, policy.MaxChildrenPerSeed)
+			}
+			if e.shadowFollowUps[seedEventID] >= cap {
+				break
+			}
+		}
+
+		relationship := strings.TrimSpace(normalized.Relationship)
+		if relationship == "" {
+			relationship = strings.TrimSpace(normalized.Rationale)
+		}
+		if relationship == "" {
+			relationship = "follow-up via " + normalized.Tool
+		}
+		candidateFamily := todo.CandidateFamily
+		if e.scoreShadowPolicy() != nil && !isVerifiedScoreShadowRelation(todo.RelationType) {
+			// Query todos are not annotatable evidence. Still, do not let an
+			// unverified parent carry a candidate-family admission token into its
+			// results. Verified parents retain their configured family solely so
+			// the engine can evaluate family-specific proof terms.
+			candidateFamily = ""
+		}
+		if e.addTodo(TodoItem{
+			Type:            "query",
+			Description:     fmt.Sprintf("Execute %s follow-up: %s", normalized.Tool, normalized.Rationale),
+			Priority:        e.scoreShadowFollowUpPriority(normalized, todo, requestIndex),
+			Source:          "follow-up:" + event.EventID,
+			Depth:           todo.Depth + 1,
+			SeedEventID:     seedEventID,
+			ParentEventID:   event.EventID,
+			Relationship:    relationship,
+			CandidateFamily: candidateFamily,
+			Metadata: map[string]interface{}{
+				"tool_request": normalized,
+			},
+		}) {
+			e.queuedFollowUps[key] = struct{}{}
+			if e.scoreShadowPolicy() != nil {
+				e.shadowFollowUps[seedEventID]++
+			}
+			queued++
+		}
+	}
+	if queued > 0 {
+		e.thinkingLog.AddWithContext(PhasePlanning,
+			fmt.Sprintf("Queued %d executable follow-up requests", queued),
+			"Requests were validated against the read-only MCP allow-list.", event.EventID, todo.ID)
+	}
+	if rejectedBroad > 0 {
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Broad score-shadow verification requests rejected",
+			fmt.Sprintf("Rejected %d requests; a low/informational root may issue only one narrow search or source-log-neighborhood verification.", rejectedBroad),
+			event.EventID, todo.ID)
+	}
+}
+
+func (e *Engine) scoreShadowFollowUpPriority(request llm.ToolRequest, todo *TodoItem, requestIndex int) int {
+	depth := 0
+	if todo != nil {
+		depth = todo.Depth
+	}
+	if e.scoreShadowPolicy() == nil {
+		return -110 + depth*3
+	}
+
+	// Source-line and focused text pivots must run before broad relationship or
+	// timeline expansions. Child slots are branch-global, so allowing a broad
+	// query to fill them first can make a later exact path/command search vanish.
+	rank := 6
+	switch request.Tool {
+	case "get_log_line_neighborhood":
+		rank = 0
+	case "search_events":
+		rank = 1
+	case "get_event":
+		rank = 3
+	case "find_related_events":
+		rank = 4
+	case "get_events_around_time":
+		rank = 5
+	}
+	return -150 + rank*10 + min(requestIndex, 9) + depth*3
+}
+
+// canonicalizeScoreShadowRequest materializes branch defaults before request
+// de-duplication. Without this, semantically identical searches such as an
+// omitted include_untimed flag and an explicit true flag consume two query
+// slots even though execution applies the same defaults to both.
+func (e *Engine) canonicalizeScoreShadowRequest(request llm.ToolRequest, todo *TodoItem) llm.ToolRequest {
+	policy := e.scoreShadowPolicy()
+	if policy == nil || todo == nil || strings.TrimSpace(todo.SeedEventID) == "" {
+		return request
+	}
+	if request.Arguments == nil {
+		request.Arguments = make(map[string]interface{})
+	}
+	switch request.Tool {
+	case "search_events":
+		if _, present := request.Arguments["max_score"]; !present {
+			request.Arguments["max_score"] = policy.ChildMaxScore
+		}
+		if _, present := request.Arguments["include_untimed"]; !present {
+			request.Arguments["include_untimed"] = true
+		}
+	case "get_events_around_time", "find_related_events":
+		if _, present := request.Arguments["max_score"]; !present {
+			request.Arguments["max_score"] = policy.ChildMaxScore
+		}
+	}
+	return request
+}
+
+func narrowScoreShadowVerification(request llm.ToolRequest) (llm.ToolRequest, bool) {
+	switch request.Tool {
+	case "search_events":
+		query := strings.TrimSpace(toolStringArgument(request, "query", ""))
+		if len(query) < 3 || query == "*" || query == "%" {
+			return llm.ToolRequest{}, false
+		}
+		request.Arguments["limit"] = max(1, min(20, toolIntArgument(request, "limit", 20)))
+		return request, true
+	case "get_log_line_neighborhood":
+		request.Arguments["radius"] = max(1, min(20, toolIntArgument(request, "radius", 10)))
+		request.Arguments["limit"] = max(1, min(20, toolIntArgument(request, "limit", 20)))
+		return request, true
+	default:
+		// This intentionally rejects broad temporal/related queries, direct event
+		// lookups, case metadata, and new high-score seed searches.
+		return llm.ToolRequest{}, false
+	}
+}
+
+func looksLikeToolRequest(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	for tool := range allowedToolArguments {
+		if strings.HasPrefix(value, tool+"(") {
+			return true
+		}
+	}
+	return false
 }
 
 // collectInvestigationContext expands a timed pivot through ±1, ±2, ±5 and
@@ -988,6 +1821,7 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 				continue
 			}
 			byID[candidate.EventID] = candidate
+			e.cacheEvent(candidate)
 		}
 	}
 
@@ -1011,6 +1845,22 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 				break
 			}
 		}
+	} else if strings.EqualFold(strings.TrimSpace(event.ObjectType), "log line") {
+		// Untimed source logs cannot participate in timeline queries. When the
+		// MCP server supports it, retrieve a bounded neighborhood by shared
+		// origin and line index instead.
+		if client, ok := e.mcpClient.(logLineNeighborhoodClient); ok {
+			result, err := client.GetLogLineNeighborhood(ctx, event.EventID, 20, 50)
+			e.state.IncrementStat("mcp_calls")
+			if err != nil {
+				log.Warn().Err(err).Msg("Failed to retrieve log-line neighborhood")
+			} else if result != nil {
+				merge(result.Events)
+				e.thinkingLog.AddWithContext(PhaseQuerying,
+					fmt.Sprintf("Retrieved %d neighboring source log lines", len(result.Events)),
+					"Untimed evidence was correlated by shared origin and line distance.", event.EventID, todo.ID)
+			}
+		}
 	}
 
 	// Reference matches are returned first by the MCP client and also work for
@@ -1025,6 +1875,27 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 		log.Warn().Err(err).Msg("Failed to find linked context events")
 	} else {
 		merge(related)
+	}
+
+	// Keep the exact parent and root seed in the bounded candidate set. This is
+	// lineage evidence, not a request for a larger raw context window.
+	for _, lineageID := range []string{todo.ParentEventID, todo.SeedEventID} {
+		if lineageID == "" || lineageID == event.EventID {
+			continue
+		}
+		if cached, ok := e.eventCache[lineageID]; ok {
+			merge([]mcpclient.Event{cached})
+			continue
+		}
+		lineageEvent, getErr := e.mcpClient.GetEvent(ctx, lineageID)
+		e.state.IncrementStat("mcp_calls")
+		if getErr != nil {
+			log.Warn().Err(getErr).Str("lineage_event_id", lineageID).Msg("Failed to retrieve lineage event")
+			continue
+		}
+		if lineageEvent != nil {
+			merge([]mcpclient.Event{*lineageEvent})
+		}
 	}
 
 	combined := make([]mcpclient.Event, 0, len(byID))
@@ -1057,6 +1928,9 @@ func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, 
 	if todo == nil || primary == nil || todo.Depth >= e.limits.maxDepth || len(contextData) == 0 {
 		return
 	}
+	if e.scoreShadowAnalysisConcludesRoutine(todo, primary, analysis, actionPlan) {
+		return
+	}
 
 	rawByID := make(map[string]mcpclient.Event, len(rawContext))
 	for _, event := range rawContext {
@@ -1074,18 +1948,30 @@ func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, 
 	modelDirections = append(modelDirections, analysis.RelatedFindings...)
 	modelText := normalizeEvidenceKey(strings.Join(modelDirections, "\n"))
 
+	promotionLimit := maxContextPromotions
+	if policy := e.scoreShadowPolicy(); policy != nil {
+		// Reserve roughly two thirds of each branch for focused tool results.
+		// Generic context is collected before model-requested searches execute and
+		// must not crowd exact path, command, or source-log matches out of the root
+		// child budget.
+		promotionLimit = (2*policy.MaxChildrenPerSeed + 2) / 3
+		if promotionLimit <= 0 {
+			promotionLimit = max(1, (2*defaultScoreShadowChildren+2)/3)
+		}
+	}
 	promoted := 0
 	seenGroups := make(map[string]bool)
-	for pass := 0; pass < 2 && promoted < maxContextPromotions; pass++ {
+	for pass := 0; pass < 3 && promoted < promotionLimit; pass++ {
 		for _, candidate := range candidates {
-			if promoted >= maxContextPromotions || e.state.IsEventProcessed(candidate.EventID) {
+			if promoted >= promotionLimit || e.state.IsEventProcessed(candidate.EventID) {
 				continue
 			}
 			explicit := modelRequestsEvent(modelText, candidate)
-			if (pass == 0 && !explicit) || (pass == 1 && explicit) {
+			shadow := e.isScoreShadowCandidate(primary, &candidate)
+			if (pass == 0 && !explicit) || (pass == 1 && (!shadow || explicit)) || (pass == 2 && (explicit || shadow)) {
 				continue
 			}
-			if !explicit && !deterministicallyRelevantContext(primary, &candidate) {
+			if !explicit && !shadow && !deterministicallyRelevantContext(primary, &candidate) {
 				continue
 			}
 			group := eventGroupKey(candidate)
@@ -1094,17 +1980,20 @@ func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, 
 			}
 			seenGroups[group] = true
 
+			relationship := describeContextRelationship(primary, &candidate)
 			priority := priorityFromScore(candidate.Score) + (todo.Depth+1)*5
 			if explicit {
 				// An exact model-requested event is the immediate next pivot,
 				// regardless of its original detection score.
 				priority = min(priority, max(0, todo.Priority-1))
+			} else if shadow {
+				priority = scoreShadowChildPriority(candidate, relationship, todo.Depth+1)
 			} else if contextLinkStrength(primary, &candidate) >= 2 {
 				// Strongly linked low-score evidence must not sit behind the
 				// remaining global seed backlog until the LLM budget is gone.
 				priority = min(priority, todo.Priority+1)
 			}
-			if e.queueContextInvestigation(candidate, priority, todo.Depth+1, primary.EventID) {
+			if e.queueContextInvestigation(candidate, priority, todo.Depth+1, primary.EventID, todo, relationship) {
 				promoted++
 			}
 		}
@@ -1116,22 +2005,367 @@ func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, 
 	}
 }
 
-func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, depth int, sourceEventID string) bool {
+func scoreShadowDynamicCandidateFamily(relationType string) string {
+	if !isVerifiedScoreShadowRelation(relationType) {
+		return ""
+	}
+	return scoreShadowDynamicFamily
+}
+
+func (e *Engine) isScoreShadowRootSeed(todo *TodoItem, event *mcpclient.Event) bool {
+	policy := e.scoreShadowPolicy()
+	if policy == nil || e.state == nil || todo == nil || event == nil ||
+		todo.Depth != 0 || strings.TrimSpace(todo.ParentEventID) != "" ||
+		!(event.Score >= float64(policy.SeedMinScore)) {
+		return false
+	}
+	eventID := strings.TrimSpace(event.EventID)
+	return eventID != "" &&
+		strings.EqualFold(strings.TrimSpace(todo.EventID), eventID) &&
+		strings.EqualFold(strings.TrimSpace(todo.SeedEventID), eventID) &&
+		e.state.IsScoreShadowRootSeedRegistered(eventID)
+}
+
+func scoreShadowAnalysisIsLowOrInfo(analysis *llm.Analysis) bool {
+	if analysis == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(analysis.Severity)) {
+	case "low", "info", "informational":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *Engine) scoreShadowAnalysisConcludesRoutine(todo *TodoItem, event *mcpclient.Event, analysis *llm.Analysis, actionPlans ...*llm.ActionPlan) bool {
+	if e.scoreShadowPolicy() == nil || todo == nil || event == nil || analysis == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(analysis.Disposition)) {
+	case "benign", "routine", "false_positive", "false-positive", "false positive":
+		return true
+	}
+	parts := []string{
+		analysis.Summary,
+		analysis.Reasoning,
+		analysis.SuggestedComment,
+	}
+	for _, actionPlan := range actionPlans {
+		if actionPlan == nil {
+			continue
+		}
+		parts = append(parts, actionPlan.Explanation)
+		parts = append(parts, actionPlan.NextSteps...)
+		for _, action := range actionPlan.Actions {
+			if value, ok := action.Value.(string); ok {
+				parts = append(parts, value)
+			}
+		}
+	}
+	text := strings.ToLower(strings.Join(parts, "\n"))
+	text = strings.Join(strings.Fields(text), " ")
+	for _, phrase := range []string{"benign", "false positive", "false-positive", "routine", "expected normal activity"} {
+		if scoreShadowHasAffirmativeConclusion(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func scoreShadowHasAffirmativeConclusion(text, phrase string) bool {
+	for offset := 0; offset < len(text); {
+		index := strings.Index(text[offset:], phrase)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		end := index + len(phrase)
+		if (index > 0 && scoreShadowWordCharacter(text[index-1])) || (end < len(text) && scoreShadowWordCharacter(text[end])) {
+			offset = end
+			continue
+		}
+		prefixStart := max(0, index-160)
+		prefix := strings.TrimSpace(text[prefixStart:index])
+		if boundary := strings.LastIndexAny(prefix, ".;!?"); boundary >= 0 {
+			prefix = strings.TrimSpace(prefix[boundary+1:])
+		}
+		negated := scoreShadowConclusionIsUncertain(prefix)
+		for _, ending := range []string{
+			"not", "not a", "not likely", "is not", "isn't", "isnt", "cannot be", "can't be", "cant be",
+			"could be", "may be", "might be", "possibly", "whether", "rule out", "ruled out as", "cannot rule out",
+			"could not rule out", "can't rule out", "cant rule out", "not proven", "not established",
+			"deviates from", "deviation from", "not consistent with", "inconsistent with", "unlike",
+		} {
+			if strings.HasSuffix(prefix, ending) {
+				negated = true
+				break
+			}
+		}
+		if !negated {
+			return true
+		}
+		offset = end
+	}
+	return false
+}
+
+func scoreShadowConclusionIsUncertain(prefix string) bool {
+	prefix = strings.ToLower(strings.Join(strings.Fields(prefix), " "))
+	for _, marker := range []string{
+		"insufficient evidence", "not enough evidence", "lack of evidence", "without evidence",
+		"cannot conclude", "can't conclude", "cant conclude", "unable to conclude",
+		"cannot determine", "can't determine", "cant determine", "unable to determine",
+		"unclear whether", "uncertain whether", "no evidence that", "no indication that",
+		"does not establish", "doesn't establish", "doesnt establish", "not necessarily",
+	} {
+		if strings.Contains(prefix, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func scoreShadowWordCharacter(value byte) bool {
+	return (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9') || value == '_' || value == '-'
+}
+
+func (e *Engine) isScoreShadowCandidate(primary, candidate *mcpclient.Event) bool {
+	policy := e.scoreShadowPolicy()
+	if policy == nil || primary == nil || candidate == nil || candidate.Score < 0 || candidate.Score > float64(policy.ChildMaxScore) {
+		return false
+	}
+	if strength := contextLinkStrength(primary, candidate); strength >= 2 {
+		return true
+	}
+	if candidate.LineDistance != 0 || len(candidate.SharedOriginIDs) > 0 {
+		return true
+	}
+	// Temporal proximity keeps a candidate in the LLM's read-only context, but
+	// is not by itself enough to promote that event into an annotatable pivot.
+	// Exact model requests and stronger deterministic relationships are handled
+	// separately by promoteContextEvents.
+	return false
+}
+
+func weakScoreShadowLineageReason(relationship string) string {
+	normalized := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(relationship)), " "))
+	if normalized == "" {
+		return "the relationship is empty"
+	}
+
+	for _, phrase := range []string{
+		"requires verification",
+		"requires validation",
+		"needs verification",
+		"not verified",
+		"not sufficient",
+	} {
+		if strings.Contains(normalized, phrase) {
+			return fmt.Sprintf("the relationship says %q", phrase)
+		}
+	}
+	for _, word := range []string{"temporal", "potential", "potentially", "possible", "possibly", "unverified"} {
+		if scoreShadowLineageContainsWord(normalized, word) {
+			return fmt.Sprintf("the relationship uses speculative term %q", word)
+		}
+	}
+	if normalized == "related context" || strings.Contains(normalized, "generic related context") ||
+		strings.HasPrefix(normalized, "related context discovered") ||
+		normalized == "entity/reference expansion" ||
+		strings.HasPrefix(normalized, "follow-up via ") {
+		return "the relationship is generic related context"
+	}
+	return ""
+}
+
+func scoreShadowLineageContainsWord(value, want string) bool {
+	for _, word := range strings.FieldsFunc(value, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	}) {
+		if word == want {
+			return true
+		}
+	}
+	return false
+}
+
+func describeContextRelationship(primary, candidate *mcpclient.Event) string {
+	if candidate == nil || primary == nil {
+		return "related context"
+	}
+	if candidate.LineDistance != 0 || len(candidate.SharedOriginIDs) > 0 {
+		return fmt.Sprintf("same source log, line distance %d from parent event %s", candidate.LineDistance, primary.EventID)
+	}
+	if candidate.Direct || (len(candidate.MatchTypes) > 0 && !hasOnlySharedContainerMatch(candidate.MatchTypes)) {
+		return "direct/reference relationship to parent event " + primary.EventID
+	}
+	if hasOnlySharedContainerMatch(candidate.MatchTypes) {
+		return "shared evidence-container reference with parent event " + primary.EventID + "; not sufficient to establish a factual relationship"
+	}
+	if primary.ObjectID != "" && strings.EqualFold(primary.ObjectID, candidate.ObjectID) {
+		return "same underlying object as parent event " + primary.EventID
+	}
+	if entitiesMatchSpecifically(primary, candidate) {
+		return "same entity as parent event " + primary.EventID
+	}
+	if distance := contextTimeDistance(primary, candidate); distance <= 10*time.Minute {
+		return fmt.Sprintf("temporal candidate within %s of parent event %s; relationship requires verification", distance.Round(time.Second), primary.EventID)
+	}
+	return "related context discovered from parent event " + primary.EventID
+}
+
+func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, depth int, sourceEventID string, parentTodo *TodoItem, relationship string) bool {
 	if depth > e.limits.maxDepth || e.state.IsEventProcessed(event.EventID) {
 		return false
 	}
 	source := "context:" + sourceEventID
-	if e.state.PromoteQueuedEvent(event.EventID, priority, depth, source) {
+	seedEventID := sourceEventID
+	if parentTodo != nil && parentTodo.SeedEventID != "" {
+		seedEventID = parentTodo.SeedEventID
+	}
+	candidateFamily := ""
+	relationType := ""
+	var evidenceEventIDs []string
+	if parentTodo != nil {
+		if e.scoreShadowPolicy() == nil {
+			candidateFamily = parentTodo.CandidateFamily
+		}
+		if parent, ok := e.eventCache[sourceEventID]; ok && e.scoreShadowPolicy() != nil {
+			parentCopy := parent
+			proof := e.scoreShadowProofForCandidate(parentTodo, &parentCopy, &event)
+			if proof.Relationship != "" {
+				seedEventID = proof.SeedEventID
+				relationship = proof.Relationship
+				relationType = proof.RelationType
+				evidenceEventIDs = proof.EvidenceEventIDs
+				candidateFamily = scoreShadowDynamicCandidateFamily(proof.RelationType)
+			}
+		}
+	}
+	item := TodoItem{
+		Type:             "investigate",
+		Description:      fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
+		Priority:         priority,
+		Depth:            depth,
+		Source:           source,
+		EventID:          event.EventID,
+		SeedEventID:      seedEventID,
+		ParentEventID:    sourceEventID,
+		Relationship:     relationship,
+		CandidateFamily:  candidateFamily,
+		RelationType:     relationType,
+		EvidenceEventIDs: evidenceEventIDs,
+	}
+	if queued := e.state.GetQueuedEvent(event.EventID); queued != nil {
+		// A globally queued root finding must remain rooted in itself even when it
+		// appears in another seed's context. It may still move forward in the queue.
+		if queued.SeedEventID != "" && queued.SeedEventID == queued.EventID {
+			return e.promoteQueuedEventPriority(queued, priority, source)
+		}
+		if !scoreShadowLineagePromotionIsStronger(queued, item) {
+			return e.promoteQueuedEventPriority(queued, priority, source)
+		}
+
+		reserved := false
+		if queued.SeedEventID != seedEventID {
+			var allowed bool
+			reserved, allowed = e.reserveScoreShadowChild(item)
+			if !allowed {
+				return e.promoteQueuedEventPriority(queued, priority, source)
+			}
+		}
+		if e.state.PromoteQueuedEventWithProof(
+			event.EventID, priority, depth, source, seedEventID, sourceEventID,
+			relationship, candidateFamily, relationType, evidenceEventIDs,
+		) {
+			if queued.SeedEventID != "" && queued.SeedEventID != seedEventID {
+				e.releaseScoreShadowChild(queued.SeedEventID, event.EventID)
+			}
+			return true
+		}
+		if reserved {
+			e.releaseScoreShadowChild(seedEventID, event.EventID)
+		}
+		return e.promoteQueuedEventPriority(queued, priority, source)
+	}
+	return e.addTodo(item)
+}
+
+func (e *Engine) promoteQueuedEventPriority(queued *TodoItem, priority int, source string) bool {
+	if queued == nil || priority >= queued.Priority {
+		return false
+	}
+	// Depth describes the retained proof path and must not be shortened by a
+	// weaker lineage. Only the queue ordering changes here.
+	return e.state.PromoteQueuedEvent(queued.EventID, priority, queued.Depth, source)
+}
+
+func scoreShadowLineagePromotionIsStronger(queued *TodoItem, candidate TodoItem) bool {
+	if queued == nil {
 		return true
 	}
-	return e.addTodo(TodoItem{
-		Type:        "investigate",
-		Description: fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
-		Priority:    priority,
-		Depth:       depth,
-		Source:      source,
-		EventID:     event.EventID,
-	})
+	queuedVerified := isVerifiedScoreShadowRelation(queued.RelationType)
+	candidateVerified := isVerifiedScoreShadowRelation(candidate.RelationType)
+	if candidateVerified != queuedVerified {
+		return candidateVerified
+	}
+	if scoreShadowRelationStrength(candidate.RelationType) != scoreShadowRelationStrength(queued.RelationType) {
+		return scoreShadowRelationStrength(candidate.RelationType) > scoreShadowRelationStrength(queued.RelationType)
+	}
+	queuedRelation := strings.ToLower(strings.TrimSpace(queued.RelationType))
+	candidateRelation := strings.ToLower(strings.TrimSpace(candidate.RelationType))
+	if queuedRelation == "" || candidateRelation != queuedRelation {
+		return false
+	}
+	return scoreShadowEvidenceStrictlyMoreComplete(candidate.EvidenceEventIDs, queued.EvidenceEventIDs) ||
+		weakScoreShadowLineageReason(queued.Relationship) != "" &&
+			weakScoreShadowLineageReason(candidate.Relationship) == ""
+}
+
+func scoreShadowEvidenceStrictlyMoreComplete(candidate, queued []string) bool {
+	candidateSet := make(map[string]struct{}, len(candidate))
+	for _, eventID := range candidate {
+		if eventID = strings.ToLower(strings.TrimSpace(eventID)); eventID != "" {
+			candidateSet[eventID] = struct{}{}
+		}
+	}
+	queuedSet := make(map[string]struct{}, len(queued))
+	for _, eventID := range queued {
+		if eventID = strings.ToLower(strings.TrimSpace(eventID)); eventID != "" {
+			queuedSet[eventID] = struct{}{}
+		}
+	}
+	if len(candidateSet) <= len(queuedSet) {
+		return false
+	}
+	for eventID := range queuedSet {
+		if _, present := candidateSet[eventID]; !present {
+			return false
+		}
+	}
+	return true
+}
+
+func scoreShadowRelationStrength(relationType string) int {
+	switch strings.ToLower(strings.TrimSpace(relationType)) {
+	case scoreShadowRelationDirectReference:
+		return 7
+	case scoreShadowRelationSameObject:
+		return 6
+	case scoreShadowRelationSameSourceLog:
+		return 5
+	case scoreShadowRelationSharedArtifact:
+		return 4
+	case scoreShadowRelationSameEntity:
+		return 3
+	case scoreShadowRelationToolArtifact:
+		return 2
+	case scoreShadowRelationTemporal:
+		return -1
+	default:
+		return 0
+	}
 }
 
 func deterministicallyRelevantContext(primary, candidate *mcpclient.Event) bool {
@@ -1178,7 +2412,7 @@ func (e *Engine) expandContext(ctx context.Context, todo *TodoItem) error {
 				occurrence := groupOccurrences[group]
 				groupOccurrences[group] = occurrence + 1
 				priority := priorityFromScore(event.Score) + 20 + occurrence*duplicateSeedPenalty
-				e.queueContextInvestigation(event, priority, todo.Depth, todo.Source)
+				e.queueContextInvestigation(event, priority, todo.Depth, todo.Source, todo, "entity/reference expansion")
 			}
 		}
 	}
@@ -1392,7 +2626,53 @@ func (e *Engine) addTodo(todo TodoItem) bool {
 		e.debugLog("Skipping todo beyond max depth: depth=%d max=%d description=%s", todo.Depth, e.limits.maxDepth, todo.Description)
 		return false
 	}
-	return e.state.AddTodoWithLimit(todo, e.limits.maxTodos)
+	reserved, allowed := e.reserveScoreShadowChild(todo)
+	if !allowed {
+		e.debugLog("Skipping score-shadow child beyond per-seed budget: seed=%s event=%s", todo.SeedEventID, todo.EventID)
+		return false
+	}
+	added := e.state.AddTodoWithLimit(todo, e.limits.maxTodos)
+	if !added && reserved {
+		e.releaseScoreShadowChild(todo.SeedEventID, todo.EventID)
+	}
+	return added
+}
+
+func (e *Engine) reserveScoreShadowChild(todo TodoItem) (reserved, allowed bool) {
+	policy := e.scoreShadowPolicy()
+	if policy == nil || todo.EventID == "" || todo.SeedEventID == "" || todo.EventID == todo.SeedEventID ||
+		(todo.Type != "investigate" && todo.Type != "event") {
+		return false, true
+	}
+	cap := policy.MaxChildrenPerSeed
+	if cap <= 0 {
+		cap = defaultScoreShadowChildren
+	}
+	if e.shadowChildren == nil {
+		e.shadowChildren = make(map[string]map[string]struct{})
+	}
+	children := e.shadowChildren[todo.SeedEventID]
+	if children == nil {
+		children = make(map[string]struct{})
+		e.shadowChildren[todo.SeedEventID] = children
+	}
+	if _, exists := children[todo.EventID]; exists {
+		return false, true
+	}
+	if len(children) >= cap {
+		return false, false
+	}
+	children[todo.EventID] = struct{}{}
+	return true, true
+}
+
+func (e *Engine) releaseScoreShadowChild(seedEventID, eventID string) {
+	if children := e.shadowChildren[seedEventID]; children != nil {
+		delete(children, eventID)
+		if len(children) == 0 {
+			delete(e.shadowChildren, seedEventID)
+		}
+	}
 }
 
 // Control methods
@@ -1465,6 +2745,13 @@ func (e *Engine) setControlState(state ControlState) {
 // GetState returns the current investigation state
 func (e *Engine) GetState() *InvestigationState {
 	return e.state
+}
+
+// GetLLMTelemetry returns the provider client's cumulative transport and token
+// accounting. It is available before Run initializes investigation state so a
+// worker can persist the effective provider and model immediately.
+func (e *Engine) GetLLMTelemetry() llm.ClientTelemetry {
+	return llm.TelemetryFor(e.llmClient)
 }
 
 // GetThinkingLog returns the thinking log

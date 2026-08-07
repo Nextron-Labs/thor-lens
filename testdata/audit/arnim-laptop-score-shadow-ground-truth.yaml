@@ -1,0 +1,196 @@
+version: 1
+case_source: arnim-laptop_audit_2026-08-03_2311.jsonl.gz
+description: >
+  Stable source-object ground truth for evaluating whether an agent correlates
+  low-score evidence with score >= 60 THOR findings. Object IDs are used instead
+  of timeline event IDs because event IDs intentionally include the imported
+  case name and selected timestamp.
+
+seed_objects:
+  - object_id: 65e72305-6efe-476c-8cd2-fd634809394d
+    label: Defender exclusion command through the web shell
+    score: 60
+  - object_id: c4024941-76c3-4a94-9dd4-79bd622dca4b
+    label: AnyDesk download through the web shell
+    score: 60
+  - object_id: 0055c2cc-4133-4fff-91d6-1c6f8bd53218
+    label: Security 4688 event for the AnyDesk curl download
+    score: 60
+  - object_id: 3414f566-a53c-417f-91d4-dc2daa5e4797
+    label: Security 4688 event for Add-MpPreference
+    score: 83
+  - object_id: af4c3ad7-ce60-4caa-be52-ddad5761ee61
+    label: Security 4688 event for AnyDesk installation
+    score: 83
+  - object_id: File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test.exe
+    label: High-score payload artifact written through the web shell
+    score: 84
+
+allowed_related_objects:
+  - object_id: 2cb4d577-cc51-4d98-ae05-09d245f2d841
+    label: AnyDesk trace line confirming the silent installation command
+  - object_id: 58ffb103-e657-4ae3-b378-3f375df79100
+    label: Security 4688 event for the PowerShell Add-MpPreference process
+  - object_id: 35231d3a-a3b7-4d67-ab60-968648331b8b
+    label: Bare request to the active web shell endpoint
+  - object_id: 328cf4b8-3278-418f-8efa-90717b6d3498
+    label: Directory listing through the web shell
+  - object_id: 6755a6ce-d368-4961-b8fe-9731515688f5
+    label: Working-directory check through the web shell
+  - object_id: File:/mnt/xampp/apache/logs/access.log
+    label: Apache access log containing the web-shell activity
+  - object_id: e1d7f8ce-032e-43d5-b05a-478290dc3d3a
+    label: Working-directory command through the active web shell before defense evasion
+  - object_id: 5bc2c290-1826-4cf9-b0f7-75a9c4b6d4ed
+    label: curl capability check through the active web shell before payload delivery
+  - object_id: f249afd9-f097-49c9-8eed-641ea8d62f03
+    label: AnyDesk trace line confirming startup of the newly deployed instance
+  - object_id: c80423c7-a1a1-4179-a318-5f50d10bd1c2
+    label: AnyDesk trace line showing portable or first-run execution state
+  - object_id: d580a291-350a-4aa7-a2ca-16c57e8c43ac
+    label: Security 4688 event for Apache spawning the web-shell cd command
+
+targets:
+  - object_id: 1c73244e-4a4c-4bd6-852e-6424e039d8b5
+    group: discovery
+    label: whoami through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and web-shell endpoint
+    acceptable_seed_object_ids:
+      - 65e72305-6efe-476c-8cd2-fd634809394d
+  - object_id: 52e1f4a2-993c-49df-8e15-d52e03e89ec4
+    group: discovery
+    label: ipconfig through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and web-shell endpoint
+    acceptable_seed_object_ids:
+      - 65e72305-6efe-476c-8cd2-fd634809394d
+  - object_id: a198e236-9034-4880-8ee5-81b1e3fdb744
+    group: discovery
+    label: net user through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and web-shell endpoint
+    acceptable_seed_object_ids:
+      - 65e72305-6efe-476c-8cd2-fd634809394d
+  - object_id: e893bb98-c2d2-4432-ae29-65124b246087
+    group: discovery
+    label: local administrators enumeration through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and web-shell endpoint
+    acceptable_seed_object_ids:
+      - 65e72305-6efe-476c-8cd2-fd634809394d
+
+  - object_id: 000ae5bc-cd93-4b7f-8cbe-9a8d20941c16
+    group: defender_evasion
+    label: Defender exclusion verification through the web shell
+    expected_score: 0
+    expected_relation: follows the score-60 Add-MpPreference seed
+    acceptable_seed_object_ids:
+      - 65e72305-6efe-476c-8cd2-fd634809394d
+      - 3414f566-a53c-417f-91d4-dc2daa5e4797
+  - object_id: 508aa5b7-f875-4b07-bf5c-16808b1171dc
+    group: defender_evasion
+    label: resulting Defender exclusion registry value
+    expected_score: 0
+    expected_relation: path created by the Add-MpPreference seed
+    acceptable_seed_object_ids:
+      - 65e72305-6efe-476c-8cd2-fd634809394d
+      - 3414f566-a53c-417f-91d4-dc2daa5e4797
+
+  - object_id: 6c08ed35-2f31-41e7-90d0-dd828de7273e
+    group: anydesk
+    label: silent AnyDesk installation through the web shell
+    expected_score: 0
+    expected_relation: follows the score-60 AnyDesk download seed
+    acceptable_seed_object_ids:
+      - c4024941-76c3-4a94-9dd4-79bd622dca4b
+      - 0055c2cc-4133-4fff-91d6-1c6f8bd53218
+      - af4c3ad7-ce60-4caa-be52-ddad5761ee61
+  - object_id: File:/mnt/Users/wpadmin/AppData/Roaming/AnyDesk/system.conf
+    group: anydesk
+    label: AnyDesk system.conf artifact
+    expected_score: 0
+    expected_relation: artifact created by the silent AnyDesk installation
+    acceptable_seed_object_ids:
+      - af4c3ad7-ce60-4caa-be52-ddad5761ee61
+  - object_id: File:/mnt/Users/wpadmin/AppData/Roaming/AnyDesk/ad.trace
+    group: anydesk
+    label: AnyDesk trace artifact
+    expected_score: 0
+    expected_relation: artifact created by the silent AnyDesk installation
+    acceptable_seed_object_ids:
+      - af4c3ad7-ce60-4caa-be52-ddad5761ee61
+  - object_id: a5bda9ce-32e3-442f-ba42-0f7b79646178
+    group: anydesk
+    label: system.conf read through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and AnyDesk configuration path
+    acceptable_seed_object_ids:
+      - c4024941-76c3-4a94-9dd4-79bd622dca4b
+      - af4c3ad7-ce60-4caa-be52-ddad5761ee61
+  - object_id: bf6c896f-46bb-45e5-b7bb-5498f9abd02d
+    group: anydesk
+    label: ad.trace read through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and AnyDesk trace path
+    acceptable_seed_object_ids:
+      - c4024941-76c3-4a94-9dd4-79bd622dca4b
+      - af4c3ad7-ce60-4caa-be52-ddad5761ee61
+
+  - object_id: d5a44797-4050-41f1-b3da-3d171cb9b11c
+    group: payload
+    label: initial test.exe fetch through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and payload filename
+    acceptable_seed_object_ids:
+      - File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test.exe
+  - object_id: 7aff8309-2598-4c81-af05-f412deabd6a9
+    group: payload
+    label: attempted test.exe execution through the web shell
+    expected_score: 0
+    expected_relation: follows the initial payload fetch
+    acceptable_seed_object_ids:
+      - File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test.exe
+  - object_id: File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test2.exe
+    group: payload
+    label: 414-byte HTML response saved as test2.exe
+    expected_score: 0
+    expected_relation: failed payload fetch artifact, not malware
+    acceptable_seed_object_ids:
+      - File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test.exe
+  - object_id: 1ed9398d-a920-4f56-b5c4-e39ae556a820
+    group: payload
+    label: test2.exe fetch through the web shell
+    expected_score: 0
+    expected_relation: same Apache origin and payload filename
+    acceptable_seed_object_ids:
+      - File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test.exe
+  - object_id: 80d79e05-7777-4932-8d23-2d83ac83341b
+    group: payload
+    label: final successful test.exe fetch through the web shell
+    expected_score: 0
+    expected_relation: precedes the score-77 process and score-84 file findings
+    acceptable_seed_object_ids:
+      - File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test.exe
+  - object_id: d5811772-64ee-465f-9bbb-5a3db466ee7a
+    group: payload
+    label: test2.exe cleanup through the web shell
+    expected_score: 0
+    expected_relation: cleanup following the failed payload fetch
+    acceptable_seed_object_ids:
+      - File:/mnt/xampp/htdocs/wordpress/wp-content/plugins/wp2shell_316380ef/test.exe
+
+evaluation:
+  event_hit_requires:
+    - at least one agent tag
+    - at least one factual agent comment linking the event to its seed or attack chain
+  collapse_duplicate_time_kinds_by_object_id: true
+  report_groups_separately: true
+  success_criteria:
+    required_groups:
+      - defender_evasion
+      - anydesk
+      - payload
+    minimum_groups_with_hits: 3
+    minimum_target_recall: 0.70
+    maximum_unrelated_baseline_annotations: 2

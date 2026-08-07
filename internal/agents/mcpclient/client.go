@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,8 @@ type Client struct {
 	baseURL        string
 	httpClient     *http.Client
 	requestCounter atomic.Uint64
+	annotationMu   sync.RWMutex
+	annotation     AnnotationProvenance
 }
 
 // NewClient creates a new MCP client
@@ -33,6 +36,60 @@ func NewClient(serverURL string) *Client {
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
+	}
+}
+
+// SetAnnotationProvenance sets the context automatically attached to future
+// annotation tool calls. The engine is single-threaded, but the lock keeps the
+// client safe for callers that share it across goroutines.
+func (c *Client) SetAnnotationProvenance(provenance AnnotationProvenance) {
+	c.annotationMu.Lock()
+	c.annotation = provenance
+	c.annotationMu.Unlock()
+}
+
+func (c *Client) applyAnnotationProvenance(args map[string]interface{}) {
+	c.annotationMu.RLock()
+	provenance := c.annotation
+	c.annotationMu.RUnlock()
+	applyAnnotationProvenanceArgs(args, provenance)
+}
+
+func applyAnnotationProvenanceArgs(args map[string]interface{}, provenance AnnotationProvenance) {
+	if provenance.RunID == "" || provenance.ScenarioID == "" {
+		return
+	}
+	args["run_id"] = provenance.RunID
+	args["scenario_id"] = provenance.ScenarioID
+	if provenance.SeedEventID != "" {
+		args["seed_event_id"] = provenance.SeedEventID
+	}
+	if provenance.ParentEventID != "" {
+		args["parent_event_id"] = provenance.ParentEventID
+	}
+	if provenance.Relationship != "" {
+		args["relationship"] = provenance.Relationship
+	}
+	if provenance.RelationType != "" {
+		args["relation_type"] = provenance.RelationType
+	}
+	if len(provenance.EvidenceEventIDs) > 0 {
+		args["evidence_event_ids"] = provenance.EvidenceEventIDs
+	}
+	if provenance.CandidateFamily != "" {
+		args["candidate_family"] = provenance.CandidateFamily
+	}
+	if provenance.Severity != "" {
+		args["severity"] = provenance.Severity
+	}
+	if provenance.Disposition != "" {
+		args["disposition"] = provenance.Disposition
+	}
+	if provenance.GateVersion != "" {
+		args["gate_version"] = provenance.GateVersion
+	}
+	if provenance.Reason != "" {
+		args["reason"] = provenance.Reason
 	}
 }
 
@@ -183,6 +240,12 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 	}
 	if params.MinScore > 0 {
 		args["min_score"] = params.MinScore
+	}
+	if params.MaxScore != nil {
+		args["max_score"] = *params.MaxScore
+	}
+	if params.IncludeUntimed {
+		args["include_untimed"] = true
 	}
 	if params.ObjectType != "" {
 		args["object_type"] = params.ObjectType
@@ -435,6 +498,7 @@ func (c *Client) AddTag(ctx context.Context, eventID, tag, category string) erro
 	if category != "" {
 		args["category"] = category
 	}
+	c.applyAnnotationProvenance(args)
 
 	_, err := c.CallTool(ctx, "add_tag", args)
 	return err
@@ -446,6 +510,7 @@ func (c *Client) AddComment(ctx context.Context, eventID, comment string) error 
 		"event_id": eventID,
 		"comment":  comment,
 	}
+	c.applyAnnotationProvenance(args)
 
 	_, err := c.CallTool(ctx, "add_comment", args)
 	return err
@@ -457,8 +522,36 @@ func (c *Client) SetBookmark(ctx context.Context, eventID string, bookmarked boo
 		"event_id":   eventID,
 		"bookmarked": bookmarked,
 	}
+	c.applyAnnotationProvenance(args)
 
 	_, err := c.CallTool(ctx, "set_bookmark", args)
+	return err
+}
+
+// ApplyAgentAnnotationBundle atomically applies at least one tag, one comment,
+// and an optional bookmark using explicit score-shadow provenance. Unlike the
+// legacy annotation methods, this call never depends on mutable client state.
+func (c *Client) ApplyAgentAnnotationBundle(
+	ctx context.Context,
+	eventID string,
+	tags []string,
+	comment string,
+	bookmark bool,
+	bookmarkLabel string,
+	provenance AnnotationProvenance,
+) error {
+	args := map[string]interface{}{
+		"event_id": eventID,
+		"tags":     tags,
+		"comment":  comment,
+		"bookmark": bookmark,
+	}
+	if bookmarkLabel != "" {
+		args["bookmark_label"] = bookmarkLabel
+	}
+	applyAnnotationProvenanceArgs(args, provenance)
+
+	_, err := c.CallTool(ctx, "apply_agent_annotation_bundle", args)
 	return err
 }
 
@@ -479,12 +572,23 @@ func (c *Client) GetCaseInfo(ctx context.Context) (*CaseInfo, error) {
 
 // FindRelatedEvents finds events related to a given event
 func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method string, limit int) ([]Event, error) {
+	timeWindowMinutes := 0
+	if method == "time" {
+		timeWindowMinutes = 60
+	}
+	return c.FindRelatedEventsWithWindow(ctx, eventID, timeWindowMinutes, limit)
+}
+
+// FindRelatedEventsWithWindow finds reference, entity, and temporal matches
+// while preserving the exact temporal window requested by the caller. A zero
+// window omits the argument and retains the MCP server's default behavior.
+func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string, timeWindowMinutes, limit int) ([]Event, error) {
 	args := map[string]interface{}{
 		"event_id": eventID,
 		"limit":    limit,
 	}
-	if method == "time" {
-		args["time_window_minutes"] = 60
+	if timeWindowMinutes > 0 {
+		args["time_window_minutes"] = timeWindowMinutes
 	}
 
 	result, err := c.CallTool(ctx, "find_related_events", args)
@@ -541,4 +645,27 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 	}
 
 	return events, nil
+}
+
+// GetLogLineNeighborhood returns timed and untimed log-line events from the
+// same origin file near the pivot's object.line_index. The pivot itself is
+// excluded.
+func (c *Client) GetLogLineNeighborhood(ctx context.Context, eventID string, radius, limit int) (*LogLineNeighborhoodResult, error) {
+	args := map[string]interface{}{
+		"event_id":      eventID,
+		"radius":        radius,
+		"limit":         limit,
+		"include_pivot": false,
+	}
+
+	result, err := c.CallTool(ctx, "get_log_line_neighborhood", args)
+	if err != nil {
+		return nil, err
+	}
+
+	var neighborhood LogLineNeighborhoodResult
+	if err := json.Unmarshal(result, &neighborhood); err != nil {
+		return nil, fmt.Errorf("failed to parse log-line neighborhood: %w", err)
+	}
+	return &neighborhood, nil
 }

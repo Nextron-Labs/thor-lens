@@ -12,6 +12,10 @@ individual values.
 Object-type counts are loaded separately from the event page. A short loading
 state is therefore normal when a case is first opened.
 
+The evidence search covers normalized titles and entities, raw object data,
+object identifiers, and source/reference paths. Searching for a source filename
+such as `ad.trace` therefore also finds log-line events derived from that file.
+
 ## Histogram
 
 The histogram adapts its bucket size to the selected time range and available

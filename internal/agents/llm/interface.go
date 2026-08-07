@@ -54,39 +54,85 @@ type TodoData struct {
 
 // EventData represents event data for LLM analysis
 type EventData struct {
-	EventID     string                 `json:"event_id"`
-	Timestamp   string                 `json:"timestamp,omitempty"`
-	TsPrecision string                 `json:"ts_precision,omitempty"`
-	ObjectType  string                 `json:"object_type"`
-	TimeKind    string                 `json:"time_kind"`
-	Title       string                 `json:"title"`
-	Entity      string                 `json:"entity"`
-	Score       float64                `json:"score"`
-	Hostname    string                 `json:"hostname,omitempty"`
-	Level       string                 `json:"level,omitempty"`
-	Tags        []string               `json:"tags,omitempty"`
-	Details     map[string]interface{} `json:"details,omitempty"`
-	Reasons     interface{}            `json:"reasons,omitempty"`
-	References  interface{}            `json:"references,omitempty"`
+	EventID       string                 `json:"event_id"`
+	Timestamp     string                 `json:"timestamp,omitempty"`
+	TsPrecision   string                 `json:"ts_precision,omitempty"`
+	ObjectType    string                 `json:"object_type"`
+	TimeKind      string                 `json:"time_kind"`
+	Title         string                 `json:"title"`
+	Entity        string                 `json:"entity"`
+	Score         float64                `json:"score"`
+	Hostname      string                 `json:"hostname,omitempty"`
+	Level         string                 `json:"level,omitempty"`
+	Tags          []string               `json:"tags,omitempty"`
+	Details       map[string]interface{} `json:"details,omitempty"`
+	Reasons       interface{}            `json:"reasons,omitempty"`
+	References    interface{}            `json:"references,omitempty"`
+	Investigation *InvestigationContext  `json:"investigation_context,omitempty"`
+}
+
+// InvestigationContext keeps the scenario mission and the event's lineage
+// visible during every per-event model call. In particular, a low-score child
+// must be judged in relation to the high-score seed that led the engine to it,
+// rather than as an isolated event.
+type InvestigationContext struct {
+	Mission          string     `json:"mission"`
+	Goals            []GoalData `json:"goals,omitempty"`
+	SeedEventID      string     `json:"seed_event_id"`
+	ParentEventID    string     `json:"parent_event_id,omitempty"`
+	Relationship     string     `json:"relationship,omitempty"`
+	CandidateFamily  string     `json:"candidate_family,omitempty"`
+	RelationType     string     `json:"relation_type,omitempty"`
+	EvidenceEventIDs []string   `json:"evidence_event_ids,omitempty"`
+	Depth            int        `json:"depth"`
+	ScoreShadow      bool       `json:"score_shadow,omitempty"`
+	SeedMinScore     float64    `json:"seed_min_score,omitempty"`
+	ChildMaxScore    float64    `json:"child_max_score,omitempty"`
+}
+
+// ToolRequest is a structured, engine-executed request for an allow-listed
+// read-only MCP operation. Arguments are validated and bounded by the engine;
+// the model never invokes MCP directly.
+type ToolRequest struct {
+	Tool         string                 `json:"tool"`
+	Arguments    map[string]interface{} `json:"arguments,omitempty"`
+	Rationale    string                 `json:"rationale,omitempty"`
+	Relationship string                 `json:"relationship,omitempty"`
 }
 
 // Analysis is the LLM's analysis of an event
 type Analysis struct {
-	Summary          string   `json:"summary"`
-	Severity         string   `json:"severity"`         // "critical", "high", "medium", "low", "info"
-	Confidence       float64  `json:"confidence"`       // 0.0 - 1.0
-	RelatedFindings  []string `json:"related_findings"` // What to investigate next
-	Indicators       []string `json:"indicators"`       // IOCs or notable items
-	Reasoning        string   `json:"reasoning"`
-	SuggestedTags    []string `json:"suggested_tags"`
-	SuggestedComment string   `json:"suggested_comment,omitempty"`
+	Summary          string                 `json:"summary"`
+	Severity         string                 `json:"severity"`         // "critical", "high", "medium", "low", "info"
+	Disposition      string                 `json:"disposition"`      // malicious, suspicious, unknown, benign, routine, false_positive
+	Confidence       float64                `json:"confidence"`       // 0.0 - 1.0
+	RelatedFindings  []string               `json:"related_findings"` // Narrative observations about related evidence
+	FollowUpRequests []ToolRequest          `json:"follow_up_requests,omitempty"`
+	Indicators       []string               `json:"indicators"` // IOCs or notable items
+	Reasoning        string                 `json:"reasoning"`
+	SuggestedTags    []string               `json:"suggested_tags"`
+	SuggestedComment string                 `json:"suggested_comment,omitempty"`
+	Correlation      *CorrelationAssessment `json:"correlation,omitempty"`
+}
+
+// CorrelationAssessment is the model's explicit claim about a score-shadow
+// relationship. The engine compares every field with its own deterministic
+// lineage proof and fails closed on any mismatch before allowing mutations.
+type CorrelationAssessment struct {
+	Verdict          string   `json:"verdict"` // verified, unverified, or unrelated
+	SeedEventID      string   `json:"seed_event_id"`
+	ParentEventID    string   `json:"parent_event_id,omitempty"`
+	RelationType     string   `json:"relation_type"`
+	EvidenceEventIDs []string `json:"evidence_event_ids"`
+	Relationship     string   `json:"relationship"`
 }
 
 // ActionPlan defines what actions to take
 type ActionPlan struct {
-	Actions     []Action `json:"actions"`
-	Explanation string   `json:"explanation"`
-	NextSteps   []string `json:"next_steps"` // Things to add to todo queue
+	Actions          []Action      `json:"actions"`
+	Explanation      string        `json:"explanation"`
+	NextSteps        []string      `json:"next_steps"` // Narrative analyst notes; executable work belongs in FollowUpRequests
+	FollowUpRequests []ToolRequest `json:"follow_up_requests,omitempty"`
 }
 
 // Action represents a single action to perform

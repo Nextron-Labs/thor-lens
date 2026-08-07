@@ -70,6 +70,9 @@ func (h *Handler) registerTools() {
 	// Bookmark tools
 	h.registerBookmarkTools()
 
+	// Atomic score-shadow annotation bundle
+	h.registerAnnotationBundleTools()
+
 	// Selection tools
 	h.registerSelectionTools()
 

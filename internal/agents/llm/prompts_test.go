@@ -49,3 +49,60 @@ func TestInvestigationPromptsDescribeEngineSyntaxWithoutClaimingToolAccess(t *te
 		})
 	}
 }
+
+func TestScoreShadowPromptsRequireVerifiedMediumSeverityBeforeMutation(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"analyze": AnalyzeEventSystemPrompt,
+		"decide":  DecideActionsSystemPrompt,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lower := strings.ToLower(prompt)
+			for _, rule := range []string{"medium", "temporal", "verified", "lineage"} {
+				if !strings.Contains(lower, rule) {
+					t.Fatalf("score-shadow prompt does not explain %q guard", rule)
+				}
+			}
+		})
+	}
+}
+
+func TestScoreShadowPromptsRequireStructuredClaimAndAtomicAnnotationPair(t *testing.T) {
+	analyze := strings.Join(strings.Fields(strings.ToLower(AnalyzeEventSystemPrompt)), " ")
+	for _, field := range []string{
+		"disposition", "correlation", "verdict", "seed_event_id", "parent_event_id",
+		"relation_type", "evidence_event_ids", "relationship", "copy", "exactly",
+	} {
+		if !strings.Contains(analyze, field) {
+			t.Fatalf("analysis prompt does not require structured field/rule %q", field)
+		}
+	}
+	decide := strings.Join(strings.Fields(strings.ToLower(DecideActionsSystemPrompt)), " ")
+	for _, rule := range []string{
+		"at least one tag", "exactly one non-empty comment", "commits the pair atomically",
+		"malicious/suspicious disposition", "search/family match",
+	} {
+		if !strings.Contains(decide, rule) {
+			t.Fatalf("action prompt does not require atomic score-shadow rule %q", rule)
+		}
+	}
+}
+
+func TestScoreShadowPromptsDocumentBoundedBranchFollowUps(t *testing.T) {
+	if !strings.Contains(EngineQuerySyntaxDescription, "get_events_around_time(event_id: string, window_minutes: int, max_score?: int") ||
+		!strings.Contains(EngineQuerySyntaxDescription, "find_related_events(event_id: string, time_window_minutes?: int, max_score?: int") {
+		t.Fatal("temporal/related tool docs do not expose max_score")
+	}
+	for name, prompt := range map[string]string{
+		"analyze": AnalyzeEventSystemPrompt,
+		"decide":  DecideActionsSystemPrompt,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lower := strings.ToLower(prompt)
+			for _, rule := range []string{"at most one narrow", "low/informational", "false positive", "propose no follow-up"} {
+				if !strings.Contains(lower, rule) {
+					t.Fatalf("score-shadow prompt does not explain %q follow-up rule", rule)
+				}
+			}
+		})
+	}
+}

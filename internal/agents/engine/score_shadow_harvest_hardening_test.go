@@ -1,0 +1,139 @@
+package engine
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
+)
+
+func TestScoreShadowFamilyQueriesDeriveRareSeedPivots(t *testing.T) {
+	seed := mcpclient.Event{
+		EventID: "payload-seed", ObjectType: "file", Score: 84,
+		ObjectID:  "File:/mnt/case/plugins/webshell_abcd/payload-42.exe",
+		Entity:    "/mnt/case/plugins/webshell_abcd/payload-42.exe",
+		RawObject: `{"path":"/mnt/case/plugins/webshell_abcd/payload-42.exe","producer":"meterpreter"}`,
+	}
+	family := scenario.ScoreShadowCandidateFamily{
+		ID: "payload", Queries: []string{"meterpreter"}, MatchTerms: []string{".exe"},
+		SeedTerms: []string{"meterpreter"}, DeriveSeedQueries: true, MaxDerivedSeedQueries: 8,
+	}
+
+	queries := scoreShadowFamilyQueries([]mcpclient.Event{seed}, family)
+	joined := strings.ToLower(strings.Join(queries, "\n"))
+	if !strings.Contains(joined, "payload-42.exe") || !strings.Contains(joined, "/mnt/case/plugins/webshell_abcd/payload-42.exe") {
+		t.Fatalf("derived queries = %#v, want seed basename and exact artifact path", queries)
+	}
+	if scoreShadowDerivedPivotSafe(`C:\Windows\System32\cmd.exe`) {
+		t.Fatal("common system binary was accepted as a derived rare pivot")
+	}
+}
+
+func TestScoreShadowHarvestUsesAlternativeSeedsToFillQuota(t *testing.T) {
+	seeds := []mcpclient.Event{
+		{EventID: "seed-a", ObjectID: "seed-a", ObjectType: "process", Score: 80, RawObject: `{"marker":"family"}`},
+		{EventID: "seed-b", ObjectID: "seed-b", ObjectType: "process", Score: 70, RawObject: `{"marker":"family"}`},
+	}
+	details := map[string]mcpclient.Event{
+		"child-a": {EventID: "child-a", ObjectID: "object-a", ObjectType: "file", Title: "family artifact a", Score: 0, RawObject: `{"marker":"family","path":"/case/a/artifact-a.bin"}`},
+		"child-b": {EventID: "child-b", ObjectID: "object-b", ObjectType: "registry value", Title: "family artifact b", Score: 0, RawObject: `{"marker":"family","path":"/case/b/artifact-b.bin"}`},
+	}
+	client := &scoreShadowForensicClient{
+		events: details,
+		searchResultsByQuery: map[string][]mcpclient.Event{
+			"family": {
+				{EventID: "child-a", ObjectID: "object-a", ObjectType: "file", Title: "family artifact a", Score: 0},
+				{EventID: "child-b", ObjectID: "object-b", ObjectType: "registry value", Title: "family artifact b", Score: 0},
+			},
+		},
+	}
+	engine := newScoreShadowTestEngine(client)
+	engine.scenario.ScoreShadow.MaxChildrenPerSeed = 1
+	engine.scenario.ScoreShadow.CandidateHarvest = &scenario.ScoreShadowCandidateHarvestConfig{
+		PageSize: 100, MaxPagesPerQuery: 1,
+		Families: []scenario.ScoreShadowCandidateFamily{{
+			ID: "family", Quota: 2, Queries: []string{"family"}, MatchTerms: []string{"family"}, SeedTerms: []string{"family"},
+		}},
+	}
+
+	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), seeds)
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if len(selected) != 2 {
+		t.Fatalf("selected = %#v, want two candidates after seed-cap refill", selected)
+	}
+	if selected[0].Seed.EventID == selected[1].Seed.EventID {
+		t.Fatalf("both candidates consumed the same one-child seed: %#v", selected)
+	}
+}
+
+func TestScoreShadowHarvestDeduplicatesObjectsAcrossFamiliesAndRefills(t *testing.T) {
+	seed := mcpclient.Event{EventID: "seed", ObjectID: "seed", ObjectType: "process", Score: 80, RawObject: `{"marker":"seed"}`}
+	details := map[string]mcpclient.Event{
+		"first-row":  {EventID: "first-row", ObjectID: "shared-object", ObjectType: "file", Title: "alpha", Score: 0, RawObject: `{"marker":"alpha beta"}`},
+		"second-row": {EventID: "second-row", ObjectID: "shared-object", ObjectType: "file", Title: "beta", Score: 0, RawObject: `{"marker":"alpha beta"}`},
+		"refill":     {EventID: "refill", ObjectID: "unique-object", ObjectType: "registry value", Title: "beta", Score: 0, RawObject: `{"marker":"beta"}`},
+	}
+	client := &scoreShadowForensicClient{
+		events: details,
+		searchResultsByQuery: map[string][]mcpclient.Event{
+			"alpha": {{EventID: "first-row", ObjectID: "shared-object", ObjectType: "file", Title: "alpha", Score: 0}},
+			"beta": {
+				{EventID: "second-row", ObjectID: "shared-object", ObjectType: "file", Title: "beta", Score: 0},
+				{EventID: "refill", ObjectID: "unique-object", ObjectType: "registry value", Title: "beta", Score: 0},
+			},
+		},
+	}
+	engine := newScoreShadowTestEngine(client)
+	engine.scenario.ScoreShadow.CandidateHarvest = &scenario.ScoreShadowCandidateHarvestConfig{
+		PageSize: 100, MaxPagesPerQuery: 1,
+		Families: []scenario.ScoreShadowCandidateFamily{
+			{ID: "alpha", Quota: 1, Queries: []string{"alpha"}, MatchTerms: []string{"alpha"}},
+			{ID: "beta", Quota: 1, Queries: []string{"beta"}, MatchTerms: []string{"beta"}},
+		},
+	}
+
+	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{seed})
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if len(selected) != 2 || selected[0].Event.EventID != "first-row" || selected[1].Event.EventID != "refill" {
+		t.Fatalf("selected = %#v, want shared object once and beta refill", selected)
+	}
+}
+
+func TestScoreShadowSearchCacheKeepsLiteralQueriesDistinct(t *testing.T) {
+	seed := mcpclient.Event{EventID: "seed", ObjectID: "seed", ObjectType: "process", Score: 80, RawObject: `{"marker":"net user"}`}
+	details := map[string]mcpclient.Event{
+		"encoded": {EventID: "encoded", ObjectID: "encoded", ObjectType: "log line", Title: "net user", Score: 0, RawObject: `{"line":"net user"}`},
+		"literal": {EventID: "literal", ObjectID: "literal", ObjectType: "file", Title: "net user artifact", Score: 0, RawObject: `{"line":"net user"}`},
+	}
+	client := &scoreShadowForensicClient{
+		events: details,
+		searchResultsByQuery: map[string][]mcpclient.Event{
+			"c=net%20user": {{EventID: "encoded", ObjectID: "encoded", ObjectType: "log line", Title: "net user", Score: 0}},
+			"c=net user":   {{EventID: "literal", ObjectID: "literal", ObjectType: "file", Title: "net user artifact", Score: 0}},
+		},
+	}
+	engine := newScoreShadowTestEngine(client)
+	engine.scenario.ScoreShadow.CandidateHarvest = &scenario.ScoreShadowCandidateHarvestConfig{
+		PageSize: 100, MaxPagesPerQuery: 1,
+		Families: []scenario.ScoreShadowCandidateFamily{{
+			ID: "discovery", Quota: 2, Queries: []string{"c=net%20user", "c=net user"}, MatchTerms: []string{"net user"}, SeedTerms: []string{"net user"},
+		}},
+	}
+
+	if _, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{seed}); err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	seen := map[string]bool{}
+	for _, params := range client.searchParams {
+		seen[params.Query] = true
+	}
+	if !seen["c=net%20user"] || !seen["c=net user"] {
+		t.Fatalf("search queries = %#v, want both literal backend requests", seen)
+	}
+}
