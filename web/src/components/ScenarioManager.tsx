@@ -468,7 +468,7 @@ export function ScenarioManager() {
                   )}
                 </Group>
                 <Text size="xs" c="dimmed" mt="xs">
-                  Run in dry-run mode first to preview planned actions without changing evidence annotations.
+                  Dry runs are available for scenario testing, but still perform the full investigation and use model tokens.
                 </Text>
               </Box>
 

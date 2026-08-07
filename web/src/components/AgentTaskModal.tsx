@@ -42,7 +42,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
   const [mode, setMode] = useState<ExecutionMode>('single');
   const [selectedScenario, setSelectedScenario] = useState<string>('');
   const [selectedScenarios, setSelectedScenarios] = useState<string[]>([]);
-  const [dryRun, setDryRun] = useState(true);
+  const [dryRun, setDryRun] = useState(false);
   const [maxActions, setMaxActions] = useState<number | string>('');
   const [agentConfig, setAgentConfig] = useState<AgentConfig | null>(null);
 
@@ -296,8 +296,8 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
         ) : null}
 
         <Switch
-          label="Dry run (recommended)"
-          description="Preview planned actions without changing evidence annotations"
+          label="Dry run (no annotations)"
+          description="Runs the full investigation and uses model tokens, but does not add tags, comments, or bookmarks"
           checked={dryRun}
           onChange={(e) => setDryRun(e.currentTarget.checked)}
         />
@@ -321,7 +321,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
             loading={starting}
             disabled={loading || scenarios.length === 0 || (mode === 'single' && !selectedScenario)}
           >
-            {dryRun ? 'Preview Plan' : mode === 'multiple' ? 'Start Agents' : 'Start Agent'}
+            {dryRun ? 'Start Dry Run' : mode === 'multiple' ? 'Start Agents' : 'Start Agent'}
           </Button>
         </Group>
       </Stack>
