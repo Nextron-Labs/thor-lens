@@ -1,7 +1,9 @@
-import { Group, Title, Text, ActionIcon, Badge, Button } from '@mantine/core';
+import { Group, Text, ActionIcon, Badge, Button } from '@mantine/core';
 import { IconBriefcase, IconListSearch, IconRobot, IconSettings } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 import { APP_VERSION } from '../version';
+import thorLensLogo from '../assets/thor-lens-logo.png';
+import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 
 interface HeaderProps {
   meta: CaseMeta | null;
@@ -31,9 +33,14 @@ export function Header({
       }}
     >
       <Group gap="xs">
-        <Title order={4} c="forensicBlue.4" fw={600}>
-          THOR Lens
-        </Title>
+        <img
+          src={thorLensLogo}
+          srcSet={`${thorLensLogo} 1x, ${thorLensLogoRetina} 2x`}
+          width={302}
+          height={94}
+          alt="THOR Lens"
+          style={{ display: 'block', width: 'auto', height: 26, flexShrink: 0 }}
+        />
         <Badge variant="outline" size="xs" color="forensicBlue">
           v{APP_VERSION}
         </Badge>
