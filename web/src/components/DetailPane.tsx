@@ -31,6 +31,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import type { AnnotationProvenance, Comment, EventDetail, TagAnnotation } from '../api/types';
 import { formatEventTime } from '../utils/eventTime';
+import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import {
   OverviewDetails,
   ReasonsDetails,
@@ -112,15 +113,16 @@ function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenan
   );
 }
 
-// Get color for score value (0 = gray, higher = warmer colors)
-// INFO (< 40) = green, NOTICE (40-59) = blue
+const SCORE_BAND_COLORS = {
+  unscored: 'dark.4',
+  info: 'forensicGreen.4',
+  notice: 'forensicBlue.4',
+  warning: 'forensicYellow.5',
+  alert: 'red.6',
+} satisfies Record<ThorScoreBand, string>;
+
 function getScoreColor(score: number): string {
-  if (score === 0) return 'dark.4';
-  if (score < 40) return 'forensicGreen.4';  // INFO level
-  if (score < 60) return 'forensicBlue.4';  // NOTICE level
-  if (score < 70) return 'forensicYellow.4';
-  if (score < 85) return 'forensicYellow.6';
-  return 'forensicRed.5';
+  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 function syntaxHighlight(json: string): string {

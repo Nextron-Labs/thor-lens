@@ -6,6 +6,7 @@ import type { EventSummary, ExclusionFilter } from '../api/types';
 import type { EventSortMode, Filters } from '../hooks/useAppState';
 import { getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
+import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import { ActiveFilterSummary } from './ActiveFilterSummary';
 
 const MIN_COLUMN_WIDTH = 50;
@@ -30,15 +31,16 @@ const DEFAULT_COLUMN_WIDTHS: Record<ColumnId, number> = Object.fromEntries(
   ALL_COLUMNS.map(c => [c.id, c.defaultWidth])
 ) as Record<ColumnId, number>;
 
-// Get color for score value (0 = gray, higher = warmer colors)
-// INFO (< 40) = green, NOTICE (40-59) = blue
+const SCORE_BAND_COLORS = {
+  unscored: 'var(--mantine-color-dark-4)',
+  info: 'var(--mantine-color-forensicGreen-4)',
+  notice: 'var(--mantine-color-forensicBlue-4)',
+  warning: 'var(--mantine-color-forensicYellow-5)',
+  alert: 'var(--mantine-color-red-6)',
+} satisfies Record<ThorScoreBand, string>;
+
 function getScoreColor(score: number): string {
-  if (score === 0) return 'var(--mantine-color-dark-4)';
-  if (score < 40) return 'var(--mantine-color-forensicGreen-4)';  // INFO level
-  if (score < 60) return 'var(--mantine-color-forensicBlue-4)';   // NOTICE level
-  if (score < 70) return 'var(--mantine-color-forensicYellow-4)';
-  if (score < 85) return 'var(--mantine-color-forensicYellow-6)';
-  return 'var(--mantine-color-forensicRed-5)';
+  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 // Get color for THOR severity level

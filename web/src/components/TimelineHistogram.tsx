@@ -20,6 +20,7 @@ import type {
 } from '../hooks/useAppState';
 import { getObjectTypeColor } from '../theme';
 import { formatUtcDate, formatUtcDateTime } from '../utils/eventTime';
+import { getThorScoreBand, THOR_SCORE_LEGEND, type ThorScoreBand } from '../utils/thorScore';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -43,13 +44,21 @@ interface TimelineHistogramProps {
   onReset: () => void;
 }
 
+const SCORE_BAND_BAR_COLORS = {
+  unscored: 'var(--mantine-color-dark-3)',
+  info: 'var(--mantine-color-forensicGreen-5)',
+  notice: 'var(--mantine-color-forensicBlue-5)',
+  warning: 'var(--mantine-color-forensicYellow-5)',
+  alert: 'var(--mantine-color-red-6)',
+} satisfies Record<ThorScoreBand, string>;
+
+const SCORE_COLOR_LEGEND = THOR_SCORE_LEGEND.map(({ band, label }) => ({
+  color: SCORE_BAND_BAR_COLORS[band],
+  label,
+}));
+
 function getSeverityBarColor(score: number): string {
-  if (score <= 0) return 'var(--mantine-color-dark-3)';
-  if (score < 40) return 'var(--mantine-color-forensicGreen-5)';
-  if (score < 60) return 'var(--mantine-color-forensicBlue-5)';
-  if (score < 70) return 'var(--mantine-color-forensicYellow-5)';
-  if (score < 85) return 'var(--mantine-color-forensicYellow-7)';
-  return 'var(--mantine-color-forensicRed-5)';
+  return SCORE_BAND_BAR_COLORS[getThorScoreBand(score)];
 }
 
 const BUCKET_SIZE_OPTIONS: Array<{ value: BucketSizeOption; label: string }> = [
@@ -641,15 +650,12 @@ export function TimelineHistogram({
           </Tooltip>
         </Group>
         <Group gap={8} visibleFrom="sm">
-          <Text size="xs" c="dimmed">Log height</Text>
+          <Text size="xs" c="dimmed">
+            Height: {histogramMode === 'score' ? 'total score' : 'event volume'} (log)
+          </Text>
+          <Text size="xs" c="dimmed">Color: highest score</Text>
           <Group gap={4}>
-            {[
-              ['var(--mantine-color-dark-3)', 'Unscored'],
-              ['var(--mantine-color-forensicGreen-5)', '<40'],
-              ['var(--mantine-color-forensicBlue-5)', '40–59'],
-              ['var(--mantine-color-forensicYellow-6)', '60–84'],
-              ['var(--mantine-color-forensicRed-5)', '85+'],
-            ].map(([color, label]) => (
+            {SCORE_COLOR_LEGEND.map(({ color, label }) => (
               <Tooltip key={label} label={`Highest score ${label}`} withArrow>
                 <Box
                   aria-label={`Highest score ${label}`}
