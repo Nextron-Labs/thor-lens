@@ -53,6 +53,32 @@ func TestEventRowMarshalsAnnotationProvenanceDetails(t *testing.T) {
 	}
 }
 
+func TestCanonicalEntityUsesEventlogReasons(t *testing.T) {
+	got := canonicalEntity(
+		"HOST-1",
+		"eventlog entry",
+		`{"type":"eventlog entry","entry":{"Computer":"HOST-1"}}`,
+		`[{"summary":"Sigma rule Suspicious Process","signature":{"score":70},"matched":[{"data":"cmd.exe","field":"/entry/NewProcessName"}]}]`,
+	)
+	want := "Sigma rule Suspicious Process · cmd.exe"
+	if got != want {
+		t.Fatalf("canonicalEntity() = %q, want %q", got, want)
+	}
+}
+
+func TestCanonicalEntityUsesRegistryValueMatches(t *testing.T) {
+	got := canonicalEntity(
+		`HKCU\Software\Run\Updater`,
+		"registry value",
+		`{"type":"registry value","key":"HKCU\\Software\\Run\\Updater","value":"powershell.exe -enc AAAA"}`,
+		`[{"summary":"Suspicious Registry Value","signature":{"score":70},"matched":[{"data":"powershell.exe","field":"/value"}]}]`,
+	)
+	want := `HKCU\Software\Run\Updater · powershell.exe`
+	if got != want {
+		t.Fatalf("canonicalEntity() = %q, want %q", got, want)
+	}
+}
+
 func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	caseDir := t.TempDir()
 	eventsDir := filepath.Join(caseDir, "events")

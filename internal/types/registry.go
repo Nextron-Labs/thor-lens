@@ -30,6 +30,13 @@ type ReferenceAwareTypeHandler interface {
 	ExtractTimestampsWithReferences(obj json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate
 }
 
+// ReasonAwareTypeHandler can derive a display entity from detection reasons in
+// addition to the reportable object. This is optional because most object types
+// have a stable primary entity in the object itself.
+type ReasonAwareTypeHandler interface {
+	ExtractEntityWithReasons(obj json.RawMessage, reasons json.RawMessage) string
+}
+
 // Registry holds type handlers indexed by object.type
 type Registry struct {
 	handlers map[string]TypeHandler
@@ -604,7 +611,7 @@ func (h *ServiceHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[s
 }
 
 func (h *ServiceHandler) ExtractTitle(obj json.RawMessage) string {
-	name := getStringField(obj, "name")
+	name := firstScalarField(obj, "key_name", "service_name", "name")
 	if name != "" {
 		return "svc: " + name
 	}
@@ -677,8 +684,69 @@ func (h *RegistryHandler) ExtractEntity(obj json.RawMessage) string {
 	return getStringField(obj, "key")
 }
 
+func (h *RegistryHandler) ExtractEntityWithReasons(obj json.RawMessage, reasons json.RawMessage) string {
+	if !strings.EqualFold(getStringField(obj, "type"), "registry value") {
+		return h.ExtractEntity(obj)
+	}
+
+	key := getStringField(obj, "key")
+	parsedReasons := parseEntityReasons(reasons)
+	matches := collectEntityReasonMatches(parsedReasons, nil)
+	if key != "" {
+		keyNormalized := strings.ToLower(normalizeEntityText(key))
+		filtered := matches[:0]
+		for _, match := range matches {
+			matchNormalized := strings.ToLower(match)
+			if len([]rune(matchNormalized)) >= 4 && strings.Contains(keyNormalized, matchNormalized) {
+				continue
+			}
+			filtered = append(filtered, match)
+		}
+		matches = filtered
+	}
+	if len(matches) > 0 {
+		prefix := key
+		if prefix == "" {
+			prefix = "registry value"
+		}
+		return buildMatchedEntity(prefix, len(parsedReasons), matches, false)
+	}
+
+	value := getScalarField(obj, "value")
+	if key == "" {
+		return truncateEntityText(value, matchedEntityMaxLength)
+	}
+	if value == "" {
+		return key
+	}
+	return truncateEntityText(
+		normalizeEntityText(key)+" = "+normalizeEntityText(value),
+		matchedEntityMaxLength,
+	)
+}
+
 // EventlogHandler handles "eventlog entry" objects
 type EventlogHandler struct{}
+
+const (
+	matchedEntityMaxLength       = 200
+	matchedEntityPrefixMaxLength = 120
+	matchedEntityMatchMaxLength  = 60
+	matchedEntityMatchLimit      = 5
+)
+
+type entityReason struct {
+	Summary   string `json:"summary"`
+	Signature struct {
+		Score float64 `json:"score"`
+	} `json:"signature"`
+	Matched []entityReasonMatch `json:"matched"`
+}
+
+type entityReasonMatch struct {
+	Data  interface{} `json:"data"`
+	Field string      `json:"field"`
+}
 
 func (h *EventlogHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
 	candidates := extractTimestampsFromMap(timestamps, "timestamps")
@@ -731,6 +799,191 @@ func (h *EventlogHandler) ExtractEntity(obj json.RawMessage) string {
 		return data
 	}
 	return firstScalarField(obj, "entry.Computer", "computer")
+}
+
+// ExtractEntityWithReasons builds a compact finding summary for event-log
+// entries. Event-log payload fields vary by provider and event ID, while THOR's
+// reasons consistently describe why the record was selected. The highest-score
+// summary leads, followed by up to five relevant, de-duplicated match values.
+func (h *EventlogHandler) ExtractEntityWithReasons(obj json.RawMessage, reasons json.RawMessage) string {
+	if entity := formatEventlogReasonEntity(reasons); entity != "" {
+		return entity
+	}
+	return h.ExtractEntity(obj)
+}
+
+func formatEventlogReasonEntity(raw json.RawMessage) string {
+	reasons := parseEntityReasons(raw)
+	if len(reasons) == 0 {
+		return ""
+	}
+
+	primarySummary := ""
+	for _, reason := range reasons {
+		if summary := normalizeEntityText(reason.Summary); summary != "" {
+			primarySummary = summary
+			break
+		}
+	}
+	if primarySummary == "" {
+		return ""
+	}
+
+	matches := collectEntityReasonMatches(reasons, isEventlogMetadataMatchField)
+	return buildMatchedEntity(primarySummary, len(reasons), matches, true)
+}
+
+func parseEntityReasons(raw json.RawMessage) []entityReason {
+	var reasons []entityReason
+	if len(raw) == 0 || string(raw) == "null" || json.Unmarshal(raw, &reasons) != nil || len(reasons) == 0 {
+		return nil
+	}
+
+	sort.SliceStable(reasons, func(i, j int) bool {
+		return reasons[i].Signature.Score > reasons[j].Signature.Score
+	})
+	return reasons
+}
+
+func collectEntityReasonMatches(reasons []entityReason, ignoreField func(string) bool) []string {
+	matches := make([]string, 0)
+	for _, reason := range reasons {
+		for _, match := range reason.Matched {
+			if ignoreField != nil && ignoreField(match.Field) {
+				continue
+			}
+			value := normalizeEntityText(reasonMatchValue(match.Data))
+			if value == "" || value == "-" {
+				continue
+			}
+			matches = addEntityMatch(matches, value)
+		}
+	}
+	return matches
+}
+
+func reasonMatchValue(value interface{}) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(v)
+	case map[string]interface{}:
+		return reasonMatchValue(v["data"])
+	default:
+		return ""
+	}
+}
+
+func normalizeEntityText(value string) string {
+	return strings.Join(strings.Fields(value), " ")
+}
+
+func isEventlogMetadataMatchField(field string) bool {
+	field = strings.TrimSpace(field)
+	if idx := strings.LastIndexAny(field, "/\\."); idx >= 0 {
+		field = field[idx+1:]
+	}
+
+	switch strings.ToLower(field) {
+	case "eventid", "provider_name", "provider_guid", "version", "level", "task", "opcode", "keywords",
+		"timecreated_systemtime", "eventrecordid", "correlation_activityid", "channel", "computer":
+		return true
+	default:
+		return false
+	}
+}
+
+func addEntityMatch(matches []string, candidate string) []string {
+	candidateKey := strings.ToLower(candidate)
+	insertAt := -1
+	result := make([]string, 0, len(matches)+1)
+
+	for _, existing := range matches {
+		existingKey := strings.ToLower(existing)
+		if existingKey == candidateKey {
+			return matches
+		}
+
+		// Prefer the more informative value when one match contains another,
+		// e.g. "Add-MpPreference -ExclusionPath" over its two fragments.
+		if len([]rune(candidateKey)) >= 4 && len([]rune(existingKey)) >= 4 {
+			if strings.Contains(existingKey, candidateKey) {
+				return matches
+			}
+			if strings.Contains(candidateKey, existingKey) {
+				if insertAt < 0 {
+					insertAt = len(result)
+				}
+				continue
+			}
+		}
+
+		result = append(result, existing)
+	}
+
+	if insertAt < 0 {
+		return append(result, candidate)
+	}
+
+	result = append(result, "")
+	copy(result[insertAt+1:], result[insertAt:])
+	result[insertAt] = candidate
+	return result
+}
+
+func buildMatchedEntity(summary string, reasonCount int, matches []string, includeReasonCount bool) string {
+	summary = truncateEntityText(summary, matchedEntityPrefixMaxLength)
+	shownCount := len(matches)
+	if shownCount > matchedEntityMatchLimit {
+		shownCount = matchedEntityMatchLimit
+	}
+	shown := make([]string, shownCount)
+	for i := range shown {
+		shown[i] = truncateEntityText(matches[i], matchedEntityMatchMaxLength)
+	}
+	omittedMatches := len(matches) - shownCount
+
+	render := func() string {
+		parts := make([]string, 0, 1+len(shown)+1)
+		parts = append(parts, summary)
+		parts = append(parts, shown...)
+		var omitted []string
+		if includeReasonCount && reasonCount > 1 {
+			omitted = append(omitted, "+"+strconv.Itoa(reasonCount-1)+" reasons")
+		}
+		if omittedMatches > 0 {
+			omitted = append(omitted, "+"+strconv.Itoa(omittedMatches)+" matches")
+		}
+		if len(omitted) > 0 {
+			parts = append(parts, strings.Join(omitted, ", "))
+		}
+		return strings.Join(parts, " · ")
+	}
+
+	entity := render()
+	for len([]rune(entity)) > matchedEntityMaxLength && len(shown) > 0 {
+		shown = shown[:len(shown)-1]
+		omittedMatches++
+		entity = render()
+	}
+	if len([]rune(entity)) > matchedEntityMaxLength {
+		entity = truncateEntityText(entity, matchedEntityMaxLength)
+	}
+	return entity
+}
+
+func truncateEntityText(value string, maxLength int) string {
+	runes := []rune(value)
+	if len(runes) <= maxLength {
+		return value
+	}
+	if maxLength <= 3 {
+		return string(runes[:maxLength])
+	}
+	return string(runes[:maxLength-3]) + "..."
 }
 
 // LogLineHandler handles "log line" objects
@@ -893,7 +1146,15 @@ func (h *NetworkShareHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *NetworkShareHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "name")
+	name := getStringField(obj, "name")
+	path := getStringField(obj, "path")
+	if name != "" && path != "" {
+		return name + " → " + path
+	}
+	if name != "" {
+		return name
+	}
+	return path
 }
 
 // FirewallHandler handles "firewall rule" objects
@@ -908,7 +1169,50 @@ func (h *FirewallHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *FirewallHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "name")
+	var rule struct {
+		Name        string        `json:"name"`
+		Path        string        `json:"path"`
+		Protocol    string        `json:"protocol"`
+		Inbound     bool          `json:"inbound"`
+		LocalPorts  []interface{} `json:"local_ports"`
+		RemotePorts []interface{} `json:"remote_ports"`
+	}
+	if json.Unmarshal(obj, &rule) != nil {
+		return getStringField(obj, "name")
+	}
+
+	parts := make([]string, 0, 6)
+	if rule.Name != "" {
+		parts = append(parts, rule.Name)
+	}
+	if rule.Inbound {
+		parts = append(parts, "IN")
+	} else {
+		parts = append(parts, "OUT")
+	}
+	if rule.Protocol != "" {
+		parts = append(parts, rule.Protocol)
+	}
+	if ports := scalarSlice(rule.LocalPorts); len(ports) > 0 {
+		parts = append(parts, "local:"+strings.Join(ports, ","))
+	}
+	if ports := scalarSlice(rule.RemotePorts); len(ports) > 0 {
+		parts = append(parts, "remote:"+strings.Join(ports, ","))
+	}
+	if rule.Path != "" {
+		parts = append(parts, rule.Path)
+	}
+	return truncateEntityText(strings.Join(parts, " · "), matchedEntityMaxLength)
+}
+
+func scalarSlice(values []interface{}) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if scalar := scalarValue(value); scalar != "" {
+			result = append(result, scalar)
+		}
+	}
+	return result
 }
 
 // EnvVarHandler handles "environment variable" objects
@@ -1010,6 +1314,11 @@ func (h *WebHistoryHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *WebHistoryHandler) ExtractEntity(obj json.RawMessage) string {
+	if strings.EqualFold(getStringField(obj, "type"), "web download") {
+		if path := getStringField(obj, "file.path"); path != "" {
+			return path
+		}
+	}
 	return getStringField(obj, "url")
 }
 
@@ -1170,7 +1479,7 @@ func (h *PSModuleCacheHandler) ExtractTitle(obj json.RawMessage) string {
 }
 
 func (h *PSModuleCacheHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "path")
+	return firstScalarField(obj, "command", "path")
 }
 
 // WMIHandler handles "WMI startup command" and "WMI element" objects

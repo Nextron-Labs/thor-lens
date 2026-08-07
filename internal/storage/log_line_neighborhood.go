@@ -177,7 +177,7 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 		event.RawObject = rawObject
 		event.RawReasons = rawReasons
 		event.RawReferences = rawReferences
-		event.Entity = canonicalEntity(event.Entity, event.ObjectType, rawObject)
+		event.Entity = canonicalEntity(event.Entity, event.ObjectType, rawObject, rawReasons)
 		offset := lineIndex - *pivotObject.LineIndex
 		distance := offset
 		if distance < 0 {

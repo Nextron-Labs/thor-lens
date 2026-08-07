@@ -149,6 +149,36 @@ func TestProcessAuditTrailLine(t *testing.T) {
 	}
 }
 
+func TestProcessAuditTrailLineUsesReasonsForEventlogEntity(t *testing.T) {
+	line := `{"id":"eventlog:1","object":{"type":"eventlog entry","entry":{"Computer":"HOST-1","EventID":"4688","Provider_Name":"Microsoft-Windows-Security-Auditing"}},"timestamps":{"EVENT_TIME":"2026-08-03T18:52:12Z"},"reasons":[{"summary":"Sigma rule Suspicious Process","signature":{"score":70},"matched":[{"data":{"data":"\\cmd.exe","encoding":"plain"},"field":"/entry/NewProcessName"}]}],"references":null}`
+
+	events, err := processLine("case-a", line, types.NewRegistry())
+	if err != nil {
+		t.Fatalf("processLine() error = %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("processLine() produced %d events, want 1", len(events))
+	}
+	if got, want := events[0].Entity, `Sigma rule Suspicious Process · \cmd.exe`; got != want {
+		t.Fatalf("Entity = %q, want %q", got, want)
+	}
+}
+
+func TestProcessAuditTrailLineUsesMatchesForRegistryValueEntity(t *testing.T) {
+	line := `{"id":"registry:1","object":{"type":"registry value","key":"HKCU\\Software\\Run\\Updater","value":"powershell.exe -enc AAAA"},"timestamps":{"MODIFIED":"2026-08-03T18:52:12Z"},"reasons":[{"summary":"Suspicious Registry Value","signature":{"score":70},"matched":[{"data":"powershell.exe","field":"/value"},{"data":"-enc","field":"/value"}]}],"references":null}`
+
+	events, err := processLine("case-a", line, types.NewRegistry())
+	if err != nil {
+		t.Fatalf("processLine() error = %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("processLine() produced %d events, want 1", len(events))
+	}
+	if got, want := events[0].Entity, `HKCU\Software\Run\Updater · powershell.exe · -enc`; got != want {
+		t.Fatalf("Entity = %q, want %q", got, want)
+	}
+}
+
 func TestProcessAuditTrailLineFallsBackToObjectTimestamps(t *testing.T) {
 	line := `{"id":"process-start:rare","object":{"type":"process start","process":"C:\\Windows\\System32\\rare.exe","start_times":["2026-01-08T14:05:07.1234567Z","2026-01-08T14:06:07Z"]},"timestamps":{},"reasons":[{"signature":{"score":50}}],"references":null}`
 

@@ -87,9 +87,13 @@ const timedEventsPredicate = "NOT (COALESCE(time_kind, '') = 'UNTIMED' OR COALES
 
 var entityRegistry = eventtypes.NewRegistry()
 
-func canonicalEntity(storedEntity, objectType, rawObject string) string {
+func canonicalEntity(storedEntity, objectType, rawObject, rawReasons string) string {
 	if strings.TrimSpace(rawObject) != "" {
-		derived := entityRegistry.Get(objectType).ExtractEntity(json.RawMessage(rawObject))
+		handler := entityRegistry.Get(objectType)
+		derived := handler.ExtractEntity(json.RawMessage(rawObject))
+		if reasonAware, ok := handler.(eventtypes.ReasonAwareTypeHandler); ok {
+			derived = reasonAware.ExtractEntityWithReasons(json.RawMessage(rawObject), json.RawMessage(rawReasons))
+		}
 		if strings.TrimSpace(derived) != "" {
 			return derived
 		}
@@ -1106,7 +1110,7 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 		)
 		SELECT e.event_id, e.object_id, e.ts, e.ts_precision, e.time_kind, e.object_type,
 		       e.title, e.entity, e.score, e.hostname, e.level,
-		       COALESCE(e.raw_object, ''), selected_ids.total
+		       COALESCE(e.raw_object, ''), COALESCE(e.raw_reasons, ''), selected_ids.total
 		FROM selected_ids
 		JOIN events AS e ON e.event_id = selected_ids.event_id
 		ORDER BY e.ts, e.event_id
@@ -1129,7 +1133,7 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 	var total int64
 	for rows.Next() {
 		var evt EventRow
-		var rawObject string
+		var rawObject, rawReasons string
 		if err := rows.Scan(
 			&evt.EventID,
 			&evt.ObjectID,
@@ -1143,11 +1147,12 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 			&evt.Hostname,
 			&evt.Level,
 			&rawObject,
+			&rawReasons,
 			&total,
 		); err != nil {
 			return nil, err
 		}
-		evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, rawObject)
+		evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, rawObject, rawReasons)
 		events = append(events, evt)
 	}
 	if err := rows.Err(); err != nil {
@@ -1400,7 +1405,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	if rawRecord.Valid {
 		evt.RawRecord = rawRecord.String
 	}
-	evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, evt.RawObject)
+	evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, evt.RawObject, evt.RawReasons)
 
 	return &evt, nil
 }
