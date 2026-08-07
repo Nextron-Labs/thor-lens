@@ -717,6 +717,9 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	// Extract title and entity
 	title := handler.ExtractTitle(record.Object)
 	entity := handler.ExtractEntity(record.Object)
+	if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
+		entity = reasonAware.ExtractEntityWithReasons(record.Object, record.Reasons)
+	}
 
 	// Convert to raw JSON strings
 	rawObject := string(record.Object)

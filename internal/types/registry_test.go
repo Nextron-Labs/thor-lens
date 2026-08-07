@@ -241,6 +241,44 @@ func TestRegistryHandler(t *testing.T) {
 	}
 }
 
+func TestRegistryValueEntityIncludesUpToFiveReasonMatches(t *testing.T) {
+	handler := &RegistryHandler{}
+	obj := json.RawMessage(`{
+		"type":"registry value",
+		"key":"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater",
+		"value":"powershell.exe -ExecutionPolicy Bypass"
+	}`)
+	reasons := json.RawMessage(`[
+		{
+			"summary":"Registry value finding",
+			"signature":{"score":70},
+			"matched":[
+				{"data":"Updater","field":"/key"},
+				{"data":"alpha1","field":"/value"},
+				{"data":"bravo2","field":"/value"},
+				{"data":"charlie3","field":"/value"},
+				{"data":"delta4","field":"/value"},
+				{"data":"echo5","field":"/value"},
+				{"data":"foxtrot6","field":"/value"}
+			]
+		}
+	]`)
+
+	got := handler.ExtractEntityWithReasons(obj, reasons)
+	want := `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Updater · alpha1 · bravo2 · charlie3 · delta4 · echo5 · +1 matches`
+	if got != want {
+		t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, want)
+	}
+}
+
+func TestRegistryValueEntityFallsBackToBoundedValue(t *testing.T) {
+	handler := &RegistryHandler{}
+	obj := json.RawMessage(`{"type":"registry value","key":"HKLM\\Software\\Run\\Updater","value":"cmd.exe /c whoami"}`)
+	if got, want := handler.ExtractEntityWithReasons(obj, nil), `HKLM\Software\Run\Updater = cmd.exe /c whoami`; got != want {
+		t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, want)
+	}
+}
+
 func TestEventlogHandlerUsesDisagreeingNativeTimestampAsCanonical(t *testing.T) {
 	handler := &EventlogHandler{}
 	obj := json.RawMessage(`{
@@ -269,6 +307,75 @@ func TestEventlogHandlerSuppressesDuplicateNativeTimestamp(t *testing.T) {
 	got := handler.ExtractTimestamps(obj, map[string]string{"EVENT_TIME": "2026-08-03T18:52:12Z"})
 	if len(got) != 1 || got[0].TimeKind != "EVENT_TIME" {
 		t.Fatalf("ExtractTimestamps() = %#v, want one normalized candidate", got)
+	}
+}
+
+func TestEventlogHandlerBuildsEntityFromHighestScoreReasonAndMatches(t *testing.T) {
+	handler := &EventlogHandler{}
+	obj := json.RawMessage(`{"type":"eventlog entry","entry":{"Computer":"Win-2025-for-th"}}`)
+	reasons := json.RawMessage(`[
+		{
+			"summary":"YARA rule Defender exclusion",
+			"signature":{"score":60},
+			"matched":[
+				{"data":"Add-MpPreference","field":"/entry/CommandLine"},
+				{"data":"ExclusionPath","field":"/entry/CommandLine"}
+			]
+		},
+		{
+			"summary":"Sigma rule Suspicious Process By Web Server Process",
+			"signature":{"score":70},
+			"matched":[
+				{"data":{"data":"\\cmd.exe","encoding":"plain"},"field":"/entry/NewProcessName"},
+				{"data":{"data":"\\httpd.exe","encoding":"plain"},"field":"/entry/ParentProcessName"},
+				{"data":"4688","field":"/entry/EventID"}
+			]
+		},
+		{
+			"summary":"Sigma rule Powershell Defender Exclusion",
+			"signature":{"score":50},
+			"matched":[
+				{"data":"Add-MpPreference -ExclusionPath","field":"/entry/CommandLine"}
+			]
+		}
+	]`)
+
+	got := handler.ExtractEntityWithReasons(obj, reasons)
+	want := `Sigma rule Suspicious Process By Web Server Process · \cmd.exe · \httpd.exe · Add-MpPreference -ExclusionPath · +2 reasons`
+	if got != want {
+		t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, want)
+	}
+}
+
+func TestEventlogHandlerLimitsEntityToFiveMatches(t *testing.T) {
+	handler := &EventlogHandler{}
+	reasons := json.RawMessage(`[
+		{
+			"summary":"Sigma rule Many Relevant Strings",
+			"signature":{"score":70},
+			"matched":[
+				{"data":"one","field":"/entry/CommandLine"},
+				{"data":"two","field":"/entry/CommandLine"},
+				{"data":"three","field":"/entry/CommandLine"},
+				{"data":"four","field":"/entry/CommandLine"},
+				{"data":"five","field":"/entry/CommandLine"},
+				{"data":"six","field":"/entry/CommandLine"}
+			]
+		}
+	]`)
+
+	got := handler.ExtractEntityWithReasons(nil, reasons)
+	want := "Sigma rule Many Relevant Strings · one · two · three · four · five · +1 matches"
+	if got != want {
+		t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, want)
+	}
+}
+
+func TestEventlogHandlerReasonEntityFallsBackToObject(t *testing.T) {
+	handler := &EventlogHandler{}
+	obj := json.RawMessage(`{"type":"eventlog entry","entry":{"Computer":"HOST-1"}}`)
+	if got := handler.ExtractEntityWithReasons(obj, json.RawMessage(`null`)); got != "HOST-1" {
+		t.Fatalf("ExtractEntityWithReasons() = %q, want object fallback", got)
 	}
 }
 
@@ -421,6 +528,43 @@ func TestEntityExtractionByObjectType(t *testing.T) {
 			objectType: "process connection",
 			object:     json.RawMessage(`{"type":"process connection","ip":"0.0.0.0","port":49665,"remote_ip":"0.0.0.0","status":"LISTEN"}`),
 			wantEntity: "0.0.0.0:49665",
+		},
+		{
+			name:       "Windows service",
+			objectType: "Windows service",
+			object:     json.RawMessage(`{"type":"Windows service","key_name":"UpdaterSvc","service_name":"Updater Service","image":{"path":"C:\\Program Files\\Updater\\updater.exe"}}`),
+			wantEntity: `C:\Program Files\Updater\updater.exe`,
+			wantTitle:  "svc: UpdaterSvc",
+		},
+		{
+			name:       "network share",
+			objectType: "network share",
+			object:     json.RawMessage(`{"type":"network share","name":"ADMIN$","path":"C:\\Windows"}`),
+			wantEntity: `ADMIN$ → C:\Windows`,
+		},
+		{
+			name:       "firewall rule",
+			objectType: "firewall rule",
+			object:     json.RawMessage(`{"type":"firewall rule","name":"Web Server","path":"C:\\web.exe","local_ports":["80","443"],"remote_ports":null,"inbound":true,"protocol":"TCP"}`),
+			wantEntity: `Web Server · IN · TCP · local:80,443 · C:\web.exe`,
+		},
+		{
+			name:       "web download",
+			objectType: "web download",
+			object:     json.RawMessage(`{"type":"web download","url":"https://example.test/download?token=secret","file":{"path":"C:\\Users\\analyst\\Downloads\\tool.exe"}}`),
+			wantEntity: `C:\Users\analyst\Downloads\tool.exe`,
+		},
+		{
+			name:       "web page visit keeps URL",
+			objectType: "web page visit",
+			object:     json.RawMessage(`{"type":"web page visit","url":"https://example.test/page"}`),
+			wantEntity: "https://example.test/page",
+		},
+		{
+			name:       "PowerShell module cache command",
+			objectType: "PowerShell module analysis cache module entry",
+			object:     json.RawMessage(`{"type":"PowerShell module analysis cache module entry","path":"C:\\Modules\\NetTCPIP.psd1","command":"Add-NetRoute"}`),
+			wantEntity: "Add-NetRoute",
 		},
 		{
 			name:       "hotfix summary",
