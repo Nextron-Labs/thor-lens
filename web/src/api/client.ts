@@ -8,12 +8,29 @@ import type {
   FilteredCounts,
   EventsFilter,
   ExclusionFilter,
+  CaseEventsFilter,
+  CaseEventsResponse,
 } from './types';
 
 const API_BASE = '/api';
+const GET_NETWORK_RETRY_DELAY_MS = 150;
 
 async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, options);
+  const method = (options?.method || 'GET').toUpperCase();
+  let res: Response;
+  try {
+    res = await fetch(url, options);
+  } catch (error) {
+    const canRetry = method === 'GET'
+      && error instanceof TypeError
+      && !options?.signal?.aborted;
+    if (!canRetry) throw error;
+
+    // A filter change can briefly race a closing keep-alive connection. GETs
+    // are safe to repeat, so absorb that one transport-level interruption.
+    await new Promise((resolve) => window.setTimeout(resolve, GET_NETWORK_RETRY_DELAY_MS));
+    res = await fetch(url, options);
+  }
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -136,6 +153,29 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`, { signal });
+}
+
+// Chronological case narrative (annotated events only)
+export async function getCaseEvents(
+  filter: CaseEventsFilter,
+  signal?: AbortSignal,
+): Promise<CaseEventsResponse> {
+  const params = new URLSearchParams();
+  if (filter.types?.length) params.set('types', filter.types.join(','));
+  if (filter.categories?.length) params.set('categories', filter.categories.join(','));
+  if (filter.limit) params.set('limit', String(filter.limit));
+  if (filter.offset) params.set('offset', String(filter.offset));
+  return fetchJSON<CaseEventsResponse>(`${API_BASE}/case-events?${params}`, { signal });
+}
+
+export function getCaseExportURL(
+  format: 'csv' | 'html',
+  filter: CaseEventsFilter,
+): string {
+  const params = new URLSearchParams({ format });
+  if (filter.types?.length) params.set('types', filter.types.join(','));
+  if (filter.categories?.length) params.set('categories', filter.categories.join(','));
+  return `${API_BASE}/case-events/export?${params}`;
 }
 
 // Event detail

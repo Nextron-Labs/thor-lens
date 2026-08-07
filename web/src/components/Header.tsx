@@ -1,5 +1,5 @@
 import { Group, Title, Text, ActionIcon, Badge, Button } from '@mantine/core';
-import { IconListSearch, IconRobot, IconSettings } from '@tabler/icons-react';
+import { IconBriefcase, IconListSearch, IconRobot, IconSettings } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 import { APP_VERSION } from '../version';
 
@@ -7,14 +7,16 @@ interface HeaderProps {
   meta: CaseMeta | null;
   onSettingsClick: () => void;
   onNavigateTimeline: () => void;
+  onNavigateCase: () => void;
   onNavigateAgents: () => void;
-  currentView?: 'timeline' | 'agents';
+  currentView?: 'timeline' | 'case' | 'agents';
 }
 
 export function Header({
   meta,
   onSettingsClick,
   onNavigateTimeline,
+  onNavigateCase,
   onNavigateAgents,
   currentView,
 }: HeaderProps) {
@@ -55,6 +57,16 @@ export function Header({
             aria-current={currentView === 'timeline' ? 'page' : undefined}
           >
             Timeline
+          </Button>
+          <Button
+            variant={currentView === 'case' ? 'filled' : 'subtle'}
+            color={currentView === 'case' ? 'forensicBlue' : 'gray'}
+            size="xs"
+            leftSection={<IconBriefcase size={14} />}
+            onClick={onNavigateCase}
+            aria-current={currentView === 'case' ? 'page' : undefined}
+          >
+            Case
           </Button>
           <Button
             variant={currentView === 'agents' ? 'filled' : 'subtle'}

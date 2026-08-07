@@ -62,17 +62,18 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	stats, _ := h.agentService.GetRunStats(runID)
 
 	response := map[string]interface{}{
-		"run_id":        run.RunID,
-		"scenario_id":   run.ScenarioID,
-		"scenario_name": run.ScenarioName,
-		"scenario_path": run.ScenarioPath,
-		"llm_provider":  run.LLMProvider,
-		"llm_model":     run.LLMModel,
-		"status":        run.Status,
-		"started_at":    run.StartedAt,
-		"dry_run":       run.DryRun,
-		"steps":         steps,
-		"stats":         stats,
+		"run_id":                   run.RunID,
+		"scenario_id":              run.ScenarioID,
+		"scenario_name":            run.ScenarioName,
+		"scenario_path":            run.ScenarioPath,
+		"llm_provider":             run.LLMProvider,
+		"llm_model":                run.LLMModel,
+		"status":                   run.Status,
+		"started_at":               run.StartedAt,
+		"dry_run":                  run.DryRun,
+		"annotation_revert_status": run.AnnotationRevertStatus,
+		"steps":                    steps,
+		"stats":                    stats,
 	}
 
 	if run.CompletedAt != nil {
@@ -80,6 +81,9 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if run.ErrorMessage != "" {
 		response["error_message"] = run.ErrorMessage
+	}
+	if run.AnnotationsRevertedAt != nil {
+		response["annotations_reverted_at"] = run.AnnotationsRevertedAt
 	}
 
 	writeJSON(w, response)
@@ -342,6 +346,69 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 		"run_id":      runID,
 		"annotations": records,
 		"count":       len(records),
+	})
+}
+
+// HandleRevertAgentRunAnnotations undoes the case annotations attributable to
+// one terminal live run while retaining its trace and provenance for audit.
+func (h *APIHandler) HandleRevertAgentRunAnnotations(w http.ResponseWriter, r *http.Request) {
+	if h.agentService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
+		return
+	}
+	if h.annotations == nil {
+		writeError(w, http.StatusServiceUnavailable, "Annotations store not available")
+		return
+	}
+
+	runID := r.PathValue("run_id")
+	if runID == "" {
+		writeError(w, http.StatusBadRequest, "run_id is required")
+		return
+	}
+	run, err := h.agentService.GetRunStatus(runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if run.Status == "pending" || run.Status == "running" {
+		writeError(w, http.StatusConflict, "stop the agent run before undoing its annotations")
+		return
+	}
+	if run.DryRun {
+		writeError(w, http.StatusBadRequest, "dry runs do not change case annotations")
+		return
+	}
+	if run.AnnotationRevertStatus != "" {
+		writeError(w, http.StatusConflict, "annotations for this run have already been undone")
+		return
+	}
+
+	result, err := h.annotations.RevertAgentAnnotations(runID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
+		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
+	if observedAnnotations == 0 && run.Stats != nil {
+		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
+		if legacyActions > 0 {
+			result.Skipped = legacyActions
+		}
+	}
+	revertStatus := "completed"
+	if result.Skipped > 0 {
+		revertStatus = "partial"
+	}
+	if err := h.agentService.MarkRunAnnotationsReverted(runID, revertStatus); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, map[string]interface{}{
+		"status": revertStatus,
+		"result": result,
 	})
 }
 

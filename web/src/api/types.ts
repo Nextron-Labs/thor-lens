@@ -120,6 +120,28 @@ export interface EventsResponse {
   selected_event_matches?: boolean;
 }
 
+export type CaseAnnotationType = 'comment' | 'tag' | 'bookmark';
+
+export interface CaseEvent extends EventSummary {
+  tag_details?: TagAnnotation[];
+  bookmarks?: BookmarkAnnotation[];
+  comments?: Comment[];
+}
+
+export interface CaseEventsResponse {
+  events: CaseEvent[];
+  total: number;
+  has_more: boolean;
+  offset: number;
+}
+
+export interface CaseEventsFilter {
+  types?: CaseAnnotationType[];
+  categories?: AnnotationCategory[];
+  limit?: number;
+  offset?: number;
+}
+
 // Filtered counts response
 export interface FilteredCounts {
   object_types: Record<string, number>;
@@ -176,6 +198,8 @@ export interface AgentRun {
   completed_at?: string;
   error_message?: string;
   dry_run: boolean;
+  annotations_reverted_at?: string;
+  annotation_revert_status?: 'completed' | 'partial';
   current_step?: AgentStep;
   stats?: AgentStats;
   steps?: AgentStep[];

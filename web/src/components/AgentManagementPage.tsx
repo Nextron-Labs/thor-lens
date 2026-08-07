@@ -59,7 +59,11 @@ function EmptyRuns({
   );
 }
 
-export function AgentManagementPage() {
+interface AgentManagementPageProps {
+  onAnnotationsChanged?: () => void | Promise<void>;
+}
+
+export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPageProps) {
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [loading, setLoading] = useState(true);
   const [configModalOpen, setConfigModalOpen] = useState(false);
@@ -88,6 +92,13 @@ export function AgentManagementPage() {
       setLoading(false);
     }
   }, []);
+
+  const handleAnnotationsReverted = useCallback(async () => {
+    await Promise.all([
+      loadRuns(),
+      onAnnotationsChanged?.(),
+    ]);
+  }, [loadRuns, onAnnotationsChanged]);
 
   useEffect(() => {
     loadRuns();
@@ -221,14 +232,20 @@ export function AgentManagementPage() {
               {activeRuns.length === 0 ? (
                 <EmptyRuns
                   title="No agents are running"
-                  description="Choose a scenario to start a bounded investigation. Dry-run mode previews its actions first."
+                  description="Choose a scenario to start a bounded investigation and annotate the case."
                   loading={loading}
                   onStart={() => setTaskModalOpen(true)}
                 />
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {activeRuns.map((run) => (
-                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} onDelete={loadRuns} />
+                    <AgentRunCard
+                      key={run.run_id}
+                      run={run}
+                      onStop={loadRuns}
+                      onDelete={loadRuns}
+                      onAnnotationsReverted={handleAnnotationsReverted}
+                    />
                   ))}
                 </SimpleGrid>
               )}
@@ -247,7 +264,12 @@ export function AgentManagementPage() {
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {finishedRuns.map((run) => (
-                    <AgentRunCard key={run.run_id} run={run} onDelete={loadRuns} />
+                    <AgentRunCard
+                      key={run.run_id}
+                      run={run}
+                      onDelete={loadRuns}
+                      onAnnotationsReverted={handleAnnotationsReverted}
+                    />
                   ))}
                 </SimpleGrid>
               )}
@@ -259,14 +281,20 @@ export function AgentManagementPage() {
               {runs.length === 0 ? (
                 <EmptyRuns
                   title="No agent history"
-                  description="Start with a dry run to see what a scenario plans to investigate and annotate."
+                  description="Start an agent to investigate and annotate case evidence."
                   loading={loading}
                   onStart={() => setTaskModalOpen(true)}
                 />
               ) : (
                 <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
                   {runs.map((run) => (
-                    <AgentRunCard key={run.run_id} run={run} onStop={loadRuns} onDelete={loadRuns} />
+                    <AgentRunCard
+                      key={run.run_id}
+                      run={run}
+                      onStop={loadRuns}
+                      onDelete={loadRuns}
+                      onAnnotationsReverted={handleAnnotationsReverted}
+                    />
                   ))}
                 </SimpleGrid>
               )}

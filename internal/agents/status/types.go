@@ -6,20 +6,22 @@ import (
 
 // AgentRun represents an agent execution run
 type AgentRun struct {
-	ID           int64       `json:"id"`
-	RunID        string      `json:"run_id"`
-	ScenarioID   string      `json:"scenario_id,omitempty"`
-	ScenarioName string      `json:"scenario_name"`
-	ScenarioPath string      `json:"scenario_path"`
-	LLMProvider  string      `json:"llm_provider,omitempty"`
-	LLMModel     string      `json:"llm_model,omitempty"`
-	Status       string      `json:"status"` // pending, running, completed, partial, failed, cancelled
-	StartedAt    time.Time   `json:"started_at"`
-	CompletedAt  *time.Time  `json:"completed_at,omitempty"`
-	ErrorMessage string      `json:"error_message,omitempty"`
-	DryRun       bool        `json:"dry_run"`
-	Stats        *AgentStats `json:"stats,omitempty"` // Statistics for terminal or active runs
-	Steps        []AgentStep `json:"steps,omitempty"` // Steps for step-based scenarios
+	ID                     int64       `json:"id"`
+	RunID                  string      `json:"run_id"`
+	ScenarioID             string      `json:"scenario_id,omitempty"`
+	ScenarioName           string      `json:"scenario_name"`
+	ScenarioPath           string      `json:"scenario_path"`
+	LLMProvider            string      `json:"llm_provider,omitempty"`
+	LLMModel               string      `json:"llm_model,omitempty"`
+	Status                 string      `json:"status"` // pending, running, completed, partial, failed, cancelled
+	StartedAt              time.Time   `json:"started_at"`
+	CompletedAt            *time.Time  `json:"completed_at,omitempty"`
+	ErrorMessage           string      `json:"error_message,omitempty"`
+	DryRun                 bool        `json:"dry_run"`
+	AnnotationsRevertedAt  *time.Time  `json:"annotations_reverted_at,omitempty"`
+	AnnotationRevertStatus string      `json:"annotation_revert_status,omitempty"`
+	Stats                  *AgentStats `json:"stats,omitempty"` // Statistics for terminal or active runs
+	Steps                  []AgentStep `json:"steps,omitempty"` // Steps for step-based scenarios
 }
 
 // AgentStep represents a step in an agent execution

@@ -401,6 +401,12 @@ func (s *AgentService) GetRunStats(runID string) (*status.AgentStats, error) {
 	return s.statusStore.GetRunStats(runID)
 }
 
+// MarkRunAnnotationsReverted persists the audit state after the case
+// annotations for a terminal run have been undone.
+func (s *AgentService) MarkRunAnnotationsReverted(runID, revertStatus string) error {
+	return s.statusStore.MarkRunAnnotationsReverted(runID, revertStatus)
+}
+
 // DeleteRun deletes a run from the database
 // If the run is currently active, it will be stopped first
 func (s *AgentService) DeleteRun(runID string) error {
