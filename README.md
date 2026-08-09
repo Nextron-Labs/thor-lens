@@ -81,6 +81,9 @@ Examples:
 # Gzipped input and more workers
 ./thorlens import --log ./audit.jsonl.gz --case investigation1 --workers 8
 
+# Interpret zone-less log-line timestamps in the evidence host's timezone
+./thorlens import --log ./audit.jsonl.gz --case investigation1 --log-timezone Europe/Berlin
+
 # Replace an existing case after a successful staged import
 ./thorlens import --log ./audit.jsonl --case investigation1 --replace
 ```
@@ -96,8 +99,16 @@ Import options:
 | `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. |
 | `--workers, -w` | Number of parallel workers. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. |
+| `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |
 
 Imported cases are written below `./cases/<name>/`.
+
+For audit-trail objects of type `log line`, the importer also recognizes a
+strict set of common timestamp prefixes and Apache/nginx access-log timestamps.
+These rows use the distinct time kind `LOG_TIME_EXTRACTED`; timestamps supplied
+by THOR or structured object fields always take precedence. Explicit UTC offsets
+are honored, known UTC log formats are handled as UTC, and other zone-less
+prefixes use `--log-timezone` before being normalized to UTC.
 
 ## Serving a Case
 

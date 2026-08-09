@@ -384,19 +384,19 @@ func TestLogLineHandlerExtractsKnownSourceTimestamps(t *testing.T) {
 	tests := []struct {
 		name     string
 		line     string
-		wantKind string
+		origin   string
 		wantTime string
 	}{
 		{
 			name:     "Apache combined access log",
 			line:     `127.0.0.1 - - [03/Aug/2026:20:48:41 +0200] "GET /wp-content/plugins/wp2shell_316380ef/?wppass=whoami HTTP/1.1" 200 12 "-" "curl"`,
-			wantKind: "LOG_TIME_APACHE",
+			origin:   "File:/mnt/xampp/apache/logs/access.log",
 			wantTime: "2026-08-03T18:48:41Z",
 		},
 		{
 			name:     "AnyDesk trace",
 			line:     `   info 2026-08-03 18:54:22.141  installer   3596   8596  main - Command Line params: anydesk.exe --install --silent`,
-			wantKind: "LOG_TIME_ANYDESK",
+			origin:   `File:/mnt/Users/test/AppData/Roaming/AnyDesk/ad.trace`,
 			wantTime: "2026-08-03T18:54:22.141Z",
 		},
 	}
@@ -411,12 +411,8 @@ func TestLogLineHandlerExtractsKnownSourceTimestamps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			origin := "File:/mnt/xampp/apache/logs/access.log"
-			if test.wantKind == "LOG_TIME_ANYDESK" {
-				origin = `File:/mnt/Users/test/AppData/Roaming/AnyDesk/ad.trace`
-			}
 			references, err := json.Marshal([]map[string]string{{
-				"target_id": origin, "relation_name": "origin", "relation_type": "derived from",
+				"target_id": test.origin, "relation_name": "origin", "relation_type": "derived from",
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -425,13 +421,93 @@ func TestLogLineHandlerExtractsKnownSourceTimestamps(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("ExtractTimestamps() returned %d candidates, want 1", len(got))
 			}
-			if got[0].TimeKind != test.wantKind {
-				t.Fatalf("TimeKind = %q, want %q", got[0].TimeKind, test.wantKind)
+			if got[0].TimeKind != timeline.ExtractedLogTimeKind {
+				t.Fatalf("TimeKind = %q, want %q", got[0].TimeKind, timeline.ExtractedLogTimeKind)
 			}
 			if formatted := got[0].Value.UTC().Format(time.RFC3339Nano); formatted != test.wantTime {
 				t.Fatalf("timestamp = %q, want %q", formatted, test.wantTime)
 			}
 		})
+	}
+}
+
+func TestLogLineHandlerExtractsGenericPrefixTimestamps(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &LogLineHandler{defaultLocation: berlin}
+	tests := []struct {
+		name       string
+		line       string
+		references json.RawMessage
+		wantTime   string
+	}{
+		{
+			name:     "Windows CBS local time",
+			line:     "2026-07-20 11:41:18, Info CBS Starting TrustedInstaller initialization.",
+			wantTime: "2026-07-20T09:41:18Z",
+		},
+		{
+			name:     "fractional local time",
+			line:     "2026-07-20 10:04:59.895: [INFO] OnDoneLoading",
+			wantTime: "2026-07-20T08:04:59.895Z",
+		},
+		{
+			name:     "explicit compact offset",
+			line:     "2026-07-20 12:07:07+0200: Installing service...",
+			wantTime: "2026-07-20T10:07:07Z",
+		},
+		{
+			name:     "bracketed RFC3339 UTC",
+			line:     "[2026-08-03T19:09:19.509Z] detection",
+			wantTime: "2026-08-03T19:09:19.509Z",
+		},
+		{
+			name:       "Defender support log is UTC without marker",
+			line:       "2026-08-03T19:09:19.509 DETECTION_ADD#2 HackTool:Win32/Test",
+			references: json.RawMessage(`[{"target_id":"File:/mnt/ProgramData/Microsoft/Windows Defender/Support/MPLog-20260720-182805.log","relation_name":"origin"}]`),
+			wantTime:   "2026-08-03T19:09:19.509Z",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			obj, err := json.Marshal(map[string]interface{}{
+				"type": "log line",
+				"line": test.line,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := handler.ExtractTimestampsWithReferences(obj, nil, test.references)
+			if len(got) != 1 {
+				t.Fatalf("ExtractTimestampsWithReferences() = %#v, want one candidate", got)
+			}
+			if got[0].TimeKind != timeline.ExtractedLogTimeKind {
+				t.Fatalf("TimeKind = %q, want %q", got[0].TimeKind, timeline.ExtractedLogTimeKind)
+			}
+			if formatted := got[0].Value.Format(time.RFC3339Nano); formatted != test.wantTime {
+				t.Fatalf("timestamp = %q, want %q", formatted, test.wantTime)
+			}
+		})
+	}
+}
+
+func TestLogLineHandlerRejectsAmbiguousOrInvalidPrefixTimestamps(t *testing.T) {
+	handler := &LogLineHandler{defaultLocation: time.UTC}
+	for _, line := range []string{
+		"04/01/2024 08:14:48.707 ambiguous numeric date",
+		"2026-02-30 12:00:00 impossible date",
+		"message contains 2026-08-03 19:09:19 but does not start with it",
+	} {
+		obj, err := json.Marshal(map[string]string{"type": "log line", "line": line})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := handler.ExtractTimestamps(obj, nil); len(got) != 0 {
+			t.Fatalf("line %q produced candidates %#v", line, got)
+		}
 	}
 }
 

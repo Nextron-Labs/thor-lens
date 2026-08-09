@@ -30,44 +30,47 @@ const (
 
 // Config holds import configuration
 type Config struct {
-	LogPaths  []string
-	CaseName  string
-	CaseDir   string
-	EventsDir string
-	Workers   int
-	Replace   bool
+	LogPaths    []string
+	CaseName    string
+	CaseDir     string
+	EventsDir   string
+	Workers     int
+	Replace     bool
+	LogTimezone string
 }
 
 // Result holds import statistics
 type Result struct {
-	InputLines       int64
-	InputBytes       int64
-	NormalizedLines  int64
-	FallbackLines    int64
-	TimelineRows     int64
-	UntimedRows      int64
-	ParseErrors      int64
-	TimestampErrors  int64
-	Diagnostics      int64
-	ParseErrorReport string
-	SkippedFiles     []string
-	FileResults      []FileResult
+	InputLines        int64
+	InputBytes        int64
+	NormalizedLines   int64
+	FallbackLines     int64
+	TimelineRows      int64
+	UntimedRows       int64
+	ExtractedLogTimes int64
+	ParseErrors       int64
+	TimestampErrors   int64
+	Diagnostics       int64
+	ParseErrorReport  string
+	SkippedFiles      []string
+	FileResults       []FileResult
 }
 
 // FileResult holds per-file import statistics
 type FileResult struct {
-	Path             string
-	Format           LogFormat
-	InputLines       int64
-	InputBytes       int64
-	NormalizedLines  int64
-	FallbackLines    int64
-	TimelineRows     int64
-	UntimedRows      int64
-	ParseErrors      int64
-	TimestampErrors  int64
-	Diagnostics      int64
-	ParseErrorReport string
+	Path              string
+	Format            LogFormat
+	InputLines        int64
+	InputBytes        int64
+	NormalizedLines   int64
+	FallbackLines     int64
+	TimelineRows      int64
+	UntimedRows       int64
+	ExtractedLogTimes int64
+	ParseErrors       int64
+	TimestampErrors   int64
+	Diagnostics       int64
+	ParseErrorReport  string
 }
 
 // ImportDiagnosticRecord records every input issue and whether the raw record
@@ -117,8 +120,13 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		}
 	}()
 
-	// Initialize type registry (for audit trail)
-	registry := types.NewRegistry()
+	// Initialize type registry (for audit trail). A named location preserves
+	// daylight-saving transitions when naive log timestamps are normalized.
+	logLocation, effectiveLogTimezone, err := resolveLogTimezone(cfg.LogTimezone)
+	if err != nil {
+		return nil, err
+	}
+	registry := types.NewRegistryWithLogLocation(logLocation)
 
 	// Aggregated statistics
 	result := &Result{}
@@ -167,6 +175,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		result.FallbackLines += fr.FallbackLines
 		result.TimelineRows += fr.TimelineRows
 		result.UntimedRows += fr.UntimedRows
+		result.ExtractedLogTimes += fr.ExtractedLogTimes
 		result.ParseErrors += fr.ParseErrors
 		result.TimestampErrors += fr.TimestampErrors
 		result.Diagnostics += fr.Diagnostics
@@ -226,6 +235,8 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		ParseErrorReport:  result.ParseErrorReport,
 		TimelineRows:      result.TimelineRows,
 		UntimedRows:       result.UntimedRows,
+		ExtractedLogTimes: result.ExtractedLogTimes,
+		LogTimezone:       effectiveLogTimezone,
 		ObjectTypeCounts:  objectTypeCounts,
 		SourceFiles:       sourceFiles,
 		SourceFormat:      sourceFormat,
@@ -281,7 +292,7 @@ func processFile(
 	}
 
 	// Statistics
-	var inputLines, timelineRows, untimedRows int64
+	var inputLines, timelineRows, untimedRows, extractedLogTimes int64
 	var normalizedLines, fallbackLines, parseErrors, timestampErrors, diagnostics int64
 
 	// Worker pool
@@ -359,6 +370,9 @@ func processFile(
 				if timeline.IsUntimedEvent(evt) {
 					untimedRows++
 				} else {
+					if evt.TimeKind == timeline.ExtractedLogTimeKind {
+						extractedLogTimes++
+					}
 					if minTs.IsZero() || evt.Ts.Before(*minTs) {
 						*minTs = evt.Ts
 					}
@@ -428,17 +442,18 @@ func processFile(
 	}
 
 	fr := &FileResult{
-		Path:            logPath,
-		Format:          format,
-		InputLines:      inputLines,
-		InputBytes:      stat.Size(),
-		NormalizedLines: normalizedLines,
-		FallbackLines:   fallbackLines,
-		TimelineRows:    timelineRows,
-		UntimedRows:     untimedRows,
-		ParseErrors:     parseErrors,
-		TimestampErrors: timestampErrors,
-		Diagnostics:     diagnostics,
+		Path:              logPath,
+		Format:            format,
+		InputLines:        inputLines,
+		InputBytes:        stat.Size(),
+		NormalizedLines:   normalizedLines,
+		FallbackLines:     fallbackLines,
+		TimelineRows:      timelineRows,
+		UntimedRows:       untimedRows,
+		ExtractedLogTimes: extractedLogTimes,
+		ParseErrors:       parseErrors,
+		TimestampErrors:   timestampErrors,
+		Diagnostics:       diagnostics,
 	}
 	if diagnostics > 0 {
 		fr.ParseErrorReport = importDiagnosticReportName
@@ -452,6 +467,7 @@ func processFile(
 		Int64("fallback", fallbackLines).
 		Int64("events", timelineRows).
 		Int64("untimed", untimedRows).
+		Int64("extracted_log_times", extractedLogTimes).
 		Int64("diagnostics", diagnostics).
 		Msg("File imported")
 

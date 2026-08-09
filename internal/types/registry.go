@@ -43,8 +43,19 @@ type Registry struct {
 	fallback TypeHandler
 }
 
-// NewRegistry creates a registry with all known type handlers
+// NewRegistry creates a registry with all known type handlers. Log timestamps
+// without an explicit offset are interpreted in the importing system's local
+// timezone unless the source format has a known timezone.
 func NewRegistry() *Registry {
+	return NewRegistryWithLogLocation(time.Local)
+}
+
+// NewRegistryWithLogLocation creates a registry with an explicit fallback
+// timezone for log-line timestamps that contain no zone or UTC offset.
+func NewRegistryWithLogLocation(logLocation *time.Location) *Registry {
+	if logLocation == nil {
+		logLocation = time.Local
+	}
 	r := &Registry{
 		handlers: make(map[string]TypeHandler),
 		fallback: &DefaultHandler{},
@@ -61,7 +72,7 @@ func NewRegistry() *Registry {
 	r.Register("registry key", &RegistryHandler{})
 	r.Register("registry value", &RegistryHandler{})
 	r.Register("eventlog entry", &EventlogHandler{})
-	r.Register("log line", &LogLineHandler{})
+	r.Register("log line", &LogLineHandler{defaultLocation: logLocation})
 	r.Register("autorun entry", &AutorunHandler{})
 	r.Register("named pipe", &NamedPipeHandler{})
 	r.Register("network share", &NetworkShareHandler{})
@@ -986,17 +997,23 @@ func truncateEntityText(value string, maxLength int) string {
 	return string(runes[:maxLength-3]) + "..."
 }
 
-// LogLineHandler handles "log line" objects
-type LogLineHandler struct{}
+// LogLineHandler handles "log line" objects.
+type LogLineHandler struct {
+	defaultLocation *time.Location
+}
 
 var (
 	// Apache's common/combined log timestamp is enclosed in square brackets and
 	// followed by a quoted HTTP request. Requiring both parts avoids interpreting
 	// arbitrary dates embedded in IOC feeds or application messages as event time.
-	apacheAccessLogTimestamp = regexp.MustCompile(`\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]\s+"[A-Z]+\s`)
+	apacheAccessLogTimestamp = regexp.MustCompile(`\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]\s+"[A-Z]{3,16}\s`)
 	// AnyDesk trace records use a fixed, level-prefixed timestamp at the start of
 	// each line. AnyDesk writes this timestamp in UTC even though it omits a zone.
 	anyDeskTraceTimestamp = regexp.MustCompile(`^\s*(?:trace|debug|info|warning|error|fatal)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3,9})(?:\s|$)`)
+	// A large family of application and operating-system logs starts with an
+	// unambiguous year-month-day timestamp. The surrounding boundary prevents a
+	// date embedded later in an arbitrary message from becoming event time.
+	genericYMDLogTimestamp = regexp.MustCompile(`^\s*\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)\]?(?:\s|[:,;]|$)`)
 )
 
 func (h *LogLineHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
@@ -1029,35 +1046,88 @@ func (h *LogLineHandler) extractTimestamps(obj json.RawMessage, timestamps map[s
 
 	line := getStringField(obj, "line")
 	source := identifyLogSource(references)
-	if source == "apache_access" {
-		match := apacheAccessLogTimestamp.FindStringSubmatch(line)
-		if len(match) != 2 {
-			return nil
-		}
+
+	// Apache and nginx common/combined access logs carry their own UTC offset.
+	// The grammar is sufficiently specific to use without relying on a filename.
+	if match := apacheAccessLogTimestamp.FindStringSubmatch(line); len(match) == 2 {
 		if parsed, err := time.Parse("02/Jan/2006:15:04:05 -0700", match[1]); err == nil {
-			return []timeline.TimestampCandidate{{
-				TimeKind: "LOG_TIME_APACHE",
-				Value:    parsed,
-				Source:   "object.line.apache_access",
-			}}
+			return extractedLogTimestamp(parsed, "object.line.apache_access")
 		}
 	}
 
 	if source == "anydesk_trace" {
 		match := anyDeskTraceTimestamp.FindStringSubmatch(line)
-		if len(match) != 2 {
-			return nil
+		if len(match) == 2 {
+			if parsed, err := parseFractionalTimestampInLocation(match[1], time.UTC); err == nil {
+				return extractedLogTimestamp(parsed, "object.line.anydesk_trace_utc")
+			}
 		}
-		if parsed, err := parseFractionalTimestampInLocation(match[1], time.UTC); err == nil {
-			return []timeline.TimestampCandidate{{
-				TimeKind: "LOG_TIME_ANYDESK",
-				Value:    parsed,
-				Source:   "object.line.anydesk_trace_utc",
-			}}
+	}
+
+	if match := genericYMDLogTimestamp.FindStringSubmatch(line); len(match) == 2 {
+		location := h.logTimestampLocation(source)
+		if parsed, explicitZone, err := parseYMDLogTimestamp(match[1], location); err == nil {
+			timezoneSource := "configured_" + location.String()
+			if explicitZone {
+				timezoneSource = "explicit_offset"
+			} else if source == "defender_support" {
+				timezoneSource = "defender_utc"
+			}
+			return extractedLogTimestamp(parsed, "object.line.ymd_prefix."+timezoneSource)
 		}
 	}
 
 	return nil
+}
+
+func extractedLogTimestamp(value time.Time, source string) []timeline.TimestampCandidate {
+	return []timeline.TimestampCandidate{{
+		TimeKind: timeline.ExtractedLogTimeKind,
+		Value:    value.UTC(),
+		Source:   source,
+	}}
+}
+
+func (h *LogLineHandler) logTimestampLocation(source string) *time.Location {
+	if source == "defender_support" || source == "anydesk_trace" {
+		return time.UTC
+	}
+	if h.defaultLocation != nil {
+		return h.defaultLocation
+	}
+	return time.Local
+}
+
+func parseYMDLogTimestamp(value string, location *time.Location) (time.Time, bool, error) {
+	value = strings.Replace(value, ",", ".", 1)
+	zonedLayouts := []string{
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05Z0700",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05Z0700",
+	}
+	for _, layout := range zonedLayouts {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.UTC(), true, nil
+		}
+	}
+
+	if location == nil {
+		location = time.Local
+	}
+	localLayouts := []string{
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+	}
+	var lastErr error
+	for _, layout := range localLayouts {
+		if parsed, err := time.ParseInLocation(layout, value, location); err == nil {
+			return parsed.UTC(), false, nil
+		} else {
+			lastErr = err
+		}
+	}
+	return time.Time{}, false, lastErr
 }
 
 func identifyLogSource(references json.RawMessage) string {
@@ -1081,6 +1151,8 @@ func identifyLogSource(references json.RawMessage) string {
 			return "apache_access"
 		case strings.Contains(target, "/anydesk/") && strings.HasSuffix(target, "/ad.trace"):
 			return "anydesk_trace"
+		case strings.Contains(target, "/microsoft/windows defender/support/") && strings.HasSuffix(target, ".log"):
+			return "defender_support"
 		}
 	}
 	return ""
