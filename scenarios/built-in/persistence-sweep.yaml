@@ -17,7 +17,7 @@ goals:
     success_criteria: "Tagged items have concise, factual comments; zero-tag outcome is acceptable"
 
 limits:
-  max_runtime: 30m
+  max_runtime: 60m
   max_steps: 160
   max_llm_calls: 120
   max_depth: 4
