@@ -63,13 +63,10 @@ type ProviderConfig struct {
 	Cloud   bool   `yaml:"cloud,omitempty" json:"cloud,omitempty"`
 }
 
-// DefaultLimitsConfig holds default execution limits
+// DefaultLimitsConfig bounds the evidence context sent to the model.
 type DefaultLimitsConfig struct {
-	MaxEventsPerStep      int `yaml:"max_events_per_step" json:"max_events_per_step"`
 	MaxEventsPerExpansion int `yaml:"max_events_per_expansion" json:"max_events_per_expansion"`
-	MaxTotalActions       int `yaml:"max_total_actions" json:"max_total_actions"`
 	MaxContextTokens      int `yaml:"max_context_tokens" json:"max_context_tokens"`
-	RateLimitRPM          int `yaml:"rate_limit_rpm" json:"rate_limit_rpm"`
 }
 
 // SafetyConfig holds safety settings
@@ -247,20 +244,11 @@ func applyDefaults(config *Config) {
 		config.LLM.MaxOutputTokens = DefaultLLMMaxOutputTokens
 	}
 
-	if config.DefaultLimits.MaxEventsPerStep == 0 {
-		config.DefaultLimits.MaxEventsPerStep = 100
-	}
 	if config.DefaultLimits.MaxEventsPerExpansion == 0 {
 		config.DefaultLimits.MaxEventsPerExpansion = 10
 	}
-	if config.DefaultLimits.MaxTotalActions == 0 {
-		config.DefaultLimits.MaxTotalActions = 500
-	}
 	if config.DefaultLimits.MaxContextTokens == 0 {
 		config.DefaultLimits.MaxContextTokens = 8000
-	}
-	if config.DefaultLimits.RateLimitRPM == 0 {
-		config.DefaultLimits.RateLimitRPM = 60
 	}
 
 	if config.MCP.ServerURL == "" {

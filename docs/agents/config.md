@@ -76,11 +76,8 @@ llm:
   max_output_tokens: 4096
 
 default_limits:
-  max_events_per_step: 100
   max_events_per_expansion: 10
-  max_total_actions: 500
   max_context_tokens: 8000
-  rate_limit_rpm: 60
 
 safety:
   require_cloud_explicit: true
@@ -169,17 +166,16 @@ These settings apply to every provider:
 
 Out-of-range values are rejected when configuration is loaded or saved.
 
-## Default execution limits
+## Evidence context limits
 
-Scenario limits override these values when specified.
+These values bound how much evidence is sent to the model while an
+investigation expands related events. Run-level safety limits such as runtime,
+steps, model calls, depth, and annotation actions belong to the scenario.
 
 | Setting | Default | Meaning |
 |---|---:|---|
-| `max_events_per_step` | 100 | Events processed in one operation |
 | `max_events_per_expansion` | 10 | Events fetched during one expansion |
-| `max_total_actions` | 500 | Tags, comments, and bookmarks allowed per run |
 | `max_context_tokens` | 8000 | Context budget for model calls |
-| `rate_limit_rpm` | 60 | Model requests per minute |
 
 ## Safety and cloud approval
 

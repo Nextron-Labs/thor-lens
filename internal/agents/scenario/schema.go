@@ -68,7 +68,6 @@ type ScenarioGoal struct {
 
 // ScenarioLimits holds limits specific to this scenario
 type ScenarioLimits struct {
-	MaxEventsPerStep     int    `yaml:"max_events_per_step" json:"max_events_per_step"`
 	MaxTotalActions      int    `yaml:"max_total_actions" json:"max_total_actions"`
 	MaxRuntime           string `yaml:"max_runtime,omitempty" json:"max_runtime,omitempty"` // e.g., "8m", "1h"
 	MaxSteps             int    `yaml:"max_steps,omitempty" json:"max_steps,omitempty"`

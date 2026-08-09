@@ -263,11 +263,8 @@ export interface ProviderConfig {
 }
 
 export interface DefaultLimitsConfig {
-  max_events_per_step: number;
   max_events_per_expansion: number;
-  max_total_actions: number;
   max_context_tokens: number;
-  rate_limit_rpm: number;
 }
 
 export interface SafetyConfig {
