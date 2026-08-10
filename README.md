@@ -8,8 +8,9 @@ THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports ne
 - Supports single files, multiple files, directories, and `.gz` compressed logs.
 - Expands one source record into multiple timeline events when several timestamps are present.
 - Stores immutable timeline evidence in partitioned Parquet queried through DuckDB.
-- Stores mutable analyst work, including tags, comments, bookmarks, selections, settings, and exclusions, in SQLite.
-- Serves a local React UI with histogram filtering, event detail panes, keyboard navigation, exports, and agent run monitoring.
+- Stores mutable analyst work, including tags, comments, bookmarks, selections, settings, exclusions, and agent annotation provenance, in SQLite.
+- Persists agent run history, investigation traces, and statistics in a per-case SQLite database.
+- Serves a local React UI with timeline filtering, a chronological Case view, event details, keyboard navigation, report exports, scenario editing, and agent run monitoring.
 - Exposes an MCP server so compatible LLM tools can query and annotate the active case.
 
 ## Screenshots
@@ -34,15 +35,15 @@ THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports ne
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| Go | 1.23+ | `go.mod` currently uses Go 1.23 and toolchain `go1.24.11` |
-| Node.js | 18+ | Used for the React/Vite frontend |
+| Go | 1.25+ | Required by `go.mod` |
+| Node.js | `^20.19.0` or `>=22.12.0` | Required by Vite 8 and the React plugin |
 | npm | 9+ | Used by the frontend build |
 | Make | any recent version | Optional, but all common workflows use `make` |
 
 ## Quick Start
 
 ```bash
-git clone https://github.com/NextronSystems/thor-lens.git
+git clone https://github.com/Nextron-Labs/thor-lens.git
 cd thor-lens
 
 make build
@@ -181,26 +182,28 @@ npm run lint
 
 ```text
 cases/<name>/
-├── meta.json              # Import metadata
-├── events/                # Partitioned Parquet timeline events
+├── meta.json                # Import metadata
+├── events/                  # Partitioned Parquet timeline events
 │   ├── date=2024-11-14/
 │   │   └── part-0000.parquet
 │   └── ...
-├── annotations.sqlite     # Tags, comments, bookmarks, selections, exclusions
-└── diagnostics/           # Import diagnostics when needed
+├── annotations.sqlite       # Analyst work and agent annotation provenance
+├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
+└── diagnostics/             # Import diagnostics when needed
 ```
 
 ## Web UI
 
 The web UI is organized around analyst review workflows:
 
-- Header with case metadata, settings, and agent access.
+- Header with case metadata and navigation between Timeline, Case, and Agents.
 - Histogram with count and score modes, brush selection, bucket zooming, and date presets.
 - Filter panel for object types, time kinds, hostnames, search, scores, annotations, and exclusions.
 - Event table with resizable columns and infinite scrolling.
 - Detail pane with overview, raw JSON, reasons, references, comments, tags, and bookmark controls.
 - Context menu and text selection helpers for quick tagging, filtering, and selections.
-- Agent management page for scenario execution and run monitoring.
+- Case view that presents annotated evidence chronologically, filters human and AI annotations, and exports CSV or printable HTML reports.
+- Agent management page for validated scenario editing, scenario execution, run monitoring, persistent investigation traces, and annotation rollback.
 
 Keyboard shortcuts:
 
@@ -225,10 +228,13 @@ Agents support:
 
 - Mission-based YAML scenarios in `./scenarios/`.
 - Built-in scenarios under `./scenarios/built-in/`.
+- Validated viewing and editing of existing scenario files in the Agent Management UI.
+- Deterministic score-shadow correlation for connecting high-score seeds with related low-score evidence.
 - OpenAI, Anthropic, OpenRouter, and Ollama provider configuration.
 - Configurable LLM timeouts, transient retries, structured-output repair retries, and output limits.
 - Dry-run mode for read-only investigation.
-- Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, thinking logs, steps, and stats.
+- Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, persistent investigation traces, steps, and stats.
+- Agent annotation provenance and safe rollback of changes made by a completed run.
 - CLI execution through the separate `thorlens-agents` binary.
 
 Build the agent CLI:
@@ -333,14 +339,14 @@ The web UI uses these local API groups:
 |-------|--------|
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}` |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/case-events` |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
-| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query` |
+| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, `GET /api/case-events/export` |
 | Config | `GET/POST /api/config` |
-| Agents | `GET/POST /api/agents/...` for scenarios, config, runs, progress, thinking logs, pause/resume/stop, and deletion |
+| Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
 ## Architecture
 
