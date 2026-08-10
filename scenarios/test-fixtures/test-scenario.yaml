@@ -3,7 +3,6 @@ description: "A test scenario for validation"
 version: "1.0"
 
 limits:
-  max_events_per_step: 50
   max_total_actions: 100
 
 steps:

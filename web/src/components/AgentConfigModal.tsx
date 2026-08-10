@@ -140,11 +140,8 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
         providers: defaultProviders,
         llm: defaultLLMConfig,
         default_limits: {
-          max_events_per_step: 100,
           max_events_per_expansion: 10,
-          max_total_actions: 500,
           max_context_tokens: 8000,
-          rate_limit_rpm: 60,
         },
         safety: {
           require_cloud_explicit: true,
@@ -247,7 +244,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
         <Tabs.List px="md" pt="sm">
           <Tabs.Tab value="providers">LLM Providers</Tabs.Tab>
           <Tabs.Tab value="llm">Reliability</Tabs.Tab>
-          <Tabs.Tab value="limits">Limits</Tabs.Tab>
+          <Tabs.Tab value="context">Context</Tabs.Tab>
           <Tabs.Tab value="safety">Safety</Tabs.Tab>
         </Tabs.List>
 
@@ -563,43 +560,39 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
           </Stack>
         </Tabs.Panel>
 
-        <Tabs.Panel value="limits" px="md" pb="md">
+        <Tabs.Panel value="context" px="md" pb="md">
           <Stack gap="sm" mt="sm">
+            <Text size="sm" c="dimmed">
+              These limits shape the evidence included in individual model calls. They do not
+              limit the duration or total work of a run; those safety limits belong to each
+              scenario.
+            </Text>
             <NumberInput
-              label="Max Events Per Step"
-              value={config.default_limits.max_events_per_step}
+              label="Events Per Expansion"
+              description="Maximum related events included when the agent expands the context around a finding."
+              min={1}
+              value={config.default_limits.max_events_per_expansion}
               onChange={(val) =>
                 setConfig({
                   ...config,
                   default_limits: {
                     ...config.default_limits,
-                    max_events_per_step: typeof val === 'number' ? val : 100,
+                    max_events_per_expansion: typeof val === 'number' ? val : 10,
                   },
                 })
               }
             />
             <NumberInput
-              label="Max Total Actions"
-              value={config.default_limits.max_total_actions}
+              label="Evidence Context Tokens"
+              description="Approximate token budget for event evidence included in each model call."
+              min={1}
+              value={config.default_limits.max_context_tokens}
               onChange={(val) =>
                 setConfig({
                   ...config,
                   default_limits: {
                     ...config.default_limits,
-                    max_total_actions: typeof val === 'number' ? val : 500,
-                  },
-                })
-              }
-            />
-            <NumberInput
-              label="Rate Limit (RPM)"
-              value={config.default_limits.rate_limit_rpm}
-              onChange={(val) =>
-                setConfig({
-                  ...config,
-                  default_limits: {
-                    ...config.default_limits,
-                    rate_limit_rpm: typeof val === 'number' ? val : 60,
+                    max_context_tokens: typeof val === 'number' ? val : 8000,
                   },
                 })
               }

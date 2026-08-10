@@ -119,7 +119,6 @@ Each goal supports:
 
 ```yaml
 limits:
-  max_events_per_step: 100
   max_total_actions: 200
   max_runtime: 10m
   max_steps: 50
@@ -130,7 +129,6 @@ limits:
 
 | Limit | Meaning |
 |---|---|
-| `max_events_per_step` | Maximum evidence items handled by one operation |
 | `max_total_actions` | Maximum tags, comments, and bookmarks for the run |
 | `max_runtime` | Wall-clock limit using Go duration syntax such as `8m` or `1h` |
 | `max_steps` | Maximum investigation task attempts |
@@ -138,8 +136,7 @@ limits:
 | `max_depth` | Maximum relationship/context expansion depth |
 | `skip_pattern_threshold` | Repetition threshold used to suppress duplicate findings |
 
-Missing or zero values fall back to agent configuration or runtime defaults,
-depending on the limit.
+Missing or zero values use the runtime defaults.
 
 ## Score-shadow correlation
 
