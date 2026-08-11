@@ -143,8 +143,13 @@ mission: |
   investigation context into the structured correlation claim; do not invent or strengthen it.
   Do not annotate lineage described as temporal-only, potential, possible, unverified, requiring
   verification, not sufficient, or generic related context. Comments must state the accepted
-  relationship factually. A valid child annotation always proposes at least one tag and exactly
-  one comment for the same event; THOR Lens commits that pair atomically with complete provenance.
+  relationship factually in concise, analyst-facing plain language focused on observable activity
+  and why it matters. Never expose raw THOR Lens event IDs or internal terms such as score-shadow,
+  seed-event or lineage-parent labels, evidence_event_ids, relation_type, candidate family, or engine
+  proof in a comment. Ordinary forensic terms such as parent process are allowed when supported.
+  Keep the internal details in the structured correlation claim and provenance. Do not add the
+  [AI agent] prefix. A valid child annotation always proposes at least one tag and exactly one
+  comment for the same event; THOR Lens commits that pair atomically with complete provenance.
   When a root seed is assessed as low or informational, request at most one narrow verification
   using a specific search pivot or a small source-log neighborhood. Do not request a generic
   timeline window, related-event expansion, single-event lookup, or case metadata. A low or

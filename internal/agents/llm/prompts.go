@@ -115,6 +115,13 @@ benign, a false positive, routine, or expected normal activity, propose no follo
 
 Put narrative observations in related_findings. Put executable follow-ups only in
 follow_up_requests as structured objects. The engine validates and executes these requests later.
+Write suggested_comment for a human analyst in concise, plain language. Describe the observable
+activity, its established relationship to the surrounding evidence, and why it matters. Do not put
+raw THOR Lens event IDs or internal engine/schema vocabulary in the comment, including score-shadow,
+seed-event or lineage-parent labels, evidence_event_ids, relation_type, candidate family, or engine
+proof. Ordinary forensic terms such as "parent process" are allowed when the evidence supports them.
+Keep the internal details only in the structured correlation object; do not add the "[AI agent]"
+prefix yourself.
 
 Determine:
 - Severity (critical/high/medium/low/info)
@@ -134,7 +141,7 @@ Output JSON:
   "indicators": ["notable IOCs or items"],
   "reasoning": "why you made this assessment",
   "suggested_tags": ["suspicious", "needs-review"],
-  "suggested_comment": "optional explanation for analysts",
+  "suggested_comment": "concise analyst-facing explanation without event IDs or internal engine terms",
   "correlation": {"verdict": "verified", "seed_event_id": "copy exactly", "parent_event_id": "copy exactly", "relation_type": "copy exactly", "evidence_event_ids": ["copy exact IDs"], "relationship": "copy exactly"}
 }`
 
@@ -161,8 +168,14 @@ Actions may target only the exact event_id in the analyzed event. Do not invent 
 For a score-shadow child, propose annotations only when analysis.correlation.verdict is "verified"
 and its structured fields exactly match investigation_context. A valid proposal MUST contain at
 least one tag action AND exactly one non-empty comment action for the same analyzed event; never
-propose only one of that pair. The engine adds the factual proof prefix and commits the pair
-atomically. Do not annotate merely because an event is nearby in time. Mutation requires at least
+propose only one of that pair. The engine records the factual proof as separate structured
+provenance and commits the pair atomically. The comment itself must be concise, analyst-facing
+plain language that describes the observable activity, its established relationship to surrounding
+evidence, and why it matters. Do not include raw THOR Lens event IDs or internal engine/schema
+vocabulary such as score-shadow, seed-event or lineage-parent labels, evidence_event_ids,
+relation_type, candidate family, or engine proof. Ordinary forensic terms such as "parent process"
+are allowed when supported. Do not add the "[AI agent]" prefix; the engine adds it. Do not annotate
+merely because an event is nearby in time. Mutation requires at least
 medium severity and malicious/suspicious disposition. Propose no mutation when severity is low/info,
 disposition is unknown/benign/routine/false_positive, or lineage is temporal-only, possible,
 potential, unverified, requires verification, a search/family match, or generic related context.

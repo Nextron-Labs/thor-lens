@@ -134,13 +134,9 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 		return scoreShadowAnnotationBundle{}, false, "A score-shadow annotation may contain at most one bookmark proposal"
 	}
 	sort.Strings(tags)
-	evidenceText := strings.Join(expectedEvidence, ", ")
-	comment := fmt.Sprintf(
-		"%sCorrelated with seed %s via %s; parent %s; evidence %s. %s",
-		agentCommentPrefix, todo.SeedEventID, todo.RelationType, expectedParent, evidenceText, modelComment,
-	)
+	comment := agentCommentPrefix + modelComment
 	if len(comment) > maxCommentLength {
-		return scoreShadowAnnotationBundle{}, false, fmt.Sprintf("Provenance-rich comment exceeds %d characters", maxCommentLength)
+		return scoreShadowAnnotationBundle{}, false, fmt.Sprintf("Analyst-facing comment exceeds %d characters", maxCommentLength)
 	}
 	if _, ok := e.mcpClient.(scoreShadowAnnotationBundleClient); !ok {
 		return scoreShadowAnnotationBundle{}, false, "Forensic client does not support atomic score-shadow annotation bundles"

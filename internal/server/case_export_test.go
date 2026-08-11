@@ -127,3 +127,22 @@ func TestHandleCaseEventsExportRejectsInvalidFormat(t *testing.T) {
 		t.Fatalf("status = %d, want 400; body=%s", res.Code, res.Body.String())
 	}
 }
+
+func TestCaseExportCommentTextHidesLegacyScoreShadowPrefix(t *testing.T) {
+	comment := storage.Comment{
+		EventID:  "child-1",
+		Comment:  "[AI agent] Correlated with seed seed-1 via same_source_log; parent seed-1; evidence seed-1, child-1. Score-shadow child verified against seed seed-1: same_source_log access.log, line distance 2. AnyDesk was downloaded and silently installed through the webshell.",
+		Category: storage.AnnotationCategoryAgent,
+		Provenance: &storage.AnnotationProvenance{
+			SeedEventID:      "seed-1",
+			ParentEventID:    "seed-1",
+			RelationType:     "same_source_log",
+			EvidenceEventIDs: []string{"seed-1", "child-1"},
+			GateVersion:      storage.AnnotationGateScoreShadowV1,
+		},
+	}
+
+	if got, want := caseExportCommentText(comment), "Same source log access.log, line distance 2. AnyDesk was downloaded and silently installed through the webshell."; got != want {
+		t.Fatalf("caseExportCommentText() = %q, want %q", got, want)
+	}
+}

@@ -275,8 +275,57 @@ func filteredCaseAnnotations(event storage.EventRow, selection caseEventsSelecti
 	return annotations
 }
 
-func caseExportCommentText(comment string) string {
-	return strings.TrimSpace(strings.TrimPrefix(comment, aiCommentPrefix))
+func caseExportCommentText(comment storage.Comment) string {
+	text := strings.TrimSpace(strings.TrimPrefix(comment.Comment, aiCommentPrefix))
+	provenance := comment.Provenance
+	if provenance == nil || provenance.GateVersion != storage.AnnotationGateScoreShadowV1 ||
+		provenance.SeedEventID == "" || provenance.ParentEventID == "" ||
+		provenance.RelationType == "" || len(provenance.EvidenceEventIDs) == 0 {
+		return text
+	}
+
+	legacyPrefix := fmt.Sprintf(
+		"Correlated with seed %s via %s; parent %s; evidence %s.",
+		provenance.SeedEventID,
+		provenance.RelationType,
+		provenance.ParentEventID,
+		strings.Join(provenance.EvidenceEventIDs, ", "),
+	)
+	text = strings.TrimSpace(strings.TrimPrefix(text, legacyPrefix))
+
+	// Some older model comments repeated structured lineage after the engine's
+	// deterministic prefix. Keep that history intact in SQLite, but render the
+	// known identifiers as human roles in analyst-facing exports.
+	replacements := make([]string, 0, 2*(len(provenance.EvidenceEventIDs)+4))
+	if comment.EventID != "" {
+		replacements = append(replacements, comment.EventID, "this event")
+	}
+	replacements = append(replacements, provenance.SeedEventID, "the related event")
+	if provenance.ParentEventID != provenance.SeedEventID {
+		replacements = append(replacements, provenance.ParentEventID, "the preceding related event")
+	}
+	for _, eventID := range provenance.EvidenceEventIDs {
+		if eventID != comment.EventID && eventID != provenance.SeedEventID && eventID != provenance.ParentEventID {
+			replacements = append(replacements, eventID, "a supporting event")
+		}
+	}
+	if provenance.RelationType != "" {
+		replacements = append(replacements, provenance.RelationType, strings.ReplaceAll(provenance.RelationType, "_", " "))
+	}
+	text = strings.NewReplacer(replacements...).Replace(text)
+	for _, legacyModelPrefix := range []string{
+		"Score-shadow child verified against seed the related event:",
+		"Score-shadow child verified against the related event:",
+	} {
+		if len(text) >= len(legacyModelPrefix) && strings.EqualFold(text[:len(legacyModelPrefix)], legacyModelPrefix) {
+			text = strings.TrimSpace(text[len(legacyModelPrefix):])
+			if len(text) > 0 && text[0] >= 'a' && text[0] <= 'z' {
+				text = strings.ToUpper(text[:1]) + text[1:]
+			}
+			break
+		}
+	}
+	return text
 }
 
 func annotationCategoryLabel(category string) string {
@@ -290,7 +339,7 @@ func joinCaseComments(comments []storage.Comment, category string) string {
 	values := make([]string, 0, len(comments))
 	for _, comment := range comments {
 		if comment.Category == category {
-			values = append(values, caseExportCommentText(comment.Comment))
+			values = append(values, caseExportCommentText(comment))
 		}
 	}
 	return strings.Join(values, " | ")
@@ -433,7 +482,7 @@ func buildCaseHTML(
 			reportEvent.Comments = append(reportEvent.Comments, caseExportComment{
 				Category: comment.Category,
 				Author:   annotationCategoryLabel(comment.Category),
-				Text:     caseExportCommentText(comment.Comment),
+				Text:     caseExportCommentText(comment),
 			})
 		}
 		for _, tag := range annotations.Tags {

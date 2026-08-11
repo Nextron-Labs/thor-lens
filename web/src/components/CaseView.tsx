@@ -13,6 +13,7 @@ import {
   Stack,
   Text,
   Tooltip,
+  UnstyledButton,
 } from '@mantine/core';
 import {
   IconAlertCircle,
@@ -35,23 +36,26 @@ import type {
   CaseAnnotationType,
   CaseEvent,
   Comment,
+  EventDetail,
+  EventSummary,
   TagAnnotation,
 } from '../api/types';
 import { getObjectTypeColor } from '../theme';
+import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { getEventTimeState } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { EvidenceDisclosure } from './EvidenceDisclosure';
 
 type CaseTypeFilter = 'all' | CaseAnnotationType;
 
 interface CaseViewProps {
   selectedEventId: string | null;
   refreshVersion: number;
-  onSelectEvent: (event: CaseEvent) => void;
+  onSelectEvent: (event: EventSummary) => void;
   onOpenContextMenu?: (event: CaseEvent, position: { x: number; y: number }) => void;
 }
 
 const PAGE_SIZE = 50;
-const AI_COMMENT_PREFIX = '[AI agent] ';
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
 
@@ -100,12 +104,6 @@ function categoryLabel(category: AnnotationCategory): string {
   return category === 'agent' ? 'AI Worker' : 'Analyst';
 }
 
-function normalizeCommentText(comment: Comment): string {
-  return comment.comment.startsWith(AI_COMMENT_PREFIX)
-    ? comment.comment.slice(AI_COMMENT_PREFIX.length).trimStart()
-    : comment.comment;
-}
-
 function visibleTags(
   event: CaseEvent,
   typeFilter: CaseTypeFilter,
@@ -146,7 +144,15 @@ function visibleBookmarks(
     }));
 }
 
-function CommentBlock({ comment }: { comment: Comment }) {
+function CommentBlock({
+  comment,
+  currentEventId,
+  onSelectEvent,
+}: {
+  comment: Comment;
+  currentEventId: string;
+  onSelectEvent: (event: EventDetail) => void;
+}) {
   const isAgent = comment.category === 'agent';
   const color = categoryColor(comment.category);
   return (
@@ -167,8 +173,15 @@ function CommentBlock({ comment }: { comment: Comment }) {
         </Text>
       </Group>
       <Text size="sm" c="gray.1" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-        {normalizeCommentText(comment)}
+        {getCommentDisplayText(comment)}
       </Text>
+      {isAgent ? (
+        <EvidenceDisclosure
+          provenance={comment.provenance}
+          currentEventId={currentEventId}
+          onSelectEvent={onSelectEvent}
+        />
+      ) : null}
     </Box>
   );
 }
@@ -179,6 +192,7 @@ function CaseEventCard({
   typeFilter,
   categories,
   onSelect,
+  onSelectRelatedEvent,
   onOpenContextMenu,
 }: {
   event: CaseEvent;
@@ -186,6 +200,7 @@ function CaseEventCard({
   typeFilter: CaseTypeFilter;
   categories: AnnotationCategory[];
   onSelect: () => void;
+  onSelectRelatedEvent: (event: EventDetail) => void;
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
   const comments = visibleComments(event, typeFilter, categories);
@@ -204,17 +219,6 @@ function CaseEventCard({
 
   return (
     <Box
-      role="button"
-      tabIndex={0}
-      aria-label={`Open case event ${event.title}`}
-      aria-pressed={selected}
-      onClick={onSelect}
-      onKeyDown={(keyboardEvent) => {
-        if (keyboardEvent.key === 'Enter' || keyboardEvent.key === ' ') {
-          keyboardEvent.preventDefault();
-          onSelect();
-        }
-      }}
       onContextMenu={(contextMenuEvent) => {
         if (!onOpenContextMenu) return;
         contextMenuEvent.preventDefault();
@@ -223,7 +227,6 @@ function CaseEventCard({
       style={{
         position: 'relative',
         overflow: 'hidden',
-        cursor: 'pointer',
         border: selected
           ? '1px solid var(--mantine-color-forensicBlue-4)'
           : '1px solid var(--mantine-color-dark-5)',
@@ -241,43 +244,57 @@ function CaseEventCard({
         style={{ position: 'absolute', inset: '0 auto 0 0', width: 3, background: accent }}
       />
 
-      <Group
-        justify="space-between"
-        wrap="nowrap"
-        px="md"
-        py="xs"
-        style={{ borderBottom: '1px solid var(--mantine-color-dark-5)' }}
+      <UnstyledButton
+        onClick={onSelect}
+        aria-label={`Open case event ${event.title || event.entity || 'Untitled event'}`}
+        aria-pressed={selected}
+        style={{ display: 'block', width: '100%', color: 'inherit', textAlign: 'left' }}
       >
-        <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
-          {event.score > 0 && (
-            <Badge size="sm" variant="filled" color={scoreColor(event.score)}>
-              {Math.round(event.score)}
+        <Group
+          justify="space-between"
+          wrap="nowrap"
+          px="md"
+          py="xs"
+          style={{ borderBottom: '1px solid var(--mantine-color-dark-5)', cursor: 'pointer' }}
+        >
+          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+            {event.score > 0 && (
+              <Badge size="sm" variant="filled" color={scoreColor(event.score)}>
+                {Math.round(event.score)}
+              </Badge>
+            )}
+            <Badge
+              size="xs"
+              variant="outline"
+              style={{ color: getObjectTypeColor(event.object_type), flexShrink: 0 }}
+            >
+              {event.object_type}
             </Badge>
+            <Text size="sm" fw={650} truncate>
+              {event.title || event.entity || 'Untitled event'}
+            </Text>
+          </Group>
+          {bookmarks.length > 0 && (
+            <Tooltip label={`${bookmarks.length} visible bookmark${bookmarks.length === 1 ? '' : 's'}`}>
+              <IconStarFilled
+                size={17}
+                color="var(--mantine-color-forensicYellow-4)"
+                style={{ flexShrink: 0 }}
+              />
+            </Tooltip>
           )}
-          <Badge
-            size="xs"
-            variant="outline"
-            style={{ color: getObjectTypeColor(event.object_type), flexShrink: 0 }}
-          >
-            {event.object_type}
-          </Badge>
-          <Text size="sm" fw={650} truncate>
-            {event.title || event.entity || 'Untitled event'}
-          </Text>
         </Group>
-        {bookmarks.length > 0 && (
-          <Tooltip label={`${bookmarks.length} visible bookmark${bookmarks.length === 1 ? '' : 's'}`}>
-            <IconStarFilled
-              size={17}
-              color="var(--mantine-color-forensicYellow-4)"
-              style={{ flexShrink: 0 }}
-            />
-          </Tooltip>
-        )}
-      </Group>
+      </UnstyledButton>
 
-      <Stack gap="xs" p="sm">
-        {comments.map((comment) => <CommentBlock key={comment.id} comment={comment} />)}
+      <Stack gap="xs" p="sm" onClick={onSelect} style={{ cursor: 'pointer' }}>
+        {comments.map((comment) => (
+          <CommentBlock
+            key={comment.id}
+            comment={comment}
+            currentEventId={event.event_id}
+            onSelectEvent={onSelectRelatedEvent}
+          />
+        ))}
 
         {tags.length > 0 && (
           <Group gap={6}>
@@ -685,6 +702,7 @@ export function CaseView({
                         typeFilter={typeFilter}
                         categories={categories}
                         onSelect={() => onSelectEvent(event)}
+                        onSelectRelatedEvent={onSelectEvent}
                         onOpenContextMenu={onOpenContextMenu
                           ? (position) => onOpenContextMenu(event, position)
                           : undefined}

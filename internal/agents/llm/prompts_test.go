@@ -87,6 +87,34 @@ func TestScoreShadowPromptsRequireStructuredClaimAndAtomicAnnotationPair(t *test
 	}
 }
 
+func TestScoreShadowPromptsKeepInternalProvenanceOutOfAnalystComments(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"analyze": AnalyzeEventSystemPrompt,
+		"decide":  DecideActionsSystemPrompt,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lower := strings.Join(strings.Fields(strings.ToLower(prompt)), " ")
+			for _, rule := range []string{
+				"analyst-facing",
+				"raw thor lens event ids",
+				"internal engine/schema vocabulary",
+				"evidence_event_ids",
+				"relation_type",
+				"lineage-parent labels",
+				"parent process",
+				"do not add the \"[ai agent]\" prefix",
+			} {
+				if !strings.Contains(lower, rule) {
+					t.Fatalf("%s prompt does not keep %q out of analyst comments", name, rule)
+				}
+			}
+		})
+	}
+	if strings.Contains(strings.ToLower(DecideActionsSystemPrompt), "adds the factual proof prefix") {
+		t.Fatal("action prompt still tells the model that provenance is rendered in the comment")
+	}
+}
+
 func TestScoreShadowPromptsDocumentBoundedBranchFollowUps(t *testing.T) {
 	if !strings.Contains(EngineQuerySyntaxDescription, "get_events_around_time(event_id: string, window_minutes: int, max_score?: int") ||
 		!strings.Contains(EngineQuerySyntaxDescription, "find_related_events(event_id: string, time_window_minutes?: int, max_score?: int") {
