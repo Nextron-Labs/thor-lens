@@ -78,6 +78,8 @@ func TestBuiltInScoreShadowScenarioRequiresVerifiedMediumSeverityAnnotations(t *
 		"at most one narrow verification",
 		"informational score-shadow child is terminal",
 		"false positive",
+		"raw thor lens event ids",
+		"structured correlation claim and provenance",
 	} {
 		if !strings.Contains(mission, rule) {
 			t.Fatalf("built-in mission does not include %q guard", rule)

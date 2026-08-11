@@ -1454,7 +1454,20 @@ func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[
 		}
 
 		commentRows, err := s.db.Query(
-			"SELECT id, event_id, comment, category, created_at FROM comments WHERE event_id IN ("+placeholders+") ORDER BY created_at, id",
+			`SELECT c.id, c.event_id, c.comment, c.category, c.created_at,
+			        p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
+			 FROM comments c
+			 LEFT JOIN annotation_provenance p ON p.id = (
+				 SELECT latest.id
+				 FROM annotation_provenance latest
+				 WHERE latest.annotation_type = 'comment'
+				   AND latest.annotation_row_id = c.id
+				   AND latest.reverted_at IS NULL
+				 ORDER BY latest.id DESC
+				 LIMIT 1
+			 )
+			 WHERE c.event_id IN (`+placeholders+`)
+			 ORDER BY c.created_at, c.id`,
 			args...,
 		)
 		if err != nil {
@@ -1463,8 +1476,10 @@ func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[
 		for commentRows.Next() {
 			var comment Comment
 			var createdAt string
+			var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
 			if err := commentRows.Scan(
 				&comment.ID, &comment.EventID, &comment.Comment, &comment.Category, &createdAt,
+				&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
 			); err != nil {
 				commentRows.Close()
 				return nil, err
@@ -1473,6 +1488,13 @@ func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[
 			if err != nil {
 				commentRows.Close()
 				return nil, fmt.Errorf("parse comment timestamp: %w", err)
+			}
+			comment.Provenance, err = scanAnnotationProvenance(
+				runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
+			)
+			if err != nil {
+				commentRows.Close()
+				return nil, err
 			}
 			result[comment.EventID].Comments = append(
 				result[comment.EventID].Comments,

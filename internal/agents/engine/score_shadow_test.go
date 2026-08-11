@@ -967,6 +967,59 @@ func TestScoreShadowMutationQualityGuard(t *testing.T) {
 	}
 }
 
+func TestScoreShadowBundleSeparatesAnalystCommentFromStructuredProvenance(t *testing.T) {
+	client := &scoreShadowForensicClient{}
+	engine := newScoreShadowTestEngine(client)
+	todo := &TodoItem{
+		SeedEventID:      "seed-event",
+		ParentEventID:    "parent-event",
+		Relationship:     "same source log access.log as seed seed-event; line distance 2",
+		RelationType:     scoreShadowRelationSameSourceLog,
+		CandidateFamily:  "anydesk",
+		EvidenceEventIDs: []string{"seed-event", "parent-event", "child-event"},
+	}
+	event := &mcpclient.Event{EventID: "child-event"}
+	analysis := &llm.Analysis{
+		Summary:     "AnyDesk was installed through the webshell",
+		Severity:    "high",
+		Disposition: "malicious",
+		Confidence:  0.95,
+		Correlation: &llm.CorrelationAssessment{
+			Verdict:          "verified",
+			SeedEventID:      "seed-event",
+			ParentEventID:    "parent-event",
+			Relationship:     todo.Relationship,
+			RelationType:     scoreShadowRelationSameSourceLog,
+			EvidenceEventIDs: []string{"seed-event", "parent-event", "child-event"},
+		},
+	}
+	actionPlan := &llm.ActionPlan{Actions: []llm.Action{
+		{Type: "tag", EventID: "child-event", Value: "anydesk"},
+		{Type: "comment", EventID: "child-event", Value: "A webshell silently installed AnyDesk shortly after downloading it, indicating successful remote-access-tool deployment."},
+	}}
+
+	bundle, allowed, reason := engine.scoreShadowAnnotationBundleAllowed(todo, event, analysis, actionPlan)
+	if !allowed {
+		t.Fatalf("scoreShadowAnnotationBundleAllowed() rejected valid bundle: %s", reason)
+	}
+	const wantComment = "[AI agent] A webshell silently installed AnyDesk shortly after downloading it, indicating successful remote-access-tool deployment."
+	if bundle.comment != wantComment {
+		t.Fatalf("comment = %q, want %q", bundle.comment, wantComment)
+	}
+	for _, leaked := range []string{"seed-event", "parent-event", scoreShadowRelationSameSourceLog} {
+		if strings.Contains(bundle.comment, leaked) {
+			t.Fatalf("analyst comment leaked internal provenance %q: %q", leaked, bundle.comment)
+		}
+	}
+	if bundle.provenance.SeedEventID != "seed-event" ||
+		bundle.provenance.ParentEventID != "parent-event" ||
+		bundle.provenance.RelationType != scoreShadowRelationSameSourceLog ||
+		bundle.provenance.Relationship != todo.Relationship ||
+		!sameCanonicalEventIDSet(bundle.provenance.EvidenceEventIDs, todo.EvidenceEventIDs) {
+		t.Fatalf("structured provenance changed or was incomplete: %#v", bundle.provenance)
+	}
+}
+
 func TestWeakScoreShadowLineageVocabulary(t *testing.T) {
 	for _, relationship := range []string{
 		"temporal proximity only",

@@ -88,7 +88,14 @@ export interface AnnotationProvenance {
   run_id: string;
   scenario_id: string;
   seed_event_id?: string;
+  parent_event_id?: string;
   relationship?: string;
+  relation_type?: string;
+  evidence_event_ids?: string[];
+  candidate_family?: string;
+  severity?: string;
+  disposition?: string;
+  gate_version?: string;
   reason?: string;
   metadata?: Record<string, unknown>;
 }

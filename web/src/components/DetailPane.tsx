@@ -30,6 +30,7 @@ import {
 } from '@tabler/icons-react';
 import ReactMarkdown from 'react-markdown';
 import type { AnnotationProvenance, Comment, EventDetail, TagAnnotation } from '../api/types';
+import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { formatEventTime } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import {
@@ -39,6 +40,7 @@ import {
   SubjectDetails,
 } from './StructuredEventData';
 import { extractParentPath } from '../hooks/useKeyboard';
+import { EvidenceDisclosure } from './EvidenceDisclosure';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -51,6 +53,7 @@ interface DetailPaneProps {
   onShowRelatedLocation: (parentPath: string) => void;
   onShowRelatedTime: (timestamp: string) => void;
   onShowRelatedElement: (value: string) => void;
+  onSelectRelatedEvent: (event: EventDetail) => void;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -80,9 +83,7 @@ function getCommentPresentation(comment: Comment) {
     background: isAI
       ? 'color-mix(in srgb, var(--mantine-color-forensicBlue-9) 30%, var(--mantine-color-dark-6))'
       : 'color-mix(in srgb, var(--mantine-color-forensicGreen-9) 28%, var(--mantine-color-dark-6))',
-    text: comment.comment.startsWith(AI_COMMENT_PREFIX)
-      ? comment.comment.slice(AI_COMMENT_PREFIX.length).trimStart()
-      : comment.comment,
+    text: getCommentDisplayText(comment),
   };
 }
 
@@ -203,6 +204,7 @@ export function DetailPane({
   onShowRelatedLocation,
   onShowRelatedTime,
   onShowRelatedElement,
+  onSelectRelatedEvent,
   onOpenContextMenu,
 }: DetailPaneProps) {
   const [activeTab, setActiveTab] = useState<string | null>('overview');
@@ -463,30 +465,6 @@ export function DetailPane({
                             {new Date(comment.created_at).toLocaleString()}
                           </Text>
                         </Group>
-                        {comment.provenance && (
-                          <Box
-                            mb="xs"
-                            p="xs"
-                            style={{
-                              background: 'rgba(0, 0, 0, 0.16)',
-                              borderRadius: 'var(--mantine-radius-xs)',
-                            }}
-                          >
-                            <Text size="xs" c="dimmed">
-                              Scenario: {comment.provenance.scenario_id} · Run: {comment.provenance.run_id}
-                            </Text>
-                            {comment.provenance.seed_event_id && (
-                              <Text size="xs" c="dimmed" ff="monospace">
-                                Seed: {comment.provenance.seed_event_id}
-                              </Text>
-                            )}
-                            {comment.provenance.relationship && (
-                              <Text size="xs" c="dimmed">
-                                Relationship: {comment.provenance.relationship}
-                              </Text>
-                            )}
-                          </Box>
-                        )}
                         <Box
                           style={{
                             fontSize: 13,
@@ -564,6 +542,13 @@ export function DetailPane({
                             {presentation.text}
                           </ReactMarkdown>
                         </Box>
+                        {presentation.isAI ? (
+                          <EvidenceDisclosure
+                            provenance={comment.provenance}
+                            currentEventId={event.event_id}
+                            onSelectEvent={onSelectRelatedEvent}
+                          />
+                        ) : null}
                       </Box>
                     );
                   })}

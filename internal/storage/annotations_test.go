@@ -40,6 +40,60 @@ func TestGetEventAnnotationsBatch(t *testing.T) {
 	}
 }
 
+func TestGetEventAnnotationsFullBatchIncludesActiveCommentProvenance(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	provenance := validScoreShadowBundleProvenance("child-event", "seed-event", "parent-event")
+	if err := store.ApplyAgentAnnotationBundle(
+		"child-event",
+		[]string{"anydesk"},
+		"[AI agent] A webshell silently installed AnyDesk.",
+		false,
+		"",
+		provenance,
+	); err != nil {
+		t.Fatalf("ApplyAgentAnnotationBundle() error = %v", err)
+	}
+	if err := store.AddComment("child-event", "Human analyst note"); err != nil {
+		t.Fatalf("AddComment() error = %v", err)
+	}
+
+	annotations, err := store.GetEventAnnotationsFullBatch([]string{"child-event"})
+	if err != nil {
+		t.Fatalf("GetEventAnnotationsFullBatch() error = %v", err)
+	}
+	comments := annotations["child-event"].Comments
+	if len(comments) != 2 {
+		t.Fatalf("comments = %#v, want agent and human comments", comments)
+	}
+	var agentComment, humanComment *Comment
+	for i := range comments {
+		switch comments[i].Category {
+		case AnnotationCategoryAgent:
+			agentComment = &comments[i]
+		case AnnotationCategoryHuman:
+			humanComment = &comments[i]
+		}
+	}
+	if agentComment == nil || agentComment.Provenance == nil {
+		t.Fatalf("agent comment provenance missing from full batch: %#v", comments)
+	}
+	got := agentComment.Provenance
+	if got.RunID != provenance.RunID || got.ScenarioID != provenance.ScenarioID ||
+		got.SeedEventID != provenance.SeedEventID || got.ParentEventID != provenance.ParentEventID ||
+		got.RelationType != provenance.RelationType || got.Relationship != provenance.Relationship ||
+		got.GateVersion != provenance.GateVersion || len(got.EvidenceEventIDs) != 3 {
+		t.Fatalf("full batch provenance = %#v, want exact structured correlation", got)
+	}
+	if humanComment == nil || humanComment.Provenance != nil {
+		t.Fatalf("human comment inherited agent provenance: %#v", humanComment)
+	}
+}
+
 func TestGetCommentedEventIDs(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {

@@ -592,6 +592,7 @@ function App() {
         showRelatedByElement(value);
         if (viewMode === 'case') setViewMode('timeline');
       }}
+      onSelectRelatedEvent={selectEvent}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
