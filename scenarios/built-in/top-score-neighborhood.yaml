@@ -20,6 +20,7 @@ limits:
   max_runtime: 360m
   max_steps: 480
   max_llm_calls: 360
+  max_total_actions: 1500
   max_depth: 4
   skip_pattern_threshold: 5
 
