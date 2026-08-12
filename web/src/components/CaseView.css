@@ -1,0 +1,110 @@
+.case-event-card {
+  container-type: inline-size;
+}
+
+.case-event-card--dismissed {
+  opacity: 0.72;
+  filter: saturate(0.55);
+  transition: opacity 120ms ease, filter 120ms ease;
+}
+
+.case-event-card--dismissed:hover,
+.case-event-card--dismissed:focus-within {
+  opacity: 0.92;
+  filter: saturate(0.72);
+}
+
+.case-event-disposition {
+  padding: 7px var(--mantine-spacing-md);
+  color: var(--mantine-color-gray-4);
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  background: color-mix(in srgb, var(--mantine-color-dark-8) 84%, transparent);
+}
+
+.case-event-content {
+  display: grid;
+  grid-template-columns: minmax(0, 68ch) minmax(16rem, 1fr);
+  align-items: start;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-sm);
+}
+
+.case-event-narrative {
+  min-width: 0;
+  max-width: 68ch;
+}
+
+.case-event-comment-text {
+  line-height: 1.55;
+}
+
+.case-event-snapshot {
+  min-width: 0;
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--mantine-color-dark-5);
+  border-radius: var(--mantine-radius-xs);
+  background: color-mix(in srgb, var(--mantine-color-dark-8) 78%, transparent);
+}
+
+.case-event-snapshot-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  margin: 0;
+  border-top: 1px solid var(--mantine-color-dark-5);
+  border-left: 1px solid var(--mantine-color-dark-5);
+}
+
+.case-event-snapshot-field {
+  min-width: 0;
+  margin: 0;
+  padding: 7px 8px;
+  border-right: 1px solid var(--mantine-color-dark-5);
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+}
+
+.case-event-snapshot-field--wide {
+  grid-column: 1 / -1;
+}
+
+.case-event-snapshot-field dt,
+.case-event-snapshot-field dd {
+  margin: 0;
+}
+
+.case-event-snapshot-field dt {
+  letter-spacing: 0.06em;
+}
+
+.case-event-snapshot-field dd {
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.case-event-annotations {
+  padding: 0 var(--mantine-spacing-sm) var(--mantine-spacing-sm);
+}
+
+.case-event-annotations--compact {
+  padding-top: var(--mantine-spacing-sm);
+}
+
+@container (max-width: 52rem) {
+  .case-event-content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .case-event-narrative {
+    width: 100%;
+  }
+}
+
+@container (max-width: 34rem) {
+  .case-event-snapshot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .case-event-snapshot-field--wide {
+    grid-column: auto;
+  }
+}

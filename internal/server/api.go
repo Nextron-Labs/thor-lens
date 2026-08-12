@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -675,13 +676,28 @@ func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	eventIDs, err := h.caseEventIDs(selection)
+	membership, err := h.selectCaseEvents(selection)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to load case event IDs")
 		writeError(w, http.StatusInternalServerError, "Failed to load case events")
 		return
 	}
-	result, err := h.loadCaseEvents(r.Context(), eventIDs, limit, offset)
+	dismissedCount, err := h.countExistingCaseEvents(r.Context(), membership.DismissedCandidateIDs)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		log.Error().Err(err).Msg("Failed to count dismissed case events")
+		writeError(w, http.StatusInternalServerError, "Failed to load case events")
+		return
+	}
+	result, err := h.loadCaseEvents(
+		r.Context(),
+		membership.EventIDs,
+		membership.Dispositions,
+		limit,
+		offset,
+	)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -691,7 +707,13 @@ func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, result)
+	writeJSON(w, struct {
+		*storage.EventsResult
+		DismissedTotal int `json:"dismissed_total"`
+	}{
+		EventsResult:   result,
+		DismissedTotal: dismissedCount,
+	})
 }
 
 func writeEventsResponse(
@@ -811,6 +833,10 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.annotations.AddTag(eventID, req.Tag, category); err != nil {
+		if errors.Is(err, storage.ErrReservedCaseDispositionTag) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -828,10 +854,61 @@ func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.annotations.DeleteTag(eventID, tag); err != nil {
+		if errors.Is(err, storage.ErrReservedCaseDispositionTag) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+// HandleDismissCaseEvent records a human-only decision that excludes an event
+// from the active Case View and default exports while preserving its evidence.
+func (h *APIHandler) HandleDismissCaseEvent(w http.ResponseWriter, r *http.Request) {
+	eventID := r.PathValue("id")
+	var req struct {
+		Disposition string `json:"disposition"`
+		Reason      string `json:"reason"`
+		Note        string `json:"note,omitempty"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if !h.requireEvent(w, eventID) {
+		return
+	}
+	if strings.TrimSpace(req.Disposition) != storage.CaseDispositionDismissed {
+		writeError(w, http.StatusBadRequest, "Disposition must be dismissed")
+		return
+	}
+	disposition, err := h.annotations.DismissCaseEvent(eventID, req.Reason, req.Note)
+	if err != nil {
+		if errors.Is(err, storage.ErrInvalidCaseDispositionReason) || strings.Contains(err.Error(), "note must not exceed") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, disposition)
+}
+
+// HandleRestoreCaseEvent reverses the current human dismissal without deleting
+// any audit history, comments, or AI annotations.
+func (h *APIHandler) HandleRestoreCaseEvent(w http.ResponseWriter, r *http.Request) {
+	eventID := r.PathValue("id")
+	if !h.requireEvent(w, eventID) {
+		return
+	}
+	disposition, err := h.annotations.RestoreCaseEvent(eventID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, disposition)
 }
 
 // Comment handlers

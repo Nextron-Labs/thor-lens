@@ -19,6 +19,13 @@ const aiCommentPrefix = "[AI agent] "
 type caseEventsSelection struct {
 	AnnotationTypes []string
 	Categories      []string
+	Disposition     string
+}
+
+type caseEventsMembership struct {
+	EventIDs              []string
+	DismissedCandidateIDs []string
+	Dispositions          map[string]*storage.CaseDisposition
 }
 
 type caseExportAnnotations struct {
@@ -89,10 +96,26 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 	if len(categories) == 0 {
 		categories = []string{storage.AnnotationCategoryHuman, storage.AnnotationCategoryAgent}
 	}
-	return caseEventsSelection{AnnotationTypes: annotationTypes, Categories: categories}, nil
+	disposition := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("disposition")))
+	if disposition == "" {
+		disposition = storage.CaseDispositionActive
+	}
+	if err := validateEnum(
+		disposition,
+		"disposition",
+		storage.CaseDispositionActive,
+		storage.CaseDispositionDismissed,
+	); err != nil {
+		return caseEventsSelection{}, err
+	}
+	return caseEventsSelection{
+		AnnotationTypes: annotationTypes,
+		Categories:      categories,
+		Disposition:     disposition,
+	}, nil
 }
 
-func (h *APIHandler) caseEventIDs(selection caseEventsSelection) ([]string, error) {
+func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEventsMembership, error) {
 	eventIDSet := make(map[string]struct{})
 	for _, annotationType := range selection.AnnotationTypes {
 		var (
@@ -115,16 +138,53 @@ func (h *APIHandler) caseEventIDs(selection caseEventsSelection) ([]string, erro
 		}
 	}
 
-	eventIDs := make([]string, 0, len(eventIDSet))
-	for eventID := range eventIDSet {
-		eventIDs = append(eventIDs, eventID)
+	dispositions, err := h.annotations.GetDismissedCaseDispositions()
+	if err != nil {
+		return nil, fmt.Errorf("load dismissed case event dispositions: %w", err)
 	}
-	return eventIDs, nil
+
+	eventIDs := make([]string, 0, len(eventIDSet))
+	dismissedCandidateIDs := make([]string, 0, len(dispositions))
+	for eventID := range eventIDSet {
+		_, isDismissed := dispositions[eventID]
+		if isDismissed {
+			dismissedCandidateIDs = append(dismissedCandidateIDs, eventID)
+		}
+		if selection.Disposition == storage.CaseDispositionDismissed {
+			if isDismissed {
+				eventIDs = append(eventIDs, eventID)
+			}
+			continue
+		}
+		if !isDismissed {
+			eventIDs = append(eventIDs, eventID)
+		}
+	}
+	return &caseEventsMembership{
+		EventIDs:              eventIDs,
+		DismissedCandidateIDs: dismissedCandidateIDs,
+		Dispositions:          dispositions,
+	}, nil
+}
+
+func (h *APIHandler) countExistingCaseEvents(ctx context.Context, eventIDs []string) (int, error) {
+	if len(eventIDs) == 0 {
+		return 0, nil
+	}
+	result, err := h.query.GetEventsContext(ctx, storage.EventsFilter{
+		EventIDs: eventIDs,
+		Limit:    1,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count existing dismissed case events: %w", err)
+	}
+	return int(result.Total), nil
 }
 
 func (h *APIHandler) loadCaseEvents(
 	ctx context.Context,
 	eventIDs []string,
+	dispositionsByEvent map[string]*storage.CaseDisposition,
 	limit int,
 	offset int,
 ) (*storage.EventsResult, error) {
@@ -156,6 +216,10 @@ func (h *APIHandler) loadCaseEvents(
 		return nil, fmt.Errorf("load case event annotations: %w", err)
 	}
 	for i := range result.Events {
+		disposition := dispositionsByEvent[result.Events[i].EventID]
+		if disposition != nil && disposition.Status == storage.CaseDispositionDismissed {
+			result.Events[i].CaseDisposition = disposition
+		}
 		annotations := annotationsByEvent[result.Events[i].EventID]
 		if annotations == nil {
 			continue
@@ -188,12 +252,18 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	eventIDs, err := h.caseEventIDs(selection)
+	membership, err := h.selectCaseEvents(selection)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to load case events")
 		return
 	}
-	result, err := h.loadCaseEvents(r.Context(), eventIDs, max(1, len(eventIDs)), 0)
+	result, err := h.loadCaseEvents(
+		r.Context(),
+		membership.EventIDs,
+		membership.Dispositions,
+		max(1, len(membership.EventIDs)),
+		0,
+	)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return

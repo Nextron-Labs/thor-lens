@@ -1,0 +1,362 @@
+package storage
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestCaseDispositionDismissAndRestoreAreAtomicAndAuditable(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const eventID = "event-1"
+	if err := store.AddCommentWithCategory(eventID, "AI finding", AnnotationCategoryAgent); err != nil {
+		t.Fatal(err)
+	}
+	disposition, err := store.DismissCaseEvent(
+		eventID,
+		CaseDispositionReasonIncorrectAIInterpretation,
+		"THOR audit log, not attacker activity",
+	)
+	if err != nil {
+		t.Fatalf("DismissCaseEvent() error = %v", err)
+	}
+	if disposition.Status != CaseDispositionDismissed || disposition.Reason != CaseDispositionReasonIncorrectAIInterpretation || disposition.Category != AnnotationCategoryHuman {
+		t.Fatalf("disposition = %#v", disposition)
+	}
+
+	tags, err := store.GetTags(eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 1 || tags[0].Name != ReservedCaseDispositionTag || tags[0].Category != AnnotationCategoryHuman {
+		t.Fatalf("tags = %#v, want reserved human tag", tags)
+	}
+	comments, err := store.GetComments(eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) != 2 || comments[1].Category != AnnotationCategoryHuman {
+		t.Fatalf("comments = %#v, want AI source and human audit comment", comments)
+	}
+
+	// An identical retry must not add duplicate audit records.
+	if _, err := store.DismissCaseEvent(eventID, CaseDispositionReasonIncorrectAIInterpretation, "THOR audit log, not attacker activity"); err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.GetCaseDispositionHistory(eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 1 || history[0].Status != CaseDispositionDismissed {
+		t.Fatalf("history = %#v, want one dismissal", history)
+	}
+
+	// Further agent annotations do not alter the authoritative human state.
+	if err := store.AddCommentWithCategory(eventID, "Another AI finding", AnnotationCategoryAgent); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.GetCaseDisposition(eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current == nil || current.Status != CaseDispositionDismissed {
+		t.Fatalf("current disposition = %#v, want dismissed", current)
+	}
+
+	restored, err := store.RestoreCaseEvent(eventID)
+	if err != nil {
+		t.Fatalf("RestoreCaseEvent() error = %v", err)
+	}
+	if restored.Status != CaseDispositionActive || restored.Reason != "" || restored.Note != "" {
+		t.Fatalf("restored disposition = %#v", restored)
+	}
+	tags, err = store.GetTags(eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 0 {
+		t.Fatalf("tags after restore = %#v, want reserved tag removed", tags)
+	}
+	history, err = store.GetCaseDispositionHistory(eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 || history[1].Status != CaseDispositionActive {
+		t.Fatalf("history = %#v, want dismissal then restore", history)
+	}
+}
+
+func TestReservedCaseDispositionTagCannotBeMutatedGenerically(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if err := store.AddTag("event-1", ReservedCaseDispositionTag, AnnotationCategoryHuman); !errors.Is(err, ErrReservedCaseDispositionTag) {
+		t.Fatalf("AddTag() error = %v, want reserved-tag error", err)
+	}
+	if err := store.AddTagWithProvenance("event-1", ReservedCaseDispositionTag, AnnotationProvenance{}); !errors.Is(err, ErrReservedCaseDispositionTag) {
+		t.Fatalf("AddTagWithProvenance() error = %v, want reserved-tag error", err)
+	}
+	// A reserved tag is deletable while no current dismissal owns it. This is
+	// required for legacy analyst-created tags that predate case dispositions.
+	if err := store.DeleteTag("event-1", ReservedCaseDispositionTag); err != nil {
+		t.Fatalf("DeleteTag(active) error = %v", err)
+	}
+
+	if _, err := store.DismissCaseEvent("event-1", CaseDispositionReasonNotRelevant, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteTag("event-1", ReservedCaseDispositionTag); !errors.Is(err, ErrReservedCaseDispositionTag) {
+		t.Fatalf("DeleteTag(dismissed) error = %v, want reserved-tag error", err)
+	}
+	if err := store.AddTag("event-1", "analyst-tag", AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteAllTagsWithCategory(AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	tags, err := store.GetTags("event-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 1 || tags[0].Name != ReservedCaseDispositionTag {
+		t.Fatalf("tags after clear = %#v, want only reserved tag", tags)
+	}
+}
+
+func TestLegacyReservedTagSurvivesDismissRestoreAndIsThenDeletable(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const (
+		eventID   = "legacy-event"
+		legacyTag = "CASE:Not-Relevant"
+	)
+	// Simulate a human tag created before this value became reserved.
+	if _, err := store.db.Exec(
+		"INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)",
+		eventID, legacyTag, AnnotationCategoryHuman,
+	); err != nil {
+		t.Fatal(err)
+	}
+	disposition, err := store.DismissCaseEvent(eventID, CaseDispositionReasonNotRelevant, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !disposition.PreserveTagOnRestore {
+		t.Fatalf("disposition = %#v, want preserve-on-restore marker", disposition)
+	}
+	if tags, err := store.GetTags(eventID); err != nil || len(tags) != 1 || tags[0].Name != legacyTag {
+		t.Fatalf("tags after dismiss = %#v err=%v, want exactly original mixed-case tag", tags, err)
+	}
+	if err := store.DeleteAllTagsWithCategory(AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	if tags, err := store.GetTags(eventID); err != nil || len(tags) != 1 {
+		t.Fatalf("tags while dismissed = %#v err=%v, want protected legacy tag", tags, err)
+	}
+	if _, err := store.RestoreCaseEvent(eventID); err != nil {
+		t.Fatal(err)
+	}
+	if tags, err := store.GetTags(eventID); err != nil || len(tags) != 1 || tags[0].Name != legacyTag {
+		t.Fatalf("tags after restore = %#v err=%v, want exact legacy tag preserved", tags, err)
+	}
+	// Reserved logical identity is case-insensitive, so the canonical spelling
+	// can remove the legacy mixed-case row once the event is active again.
+	if err := store.DeleteTag(eventID, ReservedCaseDispositionTag); err != nil {
+		t.Fatal(err)
+	}
+	if tags, err := store.GetTags(eventID); err != nil || len(tags) != 0 {
+		t.Fatalf("tags after active clear = %#v err=%v, want legacy tag deleted", tags, err)
+	}
+}
+
+func TestConcurrentReservedTagDeleteAndDismissRemainConsistent(t *testing.T) {
+	dir := t.TempDir()
+	first, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	second, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+
+	for i := 0; i < 20; i++ {
+		eventID := fmt.Sprintf("race-event-%d", i)
+		legacyTag := "CASE:NOT-RELEVANT"
+		if _, err := first.db.Exec(
+			"INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)",
+			eventID, legacyTag, AnnotationCategoryHuman,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		var deleteErr, dismissErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			deleteErr = first.DeleteTag(eventID, ReservedCaseDispositionTag)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, dismissErr = second.DismissCaseEvent(eventID, CaseDispositionReasonNotRelevant, "")
+		}()
+		close(start)
+		wg.Wait()
+		if deleteErr != nil && !errors.Is(deleteErr, ErrReservedCaseDispositionTag) {
+			t.Fatalf("iteration %d DeleteTag() error = %v", i, deleteErr)
+		}
+		if dismissErr != nil {
+			t.Fatalf("iteration %d DismissCaseEvent() error = %v", i, dismissErr)
+		}
+		disposition, err := first.GetCaseDisposition(eventID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if disposition == nil || disposition.Status != CaseDispositionDismissed {
+			t.Fatalf("iteration %d disposition = %#v", i, disposition)
+		}
+		tags, err := first.GetTags(eventID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tags) != 1 || !isReservedCaseDispositionTag(tags[0].Name) {
+			t.Fatalf("iteration %d tags = %#v, want exactly one reserved tag", i, tags)
+		}
+	}
+}
+
+func TestCaseDispositionSchemaUpgradesPreserveMarker(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "annotations.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE case_dispositions (
+			event_id TEXT PRIMARY KEY,
+			status TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			category TEXT NOT NULL DEFAULT 'human',
+			created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		INSERT INTO case_dispositions (event_id, status, reason)
+		VALUES ('legacy-event', 'dismissed', 'not_relevant');
+	`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore(upgrade) error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	disposition, err := store.GetCaseDisposition("legacy-event")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disposition == nil || disposition.Status != CaseDispositionDismissed || disposition.PreserveTagOnRestore {
+		t.Fatalf("upgraded disposition = %#v", disposition)
+	}
+}
+
+func TestImmediateTransactionsSerializeConcurrentWriters(t *testing.T) {
+	dir := t.TempDir()
+	first, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	second, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+
+	tx, err := first.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM case_dispositions").Scan(&count); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	finished := make(chan error, 1)
+	go func() {
+		close(started)
+		finished <- second.AddComment("event-2", "concurrent writer")
+	}()
+	<-started
+	select {
+	case err := <-finished:
+		_ = tx.Rollback()
+		t.Fatalf("concurrent writer was not serialized by an IMMEDIATE transaction: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("concurrent writer failed after lock release: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent writer did not resume after lock release")
+	}
+}
+
+func TestDismissCaseEventValidatesReasons(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if _, err := store.DismissCaseEvent("event-1", "maybe", ""); !errors.Is(err, ErrInvalidCaseDispositionReason) {
+		t.Fatalf("DismissCaseEvent() error = %v, want invalid reason", err)
+	}
+	for _, reason := range []string{
+		CaseDispositionReasonNotRelevant,
+		CaseDispositionReasonIncorrectAIInterpretation,
+		CaseDispositionReasonFalsePositive,
+		CaseDispositionReasonBenignExpected,
+		CaseDispositionReasonDuplicate,
+		CaseDispositionReasonOutOfScope,
+		CaseDispositionReasonOther,
+	} {
+		if _, err := store.DismissCaseEvent("event-"+reason, reason, ""); err != nil {
+			t.Fatalf("DismissCaseEvent(%q) error = %v", reason, err)
+		}
+	}
+}

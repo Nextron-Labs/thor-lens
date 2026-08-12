@@ -176,19 +176,46 @@ export const objectTypeColors: Record<string, string> = {
   process: '#42e925',
   'registry key': '#ffd21f',
   'registry value': '#ff9f1c',
-  'Windows service': '#b82cff',
+  'registry scheduled task': '#ff7a18',
+  'windows service': '#b82cff',
   'scheduled task': '#ff2678',
   'autorun entry': '#ff5bd6',
-  'eventlog entry': '#00b8e6',
-  'AmCache entry': '#74f54b',
+  'eventlog entry': '#7b8cff',
+  'log line': '#8da2b0',
+  'wmi element': '#b88cff',
+  'amcache entry': '#74f54b',
+  'powershell module analysis cache module entry': '#54d6a0',
   'shim cache entry': '#ffbd00',
+  'shim cache': '#f5ca52',
+  'shim database entry': '#e9a83a',
   'shellbag entry': '#ff6b6b',
-  'SRUM Resource Usage Entry': '#df99ff',
+  'srum resource usage entry': '#df99ff',
   'jump list entry': '#80ebff',
   'web page visit': '#00f0c8',
   'web download': '#9cff38',
 };
 
 export function getObjectTypeColor(type: string): string {
-  return objectTypeColors[type] || '#8da2b0';
+  const normalizedType = type.trim().toLowerCase();
+  const exactColor = objectTypeColors[normalizedType];
+  if (exactColor) return exactColor;
+
+  if (normalizedType.includes('process')) return objectTypeColors.process;
+  if (normalizedType.includes('registry value')) return objectTypeColors['registry value'];
+  if (normalizedType.includes('registry')) return objectTypeColors['registry key'];
+  if (normalizedType.includes('service')) return objectTypeColors['windows service'];
+  if (normalizedType.includes('scheduled task')) return objectTypeColors['scheduled task'];
+  if (normalizedType.includes('autorun')) return objectTypeColors['autorun entry'];
+  if (normalizedType.includes('eventlog')) return objectTypeColors['eventlog entry'];
+  if (normalizedType.includes('amcache')) return objectTypeColors['amcache entry'];
+  if (normalizedType.includes('shim cache')) return objectTypeColors['shim cache entry'];
+  if (normalizedType.includes('shellbag')) return objectTypeColors['shellbag entry'];
+  if (normalizedType.includes('jump list')) return objectTypeColors['jump list entry'];
+  if (normalizedType.includes('web download')) return objectTypeColors['web download'];
+  if (normalizedType.includes('web page') || normalizedType.includes('browser')) {
+    return objectTypeColors['web page visit'];
+  }
+  if (normalizedType.includes('file') || normalizedType.includes('mft')) return objectTypeColors.file;
+
+  return '#8da2b0';
 }
