@@ -75,6 +75,9 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 		"steps":                    steps,
 		"stats":                    stats,
 	}
+	if run.Limits != nil {
+		response["limits"] = run.Limits
+	}
 
 	if run.CompletedAt != nil {
 		response["completed_at"] = run.CompletedAt

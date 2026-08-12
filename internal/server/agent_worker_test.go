@@ -233,6 +233,28 @@ func TestScenarioTraversalLimitsAreForwarded(t *testing.T) {
 	}
 }
 
+func TestEffectiveRunLimitsCaptureScenarioAndRequestOverrides(t *testing.T) {
+	sc := &scenario.Scenario{Limits: &scenario.ScenarioLimits{
+		MaxRuntime:      "60m",
+		MaxLLMCalls:     300,
+		MaxTotalActions: 90,
+		MaxSteps:        360,
+		MaxDepth:        5,
+	}}
+
+	limits := effectiveRunLimits(sc, 42)
+	if limits.MaxRuntimeSeconds != 3600 || limits.MaxLLMCalls != 300 ||
+		limits.MaxActions != 42 || limits.MaxSteps != 360 || limits.MaxDepth != 5 {
+		t.Fatalf("effective limits = %#v", limits)
+	}
+
+	defaults := effectiveRunLimits(&scenario.Scenario{}, 0)
+	if defaults.MaxRuntimeSeconds != 1800 || defaults.MaxLLMCalls != 100 ||
+		defaults.MaxActions != 500 || defaults.MaxSteps != 1000 || defaults.MaxDepth != 4 {
+		t.Fatalf("default limits = %#v", defaults)
+	}
+}
+
 func TestAgentWorkerPersistsEffectiveLLMMetadata(t *testing.T) {
 	store, err := status.NewStatusStore(t.TempDir())
 	if err != nil {

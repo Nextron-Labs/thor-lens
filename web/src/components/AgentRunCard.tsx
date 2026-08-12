@@ -49,6 +49,41 @@ interface AgentRunCardProps {
 
 const PERSISTED_TRACE_ENTRY_LIMIT = 200;
 
+function formatBudgetDuration(seconds: number): string {
+  if (seconds > 0 && seconds < 60) return '<1m';
+  const wholeMinutes = Math.floor(Math.max(0, seconds) / 60);
+  return `${wholeMinutes}m`;
+}
+
+function getBudgetColor(used: number, limit: number): string | undefined {
+  if (limit <= 0) return undefined;
+  const ratio = used / limit;
+  if (ratio >= 1) return 'forensicRed.5';
+  if (ratio >= 0.8) return 'orange.5';
+  return undefined;
+}
+
+function BudgetCounter({
+  label,
+  value,
+  used,
+  limit,
+  warn = true,
+}: {
+  label: string;
+  value: string;
+  used: number;
+  limit: number;
+  warn?: boolean;
+}) {
+  return (
+    <Box>
+      <Text size="sm" c="dimmed">{label}</Text>
+      <Text size="sm" fw={600} c={warn ? getBudgetColor(used, limit) : undefined}>{value}</Text>
+    </Box>
+  );
+}
+
 function getStatusColor(status: AgentRun['status']): string {
   switch (status) {
     case 'running':
@@ -122,13 +157,23 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const [thinkingTruncated, setThinkingTruncated] = useState(false);
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
+  const [clockNow, setClockNow] = useState(() => Date.now());
 
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
+  const isActive = isRunning || run.status === 'pending';
+  const hasLimits = Boolean(run.limits);
   const totalSteps = run.steps?.length || 0;
   const completedSteps = run.steps?.filter((s) => s.status === 'completed').length || 0;
   const currentStep = run.steps?.find((s) => s.status === 'running');
   const stepProgress = totalSteps > 0 ? (completedSteps / totalSteps) * 100 : 0;
+
+  useEffect(() => {
+    setClockNow(Date.now());
+    if (!isActive || !hasLimits) return;
+    const interval = setInterval(() => setClockNow(Date.now()), 60_000);
+    return () => clearInterval(interval);
+  }, [hasLimits, isActive, run.run_id]);
 
   // Poll for thinking log and progress when running
   useEffect(() => {
@@ -310,6 +355,15 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
       : 0,
   } : null;
 
+  const startedAt = new Date(run.started_at).getTime();
+  const finishedAt = run.completed_at ? new Date(run.completed_at).getTime() : clockNow;
+  const elapsedSeconds = Number.isFinite(startedAt) && Number.isFinite(finishedAt)
+    ? Math.max(0, Math.floor((finishedAt - startedAt) / 1000))
+    : 0;
+  const actionCount = (run.stats?.tags_applied || 0)
+    + (run.stats?.comments_added || 0)
+    + (run.stats?.bookmarks_set || 0);
+
   return (
     <Card
       p="md"
@@ -437,20 +491,66 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
           </Group>
         </Group>
 
+        {/* Effective per-run budgets captured when the worker started. */}
+        {run.limits && (
+          <Box
+            px="xs"
+            py={6}
+            style={{
+              background: 'var(--mantine-color-dark-6)',
+              borderRadius: 'var(--mantine-radius-sm)',
+            }}
+          >
+            <Group gap="lg" wrap="wrap">
+              <BudgetCounter
+                label="Runtime"
+                value={`${formatBudgetDuration(elapsedSeconds)} / ${formatBudgetDuration(run.limits.max_runtime_seconds)}`}
+                used={elapsedSeconds}
+                limit={run.limits.max_runtime_seconds}
+              />
+              <BudgetCounter
+                label="LLM calls"
+                value={`${run.stats?.llm_calls || 0} / ${run.limits.max_llm_calls}`}
+                used={run.stats?.llm_calls || 0}
+                limit={run.limits.max_llm_calls}
+              />
+              <BudgetCounter
+                label="Actions"
+                value={`${actionCount} / ${run.limits.max_actions}`}
+                used={actionCount}
+                limit={run.limits.max_actions}
+              />
+              <BudgetCounter
+                label="Steps"
+                value={`${run.stats?.steps_taken || 0} / ${run.limits.max_steps}`}
+                used={run.stats?.steps_taken || 0}
+                limit={run.limits.max_steps}
+              />
+              <BudgetCounter
+                label="Depth"
+                value={`${run.stats?.max_depth_reached || 0} / ${run.limits.max_depth}`}
+                used={run.stats?.max_depth_reached || 0}
+                limit={run.limits.max_depth}
+                warn={false}
+              />
+            </Group>
+          </Box>
+        )}
+
         {/* Todo Progress (for running agents with engine) */}
         {isRunning && todoProgress && todoProgress.total > 0 && (
           <Box>
             <Group justify="space-between" mb={4}>
-              <Text size="xs" c="dimmed">
+              <Text size="sm" c="dimmed">
                 {todoProgress.current ? `Current: ${todoProgress.current.slice(0, 50)}...` : 'Processing...'}
               </Text>
-              <Text size="xs" c="dimmed">
+              <Text size="sm" c="dimmed">
                 {todoProgress.processed}/{todoProgress.total} todos
                 {todoProgress.skipped > 0 && ` (${todoProgress.skipped} skipped)`}
                 {todoProgress.failed > 0 && ` (${todoProgress.failed} failed)`}
               </Text>
             </Group>
-            <Progress.Root size="sm">
+            <Progress.Root size="xl">
               <Progress.Section value={(todoProgress.processed / todoProgress.total) * 100} color="forensicBlue">
                 <Progress.Label>Processed</Progress.Label>
               </Progress.Section>
@@ -468,14 +568,14 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
         {isRunning && !todoProgress && totalSteps > 0 && (
           <Box>
             <Group justify="space-between" mb={4}>
-              <Text size="xs" c="dimmed">
+              <Text size="sm" c="dimmed">
                 {currentStep ? `Step ${currentStep.step_index + 1}: ${currentStep.step_name}` : 'Starting...'}
               </Text>
-              <Text size="xs" c="dimmed">
+              <Text size="sm" c="dimmed">
                 {completedSteps} / {totalSteps}
               </Text>
             </Group>
-            <Progress value={stepProgress} size="sm" color={statusColor} />
+            <Progress value={stepProgress} size="xl" color={statusColor} />
           </Box>
         )}
 
@@ -485,9 +585,9 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
             <Button
               variant="subtle"
               color="gray"
-              size="xs"
-              leftSection={<IconBrain size={14} />}
-              rightSection={thinkingExpanded ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
+              size="sm"
+              leftSection={<IconBrain size={16} />}
+              rightSection={thinkingExpanded ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
               onClick={() => setThinkingExpanded(!thinkingExpanded)}
               fullWidth
               justify="space-between"
@@ -526,30 +626,30 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
         {run.stats && (
           <Group gap="md">
             <Box>
-              <Text size="xs" c="dimmed">Events</Text>
+              <Text size="sm" c="dimmed">Events</Text>
               <Text size="sm" fw={600}>{run.stats.events_analyzed}</Text>
             </Box>
             <Box>
-              <Text size="xs" c="dimmed">Tags</Text>
+              <Text size="sm" c="dimmed">Tags</Text>
               <Text size="sm" fw={600}>{run.stats.tags_applied}</Text>
             </Box>
             <Box>
-              <Text size="xs" c="dimmed">Comments</Text>
+              <Text size="sm" c="dimmed">Comments</Text>
               <Text size="sm" fw={600}>{run.stats.comments_added}</Text>
             </Box>
             <Box>
-              <Text size="xs" c="dimmed">Bookmarks</Text>
+              <Text size="sm" c="dimmed">Bookmarks</Text>
               <Text size="sm" fw={600}>{run.stats.bookmarks_set}</Text>
             </Box>
             {run.stats.llm_calls > 0 && (
               <Box>
-                <Text size="xs" c="dimmed">LLM Calls</Text>
+                <Text size="sm" c="dimmed">LLM Calls</Text>
                 <Text size="sm" fw={600}>{run.stats.llm_calls}</Text>
               </Box>
             )}
             {run.stats.http_requests !== undefined && run.stats.http_requests > 0 && (
               <Box>
-                <Text size="xs" c="dimmed">HTTP Requests</Text>
+                <Text size="sm" c="dimmed">HTTP Requests</Text>
                 <Text size="sm" fw={600}>{run.stats.http_requests}</Text>
               </Box>
             )}
@@ -558,14 +658,14 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
                 label={`${(run.stats.input_tokens || 0).toLocaleString()} input · ${(run.stats.output_tokens || 0).toLocaleString()} output`}
               >
                 <Box>
-                  <Text size="xs" c="dimmed">Tokens</Text>
+                  <Text size="sm" c="dimmed">Tokens</Text>
                   <Text size="sm" fw={600}>{run.stats.total_tokens.toLocaleString()}</Text>
                 </Box>
               </Tooltip>
             )}
             {run.stats.mcp_calls !== undefined && run.stats.mcp_calls > 0 && (
               <Box>
-                <Text size="xs" c="dimmed">MCP Calls</Text>
+                <Text size="sm" c="dimmed">MCP Calls</Text>
                 <Text size="sm" fw={600}>{run.stats.mcp_calls}</Text>
               </Box>
             )}
@@ -573,16 +673,16 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
               (run.stats.todos_skipped || 0) > 0 ||
               (run.stats.todos_failed || 0) > 0) && (
               <Box>
-                <Text size="xs" c="dimmed">Todos</Text>
+                <Text size="sm" c="dimmed">Todos</Text>
                 <Text size="sm" fw={600}>
                   {run.stats.todos_processed || 0} processed
                   {run.stats.todos_skipped !== undefined && run.stats.todos_skipped > 0 && (
-                    <Text component="span" size="xs" c="dimmed" ml={4}>
+                    <Text component="span" size="sm" c="dimmed" ml={4}>
                       ({run.stats.todos_skipped} skipped)
                     </Text>
                   )}
                   {run.stats.todos_failed !== undefined && run.stats.todos_failed > 0 && (
-                    <Text component="span" size="xs" c="red.5" ml={4}>
+                    <Text component="span" size="sm" c="red.5" ml={4}>
                       ({run.stats.todos_failed} failed)
                     </Text>
                   )}

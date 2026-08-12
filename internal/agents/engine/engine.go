@@ -573,6 +573,7 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 			return err
 		}
 		e.stepsTaken++
+		e.state.RecordStep(todo.Depth)
 
 		// Process the todo
 		if err := e.processTodo(ctx, todo); err != nil {
