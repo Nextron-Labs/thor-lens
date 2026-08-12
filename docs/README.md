@@ -2,6 +2,8 @@
 
 These documents describe the current THOR Lens v0.4 behavior.
 
+- [Product vision](product-vision.md): the investigative value of the complete
+  audit timeline, score-guided triage, and high- and low-score AI review
 - [MCP server](MCP.md): transports, tools, resources, and client setup
 - [Timeline interface](timeline-ui.md): filters, histogram controls, and event
   details
