@@ -144,7 +144,11 @@ type AnnotationsStore struct {
 // NewAnnotationsStore opens or creates the annotations SQLite database
 func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 	dbPath := filepath.Join(caseDir, "annotations.sqlite")
-	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
+	// Disposition changes read current state before atomically writing the
+	// decision, mirror tag, and audit comment. IMMEDIATE transactions acquire
+	// the write reservation up front, preventing WAL read snapshots from later
+	// failing to upgrade with SQLITE_BUSY_SNAPSHOT under concurrent writers.
+	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +304,10 @@ func (s *AnnotationsStore) migrate() error {
 		CREATE INDEX IF NOT EXISTS idx_comments_category ON comments(category);
 		CREATE INDEX IF NOT EXISTS idx_bookmarks_category ON bookmarks(category);
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migrateCaseDispositions()
 }
 
 // migrateTagPrimaryKey allows the same tag text to coexist as a human and an
@@ -791,6 +798,9 @@ func (s *AnnotationsStore) GetTagNames(eventID string) ([]string, error) {
 
 // AddTag adds a tag to an event with optional category
 func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
+	if isReservedCaseDispositionTag(tag) {
+		return ErrReservedCaseDispositionTag
+	}
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
 		return err
@@ -807,6 +817,9 @@ func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
 // scenario attribution. The existing AddTag method remains unchanged for
 // human and legacy callers.
 func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance AnnotationProvenance) error {
+	if isReservedCaseDispositionTag(tag) {
+		return ErrReservedCaseDispositionTag
+	}
 	if err := validateAgentProvenance(provenance); err != nil {
 		return err
 	}
@@ -954,6 +967,9 @@ func normalizeAgentAnnotationBundleTags(tags []string) ([]string, error) {
 		if tag == "" {
 			return nil, fmt.Errorf("agent annotation bundle tags must not contain empty values")
 		}
+		if isReservedCaseDispositionTag(tag) {
+			return nil, ErrReservedCaseDispositionTag
+		}
 		if _, duplicate := seen[tag]; duplicate {
 			continue
 		}
@@ -979,11 +995,50 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(
-		"DELETE FROM tags WHERE event_id = ? AND tag = ? AND category = ?",
-		eventID, tag, category,
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	reserved := isReservedCaseDispositionTag(tag)
+	result, err := tx.Exec(`
+		DELETE FROM tags
+		WHERE event_id = ? AND category = ?
+		  AND (
+			(? = 1 AND tag = ? COLLATE NOCASE)
+			OR (? = 0 AND tag = ?)
+		  )
+		  AND NOT (
+			? = 1 AND EXISTS (
+				SELECT 1 FROM case_dispositions d
+				WHERE d.event_id = tags.event_id AND d.status = ?
+			)
+		  )`,
+		eventID, category,
+		reserved, tag, reserved, tag,
+		reserved, CaseDispositionDismissed,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if reserved && rowsAffected == 0 {
+		var dismissed bool
+		if err := tx.QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM case_dispositions WHERE event_id = ? AND status = ?
+			)`, eventID, CaseDispositionDismissed,
+		).Scan(&dismissed); err != nil {
+			return err
+		}
+		if dismissed {
+			return ErrReservedCaseDispositionTag
+		}
+	}
+	return tx.Commit()
 }
 
 // GetAllTagsWithCounts returns all unique tags with their usage counts
@@ -1008,7 +1063,16 @@ func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
 
 // DeleteAllTags removes all tags for all events
 func (s *AnnotationsStore) DeleteAllTags() error {
-	_, err := s.db.Exec("DELETE FROM tags")
+	_, err := s.db.Exec(`
+		DELETE FROM tags
+		WHERE tag <> ? COLLATE NOCASE
+		   OR NOT EXISTS (
+			SELECT 1 FROM case_dispositions d
+			WHERE d.event_id = tags.event_id AND d.status = ?
+		   )`,
+		ReservedCaseDispositionTag,
+		CaseDispositionDismissed,
+	)
 	return err
 }
 
@@ -1018,7 +1082,20 @@ func (s *AnnotationsStore) DeleteAllTagsWithCategory(category string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec("DELETE FROM tags WHERE category = ?", category)
+	_, err = s.db.Exec(`
+		DELETE FROM tags
+		WHERE category = ?
+		  AND (
+			tag <> ? COLLATE NOCASE
+			OR NOT EXISTS (
+				SELECT 1 FROM case_dispositions d
+				WHERE d.event_id = tags.event_id AND d.status = ?
+			)
+		  )`,
+		category,
+		ReservedCaseDispositionTag,
+		CaseDispositionDismissed,
+	)
 	return err
 }
 

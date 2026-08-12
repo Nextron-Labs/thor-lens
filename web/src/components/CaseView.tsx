@@ -8,26 +8,45 @@ import {
   Group,
   Loader,
   Menu,
+  Modal,
   ScrollArea,
   SegmentedControl,
   Stack,
   Text,
+  Textarea,
   Tooltip,
   UnstyledButton,
 } from '@mantine/core';
 import {
   IconAlertCircle,
   IconArrowDown,
+  IconBox,
+  IconBraces,
+  IconBrowser,
   IconChevronDown,
+  IconClock,
+  IconDatabase,
   IconDownload,
+  IconEyeOff,
+  IconFile,
+  IconFileText,
   IconFileTypeCsv,
   IconFileTypeHtml,
+  IconInfoCircle,
+  IconKey,
+  IconListDetails,
   IconMessageCircle,
   IconRefresh,
+  IconRestore,
   IconRobot,
+  IconServer,
+  IconSettingsAutomation,
   IconStarFilled,
   IconTag,
+  IconTerminal2,
   IconUser,
+  IconUserScan,
+  IconWorldDownload,
 } from '@tabler/icons-react';
 import * as api from '../api/client';
 import type {
@@ -35,6 +54,7 @@ import type {
   BookmarkAnnotation,
   CaseAnnotationType,
   CaseEvent,
+  CaseDispositionReason,
   Comment,
   EventDetail,
   EventSummary,
@@ -42,11 +62,13 @@ import type {
 } from '../api/types';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
-import { getEventTimeState } from '../utils/eventTime';
+import { formatEventTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
+import './CaseView.css';
 
 type CaseTypeFilter = 'all' | CaseAnnotationType;
+type CaseDispositionView = 'active' | 'dismissed';
 
 interface CaseViewProps {
   selectedEventId: string | null;
@@ -58,6 +80,19 @@ interface CaseViewProps {
 const PAGE_SIZE = 50;
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
+const DISPOSITION_REASONS: Array<{ value: CaseDispositionReason; label: string }> = [
+  { value: 'not_relevant', label: 'Not relevant' },
+  { value: 'incorrect_ai_interpretation', label: 'Incorrect AI interpretation' },
+  { value: 'false_positive', label: 'False positive' },
+  { value: 'benign_expected', label: 'Benign / expected' },
+  { value: 'duplicate', label: 'Duplicate' },
+  { value: 'out_of_scope', label: 'Out of scope' },
+  { value: 'other', label: 'Other' },
+];
+
+function dispositionReasonLabel(reason: CaseDispositionReason | undefined): string {
+  return DISPOSITION_REASONS.find((item) => item.value === reason)?.label || 'Dismissed';
+}
 
 function formatDayKey(event: CaseEvent): string {
   if (getEventTimeState(event) !== 'timed') return 'untimed';
@@ -104,6 +139,50 @@ function categoryLabel(category: AnnotationCategory): string {
   return category === 'agent' ? 'AI Worker' : 'Analyst';
 }
 
+function getObjectTypeIcon(objectType: string) {
+  const type = objectType.trim().toLowerCase();
+  if (type.includes('process')) return IconTerminal2;
+  if (type.includes('registry value')) return IconDatabase;
+  if (type.includes('registry')) return IconKey;
+  if (type.includes('scheduled task') || type.includes('autorun')) return IconSettingsAutomation;
+  if (type.includes('service')) return IconServer;
+  if (type.includes('eventlog') || type === 'log line') return IconFileText;
+  if (type.includes('web download')) return IconWorldDownload;
+  if (type.includes('web page') || type.includes('browser')) return IconBrowser;
+  if (type.includes('file') || type.includes('mft')) return IconFile;
+  if (type.includes('wmi')) return IconBraces;
+  if (type.includes('user')) return IconUserScan;
+  if (type.includes('cache') || type.includes('jump list') || type.includes('shellbag')) {
+    return IconListDetails;
+  }
+  if (type.includes('time') || type.includes('task')) return IconClock;
+  return IconBox;
+}
+
+function ObjectTypeIdentity({ objectType }: { objectType: string }) {
+  const color = getObjectTypeColor(objectType);
+  const TypeIcon = getObjectTypeIcon(objectType);
+  return (
+    <Box
+      aria-hidden="true"
+      style={{
+        width: 34,
+        height: 34,
+        flexShrink: 0,
+        display: 'grid',
+        placeItems: 'center',
+        color,
+        border: `1px solid color-mix(in srgb, ${color} 72%, transparent)`,
+        borderRadius: 'var(--mantine-radius-sm)',
+        background: `color-mix(in srgb, ${color} 12%, var(--mantine-color-dark-8))`,
+        boxShadow: `inset 0 0 12px color-mix(in srgb, ${color} 8%, transparent)`,
+      }}
+    >
+      <TypeIcon size={18} stroke={1.8} />
+    </Box>
+  );
+}
+
 function visibleTags(
   event: CaseEvent,
   typeFilter: CaseTypeFilter,
@@ -146,12 +225,8 @@ function visibleBookmarks(
 
 function CommentBlock({
   comment,
-  currentEventId,
-  onSelectEvent,
 }: {
   comment: Comment;
-  currentEventId: string;
-  onSelectEvent: (event: EventDetail) => void;
 }) {
   const isAgent = comment.category === 'agent';
   const color = categoryColor(comment.category);
@@ -172,16 +247,83 @@ function CommentBlock({
           {categoryLabel(comment.category)}
         </Text>
       </Group>
-      <Text size="sm" c="gray.1" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+      <Text
+        className="case-event-comment-text"
+        size="sm"
+        c="gray.1"
+        style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+      >
         {getCommentDisplayText(comment)}
       </Text>
-      {isAgent ? (
+    </Box>
+  );
+}
+
+function snapshotValue(value: string | undefined): string {
+  return value?.trim() || '—';
+}
+
+function EventSnapshot({
+  event,
+  comments,
+  onSelectRelatedEvent,
+}: {
+  event: CaseEvent;
+  comments: Comment[];
+  onSelectRelatedEvent: (event: EventDetail) => void;
+}) {
+  const objectTypeColor = getObjectTypeColor(event.object_type);
+  const fields = [
+    { label: 'Type', value: snapshotValue(event.object_type), color: objectTypeColor },
+    { label: 'Time', value: formatEventTime(event, true) },
+    { label: 'Time kind', value: snapshotValue(event.time_kind) },
+    { label: 'Entity', value: snapshotValue(event.entity) },
+    { label: 'Object ID', value: snapshotValue(event.object_id), wide: true },
+  ];
+  const evidenceComments = comments.filter(
+    (comment) => comment.category === 'agent' && comment.provenance,
+  );
+
+  return (
+    <Box className="case-event-snapshot">
+      <Group gap={6} mb="xs">
+        <IconInfoCircle size={14} color="var(--mantine-color-forensicBlue-4)" />
+        <Text size="xs" fw={750} tt="uppercase" c="gray.3" style={{ letterSpacing: '0.06em' }}>
+          Event snapshot
+        </Text>
+      </Group>
+
+      <Box component="dl" className="case-event-snapshot-grid">
+        {fields.map((field) => (
+          <Box
+            component="div"
+            key={field.label}
+            className={`case-event-snapshot-field${field.wide ? ' case-event-snapshot-field--wide' : ''}`}
+          >
+            <Text component="dt" size="xs" fw={800} tt="uppercase" c="forensicBlue.3">
+              {field.label}
+            </Text>
+            <Text
+              component="dd"
+              size="xs"
+              ff="monospace"
+              title={field.value}
+              style={{ color: field.color || 'var(--mantine-color-forensicGreen-3)' }}
+            >
+              {field.value}
+            </Text>
+          </Box>
+        ))}
+      </Box>
+
+      {evidenceComments.map((comment) => (
         <EvidenceDisclosure
+          key={comment.id}
           provenance={comment.provenance}
-          currentEventId={currentEventId}
-          onSelectEvent={onSelectEvent}
+          currentEventId={event.event_id}
+          onSelectEvent={onSelectRelatedEvent}
         />
-      ) : null}
+      ))}
     </Box>
   );
 }
@@ -189,36 +331,40 @@ function CommentBlock({
 function CaseEventCard({
   event,
   selected,
+  actionBusy,
+  actionDisabled,
   typeFilter,
   categories,
   onSelect,
   onSelectRelatedEvent,
+  onDismiss,
+  onRequestOtherReason,
+  onRestore,
   onOpenContextMenu,
 }: {
   event: CaseEvent;
   selected: boolean;
+  actionBusy: boolean;
+  actionDisabled: boolean;
   typeFilter: CaseTypeFilter;
   categories: AnnotationCategory[];
   onSelect: () => void;
   onSelectRelatedEvent: (event: EventDetail) => void;
+  onDismiss: (reason: CaseDispositionReason) => void;
+  onRequestOtherReason: () => void;
+  onRestore: () => void;
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
   const comments = visibleComments(event, typeFilter, categories);
   const tags = visibleTags(event, typeFilter, categories);
   const bookmarks = visibleBookmarks(event, typeFilter, categories);
-  const visibleCategories = new Set<AnnotationCategory>([
-    ...comments.map((comment) => comment.category),
-    ...tags.map((tag) => tag.category),
-    ...bookmarks.map((bookmark) => bookmark.category),
-  ]);
-  const accent = visibleCategories.size > 1
-    ? 'linear-gradient(180deg, var(--mantine-color-forensicGreen-5) 0 50%, var(--mantine-color-forensicBlue-5) 50% 100%)'
-    : visibleCategories.has('agent')
-      ? 'var(--mantine-color-forensicBlue-5)'
-      : 'var(--mantine-color-forensicGreen-5)';
+  const objectTypeColor = getObjectTypeColor(event.object_type);
+  const eventTitle = event.title || event.entity || 'Untitled event';
+  const isDismissed = event.case_disposition?.disposition === 'dismissed';
 
   return (
     <Box
+      className={`case-event-card${isDismissed ? ' case-event-card--dismissed' : ''}`}
       onContextMenu={(contextMenuEvent) => {
         if (!onOpenContextMenu) return;
         contextMenuEvent.preventDefault();
@@ -227,53 +373,58 @@ function CaseEventCard({
       style={{
         position: 'relative',
         overflow: 'hidden',
-        border: selected
-          ? '1px solid var(--mantine-color-forensicBlue-4)'
-          : '1px solid var(--mantine-color-dark-5)',
+        border: `1px solid ${selected ? objectTypeColor : 'var(--mantine-color-dark-5)'}`,
+        borderLeft: `4px solid ${objectTypeColor}`,
         borderRadius: 'var(--mantine-radius-sm)',
         background: selected
-          ? 'color-mix(in srgb, var(--mantine-color-forensicBlue-9) 22%, var(--mantine-color-dark-7))'
+          ? `color-mix(in srgb, ${objectTypeColor} 9%, var(--mantine-color-dark-7))`
           : 'var(--mantine-color-dark-7)',
-        boxShadow: selected ? '0 0 18px rgba(18, 205, 244, 0.12)' : undefined,
+        boxShadow: selected ? `0 0 20px color-mix(in srgb, ${objectTypeColor} 16%, transparent)` : undefined,
         contentVisibility: 'auto',
         containIntrinsicSize: '0 180px',
       }}
     >
-      <Box
-        aria-hidden="true"
-        style={{ position: 'absolute', inset: '0 auto 0 0', width: 3, background: accent }}
-      />
-
-      <UnstyledButton
-        onClick={onSelect}
-        aria-label={`Open case event ${event.title || event.entity || 'Untitled event'}`}
-        aria-pressed={selected}
-        style={{ display: 'block', width: '100%', color: 'inherit', textAlign: 'left' }}
+      <Group
+        justify="space-between"
+        wrap="nowrap"
+        px="md"
+        py="sm"
+        style={{
+          borderBottom: '1px solid var(--mantine-color-dark-5)',
+          background: `color-mix(in srgb, ${objectTypeColor} 5%, transparent)`,
+        }}
       >
-        <Group
-          justify="space-between"
-          wrap="nowrap"
-          px="md"
-          py="xs"
-          style={{ borderBottom: '1px solid var(--mantine-color-dark-5)', cursor: 'pointer' }}
+        <UnstyledButton
+          onClick={onSelect}
+          aria-label={`Open case event ${eventTitle}`}
+          aria-pressed={selected}
+          style={{ display: 'block', flex: 1, minWidth: 0, color: 'inherit', textAlign: 'left' }}
         >
-          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
-            {event.score > 0 && (
-              <Badge size="sm" variant="filled" color={scoreColor(event.score)}>
-                {Math.round(event.score)}
-              </Badge>
-            )}
-            <Badge
-              size="xs"
-              variant="outline"
-              style={{ color: getObjectTypeColor(event.object_type), flexShrink: 0 }}
-            >
-              {event.object_type}
-            </Badge>
-            <Text size="sm" fw={650} truncate>
-              {event.title || event.entity || 'Untitled event'}
-            </Text>
+          <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+            <ObjectTypeIdentity objectType={event.object_type} />
+            <Stack gap={1} style={{ minWidth: 0 }}>
+              <Text
+                size="xs"
+                fw={800}
+                tt="uppercase"
+                truncate
+                title={event.object_type}
+                style={{ color: objectTypeColor, letterSpacing: '0.08em', lineHeight: 1.15 }}
+              >
+                {event.object_type}
+              </Text>
+              <Text size="sm" fw={700} truncate title={eventTitle}>
+                {eventTitle}
+              </Text>
+            </Stack>
           </Group>
+        </UnstyledButton>
+        <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+          {event.score > 0 && (
+            <Badge size="sm" variant="filled" color={scoreColor(event.score)}>
+              {Math.round(event.score)}
+            </Badge>
+          )}
           {bookmarks.length > 0 && (
             <Tooltip label={`${bookmarks.length} visible bookmark${bookmarks.length === 1 ? '' : 's'}`}>
               <IconStarFilled
@@ -283,45 +434,117 @@ function CaseEventCard({
               />
             </Tooltip>
           )}
+          {isDismissed ? (
+              <Tooltip label="Restore to case">
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  color="gray"
+                  leftSection={actionBusy ? <Loader size={12} /> : <IconRestore size={14} />}
+                  aria-label={`Restore ${eventTitle} to case`}
+                  disabled={actionDisabled}
+                  onClick={onRestore}
+                >
+                  Restore
+                </Button>
+              </Tooltip>
+            ) : (
+              <Menu shadow="md" width={245} position="bottom-end">
+                <Menu.Target>
+                  <Tooltip label="Remove from case">
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="gray"
+                      px={7}
+                      aria-label={`Remove ${eventTitle} from case`}
+                      disabled={actionDisabled}
+                    >
+                      {actionBusy ? <Loader size={13} /> : <IconEyeOff size={16} />}
+                    </Button>
+                  </Tooltip>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Label>Remove from case as…</Menu.Label>
+                  {DISPOSITION_REASONS.map((reason) => (
+                    <Menu.Item
+                      key={reason.value}
+                      leftSection={<IconEyeOff size={14} />}
+                      onClick={() => reason.value === 'other'
+                        ? onRequestOtherReason()
+                        : onDismiss(reason.value)}
+                    >
+                      {reason.label}
+                    </Menu.Item>
+                  ))}
+                </Menu.Dropdown>
+              </Menu>
+          )}
         </Group>
-      </UnstyledButton>
+      </Group>
 
-      <Stack gap="xs" p="sm" onClick={onSelect} style={{ cursor: 'pointer' }}>
-        {comments.map((comment) => (
-          <CommentBlock
-            key={comment.id}
-            comment={comment}
-            currentEventId={event.event_id}
-            onSelectEvent={onSelectRelatedEvent}
-          />
-        ))}
-
-        {tags.length > 0 && (
-          <Group gap={6}>
-            <IconTag size={14} color="var(--mantine-color-dark-2)" />
-            {tags.map((tag, index) => (
-              <Badge
-                key={`${tag.category}:${tag.name}:${index}`}
-                size="sm"
-                variant="light"
-                color={categoryColor(tag.category)}
-                leftSection={tag.category === 'agent' ? <IconRobot size={10} /> : <IconUser size={10} />}
-              >
-                {tag.name}
-              </Badge>
-            ))}
-          </Group>
-        )}
-
-        {bookmarks.map((bookmark, index) => (
-          <Group key={`${bookmark.category}:${index}`} gap={7}>
-            <IconStarFilled size={14} color="var(--mantine-color-forensicYellow-4)" />
-            <Text size="xs" c={`${categoryColor(bookmark.category)}.3`} fw={600}>
-              {bookmark.label || `Bookmarked by ${categoryLabel(bookmark.category)}`}
+      {isDismissed && (
+        <Group className="case-event-disposition" gap="xs" wrap="nowrap">
+          <IconEyeOff size={15} />
+          <Text size="xs" fw={700}>
+            Removed from case · {dispositionReasonLabel(event.case_disposition?.reason)}
+          </Text>
+          {event.case_disposition?.note && (
+            <Text size="xs" c="dimmed" truncate title={event.case_disposition.note}>
+              {event.case_disposition.note}
             </Text>
-          </Group>
-        ))}
-      </Stack>
+          )}
+        </Group>
+      )}
+
+      {comments.length > 0 ? (
+        <Box className="case-event-content">
+          <Stack className="case-event-narrative" gap="xs">
+            {comments.map((comment) => (
+              <CommentBlock key={comment.id} comment={comment} />
+            ))}
+          </Stack>
+
+          <EventSnapshot
+            event={event}
+            comments={comments}
+            onSelectRelatedEvent={onSelectRelatedEvent}
+          />
+        </Box>
+      ) : null}
+
+      {(tags.length > 0 || bookmarks.length > 0) && (
+        <Stack
+          className={`case-event-annotations${comments.length === 0 ? ' case-event-annotations--compact' : ''}`}
+          gap="xs"
+        >
+          {tags.length > 0 && (
+            <Group gap={6}>
+              <IconTag size={14} color="var(--mantine-color-dark-2)" />
+              {tags.map((tag, index) => (
+                <Badge
+                  key={`${tag.category}:${tag.name}:${index}`}
+                  size="sm"
+                  variant="light"
+                  color={categoryColor(tag.category)}
+                  leftSection={tag.category === 'agent' ? <IconRobot size={10} /> : <IconUser size={10} />}
+                >
+                  {tag.name}
+                </Badge>
+              ))}
+            </Group>
+          )}
+
+          {bookmarks.map((bookmark, index) => (
+            <Group key={`${bookmark.category}:${index}`} gap={7}>
+              <IconStarFilled size={14} color="var(--mantine-color-forensicYellow-4)" />
+              <Text size="xs" c={`${categoryColor(bookmark.category)}.3`} fw={600}>
+                {bookmark.label || `Bookmarked by ${categoryLabel(bookmark.category)}`}
+              </Text>
+            </Group>
+          ))}
+        </Stack>
+      )}
     </Box>
   );
 }
@@ -333,24 +556,36 @@ export function CaseView({
   onOpenContextMenu,
 }: CaseViewProps) {
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
+  const [dispositionView, setDispositionView] = useState<CaseDispositionView>('active');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);
   const [events, setEvents] = useState<CaseEvent[]>([]);
   const [total, setTotal] = useState(0);
+  const [dismissedTotal, setDismissedTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionEventId, setActionEventId] = useState<string | null>(null);
+  const [undoDismissal, setUndoDismissal] = useState<{ eventId: string; title: string } | null>(null);
+  const [otherReasonEvent, setOtherReasonEvent] = useState<CaseEvent | null>(null);
+  const [otherReasonNote, setOtherReasonNote] = useState('');
   const [retryVersion, setRetryVersion] = useState(0);
   const viewportRef = useRef<HTMLDivElement>(null);
   const requestIdRef = useRef(0);
   const pageAbortRef = useRef<AbortController | null>(null);
   const loadingMoreRef = useRef(false);
+  const actionEventIdRef = useRef<string | null>(null);
+  const displayedDatasetKeyRef = useRef<string | null>(null);
 
   const queryTypes = useMemo(
     () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
     [typeFilter],
   );
-  const filterKey = `${queryTypes.join(',')}|${categories.join(',')}|${refreshVersion}|${retryVersion}`;
+  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${dispositionView}`;
+  const datasetKeyRef = useRef(datasetKey);
+  datasetKeyRef.current = datasetKey;
+  const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
 
   useEffect(() => {
     const requestId = requestIdRef.current + 1;
@@ -359,12 +594,21 @@ export function CaseView({
     loadingMoreRef.current = false;
     setLoadingMore(false);
 
+    if (displayedDatasetKeyRef.current !== datasetKey) {
+      displayedDatasetKeyRef.current = null;
+      setEvents([]);
+      setTotal(0);
+      setHasMore(false);
+    }
+
     if (categories.length === 0) {
       setEvents([]);
       setTotal(0);
       setHasMore(false);
+      setDismissedTotal(0);
       setError(null);
       setLoading(false);
+      displayedDatasetKeyRef.current = datasetKey;
       return;
     }
 
@@ -375,13 +619,16 @@ export function CaseView({
     api.getCaseEvents({
       types: queryTypes,
       categories,
+      disposition: dispositionView,
       limit: PAGE_SIZE,
       offset: 0,
     }, controller.signal).then((data) => {
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
       setEvents(data.events || []);
       setTotal(data.total || 0);
+      setDismissedTotal(data.dismissed_total || 0);
       setHasMore(data.has_more);
+      displayedDatasetKeyRef.current = datasetKey;
     }).catch((loadError: unknown) => {
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
       // Keep the last successful filter result visible while offering a retry.
@@ -409,6 +656,7 @@ export function CaseView({
       const data = await api.getCaseEvents({
         types: queryTypes,
         categories,
+        disposition: dispositionView,
         limit: PAGE_SIZE,
         offset: events.length,
       }, controller.signal);
@@ -418,6 +666,7 @@ export function CaseView({
         return [...current, ...(data.events || []).filter((event) => !existingIDs.has(event.event_id))];
       });
       setTotal(data.total || 0);
+      setDismissedTotal(data.dismissed_total || 0);
       setHasMore(data.has_more);
     } catch (loadError) {
       if (controller.signal.aborted) return;
@@ -426,7 +675,77 @@ export function CaseView({
       loadingMoreRef.current = false;
       if (!controller.signal.aborted) setLoadingMore(false);
     }
-  }, [categories, events.length, hasMore, loading, queryTypes]);
+  }, [categories, dispositionView, events.length, hasMore, loading, queryTypes]);
+
+  const beginAction = useCallback((eventId: string) => {
+    if (actionEventIdRef.current !== null) return false;
+    actionEventIdRef.current = eventId;
+    setActionEventId(eventId);
+    setActionError(null);
+    return true;
+  }, []);
+
+  const finishAction = useCallback((eventId: string) => {
+    if (actionEventIdRef.current !== eventId) return;
+    actionEventIdRef.current = null;
+    setActionEventId(null);
+  }, []);
+
+  const refreshAfterAction = useCallback(() => {
+    pageAbortRef.current?.abort();
+    requestIdRef.current += 1;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
+    setRetryVersion((current) => current + 1);
+  }, []);
+
+  const dismissEvent = useCallback(async (
+    event: CaseEvent,
+    reason: CaseDispositionReason,
+    note?: string,
+  ) => {
+    if (!beginAction(event.event_id)) return false;
+    const actionDatasetKey = datasetKeyRef.current;
+    try {
+      await api.dismissCaseEvent(event.event_id, reason, note);
+      if (datasetKeyRef.current === actionDatasetKey) {
+        setEvents((current) => current.filter((item) => item.event_id !== event.event_id));
+        setTotal((current) => Math.max(0, current - 1));
+      }
+      setUndoDismissal({
+        eventId: event.event_id,
+        title: event.title || event.entity || 'Untitled event',
+      });
+      refreshAfterAction();
+      return true;
+    } catch (dismissError) {
+      setActionError(dismissError instanceof Error ? dismissError.message : 'Failed to remove event from case');
+      return false;
+    } finally {
+      finishAction(event.event_id);
+    }
+  }, [beginAction, finishAction, refreshAfterAction]);
+
+  const restoreEvent = useCallback(async (eventId: string) => {
+    if (!beginAction(eventId)) return false;
+    const actionDatasetKey = datasetKeyRef.current;
+    const removeFromCurrentView = dispositionView === 'dismissed';
+    try {
+      await api.restoreCaseEvent(eventId);
+      setUndoDismissal((current) => current?.eventId === eventId ? null : current);
+      if (datasetKeyRef.current === actionDatasetKey && removeFromCurrentView) {
+        setEvents((current) => current.filter((item) => item.event_id !== eventId));
+        setTotal((current) => Math.max(0, current - 1));
+      }
+      refreshAfterAction();
+      return true;
+    } catch (restoreError) {
+      setActionError(restoreError instanceof Error ? restoreError.message : 'Failed to restore event to case');
+      return false;
+    } finally {
+      finishAction(eventId);
+    }
+  }, [beginAction, dispositionView, finishAction, refreshAfterAction]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -516,6 +835,25 @@ export function CaseView({
               AI
             </Button>
           </Group>
+          <SegmentedControl
+            size="xs"
+            value={dispositionView}
+            onChange={(value) => {
+              const nextView = value as CaseDispositionView;
+              if (nextView === dispositionView) return;
+              pageAbortRef.current?.abort();
+              setEvents([]);
+              setTotal(0);
+              setHasMore(false);
+              setLoading(true);
+              setDispositionView(nextView);
+            }}
+            data={[
+              { value: 'active', label: 'Case' },
+              { value: 'dismissed', label: `Dismissed (${dismissedTotal.toLocaleString()})` },
+            ]}
+            aria-label="Case disposition view"
+          />
         </Group>
 
         <Group gap="sm">
@@ -534,7 +872,7 @@ export function CaseView({
                 size="compact-sm"
                 leftSection={<IconDownload size={14} />}
                 rightSection={<IconChevronDown size={12} />}
-                disabled={categories.length === 0}
+                disabled={categories.length === 0 || dispositionView === 'dismissed'}
               >
                 Export
               </Button>
@@ -588,6 +926,113 @@ export function CaseView({
         </Alert>
       )}
 
+      {actionError && (
+        <Alert
+          mx="sm"
+          mt="sm"
+          color="forensicRed"
+          variant="light"
+          icon={<IconAlertCircle size={16} />}
+          title="Case decision could not be saved"
+          withCloseButton
+          onClose={() => setActionError(null)}
+        >
+          <Text size="xs">{actionError}</Text>
+        </Alert>
+      )}
+
+      {undoDismissal && dispositionView === 'active' && (
+        <Alert
+          mx="sm"
+          mt="sm"
+          color="gray"
+          variant="light"
+          icon={<IconEyeOff size={16} />}
+          title="Removed from case"
+          withCloseButton
+          onClose={() => setUndoDismissal(null)}
+        >
+          <Group justify="space-between" gap="sm">
+            <Text size="xs" truncate>{undoDismissal.title}</Text>
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="forensicBlue"
+              leftSection={actionEventId === undoDismissal.eventId
+                ? <Loader size={12} />
+                : <IconRestore size={13} />}
+              disabled={actionEventId !== null}
+              onClick={() => void restoreEvent(undoDismissal.eventId)}
+            >
+              Undo
+            </Button>
+          </Group>
+        </Alert>
+      )}
+
+      <Modal
+        opened={otherReasonEvent !== null}
+        onClose={() => {
+          if (actionEventId !== null) return;
+          setOtherReasonEvent(null);
+          setOtherReasonNote('');
+        }}
+        closeOnClickOutside={actionEventId === null}
+        closeOnEscape={actionEventId === null}
+        title="Remove from case"
+        centered
+        size="sm"
+      >
+        <Stack gap="sm">
+          <Text size="sm" c="dimmed">
+            Add an optional note explaining why this event is not part of the case.
+          </Text>
+          <Textarea
+            label="Analyst note"
+            placeholder="Reason for removing this event…"
+            description={`${otherReasonNote.length.toLocaleString()} / 2,000 characters`}
+            minRows={3}
+            maxRows={7}
+            maxLength={2000}
+            autosize
+            value={otherReasonNote}
+            onChange={(changeEvent) => setOtherReasonNote(changeEvent.currentTarget.value)}
+            autoFocus
+          />
+          <Group justify="flex-end">
+            <Button
+              variant="subtle"
+              color="gray"
+              disabled={actionEventId !== null}
+              onClick={() => {
+                setOtherReasonEvent(null);
+                setOtherReasonNote('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              color="forensicBlue"
+              leftSection={<IconEyeOff size={14} />}
+              loading={otherReasonEvent !== null && actionEventId === otherReasonEvent.event_id}
+              disabled={actionEventId !== null}
+              onClick={() => {
+                if (!otherReasonEvent) return;
+                const event = otherReasonEvent;
+                const note = otherReasonNote;
+                void dismissEvent(event, 'other', note).then((saved) => {
+                  if (!saved) return;
+                  setOtherReasonEvent(null);
+                  setOtherReasonNote('');
+                });
+              }}
+            >
+              Remove from case
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
       <ScrollArea viewportRef={viewportRef} style={{ flex: 1 }} scrollbarSize={8}>
         {loading && events.length === 0 ? (
           <Center mih={320}><Loader size="sm" color="forensicBlue" /></Center>
@@ -596,12 +1041,18 @@ export function CaseView({
             <Stack gap="xs" align="center" ta="center">
               <IconMessageCircle size={30} color="var(--mantine-color-dark-3)" />
               <Text size="sm" fw={650}>
-                {categories.length === 0 ? 'No author selected' : 'No case items found'}
+                {categories.length === 0
+                  ? 'No author selected'
+                  : dispositionView === 'dismissed'
+                    ? 'No dismissed case items'
+                    : 'No case items found'}
               </Text>
               <Text size="xs" c="dimmed" maw={420}>
                 {categories.length === 0
                   ? 'Select Human, AI, or both to show their annotations.'
-                  : 'Events appear here after they receive a comment, tag, or bookmark.'}
+                  : dispositionView === 'dismissed'
+                    ? 'Events removed by an analyst appear here and can be restored.'
+                    : 'Events appear here after they receive a comment, tag, or bookmark.'}
               </Text>
             </Stack>
           </Center>
@@ -637,8 +1088,10 @@ export function CaseView({
                   </Group>
                 </Box>
 
-                {group.events.map((event, index) => (
-                  <Box
+                {group.events.map((event, index) => {
+                  const objectTypeColor = getObjectTypeColor(event.object_type);
+                  return (
+                    <Box
                     key={event.event_id}
                     style={{
                       display: 'grid',
@@ -666,7 +1119,7 @@ export function CaseView({
                           left: '50%',
                           width: 1,
                           transform: 'translateX(-50%)',
-                          background: 'var(--mantine-color-forensicBlue-7)',
+                          background: 'var(--mantine-color-dark-4)',
                         }}
                       />
                       <Box
@@ -675,12 +1128,13 @@ export function CaseView({
                           position: 'absolute',
                           top: 24,
                           left: '50%',
-                          width: 8,
-                          height: 8,
+                          width: 10,
+                          height: 10,
                           transform: 'translate(-50%, -50%)',
                           borderRadius: '50%',
-                          background: 'var(--mantine-color-forensicBlue-3)',
-                          boxShadow: '0 0 10px rgba(18, 205, 244, 0.36)',
+                          border: '2px solid var(--mantine-color-dark-8)',
+                          background: objectTypeColor,
+                          boxShadow: `0 0 10px color-mix(in srgb, ${objectTypeColor} 55%, transparent)`,
                         }}
                       />
                       <Box
@@ -691,7 +1145,7 @@ export function CaseView({
                           left: '50%',
                           right: -12,
                           height: 1,
-                          background: 'var(--mantine-color-forensicBlue-7)',
+                          background: objectTypeColor,
                         }}
                       />
                     </Box>
@@ -699,24 +1153,34 @@ export function CaseView({
                       <CaseEventCard
                         event={event}
                         selected={event.event_id === selectedEventId}
+                        actionBusy={actionEventId === event.event_id}
+                        actionDisabled={actionEventId !== null}
                         typeFilter={typeFilter}
                         categories={categories}
                         onSelect={() => onSelectEvent(event)}
                         onSelectRelatedEvent={onSelectEvent}
+                        onDismiss={(reason) => void dismissEvent(event, reason)}
+                        onRequestOtherReason={() => setOtherReasonEvent(event)}
+                        onRestore={() => void restoreEvent(event.event_id)}
                         onOpenContextMenu={onOpenContextMenu
                           ? (position) => onOpenContextMenu(event, position)
                           : undefined}
                       />
                     </Box>
-                  </Box>
-                ))}
+                    </Box>
+                  );
+                })}
               </Box>
             ))}
 
             {loadingMore && <Center py="md"><Loader size="xs" color="forensicBlue" /></Center>}
             {!hasMore && events.length > 0 && (
               <Center py="lg">
-                <Text size="xs" c="dimmed" ff="monospace">Beginning of annotated case evidence</Text>
+                <Text size="xs" c="dimmed" ff="monospace">
+                  {dispositionView === 'dismissed'
+                    ? 'End of dismissed case evidence'
+                    : 'Beginning of annotated case evidence'}
+                </Text>
               </Center>
             )}
           </Box>

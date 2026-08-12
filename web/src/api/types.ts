@@ -129,10 +129,29 @@ export interface EventsResponse {
 
 export type CaseAnnotationType = 'comment' | 'tag' | 'bookmark';
 
+export type CaseDispositionReason =
+  | 'not_relevant'
+  | 'incorrect_ai_interpretation'
+  | 'false_positive'
+  | 'benign_expected'
+  | 'duplicate'
+  | 'out_of_scope'
+  | 'other';
+
+export interface CaseDisposition {
+  disposition: 'dismissed';
+  reason: CaseDispositionReason;
+  note?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface CaseEvent extends EventSummary {
+  object_id: string;
   tag_details?: TagAnnotation[];
   bookmarks?: BookmarkAnnotation[];
   comments?: Comment[];
+  case_disposition?: CaseDisposition;
 }
 
 export interface CaseEventsResponse {
@@ -140,11 +159,13 @@ export interface CaseEventsResponse {
   total: number;
   has_more: boolean;
   offset: number;
+  dismissed_total?: number;
 }
 
 export interface CaseEventsFilter {
   types?: CaseAnnotationType[];
   categories?: AnnotationCategory[];
+  disposition?: 'active' | 'dismissed';
   limit?: number;
   offset?: number;
 }

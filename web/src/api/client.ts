@@ -3,6 +3,7 @@ import type {
   UIConfig,
   EventsResponse,
   EventDetail,
+  CaseDispositionReason,
   TimeBucket,
   ScoreBucket,
   FilteredCounts,
@@ -14,6 +15,19 @@ import type {
 
 const API_BASE = '/api';
 const GET_NETWORK_RETRY_DELAY_MS = 150;
+
+async function apiResponseError(res: Response): Promise<Error> {
+  let detail = `${res.status} ${res.statusText}`;
+  try {
+    const body = await res.json();
+    if (body?.error) {
+      detail = `${detail}: ${body.error}`;
+    }
+  } catch {
+    // Ignore non-JSON error bodies.
+  }
+  return new Error(`API error: ${detail}`);
+}
 
 async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const method = (options?.method || 'GET').toUpperCase();
@@ -32,16 +46,7 @@ async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
     res = await fetch(url, options);
   }
   if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (body?.error) {
-        detail = `${detail}: ${body.error}`;
-      }
-    } catch {
-      // Ignore non-JSON error bodies.
-    }
-    throw new Error(`API error: ${detail}`);
+    throw await apiResponseError(res);
   }
   return res.json();
 }
@@ -163,6 +168,7 @@ export async function getCaseEvents(
   const params = new URLSearchParams();
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
+  if (filter.disposition) params.set('disposition', filter.disposition);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<CaseEventsResponse>(`${API_BASE}/case-events?${params}`, { signal });
@@ -172,10 +178,34 @@ export function getCaseExportURL(
   format: 'csv' | 'html',
   filter: CaseEventsFilter,
 ): string {
-  const params = new URLSearchParams({ format });
+  const params = new URLSearchParams({ format, disposition: 'active' });
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   return `${API_BASE}/case-events/export?${params}`;
+}
+
+export async function dismissCaseEvent(
+  eventId: string,
+  reason: CaseDispositionReason,
+  note?: string,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ disposition: 'dismissed', reason, ...(note?.trim() ? { note: note.trim() } : {}) }),
+  });
+  if (!res.ok) {
+    throw await apiResponseError(res);
+  }
+}
+
+export async function restoreCaseEvent(eventId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw await apiResponseError(res);
+  }
 }
 
 // Event detail

@@ -32,13 +32,14 @@ type EventRow struct {
 	Level         string    `json:"level,omitempty"`
 
 	// Merged from annotations
-	Tags               []string   `json:"tags,omitempty"`
-	TagDetails         []Tag      `json:"tag_details,omitempty"`
-	Bookmarked         bool       `json:"bookmarked,omitempty"`
-	BookmarkCategories []string   `json:"bookmark_categories,omitempty"`
-	Bookmarks          []Bookmark `json:"bookmarks,omitempty"`
-	CommentCount       int        `json:"comment_count,omitempty"`
-	Comments           []Comment  `json:"comments,omitempty"`
+	Tags               []string         `json:"tags,omitempty"`
+	TagDetails         []Tag            `json:"tag_details,omitempty"`
+	Bookmarked         bool             `json:"bookmarked,omitempty"`
+	BookmarkCategories []string         `json:"bookmark_categories,omitempty"`
+	Bookmarks          []Bookmark       `json:"bookmarks,omitempty"`
+	CommentCount       int              `json:"comment_count,omitempty"`
+	Comments           []Comment        `json:"comments,omitempty"`
+	CaseDisposition    *CaseDisposition `json:"case_disposition,omitempty"`
 }
 
 // Bucket represents a time-bucket aggregation result
