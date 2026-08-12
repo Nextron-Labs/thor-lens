@@ -237,6 +237,14 @@ Agents support:
 - Agent annotation provenance and safe rollback of changes made by a completed run.
 - CLI execution through the separate `thorlens-agents` binary.
 
+### Choosing a Model
+
+Generic LLM leaderboards do not reflect the asymmetric costs of security triage: sending benign findings to review wastes analyst time, while suppressing a real threat can hide an incident. The [Nextron THOR AI Benchmarks](https://nextron-labs.github.io/thor-ai-benchmarks/#explorer?preset=cw-vs-balanced-ots) compare models on enriched THOR findings using operational measures such as critical miss rate, false review load, threat capture rate, and Balanced Operational Triage Score (OTS).
+
+There is no universally best model. The right choice depends on the safety level, acceptable analyst workload, deployment and data-control constraints, cost, and speed. The benchmark deliberately evaluates one finding at a time without tools, memory, analyst feedback, or customer-specific context. This provides a controlled baseline for model selection; performance in THOR Lens also depends on the investigation scenario, available tools, and case context.
+
+For the motivation, scoring rationale, methodology, and early findings, read [Why I Built My Own LLM Benchmark for THOR Finding Triage](https://cyb3rops.medium.com/why-i-built-my-own-llm-benchmark-for-thor-finding-triage-c8492e3997dc).
+
 Build the agent CLI:
 
 ```bash
