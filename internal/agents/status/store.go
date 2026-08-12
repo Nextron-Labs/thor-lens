@@ -68,7 +68,12 @@ func (s *StatusStore) migrate() error {
 			error_message TEXT,
 			dry_run BOOLEAN DEFAULT 0,
 			annotations_reverted_at TEXT,
-			annotation_revert_status TEXT NOT NULL DEFAULT ''
+			annotation_revert_status TEXT NOT NULL DEFAULT '',
+			max_runtime_seconds INTEGER NOT NULL DEFAULT 0,
+			max_llm_calls INTEGER NOT NULL DEFAULT 0,
+			max_actions INTEGER NOT NULL DEFAULT 0,
+			max_steps INTEGER NOT NULL DEFAULT 0,
+			max_depth INTEGER NOT NULL DEFAULT 0
 		);
 
 		CREATE TABLE IF NOT EXISTS agent_steps (
@@ -100,6 +105,8 @@ func (s *StatusStore) migrate() error {
 			todos_processed INTEGER DEFAULT 0,
 			todos_skipped INTEGER DEFAULT 0,
 			todos_failed INTEGER DEFAULT 0,
+			steps_taken INTEGER DEFAULT 0,
+			max_depth_reached INTEGER DEFAULT 0,
 			updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (run_id) REFERENCES agent_runs(run_id) ON DELETE CASCADE
 		);
@@ -160,6 +167,11 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_runs ADD COLUMN llm_model TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE agent_runs ADD COLUMN annotations_reverted_at TEXT",
 		"ALTER TABLE agent_runs ADD COLUMN annotation_revert_status TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE agent_runs ADD COLUMN max_runtime_seconds INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN max_llm_calls INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN max_actions INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN max_depth INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN http_requests INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN input_tokens INTEGER DEFAULT 0",
@@ -168,6 +180,8 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_stats ADD COLUMN todos_processed INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN todos_skipped INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN todos_failed INTEGER DEFAULT 0",
+		"ALTER TABLE agent_stats ADD COLUMN steps_taken INTEGER DEFAULT 0",
+		"ALTER TABLE agent_stats ADD COLUMN max_depth_reached INTEGER DEFAULT 0",
 	}
 	for _, migration := range migrations {
 		if _, err := s.db.Exec(migration); err != nil &&
@@ -192,9 +206,20 @@ func (s *StatusStore) CreateRun(runID, scenarioName, scenarioPath string, dryRun
 // CreateRunWithScenarioID creates a run while retaining the stable scenario
 // identifier used by annotation provenance and evaluation tooling.
 func (s *StatusStore) CreateRunWithScenarioID(runID, scenarioID, scenarioName, scenarioPath string, dryRun bool) error {
+	return s.CreateRunWithLimits(runID, scenarioID, scenarioName, scenarioPath, dryRun, AgentRunLimits{})
+}
+
+// CreateRunWithLimits creates a run and snapshots its effective execution
+// budget so the UI can compare live and historical usage against the exact
+// limits that governed that run.
+func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scenarioPath string, dryRun bool, limits AgentRunLimits) error {
 	_, err := s.db.Exec(
-		"INSERT INTO agent_runs (run_id, scenario_id, scenario_name, scenario_path, status, dry_run) VALUES (?, ?, ?, ?, 'pending', ?)",
+		`INSERT INTO agent_runs (
+			run_id, scenario_id, scenario_name, scenario_path, status, dry_run,
+			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth
+		) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
 		runID, scenarioID, scenarioName, scenarioPath, dryRun,
+		limits.MaxRuntimeSeconds, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create run: %w", err)
@@ -329,6 +354,8 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 			todos_processed = ?,
 			todos_skipped = ?,
 			todos_failed = ?,
+			steps_taken = ?,
+			max_depth_reached = ?,
 			updated_at = ?
 		WHERE run_id = ?`,
 		stats.EventsAnalyzed,
@@ -344,6 +371,8 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 		stats.TodosProcessed,
 		stats.TodosSkipped,
 		stats.TodosFailed,
+		stats.StepsTaken,
+		stats.MaxDepthReached,
 		now,
 		runID,
 	)
@@ -358,15 +387,18 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 	var run AgentRun
 	var startedAt, completedAt, errorMsg, annotationsRevertedAt sql.NullString
 	var stats AgentStats
+	var limits AgentRunLimits
 
 	err := s.db.QueryRow(
 		`SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
 			r.llm_provider, r.llm_model, r.status,
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			r.annotations_reverted_at, r.annotation_revert_status,
+			r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
 			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
 			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
+			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
+			s.steps_taken, s.max_depth_reached
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.run_id = ?`,
@@ -376,9 +408,11 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 		&run.LLMProvider, &run.LLMModel, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
 		&annotationsRevertedAt, &run.AnnotationRevertStatus,
+		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 		&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 		&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
+		&stats.StepsTaken, &stats.MaxDepthReached,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -402,6 +436,9 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 		revertedAt := parseTimeString(annotationsRevertedAt.String)
 		run.AnnotationsRevertedAt = &revertedAt
 	}
+	if hasLimits(limits) {
+		run.Limits = &limits
+	}
 
 	// Only include stats if at least one field is non-zero
 	if hasStats(stats) {
@@ -421,9 +458,11 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 				r.llm_provider, r.llm_model, r.status,
 				r.started_at, r.completed_at, r.error_message, r.dry_run,
 				r.annotations_reverted_at, r.annotation_revert_status,
+				r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
 				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
 			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
+			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
+			s.steps_taken, s.max_depth_reached
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?`
@@ -433,9 +472,11 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 				r.llm_provider, r.llm_model, r.status,
 				r.started_at, r.completed_at, r.error_message, r.dry_run,
 				r.annotations_reverted_at, r.annotation_revert_status,
+				r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
 				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
 			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed
+			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
+			s.steps_taken, s.max_depth_reached
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		ORDER BY r.started_at DESC LIMIT ?`
@@ -454,15 +495,18 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		var run AgentRun
 		var startedAt, completedAt, errorMsg, annotationsRevertedAt sql.NullString
 		var stats AgentStats
+		var limits AgentRunLimits
 
 		err := rows.Scan(
 			&run.ID, &run.RunID, &run.ScenarioID, &run.ScenarioName, &run.ScenarioPath,
 			&run.LLMProvider, &run.LLMModel, &run.Status,
 			&startedAt, &completedAt, &errorMsg, &run.DryRun,
 			&annotationsRevertedAt, &run.AnnotationRevertStatus,
+			&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth,
 			&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 			&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 			&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
+			&stats.StepsTaken, &stats.MaxDepthReached,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan run: %w", err)
@@ -481,6 +525,9 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 		if annotationsRevertedAt.Valid {
 			revertedAt := parseTimeString(annotationsRevertedAt.String)
 			run.AnnotationsRevertedAt = &revertedAt
+		}
+		if hasLimits(limits) {
+			run.Limits = &limits
 		}
 
 		// Only include stats if at least one field is non-zero
@@ -545,6 +592,7 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 		`SELECT id, run_id, events_analyzed, tags_applied, comments_added,
 			bookmarks_set, llm_calls, http_requests, input_tokens, output_tokens,
 			total_tokens, mcp_calls, todos_processed, todos_skipped, todos_failed,
+			steps_taken, max_depth_reached,
 			updated_at
 		FROM agent_stats WHERE run_id = ?`,
 		runID,
@@ -553,7 +601,8 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 		&stats.CommentsAdded, &stats.BookmarksSet, &stats.LLMCalls,
 		&stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 		&stats.MCPCalls,
-		&stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed, &updatedAt,
+		&stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
+		&stats.StepsTaken, &stats.MaxDepthReached, &updatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -575,7 +624,12 @@ func hasStats(stats AgentStats) bool {
 		stats.HTTPRequests > 0 || stats.InputTokens > 0 || stats.OutputTokens > 0 ||
 		stats.TotalTokens > 0 ||
 		stats.MCPCalls > 0 || stats.TodosProcessed > 0 || stats.TodosSkipped > 0 ||
-		stats.TodosFailed > 0
+		stats.TodosFailed > 0 || stats.StepsTaken > 0 || stats.MaxDepthReached > 0
+}
+
+func hasLimits(limits AgentRunLimits) bool {
+	return limits.MaxRuntimeSeconds > 0 || limits.MaxLLMCalls > 0 ||
+		limits.MaxActions > 0 || limits.MaxSteps > 0 || limits.MaxDepth > 0
 }
 
 func traceMetadataJSON(metadata map[string]any) (any, error) {

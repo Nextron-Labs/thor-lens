@@ -103,15 +103,15 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	// Generate run ID
 	runID := generateRunID()
 
-	// Create run record
-	if err := s.statusStore.CreateRunWithScenarioID(runID, sc.ID, sc.Name, scenarioPath, dryRun); err != nil {
-		return "", fmt.Errorf("failed to create run record: %w", err)
-	}
-
 	// Create and start worker
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(s.mcpServerURL)
 	worker.SetDebugMode(s.debugMode)
+
+	// Create the run record with the exact effective budget the worker will use.
+	if err := s.statusStore.CreateRunWithLimits(runID, sc.ID, sc.Name, scenarioPath, dryRun, worker.limits); err != nil {
+		return "", fmt.Errorf("failed to create run record: %w", err)
+	}
 
 	s.mu.Lock()
 	s.workers[runID] = worker

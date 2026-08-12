@@ -207,9 +207,18 @@ export interface AgentRun {
   dry_run: boolean;
   annotations_reverted_at?: string;
   annotation_revert_status?: 'completed' | 'partial';
+  limits?: AgentRunLimits;
   current_step?: AgentStep;
   stats?: AgentStats;
   steps?: AgentStep[];
+}
+
+export interface AgentRunLimits {
+  max_runtime_seconds: number;
+  max_llm_calls: number;
+  max_actions: number;
+  max_steps: number;
+  max_depth: number;
 }
 
 export interface AgentStep {
@@ -236,6 +245,8 @@ export interface AgentStats {
   todos_processed?: number;
   todos_skipped?: number;
   todos_failed?: number;
+  steps_taken?: number;
+  max_depth_reached?: number;
 }
 
 export interface AgentConfig {

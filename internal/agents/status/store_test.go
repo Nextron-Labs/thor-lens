@@ -62,6 +62,54 @@ func TestStatusStorePersistsPartialRunAndFailedTodos(t *testing.T) {
 	}
 }
 
+func TestStatusStorePersistsRunLimitsAndExactBudgetUsage(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const runID = "run-budget"
+	wantLimits := AgentRunLimits{
+		MaxRuntimeSeconds: 3600,
+		MaxLLMCalls:       300,
+		MaxActions:        80,
+		MaxSteps:          360,
+		MaxDepth:          5,
+	}
+	if err := store.CreateRunWithLimits(runID, "score-shadow", "Score shadow", "scenario.yaml", false, wantLimits); err != nil {
+		t.Fatalf("CreateRunWithLimits() error = %v", err)
+	}
+	if err := store.UpdateStats(runID, AgentStats{
+		LLMCalls:        15,
+		TagsApplied:     3,
+		StepsTaken:      27,
+		MaxDepthReached: 2,
+	}); err != nil {
+		t.Fatalf("UpdateStats() error = %v", err)
+	}
+
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if run.Limits == nil || *run.Limits != wantLimits {
+		t.Fatalf("run limits = %#v, want %#v", run.Limits, wantLimits)
+	}
+	if run.Stats == nil || run.Stats.StepsTaken != 27 || run.Stats.MaxDepthReached != 2 {
+		t.Fatalf("run stats = %#v", run.Stats)
+	}
+
+	runs, err := store.ListRuns("", 10)
+	if err != nil {
+		t.Fatalf("ListRuns() error = %v", err)
+	}
+	if len(runs) != 1 || runs[0].Limits == nil || *runs[0].Limits != wantLimits ||
+		runs[0].Stats == nil || runs[0].Stats.StepsTaken != 27 {
+		t.Fatalf("listed runs = %#v", runs)
+	}
+}
+
 func TestStatusStorePersistsAnnotationRevertState(t *testing.T) {
 	store, err := NewStatusStore(t.TempDir())
 	if err != nil {

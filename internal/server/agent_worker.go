@@ -23,7 +23,7 @@ type AgentWorker struct {
 	config           *config.Config
 	statusStore      *status.StatusStore
 	dryRun           bool
-	maxActions       int
+	limits           status.AgentRunLimits
 	debugMode        bool
 	mcpServerURL     string
 	lifecycleMu      sync.RWMutex
@@ -46,7 +46,7 @@ func NewAgentWorker(runID string, sc *scenario.Scenario, scenarioPath string, ag
 		config:       agentConfig,
 		statusStore:  statusStore,
 		dryRun:       dryRun,
-		maxActions:   maxActions,
+		limits:       effectiveRunLimits(sc, maxActions),
 	}
 }
 
@@ -150,32 +150,10 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		return "", "", err
 	}
 
-	// Build engine config
-	maxRuntime := 30 * time.Minute
-	if w.scenario.Limits != nil && w.scenario.Limits.MaxRuntime != "" {
-		if d, err := w.scenario.Limits.ParseMaxRuntime(); err == nil && d > 0 {
-			maxRuntime = d
-		}
-	}
-
-	maxLLMCalls := 100
-	if w.scenario.Limits != nil && w.scenario.Limits.MaxLLMCalls > 0 {
-		maxLLMCalls = w.scenario.Limits.MaxLLMCalls
-	}
-
-	maxActions := w.maxActions
-	if maxActions <= 0 && w.scenario.Limits != nil && w.scenario.Limits.MaxTotalActions > 0 {
-		maxActions = w.scenario.Limits.MaxTotalActions
-	}
-	if maxActions <= 0 {
-		maxActions = 500
-	}
-
 	patternThreshold := 5
 	if w.scenario.Limits != nil && w.scenario.Limits.SkipPatternThreshold > 0 {
 		patternThreshold = w.scenario.Limits.SkipPatternThreshold
 	}
-	maxSteps, maxDepth := scenarioTraversalLimits(w.scenario)
 
 	cfg := engine.EngineConfig{
 		MCPServerURL:     w.mcpServerURL,
@@ -183,11 +161,11 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		LLMConfig:        providerConfig,
 		AgentConfig:      w.config,
 		DebugMode:        w.debugMode,
-		MaxRuntime:       maxRuntime,
-		MaxLLMCalls:      maxLLMCalls,
-		MaxActions:       maxActions,
-		MaxSteps:         maxSteps,
-		MaxDepth:         maxDepth,
+		MaxRuntime:       time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
+		MaxLLMCalls:      w.limits.MaxLLMCalls,
+		MaxActions:       w.limits.MaxActions,
+		MaxSteps:         w.limits.MaxSteps,
+		MaxDepth:         w.limits.MaxDepth,
 		PatternThreshold: patternThreshold,
 		DryRun:           w.dryRun,
 	}
@@ -278,19 +256,21 @@ func (w *AgentWorker) persistEngineStats(eng *engine.Engine) error {
 		executionStats = eng.GetState().GetStats()
 	}
 	return w.statusStore.UpdateStats(w.runID, status.AgentStats{
-		EventsAnalyzed: executionStats.EventsAnalyzed,
-		TagsApplied:    executionStats.TagsApplied,
-		CommentsAdded:  executionStats.CommentsAdded,
-		BookmarksSet:   executionStats.BookmarksSet,
-		LLMCalls:       executionStats.LLMCalls,
-		HTTPRequests:   telemetry.HTTPRequests,
-		InputTokens:    telemetry.InputTokens,
-		OutputTokens:   telemetry.OutputTokens,
-		TotalTokens:    telemetry.TotalTokens,
-		MCPCalls:       executionStats.MCPCalls,
-		TodosProcessed: executionStats.TodosProcessed,
-		TodosSkipped:   executionStats.TodosSkipped,
-		TodosFailed:    executionStats.TodosFailed,
+		EventsAnalyzed:  executionStats.EventsAnalyzed,
+		TagsApplied:     executionStats.TagsApplied,
+		CommentsAdded:   executionStats.CommentsAdded,
+		BookmarksSet:    executionStats.BookmarksSet,
+		LLMCalls:        executionStats.LLMCalls,
+		HTTPRequests:    telemetry.HTTPRequests,
+		InputTokens:     telemetry.InputTokens,
+		OutputTokens:    telemetry.OutputTokens,
+		TotalTokens:     telemetry.TotalTokens,
+		MCPCalls:        executionStats.MCPCalls,
+		TodosProcessed:  executionStats.TodosProcessed,
+		TodosSkipped:    executionStats.TodosSkipped,
+		TodosFailed:     executionStats.TodosFailed,
+		StepsTaken:      executionStats.StepsTaken,
+		MaxDepthReached: executionStats.MaxDepthReached,
 	})
 }
 
@@ -470,6 +450,37 @@ func scenarioTraversalLimits(sc *scenario.Scenario) (maxSteps, maxDepth int) {
 		return 0, 0
 	}
 	return sc.Limits.MaxSteps, sc.Limits.MaxDepth
+}
+
+func effectiveRunLimits(sc *scenario.Scenario, requestedMaxActions int) status.AgentRunLimits {
+	limits := status.AgentRunLimits{
+		MaxRuntimeSeconds: int64((30 * time.Minute) / time.Second),
+		MaxLLMCalls:       100,
+		MaxActions:        requestedMaxActions,
+		MaxSteps:          1000,
+		MaxDepth:          4,
+	}
+	if sc != nil && sc.Limits != nil {
+		if runtime, err := sc.Limits.ParseMaxRuntime(); err == nil && runtime > 0 {
+			limits.MaxRuntimeSeconds = int64(runtime / time.Second)
+		}
+		if sc.Limits.MaxLLMCalls > 0 {
+			limits.MaxLLMCalls = sc.Limits.MaxLLMCalls
+		}
+		if limits.MaxActions <= 0 && sc.Limits.MaxTotalActions > 0 {
+			limits.MaxActions = sc.Limits.MaxTotalActions
+		}
+		if sc.Limits.MaxSteps > 0 {
+			limits.MaxSteps = sc.Limits.MaxSteps
+		}
+		if sc.Limits.MaxDepth > 0 {
+			limits.MaxDepth = sc.Limits.MaxDepth
+		}
+	}
+	if limits.MaxActions <= 0 {
+		limits.MaxActions = 500
+	}
+	return limits
 }
 
 func (w *AgentWorker) getLLMProviderConfig() (llm.Provider, llm.ProviderConfig, error) {

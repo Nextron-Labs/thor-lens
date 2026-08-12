@@ -52,7 +52,14 @@ func TestAgentRunAPIsExposeLLMTelemetry(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = statusStore.Close() })
 	const runID = "run-telemetry"
-	if err := statusStore.CreateRunWithScenarioID(runID, "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+	wantLimits := status.AgentRunLimits{
+		MaxRuntimeSeconds: 3600,
+		MaxLLMCalls:       300,
+		MaxActions:        50,
+		MaxSteps:          360,
+		MaxDepth:          5,
+	}
+	if err := statusStore.CreateRunWithLimits(runID, "scenario-1", "Scenario", "scenario.yaml", false, wantLimits); err != nil {
 		t.Fatal(err)
 	}
 	if err := statusStore.UpdateRunLLM(runID, "openrouter", "provider/resolved-model"); err != nil {
@@ -82,14 +89,16 @@ func TestAgentRunAPIsExposeLLMTelemetry(t *testing.T) {
 		t.Fatalf("run status = %d body=%s", runResponse.Code, runResponse.Body.String())
 	}
 	var runPayload struct {
-		LLMProvider string            `json:"llm_provider"`
-		LLMModel    string            `json:"llm_model"`
-		Stats       status.AgentStats `json:"stats"`
+		LLMProvider string                 `json:"llm_provider"`
+		LLMModel    string                 `json:"llm_model"`
+		Limits      *status.AgentRunLimits `json:"limits"`
+		Stats       status.AgentStats      `json:"stats"`
 	}
 	if err := json.Unmarshal(runResponse.Body.Bytes(), &runPayload); err != nil {
 		t.Fatalf("decode run response: %v", err)
 	}
 	if runPayload.LLMProvider != "openrouter" || runPayload.LLMModel != "provider/resolved-model" ||
+		runPayload.Limits == nil || *runPayload.Limits != wantLimits ||
 		runPayload.Stats.HTTPRequests != wantStats.HTTPRequests || runPayload.Stats.TotalTokens != wantStats.TotalTokens {
 		t.Fatalf("run payload = %#v", runPayload)
 	}

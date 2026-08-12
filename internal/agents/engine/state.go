@@ -146,16 +146,18 @@ func (s *InvestigationState) GetQueuedEvent(eventID string) *TodoItem {
 
 // ExecutionStats tracks statistics during execution
 type ExecutionStats struct {
-	EventsAnalyzed int `json:"events_analyzed"`
-	TagsApplied    int `json:"tags_applied"`
-	CommentsAdded  int `json:"comments_added"`
-	BookmarksSet   int `json:"bookmarks_set"`
-	LLMCalls       int `json:"llm_calls"`
-	MCPCalls       int `json:"mcp_calls"`
-	TodosProcessed int `json:"todos_processed"`
-	TodosSkipped   int `json:"todos_skipped"`
-	TodosFailed    int `json:"todos_failed"`
-	PatternsFound  int `json:"patterns_found"`
+	EventsAnalyzed  int `json:"events_analyzed"`
+	TagsApplied     int `json:"tags_applied"`
+	CommentsAdded   int `json:"comments_added"`
+	BookmarksSet    int `json:"bookmarks_set"`
+	LLMCalls        int `json:"llm_calls"`
+	MCPCalls        int `json:"mcp_calls"`
+	TodosProcessed  int `json:"todos_processed"`
+	TodosSkipped    int `json:"todos_skipped"`
+	TodosFailed     int `json:"todos_failed"`
+	StepsTaken      int `json:"steps_taken"`
+	MaxDepthReached int `json:"max_depth_reached"`
+	PatternsFound   int `json:"patterns_found"`
 }
 
 // TodoProgress represents the current state of the todo queue
@@ -415,6 +417,19 @@ func (s *InvestigationState) IncrementStat(stat string) {
 		s.Stats.TodosSkipped++
 	case "patterns_found":
 		s.Stats.PatternsFound++
+	}
+}
+
+// RecordStep captures the exact attempt count used by the step budget and the
+// deepest todo actually processed. Unlike todos_processed, attempts include
+// skipped, interrupted, and retried work.
+func (s *InvestigationState) RecordStep(depth int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.Stats.StepsTaken++
+	if depth > s.Stats.MaxDepthReached {
+		s.Stats.MaxDepthReached = depth
 	}
 }
 
