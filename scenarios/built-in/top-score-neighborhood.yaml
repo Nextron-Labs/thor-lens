@@ -17,9 +17,9 @@ goals:
     success_criteria: "Tagged events have short factual comments; zero-tag outcome is accepted"
 
 limits:
-  max_runtime: 120m
-  max_steps: 160
-  max_llm_calls: 120
+  max_runtime: 360m
+  max_steps: 480
+  max_llm_calls: 360
   max_depth: 4
   skip_pattern_threshold: 5
 

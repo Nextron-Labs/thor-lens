@@ -105,9 +105,9 @@ goals:
     success_criteria: "Every annotated score-shadow child is at least medium severity and names a concrete verified non-temporal-only relationship"
 
 limits:
-  max_runtime: 120m
-  max_steps: 360
-  max_llm_calls: 300
+  max_runtime: 360m
+  max_steps: 1080
+  max_llm_calls: 900
   max_depth: 5
   skip_pattern_threshold: 4
 
