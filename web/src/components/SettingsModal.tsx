@@ -151,7 +151,7 @@ export function SettingsModal({
 
   const handleClearAllTags = () => {
     const confirmed = window.confirm(
-      'Clear all tags for every event? This cannot be undone.'
+      'Clear all human tags for every event? AI tags will be kept. This cannot be undone.'
     );
     if (confirmed) {
       onClearAllTags();
@@ -282,10 +282,10 @@ export function SettingsModal({
                 Tags
               </Text>
               <Text size="xs" c="dimmed" mb="xs">
-                Remove all tags applied to events.
+                Remove human-applied tags. AI tags and protected case-decision tags are kept.
               </Text>
               <Button variant="light" color="red" size="xs" onClick={handleClearAllTags}>
-                Clear all tags
+                Clear human tags
               </Button>
             </Box>
 
