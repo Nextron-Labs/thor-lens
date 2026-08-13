@@ -1,4 +1,4 @@
-import { useRef, useCallback, useMemo, useState } from 'react';
+import { useRef, useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Alert, Group, Button, Drawer } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
@@ -36,6 +36,7 @@ type UndoNotice = {
 
 const EMPTY_TIMELINE_SELECTION: TimelineSelectionSnapshot = { from: null, to: null };
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
+const TAG_FACET_REFRESH_INTERVAL_MS = 5000;
 
 function formatUtcFilterDateTime(d: Date): string {
   return d.toISOString().slice(0, 19);
@@ -96,6 +97,7 @@ function App() {
     selectNext,
     selectPrev,
     loadEvents,
+    refreshTags,
     refreshData,
     loadMoreEvents,
     saveSettings,
@@ -135,10 +137,30 @@ function App() {
     setViewMode('case');
   }, [setShowDetailPanel, viewMode]);
 
+  const navigateToTimeline = useCallback(() => {
+    setViewMode('timeline');
+    void refreshData().catch((refreshError: unknown) => {
+      console.error('Failed to refresh Timeline data:', refreshError);
+    });
+  }, [refreshData]);
+
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
-    await refreshData();
-  }, [refreshData]);
+    await refreshTags();
+  }, [refreshTags]);
+
+  // Agent runs continue in the background after the user returns to Timeline.
+  // Keep the lightweight tag facet current without reloading the large event
+  // result set on every worker update.
+  useEffect(() => {
+    if (viewMode !== 'timeline') return;
+    const interval = window.setInterval(() => {
+      void refreshTags().catch((refreshError: unknown) => {
+        console.warn('Failed to refresh Timeline tags:', refreshError);
+      });
+    }, TAG_FACET_REFRESH_INTERVAL_MS);
+    return () => window.clearInterval(interval);
+  }, [refreshTags, viewMode]);
 
   const resetFilters = useCallback(
     (overrides: Partial<Filters> = {}) => {
@@ -602,6 +624,7 @@ function App() {
       selectedEventId={selectedEvent?.event_id || null}
       refreshVersion={caseRefreshVersion}
       onSelectEvent={selectEvent}
+      onAnnotationsChanged={refreshTags}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   );
@@ -612,7 +635,7 @@ function App() {
         <Header
           meta={meta}
           onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={() => setViewMode('timeline')}
+          onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
           currentView="case"
@@ -689,7 +712,7 @@ function App() {
         <Header
           meta={meta}
           onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={() => setViewMode('timeline')}
+          onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
           currentView="agents"
@@ -720,7 +743,7 @@ function App() {
       <Header
         meta={meta}
         onSettingsClick={() => setShowSettings(true)}
-        onNavigateTimeline={() => setViewMode('timeline')}
+        onNavigateTimeline={navigateToTimeline}
         onNavigateCase={navigateToCase}
         onNavigateAgents={() => setViewMode('agents')}
         currentView="timeline"

@@ -180,6 +180,7 @@ export function useAppState() {
   const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
   const eventListRequestId = useRef(0);
   const eventDetailRequestId = useRef(0);
+  const tagRefreshRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
   const eventListAbortController = useRef<AbortController | null>(null);
   const eventPageAbortController = useRef<AbortController | null>(null);
@@ -191,6 +192,7 @@ export function useAppState() {
     eventPageAbortController.current?.abort();
     filteredCountsAbortController.current?.abort();
     histogramAbortController.current?.abort();
+    tagRefreshRequestId.current += 1;
   }, []);
 
   const clearSelection = useCallback(() => {
@@ -656,6 +658,15 @@ export function useAppState() {
   }, [countsFilterKey]);
 
   // Tag operations
+  const refreshTags = useCallback(async () => {
+    const requestId = tagRefreshRequestId.current + 1;
+    tagRefreshRequestId.current = requestId;
+    const tags = await api.getAllTags();
+    if (requestId === tagRefreshRequestId.current) {
+      setAllTags(tags || {});
+    }
+  }, []);
+
   const addTagToEvent = useCallback(async (eventId: string, tag: string) => {
     const normalizedTag = tag.trim();
     if (!normalizedTag) return;
@@ -663,18 +674,16 @@ export function useAppState() {
     if (selectedEventRef.current?.event_id === eventId) {
       await loadEventDetail(eventId);
     }
-    const tags = await api.getAllTags();
-    setAllTags(tags || {});
-  }, [loadEventDetail]);
+    await refreshTags();
+  }, [loadEventDetail, refreshTags]);
 
   const removeTagFromEvent = useCallback(async (eventId: string, tag: string) => {
     await api.removeTag(eventId, tag);
     if (selectedEventRef.current?.event_id === eventId) {
       await loadEventDetail(eventId);
     }
-    const tags = await api.getAllTags();
-    setAllTags(tags || {});
-  }, [loadEventDetail]);
+    await refreshTags();
+  }, [loadEventDetail, refreshTags]);
 
   const addTag = useCallback(async (tag: string) => {
     if (!selectedEvent) return;
@@ -688,7 +697,9 @@ export function useAppState() {
 
   const clearAllTags = useCallback(async () => {
     await api.clearAllTags();
-    setAllTags({});
+    // The server removes human-owned tags only. Agent tags and a protected
+    // case-disposition tag can remain, so reload the authoritative facet.
+    await refreshTags();
     setFilters((prev) => ({
       ...prev,
       selectedTags: [],
@@ -698,7 +709,7 @@ export function useAppState() {
       await loadEventDetail(selectedEvent.event_id);
     }
     loadEvents();
-  }, [selectedEvent, loadEventDetail, loadEvents]);
+  }, [selectedEvent, loadEventDetail, loadEvents, refreshTags]);
 
   // Comment operations
   const addComment = useCallback(async (comment: string) => {
@@ -786,13 +797,13 @@ export function useAppState() {
     const tasks: Promise<unknown>[] = [
       loadEvents(),
       loadFilteredCounts(),
-      api.getAllTags().then((tags) => setAllTags(tags || {})),
+      refreshTags(),
     ];
     if (selectedEvent) {
       tasks.push(loadEventDetail(selectedEvent.event_id));
     }
     await Promise.all(tasks);
-  }, [loadEvents, loadFilteredCounts, selectedEvent, loadEventDetail]);
+  }, [loadEvents, loadFilteredCounts, refreshTags, selectedEvent, loadEventDetail]);
 
   return {
     // Data
@@ -855,6 +866,7 @@ export function useAppState() {
     selectNext,
     selectPrev,
     loadEvents,
+    refreshTags,
     refreshData,
     loadMoreEvents,
     loadEventDetail,

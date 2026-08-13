@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Box,
   Group,
@@ -68,6 +68,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
   const [loading, setLoading] = useState(true);
   const [configModalOpen, setConfigModalOpen] = useState(false);
   const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const annotationSnapshotRef = useRef<string | null>(null);
 
   const loadRuns = useCallback(async () => {
     try {
@@ -85,13 +86,32 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
           return run;
         })
       );
+      const annotationSnapshot = [...enriched]
+        .sort((left, right) => left.run_id.localeCompare(right.run_id))
+        .map((run) => [
+          run.run_id,
+          run.status,
+          run.stats?.tags_applied || 0,
+          run.stats?.comments_added || 0,
+          run.stats?.bookmarks_set || 0,
+          run.annotation_revert_status || '',
+        ].join(':'))
+        .join('|');
+      const annotationsChanged = annotationSnapshotRef.current !== null
+        && annotationSnapshotRef.current !== annotationSnapshot;
+      annotationSnapshotRef.current = annotationSnapshot;
       setRuns(enriched);
+      if (annotationsChanged) {
+        void Promise.resolve(onAnnotationsChanged?.()).catch((notificationError: unknown) => {
+          console.error('Failed to refresh annotations after agent update:', notificationError);
+        });
+      }
     } catch (err) {
       console.error('Failed to load agent runs:', err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onAnnotationsChanged]);
 
   const handleAnnotationsReverted = useCallback(async () => {
     await Promise.all([

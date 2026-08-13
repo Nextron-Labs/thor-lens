@@ -74,10 +74,12 @@ interface CaseViewProps {
   selectedEventId: string | null;
   refreshVersion: number;
   onSelectEvent: (event: EventSummary) => void;
+  onAnnotationsChanged?: () => void | Promise<void>;
   onOpenContextMenu?: (event: CaseEvent, position: { x: number; y: number }) => void;
 }
 
 const PAGE_SIZE = 50;
+const UNDO_DISMISSAL_DURATION_MS = 3000;
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
 const DISPOSITION_REASONS: Array<{ value: CaseDispositionReason; label: string }> = [
@@ -553,6 +555,7 @@ export function CaseView({
   selectedEventId,
   refreshVersion,
   onSelectEvent,
+  onAnnotationsChanged,
   onOpenContextMenu,
 }: CaseViewProps) {
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
@@ -699,6 +702,12 @@ export function CaseView({
     setRetryVersion((current) => current + 1);
   }, []);
 
+  const notifyAnnotationsChanged = useCallback(() => {
+    void Promise.resolve(onAnnotationsChanged?.()).catch((notificationError: unknown) => {
+      console.error('Failed to refresh annotations after case decision:', notificationError);
+    });
+  }, [onAnnotationsChanged]);
+
   const dismissEvent = useCallback(async (
     event: CaseEvent,
     reason: CaseDispositionReason,
@@ -716,6 +725,7 @@ export function CaseView({
         eventId: event.event_id,
         title: event.title || event.entity || 'Untitled event',
       });
+      notifyAnnotationsChanged();
       refreshAfterAction();
       return true;
     } catch (dismissError) {
@@ -724,7 +734,7 @@ export function CaseView({
     } finally {
       finishAction(event.event_id);
     }
-  }, [beginAction, finishAction, refreshAfterAction]);
+  }, [beginAction, finishAction, notifyAnnotationsChanged, refreshAfterAction]);
 
   const restoreEvent = useCallback(async (eventId: string) => {
     if (!beginAction(eventId)) return false;
@@ -737,6 +747,7 @@ export function CaseView({
         setEvents((current) => current.filter((item) => item.event_id !== eventId));
         setTotal((current) => Math.max(0, current - 1));
       }
+      notifyAnnotationsChanged();
       refreshAfterAction();
       return true;
     } catch (restoreError) {
@@ -745,7 +756,7 @@ export function CaseView({
     } finally {
       finishAction(eventId);
     }
-  }, [beginAction, dispositionView, finishAction, refreshAfterAction]);
+  }, [beginAction, dispositionView, finishAction, notifyAnnotationsChanged, refreshAfterAction]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -761,6 +772,15 @@ export function CaseView({
     viewport.addEventListener('scroll', handleScroll, { passive: true });
     return () => viewport.removeEventListener('scroll', handleScroll);
   }, [handleScroll]);
+
+  useEffect(() => {
+    if (!undoDismissal) return;
+    const eventId = undoDismissal.eventId;
+    const timeout = window.setTimeout(() => {
+      setUndoDismissal((current) => current?.eventId === eventId ? null : current);
+    }, UNDO_DISMISSAL_DURATION_MS);
+    return () => window.clearTimeout(timeout);
+  }, [undoDismissal]);
 
   const groupedEvents = useMemo(() => {
     const groups: Array<{ dayKey: string; events: CaseEvent[] }> = [];

@@ -215,7 +215,7 @@ export async function getEventDetail(eventId: string): Promise<EventDetail> {
 
 // Tags
 export async function getAllTags(): Promise<Record<string, number>> {
-  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`);
+  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`, { cache: 'no-store' });
 }
 
 export async function clearAllTags(): Promise<void> {
