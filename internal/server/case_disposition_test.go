@@ -86,7 +86,8 @@ func TestCaseViewUsesSelectionDispositionSnapshotForMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded, err := handler.loadCaseEvents(
-		context.Background(), membership.EventIDs, membership.Dispositions, 10, 0,
+		context.Background(), membership.EventIDs, membership.Dispositions,
+		selection.sortDescending(), 10, 0,
 	)
 	if err != nil {
 		t.Fatal(err)

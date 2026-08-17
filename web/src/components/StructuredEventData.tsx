@@ -1,12 +1,14 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
   Box,
   Group,
+  Loader,
   Stack,
   Text,
   ThemeIcon,
+  UnstyledButton,
 } from '@mantine/core';
 import {
   IconAlertTriangle,
@@ -17,6 +19,10 @@ import {
   IconListDetails,
   IconLink,
 } from '@tabler/icons-react';
+import * as api from '../api/client';
+import type { ReferenceTargetMatch } from '../api/types';
+import { getObjectTypeColor } from '../theme';
+import { formatEventTime } from '../utils/eventTime';
 import {
   getThorScoreBand,
   THOR_ALERT_SCORE_MIN,
@@ -906,9 +912,14 @@ export function ReasonsDetails({ raw }: { raw: string | undefined }) {
 function ReferenceCard({
   reference,
   index,
+  onSelectEvent,
 }: {
   reference: StructuredRecord;
   index: number;
+  onSelectEvent?: (
+    event: ReferenceTargetMatch,
+    targetId: string,
+  ) => void | Promise<void>;
 }) {
   const relationName = firstScalar(reference, ['relation_name']);
   const relationNames = Array.isArray(reference.relation_names)
@@ -917,6 +928,73 @@ function ReferenceCard({
   const relationType = firstScalar(reference, ['relation_type']);
   const target = firstScalar(reference, ['target_id', 'target', 'id']);
   const extraEntries = scalarEntries(reference, HANDLED_REFERENCE_FIELDS);
+  const targetId = target === undefined || target === null ? '' : String(target).trim();
+  const targetIsExternalLink = typeof target === 'string' && URL_PATTERN.test(target);
+  const [resolution, setResolution] = useState<{
+    status: 'idle' | 'loading' | 'resolved' | 'opening' | 'error';
+    events: ReferenceTargetMatch[];
+    hasMore: boolean;
+    openingEventId?: string;
+    error?: string;
+  }>({ status: 'idle', events: [], hasMore: false });
+
+  const openMatch = async (event: ReferenceTargetMatch) => {
+    if (!onSelectEvent) return;
+    setResolution((current) => ({
+      ...current,
+      status: 'opening',
+      openingEventId: event.event_id,
+      error: undefined,
+    }));
+    try {
+      await onSelectEvent(event, targetId);
+      setResolution((current) => ({
+        ...current,
+        status: 'resolved',
+        openingEventId: undefined,
+      }));
+    } catch (error) {
+      setResolution((current) => ({
+        ...current,
+        status: 'error',
+        openingEventId: undefined,
+        error: error instanceof Error ? error.message : 'Failed to open the referenced event',
+      }));
+    }
+  };
+
+  const resolveTarget = async () => {
+    if (!onSelectEvent || !targetId || resolution.status === 'loading' || resolution.status === 'opening') {
+      return;
+    }
+
+    if (resolution.status === 'resolved' && resolution.events.length !== 1) {
+      setResolution({ status: 'idle', events: [], hasMore: false });
+      return;
+    }
+
+    setResolution({ status: 'loading', events: [], hasMore: false });
+    try {
+      const result = await api.resolveReferenceTarget(targetId);
+      if (result.events.length === 1) {
+        setResolution({ status: 'resolved', events: result.events, hasMore: result.has_more });
+        await openMatch(result.events[0]);
+        return;
+      }
+      setResolution({
+        status: 'resolved',
+        events: result.events,
+        hasMore: result.has_more,
+      });
+    } catch (error) {
+      setResolution({
+        status: 'error',
+        events: [],
+        hasMore: false,
+        error: error instanceof Error ? error.message : 'Failed to resolve this reference',
+      });
+    }
+  };
 
   return (
     <Box className="reference-card">
@@ -941,10 +1019,117 @@ function ReferenceCard({
 
           {target !== undefined ? (
             <Box className="reference-target">
-              <Text className="structured-key" mb={3}>
-                Target
-              </Text>
-              <ScalarValue value={target} />
+              {onSelectEvent && targetId && !targetIsExternalLink ? (
+                <UnstyledButton
+                  onClick={() => void resolveTarget()}
+                  aria-label={`Open referenced object ${targetId}`}
+                  style={{ width: '100%', textAlign: 'left' }}
+                >
+                  <Group gap="xs" justify="space-between" wrap="nowrap" align="flex-start">
+                    <Box style={{ minWidth: 0, flex: 1 }}>
+                      <Text className="structured-key" mb={3}>
+                        Target
+                      </Text>
+                      <ScalarValue value={target} />
+                    </Box>
+                    {resolution.status === 'loading' || resolution.status === 'opening' ? (
+                      <Loader size={13} color="forensicBlue" mt={3} />
+                    ) : (
+                      <IconArrowRight
+                        size={15}
+                        color="var(--mantine-color-forensicBlue-4)"
+                        style={{ marginTop: 3, flexShrink: 0 }}
+                      />
+                    )}
+                  </Group>
+                </UnstyledButton>
+              ) : (
+                <Box style={{ minWidth: 0 }}>
+                  <Text className="structured-key" mb={3}>
+                    Target
+                  </Text>
+                  <ScalarValue value={target} />
+                </Box>
+              )}
+
+              {resolution.status === 'resolved' && resolution.events.length === 0 ? (
+                <Text size="xs" c="dimmed" mt="xs" role="status">
+                  No imported timeline event matches this object.
+                </Text>
+              ) : null}
+
+              {resolution.events.length > 1 ? (
+                <Stack gap={5} mt="xs" aria-label={`Events matching ${targetId}`}>
+                  <Text size="xs" c="dimmed">
+                    {resolution.events.length} matching timeline events
+                    {resolution.hasMore ? ' · more matches available' : ''}
+                  </Text>
+                  {resolution.events.map((event) => {
+                    const opening = resolution.status === 'opening'
+                      && resolution.openingEventId === event.event_id;
+                    return (
+                      <UnstyledButton
+                        key={event.event_id}
+                        onClick={() => void openMatch(event)}
+                        aria-label={`Open ${event.title || event.entity || event.event_id}`}
+                        p={6}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          border: '1px solid var(--mantine-color-dark-5)',
+                          borderRadius: 'var(--mantine-radius-xs)',
+                          background: 'rgba(0, 0, 0, 0.14)',
+                        }}
+                      >
+                        <Group gap={6} wrap="nowrap" align="flex-start">
+                          {event.score > 0 ? (
+                            <Badge
+                              size="xs"
+                              variant="filled"
+                              color="gray"
+                              style={{ backgroundColor: getScoreColor(event.score), color: '#000' }}
+                            >
+                              {Math.round(event.score)}
+                            </Badge>
+                          ) : null}
+                          <Box style={{ minWidth: 0, flex: 1 }}>
+                            <Group gap={6} wrap="wrap">
+                              <Text size="xs" c="dimmed" ff="monospace">
+                                {formatEventTime(event, true)}
+                              </Text>
+                              <Badge
+                                size="xs"
+                                variant="light"
+                                color={getObjectTypeColor(event.object_type)}
+                                tt="none"
+                              >
+                                {event.object_type}
+                              </Badge>
+                            </Group>
+                            <Text size="xs" fw={600} lineClamp={1} mt={2}>
+                              {event.title || event.entity || 'Untitled event'}
+                            </Text>
+                            <Text size="xs" c="dimmed" lineClamp={1}>
+                              {event.time_kind}
+                            </Text>
+                          </Box>
+                          {opening ? (
+                            <Loader size={13} color="forensicBlue" />
+                          ) : (
+                            <IconArrowRight size={14} color="var(--mantine-color-dimmed)" />
+                          )}
+                        </Group>
+                      </UnstyledButton>
+                    );
+                  })}
+                </Stack>
+              ) : null}
+
+              {resolution.status === 'error' ? (
+                <Text size="xs" c="forensicRed.3" mt="xs" role="alert">
+                  {resolution.error}
+                </Text>
+              ) : null}
             </Box>
           ) : null}
 
@@ -968,7 +1153,16 @@ function ReferenceCard({
   );
 }
 
-export function ReferencesDetails({ raw }: { raw: string | undefined }) {
+export function ReferencesDetails({
+  raw,
+  onSelectEvent,
+}: {
+  raw: string | undefined;
+  onSelectEvent?: (
+    event: ReferenceTargetMatch,
+    targetId: string,
+  ) => void | Promise<void>;
+}) {
   const parsed = useMemo(() => parseStructuredData(raw), [raw]);
   const references = parsed.valid
     ? Array.isArray(parsed.value)
@@ -1000,7 +1194,12 @@ export function ReferencesDetails({ raw }: { raw: string | undefined }) {
       />
       {references.length > 0 ? (
         references.map((reference, index) => (
-          <ReferenceCard key={index} reference={reference} index={index} />
+          <ReferenceCard
+            key={`${index}:${String(firstScalar(reference, ['target_id', 'target', 'id']) ?? '')}`}
+            reference={reference}
+            index={index}
+            onSelectEvent={onSelectEvent}
+          />
         ))
       ) : (
         <StructuredValueView value={parsed.value} />

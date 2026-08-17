@@ -45,6 +45,63 @@ func TestAgentServiceReturnsPersistedThinkingAfterCompletion(t *testing.T) {
 	}
 }
 
+func TestAgentServiceStopRunCancelsMissingWorkerRecord(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	const runID = "run-orphaned"
+	if err := store.CreateRun(runID, "Orphaned run", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus(runID, "running", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	service := &AgentService{statusStore: store, workers: make(map[string]*AgentWorker)}
+	if err := service.StopRun(runID); err != nil {
+		t.Fatalf("StopRun() error = %v", err)
+	}
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "cancelled" || run.CompletedAt == nil || run.ErrorMessage != orphanedWorkerMessage {
+		t.Fatalf("orphaned run = %#v", run)
+	}
+}
+
+func TestNewAgentServiceReconcilesRunsFromPreviousProcess(t *testing.T) {
+	caseDir := t.TempDir()
+	store, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateRun("run-interrupted", "Interrupted", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus("run-interrupted", "running", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	service, err := NewAgentService(caseDir, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAgentService() error = %v", err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	run, err := service.GetRunStatus("run-interrupted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "cancelled" || run.ErrorMessage != restartInterruptionMessage {
+		t.Fatalf("reconciled run = %#v", run)
+	}
+}
+
 func TestAgentRunAPIsExposeLLMTelemetry(t *testing.T) {
 	statusStore, err := status.NewStatusStore(t.TempDir())
 	if err != nil {

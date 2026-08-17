@@ -127,6 +127,16 @@ export interface EventsResponse {
   selected_event_matches?: boolean;
 }
 
+export interface ReferenceTargetMatch extends EventSummary {
+  object_id: string;
+}
+
+export interface ReferenceTargetResponse {
+  target_id: string;
+  events: ReferenceTargetMatch[];
+  has_more: boolean;
+}
+
 export type CaseAnnotationType = 'comment' | 'tag' | 'bookmark';
 
 export type CaseDispositionReason =
@@ -166,6 +176,7 @@ export interface CaseEventsFilter {
   types?: CaseAnnotationType[];
   categories?: AnnotationCategory[];
   disposition?: 'active' | 'dismissed';
+  sortDirection?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
 }

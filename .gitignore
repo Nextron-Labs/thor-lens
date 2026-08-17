@@ -221,6 +221,7 @@ references/default-logs/
 
 # THOR Lens Runtime
 cases/
+case-backups/
 config/
 logs/
 /thorlens

@@ -34,7 +34,7 @@ import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 interface EvidenceDisclosureProps {
   provenance?: AnnotationProvenance;
   currentEventId: string;
-  onSelectEvent: (event: EventDetail) => void;
+  onSelectEvent: (event: EventDetail) => void | Promise<void>;
 }
 
 interface EvidenceLoadState {
@@ -306,7 +306,7 @@ export function EvidenceDisclosure({
         ...current,
         [reference.eventId]: { detail },
       }));
-      onSelectEvent(detail);
+      await onSelectEvent(detail);
     } catch (error) {
       setLoadStates((current) => ({
         ...current,

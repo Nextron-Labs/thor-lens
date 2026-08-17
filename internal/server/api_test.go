@@ -276,9 +276,75 @@ func TestHandleCaseEventsReturnsAnnotationUnionAndContent(t *testing.T) {
 	}
 }
 
+func TestHandleCaseEventsSortsBeforePagination(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{
+		SortBy: "timestamp",
+		Limit:  3,
+	})
+	if err != nil || len(result.Events) != 3 {
+		t.Fatalf("get fixture events: result=%#v err=%v", result, err)
+	}
+	ascendingIDs := make([]string, 0, len(result.Events))
+	for _, event := range result.Events {
+		ascendingIDs = append(ascendingIDs, event.EventID)
+		if err := handler.annotations.AddTag(
+			event.EventID,
+			"case-sort",
+			storage.AnnotationCategoryHuman,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	requestPage := func(target string) storage.EventsResult {
+		t.Helper()
+		res := httptest.NewRecorder()
+		handler.HandleCaseEvents(res, httptest.NewRequest(http.MethodGet, target, nil))
+		if res.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+		}
+		var page storage.EventsResult
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode case result: %v", err)
+		}
+		return page
+	}
+
+	tests := []struct {
+		name      string
+		query     string
+		wantOrder []string
+	}{
+		{name: "oldest first", query: "sort_direction=asc", wantOrder: ascendingIDs},
+		{name: "newest first", query: "sort_direction=desc", wantOrder: []string{ascendingIDs[2], ascendingIDs[1], ascendingIDs[0]}},
+		{name: "newest first by default", query: "", wantOrder: []string{ascendingIDs[2], ascendingIDs[1], ascendingIDs[0]}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotOrder := make([]string, 0, 3)
+			for _, offset := range []int{0, 2} {
+				query := fmt.Sprintf("limit=2&offset=%d", offset)
+				if test.query != "" {
+					query = test.query + "&" + query
+				}
+				page := requestPage("/api/case-events?" + query)
+				for _, event := range page.Events {
+					gotOrder = append(gotOrder, event.EventID)
+				}
+			}
+			if fmt.Sprint(gotOrder) != fmt.Sprint(test.wantOrder) {
+				t.Fatalf("event order = %v, want %v", gotOrder, test.wantOrder)
+			}
+		})
+	}
+}
+
 func TestHandleCaseEventsRejectsInvalidFilters(t *testing.T) {
 	handler := newAPIContractHandler(t)
-	for _, query := range []string{"types=selection", "categories=robot", "limit=0", "offset=-1"} {
+	for _, query := range []string{
+		"types=selection", "categories=robot", "sort_direction=sideways", "limit=0", "offset=-1",
+	} {
 		t.Run(query, func(t *testing.T) {
 			res := httptest.NewRecorder()
 			handler.HandleCaseEvents(res, httptest.NewRequest(http.MethodGet, "/api/case-events?"+query, nil))

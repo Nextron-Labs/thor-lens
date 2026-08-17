@@ -20,6 +20,7 @@ import {
 import {
   IconAlertCircle,
   IconArrowDown,
+  IconArrowUp,
   IconBox,
   IconBraces,
   IconBrowser,
@@ -69,6 +70,7 @@ import './CaseView.css';
 
 type CaseTypeFilter = 'all' | CaseAnnotationType;
 type CaseDispositionView = 'active' | 'dismissed';
+type CaseSortDirection = 'asc' | 'desc';
 
 interface CaseViewProps {
   selectedEventId: string | null;
@@ -560,6 +562,7 @@ export function CaseView({
 }: CaseViewProps) {
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
   const [dispositionView, setDispositionView] = useState<CaseDispositionView>('active');
+  const [sortDirection, setSortDirection] = useState<CaseSortDirection>('desc');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);
   const [events, setEvents] = useState<CaseEvent[]>([]);
   const [total, setTotal] = useState(0);
@@ -585,7 +588,7 @@ export function CaseView({
     () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
     [typeFilter],
   );
-  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${dispositionView}`;
+  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${dispositionView}|${sortDirection}`;
   const datasetKeyRef = useRef(datasetKey);
   datasetKeyRef.current = datasetKey;
   const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
@@ -623,6 +626,7 @@ export function CaseView({
       types: queryTypes,
       categories,
       disposition: dispositionView,
+      sortDirection,
       limit: PAGE_SIZE,
       offset: 0,
     }, controller.signal).then((data) => {
@@ -651,6 +655,8 @@ export function CaseView({
 
   const loadMore = useCallback(async () => {
     if (loading || loadingMoreRef.current || !hasMore || categories.length === 0) return;
+    const requestId = requestIdRef.current;
+    const requestDatasetKey = datasetKeyRef.current;
     const controller = new AbortController();
     pageAbortRef.current = controller;
     loadingMoreRef.current = true;
@@ -660,10 +666,15 @@ export function CaseView({
         types: queryTypes,
         categories,
         disposition: dispositionView,
+        sortDirection,
         limit: PAGE_SIZE,
         offset: events.length,
       }, controller.signal);
-      if (controller.signal.aborted) return;
+      if (
+        controller.signal.aborted ||
+        requestId !== requestIdRef.current ||
+        requestDatasetKey !== datasetKeyRef.current
+      ) return;
       setEvents((current) => {
         const existingIDs = new Set(current.map((event) => event.event_id));
         return [...current, ...(data.events || []).filter((event) => !existingIDs.has(event.event_id))];
@@ -672,13 +683,20 @@ export function CaseView({
       setDismissedTotal(data.dismissed_total || 0);
       setHasMore(data.has_more);
     } catch (loadError) {
-      if (controller.signal.aborted) return;
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load older case events');
+      if (
+        controller.signal.aborted ||
+        requestId !== requestIdRef.current ||
+        requestDatasetKey !== datasetKeyRef.current
+      ) return;
+      setError(loadError instanceof Error ? loadError.message : 'Failed to load more case events');
     } finally {
-      loadingMoreRef.current = false;
-      if (!controller.signal.aborted) setLoadingMore(false);
+      if (pageAbortRef.current === controller) {
+        loadingMoreRef.current = false;
+        pageAbortRef.current = null;
+        if (!controller.signal.aborted) setLoadingMore(false);
+      }
     }
-  }, [categories, dispositionView, events.length, hasMore, loading, queryTypes]);
+  }, [categories, dispositionView, events.length, hasMore, loading, queryTypes, sortDirection]);
 
   const beginAction = useCallback((eventId: string) => {
     if (actionEventIdRef.current !== null) return false;
@@ -802,6 +820,16 @@ export function CaseView({
       : ALL_CATEGORIES.filter((value) => value === category || current.includes(value)));
   };
 
+  const toggleSortDirection = () => {
+    pageAbortRef.current?.abort();
+    viewportRef.current?.scrollTo({ top: 0 });
+    setEvents([]);
+    setTotal(0);
+    setHasMore(false);
+    setLoading(true);
+    setSortDirection((current) => current === 'desc' ? 'asc' : 'desc');
+  };
+
   return (
     <Box
       style={{
@@ -880,10 +908,22 @@ export function CaseView({
           <Text size="xs" c="dimmed" ff="monospace">
             {loading && events.length === 0 ? 'Loading…' : `${total.toLocaleString()} case item${total === 1 ? '' : 's'}`}
           </Text>
-          <Group gap={4} visibleFrom="sm">
-            <Text size="xs" c="dimmed">Newest first</Text>
-            <IconArrowDown size={13} color="var(--mantine-color-dark-2)" />
-          </Group>
+          <Tooltip label={sortDirection === 'desc' ? 'Show oldest first' : 'Show newest first'}>
+            <Button
+              variant="subtle"
+              color="gray"
+              size="compact-sm"
+              px={6}
+              rightSection={sortDirection === 'desc'
+                ? <IconArrowDown size={13} />
+                : <IconArrowUp size={13} />}
+              aria-label="Sort case events oldest first"
+              aria-pressed={sortDirection === 'asc'}
+              onClick={toggleSortDirection}
+            >
+              {sortDirection === 'desc' ? 'Newest first' : 'Oldest first'}
+            </Button>
+          </Tooltip>
           <Menu shadow="md" width={220} position="bottom-end">
             <Menu.Target>
               <Button
@@ -901,14 +941,14 @@ export function CaseView({
               <Menu.Label>Current case view</Menu.Label>
               <Menu.Item
                 component="a"
-                href={api.getCaseExportURL('csv', { types: queryTypes, categories })}
+                href={api.getCaseExportURL('csv', { types: queryTypes, categories, sortDirection })}
                 leftSection={<IconFileTypeCsv size={16} />}
               >
                 Export CSV
               </Menu.Item>
               <Menu.Item
                 component="a"
-                href={api.getCaseExportURL('html', { types: queryTypes, categories })}
+                href={api.getCaseExportURL('html', { types: queryTypes, categories, sortDirection })}
                 leftSection={<IconFileTypeHtml size={16} />}
               >
                 Export HTML Report
@@ -1197,9 +1237,9 @@ export function CaseView({
             {!hasMore && events.length > 0 && (
               <Center py="lg">
                 <Text size="xs" c="dimmed" ff="monospace">
-                  {dispositionView === 'dismissed'
-                    ? 'End of dismissed case evidence'
-                    : 'Beginning of annotated case evidence'}
+                  {sortDirection === 'desc'
+                    ? `Beginning of ${dispositionView === 'dismissed' ? 'dismissed' : 'annotated'} case evidence`
+                    : `End of ${dispositionView === 'dismissed' ? 'dismissed' : 'annotated'} case evidence`}
                 </Text>
               </Center>
             )}

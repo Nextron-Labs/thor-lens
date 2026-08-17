@@ -273,6 +273,88 @@ func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
 	return nil
 }
 
+// CancelActiveRun marks a pending/running run and its unfinished steps as
+// cancelled. It returns false when the run does not exist or is already
+// terminal, allowing callers to distinguish a stale worker record safely.
+func (s *StatusStore) CancelActiveRun(runID, message string) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("begin active run cancellation: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	result, err := tx.Exec(
+		`UPDATE agent_runs
+		 SET status = 'cancelled', completed_at = ?, error_message = ?
+		 WHERE run_id = ? AND status IN ('pending', 'running')`,
+		now, message, runID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("cancel active run: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count cancelled runs: %w", err)
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(
+		`UPDATE agent_steps
+		 SET status = 'cancelled', completed_at = ?, error_message = ?
+		 WHERE run_id = ? AND status IN ('pending', 'running')`,
+		now, message, runID,
+	); err != nil {
+		return false, fmt.Errorf("cancel active run steps: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit active run cancellation: %w", err)
+	}
+	return true, nil
+}
+
+// CancelAllActiveRuns reconciles durable pending/running records left behind
+// by a previous service process. New workers are not created until after this
+// startup reconciliation completes.
+func (s *StatusStore) CancelAllActiveRuns(message string) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin active run reconciliation: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := tx.Exec(
+		`UPDATE agent_steps
+		 SET status = 'cancelled', completed_at = ?, error_message = ?
+		 WHERE status IN ('pending', 'running')
+		   AND run_id IN (
+		     SELECT run_id FROM agent_runs WHERE status IN ('pending', 'running')
+		   )`,
+		now, message,
+	); err != nil {
+		return 0, fmt.Errorf("reconcile active run steps: %w", err)
+	}
+	result, err := tx.Exec(
+		`UPDATE agent_runs
+		 SET status = 'cancelled', completed_at = ?, error_message = ?
+		 WHERE status IN ('pending', 'running')`,
+		now, message,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("reconcile active runs: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count reconciled runs: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit active run reconciliation: %w", err)
+	}
+	return affected, nil
+}
+
 // MarkRunAnnotationsReverted records whether an annotation rollback completed
 // fully or had legacy annotations that could not be restored safely.
 func (s *StatusStore) MarkRunAnnotationsReverted(runID, revertStatus string) error {
