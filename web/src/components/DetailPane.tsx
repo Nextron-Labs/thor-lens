@@ -27,9 +27,17 @@ import {
   IconClock,
   IconFolder,
   IconSearch,
+  IconArrowLeft,
+  IconExternalLink,
 } from '@tabler/icons-react';
 import ReactMarkdown from 'react-markdown';
-import type { AnnotationProvenance, Comment, EventDetail, TagAnnotation } from '../api/types';
+import type {
+  AnnotationProvenance,
+  Comment,
+  EventDetail,
+  EventSummary,
+  TagAnnotation,
+} from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { formatEventTime } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
@@ -53,7 +61,14 @@ interface DetailPaneProps {
   onShowRelatedLocation: (parentPath: string) => void;
   onShowRelatedTime: (timestamp: string) => void;
   onShowRelatedElement: (value: string) => void;
-  onSelectRelatedEvent: (event: EventDetail) => void;
+  parentEvent?: EventDetail;
+  referenceTarget?: string;
+  onBack?: () => void;
+  onRevealInTimeline?: (event: EventDetail, referenceTarget?: string) => void;
+  onSelectRelatedEvent: (
+    event: EventSummary,
+    referenceTarget?: string,
+  ) => void | Promise<void>;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -204,20 +219,53 @@ export function DetailPane({
   onShowRelatedLocation,
   onShowRelatedTime,
   onShowRelatedElement,
+  parentEvent,
+  referenceTarget,
+  onBack,
+  onRevealInTimeline,
   onSelectRelatedEvent,
   onOpenContextMenu,
 }: DetailPaneProps) {
-  const [activeTab, setActiveTab] = useState<string | null>('overview');
+  const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
   const [newTag, setNewTag] = useState('');
   const [newComment, setNewComment] = useState('');
+  const eventKey = event?.event_id || '';
+  const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
   const referencesAvailable = hasReferences(event?.raw_references);
   const visibleActiveTab = activeTab === 'refs' && !referencesAvailable ? 'overview' : activeTab;
 
+  const handleActiveTabChange = useCallback((value: string | null) => {
+    if (!eventKey) return;
+    setActiveTabsByEvent((current) => {
+      const otherEntries = Object.entries(current).filter(([id]) => id !== eventKey);
+      return Object.fromEntries([
+        ...otherEntries.slice(-49),
+        [eventKey, value],
+      ]);
+    });
+  }, [eventKey]);
+
   useEffect(() => {
-    if (activeTab === 'refs' && !referencesAvailable) {
-      setActiveTab('overview');
-    }
-  }, [activeTab, referencesAvailable]);
+    if (!onBack) return;
+
+    const handleInspectorBack = (keyboardEvent: KeyboardEvent) => {
+      if (keyboardEvent.key !== 'Escape' && keyboardEvent.key !== 'ArrowLeft') return;
+      const target = keyboardEvent.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'input, textarea, select, button, a, [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"]',
+        )
+      ) {
+        return;
+      }
+      keyboardEvent.preventDefault();
+      keyboardEvent.stopPropagation();
+      onBack();
+    };
+
+    document.addEventListener('keydown', handleInspectorBack, true);
+    return () => document.removeEventListener('keydown', handleInspectorBack, true);
+  }, [onBack]);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -303,6 +351,65 @@ export function DetailPane({
         </Group>
       </Box>
 
+      {parentEvent && onBack ? (
+        <Group
+          gap="xs"
+          px="sm"
+          py={6}
+          wrap="nowrap"
+          style={{
+            background: 'color-mix(in srgb, var(--mantine-color-forensicBlue-9) 22%, var(--mantine-color-dark-7))',
+            borderBottom: '1px solid var(--mantine-color-dark-5)',
+          }}
+        >
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="forensicBlue"
+            leftSection={<IconArrowLeft size={13} />}
+            onClick={onBack}
+            title={parentEvent.title || parentEvent.entity || 'Previous event'}
+            style={{ minWidth: 0, maxWidth: '48%', flexShrink: 1 }}
+            styles={{
+              label: {
+                display: 'block',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              },
+            }}
+          >
+            Back to {parentEvent.title || parentEvent.entity || 'previous event'}
+          </Button>
+          {referenceTarget ? (
+            <Text
+              size="xs"
+              c="dimmed"
+              ff="monospace"
+              lineClamp={1}
+              title={referenceTarget}
+              style={{ minWidth: 0, flex: 1 }}
+            >
+              via {referenceTarget}
+            </Text>
+          ) : (
+            <Box style={{ flex: 1 }} />
+          )}
+          {onRevealInTimeline ? (
+            <Tooltip label="Select this event in the timeline" withArrow>
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color="gray"
+                onClick={() => onRevealInTimeline(event, referenceTarget)}
+                aria-label="Reveal inspected event in timeline"
+              >
+                <IconExternalLink size={14} />
+              </ActionIcon>
+            </Tooltip>
+          ) : null}
+        </Group>
+      ) : null}
+
       <Group
         gap={4}
         px="sm"
@@ -350,7 +457,7 @@ export function DetailPane({
       {/* Tabs */}
       <Tabs
         value={visibleActiveTab}
-        onChange={setActiveTab}
+        onChange={handleActiveTabChange}
         variant="default"
         styles={{
           root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 },
@@ -546,7 +653,7 @@ export function DetailPane({
                           <EvidenceDisclosure
                             provenance={comment.provenance}
                             currentEventId={event.event_id}
-                            onSelectEvent={onSelectRelatedEvent}
+                            onSelectEvent={(relatedEvent) => onSelectRelatedEvent(relatedEvent)}
                           />
                         ) : null}
                       </Box>
@@ -623,7 +730,10 @@ export function DetailPane({
         {referencesAvailable && (
           <Tabs.Panel value="refs">
             <ScrollArea h="100%" p="xs" scrollbarSize={6}>
-              <ReferencesDetails raw={event.raw_references} />
+              <ReferencesDetails
+                raw={event.raw_references}
+                onSelectEvent={onSelectRelatedEvent}
+              />
             </ScrollArea>
           </Tabs.Panel>
         )}

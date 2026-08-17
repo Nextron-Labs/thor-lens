@@ -20,6 +20,7 @@ type caseEventsSelection struct {
 	AnnotationTypes []string
 	Categories      []string
 	Disposition     string
+	SortDirection   string
 }
 
 type caseEventsMembership struct {
@@ -108,11 +109,25 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 	); err != nil {
 		return caseEventsSelection{}, err
 	}
+	sortDirection := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sort_direction")))
+	if sortDirection == "" {
+		sortDirection = "desc"
+	}
+	if err := validateEnum(sortDirection, "sort_direction", "asc", "desc"); err != nil {
+		return caseEventsSelection{}, err
+	}
 	return caseEventsSelection{
 		AnnotationTypes: annotationTypes,
 		Categories:      categories,
 		Disposition:     disposition,
+		SortDirection:   sortDirection,
 	}, nil
+}
+
+func (selection caseEventsSelection) sortDescending() bool {
+	// Keep newest-first as the default for internal callers that construct a
+	// selection directly rather than parsing an HTTP request.
+	return selection.SortDirection != "asc"
 }
 
 func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEventsMembership, error) {
@@ -185,6 +200,7 @@ func (h *APIHandler) loadCaseEvents(
 	ctx context.Context,
 	eventIDs []string,
 	dispositionsByEvent map[string]*storage.CaseDisposition,
+	sortDescending bool,
 	limit int,
 	offset int,
 ) (*storage.EventsResult, error) {
@@ -197,11 +213,12 @@ func (h *APIHandler) loadCaseEvents(
 	}
 
 	result, err := h.query.GetEventsContext(ctx, storage.EventsFilter{
-		EventIDs:       eventIDs,
-		SortBy:         "timestamp",
-		SortDescending: true,
-		Limit:          limit,
-		Offset:         offset,
+		EventIDs:             eventIDs,
+		SortBy:               "timestamp",
+		SortDescending:       sortDescending,
+		NonChronologicalLast: true,
+		Limit:                limit,
+		Offset:               offset,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("search case events: %w", err)
@@ -261,6 +278,7 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		r.Context(),
 		membership.EventIDs,
 		membership.Dispositions,
+		selection.sortDescending(),
 		max(1, len(membership.EventIDs)),
 		0,
 	)

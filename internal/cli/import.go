@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,49 +175,118 @@ func runImport(cmd *cobra.Command, args []string) error {
 		Dur("duration", duration).
 		Msg("Import complete")
 
-	fmt.Printf("\nImport Summary:\n")
-	fmt.Printf("  Case:          %s\n", importCase)
-	fmt.Printf("  Files:         %d\n", len(paths))
+	// Keep warning-bearing summaries on stderr with the import log so stream
+	// buffering cannot hide or reorder them. Clean summaries remain on stdout.
+	summaryWriter := cmd.OutOrStdout()
+	counts := calculateImportOutcomeCounts(result)
+	if counts.NeedsReview > 0 || counts.Unparsed > 0 || counts.Lost > 0 {
+		summaryWriter = cmd.ErrOrStderr()
+	}
+	printImportSummary(summaryWriter, importCase, caseDir, paths, importLogTimezone, duration, result)
+
+	return nil
+}
+
+type importOutcomeCounts struct {
+	ImportedNormally     int64
+	ImportedWithWarnings int64
+	Unparsed             int64
+	Lost                 int64
+	NeedsReview          int64
+}
+
+func calculateImportOutcomeCounts(result *importer.Result) importOutcomeCounts {
+	importedWithWarnings := result.Diagnostics - result.FallbackLines
+	if importedWithWarnings < 0 {
+		importedWithWarnings = 0
+	}
+	importedNormally := result.NormalizedLines - importedWithWarnings
+	if importedNormally < 0 {
+		importedNormally = 0
+	}
+	lost := result.InputLines - result.NormalizedLines - result.FallbackLines
+	if lost < 0 {
+		lost = 0
+	}
+
+	return importOutcomeCounts{
+		ImportedNormally:     importedNormally,
+		ImportedWithWarnings: importedWithWarnings,
+		Unparsed:             result.FallbackLines,
+		Lost:                 lost,
+		NeedsReview:          result.Diagnostics,
+	}
+}
+
+func printImportSummary(
+	w io.Writer,
+	caseName string,
+	caseDir string,
+	paths []string,
+	logTimezone string,
+	duration time.Duration,
+	result *importer.Result,
+) {
+	counts := calculateImportOutcomeCounts(result)
+	heading := "IMPORT COMPLETED SUCCESSFULLY"
+	if counts.NeedsReview > 0 || counts.Unparsed > 0 || counts.Lost > 0 {
+		heading = "IMPORT COMPLETED WITH WARNINGS"
+	}
+
+	fmt.Fprintf(w, "\n%s\n\n", heading)
+	fmt.Fprintf(w, "  Case:                           %s\n", caseName)
+	fmt.Fprintf(w, "  Files processed:                %d\n", len(paths))
 	for _, fr := range result.FileResults {
 		var suffixes []string
 		if fr.UntimedRows > 0 {
 			suffixes = append(suffixes, fmt.Sprintf("%d untimed", fr.UntimedRows))
 		}
 		if fr.FallbackLines > 0 {
-			suffixes = append(suffixes, fmt.Sprintf("%d fallback", fr.FallbackLines))
+			suffixes = append(suffixes, fmt.Sprintf("%d unparsed", fr.FallbackLines))
 		}
 		suffix := ""
 		if len(suffixes) > 0 {
 			suffix = " (" + strings.Join(suffixes, ", ") + ")"
 		}
-		fmt.Printf("    %-40s  %s  %d lines -> %d events%s\n",
+		fmt.Fprintf(w, "    %-40s  %s  %d records -> %d events%s\n",
 			filepath.Base(fr.Path), fr.Format.String(), fr.InputLines, fr.TimelineRows, suffix)
 	}
-	fmt.Printf("  Total lines:   %d\n", result.InputLines)
-	fmt.Printf("  Normalized:    %d\n", result.NormalizedLines)
-	fmt.Printf("  Fallback:      %d\n", result.FallbackLines)
-	fmt.Printf("  Timeline rows: %d\n", result.TimelineRows)
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "  Source records read:             %d\n", result.InputLines)
+	fmt.Fprintf(w, "  Records imported normally:       %d\n", counts.ImportedNormally)
+	fmt.Fprintf(w, "  Records imported with warnings:  %d\n", counts.ImportedWithWarnings)
+	fmt.Fprintf(w, "  Records that could not be parsed: %d\n", counts.Unparsed)
+	if counts.Unparsed > 0 {
+		fmt.Fprintln(w, "    Raw content preserved:          Yes")
+	}
+	fmt.Fprintf(w, "  Records lost:                     %d\n", counts.Lost)
+	fmt.Fprintf(w, "  Total records needing review:     %d\n", counts.NeedsReview)
+	fmt.Fprintf(w, "  Timeline events created:          %d\n", result.TimelineRows)
 	if result.UntimedRows > 0 {
-		fmt.Printf("  Untimed rows:  %d\n", result.UntimedRows)
+		fmt.Fprintf(w, "  Untimed events:                   %d\n", result.UntimedRows)
 	}
 	if result.ExtractedLogTimes > 0 {
-		fmt.Printf("  Extracted log times: %d\n", result.ExtractedLogTimes)
+		fmt.Fprintf(w, "  Extracted log times:              %d\n", result.ExtractedLogTimes)
 	}
-	fmt.Printf("  Log timezone: %s\n", importLogTimezone)
-	fmt.Printf("  Diagnostics:   %d\n", result.Diagnostics)
+	fmt.Fprintf(w, "  Log timezone:                    %s\n", logTimezone)
 	if result.Diagnostics > 0 && result.ParseErrorReport != "" {
-		fmt.Printf("  Diagnostic report: %s\n", filepath.Join(caseDir, result.ParseErrorReport))
+		fmt.Fprintf(w, "  Review details:                  %s\n", filepath.Join(caseDir, result.ParseErrorReport))
 	}
 	if len(result.SkippedFiles) > 0 {
-		fmt.Printf("  Skipped files:  %d\n", len(result.SkippedFiles))
+		fmt.Fprintf(w, "  Files not processed:             %d\n", len(result.SkippedFiles))
 		for _, skipped := range result.SkippedFiles {
-			fmt.Printf("    %s\n", skipped)
+			fmt.Fprintf(w, "    %s\n", skipped)
 		}
 	}
-	fmt.Printf("  Duration:      %s\n", duration.Round(time.Millisecond))
-	fmt.Printf("  Output:        %s\n", caseDir)
-
-	return nil
+	if counts.Lost == 0 {
+		fmt.Fprintln(w, "\n  No source records were discarded.")
+	}
+	if counts.Unparsed > 0 {
+		fmt.Fprintln(w, "  Records that could not be parsed remain searchable in THOR Lens")
+		fmt.Fprintln(w, "  as \"Unparsed input records\".")
+	}
+	fmt.Fprintf(w, "\n  Duration:                       %s\n", duration.Round(time.Millisecond))
+	fmt.Fprintf(w, "  Output:                         %s\n", caseDir)
 }
 
 func validateCaseName(name string) error {

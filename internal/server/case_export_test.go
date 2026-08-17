@@ -128,6 +128,49 @@ func TestHandleCaseEventsExportRejectsInvalidFormat(t *testing.T) {
 	}
 }
 
+func TestHandleCaseEventsExportUsesRequestedSortDirection(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{
+		SortBy: "timestamp",
+		Limit:  3,
+	})
+	if err != nil || len(result.Events) != 3 {
+		t.Fatalf("get fixture events: result=%#v err=%v", result, err)
+	}
+	for _, event := range result.Events {
+		if err := handler.annotations.AddTag(
+			event.EventID,
+			"case-sort",
+			storage.AnnotationCategoryHuman,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := httptest.NewRecorder()
+	handler.HandleCaseEventsExport(res, httptest.NewRequest(
+		http.MethodGet,
+		"/api/case-events/export?format=csv&sort_direction=asc",
+		nil,
+	))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+	}
+	body := bytes.TrimPrefix(res.Body.Bytes(), []byte{0xEF, 0xBB, 0xBF})
+	records, err := csv.NewReader(bytes.NewReader(body)).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv: %v", err)
+	}
+	if len(records) != 4 {
+		t.Fatalf("csv rows = %d, want header plus three events", len(records))
+	}
+	for index := 2; index < len(records); index++ {
+		if records[index-1][0] >= records[index][0] {
+			t.Fatalf("timestamps are not oldest first: %q >= %q", records[index-1][0], records[index][0])
+		}
+	}
+}
+
 func TestCaseExportCommentTextHidesLegacyScoreShadowPrefix(t *testing.T) {
 	comment := storage.Comment{
 		EventID:  "child-1",

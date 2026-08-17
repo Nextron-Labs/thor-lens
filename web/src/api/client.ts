@@ -3,6 +3,7 @@ import type {
   UIConfig,
   EventsResponse,
   EventDetail,
+  ReferenceTargetResponse,
   CaseDispositionReason,
   TimeBucket,
   ScoreBucket,
@@ -169,6 +170,7 @@ export async function getCaseEvents(
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   if (filter.disposition) params.set('disposition', filter.disposition);
+  if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<CaseEventsResponse>(`${API_BASE}/case-events?${params}`, { signal });
@@ -181,6 +183,7 @@ export function getCaseExportURL(
   const params = new URLSearchParams({ format, disposition: 'active' });
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
+  if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   return `${API_BASE}/case-events/export?${params}`;
 }
 
@@ -210,7 +213,20 @@ export async function restoreCaseEvent(eventId: string): Promise<void> {
 
 // Event detail
 export async function getEventDetail(eventId: string): Promise<EventDetail> {
-  return fetchJSON<EventDetail>(`${API_BASE}/event/${eventId}`);
+  return fetchJSON<EventDetail>(`${API_BASE}/event/${encodeURIComponent(eventId)}`);
+}
+
+export async function resolveReferenceTarget(
+  targetId: string,
+  limit = 20,
+): Promise<ReferenceTargetResponse> {
+  const params = new URLSearchParams({
+    target_id: targetId,
+    limit: String(limit),
+  });
+  return fetchJSON<ReferenceTargetResponse>(`${API_BASE}/reference-targets?${params}`, {
+    cache: 'no-store',
+  });
 }
 
 // Tags

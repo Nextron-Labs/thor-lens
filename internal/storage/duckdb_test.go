@@ -211,6 +211,80 @@ func TestGetEventsScoreSortIncludesUnscoredEvidenceAtLowEnd(t *testing.T) {
 	}
 }
 
+func TestGetEventsCanKeepNonChronologicalTimestampsLast(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	events := []timeline.Event{
+		{
+			EventID: "invalid-zero", ObjectID: "object-invalid-zero",
+			Ts: time.Time{}, TsPrecision: "second", TimeKind: "CREATED",
+			ObjectType: "file", Title: "invalid-zero", Entity: "invalid-zero",
+		},
+		{
+			EventID: "oldest", ObjectID: "object-oldest",
+			Ts: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), TsPrecision: "second", TimeKind: "CREATED",
+			ObjectType: "file", Title: "oldest", Entity: "oldest",
+		},
+		{
+			EventID: "newest", ObjectID: "object-newest",
+			Ts: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), TsPrecision: "second", TimeKind: "CREATED",
+			ObjectType: "file", Title: "newest", Entity: "newest",
+		},
+		{
+			EventID: "untimed", ObjectID: "object-untimed",
+			Ts: timeline.UntimedTimestamp(), TsPrecision: timeline.UntimedTsPrecision, TimeKind: timeline.UntimedTimeKind,
+			ObjectType: "file", Title: "untimed", Entity: "untimed",
+		},
+	}
+	for _, event := range events {
+		if err := writer.Write(event); err != nil {
+			t.Fatalf("write %s: %v", event.EventID, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	for _, test := range []struct {
+		name       string
+		descending bool
+		want       []string
+	}{
+		{name: "oldest first", want: []string{"oldest", "newest", "invalid-zero", "untimed"}},
+		{name: "newest first", descending: true, want: []string{"newest", "oldest", "untimed", "invalid-zero"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := engine.GetEvents(EventsFilter{
+				SortBy:               "timestamp",
+				SortDescending:       test.descending,
+				NonChronologicalLast: true,
+				Limit:                10,
+			})
+			if err != nil {
+				t.Fatalf("GetEvents() error = %v", err)
+			}
+			if len(result.Events) != len(test.want) {
+				t.Fatalf("events = %d, want %d", len(result.Events), len(test.want))
+			}
+			for index, wantID := range test.want {
+				if result.Events[index].EventID != wantID {
+					t.Fatalf("event %d = %q, want %q", index, result.Events[index].EventID, wantID)
+				}
+			}
+		})
+	}
+}
+
 func TestGetEventsCentersTimestampAnchor(t *testing.T) {
 	caseDir := t.TempDir()
 	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))

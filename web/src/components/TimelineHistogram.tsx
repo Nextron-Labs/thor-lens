@@ -119,6 +119,11 @@ function parseUtcTimelineDateTime(value: string): Date {
   return new Date(`${normalizeTimelineDateTime(value)}Z`);
 }
 
+function timelineDateTimesEqual(left: string | null, right: string | null): boolean {
+  if (!left || !right) return left === right;
+  return normalizeTimelineDateTime(left) === normalizeTimelineDateTime(right);
+}
+
 function getLogScaledHeightPercent(value: number, maxValue: number): number {
   if (value <= 0 || maxValue <= 0) return 0;
   return (Math.log1p(value) / Math.log1p(maxValue)) * 100;
@@ -304,6 +309,19 @@ export function TimelineHistogram({
 
   // Current buckets and bar count based on mode
   const currentBuckets = histogramMode === 'count' ? buckets : scoreBuckets;
+  // Once a brush selection becomes the visible range, it is no longer an
+  // active selection within the chart. Keeping it highlighted would outline
+  // every newly loaded bucket after zooming.
+  const activeBrushSelection = useMemo(() => {
+    if (!brushSelection) return null;
+    if (
+      timelineDateTimesEqual(brushSelection.from, from) &&
+      timelineDateTimesEqual(brushSelection.to, to)
+    ) {
+      return null;
+    }
+    return brushSelection;
+  }, [brushSelection, from, to]);
   const chartEventCount = useMemo(
     () => histogramMode === 'count'
       ? buckets.reduce((sum, bucket) => sum + (bucket.total || 0), 0)
@@ -529,9 +547,9 @@ export function TimelineHistogram({
     }
     
     // If we have a brush selection, find matching bucket indices
-    if (brushSelection && currentBuckets.length > 0) {
-      const brushFrom = parseUtcTimelineDateTime(brushSelection.from).getTime();
-      const brushTo = parseUtcTimelineDateTime(brushSelection.to).getTime();
+    if (activeBrushSelection && currentBuckets.length > 0) {
+      const brushFrom = parseUtcTimelineDateTime(activeBrushSelection.from).getTime();
+      const brushTo = parseUtcTimelineDateTime(activeBrushSelection.to).getTime();
       
       let startIdx = -1;
       let endIdx = -1;
@@ -554,7 +572,7 @@ export function TimelineHistogram({
     }
     
     return null;
-  }, [isDragging, dragStartIndex, dragEndIndex, brushSelection, currentBuckets, getBucketEndTime]);
+  }, [isDragging, dragStartIndex, dragEndIndex, activeBrushSelection, currentBuckets, getBucketEndTime]);
 
   const selectionRange = getSelectionRange();
 
@@ -587,8 +605,8 @@ export function TimelineHistogram({
         return selection;
       }
     }
-    return brushSelection;
-  }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, brushSelection]);
+    return activeBrushSelection;
+  }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, activeBrushSelection]);
 
   const currentSelection = getCurrentSelectionTimes();
   const axisLabels = useMemo(() => {
@@ -694,7 +712,7 @@ export function TimelineHistogram({
           // Count mode: bar height is event count; color is highest severity in the bucket.
           buckets.map((bucket, i) => {
             const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
-            const hasSelection = selectionRange !== null || brushSelection !== null;
+            const hasSelection = selectionRange !== null || activeBrushSelection !== null;
             
             return (
               <Tooltip
@@ -733,7 +751,7 @@ export function TimelineHistogram({
           // Score mode: bar height is summed score; color is highest severity in the bucket.
           scoreBuckets.map((bucket, i) => {
             const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
-            const hasSelection = selectionRange !== null || brushSelection !== null;
+            const hasSelection = selectionRange !== null || activeBrushSelection !== null;
             return (
               <Tooltip
                 key={i}

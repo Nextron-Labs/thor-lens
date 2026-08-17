@@ -50,7 +50,6 @@ interface AgentRunCardProps {
 const PERSISTED_TRACE_ENTRY_LIMIT = 200;
 
 function formatBudgetDuration(seconds: number): string {
-  if (seconds > 0 && seconds < 60) return '<1m';
   const wholeMinutes = Math.floor(Math.max(0, seconds) / 60);
   return `${wholeMinutes}m`;
 }
@@ -68,18 +67,16 @@ function BudgetCounter({
   value,
   used,
   limit,
-  warn = true,
 }: {
   label: string;
   value: string;
   used: number;
   limit: number;
-  warn?: boolean;
 }) {
   return (
     <Box>
       <Text size="sm" c="dimmed">{label}</Text>
-      <Text size="sm" fw={600} c={warn ? getBudgetColor(used, limit) : undefined}>{value}</Text>
+      <Text size="sm" fw={600} c={getBudgetColor(used, limit)}>{value}</Text>
     </Box>
   );
 }
@@ -162,7 +159,6 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
   const isActive = isRunning || run.status === 'pending';
-  const hasLimits = Boolean(run.limits);
   const totalSteps = run.steps?.length || 0;
   const completedSteps = run.steps?.filter((s) => s.status === 'completed').length || 0;
   const currentStep = run.steps?.find((s) => s.status === 'running');
@@ -170,10 +166,10 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
 
   useEffect(() => {
     setClockNow(Date.now());
-    if (!isActive || !hasLimits) return;
-    const interval = setInterval(() => setClockNow(Date.now()), 60_000);
+    if (!isActive) return;
+    const interval = setInterval(() => setClockNow(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [hasLimits, isActive, run.run_id]);
+  }, [isActive, run.run_id]);
 
   // Poll for thinking log and progress when running
   useEffect(() => {
@@ -531,7 +527,6 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
                 value={`${run.stats?.max_depth_reached || 0} / ${run.limits.max_depth}`}
                 used={run.stats?.max_depth_reached || 0}
                 limit={run.limits.max_depth}
-                warn={false}
               />
             </Group>
           </Box>

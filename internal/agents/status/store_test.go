@@ -110,6 +110,75 @@ func TestStatusStorePersistsRunLimitsAndExactBudgetUsage(t *testing.T) {
 	}
 }
 
+func TestStatusStoreCancelsOrphanedActiveRunsAndSteps(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	for _, runID := range []string{"run-pending", "run-running", "run-complete"} {
+		if err := store.CreateRun(runID, runID, "scenario.yaml", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddStep(runID, 0, "Dynamic Investigation", "mission"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.UpdateRunStatus("run-running", "running", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateStepStatus("run-running", 0, "running", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus("run-complete", "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateStepStatus("run-complete", 0, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	const message = "Interrupted by service restart"
+	affected, err := store.CancelAllActiveRuns(message)
+	if err != nil {
+		t.Fatalf("CancelAllActiveRuns() error = %v", err)
+	}
+	if affected != 2 {
+		t.Fatalf("CancelAllActiveRuns() affected = %d, want 2", affected)
+	}
+	for _, runID := range []string{"run-pending", "run-running"} {
+		run, err := store.GetRun(runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status != "cancelled" || run.CompletedAt == nil || run.ErrorMessage != message {
+			t.Fatalf("reconciled run %s = %#v", runID, run)
+		}
+		steps, err := store.GetRunSteps(runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(steps) != 1 || steps[0].Status != "cancelled" || steps[0].ErrorMessage != message {
+			t.Fatalf("reconciled steps %s = %#v", runID, steps)
+		}
+	}
+	completed, err := store.GetRun("run-complete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.Status != "completed" || completed.ErrorMessage != "" {
+		t.Fatalf("completed run was changed: %#v", completed)
+	}
+
+	cancelled, err := store.CancelActiveRun("run-complete", "should not apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled {
+		t.Fatal("CancelActiveRun() changed a terminal run")
+	}
+}
+
 func TestStatusStorePersistsAnnotationRevertState(t *testing.T) {
 	store, err := NewStatusStore(t.TempDir())
 	if err != nil {

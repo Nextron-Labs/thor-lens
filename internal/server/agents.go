@@ -27,11 +27,25 @@ type AgentService struct {
 	mu           sync.RWMutex
 }
 
+const (
+	restartInterruptionMessage  = "Interrupted by service restart"
+	shutdownInterruptionMessage = "Interrupted by service shutdown"
+	orphanedWorkerMessage       = "Stopped after worker was no longer available"
+)
+
 // NewAgentService creates a new agent service
 func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 	statusStore, err := status.NewStatusStore(caseDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create status store: %w", err)
+	}
+	interrupted, err := statusStore.CancelAllActiveRuns(restartInterruptionMessage)
+	if err != nil {
+		_ = statusStore.Close()
+		return nil, fmt.Errorf("failed to reconcile interrupted agent runs: %w", err)
+	}
+	if interrupted > 0 {
+		log.Warn().Int64("runs", interrupted).Msg("Reconciled agent runs interrupted by the previous service process")
 	}
 
 	// Default scenario directory if not provided
@@ -62,6 +76,9 @@ func (s *AgentService) Close() error {
 	// Stop all workers
 	for runID, worker := range s.workers {
 		worker.Stop()
+		if _, err := s.statusStore.CancelActiveRun(runID, shutdownInterruptionMessage); err != nil {
+			log.Warn().Err(err).Str("run_id", runID).Msg("Failed to persist interrupted agent run during shutdown")
+		}
 		delete(s.workers, runID)
 	}
 
@@ -361,7 +378,14 @@ func (s *AgentService) StopRun(runID string) error {
 	s.mu.RUnlock()
 
 	if !exists {
-		return fmt.Errorf("run not found: %s", runID)
+		cancelled, err := s.statusStore.CancelActiveRun(runID, orphanedWorkerMessage)
+		if err != nil {
+			return err
+		}
+		if cancelled {
+			return nil
+		}
+		return fmt.Errorf("run not found or no longer active: %s", runID)
 	}
 
 	worker.Stop()

@@ -17,7 +17,8 @@ import { CaseView } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { UndoToast } from './components/UndoToast';
-import type { EventSummary } from './api/types';
+import * as api from './api/client';
+import type { EventDetail, EventSummary } from './api/types';
 import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 
@@ -34,8 +35,14 @@ type UndoNotice = {
   onUndo: () => void | Promise<void>;
 };
 
+type InspectorEntry = {
+  event: EventDetail;
+  referenceTarget?: string;
+};
+
 const EMPTY_TIMELINE_SELECTION: TimelineSelectionSnapshot = { from: null, to: null };
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
+const MAX_INSPECTOR_DEPTH = 25;
 const TAG_FACET_REFRESH_INTERVAL_MS = 5000;
 
 function formatUtcFilterDateTime(d: Date): string {
@@ -48,6 +55,7 @@ function App() {
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
+  const [importWarningDismissed, setImportWarningDismissed] = useState(false);
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineSelectionSnapshot[];
     index: number;
@@ -101,11 +109,8 @@ function App() {
     refreshData,
     loadMoreEvents,
     saveSettings,
-    addTag,
-    removeTag,
     addTagToEvent,
     removeTagFromEvent,
-    addComment,
     toggleBookmark,
     setHumanBookmark,
     setForceIncludeOutliers,
@@ -119,6 +124,50 @@ function App() {
     x: number;
     y: number;
   } | null>(null);
+  const [inspectorStack, setInspectorStack] = useState<InspectorEntry[]>([]);
+  const inspectedEntry = inspectorStack[inspectorStack.length - 1];
+  const inspectedEvent = inspectedEntry?.event;
+  const inspectorParent = inspectorStack.length > 1
+    ? inspectorStack[inspectorStack.length - 2].event
+    : undefined;
+
+  // A table selection starts a new inspection. Refreshes of the root event
+  // update it in place without discarding any reference drill-down above it.
+  useEffect(() => {
+    if (!selectedEvent || !eventDetail || selectedEvent.event_id !== eventDetail.event_id) return;
+    setInspectorStack((current) => {
+      if (current[0]?.event.event_id !== eventDetail.event_id) {
+        return [{ event: eventDetail }];
+      }
+      return current.map((entry, index) => index === 0 ? { ...entry, event: eventDetail } : entry);
+    });
+  }, [eventDetail, selectedEvent]);
+
+  const refreshInspectedEvent = useCallback(async (eventId: string) => {
+    const detail = await api.getEventDetail(eventId);
+    setInspectorStack((current) => current.map((entry) => (
+      entry.event.event_id === eventId ? { ...entry, event: detail } : entry
+    )));
+    return detail;
+  }, []);
+
+  const inspectRelatedEvent = useCallback(async (
+    event: EventSummary,
+    referenceTarget?: string,
+  ) => {
+    const detail = await api.getEventDetail(event.event_id);
+    setInspectorStack((current) => {
+      if (current[current.length - 1]?.event.event_id === detail.event_id) return current;
+      const next = [...current, { event: detail, referenceTarget }];
+      if (next.length <= MAX_INSPECTOR_DEPTH) return next;
+      return [next[0], ...next.slice(-(MAX_INSPECTOR_DEPTH - 1))];
+    });
+    setShowDetailPanel(true);
+  }, [setShowDetailPanel]);
+
+  const inspectPreviousEvent = useCallback(() => {
+    setInspectorStack((current) => current.length > 1 ? current.slice(0, -1) : current);
+  }, []);
 
   const openContextMenu = useCallback((event: EventSummary, x: number, y: number) => {
     setContextMenuState({ event, x, y });
@@ -162,12 +211,31 @@ function App() {
     return () => window.clearInterval(interval);
   }, [refreshTags, viewMode]);
 
+  useEffect(() => {
+    setImportWarningDismissed(false);
+  }, [meta?.case_name, meta?.import_time]);
+
   const resetFilters = useCallback(
     (overrides: Partial<Filters> = {}) => {
       setFilters({ ...DEFAULT_FILTERS, ...overrides });
     },
     [setFilters]
   );
+
+  const revealInspectedEvent = useCallback((
+    event: EventDetail,
+    referenceTarget?: string,
+  ) => {
+    resetFilters(referenceTarget ? { search: referenceTarget } : {});
+    setBrushSelection(null);
+    setForceIncludeOutliers(true);
+    setTimelineSelectionHistory({
+      entries: [EMPTY_TIMELINE_SELECTION],
+      index: 0,
+    });
+    selectEvent(event);
+    setViewMode('timeline');
+  }, [resetFilters, selectEvent, setBrushSelection, setForceIncludeOutliers]);
 
   const showUndo = useCallback((message: string, onUndo: UndoNotice['onUndo']) => {
     setUndoNotice({
@@ -190,33 +258,58 @@ function App() {
     );
   }, [setHumanBookmark, showUndo, toggleBookmark]);
 
-  const handleAddTag = useCallback(async (tag: string) => {
-    const eventId = selectedEvent?.event_id;
+  const handleAddInspectedTag = useCallback(async (tag: string) => {
+    const eventId = inspectedEvent?.event_id;
     const normalizedTag = tag.trim();
     if (!eventId || !normalizedTag) return;
-    await addTag(normalizedTag);
+    await addTagToEvent(eventId, normalizedTag);
+    await refreshInspectedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
     showUndo(`Tag “${normalizedTag}” added`, async () => {
       await removeTagFromEvent(eventId, normalizedTag);
+      await refreshInspectedEvent(eventId);
       setCaseRefreshVersion((version) => version + 1);
     });
-  }, [addTag, removeTagFromEvent, selectedEvent, showUndo]);
+  }, [addTagToEvent, inspectedEvent?.event_id, refreshInspectedEvent, removeTagFromEvent, showUndo]);
 
-  const handleRemoveTag = useCallback(async (tag: string) => {
-    const eventId = selectedEvent?.event_id;
+  const handleRemoveInspectedTag = useCallback(async (tag: string) => {
+    const eventId = inspectedEvent?.event_id;
     if (!eventId) return;
-    await removeTag(tag);
+    await removeTagFromEvent(eventId, tag);
+    await refreshInspectedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
     showUndo(`Tag “${tag}” removed`, async () => {
       await addTagToEvent(eventId, tag);
+      await refreshInspectedEvent(eventId);
       setCaseRefreshVersion((version) => version + 1);
     });
-  }, [addTagToEvent, removeTag, selectedEvent, showUndo]);
+  }, [addTagToEvent, inspectedEvent?.event_id, refreshInspectedEvent, removeTagFromEvent, showUndo]);
 
-  const handleAddComment = useCallback(async (comment: string) => {
-    await addComment(comment);
+  const handleAddInspectedComment = useCallback(async (comment: string) => {
+    const eventId = inspectedEvent?.event_id;
+    const normalizedComment = comment.trim();
+    if (!eventId || !normalizedComment) return;
+    await api.addComment(eventId, normalizedComment);
+    await refreshInspectedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
-  }, [addComment]);
+  }, [inspectedEvent?.event_id, refreshInspectedEvent]);
+
+  const handleToggleInspectedBookmark = useCallback(async () => {
+    if (!inspectedEvent) return;
+    const eventId = inspectedEvent.event_id;
+    const previousState = inspectedEvent.bookmark_categories?.includes('human') || false;
+    await setHumanBookmark(eventId, !previousState);
+    await refreshInspectedEvent(eventId);
+    setCaseRefreshVersion((version) => version + 1);
+    showUndo(
+      previousState ? 'Analyst bookmark removed' : 'Analyst bookmark added',
+      async () => {
+        await setHumanBookmark(eventId, previousState);
+        await refreshInspectedEvent(eventId);
+        setCaseRefreshVersion((version) => version + 1);
+      },
+    );
+  }, [inspectedEvent, refreshInspectedEvent, setHumanBookmark, showUndo]);
 
   const handleClearAllTags = useCallback(async () => {
     await clearAllTags();
@@ -381,7 +474,11 @@ function App() {
     () => ({
       onNext: selectNext,
       onPrev: selectPrev,
-      onToggleBookmark: () => void handleToggleBookmark(),
+      onToggleBookmark: () => void (
+        showDetailPanel && inspectedEvent
+          ? handleToggleInspectedBookmark()
+          : handleToggleBookmark()
+      ),
       onFocusSearch: () => searchInputRef.current?.focus(),
       onFocusTag: () => tagInputRef.current?.focus(),
       onOpenDetail: () => setShowDetailPanel(true),
@@ -391,7 +488,19 @@ function App() {
       onAddPathToExclusion: addPathToExclusion,
       onClearSearch: clearSearch,
     }),
-    [selectNext, selectPrev, handleToggleBookmark, setShowDetailPanel, setBrushSelection, addEntityToExclusion, addPathToExclusion, clearSearch]
+    [
+      selectNext,
+      selectPrev,
+      showDetailPanel,
+      inspectedEvent,
+      handleToggleBookmark,
+      handleToggleInspectedBookmark,
+      setShowDetailPanel,
+      setBrushSelection,
+      addEntityToExclusion,
+      addPathToExclusion,
+      clearSearch,
+    ]
   );
 
   useKeyboard(keyboardHandlers, viewMode === 'timeline');
@@ -435,6 +544,36 @@ function App() {
     });
   }, [resetFilters, setBrushSelection]);
 
+  const showUnparsedEvidence = useCallback(() => {
+    resetFilters({
+      selectedTypes: ['unparsed record'],
+      objectTypeMode: 'include',
+      selectedTimeKinds: ['UNTIMED'],
+      timeKindMode: 'include',
+    });
+    setBrushSelection(null);
+    setTimelineSelectionHistory({
+      entries: [EMPTY_TIMELINE_SELECTION],
+      index: 0,
+    });
+  }, [resetFilters, setBrushSelection]);
+
+  const unparsedImportRecords = meta?.fallback_lines || 0;
+  const importRecordsNeedingReview = Math.max(
+    meta?.import_diagnostics || 0,
+    unparsedImportRecords,
+  );
+  const recordsImportedWithWarnings = Math.max(
+    0,
+    importRecordsNeedingReview - unparsedImportRecords,
+  );
+  const hasCurrentImportWarnings = importRecordsNeedingReview > 0;
+  const hasLegacyUnpreservedErrors = Boolean(
+    meta &&
+    meta.parse_errors > 0 &&
+    importRecordsNeedingReview === 0,
+  );
+
   // Left panel: Filters
   const leftPanel = (
     <FiltersPanel
@@ -457,45 +596,71 @@ function App() {
   // Center panel: Event list
   const centerPanel = (
     <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {/* Lossless import fallback alert */}
-      {meta && (meta.fallback_lines || 0) > 0 && (
-		<Alert
-		  variant="light"
-		  color="forensicYellow"
-		  icon={<IconAlertTriangle size={16} />}
-		  m="xs"
-		  py="xs"
-		>
-		  {meta.fallback_lines} input record(s) could not be normalized and were preserved as
-		  searchable unparsed records. Review{' '}
-		  {meta.parse_error_report || 'import_diagnostics.jsonl'} for details.
-		</Alert>
+      {meta && hasCurrentImportWarnings && !importWarningDismissed && (
+        <Alert
+          variant="light"
+          color="forensicYellow"
+          icon={<IconAlertTriangle size={16} />}
+          title="Import completed with warnings"
+          withCloseButton
+          closeButtonLabel="Dismiss import warning"
+          onClose={() => setImportWarningDismissed(true)}
+          m="xs"
+          py="xs"
+        >
+          <Group justify="space-between" gap="sm" align="flex-end">
+            <span>
+              <strong>{importRecordsNeedingReview}</strong>{' '}
+              {importRecordsNeedingReview === 1 ? 'record needs' : 'records need'} review.{' '}
+              {unparsedImportRecords > 0 && (
+                <>
+                  <strong>{unparsedImportRecords}</strong>{' '}
+                  {unparsedImportRecords === 1 ? 'record could' : 'records could'} not be parsed,
+                  but {unparsedImportRecords === 1 ? 'its' : 'their'} raw content was preserved as{' '}
+                  {unparsedImportRecords === 1 ? 'an “Unparsed input record”' : '“Unparsed input records”'}.{' '}
+                </>
+              )}
+              {recordsImportedWithWarnings > 0 && (
+                <>
+                  <strong>{recordsImportedWithWarnings}</strong>{' '}
+                  {recordsImportedWithWarnings === 1 ? 'record was' : 'records were'} imported
+                  with missing or invalid fields.{' '}
+                </>
+              )}
+              No source records were discarded. Review{' '}
+              <strong>{meta.parse_error_report || 'import_diagnostics.jsonl'}</strong> for details.
+            </span>
+            {unparsedImportRecords > 0 && (
+              <Button
+                size="compact-xs"
+                variant="light"
+                color="forensicYellow"
+                onClick={showUnparsedEvidence}
+                style={{ flexShrink: 0 }}
+              >
+                Show unparsed records
+              </Button>
+            )}
+          </Group>
+        </Alert>
       )}
 
       {/* Legacy cases imported before lossless fallback records were introduced. */}
-      {meta && meta.fallback_lines === undefined && meta.parse_errors > 0 && (
+      {meta && hasLegacyUnpreservedErrors && !importWarningDismissed && (
 		<Alert
 		  variant="light"
 		  color="forensicRed"
 		  icon={<IconAlertTriangle size={16} />}
+		  title="This legacy import may have lost source records"
+		  withCloseButton
+		  closeButtonLabel="Dismiss legacy import warning"
+		  onClose={() => setImportWarningDismissed(true)}
 		  m="xs"
 		  py="xs"
 		>
-		  {meta.parse_errors} input record(s) were not imported. Review{' '}
+		  {meta.parse_errors} source {meta.parse_errors === 1 ? 'record was' : 'records were'} not
+		  imported or preserved. Review{' '}
 		  {meta.parse_error_report || 'parse_errors.jsonl'} before relying on this legacy case.
-		</Alert>
-      )}
-
-      {meta && (meta.timestamp_errors || 0) > 0 && (
-		<Alert
-		  variant="light"
-		  color="forensicYellow"
-		  icon={<IconInfoCircle size={16} />}
-		  m="xs"
-		  py="xs"
-		>
-		  {meta.timestamp_errors} input record(s) contained invalid timestamps. Their evidence was
-		  preserved and remains searchable as untimed data.
 		</Alert>
       )}
 
@@ -593,15 +758,15 @@ function App() {
   );
 
   // Right panel: Detail pane (conditionally rendered)
-  const rightPanel = showDetailPanel && eventDetail ? (
+  const rightPanel = showDetailPanel && inspectedEvent ? (
     <DetailPane
-      event={eventDetail}
+      event={inspectedEvent}
       tagInputRef={tagInputRef}
       onClose={closeDetailPanel}
-      onAddTag={(tag) => void handleAddTag(tag)}
-      onRemoveTag={(tag) => void handleRemoveTag(tag)}
-      onAddComment={(comment) => void handleAddComment(comment)}
-      onToggleBookmark={() => void handleToggleBookmark()}
+      onAddTag={(tag) => void handleAddInspectedTag(tag)}
+      onRemoveTag={(tag) => void handleRemoveInspectedTag(tag)}
+      onAddComment={(comment) => void handleAddInspectedComment(comment)}
+      onToggleBookmark={() => void handleToggleInspectedBookmark()}
       onShowRelatedLocation={(value) => {
         showRelatedByLocation(value);
         if (viewMode === 'case') setViewMode('timeline');
@@ -614,7 +779,11 @@ function App() {
         showRelatedByElement(value);
         if (viewMode === 'case') setViewMode('timeline');
       }}
-      onSelectRelatedEvent={selectEvent}
+      parentEvent={inspectorParent}
+      referenceTarget={inspectedEntry?.referenceTarget}
+      onBack={inspectorParent ? inspectPreviousEvent : undefined}
+      onRevealInTimeline={inspectorParent ? revealInspectedEvent : undefined}
+      onSelectRelatedEvent={inspectRelatedEvent}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
@@ -656,7 +825,7 @@ function App() {
         )}
 
         <CompactDetailDrawer
-          opened={compactLayout && Boolean(showDetailPanel && eventDetail)}
+          opened={compactLayout && Boolean(showDetailPanel && inspectedEvent)}
           onClose={closeDetailPanel}
         >
           {rightPanel}
@@ -809,7 +978,7 @@ function App() {
       </Drawer>
 
       <CompactDetailDrawer
-        opened={compactLayout && Boolean(showDetailPanel && eventDetail)}
+        opened={compactLayout && Boolean(showDetailPanel && inspectedEvent)}
         onClose={closeDetailPanel}
       >
         {rightPanel}

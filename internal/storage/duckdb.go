@@ -666,6 +666,7 @@ type EventsFilter struct {
 	PartitionMonth        string   // Optional month hint for a point lookup
 	SortBy                string   // "timestamp" (default) or "score"
 	SortDescending        bool
+	NonChronologicalLast  bool // Keep invalid/sentinel timestamps after dated evidence
 	Limit                 int
 	Offset                int
 	AnchorEventID         string    // Center timestamp-sorted results around this event
@@ -832,6 +833,10 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 
 	pageOffset := f.Offset
 	sortBy := strings.ToLower(f.SortBy)
+	sortTimedPredicate := timedEventsPredicate
+	if f.NonChronologicalLast {
+		sortTimedPredicate = "(" + timedEventsPredicate + " AND EXTRACT(YEAR FROM CAST(ts AS TIMESTAMP)) > 1601)"
+	}
 	if f.AnchorEventID != "" && !f.AnchorTimestamp.IsZero() &&
 		(sortBy == "" || sortBy == "timestamp") && !f.SortDescending {
 		anchoredOffset, err := e.timestampAnchorOffset(
@@ -870,13 +875,13 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		// A zero score means that no detection score was assigned. Treat it as
 		// the lowest value for ascending order, but keep it after scored evidence
 		// when showing the highest scores first.
-		query += " ORDER BY " + unscoredRank + ", score " + direction + ", CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts, event_id"
+		query += " ORDER BY " + unscoredRank + ", score " + direction + ", CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts, event_id"
 	default:
 		direction := "ASC"
 		if f.SortDescending {
 			direction = "DESC"
 		}
-		query += " ORDER BY CASE WHEN " + timedEventsPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
+		query += " ORDER BY CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
 	}
 	query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argNum, argNum+1)
 	args = append(args, requestedLimit+1, pageOffset)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/mcp"
@@ -85,6 +86,7 @@ func Run(cfg Config) error {
 	mux.HandleFunc("GET /api/config", api.HandleGetConfig)
 	mux.HandleFunc("POST /api/config", api.HandleSetConfig)
 	mux.HandleFunc("GET /api/events", api.HandleEvents)
+	mux.HandleFunc("GET /api/reference-targets", api.HandleReferenceTargets)
 	mux.HandleFunc("GET /api/case-events", api.HandleCaseEvents)
 	mux.HandleFunc("GET /api/case-events/export", api.HandleCaseEventsExport)
 	mux.HandleFunc("GET /api/event/{id}", api.HandleEventDetail)
@@ -186,7 +188,7 @@ func Run(cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to setup static file handler: %w", err)
 	}
-	mux.Handle("/", staticHandler)
+	mux.Handle("/", rejectUnknownAPIPaths(staticHandler))
 
 	// Start server
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
@@ -239,6 +241,16 @@ type spaFileHandler struct {
 
 func spaHandler(root http.FileSystem) http.Handler {
 	return &spaFileHandler{root: root}
+}
+
+func rejectUnknownAPIPaths(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusNotFound, "API endpoint not found")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *spaFileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
