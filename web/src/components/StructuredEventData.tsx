@@ -8,11 +8,13 @@ import {
   Stack,
   Text,
   ThemeIcon,
+  Tooltip,
   UnstyledButton,
 } from '@mantine/core';
 import {
   IconAlertTriangle,
   IconArrowRight,
+  IconChevronRight,
   IconExternalLink,
   IconFingerprint,
   IconInfoCircle,
@@ -1023,24 +1025,24 @@ function ReferenceCard({
                 <UnstyledButton
                   onClick={() => void resolveTarget()}
                   aria-label={`Open referenced object ${targetId}`}
-                  style={{ width: '100%', textAlign: 'left' }}
+                  className="reference-target__button"
                 >
-                  <Group gap="xs" justify="space-between" wrap="nowrap" align="flex-start">
+                  <Group gap="xs" justify="space-between" wrap="nowrap" align="center">
                     <Box style={{ minWidth: 0, flex: 1 }}>
                       <Text className="structured-key" mb={3}>
                         Target
                       </Text>
                       <ScalarValue value={target} />
                     </Box>
-                    {resolution.status === 'loading' || resolution.status === 'opening' ? (
-                      <Loader size={13} color="forensicBlue" mt={3} />
-                    ) : (
-                      <IconArrowRight
-                        size={15}
-                        color="var(--mantine-color-forensicBlue-4)"
-                        style={{ marginTop: 3, flexShrink: 0 }}
-                      />
-                    )}
+                    <Tooltip label="Open reference" position="left" withArrow>
+                      <Box component="span" className="reference-target__action" aria-hidden="true">
+                        {resolution.status === 'loading' || resolution.status === 'opening' ? (
+                          <Loader size={13} color="forensicBlue" />
+                        ) : (
+                          <IconChevronRight size={17} stroke={2} />
+                        )}
+                      </Box>
+                    </Tooltip>
                   </Group>
                 </UnstyledButton>
               ) : (
