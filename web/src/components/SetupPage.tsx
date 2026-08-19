@@ -1,5 +1,6 @@
 import {
   Accordion,
+  ActionIcon,
   Alert,
   Badge,
   Box,
@@ -9,6 +10,7 @@ import {
   Divider,
   Group,
   Loader,
+  Modal,
   Paper,
   Progress,
   ScrollArea,
@@ -19,6 +21,7 @@ import {
   TextInput,
   ThemeIcon,
   Title,
+  Tooltip,
   UnstyledButton,
 } from '@mantine/core';
 import {
@@ -34,6 +37,7 @@ import {
   IconFileImport,
   IconFolderOpen,
   IconRefresh,
+  IconTrash,
   IconUpload,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -65,6 +69,11 @@ interface SummaryMetricProps {
   label: string;
   value: number | string;
   color?: string;
+}
+
+interface CaseRemovalNotice {
+  kind: 'success' | 'warning';
+  message: string;
 }
 
 function readableError(error: unknown): string {
@@ -369,6 +378,11 @@ export function SetupPage({ initialImport, onReady }: SetupPageProps) {
   const [casesLoading, setCasesLoading] = useState(true);
   const [casesError, setCasesError] = useState<string | null>(null);
   const [activatingCase, setActivatingCase] = useState<string | null>(null);
+  const [caseToRemove, setCaseToRemove] = useState<CaseSummary | null>(null);
+  const [removingCase, setRemovingCase] = useState(false);
+  const [removeCaseError, setRemoveCaseError] = useState<string | null>(null);
+  const [caseRemovalNotice, setCaseRemovalNotice] = useState<CaseRemovalNotice | null>(null);
+  const caseRemovalNoticeRef = useRef<HTMLDivElement>(null);
   const currentJobId = job?.id;
   const currentJobStatus = job?.status;
   const currentDiagnosticCount = job?.diagnostics;
@@ -503,6 +517,91 @@ export function SetupPage({ initialImport, onReady }: SetupPageProps) {
       setActivatingCase(null);
     }
   };
+
+  const requestCaseRemoval = (existingCase: CaseSummary) => {
+    setCaseToRemove(existingCase);
+    setRemoveCaseError(null);
+    setCaseRemovalNotice(null);
+  };
+
+  const closeRemoveCaseModal = () => {
+    if (removingCase) return;
+    setCaseToRemove(null);
+    setRemoveCaseError(null);
+  };
+
+  const confirmCaseRemoval = async () => {
+    if (!caseToRemove || removingCase) return;
+
+    const caseNameToRemove = caseToRemove.name;
+    if (!caseToRemove.removal_token) {
+      setCaseToRemove(null);
+      setRemoveCaseError(null);
+      setCaseRemovalNotice({
+        kind: 'warning',
+        message: 'The case list was out of date. Nothing was removed. Review the updated case and confirm again.',
+      });
+      void loadCases();
+      return;
+    }
+
+    setRemovingCase(true);
+    setRemoveCaseError(null);
+    try {
+      await api.removeCase(caseNameToRemove, caseToRemove.removal_token);
+      setCases((availableCases) => (
+        availableCases.filter((existingCase) => existingCase.name !== caseNameToRemove)
+      ));
+      setCaseToRemove(null);
+      setCaseRemovalNotice({
+        kind: 'success',
+        message: `Case “${caseNameToRemove}” was permanently removed.`,
+      });
+    } catch (error: unknown) {
+      const message = readableError(error);
+      const requiresManualRecovery = message.includes('could not be restored automatically');
+      const requiresFreshConfirmation = message.includes('refresh the case list')
+        || message.includes('case changed while removal');
+      if (requiresManualRecovery) {
+        setCaseToRemove(null);
+        setRemoveCaseError(null);
+        setCaseRemovalNotice({
+          kind: 'warning',
+          message: `Case “${caseNameToRemove}” changed during removal and could not be restored to the case list. Its original files may remain hidden in the cases folder and require manual cleanup. Review the refreshed list before taking further action.`,
+        });
+        void loadCases();
+      } else if (requiresFreshConfirmation) {
+        setCaseToRemove(null);
+        setRemoveCaseError(null);
+        setCaseRemovalNotice({
+          kind: 'warning',
+          message: `Case “${caseNameToRemove}” changed after the list was loaded. Nothing was removed. Review the updated case and confirm again.`,
+        });
+        void loadCases();
+      } else if (message.includes('removed from the case list')) {
+        setCases((availableCases) => (
+          availableCases.filter((existingCase) => existingCase.name !== caseNameToRemove)
+        ));
+        setCaseToRemove(null);
+        setRemoveCaseError(null);
+        setCaseRemovalNotice({
+          kind: 'warning',
+          message: `Case “${caseNameToRemove}” was removed from the list, but some files could not be deleted. Manual cleanup of the cases folder may be required.`,
+        });
+        void loadCases();
+      } else {
+        setRemoveCaseError(message);
+      }
+    } finally {
+      setRemovingCase(false);
+    }
+  };
+
+  useEffect(() => {
+    if (caseRemovalNotice) {
+      caseRemovalNoticeRef.current?.focus();
+    }
+  }, [caseRemovalNotice]);
 
   const resetFailedImport = () => {
     setJob(null);
@@ -746,6 +845,20 @@ export function SetupPage({ initialImport, onReady }: SetupPageProps) {
               </Text>
             </Box>
 
+            {caseRemovalNotice ? (
+              <Alert
+                ref={caseRemovalNoticeRef}
+                color={caseRemovalNotice.kind === 'success' ? 'green' : 'yellow'}
+                icon={caseRemovalNotice.kind === 'success'
+                  ? <IconCheck size={16} />
+                  : <IconAlertTriangle size={16} />}
+                role="status"
+                tabIndex={-1}
+              >
+                {caseRemovalNotice.message}
+              </Alert>
+            ) : null}
+
             {casesLoading ? (
               <Group justify="center" py="xl" role="status">
                 <Loader size="sm" />
@@ -810,18 +923,32 @@ export function SetupPage({ initialImport, onReady }: SetupPageProps) {
                               </Text>
                             ) : null}
                           </Box>
-                          <Button
-                            variant="light"
-                            color="forensicPurple"
-                            style={{ flexShrink: 0 }}
-                            leftSection={<IconFolderOpen size={14} />}
-                            loading={activatingCase === existingCase.name}
-                            disabled={activatingCase !== null}
-                            onClick={() => void activateExistingCase(existingCase)}
-                            aria-label={`Open case ${existingCase.name}`}
-                          >
-                            Open
-                          </Button>
+                          <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+                            <Button
+                              variant="light"
+                              color="forensicPurple"
+                              style={{ flexShrink: 0 }}
+                              leftSection={<IconFolderOpen size={14} />}
+                              loading={activatingCase === existingCase.name}
+                              disabled={activatingCase !== null || removingCase}
+                              onClick={() => void activateExistingCase(existingCase)}
+                              aria-label={`Open case ${existingCase.name}`}
+                            >
+                              Open
+                            </Button>
+                            <Tooltip label="Remove case">
+                              <ActionIcon
+                                variant="light"
+                                color="red"
+                                size="lg"
+                                disabled={activatingCase !== null || removingCase}
+                                onClick={() => requestCaseRemoval(existingCase)}
+                                aria-label={`Remove case ${existingCase.name}`}
+                              >
+                                <IconTrash size={16} />
+                              </ActionIcon>
+                            </Tooltip>
+                          </Group>
                         </Group>
                       </Paper>
                     );
@@ -872,6 +999,73 @@ export function SetupPage({ initialImport, onReady }: SetupPageProps) {
           {pageContent}
         </Stack>
       </Container>
+
+      <Modal
+        opened={caseToRemove !== null}
+        onClose={closeRemoveCaseModal}
+        title="Permanently remove case?"
+        centered
+        closeOnClickOutside={!removingCase}
+        closeOnEscape={!removingCase}
+        withCloseButton={!removingCase}
+        returnFocus={!caseRemovalNotice}
+      >
+        <Stack gap="md">
+          <Alert color="red" icon={<IconAlertTriangle size={18} />}>
+            This action cannot be undone.
+          </Alert>
+
+          <Box>
+            <Text size="sm">You are about to permanently remove:</Text>
+            <Text
+              fw={700}
+              mt={4}
+              style={{ overflowWrap: 'anywhere' }}
+            >
+              {caseToRemove?.name}
+            </Text>
+          </Box>
+
+          <Box>
+            <Text size="sm" fw={600} mb={6}>The case folder and all case data will be deleted, including:</Text>
+            <Box component="ul" pl="lg" style={{ fontSize: 'var(--mantine-font-size-sm)' }}>
+              <li>Normalized timeline and event files</li>
+              <li>Import metadata and diagnostics</li>
+              <li>Tags, comments, bookmarks, selections, and exclusion filters</li>
+              <li>Agent run history, traces, logs, and status</li>
+            </Box>
+          </Box>
+
+          <Text size="sm" c="dimmed">
+            The original audit log is not removed when it is stored outside the case folder.
+          </Text>
+
+          {removeCaseError ? (
+            <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
+              The case could not be removed: {removeCaseError}
+            </Alert>
+          ) : null}
+
+          <Group justify="flex-end" mt="xs">
+            <Button
+              variant="default"
+              onClick={closeRemoveCaseModal}
+              disabled={removingCase}
+            >
+              Cancel
+            </Button>
+            <Button
+              color="red"
+              leftSection={<IconTrash size={16} />}
+              loading={removingCase}
+              disabled={!caseToRemove || removingCase}
+              onClick={() => void confirmCaseRemoval()}
+            >
+              Permanently remove case
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </Box>
   );
 }

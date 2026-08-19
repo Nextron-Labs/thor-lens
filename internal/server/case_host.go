@@ -26,6 +26,10 @@ type caseHost struct {
 	jobs            map[string]*importJobState
 	activeImportID  string
 	importAdmission sync.Mutex
+
+	removalTokensMu sync.Mutex
+	removalTokens   map[string]caseRemovalToken
+	removeCaseTree  func(*os.Root, string) error
 }
 
 func newCaseHost(cfg Config) (*caseHost, error) {
@@ -42,9 +46,13 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 		}
 	}
 	return &caseHost{
-		cfg:      cfg,
-		casesDir: casesDir,
-		jobs:     make(map[string]*importJobState),
+		cfg:           cfg,
+		casesDir:      casesDir,
+		jobs:          make(map[string]*importJobState),
+		removalTokens: make(map[string]caseRemovalToken),
+		removeCaseTree: func(root *os.Root, name string) error {
+			return root.RemoveAll(name)
+		},
 	}, nil
 }
 
@@ -103,6 +111,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	// Launcher and import APIs are available before a case exists.
 	mux.HandleFunc("GET /api/app-state", h.handleAppState)
 	mux.HandleFunc("GET /api/cases", h.handleListCases)
+	mux.HandleFunc("DELETE /api/cases/{name}", h.handleRemoveCase)
 	mux.HandleFunc("POST /api/cases/{name}/activate", h.handleActivateCase)
 	mux.HandleFunc("POST /api/case/close", h.handleCloseCase)
 	mux.HandleFunc("POST /api/imports", h.handleCreateImport)

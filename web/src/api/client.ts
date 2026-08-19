@@ -155,6 +155,22 @@ export async function closeCase(): Promise<ServerAppState> {
   });
 }
 
+export async function removeCase(
+  caseName: string,
+  removalToken: string,
+): Promise<{ removed_case: string }> {
+  return fetchJSON<{ removed_case: string }>(
+    `${API_BASE}/cases/${encodeURIComponent(caseName)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        [SETUP_REQUEST_HEADER]: '1',
+        'If-Match': `"${removalToken}"`,
+      },
+    },
+  );
+}
+
 // Metadata
 export async function getMeta(): Promise<CaseMeta> {
   return fetchJSON<CaseMeta>(`${API_BASE}/meta`);

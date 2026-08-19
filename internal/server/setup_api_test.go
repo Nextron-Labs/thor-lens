@@ -3,11 +3,13 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,6 +135,10 @@ func TestCaseHostSetupMutationsRequireRequestHeader(t *testing.T) {
 			request: httptest.NewRequest(http.MethodPost, "/api/cases/example/activate", nil),
 		},
 		{
+			name:    "remove case",
+			request: httptest.NewRequest(http.MethodDelete, "/api/cases/example", nil),
+		},
+		{
 			name:    "close case",
 			request: httptest.NewRequest(http.MethodPost, "/api/case/close", nil),
 		},
@@ -195,6 +201,382 @@ func TestCaseHostListCasesIgnoresInvalidDirectories(t *testing.T) {
 	}
 	if cases[0].Name != "valid-case" || !cases[0].ImportTime.Equal(validImportTime) || cases[0].TimelineRows != 2 {
 		t.Fatalf("case summary = %#v, want directory-backed identifier and valid fixture metadata", cases[0])
+	}
+	if cases[0].RemovalToken == "" {
+		t.Fatal("case summary did not include a removal confirmation token")
+	}
+}
+
+func TestCaseHostRemovesCaseAndUpdatesList(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{
+		CaseName:     "remove-me",
+		TimelineRows: 2,
+	})
+	writeListedCase(t, host.casesDir, "keep-me", &timeline.CaseMeta{
+		CaseName:     "keep-me",
+		TimelineRows: 1,
+	})
+	if err := os.WriteFile(filepath.Join(host.casesDir, "remove-me", "case-note.txt"), []byte("case data"), 0o600); err != nil {
+		t.Fatalf("write removable case data: %v", err)
+	}
+
+	response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "remove-me", true))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", response.Code, response.Body.String())
+	}
+	var removed removeCaseResponse
+	decodeSetupResponse(t, response, &removed)
+	if removed.RemovedCase != "remove-me" {
+		t.Fatalf("response = %#v, want removed case name", removed)
+	}
+	if _, err := os.Lstat(filepath.Join(host.casesDir, "remove-me")); !os.IsNotExist(err) {
+		t.Fatalf("removed case still exists: err=%v", err)
+	}
+	entries, err := os.ReadDir(host.casesDir)
+	if err != nil {
+		t.Fatalf("read cases directory after removal: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".thorlens-removing-") {
+			t.Fatalf("successful removal left quarantine entry %q", entry.Name())
+		}
+	}
+	if _, err := timeline.LoadCaseMeta(filepath.Join(host.casesDir, "keep-me")); err != nil {
+		t.Fatalf("sibling case was affected: %v", err)
+	}
+
+	listResponse := serveSetupRequest(handler, httptest.NewRequest(http.MethodGet, "/api/cases", nil))
+	if listResponse.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200; body=%s", listResponse.Code, listResponse.Body.String())
+	}
+	var cases []caseSummary
+	decodeSetupResponse(t, listResponse, &cases)
+	if len(cases) != 1 || cases[0].Name != "keep-me" {
+		t.Fatalf("cases after removal = %#v, want only keep-me", cases)
+	}
+}
+
+func TestCaseHostRemovalRequiresCurrentListedIdentity(t *testing.T) {
+	t.Run("missing confirmation token", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "remove-me"})
+		request := httptest.NewRequest(http.MethodDelete, "/api/cases/remove-me", nil)
+		request.Header.Set(setupRequestHeader, "1")
+
+		response := serveSetupRequest(handler, request)
+		if response.Code != http.StatusPreconditionRequired {
+			t.Fatalf("status = %d, want 428; body=%s", response.Code, response.Body.String())
+		}
+		if _, err := timeline.LoadCaseMeta(filepath.Join(host.casesDir, "remove-me")); err != nil {
+			t.Fatalf("case changed without confirmation token: %v", err)
+		}
+	})
+
+	t.Run("case replaced after listing", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "original-case"})
+		request := newRemoveCaseRequest(t, host, "remove-me", true)
+		if err := os.Rename(
+			filepath.Join(host.casesDir, "remove-me"),
+			filepath.Join(host.casesDir, "original-moved"),
+		); err != nil {
+			t.Fatalf("move listed case: %v", err)
+		}
+		writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "replacement-case"})
+
+		response := serveSetupRequest(handler, request)
+		if response.Code != http.StatusPreconditionFailed {
+			t.Fatalf("status = %d, want 412; body=%s", response.Code, response.Body.String())
+		}
+		meta, err := timeline.LoadCaseMeta(filepath.Join(host.casesDir, "remove-me"))
+		if err != nil || meta.CaseName != "replacement-case" {
+			t.Fatalf("replacement case was affected: meta=%#v err=%v", meta, err)
+		}
+		meta, err = timeline.LoadCaseMeta(filepath.Join(host.casesDir, "original-moved"))
+		if err != nil || meta.CaseName != "original-case" {
+			t.Fatalf("original case was affected: meta=%#v err=%v", meta, err)
+		}
+	})
+}
+
+func TestCaseHostReportsIncompleteQuarantinedCleanup(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "remove-me"})
+	host.removeCaseTree = func(_ *os.Root, _ string) error {
+		return errors.New("forced cleanup failure")
+	}
+
+	response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "remove-me", true))
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body=%s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "removed from the case list") ||
+		!strings.Contains(response.Body.String(), "manual cleanup") {
+		t.Fatalf("body = %q, want explicit incomplete-cleanup warning", response.Body.String())
+	}
+	if _, err := os.Lstat(filepath.Join(host.casesDir, "remove-me")); !os.IsNotExist(err) {
+		t.Fatalf("logically removed case is still visible: err=%v", err)
+	}
+	entries, err := os.ReadDir(host.casesDir)
+	if err != nil {
+		t.Fatalf("read cases directory: %v", err)
+	}
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), ".thorlens-removing-") {
+		t.Fatalf("quarantined cleanup entries = %#v, want one hidden tombstone", entries)
+	}
+	if _, err := timeline.LoadCaseMeta(filepath.Join(host.casesDir, entries[0].Name())); err != nil {
+		t.Fatalf("quarantined case data was unexpectedly destroyed: %v", err)
+	}
+}
+
+func TestCaseHostRejectsRemovingAbsentOrInvalidCase(t *testing.T) {
+	t.Run("absent", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "missing-case", true))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body=%s", response.Code, response.Body.String())
+		}
+	})
+
+	t.Run("regular file", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		path := filepath.Join(host.casesDir, "not-a-directory")
+		if err := os.WriteFile(path, []byte("not a case"), 0o600); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "not-a-directory", true))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", response.Code, response.Body.String())
+		}
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("invalid path was removed: %v", err)
+		}
+	})
+
+	t.Run("missing events", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		caseDir := filepath.Join(host.casesDir, "missing-events")
+		if err := os.Mkdir(caseDir, 0o755); err != nil {
+			t.Fatalf("create fixture: %v", err)
+		}
+		if err := (&timeline.CaseMeta{CaseName: "missing-events"}).Save(caseDir); err != nil {
+			t.Fatalf("save fixture metadata: %v", err)
+		}
+		response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "missing-events", true))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", response.Code, response.Body.String())
+		}
+		if _, err := os.Lstat(caseDir); err != nil {
+			t.Fatalf("invalid case was removed: %v", err)
+		}
+	})
+
+	t.Run("invalid metadata", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		caseDir := filepath.Join(host.casesDir, "invalid-meta")
+		if err := os.MkdirAll(filepath.Join(caseDir, "events"), 0o755); err != nil {
+			t.Fatalf("create fixture: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(caseDir, "meta.json"), []byte("not json"), 0o600); err != nil {
+			t.Fatalf("write fixture metadata: %v", err)
+		}
+		response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "invalid-meta", true))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", response.Code, response.Body.String())
+		}
+		if _, err := os.Lstat(caseDir); err != nil {
+			t.Fatalf("invalid case was removed: %v", err)
+		}
+	})
+}
+
+func TestCaseHostRejectsCaseRemovalSymlinkWithoutDeletingTarget(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	outsideDir := filepath.Join(filepath.Dir(host.casesDir), "outside-case")
+	writeListedCase(t, filepath.Dir(outsideDir), filepath.Base(outsideDir), &timeline.CaseMeta{CaseName: "outside-case"})
+	link := filepath.Join(host.casesDir, "linked-case")
+	if err := os.Symlink(outsideDir, link); err != nil {
+		t.Skipf("create symlink fixture: %v", err)
+	}
+
+	response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "linked-case", true))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", response.Code, response.Body.String())
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("case symlink changed: info=%v err=%v", info, err)
+	}
+	if _, err := timeline.LoadCaseMeta(outsideDir); err != nil {
+		t.Fatalf("symlink target outside cases root was affected: %v", err)
+	}
+}
+
+func TestCaseHostRejectsCaseRemovalTraversalWithoutDeletingOutsideRoot(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	outsideDir := filepath.Join(filepath.Dir(host.casesDir), "outside-case")
+	writeListedCase(t, filepath.Dir(outsideDir), filepath.Base(outsideDir), &timeline.CaseMeta{CaseName: "outside-case"})
+
+	response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "../outside-case", true))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", response.Code, response.Body.String())
+	}
+	if _, err := timeline.LoadCaseMeta(outsideDir); err != nil {
+		t.Fatalf("case outside cases root was affected: %v", err)
+	}
+}
+
+func TestQuarantineCaseForRemovalRejectsReplacedDirectory(t *testing.T) {
+	host, _ := newSetupTestHost(t)
+	writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "original-case"})
+	writeListedCase(t, host.casesDir, "replacement", &timeline.CaseMeta{CaseName: "replacement-case"})
+
+	root, err := os.OpenRoot(host.casesDir)
+	if err != nil {
+		t.Fatalf("open cases root: %v", err)
+	}
+	defer root.Close()
+	expectedInfo, err := root.Lstat("remove-me")
+	if err != nil {
+		t.Fatalf("inspect original case: %v", err)
+	}
+	if err := root.Rename("remove-me", "original-moved"); err != nil {
+		t.Fatalf("move original case: %v", err)
+	}
+	if err := root.Rename("replacement", "remove-me"); err != nil {
+		t.Fatalf("replace case name: %v", err)
+	}
+
+	tombstone, changed, err := quarantineCaseForRemoval(root, "remove-me", expectedInfo)
+	if err != nil {
+		t.Fatalf("quarantine changed case: %v", err)
+	}
+	if !changed || tombstone != "" {
+		t.Fatalf("quarantine result = (%q, %v), want restored conflict", tombstone, changed)
+	}
+	meta, err := timeline.LoadCaseMeta(filepath.Join(host.casesDir, "remove-me"))
+	if err != nil || meta.CaseName != "replacement-case" {
+		t.Fatalf("replacement case was not restored intact: meta=%#v err=%v", meta, err)
+	}
+	meta, err = timeline.LoadCaseMeta(filepath.Join(host.casesDir, "original-moved"))
+	if err != nil || meta.CaseName != "original-case" {
+		t.Fatalf("original case was affected: meta=%#v err=%v", meta, err)
+	}
+}
+
+func TestCaseHostRejectsCaseRemovalDuringRuntimeOrImport(t *testing.T) {
+	t.Run("active runtime", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "remove-me"})
+		host.runtimeMu.Lock()
+		host.runtime = &caseRuntime{
+			caseDir: filepath.Join(host.casesDir, "active-case"),
+			meta:    &timeline.CaseMeta{CaseName: "active-case"},
+		}
+		host.runtimeMu.Unlock()
+
+		response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "remove-me", true))
+		if response.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", response.Code, response.Body.String())
+		}
+		if _, err := timeline.LoadCaseMeta(filepath.Join(host.casesDir, "remove-me")); err != nil {
+			t.Fatalf("case was removed during active runtime: %v", err)
+		}
+	})
+
+	t.Run("active import", func(t *testing.T) {
+		host, handler := newSetupTestHost(t)
+		writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "remove-me"})
+		host.jobsMu.Lock()
+		host.jobs["running-import"] = &importJobState{job: importJobDTO{
+			ID:       "running-import",
+			Status:   "importing",
+			CaseName: "another-case",
+		}}
+		host.jobsMu.Unlock()
+
+		response := serveSetupRequest(handler, newRemoveCaseRequest(t, host, "remove-me", true))
+		if response.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", response.Code, response.Body.String())
+		}
+		if _, err := timeline.LoadCaseMeta(filepath.Join(host.casesDir, "remove-me")); err != nil {
+			t.Fatalf("case was removed during active import: %v", err)
+		}
+	})
+}
+
+func TestCaseRemovalWaitsForImportAdmission(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	writeListedCase(t, host.casesDir, "remove-me", &timeline.CaseMeta{CaseName: "remove-me"})
+
+	host.importAdmission.Lock()
+	responseChannel := make(chan *httptest.ResponseRecorder, 1)
+	request := newRemoveCaseRequest(t, host, "remove-me", true)
+	go func() {
+		responseChannel <- serveSetupRequest(handler, request)
+	}()
+
+	select {
+	case response := <-responseChannel:
+		host.importAdmission.Unlock()
+		t.Fatalf("removal completed during import admission with status %d", response.Code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	host.importAdmission.Unlock()
+
+	select {
+	case response := <-responseChannel:
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 after admission release; body=%s", response.Code, response.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("case removal did not resume after import admission was released")
+	}
+}
+
+func TestImportPublicationWaitsForRemovalAdmission(t *testing.T) {
+	host, _ := newSetupTestHost(t)
+	job := &importJobState{
+		job: importJobDTO{
+			ID:       "activation-race",
+			Status:   "activating",
+			Phase:    "activating",
+			CaseName: "activation-race",
+		},
+		caseDir: filepath.Join(host.casesDir, "not-yet-published"),
+	}
+
+	// A removal request holds importAdmission for its entire decision and
+	// deletion. Import publication must not install a runtime or become terminal
+	// until that critical section has ended.
+	host.importAdmission.Lock()
+	publicationDone := make(chan error, 1)
+	go func() {
+		publicationDone <- host.publishImportedCase(job, &importResult{})
+	}()
+
+	select {
+	case err := <-publicationDone:
+		host.importAdmission.Unlock()
+		t.Fatalf("import publication completed during removal admission: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if snapshot := job.snapshot(); snapshot.Status != "activating" {
+		host.importAdmission.Unlock()
+		t.Fatalf("job status while blocked = %q, want activating", snapshot.Status)
+	}
+	host.importAdmission.Unlock()
+
+	select {
+	case err := <-publicationDone:
+		if err == nil {
+			t.Fatal("publication of missing fixture unexpectedly succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("import publication did not resume after removal admission was released")
+	}
+	if snapshot := job.snapshot(); snapshot.Status != "failed" || snapshot.Phase != "activation_failed" {
+		t.Fatalf("job after failed publication = %#v, want activation failure", snapshot)
 	}
 }
 
@@ -575,6 +957,25 @@ func newMultipartImportRequest(
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	if withSetupHeader {
 		request.Header.Set(setupRequestHeader, "1")
+	}
+	return request
+}
+
+func newRemoveCaseRequest(t *testing.T, host *caseHost, caseName string, withSetupHeader bool) *http.Request {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodDelete, "/api/cases/"+url.PathEscape(caseName), nil)
+	if withSetupHeader {
+		request.Header.Set(setupRequestHeader, "1")
+	}
+	caseDir, pathErr := host.caseDirForName(caseName)
+	if pathErr == nil {
+		if info, statErr := os.Lstat(caseDir); statErr == nil {
+			token, tokenErr := host.issueCaseRemovalToken(caseName, info)
+			if tokenErr != nil {
+				t.Fatalf("issue case removal token: %v", tokenErr)
+			}
+			request.Header.Set("If-Match", fmt.Sprintf("%q", token))
+		}
 	}
 	return request
 }

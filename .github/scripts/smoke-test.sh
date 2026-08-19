@@ -28,6 +28,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+test -f "${fixture_path}"
+
 "${repository_root}/thorlens" --help | grep --fixed-strings 'Available Commands:' >/dev/null
 "${repository_root}/thorlens" --version | grep --fixed-strings 'thorlens version' >/dev/null
 "${repository_root}/thorlens" import --help | grep --fixed-strings -- '--log strings' >/dev/null
@@ -92,9 +94,13 @@ jq --exit-status '
   any(.[];
     .name == "ci-smoke" and
     .input_lines == 3 and
-    .timeline_rows == 6
+    .timeline_rows == 6 and
+    (.removal_token | length) > 0
   )
 ' "${smoke_root}/api-cases.json" >/dev/null
+removal_token="$(jq --exit-status --raw-output --arg case_name "${case_name}" '
+  .[] | select(.name == $case_name) | .removal_token
+' "${smoke_root}/api-cases.json")"
 
 curl --fail --silent --show-error \
   --request POST \
@@ -175,5 +181,40 @@ curl --fail --silent --show-error \
   >"${smoke_root}/frontend.js"
 test -s "${smoke_root}/frontend.js"
 grep --quiet --fixed-strings 'Import an audit trail' "${smoke_root}/frontend.js"
+
+curl --fail --silent --show-error \
+  --request POST \
+  --header 'X-THOR-Lens-Request: 1' \
+  "http://127.0.0.1:${smoke_port}/api/case/close" \
+  >"${smoke_root}/api-final-close.json"
+jq --exit-status '
+  .mode == "setup" and
+  (.active_case == null) and
+  (.active_import == null)
+' "${smoke_root}/api-final-close.json" >/dev/null
+
+curl --fail --silent --show-error \
+  --request DELETE \
+  --header 'X-THOR-Lens-Request: 1' \
+  --header "If-Match: \"${removal_token}\"" \
+  "http://127.0.0.1:${smoke_port}/api/cases/${case_name}" \
+  >"${smoke_root}/api-remove.json"
+jq --exit-status --arg case_name "${case_name}" '
+  . == {"removed_case": $case_name}
+' "${smoke_root}/api-remove.json" >/dev/null
+
+if [[ -e "${case_path}" || -L "${case_path}" ]]; then
+  echo "Removed case directory still exists" >&2
+  exit 1
+fi
+
+curl --fail --silent --show-error \
+  "http://127.0.0.1:${smoke_port}/api/cases" \
+  >"${smoke_root}/api-cases-after-remove.json"
+jq --exit-status --arg case_name "${case_name}" '
+  all(.[]; .name != $case_name)
+' "${smoke_root}/api-cases-after-remove.json" >/dev/null
+
+test -f "${fixture_path}"
 
 echo "THOR Lens binary, import, API, and web UI smoke tests passed."

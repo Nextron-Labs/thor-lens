@@ -27,6 +27,8 @@ const (
 	maxSetupFieldBytes      int64 = 4 << 10
 	maxDiagnosticPreview          = 500
 	maxRawDiagnosticPreview       = 8 << 10
+	caseRemovalTokenTTL           = 30 * time.Minute
+	maxCaseRemovalTokens          = 2048
 )
 
 type caseSummary struct {
@@ -35,6 +37,14 @@ type caseSummary struct {
 	InputLines   int64     `json:"input_lines,omitempty"`
 	TimelineRows int64     `json:"timeline_rows,omitempty"`
 	SourceFiles  []string  `json:"source_files,omitempty"`
+	RemovalToken string    `json:"removal_token,omitempty"`
+}
+
+type caseRemovalToken struct {
+	Name      string
+	Info      os.FileInfo
+	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
 type serverAppState struct {
@@ -143,6 +153,236 @@ func (h *caseHost) handleListCases(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, cases)
 }
 
+type removeCaseResponse struct {
+	RemovedCase string `json:"removed_case"`
+}
+
+func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequest(w, r) {
+		return
+	}
+
+	// Case removal is a launcher mutation. Keep it mutually exclusive with
+	// activation, closing, and multipart upload admission, and refuse removal
+	// while background work may still hold or publish case files.
+	h.importAdmission.Lock()
+	defer h.importAdmission.Unlock()
+
+	h.runtimeMu.RLock()
+	hasRuntime := h.runtime != nil
+	h.runtimeMu.RUnlock()
+	if hasRuntime {
+		writeError(w, http.StatusConflict, "a case is currently active")
+		return
+	}
+	if h.hasActiveImport() {
+		writeError(w, http.StatusConflict, "a case import is currently running")
+		return
+	}
+
+	name := r.PathValue("name")
+	if _, err := h.caseDirForName(name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// Root-relative operations make the containment guarantee hold at the
+	// filesystem boundary as well as in caseDirForName's lexical validation.
+	// In particular, a case-name symlink cannot redirect recursive removal to a
+	// directory outside the configured cases directory.
+	root, err := os.OpenRoot(h.casesDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not open cases directory")
+		return
+	}
+	defer root.Close()
+
+	info, err := root.Lstat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, "case not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "could not inspect case")
+		return
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		writeError(w, http.StatusBadRequest, "case is not a regular case directory")
+		return
+	}
+
+	caseRoot, err := root.OpenRoot(name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "case is not a valid case directory")
+		return
+	}
+	valid := isRemovableCase(caseRoot)
+	_ = caseRoot.Close()
+	if !valid {
+		writeError(w, http.StatusBadRequest, "case is not a valid case directory")
+		return
+	}
+	removalToken, ok := parseCaseRemovalPrecondition(r.Header.Get("If-Match"))
+	if !ok {
+		writeError(w, http.StatusPreconditionRequired, "case removal requires a current case-list confirmation token; refresh the case list and try again")
+		return
+	}
+	if !h.validateCaseRemovalToken(removalToken, name, info) {
+		writeError(w, http.StatusPreconditionFailed, "case changed after it was listed; refresh the case list and confirm removal again")
+		return
+	}
+
+	tombstone, changed, err := quarantineCaseForRemoval(root, name, info)
+	if err != nil {
+		log.Error().Err(err).Str("case", name).Str("tombstone", tombstone).Msg("Could not prepare exact case for removal")
+		if changed {
+			writeError(w, http.StatusInternalServerError, "case changed during removal and could not be restored automatically")
+		} else {
+			writeError(w, http.StatusInternalServerError, "could not prepare case removal")
+		}
+		return
+	}
+	if changed {
+		writeError(w, http.StatusConflict, "case changed while removal was being prepared; no case data was deleted")
+		return
+	}
+	h.invalidateCaseRemovalTokens(name)
+
+	if err := h.removeCaseTree(root, tombstone); err != nil {
+		log.Error().Err(err).Str("case", name).Str("tombstone", tombstone).Msg("Case cleanup incomplete after removal")
+		writeError(w, http.StatusInternalServerError, "case was removed from the case list, but some files could not be deleted; manual cleanup may be required")
+		return
+	}
+	log.Info().Str("case", name).Msg("Case removed")
+	writeJSON(w, removeCaseResponse{RemovedCase: name})
+}
+
+// quarantineCaseForRemoval atomically captures the directory entry that was
+// validated by the caller. The returned name is hidden from case listings and
+// is safe to delete without resolving the user-visible case name a second
+// time. changed reports a benign conflict; changed plus an error means the
+// captured entry could not be restored automatically.
+func quarantineCaseForRemoval(root *os.Root, name string, expectedInfo os.FileInfo) (tombstone string, changed bool, err error) {
+	removalID, err := newImportJobID()
+	if err != nil {
+		return "", false, fmt.Errorf("generate removal identifier: %w", err)
+	}
+	tombstone = ".thorlens-removing-" + removalID
+	if err := root.Rename(name, tombstone); err != nil {
+		if os.IsNotExist(err) {
+			return "", true, nil
+		}
+		return "", false, fmt.Errorf("quarantine case: %w", err)
+	}
+
+	renamedInfo, infoErr := root.Lstat(tombstone)
+	renamedRoot, openErr := root.OpenRoot(tombstone)
+	renamedValid := openErr == nil && isRemovableCase(renamedRoot)
+	if renamedRoot != nil {
+		_ = renamedRoot.Close()
+	}
+	if infoErr == nil && os.SameFile(expectedInfo, renamedInfo) && renamedValid {
+		return tombstone, false, nil
+	}
+
+	if restoreErr := restoreQuarantinedCase(root, tombstone, name); restoreErr != nil {
+		return tombstone, true, restoreErr
+	}
+	return "", true, nil
+}
+
+func restoreQuarantinedCase(root *os.Root, tombstone, name string) error {
+	if _, err := root.Lstat(name); err == nil {
+		return fmt.Errorf("case name %q is already occupied", name)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect original case name: %w", err)
+	}
+	if err := root.Rename(tombstone, name); err != nil {
+		return fmt.Errorf("restore original case name: %w", err)
+	}
+	return nil
+}
+
+func parseCaseRemovalPrecondition(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if len(value) < 3 || value[0] != '"' || value[len(value)-1] != '"' {
+		return "", false
+	}
+	token := value[1 : len(value)-1]
+	if token == "" || strings.ContainsAny(token, `"\`) {
+		return "", false
+	}
+	return token, true
+}
+
+func (h *caseHost) issueCaseRemovalToken(name string, info os.FileInfo) (string, error) {
+	token, err := newImportJobID()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+
+	h.removalTokensMu.Lock()
+	defer h.removalTokensMu.Unlock()
+	for candidate, entry := range h.removalTokens {
+		if !entry.ExpiresAt.After(now) {
+			delete(h.removalTokens, candidate)
+		}
+	}
+	for len(h.removalTokens) >= maxCaseRemovalTokens {
+		var oldestToken string
+		var oldestTime time.Time
+		for candidate, entry := range h.removalTokens {
+			if oldestToken == "" || entry.CreatedAt.Before(oldestTime) {
+				oldestToken = candidate
+				oldestTime = entry.CreatedAt
+			}
+		}
+		delete(h.removalTokens, oldestToken)
+	}
+	h.removalTokens[token] = caseRemovalToken{
+		Name:      name,
+		Info:      info,
+		CreatedAt: now,
+		ExpiresAt: now.Add(caseRemovalTokenTTL),
+	}
+	return token, nil
+}
+
+func (h *caseHost) validateCaseRemovalToken(token, name string, info os.FileInfo) bool {
+	h.removalTokensMu.Lock()
+	entry, ok := h.removalTokens[token]
+	h.removalTokensMu.Unlock()
+	return ok && entry.Name == name && entry.ExpiresAt.After(time.Now()) && os.SameFile(entry.Info, info)
+}
+
+func (h *caseHost) invalidateCaseRemovalTokens(name string) {
+	h.removalTokensMu.Lock()
+	defer h.removalTokensMu.Unlock()
+	for token, entry := range h.removalTokens {
+		if entry.Name == name {
+			delete(h.removalTokens, token)
+		}
+	}
+}
+
+func isRemovableCase(caseRoot *os.Root) bool {
+	eventsInfo, err := caseRoot.Lstat("events")
+	if err != nil || !eventsInfo.IsDir() || eventsInfo.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	metaInfo, err := caseRoot.Lstat("meta.json")
+	if err != nil || !metaInfo.Mode().IsRegular() || metaInfo.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	data, err := caseRoot.ReadFile("meta.json")
+	if err != nil {
+		return false
+	}
+	var meta timeline.CaseMeta
+	return json.Unmarshal(data, &meta) == nil
+}
+
 func (h *caseHost) listCases() ([]caseSummary, error) {
 	entries, err := os.ReadDir(h.casesDir)
 	if err != nil {
@@ -168,7 +408,13 @@ func (h *caseHost) listCases() ([]caseSummary, error) {
 		if metaErr != nil {
 			continue
 		}
-		cases = append(cases, summaryFromMeta(entry.Name(), meta))
+		summary := summaryFromMeta(entry.Name(), meta)
+		removalToken, tokenErr := h.issueCaseRemovalToken(entry.Name(), info)
+		if tokenErr != nil {
+			return nil, fmt.Errorf("create case removal token: %w", tokenErr)
+		}
+		summary.RemovalToken = removalToken
+		cases = append(cases, summary)
 	}
 	sort.Slice(cases, func(i, j int) bool {
 		if cases[i].ImportTime.Equal(cases[j].ImportTime) {
@@ -447,13 +693,18 @@ func newImportJobID() (string, error) {
 
 func (h *caseHost) hasActiveImport() bool {
 	h.jobsMu.RLock()
-	job := h.jobs[h.activeImportID]
-	h.jobsMu.RUnlock()
-	if job == nil {
-		return false
+	jobs := make([]*importJobState, 0, len(h.jobs))
+	for _, job := range h.jobs {
+		jobs = append(jobs, job)
 	}
-	snapshot := job.snapshot()
-	return snapshot.Status == "queued" || snapshot.Status == "importing" || snapshot.Status == "activating"
+	h.jobsMu.RUnlock()
+	for _, job := range jobs {
+		snapshot := job.snapshot()
+		if snapshot.Status == "queued" || snapshot.Status == "importing" || snapshot.Status == "activating" {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *caseHost) runImport(job *importJobState) {
@@ -507,6 +758,22 @@ func (h *caseHost) runImport(job *importJobState) {
 		current.Diagnostics = result.Diagnostics
 	})
 	webResult := buildImportResult(result, time.Since(job.startedAt))
+
+	if err := h.publishImportedCase(job, webResult); err != nil {
+		log.Error().Err(err).Str("case", job.job.CaseName).Msg("Imported case could not be activated")
+		return
+	}
+	log.Info().Str("case", job.job.CaseName).Dur("duration", time.Since(job.startedAt)).Msg("Browser import complete")
+}
+
+func (h *caseHost) publishImportedCase(job *importJobState, webResult *importResult) error {
+	// Publishing a browser import is one launcher mutation. Holding the same
+	// admission lock used by activation, close, upload admission, and removal
+	// prevents another request from observing the impossible intermediate state
+	// of a newly installed runtime whose import job already looks terminal.
+	h.importAdmission.Lock()
+	defer h.importAdmission.Unlock()
+
 	if err := h.activateCase(job.caseDir); err != nil {
 		job.update(func(current *importJobDTO) {
 			current.Status = "failed"
@@ -514,8 +781,7 @@ func (h *caseHost) runImport(job *importJobState) {
 			current.Error = fmt.Sprintf("case was imported but could not be opened: %v", err)
 			current.Result = webResult
 		})
-		log.Error().Err(err).Str("case", job.job.CaseName).Msg("Imported case could not be activated")
-		return
+		return err
 	}
 
 	job.update(func(current *importJobDTO) {
@@ -523,7 +789,7 @@ func (h *caseHost) runImport(job *importJobState) {
 		current.Phase = "completed"
 		current.Result = webResult
 	})
-	log.Info().Str("case", job.job.CaseName).Dur("duration", time.Since(job.startedAt)).Msg("Browser import complete")
+	return nil
 }
 
 func buildImportResult(result *importer.Result, duration time.Duration) *importResult {

@@ -29,6 +29,7 @@ export interface CaseSummary {
   input_lines?: number;
   timeline_rows?: number;
   source_files?: string[];
+  removal_token?: string;
 }
 
 export type ImportStatus = 'queued' | 'importing' | 'activating' | 'completed' | 'failed';
