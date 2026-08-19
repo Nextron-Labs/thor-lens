@@ -52,8 +52,7 @@ if ! find "${case_path}/events" -type f -name '*.parquet' -print -quit | grep -q
 fi
 
 "${repository_root}/thorlens" serve \
-  --case "${case_path}" \
-  --web-dir "${repository_root}/web/dist" \
+  --cases-dir "${smoke_root}/cases" \
   --port "${smoke_port}" \
   --mcp-port 0 \
   >"${server_log}" 2>&1 &
@@ -62,8 +61,8 @@ server_pid=$!
 server_ready=false
 for _ in {1..30}; do
   if curl --fail --silent \
-    "http://127.0.0.1:${smoke_port}/api/meta" \
-    >"${smoke_root}/api-meta.json"; then
+    "http://127.0.0.1:${smoke_port}/api/app-state" \
+    >"${smoke_root}/api-app-state.json"; then
     server_ready=true
     break
   fi
@@ -81,6 +80,35 @@ if [[ "${server_ready}" != true ]]; then
   exit 1
 fi
 
+jq --exit-status '
+  .mode == "setup" and
+  (.active_case == null)
+' "${smoke_root}/api-app-state.json" >/dev/null
+
+curl --fail --silent --show-error \
+  "http://127.0.0.1:${smoke_port}/api/cases" \
+  >"${smoke_root}/api-cases.json"
+jq --exit-status '
+  any(.[];
+    .name == "ci-smoke" and
+    .input_lines == 3 and
+    .timeline_rows == 6
+  )
+' "${smoke_root}/api-cases.json" >/dev/null
+
+curl --fail --silent --show-error \
+  --request POST \
+  --header 'X-THOR-Lens-Request: 1' \
+  "http://127.0.0.1:${smoke_port}/api/cases/${case_name}/activate" \
+  >"${smoke_root}/api-activation.json"
+jq --exit-status '
+  .mode == "ready" and
+  .active_case.name == "ci-smoke"
+' "${smoke_root}/api-activation.json" >/dev/null
+
+curl --fail --silent --show-error \
+  "http://127.0.0.1:${smoke_port}/api/meta" \
+  >"${smoke_root}/api-meta.json"
 curl --fail --silent --show-error \
   "http://127.0.0.1:${smoke_port}/" \
   >"${smoke_root}/index.html"
@@ -102,6 +130,39 @@ jq --exit-status '
   (.has_more == false) and
   all(.events[]; .object_type == "user profile")
 ' "${smoke_root}/api-events.json" >/dev/null
+
+curl --fail --silent --show-error \
+  --request POST \
+  --header 'X-THOR-Lens-Request: 1' \
+  "http://127.0.0.1:${smoke_port}/api/case/close" \
+  >"${smoke_root}/api-close.json"
+jq --exit-status '
+  .mode == "setup" and
+  (.active_case == null) and
+  (.active_import == null)
+' "${smoke_root}/api-close.json" >/dev/null
+
+meta_after_close_status="$(curl --silent --show-error \
+  --output "${smoke_root}/api-meta-after-close.json" \
+  --write-out '%{http_code}' \
+  "http://127.0.0.1:${smoke_port}/api/meta")"
+if [[ "${meta_after_close_status}" != "409" ]]; then
+  echo "Case API remained available after close (status ${meta_after_close_status})" >&2
+  exit 1
+fi
+jq --exit-status '.error == "no case is active"' \
+  "${smoke_root}/api-meta-after-close.json" >/dev/null
+
+curl --fail --silent --show-error \
+  --request POST \
+  --header 'X-THOR-Lens-Request: 1' \
+  "http://127.0.0.1:${smoke_port}/api/cases/${case_name}/activate" \
+  >"${smoke_root}/api-reactivation.json"
+jq --exit-status '
+  .mode == "ready" and
+  .active_case.name == "ci-smoke"
+' "${smoke_root}/api-reactivation.json" >/dev/null
+
 grep --quiet --fixed-strings '<div id="root"></div>' "${smoke_root}/index.html"
 
 asset_path="$(grep --only-matching --extended-regexp '/assets/[^" ]+\.js' "${smoke_root}/index.html" | sed -n '1p')"
@@ -113,5 +174,6 @@ curl --fail --silent --show-error \
   "http://127.0.0.1:${smoke_port}${asset_path}" \
   >"${smoke_root}/frontend.js"
 test -s "${smoke_root}/frontend.js"
+grep --quiet --fixed-strings 'Import an audit trail' "${smoke_root}/frontend.js"
 
 echo "THOR Lens binary, import, API, and web UI smoke tests passed."

@@ -48,11 +48,23 @@ cd thor-lens
 
 make build
 
-./thorlens import --log ~/Downloads/thor_audit_2024-01-15.jsonl --case investigation1
-./thorlens serve --case ./cases/investigation1 --port 8080
+./thorlens serve
 ```
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
+
+Select an audit trail in the browser, review the suggested case name, and start
+the import. THOR Lens shows upload and import progress, preserves the case below
+`./cases/`, and opens the timeline when the import is complete. Use the case-name
+menu in the timeline header to close the active case and return to the selector;
+closing a case does not delete it.
+
+The command-line import workflow remains available for scripts and batch work:
+
+```bash
+./thorlens import --log ~/Downloads/thor_audit_2024-01-15.jsonl --case investigation1
+./thorlens serve --case ./cases/investigation1
+```
 
 `make build` builds the web UI and the main `thorlens` binary. Build the standalone agent CLI separately with:
 
@@ -98,6 +110,7 @@ Import options:
 | `--log, -l` | Path to a THOR log file. Can be specified more than once. |
 | `--log-dir` | Import all supported log files from a directory. |
 | `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. |
+| `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
 | `--workers, -w` | Number of parallel workers. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. |
 | `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |
@@ -111,7 +124,22 @@ by THOR or structured object fields always take precedence. Explicit UTC offsets
 are honored, known UTC log formats are handled as UTC, and other zone-less
 prefixes use `--log-timezone` before being normalized to UTC.
 
-## Serving a Case
+## Starting the Web Interface
+
+Start THOR Lens without a case to import an audit trail or select a saved case:
+
+```bash
+./thorlens serve
+```
+
+The server listens on `127.0.0.1:8080` by default and stores browser imports
+below `./cases/`. Both locations can be changed explicitly:
+
+```bash
+./thorlens serve --port 9090 --cases-dir ./investigations
+```
+
+To bypass the start page and open one case immediately, use the existing form:
 
 ```bash
 ./thorlens serve --case ./cases/investigation1 --port 8080
@@ -123,7 +151,8 @@ Serve options:
 
 | Option | Description |
 |--------|-------------|
-| `--case, -c` | Path to an imported case directory. Required. |
+| `--case, -c` | Optional path to an imported case directory to open immediately. |
+| `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `./cases`. |
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
 | `--web-dir` | Serve frontend assets from a specific directory, useful during development. |
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
@@ -137,13 +166,14 @@ MCP is enabled by default when serving over HTTP. The standard MCP HTTP endpoint
 | Target | Description |
 |--------|-------------|
 | `make` / `make build` | Build frontend and main backend binary. |
-| `make build-frontend` | Install frontend dependencies and build `web/dist/`. |
+| `make build-frontend` | Install frontend dependencies and build the React UI into the Go binary's embedded assets. |
 | `make build-backend` | Build `./thorlens`. |
 | `make build-agents` | Build `./thorlens-agents`. |
 | `make build-release` | Build `./thorlens` with version info from Git. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |
+| `make serve` | Start the browser importer and saved-case selector on port `8080`. |
 | `make serve CASE=./cases/demo` | Serve a specific case. Optional `PORT=...`. |
 | `make import LOG_FILE=./audit.json CASE_NAME=demo` | Import a single log file. |
 | `make test` | Run Go tests under `./internal/...`. |

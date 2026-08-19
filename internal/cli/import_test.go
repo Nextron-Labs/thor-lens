@@ -142,6 +142,19 @@ func TestCalculateImportOutcomeCountsDoesNotDoubleCountDiagnostics(t *testing.T)
 	}
 }
 
+func TestValidateCaseNameRejectsPathsAndHiddenNames(t *testing.T) {
+	for _, name := range []string{".", "..", ".hidden", "../escape", "nested/case", `nested\case`, " leading", "trailing "} {
+		if err := validateCaseName(name); err == nil {
+			t.Fatalf("validateCaseName(%q) succeeded, want error", name)
+		}
+	}
+	for _, name := range []string{"incident-42", "Incident 42", "host.audit"} {
+		if err := validateCaseName(name); err != nil {
+			t.Fatalf("validateCaseName(%q) error = %v", name, err)
+		}
+	}
+}
+
 func TestPrintImportSummaryUsesSuccessHeadingForCleanImport(t *testing.T) {
 	var output bytes.Buffer
 	printImportSummary(
@@ -163,6 +176,7 @@ func captureImportFlags() func() {
 	oldPaths := importLogPaths
 	oldDir := importLogDir
 	oldCase := importCase
+	oldCasesDir := importCasesDir
 	oldWorkers := importWorkers
 	oldReplace := importReplace
 	oldLogTimezone := importLogTimezone
@@ -170,6 +184,7 @@ func captureImportFlags() func() {
 		importLogPaths = oldPaths
 		importLogDir = oldDir
 		importCase = oldCase
+		importCasesDir = oldCasesDir
 		importWorkers = oldWorkers
 		importReplace = oldReplace
 		importLogTimezone = oldLogTimezone

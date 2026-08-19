@@ -49,7 +49,11 @@ function formatUtcFilterDateTime(d: Date): string {
   return d.toISOString().slice(0, 19);
 }
 
-function App() {
+interface AppProps {
+  onCloseCase: () => Promise<void>;
+}
+
+function App({ onCloseCase }: AppProps) {
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
@@ -807,6 +811,7 @@ function App() {
           onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
+          onCloseCase={onCloseCase}
           currentView="case"
         />
 
@@ -884,6 +889,7 @@ function App() {
           onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
+          onCloseCase={onCloseCase}
           currentView="agents"
         />
         <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
@@ -915,6 +921,7 @@ function App() {
         onNavigateTimeline={navigateToTimeline}
         onNavigateCase={navigateToCase}
         onNavigateAgents={() => setViewMode('agents')}
+        onCloseCase={onCloseCase}
         currentView="timeline"
       />
 

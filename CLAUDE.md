@@ -31,14 +31,20 @@ Config location: `.mcp.json` (project root)
 
 ### Workflow
 
-1. **Start the server** with the case you want to investigate:
+1. **Start the server** and import or select a case in the browser:
+   ```bash
+   ./thorlens serve
+   ```
+
+   To open an existing case directly:
    ```bash
    ./thorlens serve --case ./cases/<name> --port 8080
    ```
 
-2. **Use Claude Code** - the MCP tools are available immediately
+2. **Import or open a case** - the MCP tools become available as soon as a case is active
 
-3. **Switch cases** - restart the server with a different `--case` path (no Claude Code restart needed)
+3. **Switch cases** - use the case-name menu in the web UI to close the active
+   case and return to the case selector (no server or Claude Code restart needed)
 
 ### When to Use the MCP Server
 
@@ -140,6 +146,8 @@ thor-lens/
 
 ```bash
 make build              # Build frontend + backend
+./thorlens serve
+# Or use the explicit CLI workflow:
 ./thorlens import --log <file.jsonl> --case <name>
-./thorlens serve --case ./cases/<name> --port 8080
+./thorlens serve --case ./cases/<name>
 ```

@@ -12,10 +12,15 @@ import type {
   ExclusionFilter,
   CaseEventsFilter,
   CaseEventsResponse,
+  ServerAppState,
+  CaseSummary,
+  ImportJob,
+  ImportDiagnosticsResponse,
 } from './types';
 
 const API_BASE = '/api';
 const GET_NETWORK_RETRY_DELAY_MS = 150;
+const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
 
 async function apiResponseError(res: Response): Promise<Error> {
   let detail = `${res.status} ${res.statusText}`;
@@ -50,6 +55,104 @@ async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
     throw await apiResponseError(res);
   }
   return res.json();
+}
+
+// Server startup and browser-based import
+export async function getAppState(signal?: AbortSignal): Promise<ServerAppState> {
+  return fetchJSON<ServerAppState>(`${API_BASE}/app-state`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getCases(signal?: AbortSignal): Promise<CaseSummary[]> {
+  return fetchJSON<CaseSummary[]>(`${API_BASE}/cases`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export interface ImportUploadOptions {
+  file: File;
+  caseName: string;
+  logTimezone: string;
+  onProgress?: (loaded: number, total: number) => void;
+}
+
+export function createImport({
+  file,
+  caseName,
+  logTimezone,
+  onProgress,
+}: ImportUploadOptions): Promise<ImportJob> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `${API_BASE}/imports`);
+    request.setRequestHeader(SETUP_REQUEST_HEADER, '1');
+    request.responseType = 'json';
+
+    request.upload.addEventListener('progress', (event) => {
+      onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
+    });
+    request.addEventListener('load', () => {
+      if (request.status >= 200 && request.status < 300) {
+        resolve(request.response as ImportJob);
+        return;
+      }
+
+      const body = request.response as { error?: string } | null;
+      const detail = body?.error || `${request.status} ${request.statusText}`;
+      reject(new Error(`API error: ${detail}`));
+    });
+    request.addEventListener('error', () => {
+      reject(new Error('The upload could not reach the TorLens server.'));
+    });
+    request.addEventListener('abort', () => {
+      reject(new DOMException('The upload was cancelled.', 'AbortError'));
+    });
+
+    const form = new FormData();
+    form.append('file', file, file.name);
+    form.append('case_name', caseName);
+    form.append('log_timezone', logTimezone);
+    request.send(form);
+  });
+}
+
+export async function getImportJob(jobId: string, signal?: AbortSignal): Promise<ImportJob> {
+  return fetchJSON<ImportJob>(`${API_BASE}/imports/${encodeURIComponent(jobId)}`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getImportDiagnostics(
+  jobId: string,
+  limit = 100,
+  signal?: AbortSignal,
+): Promise<ImportDiagnosticsResponse> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  return fetchJSON<ImportDiagnosticsResponse>(
+    `${API_BASE}/imports/${encodeURIComponent(jobId)}/diagnostics?${params}`,
+    { cache: 'no-store', signal },
+  );
+}
+
+export async function activateCase(caseName: string): Promise<ServerAppState> {
+  return fetchJSON<ServerAppState>(
+    `${API_BASE}/cases/${encodeURIComponent(caseName)}/activate`,
+    {
+      method: 'POST',
+      headers: { [SETUP_REQUEST_HEADER]: '1' },
+    },
+  );
+}
+
+export async function closeCase(): Promise<ServerAppState> {
+  return fetchJSON<ServerAppState>(`${API_BASE}/case/close`, {
+    method: 'POST',
+    headers: { [SETUP_REQUEST_HEADER]: '1' },
+  });
 }
 
 // Metadata

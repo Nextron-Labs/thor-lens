@@ -9,6 +9,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const defaultCasesDir = "./cases"
+
 var debugMode bool
 
 var rootCmd = &cobra.Command{
@@ -20,7 +22,11 @@ It provides:
   - Import: Transform audit trail JSONL into normalized timeline events (Parquet)
   - Serve: Local web interface for exploring and annotating events
 
-Workflow:
+Quick start:
+  thorlens serve
+
+This opens the browser-based case importer and case selection. The existing
+command-line workflow remains available:
   1. thorlens import --log <audit.json> --case <name>
   2. thorlens serve --case ./cases/<name>`,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -46,4 +52,3 @@ func init() {
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.Version = version.Version
 }
-

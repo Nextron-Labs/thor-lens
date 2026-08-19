@@ -37,6 +37,9 @@ type Config struct {
 	Workers     int
 	Replace     bool
 	LogTimezone string
+	Progress    func(Progress)
+
+	progressReporter *progressReporter
 }
 
 // Result holds import statistics
@@ -102,6 +105,12 @@ type eventWriterFactory func(string) (eventWriter, error)
 
 // runIntoCase executes an import into a private staging case directory.
 func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) {
+	progress := cfg.progressReporter
+	if progress == nil {
+		progress = newProgressReporter(cfg.Progress, cfg.LogPaths)
+	}
+	fileCount := len(cfg.LogPaths)
+
 	if cfg.CaseDir != "" {
 		if err := os.MkdirAll(cfg.CaseDir, 0755); err != nil {
 			return nil, err
@@ -143,7 +152,17 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		}
 	}()
 
-	for _, logPath := range cfg.LogPaths {
+	for fileIndex, logPath := range cfg.LogPaths {
+		progress.report(Progress{
+			Phase:          ProgressPhaseDetecting,
+			CurrentFile:    logPath,
+			FileIndex:      fileIndex + 1,
+			FileCount:      fileCount,
+			ProcessedBytes: result.InputBytes,
+			InputLines:     result.InputLines,
+			TimelineRows:   result.TimelineRows,
+			Diagnostics:    result.Diagnostics,
+		}, true)
 		log.Info().Str("file", logPath).Msg("Detecting format")
 
 		format, err := DetectFormat(logPath)
@@ -155,6 +174,16 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		}
 
 		log.Info().Str("file", logPath).Str("format", format.String()).Msg("Importing file")
+		progress.report(Progress{
+			Phase:          ProgressPhaseProcessing,
+			CurrentFile:    logPath,
+			FileIndex:      fileIndex + 1,
+			FileCount:      fileCount,
+			ProcessedBytes: result.InputBytes,
+			InputLines:     result.InputLines,
+			TimelineRows:   result.TimelineRows,
+			Diagnostics:    result.Diagnostics,
+		}, true)
 
 		// Track source format
 		if sourceFormat == "" {
@@ -164,7 +193,29 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		}
 		sourceFiles = append(sourceFiles, filepath.Base(logPath))
 
-		fr, err := processFile(cfg, logPath, format, writer, registry, objectTypeCounts, hostnameSet, &minTs, &maxTs, parseReporter)
+		fr, err := processFile(
+			cfg,
+			logPath,
+			format,
+			writer,
+			registry,
+			objectTypeCounts,
+			hostnameSet,
+			&minTs,
+			&maxTs,
+			parseReporter,
+			progress,
+			Progress{
+				Phase:          ProgressPhaseProcessing,
+				CurrentFile:    logPath,
+				FileIndex:      fileIndex + 1,
+				FileCount:      fileCount,
+				ProcessedBytes: result.InputBytes,
+				InputLines:     result.InputLines,
+				TimelineRows:   result.TimelineRows,
+				Diagnostics:    result.Diagnostics,
+			},
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -180,6 +231,16 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		result.TimestampErrors += fr.TimestampErrors
 		result.Diagnostics += fr.Diagnostics
 		result.FileResults = append(result.FileResults, *fr)
+		progress.report(Progress{
+			Phase:          ProgressPhaseProcessing,
+			CurrentFile:    logPath,
+			FileIndex:      fileIndex + 1,
+			FileCount:      fileCount,
+			ProcessedBytes: result.InputBytes,
+			InputLines:     result.InputLines,
+			TimelineRows:   result.TimelineRows,
+			Diagnostics:    result.Diagnostics,
+		}, true)
 	}
 
 	if len(result.FileResults) == 0 || result.InputLines == 0 {
@@ -197,6 +258,14 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 	if result.Diagnostics > 0 {
 		result.ParseErrorReport = importDiagnosticReportName
 	}
+	progress.report(Progress{
+		Phase:          ProgressPhaseFinalizing,
+		FileCount:      fileCount,
+		ProcessedBytes: result.InputBytes,
+		InputLines:     result.InputLines,
+		TimelineRows:   result.TimelineRows,
+		Diagnostics:    result.Diagnostics,
+	}, true)
 
 	if err := writer.Close(); err != nil {
 		writerClosed = true
@@ -250,6 +319,14 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		meta.MaxTs = &maxTs
 	}
 
+	progress.report(Progress{
+		Phase:          ProgressPhasePersisting,
+		FileCount:      fileCount,
+		ProcessedBytes: result.InputBytes,
+		InputLines:     result.InputLines,
+		TimelineRows:   result.TimelineRows,
+		Diagnostics:    result.Diagnostics,
+	}, true)
 	if err := meta.Save(cfg.CaseDir); err != nil {
 		return nil, err
 	}
@@ -268,6 +345,8 @@ func processFile(
 	hostnameSet map[string]struct{},
 	minTs, maxTs *time.Time,
 	parseReporter *parseErrorReporter,
+	progress *progressReporter,
+	progressBase Progress,
 ) (*FileResult, error) {
 	file, err := os.Open(logPath)
 	if err != nil {
@@ -280,9 +359,10 @@ func processFile(
 		return nil, err
 	}
 
-	var reader io.Reader = file
+	physicalReader := &countingReader{reader: file}
+	var reader io.Reader = physicalReader
 	if strings.HasSuffix(strings.ToLower(logPath), ".gz") {
-		gzReader, err := gzip.NewReader(file)
+		gzReader, err := gzip.NewReader(physicalReader)
 		if err != nil {
 			return nil, err
 		}
@@ -316,7 +396,9 @@ func processFile(
 	var collectorErr error
 	go func() {
 		defer close(collectorDone)
+		var processedLines int64
 		for parsed := range resultChan {
+			processedLines++
 			assignSourceEventIDs(cfg.CaseName, parsed.work, parsed.events)
 
 			if parsed.diagnostic != nil && collectorErr == nil {
@@ -397,6 +479,15 @@ func processFile(
 				if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
 					timestampErrors++
 				}
+			}
+
+			if processedLines%1000 == 0 {
+				snapshot := progressBase
+				snapshot.ProcessedBytes += physicalReader.Count()
+				snapshot.InputLines += processedLines
+				snapshot.TimelineRows += timelineRows
+				snapshot.Diagnostics += diagnostics
+				progress.report(snapshot, false)
 			}
 		}
 	}()
