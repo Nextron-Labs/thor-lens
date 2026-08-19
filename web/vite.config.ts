@@ -14,7 +14,11 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: 'dist',
+    // Build directly into the Go package so release binaries always embed the
+    // same React application that was just compiled. Keeping a second
+    // web/dist tree made local checkouts work while standalone binaries fell
+    // back to the legacy UI.
+    outDir: '../internal/server/static',
     emptyOutDir: true,
     rollupOptions: {
       output: {

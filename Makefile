@@ -7,10 +7,12 @@
 # Default target
 all: build
 
-# Full build (frontend + backend)
-build: build-frontend build-backend
+# Full build (frontend + backend). The backend must start only after Vite has
+# finished replacing the directory that Go embeds, including under `make -j`.
+build: build-frontend
+	@$(MAKE) build-backend
 	@echo "✅ Build complete!"
-	@echo "   Run: ./thorlens serve --case ./cases/<name>"
+	@echo "   Run: ./thorlens serve"
 
 # Install frontend dependencies
 install:
@@ -20,8 +22,11 @@ install:
 # Build frontend (React + Vite)
 build-frontend: install
 	@echo "🔨 Building frontend..."
+	@# Remove the pre-embed output so an already-running legacy backend cannot
+	@# serve a newly built UI against its older API surface.
+	rm -rf web/dist
 	cd web && npm run build
-	@echo "   Output: web/dist/"
+	@echo "   Output: internal/server/static/ (embedded in the Go binary)"
 
 # Build backend (Go)
 build-backend:
@@ -74,7 +79,7 @@ dev-frontend:
 	cd web && npm run dev
 
 # Quick rebuild after code changes
-rebuild: build-frontend build-backend
+rebuild: build
 	@echo "✅ Rebuild complete!"
 
 # Import a test case (requires LOG_FILE to be set)
@@ -88,13 +93,10 @@ endif
 	@echo "📥 Importing $(LOG_FILE) as case '$(CASE_NAME)'..."
 	./thorlens import --log $(LOG_FILE) --case $(CASE_NAME)
 
-# Serve a specific case (requires CASE to be set)
+# Start the browser importer/case selector, or serve a specific case with CASE.
 serve:
 ifndef CASE
-	@echo "Usage: make serve CASE=./cases/demo [PORT=8080]"
-	@echo ""
-	@echo "Available cases:"
-	@ls -d cases/*/ 2>/dev/null || echo "  (no cases found)"
+	./thorlens serve --port $(or $(PORT),8080)
 else
 	./thorlens serve --case $(CASE) --port $(or $(PORT),8080)
 endif
@@ -113,7 +115,7 @@ help:
 	@echo "Build targets:"
 	@echo "  all            Build everything (default)"
 	@echo "  build          Build frontend and backend"
-	@echo "  build-frontend Build React frontend (npm install + build)"
+	@echo "  build-frontend Build the React frontend for embedding"
 	@echo "  build-backend  Build Go backend"
 	@echo "  build-agents   Build agents binary (thorlens-agents)"
 	@echo "  build-release  Build with version info from git"
@@ -130,12 +132,12 @@ help:
 	@echo "  clean          Remove build artifacts"
 	@echo "  clean-all      Remove build artifacts and node_modules"
 	@echo "  import         Import a log file (LOG_FILE=... CASE_NAME=...)"
-	@echo "  serve          Serve a case (CASE=./cases/demo [PORT=8080])"
+	@echo "  serve          Start the browser importer, or open CASE=./cases/demo"
 	@echo "  help           Show this help"
 	@echo ""
 	@echo "Examples:"
 	@echo "  make                          # Full build"
 	@echo "  make rebuild                  # Quick rebuild after changes"
-	@echo "  make serve CASE=./cases/demo  # Start server"
+	@echo "  make serve                    # Start browser importer"
+	@echo "  make serve CASE=./cases/demo  # Open a case immediately"
 	@echo "  make import LOG_FILE=./audit.json CASE_NAME=mycase"
-

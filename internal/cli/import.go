@@ -17,6 +17,7 @@ var (
 	importLogPaths    []string
 	importLogDir      string
 	importCase        string
+	importCasesDir    string
 	importWorkers     int
 	importReplace     bool
 	importLogTimezone string
@@ -38,6 +39,7 @@ Supports both uncompressed (.jsonl, .json) and gzipped (.gz) files.
 Imports are staged and published only after all evidence and diagnostics are
 written successfully. Existing cases are rejected unless --replace is used.`,
 	Example: `  thorlens import --log ./audit.jsonl --case demo
+  thorlens import --log ./audit.jsonl --case demo --cases-dir ./investigations
   thorlens import --log ./host1.json --log ./host2.json --case multi-host
   thorlens import --log-dir ./scan-outputs/ --case campaign
   thorlens import --log ./audit.log.gz --case demo --workers 8
@@ -49,6 +51,7 @@ func init() {
 	importCmd.Flags().StringSliceVarP(&importLogPaths, "log", "l", nil, "Path to THOR log file(s) - can be specified multiple times")
 	importCmd.Flags().StringVar(&importLogDir, "log-dir", "", "Import all log files from a directory")
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
+	importCmd.Flags().StringVar(&importCasesDir, "cases-dir", defaultCasesDir, "Directory in which to create the case")
 	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, "Number of parallel workers")
 	importCmd.Flags().BoolVar(&importReplace, "replace", false, "Replace an existing case after a successful staged import")
 	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for log timestamps without an offset (IANA name or Local)")
@@ -136,7 +139,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	caseDir := filepath.Join("cases", importCase)
+	caseDir := filepath.Join(importCasesDir, importCase)
 	eventsDir := filepath.Join(caseDir, "events")
 
 	log.Info().
@@ -187,35 +190,10 @@ func runImport(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-type importOutcomeCounts struct {
-	ImportedNormally     int64
-	ImportedWithWarnings int64
-	Unparsed             int64
-	Lost                 int64
-	NeedsReview          int64
-}
+type importOutcomeCounts = importer.OutcomeSummary
 
 func calculateImportOutcomeCounts(result *importer.Result) importOutcomeCounts {
-	importedWithWarnings := result.Diagnostics - result.FallbackLines
-	if importedWithWarnings < 0 {
-		importedWithWarnings = 0
-	}
-	importedNormally := result.NormalizedLines - importedWithWarnings
-	if importedNormally < 0 {
-		importedNormally = 0
-	}
-	lost := result.InputLines - result.NormalizedLines - result.FallbackLines
-	if lost < 0 {
-		lost = 0
-	}
-
-	return importOutcomeCounts{
-		ImportedNormally:     importedNormally,
-		ImportedWithWarnings: importedWithWarnings,
-		Unparsed:             result.FallbackLines,
-		Lost:                 lost,
-		NeedsReview:          result.Diagnostics,
-	}
+	return importer.CalculateOutcomeCounts(result)
 }
 
 func printImportSummary(
@@ -290,12 +268,26 @@ func printImportSummary(
 }
 
 func validateCaseName(name string) error {
+	if name != strings.TrimSpace(name) {
+		return fmt.Errorf("case name must not start or end with whitespace")
+	}
+	if len(name) > 128 {
+		return fmt.Errorf("case name must be 128 characters or fewer")
+	}
 	clean := filepath.Clean(name)
 	if strings.TrimSpace(name) == "" || clean == "." {
 		return fmt.Errorf("case name is required")
 	}
+	if clean == ".." || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("case name must not be a relative or hidden path")
+	}
 	if filepath.IsAbs(name) || clean != filepath.Base(clean) || strings.ContainsAny(name, `/\\`) {
 		return fmt.Errorf("case name must not contain path separators")
+	}
+	for _, character := range name {
+		if character < 0x20 || character == 0x7f {
+			return fmt.Errorf("case name must not contain control characters")
+		}
 	}
 	return nil
 }

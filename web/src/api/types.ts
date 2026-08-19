@@ -22,6 +22,80 @@ export interface CaseMeta {
   skipped_files?: string[];
 }
 
+// Server startup and browser-based import
+export interface CaseSummary {
+  name: string;
+  import_time?: string;
+  input_lines?: number;
+  timeline_rows?: number;
+  source_files?: string[];
+  removal_token?: string;
+}
+
+export type ImportStatus = 'queued' | 'importing' | 'activating' | 'completed' | 'failed';
+
+export interface ImportFileResult {
+  file_name: string;
+  format: string;
+  input_lines: number;
+  timeline_rows: number;
+  untimed_rows: number;
+  unparsed: number;
+}
+
+export interface ImportResult {
+  input_lines: number;
+  imported_normally: number;
+  imported_with_warnings: number;
+  unparsed: number;
+  lost: number;
+  timeline_rows: number;
+  untimed_rows: number;
+  diagnostics: number;
+  duration_ms: number;
+  file_results: ImportFileResult[];
+}
+
+export interface ImportJob {
+  id: string;
+  status: ImportStatus;
+  phase: string;
+  case_name: string;
+  file_name: string;
+  total_bytes: number;
+  processed_bytes: number;
+  input_lines: number;
+  timeline_rows: number;
+  diagnostics: number;
+  error?: string;
+  result?: ImportResult;
+}
+
+export interface ImportDiagnostic {
+  source_file: string;
+  format: string;
+  line: number;
+  kind: string;
+  error: string;
+  preserved: boolean;
+  fallback: boolean;
+  event_id?: string;
+  raw_sha256: string;
+  raw_line: string;
+  raw_truncated?: boolean;
+}
+
+export interface ImportDiagnosticsResponse {
+  items: ImportDiagnostic[];
+  total: number;
+}
+
+export interface ServerAppState {
+  mode: 'setup' | 'ready';
+  active_case?: CaseSummary;
+  active_import?: ImportJob;
+}
+
 // UI configuration
 export interface UIConfig {
   timeline_min_date: string;

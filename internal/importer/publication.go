@@ -30,6 +30,12 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
+	progress := newProgressReporter(cfg.Progress, cfg.LogPaths)
+	cfg.progressReporter = progress
+	progress.report(Progress{
+		Phase:     ProgressPhaseStarting,
+		FileCount: len(cfg.LogPaths),
+	}, true)
 
 	caseDir := filepath.Clean(cfg.CaseDir)
 	parentDir := filepath.Dir(caseDir)
@@ -66,10 +72,26 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 		return nil, err
 	}
 
+	progress.report(Progress{
+		Phase:          ProgressPhasePublishing,
+		FileCount:      len(cfg.LogPaths),
+		ProcessedBytes: result.InputBytes,
+		InputLines:     result.InputLines,
+		TimelineRows:   result.TimelineRows,
+		Diagnostics:    result.Diagnostics,
+	}, true)
 	if err := publishStagedCase(stageDir, caseDir, caseExists); err != nil {
 		return nil, err
 	}
 	published = true
+	progress.report(Progress{
+		Phase:          ProgressPhaseCompleted,
+		FileCount:      len(cfg.LogPaths),
+		ProcessedBytes: result.InputBytes,
+		InputLines:     result.InputLines,
+		TimelineRows:   result.TimelineRows,
+		Diagnostics:    result.Diagnostics,
+	}, true)
 	return result, nil
 }
 
