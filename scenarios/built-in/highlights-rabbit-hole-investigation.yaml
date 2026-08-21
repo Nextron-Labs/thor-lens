@@ -4,6 +4,7 @@ name: Highlights and rabbit hole investigation
 description: >
   Identify distinct high-impact findings from the highest scoring events,
   then selectively deep-dive into a small number of them to uncover related activity.
+annotation_context: all
 
 goals:
   - id: extract-highlights

@@ -112,21 +112,22 @@ func (h *Handler) validateEventID(eventID string) *mcp.CallToolResult {
 
 // EventResponse represents an event in API responses (simplified for list views)
 type EventResponse struct {
-	EventID            string        `json:"event_id"`
-	ObjectID           string        `json:"object_id"`
-	Ts                 time.Time     `json:"ts"`
-	TsPrecision        string        `json:"ts_precision"`
-	TimeKind           string        `json:"time_kind"`
-	ObjectType         string        `json:"object_type"`
-	Title              string        `json:"title"`
-	Entity             string        `json:"entity"`
-	Score              float64       `json:"score"`
-	Hostname           string        `json:"hostname,omitempty"`
-	Level              string        `json:"level,omitempty"`
-	Tags               []storage.Tag `json:"tags,omitempty"` // Changed to Tag struct to include category
-	Bookmarked         bool          `json:"bookmarked,omitempty"`
-	BookmarkCategories []string      `json:"bookmark_categories,omitempty"`
-	CommentCount       int           `json:"comment_count,omitempty"`
+	EventID            string                   `json:"event_id"`
+	ObjectID           string                   `json:"object_id"`
+	Ts                 time.Time                `json:"ts"`
+	TsPrecision        string                   `json:"ts_precision"`
+	TimeKind           string                   `json:"time_kind"`
+	ObjectType         string                   `json:"object_type"`
+	Title              string                   `json:"title"`
+	Entity             string                   `json:"entity"`
+	Score              float64                  `json:"score"`
+	Hostname           string                   `json:"hostname,omitempty"`
+	Level              string                   `json:"level,omitempty"`
+	Tags               []storage.Tag            `json:"tags,omitempty"` // Changed to Tag struct to include category
+	Bookmarked         bool                     `json:"bookmarked,omitempty"`
+	BookmarkCategories []string                 `json:"bookmark_categories,omitempty"`
+	CommentCount       int                      `json:"comment_count,omitempty"`
+	CaseDisposition    *storage.CaseDisposition `json:"case_disposition,omitempty"`
 }
 
 // EventDetailResponse represents a full event detail
@@ -166,6 +167,7 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 		Bookmarked:         row.Bookmarked,
 		BookmarkCategories: row.BookmarkCategories,
 		CommentCount:       row.CommentCount,
+		CaseDisposition:    row.CaseDisposition,
 	}
 }
 
@@ -187,6 +189,7 @@ func toEventResponseWithTags(row *storage.EventRow, tags []storage.Tag) EventRes
 		Bookmarked:         row.Bookmarked,
 		BookmarkCategories: row.BookmarkCategories,
 		CommentCount:       row.CommentCount,
+		CaseDisposition:    row.CaseDisposition,
 	}
 }
 
@@ -208,6 +211,10 @@ func (h *Handler) enrichWithAnnotations(event *storage.EventRow) {
 	if err != nil {
 		return
 	}
+	applyEventAnnotations(event, annotations)
+}
+
+func applyEventAnnotations(event *storage.EventRow, annotations *storage.EventAnnotations) {
 	// Convert []Tag to []string for EventRow (backward compatibility)
 	// The full Tag structs will be available in EventResponse
 	tagNames := make([]string, len(annotations.Tags))
@@ -221,16 +228,30 @@ func (h *Handler) enrichWithAnnotations(event *storage.EventRow) {
 	event.CommentCount = annotations.CommentCount
 }
 
+// enrichEventDetail loads the complete, attributable annotation state needed
+// by agent workers. Detail reads fail instead of silently hiding analyst work.
+func (h *Handler) enrichEventDetail(event *storage.EventRow) error {
+	annotations, err := h.annotations.GetEventAnnotations(event.EventID)
+	if err != nil {
+		return err
+	}
+	applyEventAnnotations(event, annotations)
+
+	comments, err := h.annotations.GetComments(event.EventID)
+	if err != nil {
+		return err
+	}
+	event.Comments = comments
+
+	disposition, err := h.annotations.GetCaseDisposition(event.EventID)
+	if err != nil {
+		return err
+	}
+	event.CaseDisposition = disposition
+	return nil
+}
+
 // enrichWithTagDetails adds full tag details (with categories) to an event response
 func enrichWithTagDetails(event *EventResponse, annotations *storage.EventAnnotations) {
 	event.Tags = annotations.Tags
-}
-
-// enrichWithComments adds full comment data to an event
-func (h *Handler) enrichWithComments(event *storage.EventRow) {
-	comments, err := h.annotations.GetComments(event.EventID)
-	if err != nil {
-		return
-	}
-	event.Comments = comments
 }

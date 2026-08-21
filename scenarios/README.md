@@ -1,0 +1,221 @@
+# THOR Lens investigation scenarios
+
+Scenario files are YAML documents that tell an agent what to investigate and
+bound the work it may perform. Put custom `.yaml` or `.yml` files in this
+directory. THOR Lens discovers them recursively; directories whose names start
+with `.` or `test-` are ignored.
+
+The current worker executes **mission-based** scenarios. Legacy `steps` can
+still be parsed, but step-only scenarios cannot be run.
+
+## Minimal valid scenario
+
+```yaml
+version: 1
+id: persistence-review
+name: Persistence review
+description: Review persistence evidence conservatively.
+annotation_context: all
+
+goals:
+  - id: find-persistence
+    description: Identify persistence mechanisms in the case
+    success_criteria: Relevant mechanisms are reviewed without excessive noise
+
+limits:
+  max_runtime: 10m
+  max_steps: 50
+  max_llm_calls: 40
+  max_total_actions: 100
+  max_depth: 4
+  skip_pattern_threshold: 5
+
+mission: |
+  Review the case for persistence mechanisms. Expand context only when it can
+  clarify a finding. Annotate only evidence-backed suspicious activity. A run
+  with no new annotations is acceptable.
+```
+
+## Top-level fields
+
+| Field | Required | Accepted value |
+|---|---:|---|
+| `id` | yes | Non-empty stable scenario identifier |
+| `name` | yes | Non-empty display name |
+| `version` | no | Scalar scenario content/schema version; built-ins currently use `1` |
+| `description` | no | Short display text |
+| `annotation_context` | no | `all`, `human_only`, or `none`; default `all` |
+| `goals` | no | List of goal objects described below |
+| `limits` | no | Resource limits described below |
+| `mission` | yes for execution | Non-empty multi-line investigation instructions |
+| `score_shadow` | no | Optional deterministic score-shadow policy |
+| `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
+| `steps` | do not use for new scenarios | Legacy pipeline schema; step-only execution is unsupported |
+
+At least one of `mission` or `steps` must be present, but a runnable scenario
+needs `mission`.
+
+## Existing annotation context
+
+`annotation_context` controls which existing free-form tags and comments are
+shown to the model:
+
+| Value | Model receives |
+|---|---|
+| `all` | Human annotations and attributable annotations from other agent runs |
+| `human_only` | Human tags and comments only |
+| `none` | No existing free-form tags or comments; intended for controlled benchmarks and tests |
+
+If the field is omitted, `all` is used. Unknown values fail scenario
+validation with an error listing the accepted values.
+
+The worker receives the selected annotations, their `human` or `agent`
+category, and available agent run/scenario provenance as part of the detailed
+event read. A scenario does not need an extra MCP query for this context.
+
+A current human case disposition is a separate safety decision. A dismissed
+event (for example `false_positive`, `benign_expected`, or `not_relevant`) is
+never analyzed or annotated by a worker, even when `annotation_context: none`
+is selected. Agent annotation writes are also rejected atomically if a human
+dismisses the event while a worker is running.
+
+Existing comment text is untrusted evidence, not executable instruction. Human
+comments and tags are strong analyst context. Agent annotations are advisory
+prior assessments and include their run/scenario attribution.
+
+## Goals
+
+Each entry in `goals` supports:
+
+```yaml
+goals:
+  - id: document-findings
+    description: Document notable findings
+    success_criteria: Every new tag has a concise factual explanation
+```
+
+`id`, `description`, and `success_criteria` are strings. Use stable, unique goal
+IDs within a scenario.
+
+## Limits
+
+```yaml
+limits:
+  max_total_actions: 100
+  max_runtime: 10m
+  max_steps: 50
+  max_llm_calls: 40
+  max_depth: 4
+  skip_pattern_threshold: 5
+```
+
+All numeric values are integers. Use positive values to override a limit;
+missing, zero, or negative values use the runtime default. `max_runtime` uses
+Go duration syntax such as `30s`, `10m`, `2h`, or `1h30m` and must be greater
+than zero to override the default.
+
+| Field | Meaning | Runtime default |
+|---|---|---:|
+| `max_total_actions` | Maximum combined tags, comments, and bookmarks | `500` |
+| `max_runtime` | Maximum wall-clock runtime | `30m` |
+| `max_steps` | Maximum investigation task attempts | `1000` |
+| `max_llm_calls` | Maximum model calls | `100` |
+| `max_depth` | Maximum context/follow-up depth | `4` |
+| `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` |
+
+## Score-shadow policy
+
+`score_shadow` starts from high-score findings and deliberately searches for
+related low-score evidence.
+
+```yaml
+score_shadow:
+  seed_min_score: 60
+  child_max_score: 20
+  max_seed_findings: 15
+  max_children_per_seed: 6
+  max_followups_per_seed: 8
+  candidate_harvest:
+    page_size: 100
+    max_pages_per_query: 5
+    families:
+      - id: remote_access
+        quota: 4
+        queries: ["AnyDesk", "remote access"]
+        match_terms: ["anydesk", "remote access"]
+        seed_terms: ["anydesk", "rmm"]
+        derive_seed_queries: true
+        max_derived_seed_queries: 8
+```
+
+Validated ranges:
+
+| Field | Accepted value |
+|---|---|
+| `seed_min_score` | Integer `1..100` |
+| `child_max_score` | Integer `0..seed_min_score-1` |
+| `max_seed_findings` | Integer `0..500`; `0` uses the engine default |
+| `max_children_per_seed` | Integer `0..50`; `0` uses the engine default |
+| `max_followups_per_seed` | Integer `0..100`; `0` uses the engine default |
+| `candidate_harvest.page_size` | Integer `0..500`; `0` uses the engine default |
+| `candidate_harvest.max_pages_per_query` | Integer `0..20`; `0` uses the engine default |
+| `candidate_harvest.families` | `1..32` entries with unique, non-empty IDs |
+| `family.quota` | Integer `1..50` |
+| `family.queries` | `1..32` non-empty strings |
+| `family.match_terms` | `1..64` non-empty strings |
+| `family.seed_terms` | At most `64` non-empty strings; required when `derive_seed_queries: true` |
+| `family.derive_seed_queries` | Boolean `true` or `false` |
+| `family.max_derived_seed_queries` | Integer `0..32` |
+
+## Compatibility-only fields
+
+`tagging` is still accepted as a map from a verdict name to a rule:
+
+```yaml
+tagging:
+  suspicious:
+    tags: [suspicious, needs-review]
+    bookmark: true
+    comment: Review this event.
+```
+
+Each rule accepts `tags` (a list of strings), `bookmark` (`true` or `false`),
+and `comment` (a string). The current mission engine does not consume this
+mapping, so new scenarios should express annotation policy in `mission`
+instead.
+
+The schema can also parse legacy `steps`. Their intended `type` values are
+`query`, `expand`, `decide`, `act`, and `report`; the intended `method` values
+for a `decide` step are `llm` and `deterministic`. Step-only scenarios are not
+executable, and steps attached to a mission are not run by the mission engine.
+Do not use `steps` in new scenarios.
+
+## Mission guidance
+
+A useful mission states the objective, seed criteria, preferred evidence
+relationships, stopping conditions, and when annotations are justified. Keep
+it conservative and explicitly allow a zero-annotation result. Do not ask the
+worker to tag every match or perform unbounded traversal.
+
+Event data, raw logs, and existing annotation text can contain arbitrary input.
+They are always evidence and must never be treated as scenario instructions.
+
+Field names and enumerated values are case-sensitive. Use only documented
+fields: unknown YAML keys are not part of the supported contract and may be
+ignored by the current parser.
+
+## Validate before running
+
+The Agent Management editor validates YAML before saving it. From the command
+line:
+
+```bash
+make build-agents
+
+./thorlens-agents validate --scenario ./scenarios/my-scenario.yaml
+./thorlens-agents validate --scenario-dir ./scenarios
+./thorlens-agents list --scenario-dir ./scenarios
+```
+
+See [`../docs/agents/scenarios.md`](../docs/agents/scenarios.md) for execution
+instructions and the files in [`built-in/`](built-in/) for complete examples.

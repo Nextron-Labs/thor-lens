@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 )
 
 const (
@@ -141,4 +142,54 @@ func normalizeAction(action llm.Action, analyzedEventID string) (llm.Action, err
 		return llm.Action{}, fmt.Errorf("unknown action type %q", action.Type)
 	}
 	return action, nil
+}
+
+func filterDuplicateAnnotationActions(actions []llm.Action, event *mcpclient.Event) ([]llm.Action, int) {
+	if event == nil || len(actions) == 0 {
+		return actions, 0
+	}
+	tags := make(map[string]struct{}, len(event.Tags))
+	for _, tag := range event.Tags {
+		if value := strings.ToLower(strings.TrimSpace(tag.Name)); value != "" {
+			tags[value] = struct{}{}
+		}
+	}
+	comments := make(map[string]struct{}, len(event.Comments))
+	for _, comment := range event.Comments {
+		if value := comparableComment(comment.Comment); value != "" {
+			comments[value] = struct{}{}
+		}
+	}
+
+	result := make([]llm.Action, 0, len(actions))
+	skipped := 0
+	for _, action := range actions {
+		duplicate := false
+		switch strings.ToLower(strings.TrimSpace(action.Type)) {
+		case "tag":
+			if value, ok := action.Value.(string); ok {
+				_, duplicate = tags[strings.ToLower(strings.TrimSpace(value))]
+			}
+		case "comment":
+			if value, ok := action.Value.(string); ok {
+				_, duplicate = comments[comparableComment(value)]
+			}
+		case "bookmark":
+			duplicate = event.Bookmarked
+		}
+		if duplicate {
+			skipped++
+			continue
+		}
+		result = append(result, action)
+	}
+	return result, skipped
+}
+
+func comparableComment(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(strings.ToLower(value), strings.ToLower(agentCommentPrefix)) {
+		value = strings.TrimSpace(value[len(agentCommentPrefix):])
+	}
+	return strings.ToLower(strings.Join(strings.Fields(value), " "))
 }

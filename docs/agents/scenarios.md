@@ -46,6 +46,7 @@ id: persistence-sweep
 name: Persistence sweep triage
 description: >
   Identify persistence mechanisms and highlight suspicious instances.
+annotation_context: all
 
 goals:
   - id: identify-persistence
@@ -84,6 +85,7 @@ mission: |
 | `description` | No | Short purpose shown in the UI |
 | `version` | No | Scenario schema/content version |
 | `mission` | Yes for execution | Instructions the agent plans and executes |
+| `annotation_context` | No | Existing annotation visibility: `all` (default), `human_only`, or `none` |
 | `goals` | No | Structured objectives and success criteria |
 | `limits` | No | Per-scenario safety and resource limits |
 | `score_shadow` | No | Deterministic high-score seed and low-score correlation policy |
@@ -97,6 +99,28 @@ step-based scenarios are not implemented; use a mission-based scenario
 ```
 
 Do not author new step pipelines for v0.4.
+
+## Existing annotation context
+
+`annotation_context` controls which prior free-form tags and comments are
+included in each event sent to the model:
+
+- `all` includes human annotations and attributable annotations from other
+  agent runs. This is the default when the field is omitted.
+- `human_only` includes only human tags and comments.
+- `none` hides free-form annotations and is intended for controlled benchmarks
+  and tests.
+
+Human case dispositions are enforced independently of this setting. A
+dismissed event is not analyzed or annotated by a worker, including with
+`annotation_context: none`. The engine refreshes visible annotations before
+writing, and storage rejects an agent mutation atomically if a human dismisses
+the event concurrently.
+
+Existing annotation text remains untrusted evidence. Human annotations are
+strong analyst context; agent annotations are advisory and retain run/scenario
+attribution. See [`../../scenarios/README.md`](../../scenarios/README.md) for
+the complete YAML value reference.
 
 ## Goals
 

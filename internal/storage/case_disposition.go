@@ -26,6 +26,7 @@ const (
 var (
 	ErrInvalidCaseDispositionReason = errors.New("invalid case disposition reason")
 	ErrReservedCaseDispositionTag   = errors.New("case:not-relevant is managed by the case disposition action")
+	ErrHumanDispositionBlocksAgent  = errors.New("human case disposition blocks agent annotations")
 )
 
 var caseDispositionReasonLabels = map[string]string{
@@ -311,6 +312,26 @@ func getCaseDispositionTx(tx *sql.Tx, eventID string) (*CaseDisposition, error) 
 		return nil, nil
 	}
 	return disposition, err
+}
+
+// ensureAgentMutationAllowedTx is called from the same write transaction as
+// an agent annotation. Because annotation databases use immediate write
+// transactions, a concurrent human dismissal cannot slip between this check
+// and the mutation.
+func ensureAgentMutationAllowedTx(tx *sql.Tx, eventID string) error {
+	disposition, err := getCaseDispositionTx(tx, eventID)
+	if err != nil {
+		return err
+	}
+	if disposition != nil && disposition.Status == CaseDispositionDismissed {
+		return fmt.Errorf(
+			"%w: event %s is dismissed as %s",
+			ErrHumanDispositionBlocksAgent,
+			eventID,
+			disposition.Reason,
+		)
+	}
+	return nil
 }
 
 // GetCaseDisposition returns the materialized current decision or nil when no

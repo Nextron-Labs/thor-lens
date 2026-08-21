@@ -4,6 +4,7 @@ name: Persistence sweep triage
 description: >
   Identify persistence mechanisms and highlight abnormal or suspicious ones,
   while avoiding noise from known benign or recurring patterns.
+annotation_context: all
 
 goals:
   - id: find-persistence

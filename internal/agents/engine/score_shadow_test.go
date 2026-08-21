@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -21,6 +22,8 @@ type scoreShadowForensicClient struct {
 	relatedResults       []mcpclient.Event
 	relatedWindows       []int
 	events               map[string]mcpclient.Event
+	eventVersions        map[string][]mcpclient.Event
+	getEventCalls        map[string]int
 	logNeighborhood      *mcpclient.LogLineNeighborhoodResult
 	logCalls             int
 	tagsAdded            []string
@@ -48,6 +51,18 @@ func (c *scoreShadowForensicClient) GetHighScoreEvents(context.Context, int, int
 	return append([]mcpclient.Event(nil), c.highScoreEvents...), nil
 }
 func (c *scoreShadowForensicClient) GetEvent(_ context.Context, eventID string) (*mcpclient.Event, error) {
+	if versions := c.eventVersions[eventID]; len(versions) > 0 {
+		if c.getEventCalls == nil {
+			c.getEventCalls = make(map[string]int)
+		}
+		index := c.getEventCalls[eventID]
+		c.getEventCalls[eventID]++
+		if index >= len(versions) {
+			index = len(versions) - 1
+		}
+		event := versions[index]
+		return &event, nil
+	}
 	event, ok := c.events[eventID]
 	if !ok {
 		return nil, nil
@@ -794,6 +809,51 @@ func TestPerEventAnalysisCarriesMissionGoalsAndSeedLineage(t *testing.T) {
 	}
 	if !ctx.ScoreShadow || ctx.SeedMinScore != 60 || ctx.ChildMaxScore != 20 || len(ctx.Goals) != 1 {
 		t.Fatalf("score-shadow mission context incomplete: %#v", ctx)
+	}
+	if ctx.AnnotationContext != scenario.AnnotationContextAll {
+		t.Fatalf("annotation context = %q, want all", ctx.AnnotationContext)
+	}
+}
+
+func TestInvestigationSkipsAuthoritativelyDismissedEvent(t *testing.T) {
+	event := mcpclient.Event{
+		EventID: "event", TimeKind: "UNTIMED", TsPrecision: "none",
+		CaseDisposition: &mcpclient.CaseDisposition{Disposition: "dismissed", Reason: "false_positive"},
+	}
+	client := &scoreShadowForensicClient{events: map[string]mcpclient.Event{"event": event}}
+	model := &lineageRecordingLLM{}
+	engine := newScoreShadowTestEngine(client)
+	engine.llmClient = model
+
+	err := engine.investigateEvent(context.Background(), &TodoItem{ID: "todo", Type: "investigate", EventID: "event"})
+	if !errors.Is(err, errTodoSkipped) {
+		t.Fatalf("investigateEvent() error = %v, want skipped", err)
+	}
+	if model.event.EventID != "" || len(client.tagsAdded) != 0 || len(client.commentsAdded) != 0 {
+		t.Fatalf("dismissed event reached model or mutation path: model=%#v client=%#v", model.event, client)
+	}
+}
+
+func TestInvestigationRetriesWhenVisibleAnnotationsChangeBeforeMutation(t *testing.T) {
+	before := mcpclient.Event{EventID: "event", TimeKind: "UNTIMED", TsPrecision: "none"}
+	after := before
+	after.Comments = []mcpclient.Comment{{ID: 1, Comment: "Analyst says false positive", Category: "human"}}
+	client := &scoreShadowForensicClient{eventVersions: map[string][]mcpclient.Event{"event": {before, after}}}
+	model := &lineageRecordingLLM{
+		analysis:   &llm.Analysis{Summary: "Suspicious", Severity: "high", Disposition: "suspicious", Confidence: 0.9},
+		actionPlan: &llm.ActionPlan{Actions: []llm.Action{{Type: "tag", EventID: "event", Value: "suspicious"}}},
+	}
+	engine := newScoreShadowTestEngine(client)
+	engine.llmClient = model
+
+	err := engine.investigateEvent(context.Background(), &TodoItem{
+		ID: "todo", Type: "investigate", EventID: "event", SeedEventID: "event",
+	})
+	if err == nil || !strings.Contains(err.Error(), "annotations changed during analysis") {
+		t.Fatalf("investigateEvent() error = %v, want fresh-context retry", err)
+	}
+	if len(client.tagsAdded) != 0 || len(client.commentsAdded) != 0 {
+		t.Fatalf("stale mutation was applied: tags=%#v comments=%#v", client.tagsAdded, client.commentsAdded)
 	}
 }
 

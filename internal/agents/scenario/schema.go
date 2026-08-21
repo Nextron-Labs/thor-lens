@@ -11,16 +11,33 @@ import (
 
 // Scenario represents a complete investigation scenario
 type Scenario struct {
-	ID          string             `yaml:"id" json:"id"`
-	Name        string             `yaml:"name" json:"name"`
-	Description string             `yaml:"description" json:"description"`
-	Version     string             `yaml:"version" json:"version"`
-	Limits      *ScenarioLimits    `yaml:"limits,omitempty" json:"limits,omitempty"`
-	Goals       []ScenarioGoal     `yaml:"goals,omitempty" json:"goals,omitempty"`
-	Mission     string             `yaml:"mission,omitempty" json:"mission,omitempty"`
-	Tagging     map[string]TagRule `yaml:"tagging,omitempty" json:"tagging,omitempty"`
-	Steps       []Step             `yaml:"steps,omitempty" json:"steps,omitempty"`
-	ScoreShadow *ScoreShadowConfig `yaml:"score_shadow,omitempty" json:"score_shadow,omitempty"`
+	ID                string             `yaml:"id" json:"id"`
+	Name              string             `yaml:"name" json:"name"`
+	Description       string             `yaml:"description" json:"description"`
+	Version           string             `yaml:"version" json:"version"`
+	AnnotationContext string             `yaml:"annotation_context,omitempty" json:"annotation_context,omitempty"`
+	Limits            *ScenarioLimits    `yaml:"limits,omitempty" json:"limits,omitempty"`
+	Goals             []ScenarioGoal     `yaml:"goals,omitempty" json:"goals,omitempty"`
+	Mission           string             `yaml:"mission,omitempty" json:"mission,omitempty"`
+	Tagging           map[string]TagRule `yaml:"tagging,omitempty" json:"tagging,omitempty"`
+	Steps             []Step             `yaml:"steps,omitempty" json:"steps,omitempty"`
+	ScoreShadow       *ScoreShadowConfig `yaml:"score_shadow,omitempty" json:"score_shadow,omitempty"`
+}
+
+const (
+	AnnotationContextAll       = "all"
+	AnnotationContextHumanOnly = "human_only"
+	AnnotationContextNone      = "none"
+)
+
+// EffectiveAnnotationContext returns the annotation visibility used by the
+// worker. Existing scenarios default to all so analysts' prior work is not
+// silently hidden when the field is omitted.
+func (s *Scenario) EffectiveAnnotationContext() string {
+	if s == nil || strings.TrimSpace(s.AnnotationContext) == "" {
+		return AnnotationContextAll
+	}
+	return strings.TrimSpace(s.AnnotationContext)
 }
 
 // ScoreShadowConfig enables a seed-first workflow that deliberately searches
@@ -191,6 +208,17 @@ func (s *Scenario) Validate() error {
 
 	if s.Name == "" {
 		return fmt.Errorf("scenario name is required")
+	}
+
+	switch s.EffectiveAnnotationContext() {
+	case AnnotationContextAll, AnnotationContextHumanOnly, AnnotationContextNone:
+	default:
+		return fmt.Errorf(
+			"annotation_context must be one of: %s, %s, %s",
+			AnnotationContextAll,
+			AnnotationContextHumanOnly,
+			AnnotationContextNone,
+		)
 	}
 
 	if s.ScoreShadow != nil {

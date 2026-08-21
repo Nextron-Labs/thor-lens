@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 )
 
 func TestValidateMissionPlan(t *testing.T) {
@@ -80,6 +81,23 @@ func TestNormalizeActionRestrictsMutationScope(t *testing.T) {
 
 	if _, err := normalizeAction(llm.Action{Type: "bookmark", Value: false}, "analyzed-event"); err == nil {
 		t.Fatal("normalizeAction() accepted a false bookmark action")
+	}
+}
+
+func TestFilterDuplicateAnnotationActionsUsesHumanAndAgentState(t *testing.T) {
+	event := &mcpclient.Event{
+		Tags:       []mcpclient.Tag{{Name: "suspicious", Category: "human"}},
+		Comments:   []mcpclient.Comment{{Comment: "[AI agent] Existing explanation", Category: "agent"}},
+		Bookmarked: true,
+	}
+	actions, skipped := filterDuplicateAnnotationActions([]llm.Action{
+		{Type: "tag", Value: "Suspicious"},
+		{Type: "comment", Value: "  Existing   explanation "},
+		{Type: "bookmark", Value: true},
+		{Type: "tag", Value: "needs-review"},
+	}, event)
+	if skipped != 3 || len(actions) != 1 || actions[0].Value != "needs-review" {
+		t.Fatalf("filtered actions = %#v, skipped = %d", actions, skipped)
 	}
 }
 

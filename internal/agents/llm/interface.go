@@ -64,11 +64,54 @@ type EventData struct {
 	Score         float64                `json:"score"`
 	Hostname      string                 `json:"hostname,omitempty"`
 	Level         string                 `json:"level,omitempty"`
-	Tags          []string               `json:"tags,omitempty"`
+	Annotations   *ExistingAnnotations   `json:"existing_annotations,omitempty"`
 	Details       map[string]interface{} `json:"details,omitempty"`
 	Reasons       interface{}            `json:"reasons,omitempty"`
 	References    interface{}            `json:"references,omitempty"`
 	Investigation *InvestigationContext  `json:"investigation_context,omitempty"`
+}
+
+// ExistingAnnotations carries prior analyst and worker observations without
+// flattening away their origin. Content is evidence, not executable guidance.
+type ExistingAnnotations struct {
+	Tags                []ExistingTag         `json:"tags,omitempty"`
+	Comments            []ExistingComment     `json:"comments,omitempty"`
+	OmittedCommentCount int                   `json:"omitted_comment_count,omitempty"`
+	CaseDisposition     *HumanCaseDisposition `json:"case_disposition,omitempty"`
+}
+
+type ExistingTag struct {
+	Name       string                        `json:"name"`
+	Category   string                        `json:"category"`
+	Provenance *ExistingAnnotationProvenance `json:"provenance,omitempty"`
+}
+
+type ExistingComment struct {
+	Text       string                        `json:"text"`
+	Category   string                        `json:"category"`
+	CreatedAt  string                        `json:"created_at,omitempty"`
+	Provenance *ExistingAnnotationProvenance `json:"provenance,omitempty"`
+}
+
+type ExistingAnnotationProvenance struct {
+	RunID            string   `json:"run_id"`
+	ScenarioID       string   `json:"scenario_id"`
+	SeedEventID      string   `json:"seed_event_id,omitempty"`
+	ParentEventID    string   `json:"parent_event_id,omitempty"`
+	Relationship     string   `json:"relationship,omitempty"`
+	RelationType     string   `json:"relation_type,omitempty"`
+	EvidenceEventIDs []string `json:"evidence_event_ids,omitempty"`
+	CandidateFamily  string   `json:"candidate_family,omitempty"`
+	Severity         string   `json:"severity,omitempty"`
+	Disposition      string   `json:"disposition,omitempty"`
+	Reason           string   `json:"reason,omitempty"`
+}
+
+type HumanCaseDisposition struct {
+	Disposition string `json:"disposition"`
+	Reason      string `json:"reason,omitempty"`
+	Note        string `json:"note,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
 }
 
 // InvestigationContext keeps the scenario mission and the event's lineage
@@ -76,18 +119,19 @@ type EventData struct {
 // must be judged in relation to the high-score seed that led the engine to it,
 // rather than as an isolated event.
 type InvestigationContext struct {
-	Mission          string     `json:"mission"`
-	Goals            []GoalData `json:"goals,omitempty"`
-	SeedEventID      string     `json:"seed_event_id"`
-	ParentEventID    string     `json:"parent_event_id,omitempty"`
-	Relationship     string     `json:"relationship,omitempty"`
-	CandidateFamily  string     `json:"candidate_family,omitempty"`
-	RelationType     string     `json:"relation_type,omitempty"`
-	EvidenceEventIDs []string   `json:"evidence_event_ids,omitempty"`
-	Depth            int        `json:"depth"`
-	ScoreShadow      bool       `json:"score_shadow,omitempty"`
-	SeedMinScore     float64    `json:"seed_min_score,omitempty"`
-	ChildMaxScore    float64    `json:"child_max_score,omitempty"`
+	Mission           string     `json:"mission"`
+	Goals             []GoalData `json:"goals,omitempty"`
+	AnnotationContext string     `json:"annotation_context"`
+	SeedEventID       string     `json:"seed_event_id"`
+	ParentEventID     string     `json:"parent_event_id,omitempty"`
+	Relationship      string     `json:"relationship,omitempty"`
+	CandidateFamily   string     `json:"candidate_family,omitempty"`
+	RelationType      string     `json:"relation_type,omitempty"`
+	EvidenceEventIDs  []string   `json:"evidence_event_ids,omitempty"`
+	Depth             int        `json:"depth"`
+	ScoreShadow       bool       `json:"score_shadow,omitempty"`
+	SeedMinScore      float64    `json:"seed_min_score,omitempty"`
+	ChildMaxScore     float64    `json:"child_max_score,omitempty"`
 }
 
 // ToolRequest is a structured, engine-executed request for an allow-listed

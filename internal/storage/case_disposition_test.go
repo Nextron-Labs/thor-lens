@@ -60,9 +60,10 @@ func TestCaseDispositionDismissAndRestoreAreAtomicAndAuditable(t *testing.T) {
 		t.Fatalf("history = %#v, want one dismissal", history)
 	}
 
-	// Further agent annotations do not alter the authoritative human state.
-	if err := store.AddCommentWithCategory(eventID, "Another AI finding", AnnotationCategoryAgent); err != nil {
-		t.Fatal(err)
+	// Further agent annotations are rejected while the authoritative human
+	// dismissal is current.
+	if err := store.AddCommentWithCategory(eventID, "Another AI finding", AnnotationCategoryAgent); !errors.Is(err, ErrHumanDispositionBlocksAgent) {
+		t.Fatalf("AddCommentWithCategory() error = %v, want human-disposition guard", err)
 	}
 	current, err := store.GetCaseDisposition(eventID)
 	if err != nil {
@@ -132,6 +133,55 @@ func TestReservedCaseDispositionTagCannotBeMutatedGenerically(t *testing.T) {
 	}
 	if len(tags) != 1 || tags[0].Name != ReservedCaseDispositionTag {
 		t.Fatalf("tags after clear = %#v, want only reserved tag", tags)
+	}
+}
+
+func TestDismissedCaseDispositionBlocksEveryAgentMutationPath(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const eventID = "dismissed-event"
+	if _, err := store.DismissCaseEvent(eventID, CaseDispositionReasonFalsePositive, "Reviewed by analyst"); err != nil {
+		t.Fatalf("DismissCaseEvent() error = %v", err)
+	}
+
+	provenance := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
+	checks := []struct {
+		name string
+		call func() error
+	}{
+		{name: "legacy tag", call: func() error { return store.AddTag(eventID, "suspicious", AnnotationCategoryAgent) }},
+		{name: "attributed tag", call: func() error { return store.AddTagWithProvenance(eventID, "suspicious", provenance) }},
+		{name: "legacy comment", call: func() error { return store.AddCommentWithCategory(eventID, "AI note", AnnotationCategoryAgent) }},
+		{name: "attributed comment", call: func() error { return store.AddCommentWithProvenance(eventID, "AI note", provenance) }},
+		{name: "legacy bookmark", call: func() error { return store.SetBookmarkWithCategory(eventID, "AI bookmark", AnnotationCategoryAgent) }},
+		{name: "attributed bookmark", call: func() error { return store.SetBookmarkWithProvenance(eventID, "AI bookmark", provenance) }},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			if err := check.call(); !errors.Is(err, ErrHumanDispositionBlocksAgent) {
+				t.Fatalf("mutation error = %v, want human-disposition guard", err)
+			}
+		})
+	}
+	bundleProvenance := validScoreShadowBundleProvenance(eventID, "seed-event", "parent-event")
+	if err := store.ApplyAgentAnnotationBundle(
+		eventID,
+		[]string{"correlated"},
+		"Verified relationship",
+		false,
+		"",
+		bundleProvenance,
+	); !errors.Is(err, ErrHumanDispositionBlocksAgent) {
+		t.Fatalf("ApplyAgentAnnotationBundle() error = %v, want human-disposition guard", err)
+	}
+
+	// Human notes remain possible after dismissal.
+	if err := store.AddComment(eventID, "Additional analyst context"); err != nil {
+		t.Fatalf("human comment was blocked: %v", err)
 	}
 }
 

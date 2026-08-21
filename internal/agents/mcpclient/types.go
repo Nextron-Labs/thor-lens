@@ -24,45 +24,61 @@ type AnnotationProvenance struct {
 
 // Event represents a forensic event from the MCP server
 type Event struct {
-	EventID         string    `json:"event_id"`
-	Timestamp       time.Time `json:"ts"`
-	TsPrecision     string    `json:"ts_precision"`
-	ObjectType      string    `json:"object_type"`
-	ObjectID        string    `json:"object_id"`
-	TimeKind        string    `json:"time_kind"`
-	Title           string    `json:"title"`
-	Entity          string    `json:"entity"`
-	Score           float64   `json:"score"`
-	Hostname        string    `json:"hostname,omitempty"`
-	Level           string    `json:"level,omitempty"`
-	Tags            []Tag     `json:"tags,omitempty"`
-	Bookmarked      bool      `json:"bookmarked,omitempty"`
-	Comments        []Comment `json:"comments,omitempty"`
-	RawObject       string    `json:"raw_object,omitempty"`
-	RawReasons      string    `json:"raw_reasons,omitempty"`
-	RawReferences   string    `json:"raw_references,omitempty"`
-	RawRecord       string    `json:"raw_record,omitempty"`
-	MatchTypes      []string  `json:"match_types,omitempty"`
-	Direct          bool      `json:"direct,omitempty"`
-	LineIndex       int64     `json:"line_index,omitempty"`
-	Line            string    `json:"line,omitempty"`
-	LineOffset      int64     `json:"line_offset,omitempty"`
-	LineDistance    int64     `json:"line_distance,omitempty"`
-	Direction       string    `json:"direction,omitempty"`
-	SharedOriginIDs []string  `json:"shared_origin_ids,omitempty"`
+	EventID         string           `json:"event_id"`
+	Timestamp       time.Time        `json:"ts"`
+	TsPrecision     string           `json:"ts_precision"`
+	ObjectType      string           `json:"object_type"`
+	ObjectID        string           `json:"object_id"`
+	TimeKind        string           `json:"time_kind"`
+	Title           string           `json:"title"`
+	Entity          string           `json:"entity"`
+	Score           float64          `json:"score"`
+	Hostname        string           `json:"hostname,omitempty"`
+	Level           string           `json:"level,omitempty"`
+	Tags            []Tag            `json:"tags,omitempty"`
+	Bookmarked      bool             `json:"bookmarked,omitempty"`
+	Comments        []Comment        `json:"comments,omitempty"`
+	CaseDisposition *CaseDisposition `json:"case_disposition,omitempty"`
+	RawObject       string           `json:"raw_object,omitempty"`
+	RawReasons      string           `json:"raw_reasons,omitempty"`
+	RawReferences   string           `json:"raw_references,omitempty"`
+	RawRecord       string           `json:"raw_record,omitempty"`
+	MatchTypes      []string         `json:"match_types,omitempty"`
+	Direct          bool             `json:"direct,omitempty"`
+	LineIndex       int64            `json:"line_index,omitempty"`
+	Line            string           `json:"line,omitempty"`
+	LineOffset      int64            `json:"line_offset,omitempty"`
+	LineDistance    int64            `json:"line_distance,omitempty"`
+	Direction       string           `json:"direction,omitempty"`
+	SharedOriginIDs []string         `json:"shared_origin_ids,omitempty"`
 }
 
 // Tag represents a tag with category
 type Tag struct {
-	Name     string `json:"name"`
-	Category string `json:"category"`
+	Name       string                `json:"name"`
+	Category   string                `json:"category"`
+	Provenance *AnnotationProvenance `json:"provenance,omitempty"`
 }
 
 // Comment represents a comment on an event
 type Comment struct {
-	ID        int       `json:"id"`
-	Comment   string    `json:"comment"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         int64                 `json:"id"`
+	Comment    string                `json:"comment"`
+	Category   string                `json:"category"`
+	CreatedAt  time.Time             `json:"created_at"`
+	Provenance *AnnotationProvenance `json:"provenance,omitempty"`
+}
+
+// CaseDisposition is the current explicit human decision for an event. A
+// dismissed disposition is enforced by the server independently of scenario
+// annotation visibility.
+type CaseDisposition struct {
+	Disposition string    `json:"disposition"`
+	Reason      string    `json:"reason,omitempty"`
+	Note        string    `json:"note,omitempty"`
+	Category    string    `json:"category"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // CaseInfo represents information about the current case

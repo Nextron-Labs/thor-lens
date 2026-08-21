@@ -37,6 +37,57 @@ func TestToEventResponsePreservesAnnotationProvenance(t *testing.T) {
 	}
 }
 
+func TestGetEventIncludesAttributedAnnotationsAndHumanDisposition(t *testing.T) {
+	handler := newContractHandler(t)
+	eventID := eventIDForObject(t, handler, `file:C:\Temp\evil.exe`)
+
+	if err := handler.annotations.AddTag(eventID, "analyst-reviewed", storage.AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	provenance := storage.AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1", Reason: "Prior worker assessment"}
+	if err := handler.annotations.AddTagWithProvenance(eventID, "agent-reviewed", provenance); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.AddComment(eventID, "Analyst says this is expected"); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.annotations.AddCommentWithProvenance(eventID, "Prior worker note", provenance); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handler.annotations.DismissCaseEvent(eventID, storage.CaseDispositionReasonFalsePositive, "Validated software component"); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := handler.handleGetEvent(context.Background(), callArgs(map[string]any{"event_id": eventID}))
+	var event EventDetailResponse
+	decodeToolResult(t, mustCall(t, result, err), &event)
+
+	if event.CaseDisposition == nil || event.CaseDisposition.Status != storage.CaseDispositionDismissed || event.CaseDisposition.Reason != storage.CaseDispositionReasonFalsePositive {
+		t.Fatalf("case disposition = %#v", event.CaseDisposition)
+	}
+	foundAgentTag := false
+	for _, tag := range event.Tags {
+		if tag.Name == "agent-reviewed" {
+			foundAgentTag = tag.Category == storage.AnnotationCategoryAgent && tag.Provenance != nil && tag.Provenance.RunID == "run-1"
+		}
+	}
+	if !foundAgentTag {
+		t.Fatalf("attributed agent tag missing: %#v", event.Tags)
+	}
+	foundHumanComment, foundAgentComment := false, false
+	for _, comment := range event.Comments {
+		switch comment.Comment {
+		case "Analyst says this is expected":
+			foundHumanComment = comment.Category == storage.AnnotationCategoryHuman && comment.Provenance == nil
+		case "Prior worker note":
+			foundAgentComment = comment.Category == storage.AnnotationCategoryAgent && comment.Provenance != nil && comment.Provenance.ScenarioID == "scenario-1"
+		}
+	}
+	if !foundHumanComment || !foundAgentComment {
+		t.Fatalf("comment attribution missing: %#v", event.Comments)
+	}
+}
+
 func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 	handler := newContractHandler(t)
 
