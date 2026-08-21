@@ -160,9 +160,11 @@ func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolReques
 		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
 	}
 
-	// Enrich with annotations and comments
-	h.enrichWithAnnotations(event)
-	h.enrichWithComments(event)
+	// Detail reads include complete comments, attribution, and the current
+	// human case disposition. Do not silently analyze without that context.
+	if err := h.enrichEventDetail(event); err != nil {
+		return toolError("Failed to load event annotations", map[string]interface{}{"details": err.Error()}), nil
+	}
 
 	return toolResult(toEventDetailResponse(event)), nil
 }
@@ -186,8 +188,12 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 			notFound = append(notFound, id)
 			continue
 		}
-		h.enrichWithAnnotations(event)
-		h.enrichWithComments(event)
+		if err := h.enrichEventDetail(event); err != nil {
+			return toolError("Failed to load event annotations", map[string]interface{}{
+				"event_id": id,
+				"details":  err.Error(),
+			}), nil
+		}
 		events = append(events, toEventDetailResponse(event))
 	}
 

@@ -1427,6 +1427,18 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	}
 	e.state.IncrementStat("mcp_calls")
 	e.cacheEvent(*event)
+	if humanDispositionBlocksAgent(event) {
+		e.thinkingLog.AddWithContext(
+			PhaseSkipping,
+			"Human case disposition respected",
+			fmt.Sprintf("Event is dismissed as %s; analysis and agent annotations are suppressed.", event.CaseDisposition.Reason),
+			eventID,
+			todo.ID,
+		)
+		e.state.MarkEventProcessed(eventID)
+		return errTodoSkipped
+	}
+	annotationRevision := e.annotationRevision(event)
 
 	// Check for pattern (repetitive work)
 	patternEvent := Event{
@@ -1471,15 +1483,16 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		seedEventID = event.EventID
 	}
 	eventData.Investigation = &llm.InvestigationContext{
-		Mission:          e.state.Mission,
-		Goals:            goalData,
-		SeedEventID:      seedEventID,
-		ParentEventID:    todo.ParentEventID,
-		Relationship:     todo.Relationship,
-		CandidateFamily:  todo.CandidateFamily,
-		RelationType:     todo.RelationType,
-		EvidenceEventIDs: append([]string(nil), todo.EvidenceEventIDs...),
-		Depth:            todo.Depth,
+		Mission:           e.state.Mission,
+		Goals:             goalData,
+		AnnotationContext: e.annotationContextMode(),
+		SeedEventID:       seedEventID,
+		ParentEventID:     todo.ParentEventID,
+		Relationship:      todo.Relationship,
+		CandidateFamily:   todo.CandidateFamily,
+		RelationType:      todo.RelationType,
+		EvidenceEventIDs:  append([]string(nil), todo.EvidenceEventIDs...),
+		Depth:             todo.Depth,
 	}
 	if policy := e.scoreShadowPolicy(); policy != nil {
 		eventData.Investigation.ScoreShadow = true
@@ -1523,6 +1536,45 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	e.thinkingLog.AddWithContext(PhaseDeciding,
 		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
 		actionPlan.Explanation, eventID, todo.ID)
+
+	// Re-read immediately before applying mutations or expanding the branch.
+	// If an analyst or another visible worker annotated the event while the
+	// model was reasoning, retry so the next assessment sees that new context.
+	freshEvent, err := e.mcpClient.GetEvent(ctx, eventID)
+	if err != nil {
+		return fmt.Errorf("failed to refresh event annotations before action: %w", err)
+	}
+	if freshEvent == nil {
+		return fmt.Errorf("event disappeared while refreshing annotations")
+	}
+	e.state.IncrementStat("mcp_calls")
+	e.cacheEvent(*freshEvent)
+	if humanDispositionBlocksAgent(freshEvent) {
+		e.thinkingLog.AddWithContext(
+			PhaseSkipping,
+			"Human case disposition respected",
+			fmt.Sprintf("Event was dismissed as %s during analysis; proposed actions and follow-ups were discarded.", freshEvent.CaseDisposition.Reason),
+			eventID,
+			todo.ID,
+		)
+		e.state.MarkEventProcessed(eventID)
+		return nil
+	}
+	if freshRevision := e.annotationRevision(freshEvent); freshRevision != annotationRevision {
+		return fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
+	}
+	event = freshEvent
+	var duplicateActions int
+	actionPlan.Actions, duplicateActions = filterDuplicateAnnotationActions(actionPlan.Actions, freshEvent)
+	if duplicateActions > 0 {
+		e.thinkingLog.AddWithContext(
+			PhaseSkipping,
+			"Duplicate annotations skipped",
+			fmt.Sprintf("%d proposed action(s) already exist on the event.", duplicateActions),
+			eventID,
+			todo.ID,
+		)
+	}
 
 	// Bind every mutation to the exact run and investigation branch that
 	// produced it. This makes scenario results attributable even when several

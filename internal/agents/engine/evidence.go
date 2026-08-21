@@ -10,6 +10,7 @@ import (
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 )
 
 const (
@@ -20,6 +21,9 @@ const (
 	maxEvidenceArray      = 100
 	maxEvidenceFields     = 200
 	maxEvidenceDepth      = 8
+	maxAnnotationTags     = 50
+	maxAnnotationComments = 20
+	maxAnnotationText     = 2000
 )
 
 var (
@@ -500,12 +504,6 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 	if event.TimeKind != "UNTIMED" && event.TsPrecision != "none" && !event.Timestamp.IsZero() {
 		timestamp = event.Timestamp.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
 	}
-	tags := make([]string, 0, len(event.Tags))
-	for _, tag := range event.Tags {
-		if tag.Name != "" {
-			tags = append(tags, tag.Name)
-		}
-	}
 	data := llm.EventData{
 		EventID:     event.EventID,
 		Timestamp:   timestamp,
@@ -517,7 +515,7 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 		Score:       event.Score,
 		Hostname:    event.Hostname,
 		Level:       event.Level,
-		Tags:        tags,
+		Annotations: e.prepareExistingAnnotations(event),
 		Details:     parseRawObject(event.RawObject),
 		Reasons:     parseRawJSON(event.RawReasons),
 		References:  parseRawJSON(event.RawReferences),
@@ -533,6 +531,172 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 		redactEventData(&data, e.config.Safety.Redaction)
 	}
 	return data
+}
+
+func (e *Engine) prepareExistingAnnotations(event *mcpclient.Event) *llm.ExistingAnnotations {
+	if event == nil || e.annotationContextMode() == scenario.AnnotationContextNone {
+		return nil
+	}
+
+	annotations := &llm.ExistingAnnotations{}
+	for _, tag := range event.Tags {
+		if !e.annotationCategoryVisible(tag.Category) || strings.TrimSpace(tag.Name) == "" {
+			continue
+		}
+		annotations.Tags = append(annotations.Tags, llm.ExistingTag{
+			Name:       truncateAnnotationText(tag.Name),
+			Category:   normalizedAnnotationCategory(tag.Category),
+			Provenance: existingAnnotationProvenance(tag.Provenance),
+		})
+		if len(annotations.Tags) == maxAnnotationTags {
+			break
+		}
+	}
+
+	comments := e.visibleComments(event.Comments)
+	selected := selectAnnotationComments(comments, maxAnnotationComments)
+	annotations.OmittedCommentCount = len(comments) - len(selected)
+	for _, comment := range selected {
+		createdAt := ""
+		if !comment.CreatedAt.IsZero() {
+			createdAt = comment.CreatedAt.UTC().Format(time.RFC3339Nano)
+		}
+		annotations.Comments = append(annotations.Comments, llm.ExistingComment{
+			Text:       truncateAnnotationText(comment.Comment),
+			Category:   normalizedAnnotationCategory(comment.Category),
+			CreatedAt:  createdAt,
+			Provenance: existingAnnotationProvenance(comment.Provenance),
+		})
+	}
+
+	if disposition := event.CaseDisposition; disposition != nil {
+		updatedAt := ""
+		if !disposition.UpdatedAt.IsZero() {
+			updatedAt = disposition.UpdatedAt.UTC().Format(time.RFC3339Nano)
+		}
+		annotations.CaseDisposition = &llm.HumanCaseDisposition{
+			Disposition: disposition.Disposition,
+			Reason:      disposition.Reason,
+			Note:        truncateAnnotationText(disposition.Note),
+			UpdatedAt:   updatedAt,
+		}
+	}
+
+	if len(annotations.Tags) == 0 && len(annotations.Comments) == 0 && annotations.CaseDisposition == nil {
+		return nil
+	}
+	return annotations
+}
+
+func (e *Engine) annotationContextMode() string {
+	if e == nil || e.scenario == nil {
+		return scenario.AnnotationContextAll
+	}
+	return e.scenario.EffectiveAnnotationContext()
+}
+
+func (e *Engine) annotationCategoryVisible(category string) bool {
+	if e.annotationContextMode() == scenario.AnnotationContextAll {
+		return true
+	}
+	return normalizedAnnotationCategory(category) == "human"
+}
+
+func normalizedAnnotationCategory(category string) string {
+	category = strings.ToLower(strings.TrimSpace(category))
+	if category == "" {
+		return "human"
+	}
+	return category
+}
+
+func (e *Engine) visibleComments(comments []mcpclient.Comment) []mcpclient.Comment {
+	result := make([]mcpclient.Comment, 0, len(comments))
+	for _, comment := range comments {
+		if e.annotationCategoryVisible(comment.Category) {
+			result = append(result, comment)
+		}
+	}
+	return result
+}
+
+// selectAnnotationComments retains the newest human observations first, then
+// the newest agent observations, while rendering the chosen set chronologically.
+func selectAnnotationComments(comments []mcpclient.Comment, limit int) []mcpclient.Comment {
+	if limit <= 0 || len(comments) <= limit {
+		return comments
+	}
+	selected := make(map[int]struct{}, limit)
+	for _, category := range []string{"human", "agent"} {
+		for index := len(comments) - 1; index >= 0 && len(selected) < limit; index-- {
+			if normalizedAnnotationCategory(comments[index].Category) == category {
+				selected[index] = struct{}{}
+			}
+		}
+	}
+	for index := len(comments) - 1; index >= 0 && len(selected) < limit; index-- {
+		selected[index] = struct{}{}
+	}
+	result := make([]mcpclient.Comment, 0, limit)
+	for index, comment := range comments {
+		if _, ok := selected[index]; ok {
+			result = append(result, comment)
+		}
+	}
+	return result
+}
+
+func existingAnnotationProvenance(provenance *mcpclient.AnnotationProvenance) *llm.ExistingAnnotationProvenance {
+	if provenance == nil {
+		return nil
+	}
+	return &llm.ExistingAnnotationProvenance{
+		RunID:            provenance.RunID,
+		ScenarioID:       provenance.ScenarioID,
+		SeedEventID:      provenance.SeedEventID,
+		ParentEventID:    provenance.ParentEventID,
+		Relationship:     truncateAnnotationText(provenance.Relationship),
+		RelationType:     provenance.RelationType,
+		EvidenceEventIDs: append([]string(nil), provenance.EvidenceEventIDs...),
+		CandidateFamily:  provenance.CandidateFamily,
+		Severity:         provenance.Severity,
+		Disposition:      provenance.Disposition,
+		Reason:           truncateAnnotationText(provenance.Reason),
+	}
+}
+
+func truncateAnnotationText(value string) string {
+	if len(value) <= maxAnnotationText {
+		return value
+	}
+	return value[:maxAnnotationText] + "[TRUNCATED]"
+}
+
+func (e *Engine) annotationRevision(event *mcpclient.Event) string {
+	if event == nil {
+		return ""
+	}
+	type revision struct {
+		Tags            []mcpclient.Tag            `json:"tags,omitempty"`
+		Comments        []mcpclient.Comment        `json:"comments,omitempty"`
+		CaseDisposition *mcpclient.CaseDisposition `json:"case_disposition,omitempty"`
+	}
+	snapshot := revision{CaseDisposition: event.CaseDisposition}
+	if e.annotationContextMode() != scenario.AnnotationContextNone {
+		for _, tag := range event.Tags {
+			if e.annotationCategoryVisible(tag.Category) {
+				snapshot.Tags = append(snapshot.Tags, tag)
+			}
+		}
+		snapshot.Comments = e.visibleComments(event.Comments)
+	}
+	encoded, _ := json.Marshal(snapshot)
+	return string(encoded)
+}
+
+func humanDispositionBlocksAgent(event *mcpclient.Event) bool {
+	return event != nil && event.CaseDisposition != nil &&
+		strings.EqualFold(event.CaseDisposition.Disposition, "dismissed")
 }
 
 func truncateEvidenceText(value string) string {
@@ -608,6 +772,27 @@ func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
 	data.Details, _ = redactEvidenceValue(data.Details, "", hostname, cfg).(map[string]interface{})
 	data.Reasons = redactEvidenceValue(data.Reasons, "", hostname, cfg)
 	data.References = redactEvidenceValue(data.References, "", hostname, cfg)
+	if data.Annotations != nil {
+		for index := range data.Annotations.Tags {
+			data.Annotations.Tags[index].Name = redactString(data.Annotations.Tags[index].Name, hostname, cfg)
+			redactExistingProvenance(data.Annotations.Tags[index].Provenance, hostname, cfg)
+		}
+		for index := range data.Annotations.Comments {
+			data.Annotations.Comments[index].Text = redactString(data.Annotations.Comments[index].Text, hostname, cfg)
+			redactExistingProvenance(data.Annotations.Comments[index].Provenance, hostname, cfg)
+		}
+		if data.Annotations.CaseDisposition != nil {
+			data.Annotations.CaseDisposition.Note = redactString(data.Annotations.CaseDisposition.Note, hostname, cfg)
+		}
+	}
+}
+
+func redactExistingProvenance(provenance *llm.ExistingAnnotationProvenance, hostname string, cfg agentconfig.RedactionConfig) {
+	if provenance == nil {
+		return
+	}
+	provenance.Relationship = redactString(provenance.Relationship, hostname, cfg)
+	provenance.Reason = redactString(provenance.Reason, hostname, cfg)
 }
 
 func redactEvidenceValue(value interface{}, key, hostname string, cfg agentconfig.RedactionConfig) interface{} {

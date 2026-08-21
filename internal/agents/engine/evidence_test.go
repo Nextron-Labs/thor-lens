@@ -7,6 +7,7 @@ import (
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 )
 
 func TestBuildLLMEvidencePreservesUntimedEvidenceAndCapsContext(t *testing.T) {
@@ -71,6 +72,73 @@ func TestRedactEventDataAppliesConfiguredFields(t *testing.T) {
 	}
 	if data.Details["hostname"] != "[REDACTED_HOSTNAME]" || data.Details["path"] != "[REDACTED_PATH]" {
 		t.Fatalf("detail redaction failed: %#v", data.Details)
+	}
+}
+
+func TestPrepareEventDataFiltersExistingAnnotationsByScenarioMode(t *testing.T) {
+	event := &mcpclient.Event{
+		EventID: "event-1", TimeKind: "UNTIMED", TsPrecision: "none",
+		Tags: []mcpclient.Tag{
+			{Name: "analyst-reviewed", Category: "human"},
+			{Name: "agent-reviewed", Category: "agent", Provenance: &mcpclient.AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}},
+		},
+		Comments: []mcpclient.Comment{
+			{ID: 1, Comment: "Analyst note", Category: "human", CreatedAt: time.Date(2026, 8, 21, 8, 0, 0, 0, time.UTC)},
+			{ID: 2, Comment: "Worker note", Category: "agent", Provenance: &mcpclient.AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}},
+		},
+		CaseDisposition: &mcpclient.CaseDisposition{Disposition: "active", Category: "human"},
+	}
+
+	for _, test := range []struct {
+		mode         string
+		wantTags     int
+		wantComments int
+		wantContext  bool
+	}{
+		{mode: scenario.AnnotationContextAll, wantTags: 2, wantComments: 2, wantContext: true},
+		{mode: scenario.AnnotationContextHumanOnly, wantTags: 1, wantComments: 1, wantContext: true},
+		{mode: scenario.AnnotationContextNone},
+	} {
+		t.Run(test.mode, func(t *testing.T) {
+			engine := &Engine{scenario: &scenario.Scenario{AnnotationContext: test.mode}}
+			annotations := engine.prepareEventData(event).Annotations
+			if !test.wantContext {
+				if annotations != nil {
+					t.Fatalf("annotations = %#v, want hidden", annotations)
+				}
+				return
+			}
+			if annotations == nil || len(annotations.Tags) != test.wantTags || len(annotations.Comments) != test.wantComments {
+				t.Fatalf("annotations = %#v", annotations)
+			}
+			if annotations.CaseDisposition == nil || annotations.CaseDisposition.Disposition != "active" {
+				t.Fatalf("case disposition missing: %#v", annotations)
+			}
+			if test.mode == scenario.AnnotationContextAll && annotations.Tags[1].Provenance == nil {
+				t.Fatalf("agent provenance missing: %#v", annotations.Tags)
+			}
+		})
+	}
+}
+
+func TestAnnotationRevisionTracksOnlyVisibleAnnotationsButAlwaysTracksDisposition(t *testing.T) {
+	base := &mcpclient.Event{EventID: "event-1"}
+	agentUpdate := *base
+	agentUpdate.Comments = []mcpclient.Comment{{Comment: "Worker note", Category: "agent"}}
+	dismissed := agentUpdate
+	dismissed.CaseDisposition = &mcpclient.CaseDisposition{Disposition: "dismissed", Reason: "false_positive"}
+
+	humanOnly := &Engine{scenario: &scenario.Scenario{AnnotationContext: scenario.AnnotationContextHumanOnly}}
+	if humanOnly.annotationRevision(base) != humanOnly.annotationRevision(&agentUpdate) {
+		t.Fatal("human_only revision changed for an agent-only annotation")
+	}
+	if humanOnly.annotationRevision(&agentUpdate) == humanOnly.annotationRevision(&dismissed) {
+		t.Fatal("human disposition was omitted from annotation revision")
+	}
+
+	all := &Engine{scenario: &scenario.Scenario{AnnotationContext: scenario.AnnotationContextAll}}
+	if all.annotationRevision(base) == all.annotationRevision(&agentUpdate) {
+		t.Fatal("all revision ignored an agent annotation")
 	}
 }
 

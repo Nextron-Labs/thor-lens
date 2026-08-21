@@ -4,6 +4,7 @@ name: Score shadow correlation
 description: >
   Start from distinct THOR findings scored 60 or higher, then deliberately investigate
   low-score and unscored evidence that may complete each finding's attack chain.
+annotation_context: all
 
 score_shadow:
   seed_min_score: 60

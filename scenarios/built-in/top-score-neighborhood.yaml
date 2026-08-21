@@ -4,6 +4,7 @@ name: Top score neighborhood triage
 description: >
   Start with high-scoring events, then expand context around them to find related lower-score activity.
   Tag/comment only if something genuinely looks suspicious or relevant.
+annotation_context: all
 
 goals:
   - id: identify-high-score

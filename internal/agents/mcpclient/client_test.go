@@ -95,6 +95,41 @@ func TestGetHighScoreEventsUpToPaginatesAndPreservesScoreOrder(t *testing.T) {
 	}
 }
 
+func TestGetEventPreservesAnnotationAttributionAndDisposition(t *testing.T) {
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		if req.Params.Name != "get_event" {
+			t.Fatalf("tool name = %q, want get_event", req.Params.Name)
+		}
+		return `{
+			"event_id":"event-1",
+			"tags":[
+				{"name":"analyst-reviewed","category":"human"},
+				{"name":"agent-reviewed","category":"agent","provenance":{"run_id":"run-1","scenario_id":"scenario-1"}}
+			],
+			"comments":[
+				{"id":1,"comment":"Analyst note","category":"human","created_at":"2026-08-21T08:00:00Z"},
+				{"id":2,"comment":"Worker note","category":"agent","created_at":"2026-08-21T08:01:00Z","provenance":{"run_id":"run-1","scenario_id":"scenario-1"}}
+			],
+			"case_disposition":{"disposition":"dismissed","reason":"false_positive","note":"Validated by analyst","category":"human","created_at":"2026-08-21T08:02:00Z","updated_at":"2026-08-21T08:02:00Z"}
+		}`
+	})
+	defer server.Close()
+
+	event, err := NewClient(server.URL).GetEvent(context.Background(), "event-1")
+	if err != nil {
+		t.Fatalf("GetEvent() error = %v", err)
+	}
+	if len(event.Tags) != 2 || event.Tags[1].Provenance == nil || event.Tags[1].Provenance.RunID != "run-1" {
+		t.Fatalf("tags = %#v", event.Tags)
+	}
+	if len(event.Comments) != 2 || event.Comments[0].Category != "human" || event.Comments[1].Provenance == nil {
+		t.Fatalf("comments = %#v", event.Comments)
+	}
+	if event.CaseDisposition == nil || event.CaseDisposition.Disposition != "dismissed" || event.CaseDisposition.Reason != "false_positive" {
+		t.Fatalf("case disposition = %#v", event.CaseDisposition)
+	}
+}
+
 func TestFindRelatedEventsParsesNestedMatches(t *testing.T) {
 	var receivedArgs map[string]interface{}
 

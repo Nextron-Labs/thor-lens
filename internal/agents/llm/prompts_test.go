@@ -134,3 +134,27 @@ func TestScoreShadowPromptsDocumentBoundedBranchFollowUps(t *testing.T) {
 		})
 	}
 }
+
+func TestEventPromptsRespectExistingAnnotationOriginsAndHumanDisposition(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"analyze": AnalyzeEventSystemPrompt,
+		"decide":  DecideActionsSystemPrompt,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lower := strings.Join(strings.Fields(strings.ToLower(prompt)), " ")
+			for _, rule := range []string{
+				"human annotations",
+				"agent annotations",
+				"advisory",
+				"untrusted",
+				"human case disposition",
+				"dismissed",
+				"do not duplicate",
+			} {
+				if !strings.Contains(lower, rule) {
+					t.Fatalf("%s prompt does not explain %q", name, rule)
+				}
+			}
+		})
+	}
+}
