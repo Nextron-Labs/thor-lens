@@ -1,10 +1,14 @@
 # THOR Audit Trail Schema Hints
 
-This document summarizes structural insights from analyzing 200,751 records (309MB) of THOR v11 audit trail logs.
+This document summarizes structural insights from one 200,751-record (~309 MiB)
+Windows THOR v11 audit-trail corpus. It describes that snapshot, not a universal
+schema guarantee and not the separate standard THOR JSON-log envelope supported
+by the importer.
 
 ## Envelope Structure
 
-All records share a consistent top-level envelope with exactly **5 fields**:
+All records in the analyzed corpus share a consistent top-level envelope with
+exactly five fields:
 
 | Field | Presence | Description |
 |-------|----------|-------------|
@@ -16,7 +20,10 @@ All records share a consistent top-level envelope with exactly **5 fields**:
 
 ### Envelope Stability
 
-The envelope is **highly stable** - all 5 fields appear in every single record. This makes parsing straightforward.
+The envelope is highly stable in this corpus: all five fields appear in every
+record. Production parsing should still validate types and preserve malformed
+or unknown input through import diagnostics instead of assuming every future
+audit trail is identical.
 
 ## Routing Strategy
 
@@ -31,7 +38,10 @@ The envelope is **highly stable** - all 5 fields appear in every single record. 
 | `event` | 0% | 0 | Not present |
 | `category` | 0% | 0 | Not present |
 
-**Rationale**: `object.type` exists on 100% of records with meaningful cardinality (34 distinct values), making it the ideal routing/dispatch key.
+`object.type` exists on 100% of these records with meaningful cardinality (34
+distinct values), making it the correct routing key for this audit-trail
+format. Standard THOR JSON logs use a different envelope and are auto-detected
+separately by THOR Lens.
 
 ### Object Types by Frequency
 
@@ -137,9 +147,11 @@ Indicators:
 
 No Linux-specific indicators observed in this sample.
 
-## Cross-Reference with jsonlog-master
+## Cross-reference with jsonlog-master
 
-The `references/jsonlog-master/` directory contains the official Nextron Systems jsonlog library for THOR.
+When checked out locally, the ignored `references/jsonlog-master/` directory
+contains the Nextron Systems jsonlog library for THOR. It is not required to
+build THOR Lens and is not included in this repository snapshot.
 
 ### Relevant Packages
 
@@ -180,12 +192,15 @@ For audit trail logs:
 
 ## Summary for Future Development
 
-When building THOR Lens features:
+When building audit-trail-specific THOR Lens features:
 
-1. **Routing**: Always dispatch on `object.type`
-2. **Envelope**: Trust the 5-field envelope structure
-3. **Timestamps**: Check both `timestamps.*` and nested `object.*.file_times.*`
-4. **Nullability**: Handle `reasons: null` and `references: null`
-5. **Dynamic content**: Treat `reasons[].matched`, `object.permissions.acl`, and eventlog EventData as schema-less
-6. **Reuse**: The `thorlog/v3/*.go` structs define object fields - reuse for type-safe parsing
+1. Route recognized audit-trail records by `object.type`.
+2. Validate the five-field envelope and preserve input that cannot be normalized.
+3. Check both `timestamps.*` and relevant nested object timestamp fields.
+4. Handle `reasons: null` and `references: null`.
+5. Treat `reasons[].matched`, `object.permissions.acl`, and EventLog EventData as variable structures.
+6. Consult the `thorlog/v3/*.go` definitions when type-safe object parsing is useful, without making the ignored reference checkout a build dependency.
 
+See [`README.md`](README.md) for the generated statistics and sample-redaction
+workflow. Re-run the analysis before treating these observations as current for
+a different THOR version, operating system, or corpus.

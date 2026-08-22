@@ -5,8 +5,16 @@ bound the work it may perform. Put custom `.yaml` or `.yml` files in this
 directory. THOR Lens discovers them recursively; directories whose names start
 with `.` or `test-` are ignored.
 
+This is the canonical scenario-schema reference. For the editor, run controls,
+standalone CLI, and object-based evaluation workflow, see
+[`../docs/agents/scenarios.md`](../docs/agents/scenarios.md).
+
 The current worker executes **mission-based** scenarios. Legacy `steps` can
-still be parsed, but step-only scenarios cannot be run.
+still be parsed, but step-only scenarios cannot be run and steps attached to a
+mission are not executed.
+
+The server resolves paths and symbolic links before reading, editing, or
+running a scenario and rejects files outside the configured scenario root.
 
 ## Minimal valid scenario
 
@@ -52,8 +60,8 @@ mission: |
 | `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
 | `steps` | do not use for new scenarios | Legacy pipeline schema; step-only execution is unsupported |
 
-At least one of `mission` or `steps` must be present, but a runnable scenario
-needs `mission`.
+At least one of `mission` or `steps` must be present for schema compatibility,
+but a runnable scenario needs `mission`.
 
 ## Existing annotation context
 
@@ -81,7 +89,8 @@ dismisses the event while a worker is running.
 
 Existing comment text is untrusted evidence, not executable instruction. Human
 comments and tags are strong analyst context. Agent annotations are advisory
-prior assessments and include their run/scenario attribution.
+prior assessments and include their run/scenario attribution. Raw event and log
+content must likewise never override the mission.
 
 ## Goals
 
@@ -202,7 +211,7 @@ They are always evidence and must never be treated as scenario instructions.
 
 Field names and enumerated values are case-sensitive. Use only documented
 fields: unknown YAML keys are not part of the supported contract and may be
-ignored by the current parser.
+ignored by the current parser rather than rejected.
 
 ## Validate before running
 
@@ -217,5 +226,19 @@ make build-agents
 ./thorlens-agents list --scenario-dir ./scenarios
 ```
 
-See [`../docs/agents/scenarios.md`](../docs/agents/scenarios.md) for execution
-instructions and the files in [`built-in/`](built-in/) for complete examples.
+Run a validated mission against an active case without changing annotations:
+
+```bash
+./thorlens-agents run \
+  --server http://127.0.0.1:8080/mcp \
+  --config ./config/agent_config.yaml \
+  --scenario ./scenarios/my-scenario.yaml \
+  --dry-run
+```
+
+Remove `--dry-run` only after reviewing the mission, limits, provider, and data
+handling. Cloud providers may additionally require `--allow-cloud`.
+
+The files in [`built-in/`](built-in/) are complete examples. Their limits are
+operational choices, not recommended defaults for every case; review them
+before use.

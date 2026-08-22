@@ -1,153 +1,97 @@
-# THOR Lens
+# THOR Lens contributor context
 
-A forensic timeline viewer for THOR v11 audit trail JSONL logs.
+THOR Lens is a local forensic timeline and investigation workspace for THOR
+audit-trail and standard JSON logs. The main application imports evidence into
+partitioned Parquet, queries it with DuckDB, stores mutable analyst and agent
+annotations in SQLite, and serves a React web interface.
 
-## Project Overview
+## Source of truth
 
-THOR Lens transforms large THOR audit files into an interactive timeline explorer. It uses:
-- **Go backend** with DuckDB for fast Parquet queries
-- **React frontend** with dark-themed timeline UI
-- **SQLite** for mutable annotations (tags, comments, bookmarks)
+- [`README.md`](README.md) covers installation, imports, serving, the case
+  layout, the web UI, the HTTP API, and troubleshooting.
+- [`docs/README.md`](docs/README.md) indexes the focused documentation.
+- [`docs/MCP.md`](docs/MCP.md) is the canonical MCP transport and tool reference.
+- [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
+  reference.
 
-## MCP Server
+When behavior and prose disagree, verify the implementation under `cmd/`,
+`internal/`, and `web/src/`, then update the relevant document with the code
+change.
 
-This project includes an MCP (Model Context Protocol) server that allows LLMs to query and analyze forensic timeline data programmatically.
+## Repository map
 
-### Configuration
+```text
+cmd/thorlens/          Main CLI
+cmd/thorlens-agents/   Optional standalone agent CLI
+internal/agents/       Scenario, model-provider, worker, and evaluation code
+internal/cli/          Import and serve commands
+internal/importer/     THOR JSON/JSONL/Gzip import pipeline
+internal/mcp/          MCP tools and transports
+internal/server/       HTTP API, case lifecycle, and embedded web assets
+internal/storage/      DuckDB, Parquet, and SQLite persistence
+internal/timeline/     Normalized event and case metadata types
+scenarios/             Built-in scenarios and schema documentation
+web/                   React frontend
+```
 
-**We use HTTP transport** (not STDIO) for flexibility. This allows switching cases without restarting Claude Code.
+## Build and verify
 
-Config location: `.mcp.json` (project root)
+```bash
+make build
+make build-agents
+go test ./internal/...
+
+cd web
+npm run build
+npm run lint
+```
+
+`make build` rebuilds the frontend before compiling it into `./thorlens`.
+Restart a running server after rebuilding because its embedded frontend does
+not change in place.
+
+## Running the application
+
+Start without an active case to use the browser importer and case selector:
+
+```bash
+./thorlens serve
+```
+
+Or import and open a case explicitly:
+
+```bash
+./thorlens import --log <file.jsonl> --case <name>
+./thorlens serve --case ./cases/<name>
+```
+
+Do not commit case data, raw audit logs, model credentials, or populated agent
+configuration files.
+
+## MCP
+
+The preferred endpoint is Streamable HTTP at `http://127.0.0.1:8080/mcp`:
+
 ```json
 {
   "mcpServers": {
     "thor-lens": {
       "type": "http",
-      "url": "http://127.0.0.1:8080/mcp/sse"
+      "url": "http://127.0.0.1:8080/mcp"
     }
   }
 }
 ```
 
-### Workflow
-
-1. **Start the server** and import or select a case in the browser:
-   ```bash
-   ./thorlens serve
-   ```
-
-   To open an existing case directly:
-   ```bash
-   ./thorlens serve --case ./cases/<name> --port 8080
-   ```
-
-2. **Import or open a case** - the MCP tools become available as soon as a case is active
-
-3. **Switch cases** - use the case-name menu in the web UI to close the active
-   case and return to the case selector (no server or Claude Code restart needed)
-
-### When to Use the MCP Server
-
-Use the thor-lens MCP tools when:
-- Analyzing forensic timeline data from THOR scans
-- Searching for suspicious events by score, time range, or object type
-- Correlating events temporally or by entity
-- Tagging and annotating events during investigation
-- Building attack chain timelines
-
-### Available MCP Tools
-
-**Query & Search:**
-- `search_events` - Search with filters (query, time range, object type, score, pagination)
-- `get_event` - Get full event details by ID
-- `get_events_by_ids` - Batch retrieve events
-- `get_events_around_time` - Temporal correlation within time window
-- `get_high_score_events` - Find suspicious activity (score > threshold)
-
-**Case Information:**
-- `get_case_info` - Case metadata, time range, event counts
-- `get_object_type_counts` - Event counts by type (File, Process, etc.)
-- `get_time_kind_counts` - Event counts by time kind (CREATED, MODIFIED, etc.)
-
-**Aggregation & Analysis:**
-- `get_time_buckets` - Time-bucketed event counts
-- `get_buckets_by_type` - Time buckets with type breakdown
-- `get_buckets_by_score` - Time buckets with score aggregations
-- `get_filtered_counts` - Event counts with current filters applied
-- `summarize_time_range` - Summary of events in a time range
-- `find_related_events` - Find events related by entity or time proximity
-
-**Tags:**
-- `list_tags` - List all tags in the case
-- `get_event_tags` - Get tags for a specific event
-- `add_tag` - Add a tag to an event
-- `remove_tag` - Remove a tag from an event
-- `get_events_by_tags` - Find events with specific tags
-- `bulk_add_tag` - Add a tag to multiple events at once
-
-**Comments:**
-- `add_comment` - Add a comment to an event
-- `get_event_comments` - Get comments for an event
-
-**Bookmarks:**
-- `set_bookmark` - Bookmark an event
-- `remove_bookmark` - Remove a bookmark
-- `list_bookmarks` - List all bookmarks
-- `get_bookmarked_events` - Get all bookmarked events
-
-**Selections:**
-- `create_selection` - Create a named event selection
-- `list_selections` - List all selections
-- `get_selection_events` - Get events in a selection
-- `add_to_selection` - Add an event to a selection
-- `remove_from_selection` - Remove an event from a selection
-- `bulk_add_to_selection` - Add multiple events to a selection
-
-**Exclusion Filters:**
-- `add_exclusion_filter` - Add an exclusion filter
-- `list_exclusion_filters` - List all exclusion filters
-- `remove_exclusion_filter` - Remove an exclusion filter
-
-### Example Workflows
-
-**Find suspicious activity:**
-```
-1. get_case_info → understand the case scope
-2. get_high_score_events → find events with high detection scores
-3. find_related_events → correlate with nearby events
-4. add_tag → mark as "suspicious" or "ioc"
-```
-
-**Investigate a time period:**
-```
-1. summarize_time_range → get overview of activity
-2. search_events → filter by object type or entity
-3. get_events_around_time → expand context
-4. add_comment → record findings
-```
-
-## Project Structure
-
-```
-thor-lens/
-├── cmd/thorlens/          # CLI entrypoint
-├── internal/
-│   ├── cli/               # CLI commands (import, serve)
-│   ├── importer/          # JSONL → Parquet streaming import
-│   ├── mcp/               # MCP server implementation
-│   ├── server/            # HTTP API server
-│   ├── storage/           # DuckDB + SQLite storage
-│   └── timeline/          # Case metadata handling
-├── web/                   # React frontend
-└── cases/                 # Imported case data (Parquet + SQLite)
-```
-
-## Build & Run
+The endpoint is available only while a case is active. Close or switch cases in
+the web UI without restarting the server. Older clients may use the SSE
+compatibility routes at `/mcp/sse` and `/mcp/message`; stdio clients can run:
 
 ```bash
-make build              # Build frontend + backend
-./thorlens serve
-# Or use the explicit CLI workflow:
-./thorlens import --log <file.jsonl> --case <name>
-./thorlens serve --case ./cases/<name>
+./thorlens serve --case ./cases/<name> --mcp-stdio
 ```
+
+Use read tools to establish case scope and retrieve exact event IDs before
+mutating annotations. Agent-created annotations should retain run/scenario
+provenance; score-shadow child annotations use the atomic annotation-bundle
+tool. See [`docs/MCP.md`](docs/MCP.md) for the complete contract.

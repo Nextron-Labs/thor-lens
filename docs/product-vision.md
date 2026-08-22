@@ -20,12 +20,15 @@ THOR audit data. It is designed to:
 
 - Import THOR v11 audit trail JSONL and standard THOR JSON logs, including data
   from multiple files or hosts in one case.
-- Preserve the imported source evidence while turning each useful timestamp into
-  a normalized timeline event.
+- Preserve each imported source record with its normalized events while turning
+  each useful timestamp into a timeline row. The original external log remains
+  authoritative and is not copied into the case as a standalone source file.
 - Make very large cases explorable through time ranges, histograms, scores,
-  object types, hosts, searches, and relationships.
+  object types, hosts, searches, relationships, and explicit untimed-evidence
+  handling.
 - Keep analyst work such as tags, comments, bookmarks, selections, and
-  exclusions separate from the immutable timeline evidence.
+  exclusions and case dispositions separate from the immutable timeline
+  evidence.
 - Give AI workers controlled access to case evidence so they can perform
   repeatable investigation missions and record their results for human review.
 
@@ -209,10 +212,10 @@ assessment is challenged.
 
 ### It creates institutional memory
 
-Tags, comments, bookmarks, selections, worker runs, and concise evidence-backed
-explanations preserve more than the final verdict. They preserve why an event
-mattered and how it related to the case, making handoffs, peer review, training,
-and later re-investigation much easier.
+Tags, comments, bookmarks, selections, case dispositions, worker runs, and
+concise evidence-backed explanations preserve more than the final verdict.
+They preserve why an event mattered and how it related to the case, making
+handoffs, peer review, training, and later re-investigation much easier.
 
 ### It scales scarce human expertise
 
@@ -223,10 +226,11 @@ search, grouping, and documentation work.
 
 ### It is local and evidence-centered
 
-THOR Lens can keep the case and investigation interface local. When an external
-model is used, sending case data requires an explicit choice. This makes the
-data-handling boundary visible rather than treating sensitive forensic evidence
-like ordinary application telemetry.
+THOR Lens can keep the case and investigation interface local. Choosing an
+external model creates a separate data-processing boundary that must be
+configured deliberately; the standalone CLI can additionally require an
+explicit cloud-approval flag. This makes the boundary visible rather than
+treating sensitive forensic evidence like ordinary application telemetry.
 
 ### It makes investigations repeatable
 

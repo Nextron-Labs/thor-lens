@@ -6,12 +6,25 @@ THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports ne
 
 - Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
 - Supports single files, multiple files, directories, and `.gz` compressed logs.
+- Starts without an active case so audit trails can be imported and saved cases can be opened directly in the browser.
 - Expands one source record into multiple timeline events when several timestamps are present.
 - Stores immutable timeline evidence in partitioned Parquet queried through DuckDB.
 - Stores mutable analyst work, including tags, comments, bookmarks, selections, settings, exclusions, and agent annotation provenance, in SQLite.
 - Persists agent run history, investigation traces, and statistics in a per-case SQLite database.
-- Serves a local React UI with timeline filtering, a chronological Case view, event details, keyboard navigation, report exports, scenario editing, and agent run monitoring.
+- Serves a local React UI with case setup, timeline filtering, explicit untimed/outlier handling, reference drill-down, a chronological Case review, keyboard navigation, report exports, scenario editing, and agent run monitoring.
 - Exposes an MCP server so compatible LLM tools can query and annotate the active case.
+
+## Documentation
+
+- [`docs/README.md`](docs/README.md) indexes the focused documentation.
+- [`docs/timeline-ui.md`](docs/timeline-ui.md) explains setup, Timeline, Case,
+  Agent Management, and keyboard controls.
+- [`docs/MCP.md`](docs/MCP.md) is the complete MCP transport and tool reference.
+- [`docs/agents/config.md`](docs/agents/config.md) covers model providers,
+  reliability, context limits, and data handling.
+- [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
+  reference; [`docs/agents/scenarios.md`](docs/agents/scenarios.md) covers
+  editing, execution, and evaluation.
 
 ## Screenshots
 
@@ -37,7 +50,7 @@ THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports ne
 |-------------|---------|-------|
 | Go | 1.25+ | Required by `go.mod` |
 | Node.js | `^20.19.0` or `>=22.12.0` | Required by Vite 8 and the React plugin |
-| npm | 9+ | Used by the frontend build |
+| npm | Version bundled with a compatible Node.js release | Used by the frontend build |
 | Make | any recent version | Optional, but all common workflows use `make` |
 
 ## Quick Start
@@ -57,7 +70,10 @@ Select an audit trail in the browser, review the suggested case name, and start
 the import. THOR Lens shows upload and import progress, preserves the case below
 `./cases/`, and opens the timeline when the import is complete. Use the case-name
 menu in the timeline header to close the active case and return to the selector;
-closing a case does not delete it.
+closing a case does not delete it. From the selector, saved cases can be reopened
+or permanently removed after reviewing a detailed warning. See
+[Managing cases](#managing-cases) for the difference between closing and removing
+a case.
 
 The command-line import workflow remains available for scripts and batch work:
 
@@ -88,7 +104,7 @@ Examples:
 # Multiple files in one cross-host case
 ./thorlens import --log ./host1.json --log ./host2.json --case campaign
 
-# All supported files in a directory
+# All supported files directly in a directory
 ./thorlens import --log-dir ./scan-outputs --case campaign
 
 # Gzipped input and more workers
@@ -101,7 +117,9 @@ Examples:
 ./thorlens import --log ./audit.jsonl --case investigation1 --replace
 ```
 
-For `import`, `--case` is a case name, not a path. The importer always creates the case below `./cases/`, so `--case investigation1` writes to `./cases/investigation1/`.
+For `import`, `--case` is a case name, not a path. The importer creates the case
+below `--cases-dir`, which defaults to `./cases/`, so `--case investigation1`
+writes to `./cases/investigation1/` unless a different case root is supplied.
 
 Import options:
 
@@ -115,7 +133,12 @@ Import options:
 | `--replace` | Replace an existing case after the staged import succeeds. |
 | `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |
 
-Imported cases are written below `./cases/<name>/`.
+Imported cases are written below `<cases-dir>/<name>/`.
+
+`--log-dir` scans the named directory non-recursively. When both an
+uncompressed file and its matching `.gz` copy are present in the same import
+set, THOR Lens keeps the uncompressed path and avoids importing the duplicate
+compressed copy.
 
 For audit-trail objects of type `log line`, the importer also recognizes a
 strict set of common timestamp prefixes and Apache/nginx access-log timestamps.
@@ -156,10 +179,56 @@ Serve options:
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
 | `--web-dir` | Serve frontend assets from a specific directory, useful during development. |
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
-| `--mcp-stdio` | Run MCP over stdio only; no web server is started. |
+| `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
 | `--mcp-port` | MCP HTTP/SSE port. Default: same as HTTP port; `0` disables MCP. |
 
-MCP is enabled by default when serving over HTTP. The standard MCP HTTP endpoint is `http://127.0.0.1:<port>/mcp`; SSE compatibility endpoints are also available under `/mcp/sse` and `/mcp/message`.
+### Browser imports
+
+The start page accepts one THOR JSONL, JSON, LOG, or Gzip-compressed file at a
+time. Selecting a file pre-fills an editable case name from the filename. The
+advanced settings allow a log timezone to be chosen for timestamps without an
+explicit offset.
+
+During the import, the page shows upload and processing progress. The completion
+report separates records imported normally, records imported with warnings,
+unparsed records, records lost, and the total requiring review. When diagnostics
+exist, their source line, error, and preserved raw preview can be inspected before
+opening the timeline. A case is published to `--cases-dir` only after the staged
+import succeeds.
+
+Use the command-line importer when combining multiple files or importing an
+entire directory into one case.
+
+### Managing cases
+
+The start page lists the valid cases below `--cases-dir`. The list remains
+vertically scrollable as it grows, and long case names are shortened visually
+without changing the stored name.
+
+| Action | Where | Result |
+|--------|-------|--------|
+| Open | **Open** beside a saved case | Activates the case and opens its timeline. |
+| Close | Case-name menu in the timeline header | Releases the active case and returns to the start page. No case files are deleted. |
+| Remove | Trash button beside a saved case | Opens a confirmation dialog and, after confirmation, permanently deletes that case folder. |
+
+Removal is deliberately separate from closing and cannot be undone. The warning
+identifies the exact case and explains that removal includes:
+
+- normalized timeline and event files;
+- import metadata and diagnostics;
+- tags, comments, bookmarks, selections, and exclusion filters; and
+- case-bound agent run history, traces, logs, and status.
+
+An original audit log stored outside the case folder is not removed. Back up the
+case directory first if any of its generated data or analyst work must be kept.
+THOR Lens refuses removal while a case is active or an import is running, and it
+asks for a fresh confirmation if the listed case changed in the meantime. Close
+the active case before removing it from the start page.
+
+MCP routes are exposed by default when serving over HTTP and become available
+after a case is active. The standard MCP HTTP endpoint is
+`http://127.0.0.1:<port>/mcp`; SSE compatibility endpoints are also available
+under `/mcp/sse` and `/mcp/message`.
 
 ## Make Targets
 
@@ -226,21 +295,24 @@ cases/<name>/
 
 The web UI is organized around analyst review workflows:
 
-- Header with case metadata and navigation between Timeline, Case, and Agents.
+- Start page for browser imports and opening or permanently removing saved cases.
+- Header with case metadata, a close-case menu, and navigation between Timeline, Case, and Agents.
 - Histogram with count and score modes, brush selection, bucket zooming, and date presets.
 - Filter panel for object types, time kinds, hostnames, search, scores, annotations, and exclusions.
 - Event table with resizable columns and infinite scrolling.
-- Detail pane with overview, raw JSON, reasons, references, comments, tags, and bookmark controls.
+- Detail inspector with normalized fields, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, provenance, reference drill-down, and annotation controls.
 - Context menu and text selection helpers for quick tagging, filtering, and selections.
-- Case view that presents annotated evidence chronologically, filters human and AI annotations, and exports CSV or printable HTML reports.
+- Explicit handling for untimed evidence and extreme timestamp outliers.
+- Case view that presents annotated evidence chronologically, filters human and AI annotations, dismisses/restores case items with analyst dispositions, and exports CSV or printable HTML reports.
 - Agent management page for validated scenario editing, scenario execution, run monitoring, persistent investigation traces, and annotation rollback.
 
 Keyboard shortcuts:
 
 | Key | Action |
 |-----|--------|
-| `Up` / `Down` | Navigate events |
-| `Left` / `Right` | Hide/show detail pane |
+| `j` / `k` or `Down` / `Up` | Navigate events |
+| `Enter` / `Right` | Open or show event details |
+| `Left` / `Esc` | Go back in reference inspection or close details |
 | `b` | Toggle bookmark |
 | `t` | Focus tag input |
 | `/` | Focus search |
@@ -289,11 +361,21 @@ Run from the CLI:
 
 # Validate, list, and run scenarios
 ./thorlens-agents validate --scenario ./scenarios/built-in/top-score-neighborhood.yaml
-./thorlens-agents list
+./thorlens-agents list --scenario-dir ./scenarios
 ./thorlens-agents run \
   --server http://127.0.0.1:8080/mcp \
   --scenario ./scenarios/built-in/top-score-neighborhood.yaml \
   --dry-run
+```
+
+The standalone CLI can also evaluate one attributed run against reviewed,
+object-based ground truth:
+
+```bash
+./thorlens-agents evaluate \
+  --case ./cases/demo \
+  --run-id <run-id> \
+  --ground-truth ./testdata/audit/<ground-truth>.yaml
 ```
 
 By default, cloud LLM providers require explicit approval before case data is sent to them. When your agent config enables OpenAI, Anthropic, OpenRouter, or cloud Ollama, rerun with `--allow-cloud` after reviewing your data handling requirements.
@@ -366,8 +448,10 @@ The MCP server exposes tools for:
 - Case information: metadata, object type counts, time kind counts.
 - Query and search: filtered event search, event detail, batches, temporal neighborhoods, high-score events.
 - Aggregation: time buckets, type buckets, score buckets, filtered counts.
-- Analysis: related events and time range summaries.
-- Tags, comments, bookmarks, selections, and exclusion filters.
+- Analysis: schema and top-entity inspection, object-specific activity,
+  related events, source-log line neighborhoods, and time range summaries.
+- Tags, comments, bookmarks, selections, exclusion filters, attributed agent
+  mutations, and the atomic score-shadow annotation bundle.
 
 ## HTTP API
 
@@ -375,14 +459,17 @@ The web UI uses these local API groups:
 
 | Group | Routes |
 |-------|--------|
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `GET /api/imports/{id}/diagnostics` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/case-events` |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, `GET /api/case-events` |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
+| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
-| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, `GET /api/case-events/export` |
+| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, and `GET /api/case-events/export` with `csv`, `html`, or `pdf` format |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
@@ -422,6 +509,14 @@ Use a different port:
 ```bash
 ./thorlens serve --case ./cases/demo --port 9000
 ```
+
+### The browser still shows an older UI
+
+The production web interface is embedded in the `thorlens` executable. Replacing
+the executable with `make build` does not update a server process that is already
+running. Stop the existing process, start the newly built `./thorlens serve`
+again, and reload the browser tab. Use a hard refresh if the tab still displays
+the previous interface.
 
 ### Import rejects a JSON file
 

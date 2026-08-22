@@ -1,44 +1,45 @@
-# Agent Configuration
+# Agent configuration
 
-THOR Lens uses one agent configuration for the Agent Management UI, embedded
-agent workers, and the optional standalone agent CLI. The configuration selects
-an enabled LLM provider, defines reliability controls and limits, and controls
-whether case data may be sent to cloud providers.
+THOR Lens uses one YAML configuration for the Agent Management UI, embedded
+workers, and the optional standalone agent CLI. It selects an enabled model
+provider, controls request reliability and evidence size, and defines data
+handling for model calls.
 
-## Configuration locations
+## Configuration files
 
-When THOR Lens is started from the repository root:
+When the application runs from the repository root:
 
-- The server and Agent Management UI read `./config/agent_config.yaml`.
-- If that file does not exist, the server falls back to
-  `~/.thorlens-agents/config.yaml`.
-- Saving from the UI writes `./config/agent_config.yaml`; a newly created file
-  uses mode `0600`.
+- The server first reads `./config/agent_config.yaml`.
+- If that file cannot be loaded, it falls back to
+  `~/.thorlens-agents/config.yaml`, then to built-in defaults.
+- Saving from Agent Management writes `./config/agent_config.yaml` with mode
+  `0600` when the file is created.
 - `thorlens-agents run` reads `./config/agent_config.yaml` by default and accepts
-  an explicit path through `--config`.
+  another file with `--config`.
 
-The `config/` directory is ignored by Git because configuration files may
-contain API keys. Do not commit a populated agent configuration.
+The `config/` directory is ignored by Git because it may contain API keys. Do
+not commit, paste, or log a populated configuration. The configuration API
+returns blank API-key fields; saving a blank field preserves the already stored
+key rather than erasing it.
 
-## Configuring agents in the UI
+## Configure in the web UI
 
-Open **Agent Management** and select **Configure LLM** to enable providers and
-select the default provider used by agent jobs.
+Open **Agent Management → Configure LLM**. The modal has Provider, Reliability,
+Context, and Safety sections. Enable one or more providers and select the
+default used by new jobs. Saving fails if the selected default is disabled.
 
-The **Default provider** selector only shows supported providers that are
-enabled. Saving is rejected if a default provider is not enabled.
-
-Supported runtime providers:
+Implemented providers are:
 
 - `openai`
 - `anthropic`
 - `openrouter`
 - `ollama` in local or cloud mode
 
-Gemini fields remain in the data model for compatibility, but Gemini is not an
-implemented runtime provider and cannot be selected as the default.
+Gemini fields remain in the serialized data model for compatibility, but there
+is no direct Gemini runtime provider. A Gemini-family model can be reached
+through OpenRouter when that provider supports it.
 
-## Configuration example
+## Example
 
 ```yaml
 default_provider: ollama
@@ -65,9 +66,9 @@ providers:
   ollama:
     enabled: true
     cloud: false
-    base_url: "http://localhost:11434"
-    model: "gemma4:31b"
     api_key: ""
+    model: "gemma4:31b"
+    base_url: "http://localhost:11434"
 
 llm:
   timeout_seconds: 120
@@ -86,117 +87,99 @@ safety:
     strip_usernames: false
     strip_paths: false
     strip_ips: false
-
-mcp:
-  server_url: "http://127.0.0.1:8080/mcp"
-  timeout_seconds: 30
-  retry_attempts: 3
 ```
 
-Environment variables in the form `${VAR_NAME}` are expanded when the file is
-loaded.
+`${VAR_NAME}` values are expanded from the environment when YAML is loaded.
+If the named variable is absent, the value becomes empty and an enabled cloud
+provider will fail when it needs that credential.
 
-## Default provider behavior
+## Provider fields
 
-`default_provider` is required when at least one supported provider is enabled.
-It must name an enabled provider.
+Every provider accepts:
 
-Configurations created before this field existed are migrated in memory by
-selecting the first enabled provider in this order:
+| Field | Meaning |
+|---|---|
+| `enabled` | Makes the provider available for default selection. |
+| `api_key` | Provider credential; use an environment-variable reference where practical. |
+| `model` | Provider-specific model identifier. |
+| `base_url` | Optional endpoint override. |
 
-1. OpenAI
-2. Anthropic
-3. OpenRouter
-4. Ollama
-
-Save the configuration once to persist the explicit choice.
-
-## Provider settings
-
-### OpenAI
-
-- `enabled`: Enables the provider.
-- `api_key`: OpenAI API key.
-- `model`: Model name.
-- `base_url`: Optional compatible endpoint override.
-
-### Anthropic
-
-- `enabled`: Enables the provider.
-- `api_key`: Anthropic API key.
-- `model`: Model name.
-- `base_url`: Optional endpoint override.
-
-### OpenRouter
-
-- `enabled`: Enables the provider.
-- `api_key`: OpenRouter API key.
-- `model`: OpenRouter model slug.
-- `base_url`: Defaults to `https://openrouter.ai/api/v1`.
-
-### Ollama
-
-Local mode uses an Ollama server such as `http://localhost:11434`.
-
-Cloud mode:
+`ollama` additionally accepts `cloud`. Local mode normally uses
+`http://localhost:11434`. Cloud mode normally uses:
 
 ```yaml
 providers:
   ollama:
     enabled: true
     cloud: true
-    base_url: "https://ollama.com/api"
-    model: "gemma4:cloud"
     api_key: "${OLLAMA_API_KEY}"
+    model: "gemma4:cloud"
+    base_url: "https://ollama.com/api"
 ```
 
-Cloud mode requires an API key. It is treated as a cloud provider for safety
-approval.
+Cloud mode requires an API key and is treated as cloud data processing.
 
-## LLM reliability controls
+## Default-provider migration
 
-These settings apply to every provider:
+If a configuration from an older release enables providers but omits
+`default_provider`, THOR Lens selects the first enabled implementation in this
+order:
 
-| Setting | Valid range | Default | Meaning |
+1. OpenAI
+2. Anthropic
+3. OpenRouter
+4. Ollama
+
+Save once to persist the explicit choice. If no provider is enabled, an empty
+default is valid, but a run cannot perform model analysis.
+
+## Reliability controls
+
+These settings apply to all providers:
+
+| Setting | Valid range | Runtime default | Meaning |
 |---|---:|---:|---|
-| `timeout_seconds` | 1–3600 | 120 | Maximum duration of one LLM request |
-| `retry_attempts` | 1–10 | 2 | Total attempts for transient request failures |
-| `structured_output_retries` | 1–3 | 1 | Corrective retries after malformed structured output |
-| `max_output_tokens` | 1–1,000,000 | 4096 | Requested response token limit |
+| `timeout_seconds` | 1–3600 | 120 | Timeout for one provider HTTP request. |
+| `retry_attempts` | 1–10 | 2 | Total attempts for transient request failures. |
+| `structured_output_retries` | 1–3 | 1 | Corrective retries after malformed structured output. |
+| `max_output_tokens` | 1–1,000,000 | 4096 | Requested response-token ceiling. |
 
-Out-of-range values are rejected when configuration is loaded or saved.
+Out-of-range values are rejected on load or save. Provider APIs may impose a
+smaller model-specific output limit.
 
 ## Evidence context limits
 
-These values bound how much evidence is sent to the model while an
-investigation expands related events. Run-level safety limits such as runtime,
-steps, model calls, depth, and annotation actions belong to the scenario.
-
-| Setting | Default | Meaning |
+| Setting | Runtime default | Meaning |
 |---|---:|---|
-| `max_events_per_expansion` | 10 | Events fetched during one expansion |
-| `max_context_tokens` | 8000 | Context budget for model calls |
+| `max_events_per_expansion` | 10 | Maximum events admitted by one evidence expansion. |
+| `max_context_tokens` | 8000 | Approximate evidence-context budget for a model call. |
 
-## Safety and cloud approval
+Scenario limits separately bound wall time, task attempts, model calls,
+relationship depth, repetition, and annotation actions. See
+[`scenarios.md`](scenarios.md).
 
-When `require_cloud_explicit` is `true`, standalone CLI runs using OpenAI,
-Anthropic, OpenRouter, or Ollama Cloud require `--allow-cloud`.
+## Safety and redaction
 
-Redaction options remove selected data classes before model calls:
+Forensic evidence may contain sensitive hostnames, user names, paths, and IP
+addresses. The four `strip_*` settings redact those classes from structured
+evidence before model calls. Pattern-based redaction reduces exposure but is not
+a guarantee that arbitrary sensitive content in commands or raw data will be
+removed.
 
-- `strip_hostnames`
-- `strip_usernames`
-- `strip_paths`
-- `strip_ips`
+`require_cloud_explicit: true` makes the standalone CLI require
+`--allow-cloud` for OpenAI, Anthropic, OpenRouter, and Ollama Cloud. Review the
+provider, model, retention terms, and case-handling policy before granting that
+approval. In the web workflow, enabling and selecting a cloud provider is the
+operator's configuration decision; there is no separate `--allow-cloud` flag on
+an in-process job.
 
-Review these settings before sending forensic case data to a cloud service.
+Local Ollama avoids a cloud transfer only when its configured base URL actually
+points to a local service.
 
 ## Standalone CLI
 
-The Agent Management UI does not require a separate executable. It runs agent
-workers inside the main `thorlens serve` process.
-
-The standalone CLI is optional:
+The separate binary is optional; Agent Management runs workers inside
+`thorlens serve`.
 
 ```bash
 make build-agents
@@ -208,5 +191,17 @@ make build-agents
   --dry-run
 ```
 
-Build the CLI for the current operating system instead of relying on a binary
-compiled on another machine.
+Useful run flags:
+
+| Flag | Meaning |
+|---|---|
+| `--server` | Active THOR Lens MCP URL; default `http://127.0.0.1:8080/mcp`. |
+| `--config` | Configuration file; default `./config/agent_config.yaml`. |
+| `--scenario` | Mission YAML to run; required. |
+| `--dry-run` | Perform retrieval and model analysis without changing annotations. |
+| `--allow-cloud` | Approve cloud evidence transfer when required by the safety setting. |
+| `--max-actions` | Override the scenario annotation-action limit. |
+| `--debug` | Print verbose operational details. |
+
+Build this binary on the operating system where it will run. A binary compiled
+for another platform is not portable.

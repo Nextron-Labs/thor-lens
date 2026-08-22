@@ -1,32 +1,36 @@
 # THOR Lens Documentation
 
-These documents describe the current THOR Lens v0.4 behavior.
+These documents describe the current application behavior. The project-level
+[`README.md`](../README.md) is the best starting point for installation, import,
+and day-to-day use; the pages here cover individual subsystems in more detail.
 
 - [Product vision](product-vision.md): the investigative value of the complete
   audit timeline, score-guided triage, and high- and low-score AI review
 - [MCP server](MCP.md): transports, tools, resources, and client setup
 - [Timeline interface](timeline-ui.md): filters, histogram controls, and event
-  details
+  inspection, case review, exports, and keyboard controls
 - [Agent configuration](agents/config.md): providers, default selection,
   reliability controls, limits, and cloud safety
 - [Agent scenarios](agents/scenarios.md): mission-based scenario format,
-  editor workflow, validation, and execution
+  editor workflow, execution, and run evaluation
 - [Demo and test logs](test-data.md): release-log curation, local fixtures,
-  importing, and Raw JSON compatibility
+  importing, ground truth, and raw-record compatibility
 
 ## Runtime components
 
 `thorlens` is the main application. It provides:
 
-- Case import
+- Browser and command-line case import
+- Saved-case activation, closing, and removal
 - Web UI
 - HTTP API
 - MCP server
 - Agent Management and in-process agent workers
 
 `thorlens-agents` is an optional standalone CLI for listing, validating, and
-running scenarios against a running THOR Lens MCP server. Build it for the
-current platform with:
+running scenarios against a running THOR Lens MCP server, and for evaluating an
+attributed run against object-based ground truth. Build it for the current
+platform with:
 
 ```bash
 make build-agents
