@@ -1,0 +1,473 @@
+package importer
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+	"github.com/NextronSystems/thor-lens/internal/version"
+)
+
+const liveStateFileName = "state.json"
+
+func newLiveProjectionState(cfg LiveConfig, importTime time.Time) liveProjectionState {
+	return liveProjectionState{
+		Version: liveProjectionVersion, SchemaVersion: liveSchemaVersion,
+		SessionID: cfg.SessionID, CaseName: cfg.CaseName, Lifecycle: "open",
+		ImportTime: importTime.UTC(), LogTimezone: cfg.LogTimezone,
+		Sources: make(map[string]liveSourceState),
+		Result: Result{
+			SourceObjectTypeCounts: make(map[string]int64),
+			TimeBasisCounts:        make(map[string]int64),
+			RecordKindCounts:       make(map[string]int64),
+		},
+		ObjectTypeCounts: make(map[string]int64), Hostnames: make(map[string]bool),
+	}
+}
+
+func cloneLiveProjectionState(state liveProjectionState) (liveProjectionState, error) {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return liveProjectionState{}, err
+	}
+	var clone liveProjectionState
+	if err := json.Unmarshal(data, &clone); err != nil {
+		return liveProjectionState{}, err
+	}
+	initializeLiveStateMaps(&clone)
+	return clone, nil
+}
+
+func initializeLiveStateMaps(state *liveProjectionState) {
+	if state.Sources == nil {
+		state.Sources = make(map[string]liveSourceState)
+	}
+	if state.ObjectTypeCounts == nil {
+		state.ObjectTypeCounts = make(map[string]int64)
+	}
+	if state.Hostnames == nil {
+		state.Hostnames = make(map[string]bool)
+	}
+	if state.Result.SourceObjectTypeCounts == nil {
+		state.Result.SourceObjectTypeCounts = make(map[string]int64)
+	}
+	if state.Result.TimeBasisCounts == nil {
+		state.Result.TimeBasisCounts = make(map[string]int64)
+	}
+	if state.Result.RecordKindCounts == nil {
+		state.Result.RecordKindCounts = make(map[string]int64)
+	}
+}
+
+func liveBatchID(metadata liveBatchMetadata) (string, error) {
+	metadata.BatchID = ""
+	data, err := json.Marshal(metadata)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(data)
+	return fmt.Sprintf("r%012d-%s", metadata.Revision, hex.EncodeToString(digest[:12])), nil
+}
+
+func applyLiveBatchMetadata(state *liveProjectionState, metadata liveBatchMetadata) error {
+	if metadata.Version != liveProjectionVersion || metadata.SchemaVersion != liveSchemaVersion ||
+		metadata.SessionID != state.SessionID || metadata.CaseName != state.CaseName ||
+		metadata.PreviousRevision != state.Revision || metadata.Revision != state.Revision+1 ||
+		metadata.LogTimezone != state.LogTimezone || !metadata.ImportTime.Equal(state.ImportTime) {
+		return ErrLiveStateCorrupt
+	}
+	wantID, err := liveBatchID(metadata)
+	if err != nil || wantID != metadata.BatchID {
+		return ErrLiveStateCorrupt
+	}
+	previousName := ""
+	for _, sourceRange := range metadata.Ranges {
+		if sourceRange.Name == "" || (previousName != "" && sourceRange.Name <= previousName) ||
+			sourceRange.EndByte <= sourceRange.StartByte || sourceRange.EndLine <= sourceRange.StartLine {
+			return ErrLiveStateCorrupt
+		}
+		previousName = sourceRange.Name
+		cursor := state.Sources[sourceRange.Name]
+		if cursor.Name == "" {
+			cursor = liveSourceState{Name: sourceRange.Name, Fallback: sourceRange.Fallback}
+		}
+		if cursor.Bytes != sourceRange.StartByte || cursor.Lines != sourceRange.StartLine ||
+			cursor.Fallback != sourceRange.Fallback || sourceRange.ReceiverRecordsAfter < cursor.ReceiverRecords {
+			return ErrLiveStateCorrupt
+		}
+		cursor.Bytes = sourceRange.EndByte
+		cursor.Lines = sourceRange.EndLine
+		cursor.ReceiverRecords = sourceRange.ReceiverRecordsAfter
+		state.Sources[sourceRange.Name] = cursor
+	}
+	mergeLiveDelta(state, metadata.Delta)
+	state.Revision = metadata.Revision
+	state.Batches = append(state.Batches, metadata.BatchID)
+	state.Ingestion = timeline.CloneIngestionMeta(metadata.Ingestion)
+	return validateLiveAccounting(*state)
+}
+
+func mergeLiveDelta(state *liveProjectionState, delta liveDelta) {
+	addLiveResult(&state.Result, delta.Result)
+	addLiveCounts(state.ObjectTypeCounts, delta.ObjectTypeCounts)
+	for _, hostname := range delta.Hostnames {
+		if hostname != "" {
+			state.Hostnames[hostname] = true
+		}
+	}
+	if delta.MinTs != nil && (state.MinTs == nil || delta.MinTs.Before(*state.MinTs)) {
+		value := delta.MinTs.UTC()
+		state.MinTs = &value
+	}
+	if delta.MaxTs != nil && (state.MaxTs == nil || delta.MaxTs.After(*state.MaxTs)) {
+		value := delta.MaxTs.UTC()
+		state.MaxTs = &value
+	}
+	if state.Result.Diagnostics > 0 {
+		state.Result.ParseErrorReport = importDiagnosticReportName
+	}
+}
+
+func addLiveResult(target *Result, delta Result) {
+	target.InputLines += delta.InputLines
+	target.InputBytes += delta.InputBytes
+	target.NormalizedLines += delta.NormalizedLines
+	target.FallbackLines += delta.FallbackLines
+	target.TimelineRows += delta.TimelineRows
+	target.UntimedRows += delta.UntimedRows
+	target.SourceRecords += delta.SourceRecords
+	target.TimelineTimedRows += delta.TimelineTimedRows
+	target.ObservationOnlyRows += delta.ObservationOnlyRows
+	target.FullyUntimedRows += delta.FullyUntimedRows
+	target.AssessmentSourceRecords += delta.AssessmentSourceRecords
+	target.TimedAssessmentRecords += delta.TimedAssessmentRecords
+	target.DetectionBearingSourceRecords += delta.DetectionBearingSourceRecords
+	target.ExtractedLogTimes += delta.ExtractedLogTimes
+	target.ParseErrors += delta.ParseErrors
+	target.TimestampErrors += delta.TimestampErrors
+	target.Diagnostics += delta.Diagnostics
+	addLiveCounts(target.SourceObjectTypeCounts, delta.SourceObjectTypeCounts)
+	addLiveCounts(target.TimeBasisCounts, delta.TimeBasisCounts)
+	addLiveCounts(target.RecordKindCounts, delta.RecordKindCounts)
+}
+
+func addLiveCounts(target, delta map[string]int64) {
+	for key, count := range delta {
+		target[key] += count
+	}
+}
+
+func validateLiveAccounting(state liveProjectionState) error {
+	if state.Result.InputLines != state.Result.NormalizedLines+state.Result.FallbackLines ||
+		state.Result.SourceRecords != state.Result.InputLines ||
+		state.Result.TimelineRows != state.Result.TimelineTimedRows+state.Result.UntimedRows ||
+		state.Result.UntimedRows != state.Result.ObservationOnlyRows+state.Result.FullyUntimedRows {
+		return ErrLiveStateCorrupt
+	}
+	var bytesTotal, linesTotal int64
+	for _, source := range state.Sources {
+		bytesTotal += source.Bytes
+		linesTotal += source.Lines
+	}
+	if bytesTotal != state.Result.InputBytes || linesTotal != state.Result.InputLines {
+		return ErrLiveStateCorrupt
+	}
+	return nil
+}
+
+func (l *LiveCase) recoverExistingState() (bool, error) {
+	info, err := os.Lstat(l.cfg.CaseDir)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false, ErrLiveCaseConflict
+	}
+	rebuildPending, err := recoverInterruptedLiveRebuild(l.cfg.CaseDir, l.cfg.SessionID, l.cfg.CaseName)
+	if err != nil {
+		return false, err
+	}
+
+	persisted, persistedExists, err := loadLiveState(l.cfg.CaseDir)
+	if err != nil {
+		return false, err
+	}
+	batches, err := storage.ListLiveBatches(filepath.Join(l.cfg.CaseDir, "events"))
+	if err != nil {
+		return false, err
+	}
+	if len(batches) == 0 {
+		return false, ErrLiveCaseConflict
+	}
+	metadata := make([]liveBatchMetadata, 0, len(batches))
+	for _, batch := range batches {
+		var value liveBatchMetadata
+		if err := json.Unmarshal(batch.Metadata, &value); err != nil || value.BatchID != batch.ID {
+			return false, ErrLiveStateCorrupt
+		}
+		metadata = append(metadata, value)
+	}
+	sort.Slice(metadata, func(i, j int) bool { return metadata[i].Revision < metadata[j].Revision })
+	derived := newLiveProjectionState(l.cfg, metadata[0].ImportTime)
+	for _, batch := range metadata {
+		if err := applyLiveBatchMetadata(&derived, batch); err != nil {
+			return false, err
+		}
+	}
+	if persistedExists && !rebuildPending {
+		if persisted.Version != liveProjectionVersion || persisted.SchemaVersion != liveSchemaVersion ||
+			persisted.SessionID != l.cfg.SessionID || persisted.CaseName != l.cfg.CaseName ||
+			persisted.Revision > derived.Revision {
+			return false, ErrLiveStateCorrupt
+		}
+		if persisted.Revision == derived.Revision {
+			derived.Ingestion = timeline.CloneIngestionMeta(persisted.Ingestion)
+			derived.Lifecycle = persisted.Lifecycle
+		}
+	}
+	if meta, metaErr := timeline.LoadCaseMeta(l.cfg.CaseDir); !rebuildPending && metaErr == nil && meta.Ingestion != nil {
+		if meta.Ingestion.SessionID != l.cfg.SessionID {
+			return false, ErrLiveCaseConflict
+		}
+		if strings.EqualFold(meta.Ingestion.Lifecycle, "published") ||
+			strings.EqualFold(meta.Ingestion.Finalization.Status, "published") {
+			derived.Lifecycle = "published"
+			derived.Ingestion = timeline.CloneIngestionMeta(meta.Ingestion)
+		}
+	}
+	l.state = derived
+	if err := materializeLiveProjection(l.cfg.CaseDir, l.state, batches); err != nil {
+		return false, err
+	}
+	if rebuildPending {
+		if err := finishLiveRebuild(l.cfg.CaseDir); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func loadLiveState(caseDir string) (liveProjectionState, bool, error) {
+	path := filepath.Join(caseDir, ".live", liveStateFileName)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return liveProjectionState{}, false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return liveProjectionState{}, false, ErrLiveStateCorrupt
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return liveProjectionState{}, false, err
+	}
+	var state liveProjectionState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return liveProjectionState{}, false, ErrLiveStateCorrupt
+	}
+	initializeLiveStateMaps(&state)
+	return state, true, nil
+}
+
+func materializeLiveProjection(caseDir string, state liveProjectionState, batches []storage.LiveBatch) error {
+	if err := os.MkdirAll(filepath.Join(caseDir, ".live"), 0o700); err != nil {
+		return err
+	}
+	if state.Result.Diagnostics > 0 {
+		if err := materializeLiveDiagnostics(caseDir, batches); err != nil {
+			return err
+		}
+	} else if err := removeLiveDiagnostics(caseDir); err != nil {
+		return err
+	}
+	if err := writeAtomicJSON(filepath.Join(caseDir, ".live", liveStateFileName), state, 0o600); err != nil {
+		return err
+	}
+	return writeAtomicJSON(filepath.Join(caseDir, "meta.json"), liveMetaFromState(state), 0o644)
+}
+
+func removeLiveDiagnostics(caseDir string) error {
+	path := filepath.Join(caseDir, importDiagnosticReportName)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return ErrLiveStateCorrupt
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return syncLiveImportDirectory(caseDir)
+}
+
+func materializeLiveDiagnostics(caseDir string, batches []storage.LiveBatch) error {
+	type orderedBatch struct {
+		revision int64
+		batch    storage.LiveBatch
+	}
+	ordered := make([]orderedBatch, 0, len(batches))
+	for _, batch := range batches {
+		var metadata liveBatchMetadata
+		if err := json.Unmarshal(batch.Metadata, &metadata); err != nil {
+			return ErrLiveStateCorrupt
+		}
+		ordered = append(ordered, orderedBatch{revision: metadata.Revision, batch: batch})
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].revision < ordered[j].revision })
+	temp, err := os.CreateTemp(caseDir, ".import-diagnostics-*.tmp")
+	if err != nil {
+		return err
+	}
+	removeTemp := true
+	defer func() {
+		_ = temp.Close()
+		if removeTemp {
+			_ = os.Remove(temp.Name())
+		}
+	}()
+	for _, entry := range ordered {
+		for _, artifact := range entry.batch.Artifacts {
+			if filepath.Base(filepath.FromSlash(artifact.RelativePath)) != "diagnostics.jsonl" {
+				continue
+			}
+			if err := storage.CopyLiveArtifact(temp, filepath.Join(caseDir, "events"), artifact); err != nil {
+				return err
+			}
+		}
+	}
+	if err := temp.Sync(); err != nil {
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp.Name(), filepath.Join(caseDir, importDiagnosticReportName)); err != nil {
+		return err
+	}
+	removeTemp = false
+	return syncLiveImportDirectory(caseDir)
+}
+
+func liveMetaFromState(state liveProjectionState) *timeline.CaseMeta {
+	sources := make([]string, 0, len(state.Sources))
+	hostnames := make([]string, 0, len(state.Hostnames))
+	allFallback := len(state.Sources) > 0
+	anyFallback := false
+	for name, source := range state.Sources {
+		sources = append(sources, name)
+		anyFallback = anyFallback || source.Fallback
+		allFallback = allFallback && source.Fallback
+	}
+	for hostname := range state.Hostnames {
+		hostnames = append(hostnames, hostname)
+	}
+	sort.Strings(sources)
+	sort.Strings(hostnames)
+	sourceFormat := "thor_log"
+	if allFallback {
+		sourceFormat = "audit_trail"
+	} else if anyFallback {
+		sourceFormat = "mixed"
+	}
+	ingestion := timeline.CloneIngestionMeta(state.Ingestion)
+	if ingestion != nil {
+		ingestion.DataRevision = state.Revision
+		ingestion.MaterializedRecords = state.Result.SourceRecords
+	}
+	meta := &timeline.CaseMeta{
+		CaseName: state.CaseName, SourceFile: strings.Join(sources, ", "),
+		ImportTime: state.ImportTime, ToolVersion: version.Version,
+		InputLines: state.Result.InputLines, InputBytes: state.Result.InputBytes,
+		NormalizedLines: state.Result.NormalizedLines, FallbackLines: state.Result.FallbackLines,
+		ParseErrors: state.Result.ParseErrors, TimestampErrors: state.Result.TimestampErrors,
+		ImportDiagnostics: state.Result.Diagnostics, ParseErrorReport: state.Result.ParseErrorReport,
+		TimelineRows: state.Result.TimelineRows, UntimedRows: state.Result.UntimedRows,
+		SourceRecords: state.Result.SourceRecords, TimelineTimedRows: state.Result.TimelineTimedRows,
+		ObservationOnlyRows: state.Result.ObservationOnlyRows, FullyUntimedRows: state.Result.FullyUntimedRows,
+		AssessmentSourceRecords:       state.Result.AssessmentSourceRecords,
+		TimedAssessmentRecords:        state.Result.TimedAssessmentRecords,
+		DetectionBearingSourceRecords: state.Result.DetectionBearingSourceRecords,
+		ExtractedLogTimes:             state.Result.ExtractedLogTimes, LogTimezone: state.LogTimezone,
+		ObjectTypeCounts:       cloneLiveCounts(state.ObjectTypeCounts),
+		SourceObjectTypeCounts: cloneLiveCounts(state.Result.SourceObjectTypeCounts),
+		TimeBasisCounts:        cloneLiveCounts(state.Result.TimeBasisCounts),
+		RecordKindCounts:       cloneLiveCounts(state.Result.RecordKindCounts),
+		SourceFiles:            sources, SourceFormat: sourceFormat, Hostnames: hostnames,
+		Ingestion: ingestion,
+	}
+	if state.MinTs != nil {
+		value := state.MinTs.UTC()
+		meta.MinTs = &value
+	}
+	if state.MaxTs != nil {
+		value := state.MaxTs.UTC()
+		meta.MaxTs = &value
+	}
+	return meta
+}
+
+func cloneLiveCounts(input map[string]int64) map[string]int64 {
+	result := make(map[string]int64, len(input))
+	for key, value := range input {
+		result[key] = value
+	}
+	return result
+}
+
+func writeAtomicJSON(path string, value any, mode os.FileMode) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(directory, ".live-json-*.tmp")
+	if err != nil {
+		return err
+	}
+	removeTemp := true
+	defer func() {
+		_ = temp.Close()
+		if removeTemp {
+			_ = os.Remove(temp.Name())
+		}
+	}()
+	if err := temp.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp.Name(), path); err != nil {
+		return err
+	}
+	removeTemp = false
+	return syncLiveImportDirectory(directory)
+}
+
+func liveProjectionStateEqual(left, right liveProjectionState) bool {
+	left.Ingestion = nil
+	right.Ingestion = nil
+	left.Lifecycle = ""
+	right.Lifecycle = ""
+	leftJSON, _ := json.Marshal(left)
+	rightJSON, _ := json.Marshal(right)
+	return bytes.Equal(leftJSON, rightJSON)
+}

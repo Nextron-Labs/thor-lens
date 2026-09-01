@@ -44,18 +44,19 @@ type AnnotationProvenanceRecord struct {
 	RevertedAt      *time.Time           `json:"reverted_at,omitempty"`
 }
 
-// AgentAnnotationRevertResult summarizes the visible annotation changes made
-// while undoing one agent run. Shared annotations are retained until the last
-// contributing run is reverted.
+// AgentAnnotationRevertResult summarizes the agent-authored state changes made
+// while undoing one run. Shared annotations are retained until the last
+// contributing run is reverted, while assessments retain their audit rows.
 type AgentAnnotationRevertResult struct {
-	RunID              string `json:"run_id"`
-	TagsRemoved        int    `json:"tags_removed"`
-	TagsPreserved      int    `json:"tags_preserved"`
-	CommentsRemoved    int    `json:"comments_removed"`
-	BookmarksRemoved   int    `json:"bookmarks_removed"`
-	BookmarksRestored  int    `json:"bookmarks_restored"`
-	BookmarksPreserved int    `json:"bookmarks_preserved"`
-	Skipped            int    `json:"skipped"`
+	RunID               string `json:"run_id"`
+	AssessmentsReverted int    `json:"assessments_reverted"`
+	TagsRemoved         int    `json:"tags_removed"`
+	TagsPreserved       int    `json:"tags_preserved"`
+	CommentsRemoved     int    `json:"comments_removed"`
+	BookmarksRemoved    int    `json:"bookmarks_removed"`
+	BookmarksRestored   int    `json:"bookmarks_restored"`
+	BookmarksPreserved  int    `json:"bookmarks_preserved"`
+	Skipped             int    `json:"skipped"`
 }
 
 type annotationMutation struct {
@@ -307,7 +308,10 @@ func (s *AnnotationsStore) migrate() error {
 	if err != nil {
 		return err
 	}
-	return s.migrateCaseDispositions()
+	if err := s.migrateCaseDispositions(); err != nil {
+		return err
+	}
+	return s.migrateAIAssessments()
 }
 
 // migrateTagPrimaryKey allows the same tag text to coexist as a human and an
@@ -912,6 +916,16 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
 		return err
 	}
+	alreadyApplied, err := activeAgentCommentForRunTx(tx, eventID, provenance.RunID)
+	if err != nil {
+		return err
+	}
+	if alreadyApplied {
+		// Bundle application is atomic. An active comment from this run proves
+		// the complete bundle committed on an earlier delivery, so a retry is a
+		// successful no-op rather than another comment/provenance record.
+		return tx.Commit()
+	}
 
 	for _, tag := range normalizedTags {
 		result, err := tx.Exec(
@@ -1229,6 +1243,13 @@ func (s *AnnotationsStore) AddCommentWithProvenance(eventID, comment string, pro
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
 		return err
 	}
+	alreadyApplied, err := activeAgentCommentForRunTx(tx, eventID, provenance.RunID)
+	if err != nil {
+		return err
+	}
+	if alreadyApplied {
+		return tx.Commit()
+	}
 
 	result, err := tx.Exec(
 		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
@@ -1248,6 +1269,26 @@ func (s *AnnotationsStore) AddCommentWithProvenance(eventID, comment string, pro
 		return err
 	}
 	return tx.Commit()
+}
+
+func activeAgentCommentForRunTx(tx *sql.Tx, eventID, runID string) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(`
+		SELECT EXISTS(
+			SELECT 1
+			FROM annotation_provenance p
+			JOIN comments c ON c.id = p.annotation_row_id
+			WHERE p.annotation_type = 'comment'
+			  AND p.event_id = ?
+			  AND p.run_id = ?
+			  AND p.reverted_at IS NULL
+			  AND c.category = ?
+		)`, eventID, strings.TrimSpace(runID), AnnotationCategoryAgent,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check existing agent comment: %w", err)
+	}
+	return exists, nil
 }
 
 // Bookmark operations
@@ -1868,9 +1909,9 @@ func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string)
 }
 
 // RevertAgentAnnotations removes the current case annotations attributable to
-// one run while retaining the append-only provenance as an audit record. Tags
-// shared with another active run remain visible, and bookmarks fall back to
-// the latest non-reverted agent value.
+// one run and marks that run's assessments reverted while retaining audit
+// history. Tags shared with another active run remain visible, and bookmarks
+// fall back to the latest non-reverted agent value.
 func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotationRevertResult, error) {
 	runID = strings.TrimSpace(runID)
 	result := AgentAnnotationRevertResult{RunID: runID}
@@ -2105,9 +2146,23 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		}
 	}
 
+	revertedAt := time.Now().UTC().Format(time.RFC3339)
+	assessmentResult, err := tx.Exec(
+		"UPDATE ai_assessments SET reverted_at = ? WHERE run_id = ? AND reverted_at IS NULL",
+		revertedAt, runID,
+	)
+	if err != nil {
+		return result, err
+	}
+	assessmentsReverted, err := assessmentResult.RowsAffected()
+	if err != nil {
+		return result, err
+	}
+	result.AssessmentsReverted = int(assessmentsReverted)
+
 	if _, err := tx.Exec(
 		"UPDATE annotation_provenance SET reverted_at = ? WHERE run_id = ? AND reverted_at IS NULL",
-		time.Now().UTC().Format(time.RFC3339), runID,
+		revertedAt, runID,
 	); err != nil {
 		return result, err
 	}

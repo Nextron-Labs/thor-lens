@@ -1,0 +1,1220 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+)
+
+const (
+	defaultPopulationHostLimit         = 50
+	maxPopulationHostLimit             = 500
+	defaultPopulationDistributionLimit = 10
+	maxPopulationDistributionLimit     = 50
+	defaultPopulationSampleLimit       = 10
+	maxPopulationSampleLimit           = 50
+)
+
+// PopulationCountBases makes the units behind every population result
+// explicit. A source record can produce multiple timeline rows, so callers
+// must not use TimelineRows as a prevalence numerator unless that is the
+// question they actually intend to answer.
+type PopulationCountBases struct {
+	TimelineRows  string `json:"timeline_rows"`
+	SourceRecords string `json:"source_records"`
+	Hosts         string `json:"hosts"`
+	Scans         string `json:"scans"`
+}
+
+// PopulationLimits bounds result sets whose cardinality can grow with a case.
+// Values <= 0 select the defaults; values above the documented maxima are
+// clamped and the applied values are returned in PopulationAnalysis.Limits.
+type PopulationLimits struct {
+	HostSummaries         int `json:"host_summaries"`
+	HostOffset            int `json:"host_offset"`
+	DistributionValues    int `json:"distribution_values"`
+	RepresentativeSamples int `json:"representative_samples"`
+}
+
+// PopulationQuery describes one evidence condition and the population against
+// which it should be measured. Meta must be the metadata snapshot pinned to
+// the same query generation as the events view.
+type PopulationQuery struct {
+	Filter             EventsFilter
+	ExactPredicates    []PopulationExactPredicate
+	Meta               *timeline.IngestionMeta
+	Limits             PopulationLimits
+	ExpectedGeneration uint64
+}
+
+// PopulationExactPredicate adds an exact, case-insensitive characteristic to
+// a population condition. Field is either one of the normalized event columns
+// supported by populationExactColumn or an object.<key>[.<key>...] path. The
+// latter is deliberately limited to simple object keys so callers cannot
+// inject JSONPath expressions or SQL fragments.
+type PopulationExactPredicate struct {
+	Field string `json:"field"`
+	Value string `json:"value"`
+}
+
+// PopulationScanCondition is the exact effective composite-identity predicate
+// used by an EventsFilter. It intentionally reports identities rather than
+// pretending scan IDs are globally unique.
+type PopulationScanCondition struct {
+	Active         bool           `json:"active"`
+	Exclude        bool           `json:"exclude"`
+	IncludeUnknown bool           `json:"include_unknown"`
+	Included       []ScanIdentity `json:"included,omitempty"`
+	Known          []ScanIdentity `json:"known,omitempty"`
+}
+
+// PopulationCondition is a normalized, pagination-independent description of
+// the exact event predicate used for the analysis.
+type PopulationCondition struct {
+	From                  string                     `json:"from,omitempty"`
+	To                    string                     `json:"to,omitempty"`
+	MinDate               string                     `json:"min_date,omitempty"`
+	MaxDate               string                     `json:"max_date,omitempty"`
+	IncludeUntimed        bool                       `json:"include_untimed"`
+	IncludeUntimedInRange bool                       `json:"include_untimed_in_range"`
+	PartitionMonth        string                     `json:"partition_month,omitempty"`
+	ObjectTypes           []string                   `json:"object_types,omitempty"`
+	ObjectTypeMode        string                     `json:"object_type_mode,omitempty"`
+	TimeKinds             []string                   `json:"time_kinds,omitempty"`
+	TimeKindMode          string                     `json:"time_kind_mode,omitempty"`
+	TimeBases             []string                   `json:"time_bases,omitempty"`
+	TimeBasisMode         string                     `json:"time_basis_mode,omitempty"`
+	RecordKinds           []string                   `json:"record_kinds,omitempty"`
+	RecordKindMode        string                     `json:"record_kind_mode,omitempty"`
+	Search                string                     `json:"search,omitempty"`
+	EventIDs              []string                   `json:"event_ids,omitempty"`
+	MinScore              float64                    `json:"min_score,omitempty"`
+	MaxScore              *float64                   `json:"max_score,omitempty"`
+	DetectionBearing      *bool                      `json:"detection_bearing,omitempty"`
+	ExclusionPatterns     []string                   `json:"exclusion_patterns,omitempty"`
+	Hostnames             []string                   `json:"hostnames,omitempty"`
+	Scan                  *PopulationScanCondition   `json:"scan,omitempty"`
+	ExactPredicates       []PopulationExactPredicate `json:"exact_predicates,omitempty"`
+}
+
+// PopulationMatchCounts reports each numerator in its own unit.
+type PopulationMatchCounts struct {
+	TimelineRows                  int64   `json:"timeline_rows"`
+	SourceRecords                 int64   `json:"source_records"`
+	DetectionBearingSourceRecords int64   `json:"detection_bearing_source_records"`
+	AffectedHosts                 int64   `json:"affected_hosts"`
+	AffectedScans                 int64   `json:"affected_scans"`
+	MaxScore                      float64 `json:"max_score"`
+}
+
+// PopulationUnattributedCounts keeps incomplete identities visible without
+// counting them as hosts or scans.
+type PopulationUnattributedCounts struct {
+	TimelineRowsWithoutHostname      int64 `json:"timeline_rows_without_hostname"`
+	SourceRecordsWithoutHostname     int64 `json:"source_records_without_hostname"`
+	TimelineRowsWithoutScanIdentity  int64 `json:"timeline_rows_without_scan_identity"`
+	SourceRecordsWithoutScanIdentity int64 `json:"source_records_without_scan_identity"`
+}
+
+// PopulationCohort separates a reliable prevalence denominator from cohorts
+// in which matches are positive evidence but non-matches are not negative
+// evidence.
+type PopulationCohort struct {
+	Key                       string                `json:"key"`
+	ScanState                 string                `json:"scan_state"`
+	PopulationEligible        bool                  `json:"population_eligible"`
+	AbsenceIsNegativeEvidence bool                  `json:"absence_is_negative_evidence"`
+	TotalScans                int64                 `json:"total_scans"`
+	TotalHosts                int64                 `json:"total_hosts"`
+	Matches                   PopulationMatchCounts `json:"matches"`
+}
+
+// PopulationHostSummary is a compact host pivot over matching evidence.
+type PopulationHostSummary struct {
+	Hostname                      string           `json:"hostname"`
+	TimelineRows                  int64            `json:"timeline_rows"`
+	SourceRecords                 int64            `json:"source_records"`
+	DetectionBearingSourceRecords int64            `json:"detection_bearing_source_records"`
+	MatchedScans                  int64            `json:"matched_scans"`
+	PopulationEligibleScans       int64            `json:"population_eligible_scans"`
+	ScanStates                    map[string]int64 `json:"scan_states"`
+	MaxScore                      float64          `json:"max_score"`
+}
+
+// PopulationDistributionValue is always source-record based. AffectedHosts
+// uses normalized non-empty hostname values.
+type PopulationDistributionValue struct {
+	Value                         string  `json:"value"`
+	ObjectType                    string  `json:"object_type,omitempty"`
+	SourceRecords                 int64   `json:"source_records"`
+	AffectedHosts                 int64   `json:"affected_hosts"`
+	DetectionBearingSourceRecords int64   `json:"detection_bearing_source_records"`
+	MaxScore                      float64 `json:"max_score"`
+}
+
+// PopulationDistribution returns bounded dominant and rare values for one
+// dimension. Both lists use the declared CountBasis.
+type PopulationDistribution struct {
+	Dimension  string                        `json:"dimension"`
+	CountBasis string                        `json:"count_basis"`
+	Values     []PopulationDistributionValue `json:"dominant_values"`
+	RareValues []PopulationDistributionValue `json:"rare_values,omitempty"`
+}
+
+// PopulationRepresentative is one bounded sample per distinct source record.
+// TimelineRowsForSource explains how many normalized rows the record expanded
+// into under the supplied condition.
+type PopulationRepresentative struct {
+	EventID               string  `json:"event_id"`
+	ObjectID              string  `json:"object_id"`
+	Hostname              string  `json:"hostname,omitempty"`
+	ScanID                string  `json:"scan_id,omitempty"`
+	ScanState             string  `json:"scan_state"`
+	ObjectType            string  `json:"object_type"`
+	Module                string  `json:"module,omitempty"`
+	Title                 string  `json:"title"`
+	Entity                string  `json:"entity,omitempty"`
+	Score                 float64 `json:"score"`
+	DetectionBearing      bool    `json:"detection_bearing"`
+	SourceFile            string  `json:"source_file,omitempty"`
+	SourceLine            int64   `json:"source_line,omitempty"`
+	TimelineRowsForSource int64   `json:"timeline_rows_for_source"`
+}
+
+// PopulationScanSummary is a metadata-backed scan list primitive. A scan is
+// identified by the normalized (hostname, scan_id) pair.
+type PopulationScanSummary struct {
+	Hostname                      string     `json:"hostname"`
+	ScanID                        string     `json:"scan_id"`
+	Tracked                       bool       `json:"tracked"`
+	ScanState                     string     `json:"scan_state"`
+	CompletionEvidence            string     `json:"completion_evidence"`
+	Coverage                      string     `json:"coverage,omitempty"`
+	PopulationEligible            bool       `json:"population_eligible"`
+	ReceivedRecords               int64      `json:"received_records"`
+	QueryableTimelineRows         int64      `json:"queryable_timeline_rows"`
+	QueryableSourceRecords        int64      `json:"queryable_source_records"`
+	DetectionBearingSourceRecords int64      `json:"detection_bearing_source_records"`
+	MaxScore                      float64    `json:"max_score"`
+	FirstReceivedAt               *time.Time `json:"first_received_at,omitempty"`
+	LastReceivedAt                *time.Time `json:"last_received_at,omitempty"`
+	FinishObservedAt              *time.Time `json:"finish_observed_at,omitempty"`
+}
+
+// PopulationScanList unions receiver metadata with composite scan identities
+// found only in queryable evidence. Event-only scans remain unknown and
+// ineligible rather than being silently treated as complete.
+type PopulationScanList struct {
+	DataVersion  uint64                       `json:"data_version"`
+	CountBases   PopulationCountBases         `json:"count_bases"`
+	Scans        []PopulationScanSummary      `json:"scans"`
+	Unattributed PopulationUnattributedCounts `json:"unattributed"`
+	Warnings     []string                     `json:"warnings"`
+}
+
+// PopulationScope describes the metadata-backed denominator after host and
+// scan-state scoping.
+type PopulationScope struct {
+	TrackedScans        int64  `json:"tracked_scans"`
+	TrackedHosts        int64  `json:"tracked_hosts"`
+	HostRestricted      bool   `json:"host_restricted"`
+	ScanStateRestricted bool   `json:"scan_state_restricted"`
+	Denominator         string `json:"denominator"`
+}
+
+// PopulationAnalysis is the complete server-side answer for one condition.
+type PopulationAnalysis struct {
+	DataVersion           uint64                       `json:"data_version"`
+	Condition             PopulationCondition          `json:"condition"`
+	CountBases            PopulationCountBases         `json:"count_bases"`
+	Limits                PopulationLimits             `json:"limits"`
+	Scope                 PopulationScope              `json:"scope"`
+	Matches               PopulationMatchCounts        `json:"matches"`
+	Unattributed          PopulationUnattributedCounts `json:"unattributed"`
+	Cohorts               []PopulationCohort           `json:"cohorts"`
+	Hosts                 []PopulationHostSummary      `json:"hosts"`
+	HostsTotal            int64                        `json:"hosts_total"`
+	HostsOffset           int                          `json:"hosts_offset"`
+	HostsHasMore          bool                         `json:"hosts_has_more"`
+	HostsTruncated        bool                         `json:"hosts_truncated"`
+	Distributions         []PopulationDistribution     `json:"distributions"`
+	RepresentativeSamples []PopulationRepresentative   `json:"representative_samples"`
+	Warnings              []string                     `json:"warnings"`
+}
+
+// ErrPopulationLeaseRequired indicates that a request-pinned method received
+// no lease or a lease owned by a different DuckDB engine.
+var ErrPopulationLeaseRequired = errors.New("population analysis requires an active query generation lease")
+
+// AnalyzePopulationContext pins all SQL statements and metadata-derived
+// denominators to one query generation.
+func (e *DuckDBEngine) AnalyzePopulationContext(ctx context.Context, query PopulationQuery) (*PopulationAnalysis, error) {
+	lease, err := e.AcquireQueryGeneration(query.ExpectedGeneration)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+	return e.AnalyzePopulationWithLeaseContext(ctx, lease, query)
+}
+
+// AnalyzePopulationWithLeaseContext is for API/MCP handlers that already pin
+// the whole request. The lease must belong to this engine and remain active for
+// the duration of the call.
+func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, lease *QueryGenerationLease, query PopulationQuery) (*PopulationAnalysis, error) {
+	if lease == nil || lease.gate != &e.gate {
+		return nil, ErrPopulationLeaseRequired
+	}
+	if query.ExpectedGeneration != 0 && query.ExpectedGeneration != lease.Generation() {
+		return nil, fmt.Errorf("%w: requested %d, leased %d", ErrQueryGenerationChanged, query.ExpectedGeneration, lease.Generation())
+	}
+
+	limits := normalizePopulationLimits(query.Limits)
+	result := &PopulationAnalysis{
+		DataVersion: lease.Generation(),
+		Condition:   normalizedPopulationCondition(query.Filter),
+		CountBases:  populationCountBases(),
+		Limits:      limits,
+		Scope: PopulationScope{
+			HostRestricted:      query.Filter.Hostname != "" || len(query.Filter.Hostnames) > 0,
+			ScanStateRestricted: query.Filter.Scan != nil && query.Filter.Scan.Active,
+			Denominator:         "completed, population-eligible scans in the effective host/scan scope",
+		},
+		Warnings: []string{
+			"Receiving and partial scans are observed-so-far populations. Absence of a match in those scans is not negative evidence.",
+			"Timeline-row and source-record counts are different units and must not be used interchangeably.",
+		},
+	}
+	if liveProjectionHasMaterializationGap(query.Meta) {
+		result.Warnings = append(result.Warnings,
+			"The live receiver has committed more source records than are currently queryable. Completed scans are temporarily population-ineligible until materialization catches up; non-matches are not negative evidence.")
+	}
+	normalizedPredicates, err := normalizePopulationExactPredicates(query.ExactPredicates)
+	if err != nil {
+		return nil, err
+	}
+	result.Condition.ExactPredicates = normalizedPredicates
+
+	cte, args, argNum := populationFilteredCTE(query.Filter, normalizedPredicates)
+	if err := e.loadPopulationTotals(ctx, cte, args, &result.Matches, &result.Unattributed); err != nil {
+		return nil, err
+	}
+
+	scans := ListPopulationScans(query.Meta)
+	scans = filterPopulationScans(scans, query.Filter)
+	result.Scope.TrackedScans = int64(len(scans))
+	trackedHosts := make(map[string]struct{})
+	for _, scan := range scans {
+		trackedHosts[strings.ToLower(strings.TrimSpace(scan.Hostname))] = struct{}{}
+	}
+	result.Scope.TrackedHosts = int64(len(trackedHosts))
+	if len(scans) == 0 {
+		result.Warnings = append(result.Warnings, "No reliable scan population metadata is available in this scope; matching evidence remains queryable, but prevalence has no completed eligible denominator.")
+	}
+
+	matchedScans, err := e.loadPopulationScanMatches(ctx, cte, args)
+	if err != nil {
+		return nil, err
+	}
+	result.Cohorts = buildPopulationCohorts(scans, matchedScans)
+
+	hosts, hasMore, err := e.loadPopulationHosts(ctx, cte, args, argNum, limits.HostSummaries, limits.HostOffset, scans, matchedScans)
+	if err != nil {
+		return nil, err
+	}
+	result.Hosts = hosts
+	result.HostsTotal = result.Matches.AffectedHosts
+	result.HostsOffset = limits.HostOffset
+	result.HostsHasMore = hasMore
+	result.HostsTruncated = limits.HostOffset > 0 || hasMore
+
+	distributions, err := e.loadPopulationDistributions(ctx, cte, args, argNum, limits.DistributionValues)
+	if err != nil {
+		return nil, err
+	}
+	result.Distributions = distributions
+
+	samples, err := e.loadPopulationSamples(ctx, cte, args, argNum, limits.RepresentativeSamples, NewScanStateResolver(query.Meta))
+	if err != nil {
+		return nil, err
+	}
+	result.RepresentativeSamples = samples
+	return result, nil
+}
+
+func populationCountBases() PopulationCountBases {
+	return PopulationCountBases{
+		TimelineRows:  "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
+		SourceRecords: "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
+		Hosts:         "distinct non-empty hostnames after trim and case normalization",
+		Scans:         "distinct composite (normalized hostname, scan_id) identities; scan_id alone is never treated as unique",
+	}
+}
+
+// ListPopulationScansContext returns metadata-backed and event-only scans from
+// one pinned generation.
+func (e *DuckDBEngine) ListPopulationScansContext(ctx context.Context, meta *timeline.IngestionMeta, expectedGeneration uint64) (*PopulationScanList, error) {
+	lease, err := e.AcquireQueryGeneration(expectedGeneration)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+	return e.ListPopulationScansWithLeaseContext(ctx, lease, meta)
+}
+
+// ListPopulationScansWithLeaseContext is the request-pinned form used by API
+// and MCP handlers. The lease must belong to this DuckDB engine.
+func (e *DuckDBEngine) ListPopulationScansWithLeaseContext(ctx context.Context, lease *QueryGenerationLease, meta *timeline.IngestionMeta) (*PopulationScanList, error) {
+	if lease == nil || lease.gate != &e.gate {
+		return nil, ErrPopulationLeaseRequired
+	}
+	result := &PopulationScanList{
+		DataVersion: lease.Generation(), CountBases: populationCountBases(),
+		Warnings: []string{"Event-only scan identities have unknown lifecycle and are excluded from prevalence denominators until reliable scan metadata is available."},
+	}
+	if liveProjectionHasMaterializationGap(meta) {
+		result.Warnings = append(result.Warnings,
+			"The live receiver has committed more source records than are currently queryable. Completed scans are temporarily population-ineligible until materialization catches up.")
+	}
+	cte, args, _ := populationFilteredCTE(EventsFilter{IncludeUntimed: true}, nil)
+	var totals PopulationMatchCounts
+	if err := e.loadPopulationTotals(ctx, cte, args, &totals, &result.Unattributed); err != nil {
+		return nil, err
+	}
+	matches, err := e.loadPopulationScanMatches(ctx, cte, args)
+	if err != nil {
+		return nil, err
+	}
+	result.Scans = ListPopulationScans(meta)
+	byIdentity := make(map[string]int, len(result.Scans))
+	for index, scan := range result.Scans {
+		byIdentity[scanIdentityKey(scan.Hostname, scan.ScanID)] = index
+	}
+	for _, match := range matches {
+		if match.hostnameKey == "" || match.scanID == "" {
+			continue
+		}
+		key := scanIdentityKey(match.hostnameKey, match.scanID)
+		if index, ok := byIdentity[key]; ok {
+			result.Scans[index].QueryableTimelineRows = match.counts.TimelineRows
+			result.Scans[index].QueryableSourceRecords = match.counts.SourceRecords
+			result.Scans[index].DetectionBearingSourceRecords = match.counts.DetectionBearingSourceRecords
+			result.Scans[index].MaxScore = match.counts.MaxScore
+			continue
+		}
+		byIdentity[key] = len(result.Scans)
+		result.Scans = append(result.Scans, PopulationScanSummary{
+			Hostname: match.hostname, ScanID: match.scanID, ScanState: string(ScanStateUnknown),
+			CompletionEvidence: "", PopulationEligible: false,
+			QueryableTimelineRows: match.counts.TimelineRows, QueryableSourceRecords: match.counts.SourceRecords,
+			DetectionBearingSourceRecords: match.counts.DetectionBearingSourceRecords, MaxScore: match.counts.MaxScore,
+		})
+	}
+	sort.Slice(result.Scans, func(i, j int) bool {
+		left, right := strings.ToLower(strings.TrimSpace(result.Scans[i].Hostname)), strings.ToLower(strings.TrimSpace(result.Scans[j].Hostname))
+		if left != right {
+			return left < right
+		}
+		return result.Scans[i].ScanID < result.Scans[j].ScanID
+	})
+	return result, nil
+}
+
+func normalizePopulationLimits(limits PopulationLimits) PopulationLimits {
+	limits.HostSummaries = boundedPopulationLimit(limits.HostSummaries, defaultPopulationHostLimit, maxPopulationHostLimit)
+	if limits.HostOffset < 0 {
+		limits.HostOffset = 0
+	}
+	limits.DistributionValues = boundedPopulationLimit(limits.DistributionValues, defaultPopulationDistributionLimit, maxPopulationDistributionLimit)
+	limits.RepresentativeSamples = boundedPopulationLimit(limits.RepresentativeSamples, defaultPopulationSampleLimit, maxPopulationSampleLimit)
+	return limits
+}
+
+func boundedPopulationLimit(value, fallback, maximum int) int {
+	if value <= 0 {
+		return fallback
+	}
+	if value > maximum {
+		return maximum
+	}
+	return value
+}
+
+func normalizedPopulationCondition(filter EventsFilter) PopulationCondition {
+	condition := PopulationCondition{
+		From: filter.From, To: filter.To, MinDate: filter.MinDate, MaxDate: filter.MaxDate,
+		IncludeUntimed: filter.IncludeUntimed, IncludeUntimedInRange: filter.IncludeUntimedInRange,
+		PartitionMonth: filter.PartitionMonth,
+		ObjectTypeMode: normalizedPopulationMode(filter.ObjectTypeMode),
+		TimeKindMode:   normalizedPopulationMode(filter.TimeKindMode),
+		TimeBasisMode:  normalizedPopulationMode(filter.TimeBasisMode),
+		RecordKindMode: normalizedPopulationMode(filter.RecordKindMode),
+		Search:         filter.Search, MinScore: filter.MinScore,
+		MaxScore: cloneFloatPointer(filter.MaxScore), DetectionBearing: cloneBoolPointer(filter.DetectionBearing),
+	}
+	if filter.ObjectType != "" {
+		condition.ObjectTypes = []string{strings.ToLower(strings.TrimSpace(filter.ObjectType))}
+		condition.ObjectTypeMode = "include"
+	} else {
+		condition.ObjectTypes = normalizedLowerStrings(filter.ObjectTypes)
+	}
+	condition.TimeKinds = normalizedPopulationAliasStrings(filter.TimeKinds)
+	condition.TimeBases = normalizedPopulationAliasStrings(filter.TimeBases)
+	condition.RecordKinds = normalizedPopulationAliasStrings(filter.RecordKinds)
+	condition.EventIDs = append([]string(nil), filter.EventIDs...)
+	condition.ExclusionPatterns = append([]string(nil), filter.ExclusionPatterns...)
+	if filter.Hostname != "" {
+		condition.Hostnames = []string{storedHostnameFilterValue(filter.Hostname)}
+	} else {
+		condition.Hostnames = normalizedPopulationAliasStrings(filter.Hostnames)
+	}
+	if filter.Scan != nil {
+		condition.Scan = &PopulationScanCondition{
+			Active: filter.Scan.Active, Exclude: filter.Scan.Exclude, IncludeUnknown: filter.Scan.IncludeUnknown,
+			Included: sortedScanIdentities(filter.Scan.Included), Known: sortedScanIdentities(filter.Scan.Known),
+		}
+	}
+	return condition
+}
+
+func cloneFloatPointer(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
+}
+
+func cloneBoolPointer(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
+}
+
+func normalizedLowerStrings(values []string) []string {
+	result := make([]string, len(values))
+	for index, value := range values {
+		result[index] = strings.ToLower(strings.TrimSpace(value))
+	}
+	return result
+}
+
+func normalizedPopulationMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), "exclude") {
+		return "exclude"
+	}
+	return "include"
+}
+
+func normalizedPopulationAliasStrings(values []string) []string {
+	result := append([]string(nil), values...)
+	for index, value := range result {
+		if value == "(empty)" || value == "(unknown)" {
+			result[index] = ""
+		}
+	}
+	return result
+}
+
+func sortedScanIdentities(values []ScanIdentity) []ScanIdentity {
+	result := append([]ScanIdentity(nil), values...)
+	for index := range result {
+		result[index].Hostname = strings.ToLower(strings.TrimSpace(result[index].Hostname))
+		result[index].ScanID = strings.TrimSpace(result[index].ScanID)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Hostname != result[j].Hostname {
+			return result[i].Hostname < result[j].Hostname
+		}
+		return result[i].ScanID < result[j].ScanID
+	})
+	return result
+}
+
+const populationSourceRecordKeyExpression = `(CASE
+	WHEN TRIM(COALESCE(source_file, '')) <> '' AND COALESCE(source_line, 0) > 0 THEN
+		CONCAT(
+			'p:', LENGTH(source_file), ':', source_file, ':', CAST(source_line AS VARCHAR),
+			':', LENGTH(COALESCE(hostname, '')), ':', COALESCE(hostname, ''),
+			':', LENGTH(COALESCE(scan_id, '')), ':', COALESCE(scan_id, ''),
+			':', MD5(COALESCE(raw_record, ''))
+		)
+	ELSE CONCAT(
+		'l:', LENGTH(COALESCE(hostname, '')), ':', COALESCE(hostname, ''),
+		':', LENGTH(COALESCE(scan_id, '')), ':', COALESCE(scan_id, ''),
+		':', LENGTH(COALESCE(object_id, '')), ':', COALESCE(object_id, ''),
+		':', MD5(COALESCE(raw_record, ''))
+	)
+END)`
+
+func populationFilteredCTE(filter EventsFilter, exactPredicates []PopulationExactPredicate) (string, []interface{}, int) {
+	query := `SELECT events.*,
+		LOWER(TRIM(COALESCE(hostname, ''))) AS population_hostname_key,
+		TRIM(COALESCE(scan_id, '')) AS population_scan_key,
+		` + populationSourceRecordKeyExpression + ` AS population_source_record_key,
+		` + detectionBearingPredicate + ` AS population_detection_bearing
+		FROM events WHERE 1=1`
+	args := []interface{}{}
+	argNum := 1
+	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, filter.MinDate, filter.MaxDate, filter.IncludeUntimed)
+	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, filter.From, filter.To, filter.IncludeUntimedInRange)
+	if filter.PartitionMonth != "" {
+		query += fmt.Sprintf(" AND event_month = CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE)", argNum)
+		args = append(args, filter.PartitionMonth)
+		argNum++
+	}
+	// Population host identity is explicitly case-insensitive and trimmed. The
+	// ordinary event filter preserves stored display values, so apply every
+	// non-host dimension through it and add the normalized host predicate here.
+	nonHostFilter := filter
+	nonHostFilter.Hostname = ""
+	nonHostFilter.Hostnames = nil
+	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, nonHostFilter)
+	query, args, argNum = appendPopulationHostnameFilter(query, args, argNum, filter)
+	query, args, argNum = appendPopulationExactPredicates(query, args, argNum, exactPredicates)
+	cte := `WITH filtered_rows AS (` + query + `),
+		source_records AS (
+			SELECT * EXCLUDE (population_source_rank)
+			FROM (
+				SELECT filtered_rows.*,
+					COUNT(*) OVER (PARTITION BY population_source_record_key) AS population_timeline_rows_for_source,
+					ROW_NUMBER() OVER (
+						PARTITION BY population_source_record_key
+						ORDER BY score DESC, event_id
+					) AS population_source_rank
+				FROM filtered_rows
+			)
+			WHERE population_source_rank = 1
+		)`
+	return cte, args, argNum
+}
+
+func appendPopulationHostnameFilter(query string, args []interface{}, argNum int, filter EventsFilter) (string, []interface{}, int) {
+	expression := "LOWER(TRIM(COALESCE(hostname, '')))"
+	if filter.Hostname != "" {
+		query += fmt.Sprintf(" AND %s = $%d", expression, argNum)
+		args = append(args, strings.ToLower(strings.TrimSpace(storedHostnameFilterValue(filter.Hostname))))
+		return query, args, argNum + 1
+	}
+	if len(filter.Hostnames) == 0 {
+		return query, args, argNum
+	}
+	values := make([]string, 0, len(filter.Hostnames))
+	for _, hostname := range filter.Hostnames {
+		values = append(values, strings.ToLower(strings.TrimSpace(storedHostnameFilterValue(hostname))))
+	}
+	return appendListFilter(query, args, argNum, expression, values, "include", false)
+}
+
+var populationObjectPathPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3}$`)
+
+func normalizePopulationExactPredicates(values []PopulationExactPredicate) ([]PopulationExactPredicate, error) {
+	result := make([]PopulationExactPredicate, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, predicate := range values {
+		rawField := strings.TrimSpace(predicate.Field)
+		lowerField := strings.ToLower(rawField)
+		field := lowerField
+		value := strings.TrimSpace(predicate.Value)
+		if field == "" || value == "" {
+			return nil, errors.New("population exact predicates require non-empty field and value")
+		}
+		if _, ok := populationExactColumn(field); !ok {
+			if !strings.HasPrefix(lowerField, "object.") {
+				return nil, fmt.Errorf("unsupported population exact field %q", predicate.Field)
+			}
+			// JSON object keys are case-sensitive. Normalize only the public
+			// namespace prefix and retain the caller's suffix verbatim.
+			suffix := rawField[len("object."):]
+			if !populationObjectPathPattern.MatchString(suffix) {
+				return nil, fmt.Errorf("unsupported population exact field %q", predicate.Field)
+			}
+			field = "object." + suffix
+		}
+		key := field + "\x00" + strings.ToLower(value)
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
+		result = append(result, PopulationExactPredicate{Field: field, Value: value})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Field != result[j].Field {
+			return result[i].Field < result[j].Field
+		}
+		return strings.ToLower(result[i].Value) < strings.ToLower(result[j].Value)
+	})
+	return result, nil
+}
+
+func populationExactColumn(field string) (string, bool) {
+	switch field {
+	case "object_type", "title", "entity", "module", "level", "record_kind", "object_id":
+		return field, true
+	default:
+		return "", false
+	}
+}
+
+func appendPopulationExactPredicates(query string, args []interface{}, argNum int, predicates []PopulationExactPredicate) (string, []interface{}, int) {
+	for _, predicate := range predicates {
+		if column, ok := populationExactColumn(predicate.Field); ok {
+			query += fmt.Sprintf(" AND LOWER(TRIM(COALESCE(%s, ''))) = LOWER(TRIM($%d))", column, argNum)
+			args = append(args, predicate.Value)
+			argNum++
+			continue
+		}
+		path := "$." + strings.TrimPrefix(predicate.Field, "object.")
+		safeObject := "CASE WHEN json_valid(COALESCE(raw_object, '')) THEN raw_object ELSE '{}' END"
+		query += fmt.Sprintf(` AND json_type(json_extract(%s, $%d)) NOT IN ('ARRAY', 'OBJECT')
+			AND LOWER(TRIM(COALESCE(json_extract_string(%s, $%d), ''))) = LOWER(TRIM($%d))`, safeObject, argNum, safeObject, argNum, argNum+1)
+		args = append(args, path, predicate.Value)
+		argNum += 2
+	}
+	return query, args, argNum
+}
+
+func (e *DuckDBEngine) loadPopulationTotals(ctx context.Context, cte string, args []interface{}, matches *PopulationMatchCounts, unattributed *PopulationUnattributedCounts) error {
+	query := cte + `
+		SELECT
+			COUNT(*),
+			COUNT(DISTINCT population_source_record_key),
+			COUNT(DISTINCT population_source_record_key) FILTER (WHERE population_detection_bearing),
+			COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END),
+			COUNT(DISTINCT CASE WHEN population_hostname_key <> '' AND population_scan_key <> '' THEN CONCAT(population_hostname_key, CHR(0), population_scan_key) END),
+			COALESCE(MAX(score), 0),
+			COUNT(*) FILTER (WHERE population_hostname_key = ''),
+			COUNT(DISTINCT CASE WHEN population_hostname_key = '' THEN population_source_record_key END),
+			COUNT(*) FILTER (WHERE population_hostname_key = '' OR population_scan_key = ''),
+			COUNT(DISTINCT CASE WHEN population_hostname_key = '' OR population_scan_key = '' THEN population_source_record_key END)
+		FROM filtered_rows`
+	return e.db.QueryRowContext(ctx, query, args...).Scan(
+		&matches.TimelineRows, &matches.SourceRecords, &matches.DetectionBearingSourceRecords,
+		&matches.AffectedHosts, &matches.AffectedScans, &matches.MaxScore,
+		&unattributed.TimelineRowsWithoutHostname, &unattributed.SourceRecordsWithoutHostname,
+		&unattributed.TimelineRowsWithoutScanIdentity, &unattributed.SourceRecordsWithoutScanIdentity,
+	)
+}
+
+type populationScanMatch struct {
+	hostnameKey string
+	hostname    string
+	scanID      string
+	counts      PopulationMatchCounts
+}
+
+func (e *DuckDBEngine) loadPopulationScanMatches(ctx context.Context, cte string, args []interface{}) ([]populationScanMatch, error) {
+	query := cte + `
+		SELECT population_hostname_key, MIN(hostname), population_scan_key,
+			COUNT(*), COUNT(DISTINCT population_source_record_key),
+			COUNT(DISTINCT population_source_record_key) FILTER (WHERE population_detection_bearing),
+			COALESCE(MAX(score), 0)
+		FROM filtered_rows
+		GROUP BY population_hostname_key, population_scan_key
+		ORDER BY population_hostname_key, population_scan_key`
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []populationScanMatch
+	for rows.Next() {
+		var match populationScanMatch
+		if err := rows.Scan(&match.hostnameKey, &match.hostname, &match.scanID,
+			&match.counts.TimelineRows, &match.counts.SourceRecords,
+			&match.counts.DetectionBearingSourceRecords, &match.counts.MaxScore); err != nil {
+			return nil, err
+		}
+		if match.hostnameKey != "" {
+			match.counts.AffectedHosts = 1
+		}
+		if match.hostnameKey != "" && match.scanID != "" {
+			match.counts.AffectedScans = 1
+		}
+		result = append(result, match)
+	}
+	return result, rows.Err()
+}
+
+const (
+	populationCohortCompletedEligible   = "completed_eligible"
+	populationCohortCompletedIneligible = "completed_ineligible"
+	populationCohortReceiving           = "receiving_observed_so_far"
+	populationCohortPartial             = "partial_observed_so_far"
+	populationCohortUnknown             = "unknown_scan_evidence"
+)
+
+func buildPopulationCohorts(scans []PopulationScanSummary, matches []populationScanMatch) []PopulationCohort {
+	cohorts := map[string]*PopulationCohort{
+		populationCohortCompletedEligible:   {Key: populationCohortCompletedEligible, ScanState: string(ScanStateComplete), PopulationEligible: true, AbsenceIsNegativeEvidence: true},
+		populationCohortCompletedIneligible: {Key: populationCohortCompletedIneligible, ScanState: string(ScanStateComplete)},
+		populationCohortReceiving:           {Key: populationCohortReceiving, ScanState: string(ScanStateReceiving)},
+		populationCohortPartial:             {Key: populationCohortPartial, ScanState: string(ScanStatePartial)},
+		populationCohortUnknown:             {Key: populationCohortUnknown, ScanState: string(ScanStateUnknown)},
+	}
+	catalog := make(map[string]PopulationScanSummary, len(scans))
+	totalHosts := make(map[string]map[string]struct{}, len(cohorts))
+	matchingHosts := make(map[string]map[string]struct{}, len(cohorts))
+	for key := range cohorts {
+		totalHosts[key] = make(map[string]struct{})
+		matchingHosts[key] = make(map[string]struct{})
+	}
+	for _, scan := range scans {
+		key := scanIdentityKey(scan.Hostname, scan.ScanID)
+		catalog[key] = scan
+		cohortKey := populationCohortForScan(scan)
+		cohorts[cohortKey].TotalScans++
+		totalHosts[cohortKey][strings.ToLower(strings.TrimSpace(scan.Hostname))] = struct{}{}
+	}
+	for _, match := range matches {
+		cohortKey := populationCohortUnknown
+		if scan, ok := catalog[scanIdentityKey(match.hostnameKey, match.scanID)]; ok {
+			cohortKey = populationCohortForScan(scan)
+		}
+		cohort := cohorts[cohortKey]
+		addPopulationMatchCounts(&cohort.Matches, match.counts)
+		if match.hostnameKey != "" {
+			matchingHosts[cohortKey][match.hostnameKey] = struct{}{}
+		}
+	}
+	order := []string{populationCohortCompletedEligible, populationCohortCompletedIneligible, populationCohortReceiving, populationCohortPartial, populationCohortUnknown}
+	result := make([]PopulationCohort, 0, len(order))
+	for _, key := range order {
+		cohort := cohorts[key]
+		cohort.TotalHosts = int64(len(totalHosts[key]))
+		cohort.Matches.AffectedHosts = int64(len(matchingHosts[key]))
+		result = append(result, *cohort)
+	}
+	return result
+}
+
+func populationCohortForScan(scan PopulationScanSummary) string {
+	switch ScanState(scan.ScanState) {
+	case ScanStateComplete:
+		if scan.PopulationEligible {
+			return populationCohortCompletedEligible
+		}
+		return populationCohortCompletedIneligible
+	case ScanStateReceiving:
+		return populationCohortReceiving
+	case ScanStatePartial:
+		return populationCohortPartial
+	default:
+		return populationCohortUnknown
+	}
+}
+
+func addPopulationMatchCounts(target *PopulationMatchCounts, value PopulationMatchCounts) {
+	target.TimelineRows += value.TimelineRows
+	target.SourceRecords += value.SourceRecords
+	target.DetectionBearingSourceRecords += value.DetectionBearingSourceRecords
+	target.AffectedScans += value.AffectedScans
+	if value.MaxScore > target.MaxScore {
+		target.MaxScore = value.MaxScore
+	}
+}
+
+func (e *DuckDBEngine) loadPopulationHosts(ctx context.Context, cte string, args []interface{}, argNum, limit, offset int, scans []PopulationScanSummary, matches []populationScanMatch) ([]PopulationHostSummary, bool, error) {
+	query := cte + fmt.Sprintf(`
+		SELECT population_hostname_key, MIN(hostname), COUNT(*),
+			COUNT(DISTINCT population_source_record_key),
+			COUNT(DISTINCT population_source_record_key) FILTER (WHERE population_detection_bearing),
+			COUNT(DISTINCT CASE WHEN population_scan_key <> '' THEN population_scan_key END),
+			COALESCE(MAX(score), 0)
+		FROM filtered_rows
+		WHERE population_hostname_key <> ''
+		GROUP BY population_hostname_key
+		ORDER BY MAX(score) DESC, COUNT(DISTINCT population_source_record_key) DESC, population_hostname_key
+		LIMIT $%d OFFSET $%d`, argNum, argNum+1)
+	queryArgs := append(append([]interface{}{}, args...), limit+1, offset)
+	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	type hostResult struct {
+		key     string
+		summary PopulationHostSummary
+	}
+	var raw []hostResult
+	for rows.Next() {
+		var item hostResult
+		item.summary.ScanStates = make(map[string]int64)
+		if err := rows.Scan(&item.key, &item.summary.Hostname, &item.summary.TimelineRows,
+			&item.summary.SourceRecords, &item.summary.DetectionBearingSourceRecords,
+			&item.summary.MatchedScans, &item.summary.MaxScore); err != nil {
+			return nil, false, err
+		}
+		raw = append(raw, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(raw) > limit
+	if hasMore {
+		raw = raw[:limit]
+	}
+
+	catalog := make(map[string]PopulationScanSummary, len(scans))
+	for _, scan := range scans {
+		catalog[scanIdentityKey(scan.Hostname, scan.ScanID)] = scan
+	}
+	byHost := make(map[string]*PopulationHostSummary, len(raw))
+	result := make([]PopulationHostSummary, len(raw))
+	for index := range raw {
+		result[index] = raw[index].summary
+		byHost[raw[index].key] = &result[index]
+	}
+	seen := make(map[string]struct{})
+	for _, match := range matches {
+		host := byHost[match.hostnameKey]
+		if host == nil || match.scanID == "" {
+			continue
+		}
+		identityKey := scanIdentityKey(match.hostnameKey, match.scanID)
+		if _, duplicate := seen[identityKey]; duplicate {
+			continue
+		}
+		seen[identityKey] = struct{}{}
+		if scan, ok := catalog[identityKey]; ok {
+			host.ScanStates[scan.ScanState]++
+			if scan.PopulationEligible && scan.ScanState == string(ScanStateComplete) {
+				host.PopulationEligibleScans++
+			}
+		} else {
+			host.ScanStates[string(ScanStateUnknown)]++
+		}
+	}
+	return result, hasMore, nil
+}
+
+func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistribution, error) {
+	result := make([]PopulationDistribution, 0, 9)
+	for _, dimension := range []struct{ name, expression string }{
+		{"object_type", "COALESCE(NULLIF(TRIM(object_type), ''), '(unknown)')"},
+		{"module", "COALESCE(NULLIF(TRIM(module), ''), '(unknown)')"},
+		{"entity", "NULLIF(TRIM(entity), '')"},
+		{"title", "NULLIF(TRIM(title), '')"},
+	} {
+		values, err := e.loadSimplePopulationDistribution(ctx, cte, args, argNum, limit, dimension.expression, false)
+		if err != nil {
+			return nil, err
+		}
+		rare, err := e.loadSimplePopulationDistribution(ctx, cte, args, argNum, limit*2, dimension.expression, true)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, PopulationDistribution{
+			Dimension: dimension.name, CountBasis: "source_records", Values: values,
+			RareValues: nonOverlappingPopulationValues(values, rare, limit),
+		})
+	}
+
+	scoreValues, err := e.loadScoreBandPopulationDistribution(ctx, cte, args, argNum, limit)
+	if err != nil {
+		return nil, err
+	}
+	result = append(result, PopulationDistribution{Dimension: "score_band", CountBasis: "source_records", Values: scoreValues})
+
+	artifacts, err := e.loadArtifactPopulationDistributions(ctx, cte, args, argNum, limit)
+	if err != nil {
+		return nil, err
+	}
+	result = append(result, artifacts...)
+	return result, nil
+}
+
+func (e *DuckDBEngine) loadSimplePopulationDistribution(ctx context.Context, cte string, args []interface{}, argNum, limit int, expression string, rare bool) ([]PopulationDistributionValue, error) {
+	order := "COUNT(*) DESC, COALESCE(MAX(score), 0) DESC, value"
+	if rare {
+		order = "COUNT(*) ASC, COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END) ASC, COALESCE(MAX(score), 0) DESC, value"
+	}
+	query := cte + fmt.Sprintf(`
+		SELECT %s AS value, COUNT(*),
+			COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END),
+			COUNT(*) FILTER (WHERE population_detection_bearing), COALESCE(MAX(score), 0)
+		FROM source_records
+		WHERE %s IS NOT NULL
+		GROUP BY value
+		ORDER BY %s
+		LIMIT $%d`, expression, expression, order, argNum)
+	queryArgs := append(append([]interface{}{}, args...), limit)
+	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []PopulationDistributionValue
+	for rows.Next() {
+		var value PopulationDistributionValue
+		if err := rows.Scan(&value.Value, &value.SourceRecords, &value.AffectedHosts,
+			&value.DetectionBearingSourceRecords, &value.MaxScore); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
+}
+
+func nonOverlappingPopulationValues(dominant, rare []PopulationDistributionValue, limit int) []PopulationDistributionValue {
+	seen := make(map[string]struct{}, len(dominant))
+	for _, value := range dominant {
+		seen[value.ObjectType+"\x00"+value.Value] = struct{}{}
+	}
+	result := make([]PopulationDistributionValue, 0, limit)
+	for _, value := range rare {
+		if _, duplicate := seen[value.ObjectType+"\x00"+value.Value]; duplicate {
+			continue
+		}
+		result = append(result, value)
+		if len(result) == limit {
+			break
+		}
+	}
+	return result
+}
+
+func (e *DuckDBEngine) loadScoreBandPopulationDistribution(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistributionValue, error) {
+	band := `CASE
+		WHEN COALESCE(score, 0) <= 0 THEN 'unscored'
+		WHEN score < 20 THEN '01-19'
+		WHEN score < 40 THEN '20-39'
+		WHEN score < 60 THEN '40-59'
+		WHEN score < 80 THEN '60-79'
+		WHEN score <= 100 THEN '80-100'
+		ELSE 'over-100' END`
+	ordinal := `CASE value WHEN 'unscored' THEN 0 WHEN '01-19' THEN 1 WHEN '20-39' THEN 2 WHEN '40-59' THEN 3 WHEN '60-79' THEN 4 WHEN '80-100' THEN 5 ELSE 6 END`
+	query := cte + `
+		SELECT ` + band + ` AS value, COUNT(*),
+			COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END),
+			COUNT(*) FILTER (WHERE population_detection_bearing), COALESCE(MAX(score), 0)
+		FROM source_records GROUP BY value ORDER BY ` + ordinal + fmt.Sprintf(" LIMIT $%d", argNum)
+	queryArgs := append(append([]interface{}{}, args...), limit)
+	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []PopulationDistributionValue
+	for rows.Next() {
+		var value PopulationDistributionValue
+		if err := rows.Scan(&value.Value, &value.SourceRecords, &value.AffectedHosts,
+			&value.DetectionBearingSourceRecords, &value.MaxScore); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
+}
+
+func (e *DuckDBEngine) loadArtifactPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistribution, error) {
+	validJSON := "json_valid(raw_object)"
+	pathExpr := `CASE WHEN ` + validJSON + ` THEN COALESCE(
+		NULLIF(TRIM(json_extract_string(raw_object, '$.path')), ''),
+		NULLIF(TRIM(json_extract_string(raw_object, '$.image.path')), '')
+	) END`
+	hashExpression := func(name string) string {
+		return `CASE WHEN ` + validJSON + ` THEN LOWER(COALESCE(
+			NULLIF(TRIM(json_extract_string(raw_object, '$.hashes.` + name + `')), ''),
+			NULLIF(TRIM(json_extract_string(raw_object, '$.image.hashes.` + name + `')), '')
+		)) END`
+	}
+	parts := []string{
+		`SELECT 'path' AS dimension, ` + pathExpr + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
+		`SELECT 'sha256' AS dimension, ` + hashExpression("sha256") + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
+		`SELECT 'sha1' AS dimension, ` + hashExpression("sha1") + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
+		`SELECT 'md5' AS dimension, ` + hashExpression("md5") + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
+	}
+	query := cte + `,
+		artifact_values AS (` + strings.Join(parts, " UNION ALL ") + `),
+		artifact_counts AS (
+			SELECT dimension, value, object_type, COUNT(*) AS source_records,
+				COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END) AS affected_hosts,
+				COUNT(*) FILTER (WHERE population_detection_bearing) AS detection_records,
+				COALESCE(MAX(score), 0) AS max_score
+			FROM artifact_values WHERE value IS NOT NULL
+			GROUP BY dimension, value, object_type
+		), ranked AS (
+			SELECT *,
+				ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY source_records DESC, max_score DESC, value, object_type) AS dominant_rank,
+				ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY source_records ASC, affected_hosts ASC, max_score DESC, value, object_type) AS rare_rank
+			FROM artifact_counts
+		), selected AS (
+			SELECT 'dominant' AS selection, * FROM ranked WHERE dominant_rank <= $` + fmt.Sprintf("%d", argNum) + `
+			UNION ALL
+			SELECT 'rare' AS selection, * FROM ranked WHERE rare_rank <= ($` + fmt.Sprintf("%d", argNum) + ` * 2)
+		)
+		SELECT selection, dimension, value, object_type, source_records, affected_hosts, detection_records, max_score,
+			dominant_rank, rare_rank
+		FROM selected ORDER BY dimension, selection, dominant_rank, rare_rank`
+	queryArgs := append(append([]interface{}{}, args...), limit)
+	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	dominantByDimension := make(map[string][]PopulationDistributionValue)
+	rareByDimension := make(map[string][]PopulationDistributionValue)
+	for rows.Next() {
+		var selection, dimension string
+		var value PopulationDistributionValue
+		var dominantRank, rareRank int64
+		if err := rows.Scan(&selection, &dimension, &value.Value, &value.ObjectType, &value.SourceRecords,
+			&value.AffectedHosts, &value.DetectionBearingSourceRecords, &value.MaxScore, &dominantRank, &rareRank); err != nil {
+			return nil, err
+		}
+		if selection == "dominant" {
+			dominantByDimension[dimension] = append(dominantByDimension[dimension], value)
+		} else {
+			rareByDimension[dimension] = append(rareByDimension[dimension], value)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	result := make([]PopulationDistribution, 0, 4)
+	for _, dimension := range []string{"path", "sha256", "sha1", "md5"} {
+		result = append(result, PopulationDistribution{
+			Dimension: dimension, CountBasis: "source_records", Values: dominantByDimension[dimension],
+			RareValues: nonOverlappingPopulationValues(dominantByDimension[dimension], rareByDimension[dimension], limit),
+		})
+	}
+	return result, nil
+}
+
+func (e *DuckDBEngine) loadPopulationSamples(ctx context.Context, cte string, args []interface{}, argNum, limit int, resolver *ScanStateResolver) ([]PopulationRepresentative, error) {
+	query := cte + fmt.Sprintf(`
+		SELECT event_id, object_id, hostname, scan_id, object_type, module, title, entity,
+			score, population_detection_bearing, source_file, source_line, population_timeline_rows_for_source
+		FROM source_records
+		ORDER BY population_detection_bearing DESC, score DESC, population_source_record_key, event_id
+		LIMIT $%d`, argNum)
+	queryArgs := append(append([]interface{}{}, args...), limit)
+	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []PopulationRepresentative
+	for rows.Next() {
+		var sample PopulationRepresentative
+		if err := rows.Scan(&sample.EventID, &sample.ObjectID, &sample.Hostname, &sample.ScanID,
+			&sample.ObjectType, &sample.Module, &sample.Title, &sample.Entity, &sample.Score,
+			&sample.DetectionBearing, &sample.SourceFile, &sample.SourceLine, &sample.TimelineRowsForSource); err != nil {
+			return nil, err
+		}
+		event := EventRow{Hostname: sample.Hostname, ScanID: sample.ScanID}
+		resolver.EnrichEvent(&event)
+		sample.ScanState = event.ScanState
+		result = append(result, sample)
+	}
+	return result, rows.Err()
+}
+
+// ListPopulationScans returns unique, non-ambiguous scans from one immutable
+// metadata snapshot. Duplicate composite identities are deliberately omitted,
+// matching ScanStateResolver's fail-closed behavior.
+func ListPopulationScans(meta *timeline.IngestionMeta) []PopulationScanSummary {
+	if meta == nil {
+		return nil
+	}
+	resolver := NewScanStateResolver(meta)
+	metadata := make(map[string]timeline.IngestionScanMeta, len(meta.Scans))
+	duplicates := make(map[string]struct{})
+	for _, scan := range meta.Scans {
+		identity, ok := normalizedScanIdentity(scan.Hostname, scan.ScanID)
+		if !ok {
+			continue
+		}
+		key := scanIdentityKey(identity.Hostname, identity.ScanID)
+		if _, exists := metadata[key]; exists {
+			delete(metadata, key)
+			duplicates[key] = struct{}{}
+			continue
+		}
+		if _, duplicate := duplicates[key]; duplicate {
+			continue
+		}
+		metadata[key] = scan
+	}
+	result := make([]PopulationScanSummary, 0, len(resolver.ordered))
+	for _, status := range resolver.ordered {
+		key := scanIdentityKey(status.identity.Hostname, status.identity.ScanID)
+		scan, ok := metadata[key]
+		if !ok {
+			continue
+		}
+		result = append(result, PopulationScanSummary{
+			Hostname: strings.TrimSpace(scan.Hostname), ScanID: strings.TrimSpace(scan.ScanID),
+			Tracked:   true,
+			ScanState: string(status.state), CompletionEvidence: status.completionEvidence,
+			Coverage: status.coverage, PopulationEligible: status.populationEligible,
+			ReceivedRecords: scan.Records, FirstReceivedAt: cloneScanTime(scan.FirstReceivedAt),
+			LastReceivedAt: cloneScanTime(scan.LastReceivedAt), FinishObservedAt: cloneScanTime(scan.FinishObservedAt),
+		})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		left, right := strings.ToLower(result[i].Hostname), strings.ToLower(result[j].Hostname)
+		if left != right {
+			return left < right
+		}
+		return result[i].ScanID < result[j].ScanID
+	})
+	return result
+}
+
+func filterPopulationScans(scans []PopulationScanSummary, filter EventsFilter) []PopulationScanSummary {
+	result := make([]PopulationScanSummary, 0, len(scans))
+	for _, scan := range scans {
+		if !populationHostInScope(scan.Hostname, filter) || !populationScanInScope(scan, filter.Scan) {
+			continue
+		}
+		result = append(result, scan)
+	}
+	return result
+}
+
+func populationHostInScope(hostname string, filter EventsFilter) bool {
+	if filter.Hostname != "" {
+		if filter.Hostname == "(unknown)" {
+			return false
+		}
+		return strings.EqualFold(strings.TrimSpace(hostname), strings.TrimSpace(filter.Hostname))
+	}
+	if len(filter.Hostnames) == 0 {
+		return true
+	}
+	for _, selected := range filter.Hostnames {
+		if selected != "(unknown)" && strings.EqualFold(strings.TrimSpace(hostname), strings.TrimSpace(selected)) {
+			return true
+		}
+	}
+	return false
+}
+
+func populationScanInScope(scan PopulationScanSummary, filter *ScanFilter) bool {
+	if filter == nil || !filter.Active {
+		return true
+	}
+	identity, ok := normalizedScanIdentity(scan.Hostname, scan.ScanID)
+	matched := false
+	if ok {
+		for _, included := range filter.Included {
+			if scanIdentityKey(identity.Hostname, identity.ScanID) == scanIdentityKey(included.Hostname, included.ScanID) {
+				matched = true
+				break
+			}
+		}
+	}
+	if filter.Exclude {
+		return !matched
+	}
+	return matched
+}

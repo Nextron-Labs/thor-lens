@@ -12,6 +12,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
 	"gopkg.in/yaml.v3"
 )
@@ -23,8 +24,30 @@ type AgentService struct {
 	scenarioDir  string
 	mcpServerURL string
 	debugMode    bool
+	annotations  *storage.AnnotationsStore
 	workers      map[string]*AgentWorker
 	mu           sync.RWMutex
+}
+
+// HasActiveRuns reports whether an agent worker can still read or annotate the
+// current case. Evidence-set mutations use this to avoid changing a case below
+// an in-flight analysis.
+func (s *AgentService) HasActiveRuns() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.workers) > 0
+}
+
+// ReferencedEventIDs returns evidence retained by the case's AI investigation
+// history, independently of whether a worker is currently active.
+func (s *AgentService) ReferencedEventIDs() ([]string, error) {
+	if s == nil || s.statusStore == nil {
+		return nil, nil
+	}
+	return s.statusStore.ReferencedEventIDs()
 }
 
 const (
@@ -124,6 +147,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(s.mcpServerURL)
 	worker.SetDebugMode(s.debugMode)
+	worker.SetAssessmentStore(s.annotations)
 
 	// Create the run record with the exact effective budget the worker will use.
 	if err := s.statusStore.CreateRunWithLimits(runID, sc.ID, sc.Name, scenarioPath, dryRun, worker.limits); err != nil {
@@ -205,6 +229,14 @@ func (s *AgentService) SetMCPServerURL(url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mcpServerURL = url
+}
+
+// SetAssessmentStore provides the trusted in-process sink used by workers to
+// persist structured verdicts. It is deliberately not exposed through MCP.
+func (s *AgentService) SetAssessmentStore(annotations *storage.AnnotationsStore) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.annotations = annotations
 }
 
 // SetDebugMode sets the debug mode for workers

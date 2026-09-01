@@ -17,6 +17,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
+	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -45,14 +46,16 @@ var (
 )
 
 const (
-	highScoreSeedCap           = 500
-	defaultHighScorePageSize   = 100
-	duplicateSeedPenalty       = 101
-	maxContextCandidates       = 500
-	maxContextPromotions       = 5
-	defaultScoreShadowChildren = 5
-	maxFollowUpResults         = 100
-	scoreShadowDynamicFamily   = "dynamic-pivot"
+	highScoreSeedCap               = 500
+	defaultHighScorePageSize       = 100
+	duplicateSeedPenalty           = 101
+	maxContextCandidates           = 500
+	maxContextPromotions           = 5
+	defaultScoreShadowChildren     = 5
+	maxFollowUpResults             = 100
+	scoreShadowDynamicFamily       = "dynamic-pivot"
+	scoreShadowHarvestPriorityBase = -10000
+	scoreShadowRootPriorityFloor   = 0
 )
 
 var progressiveContextWindows = []int{1, 2, 5, 10}
@@ -75,6 +78,10 @@ type paginatedHighScoreClient interface {
 	GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error)
 }
 
+type versionedSearchClient interface {
+	SearchEventsPage(context.Context, mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error)
+}
+
 type boundedTemporalClient interface {
 	GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error)
 }
@@ -95,27 +102,60 @@ type annotationProvenanceClient interface {
 	SetAnnotationProvenance(mcpclient.AnnotationProvenance)
 }
 
+// EventAssessment is the trusted, durable conclusion emitted for every event
+// that passes the engine's post-analysis freshness checks. Case presentation
+// consumes this record instead of guessing semantics from free-form tags.
+type EventAssessment struct {
+	EventID          string
+	RunID            string
+	ScenarioID       string
+	ScenarioVersion  string
+	Verdict          string
+	Confidence       float64
+	Summary          string
+	EvidenceEventIDs []string
+	Provider         string
+	Model            string
+	WorkerVersion    string
+	SchemaVersion    int
+	AssessedAt       time.Time
+}
+
+// AssessmentWriteOutcome tells the engine whether a durable assessment changed
+// the analyst-facing decision state. The storage implementation calculates
+// this transactionally so concurrent workers cannot all publish equivalent
+// narratives.
+type AssessmentWriteOutcome struct {
+	Recorded        bool
+	SameRunRevision bool
+	MaterialChange  bool
+}
+
+type AssessmentRecorder func(context.Context, EventAssessment) (AssessmentWriteOutcome, error)
+
 // Engine orchestrates the investigation process
 type Engine struct {
 	// Core components
-	mcpClient       forensicClient
-	llmClient       llm.Client
-	state           *InvestigationState
-	patternTracker  *PatternTracker
-	thinkingLog     *ThinkingLog
-	config          *config.Config
-	scenario        *scenario.Scenario
-	dryRun          bool
-	eventCache      map[string]mcpclient.Event
-	queuedFollowUps map[string]struct{}
-	shadowChildren  map[string]map[string]struct{}
-	shadowFollowUps map[string]int
+	mcpClient           forensicClient
+	llmClient           llm.Client
+	state               *InvestigationState
+	patternTracker      *PatternTracker
+	thinkingLog         *ThinkingLog
+	config              *config.Config
+	scenario            *scenario.Scenario
+	dryRun              bool
+	eventCache          map[string]mcpclient.Event
+	queuedFollowUps     map[string]struct{}
+	shadowChildren      map[string]map[string]struct{}
+	shadowFollowUps     map[string]int
+	discoveryAdmissions map[string]discoveryAdmission
 
 	// Debug logging
-	debugMode   bool
-	debugLogger zerolog.Logger
-	debugFile   *os.File
-	runID       string
+	debugMode          bool
+	debugLogger        zerolog.Logger
+	debugFile          *os.File
+	runID              string
+	assessmentRecorder AssessmentRecorder
 
 	// Control
 	control struct {
@@ -147,19 +187,20 @@ type Engine struct {
 
 // EngineConfig holds configuration for the engine
 type EngineConfig struct {
-	MCPServerURL     string
-	LLMProvider      llm.Provider
-	LLMConfig        llm.ProviderConfig
-	AgentConfig      *config.Config
-	DebugMode        bool
-	MaxRuntime       time.Duration
-	MaxLLMCalls      int
-	MaxActions       int
-	MaxTodos         int
-	MaxSteps         int
-	MaxDepth         int
-	PatternThreshold int
-	DryRun           bool
+	MCPServerURL       string
+	LLMProvider        llm.Provider
+	LLMConfig          llm.ProviderConfig
+	AgentConfig        *config.Config
+	DebugMode          bool
+	MaxRuntime         time.Duration
+	MaxLLMCalls        int
+	MaxActions         int
+	MaxTodos           int
+	MaxSteps           int
+	MaxDepth           int
+	PatternThreshold   int
+	DryRun             bool
+	AssessmentRecorder AssessmentRecorder
 }
 
 // NewEngine creates a new investigation engine
@@ -197,18 +238,20 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 
 	e := &Engine{
-		mcpClient:       mcpClient,
-		llmClient:       llmClient,
-		patternTracker:  NewPatternTracker(cfg.PatternThreshold),
-		thinkingLog:     NewThinkingLog(cfg.DebugMode),
-		config:          cfg.AgentConfig,
-		dryRun:          cfg.DryRun,
-		eventCache:      make(map[string]mcpclient.Event),
-		queuedFollowUps: make(map[string]struct{}),
-		shadowChildren:  make(map[string]map[string]struct{}),
-		shadowFollowUps: make(map[string]int),
-		debugMode:       cfg.DebugMode,
-		debugLogger:     log.Logger, // Will be replaced if debug mode enabled
+		mcpClient:           mcpClient,
+		llmClient:           llmClient,
+		patternTracker:      NewPatternTracker(cfg.PatternThreshold),
+		thinkingLog:         NewThinkingLog(cfg.DebugMode),
+		config:              cfg.AgentConfig,
+		dryRun:              cfg.DryRun,
+		eventCache:          make(map[string]mcpclient.Event),
+		queuedFollowUps:     make(map[string]struct{}),
+		shadowChildren:      make(map[string]map[string]struct{}),
+		shadowFollowUps:     make(map[string]int),
+		discoveryAdmissions: make(map[string]discoveryAdmission),
+		debugMode:           cfg.DebugMode,
+		debugLogger:         log.Logger, // Will be replaced if debug mode enabled
+		assessmentRecorder:  cfg.AssessmentRecorder,
 	}
 
 	e.control.state = StateIdle
@@ -238,6 +281,7 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	e.queuedFollowUps = make(map[string]struct{})
 	e.shadowChildren = make(map[string]map[string]struct{})
 	e.shadowFollowUps = make(map[string]int)
+	e.discoveryAdmissions = make(map[string]discoveryAdmission)
 
 	// Set up debug logging to file
 	if e.debugMode {
@@ -394,6 +438,17 @@ func (e *Engine) debugLog(format string, args ...interface{}) {
 
 // parseMission parses the mission into goals and initial todos
 func (e *Engine) parseMission(ctx context.Context) error {
+	if policy := e.deterministicDiscoveryPolicy(); policy != nil {
+		e.addTodo(TodoItem{
+			Type:        "deterministic_discovery",
+			Description: "Discover scenario-scoped evidence with configured literal searches",
+			Priority:    0,
+			Source:      "scenario:deterministic_discovery",
+		})
+		e.thinkingLog.Add(PhasePlanning, "Prepared deterministic scenario discovery",
+			fmt.Sprintf("%d independently budgeted evidence families; mission planning is not delegated to the LLM", len(policy.Families)))
+		return nil
+	}
 	if e.scenario.Mission == "" {
 		e.debugLog("No mission defined, using scenario defaults")
 		e.thinkingLog.Add(PhasePlanning, "No mission defined", "Using scenario defaults")
@@ -649,6 +704,8 @@ func (e *Engine) processTodo(ctx context.Context, todo *TodoItem) error {
 		"", "", todo.ID)
 
 	switch todo.Type {
+	case "deterministic_discovery":
+		return e.executeDeterministicDiscovery(ctx, todo)
 	case "query", "initial_query":
 		return e.executeQuery(ctx, todo)
 	case "investigate", "event":
@@ -763,7 +820,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		if e.addTodo(TodoItem{
 			Type:             "investigate",
 			Description:      fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
-			Priority:         -10000 + index,
+			Priority:         scoreShadowHarvestPriorityBase + index,
 			Source:           "candidate_harvest:" + candidate.Family,
 			EventID:          candidate.Event.EventID,
 			Depth:            1,
@@ -796,6 +853,26 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	addedCount := 0
 	groupOccurrences := make(map[string]int)
 	for seedIndex, event := range events {
+		var deterministicProof discoveryAdmission
+		if e.deterministicDiscoveryPolicy() != nil {
+			parent, ok := e.eventCache[todo.ParentEventID]
+			if !ok {
+				continue
+			}
+			detailed, hydrateCalls, hydrateErr := e.hydrateDeterministicDiscoveryEvent(ctx, event)
+			e.incrementMCPCalls(hydrateCalls)
+			if hydrateErr != nil {
+				e.debugLog("Rejected deterministic discovery follow-up event %s: hydration failed: %v", event.EventID, hydrateErr)
+				continue
+			}
+			event = detailed
+			parentCopy := parent
+			var admitted bool
+			deterministicProof, admitted = e.buildDeterministicDiscoveryDescendantAdmission(&parentCopy, &event)
+			if !admitted {
+				continue
+			}
+		}
 		if e.state.IsEventProcessed(event.EventID) {
 			continue
 		}
@@ -817,6 +894,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		parentEventID := todo.ParentEventID
 		relationship := todo.Relationship
 		candidateFamily := todo.CandidateFamily
+		discoveryFamily := todo.DiscoveryFamily
 		relationType := todo.RelationType
 		evidenceEventIDs := append([]string(nil), todo.EvidenceEventIDs...)
 		if groupSeedCandidates || seedEventID == "" {
@@ -845,6 +923,14 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 				evidenceEventIDs = proof.EvidenceEventIDs
 				candidateFamily = scoreShadowDynamicCandidateFamily(proof.RelationType)
 			}
+		} else if e.deterministicDiscoveryPolicy() != nil {
+			seedEventID = deterministicProof.SeedEventID
+			parentEventID = deterministicProof.ParentEventID
+			relationship = deterministicProof.Relationship
+			candidateFamily = ""
+			discoveryFamily = deterministicProof.Family
+			relationType = deterministicProof.RelationType
+			evidenceEventIDs = append([]string(nil), deterministicProof.EvidenceEventIDs...)
 		}
 
 		if e.addTodo(TodoItem{
@@ -858,10 +944,14 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			ParentEventID:    parentEventID,
 			Relationship:     relationship,
 			CandidateFamily:  candidateFamily,
+			DiscoveryFamily:  discoveryFamily,
 			RelationType:     relationType,
 			EvidenceEventIDs: evidenceEventIDs,
 		}) {
 			addedCount++
+			if e.deterministicDiscoveryPolicy() != nil {
+				e.storeDiscoveryAdmission(event.EventID, deterministicProof)
+			}
 			if registerRootSeeds && event.Score >= float64(e.scoreShadowPolicy().SeedMinScore) {
 				e.state.RegisterScoreShadowRootSeed(event.EventID)
 			}
@@ -1017,24 +1107,45 @@ func parseToolRequestString(query string) (llm.ToolRequest, error) {
 	query = strings.TrimSpace(query)
 	open := strings.IndexByte(query, '(')
 	close := strings.LastIndex(query, ")")
-	if open <= 0 || close < open {
+	if open <= 0 || close < open || close != len(query)-1 {
 		return llm.ToolRequest{}, fmt.Errorf("unsupported query %q", query)
 	}
 	request := llm.ToolRequest{
 		Tool:      strings.ToLower(strings.TrimSpace(query[:open])),
 		Arguments: make(map[string]interface{}),
 	}
-	for _, part := range splitQueryArguments(query[open+1 : close]) {
+	parts, err := splitQueryArguments(query[open+1 : close])
+	if err != nil {
+		return llm.ToolRequest{}, fmt.Errorf("invalid query %q: %w", query, err)
+	}
+	for _, part := range parts {
 		key, value, ok := strings.Cut(part, "=")
 		if !ok {
 			return llm.ToolRequest{}, fmt.Errorf("invalid query argument %q", part)
 		}
 		key = strings.ToLower(strings.TrimSpace(key))
 		value = strings.TrimSpace(value)
-		if len(value) >= 2 && ((value[0] == '\'' && value[len(value)-1] == '\'') || (value[0] == '"' && value[len(value)-1] == '"')) {
-			value = value[1 : len(value)-1]
+		if key == "" || value == "" {
+			return llm.ToolRequest{}, fmt.Errorf("invalid query argument %q", part)
 		}
-		if parsed, err := strconv.Atoi(value); err == nil {
+		if _, duplicate := request.Arguments[key]; duplicate {
+			return llm.ToolRequest{}, fmt.Errorf("duplicate query argument %q", key)
+		}
+		quoted := false
+		if value[0] == '\'' || value[0] == '"' {
+			if len(value) < 2 || value[len(value)-1] != value[0] {
+				return llm.ToolRequest{}, fmt.Errorf("unbalanced quoted value for %q", key)
+			}
+			quoted = true
+			value = value[1 : len(value)-1]
+		} else if value[len(value)-1] == '\'' || value[len(value)-1] == '"' {
+			return llm.ToolRequest{}, fmt.Errorf("unbalanced quoted value for %q", key)
+		}
+		if quoted {
+			request.Arguments[key] = value
+		} else if parsed, err := strconv.Atoi(value); err == nil {
+			request.Arguments[key] = parsed
+		} else if parsed, err := strconv.ParseBool(value); err == nil {
 			request.Arguments[key] = parsed
 		} else {
 			request.Arguments[key] = value
@@ -1043,7 +1154,7 @@ func parseToolRequestString(query string) (llm.ToolRequest, error) {
 	return request, nil
 }
 
-func splitQueryArguments(value string) []string {
+func splitQueryArguments(value string) ([]string, error) {
 	parts := make([]string, 0)
 	start := 0
 	var quote byte
@@ -1062,17 +1173,24 @@ func splitQueryArguments(value string) []string {
 				}
 				start = i + 1
 			}
+		case '(', ')':
+			if quote == 0 {
+				return nil, fmt.Errorf("unexpected parenthesis")
+			}
 		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unbalanced quote")
 	}
 	if part := strings.TrimSpace(value[start:]); part != "" {
 		parts = append(parts, part)
 	}
-	return parts
+	return parts, nil
 }
 
 var allowedToolArguments = map[string]map[string]struct{}{
 	"get_high_score_events":     {"min_score": {}, "limit": {}},
-	"search_events":             {"query": {}, "min_score": {}, "max_score": {}, "include_untimed": {}, "object_type": {}, "from": {}, "to": {}, "limit": {}},
+	"search_events":             {"query": {}, "min_score": {}, "max_score": {}, "include_untimed": {}, "object_type": {}, "from": {}, "to": {}, "sort_by": {}, "sort_descending": {}, "limit": {}},
 	"get_event":                 {"event_id": {}},
 	"get_events_around_time":    {"event_id": {}, "window_minutes": {}, "max_score": {}, "limit": {}},
 	"find_related_events":       {"event_id": {}, "time_window_minutes": {}, "max_score": {}, "limit": {}},
@@ -1246,6 +1364,10 @@ func (e *Engine) executeToolRequest(ctx context.Context, request llm.ToolRequest
 		minScore := max(0, min(100, toolIntArgument(request, "min_score", 0)))
 		maxScore := toolIntArgument(request, "max_score", 100)
 		includeUntimed := toolBoolArgument(request, "include_untimed", false)
+		sortBy := strings.ToLower(toolStringArgument(request, "sort_by", "timestamp"))
+		if sortBy != "timestamp" && sortBy != "score" && sortBy != "observation" {
+			return nil, 0, false, fmt.Errorf("search_events sort_by must be timestamp, score, or observation")
+		}
 		_, maxScoreRequested := request.Arguments["max_score"]
 		if policy := e.scoreShadowPolicy(); policy != nil && todo != nil && todo.SeedEventID != "" {
 			if !maxScoreRequested {
@@ -1267,6 +1389,8 @@ func (e *Engine) executeToolRequest(ctx context.Context, request llm.ToolRequest
 			ObjectType:     toolStringArgument(request, "object_type", ""),
 			TimeFrom:       toolStringArgument(request, "from", ""),
 			TimeTo:         toolStringArgument(request, "to", ""),
+			SortBy:         sortBy,
+			SortDescending: toolBoolArgument(request, "sort_descending", false),
 			Limit:          boundedToolLimit(request, 50),
 		}
 		if maxScoreRequested {
@@ -1494,6 +1618,18 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		EvidenceEventIDs:  append([]string(nil), todo.EvidenceEventIDs...),
 		Depth:             todo.Depth,
 	}
+	if e.deterministicDiscoveryPolicy() != nil {
+		eventData.Investigation.DeterministicDiscovery = true
+		if admission, eligible, _ := e.discoveryAnnotationAllowed(event); eligible {
+			eventData.Investigation.AnnotationEligible = true
+			eventData.Investigation.SeedEventID = admission.SeedEventID
+			eventData.Investigation.ParentEventID = admission.ParentEventID
+			eventData.Investigation.Relationship = admission.Relationship
+			eventData.Investigation.DiscoveryFamily = admission.Family
+			eventData.Investigation.RelationType = admission.RelationType
+			eventData.Investigation.EvidenceEventIDs = append([]string(nil), admission.EvidenceEventIDs...)
+		}
+	}
 	if policy := e.scoreShadowPolicy(); policy != nil {
 		eventData.Investigation.ScoreShadow = true
 		eventData.Investigation.SeedMinScore = float64(policy.SeedMinScore)
@@ -1512,6 +1648,9 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	analysis, err := e.llmClient.AnalyzeEvent(ctx, eventData, contextData)
 	if err != nil {
 		return fmt.Errorf("LLM analysis failed: %w", err)
+	}
+	if err := normalizeAnalysisVerdict(analysis); err != nil {
+		return fmt.Errorf("LLM returned an invalid analysis: %w", err)
 	}
 	if err := validateAnalysis(analysis); err != nil {
 		return fmt.Errorf("LLM returned an invalid analysis: %w", err)
@@ -1564,6 +1703,10 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		return fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
 	}
 	event = freshEvent
+	assessmentOutcome, err := e.recordEventAssessment(ctx, eventID, todo, eventData.Investigation, analysis)
+	if err != nil {
+		return fmt.Errorf("persist AI assessment: %w", err)
+	}
 	var duplicateActions int
 	actionPlan.Actions, duplicateActions = filterDuplicateAnnotationActions(actionPlan.Actions, freshEvent)
 	if duplicateActions > 0 {
@@ -1575,28 +1718,117 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			todo.ID,
 		)
 	}
-
-	// Bind every mutation to the exact run and investigation branch that
-	// produced it. This makes scenario results attributable even when several
-	// workers annotate the same case sequentially.
-	if client, ok := e.mcpClient.(annotationProvenanceClient); ok && e.state != nil && e.state.RunID != "" && e.state.ScenarioID != "" {
-		relationship := strings.TrimSpace(todo.Relationship)
-		if relationship == "" {
-			relationship = "seed event selected by scenario policy"
+	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
+	// A same-run retry may need to finish mutations after an earlier transient
+	// failure. The comment and atomic-bundle stores are idempotent for that run,
+	// so retrying is safe while cross-run corroboration remains silent.
+	mayPublishNarrative := assessmentOutcome.MaterialChange ||
+		(assessmentOutcome.Recorded && assessmentOutcome.SameRunRevision)
+	if !mayPublishNarrative {
+		if isScoreShadowChild {
+			// A score-shadow tag/comment pair is intentionally atomic. If the
+			// structured conclusion is only corroboration, neither half should
+			// be written again.
+			duplicateActions += len(actionPlan.Actions)
+			actionPlan.Actions = nil
+		} else {
+			var suppressed int
+			actionPlan.Actions, suppressed = limitCommentActions(actionPlan.Actions, 0)
+			duplicateActions += suppressed
 		}
-		client.SetAnnotationProvenance(mcpclient.AnnotationProvenance{
-			RunID:        e.state.RunID,
-			ScenarioID:   e.state.ScenarioID,
-			SeedEventID:  seedEventID,
-			Relationship: relationship,
-			Reason:       strings.TrimSpace(analysis.Summary),
-		})
+		if duplicateActions > 0 {
+			e.thinkingLog.AddWithContext(
+				PhaseSkipping,
+				"Equivalent AI narrative skipped",
+				"The structured verdict and confidence class did not materially change; existing AI narrative remains authoritative.",
+				eventID,
+				todo.ID,
+			)
+		}
+	} else if !isScoreShadowChild {
+		// The structured assessment is canonical. At most one supporting
+		// comment may accompany a genuine first conclusion or decision change.
+		var suppressed int
+		actionPlan.Actions, suppressed = limitCommentActions(actionPlan.Actions, 1)
+		if suppressed > 0 {
+			e.thinkingLog.AddWithContext(
+				PhaseSkipping,
+				"Additional AI comments skipped",
+				fmt.Sprintf("%d extra comment action(s) were suppressed for this assessment.", suppressed),
+				eventID,
+				todo.ID,
+			)
+		}
+	}
+	if len(actionPlan.Actions) > 0 {
+		if allowed, skipReason := analysisMutationAllowed(analysis); !allowed {
+			e.thinkingLog.AddWithContext(
+				PhaseSkipping,
+				"Annotations skipped",
+				skipReason,
+				eventID,
+				todo.ID,
+			)
+			actionPlan.Actions = nil
+		}
+	}
+
+	// Deterministic discovery is fail closed. A model cannot turn an arbitrary
+	// high-score, context, or follow-up event into an annotation target by
+	// copying lineage-looking fields into a todo. Only the engine registry can
+	// authorize mutations, and the fully hydrated event must still match its
+	// configured persistence family at this point.
+	var admittedDiscovery discoveryAdmission
+	if len(actionPlan.Actions) > 0 && e.deterministicDiscoveryPolicy() != nil {
+		var allowed bool
+		var skipReason string
+		admittedDiscovery, allowed, skipReason = e.discoveryAnnotationAllowed(event)
+		if !allowed {
+			e.thinkingLog.AddWithContext(
+				PhaseSkipping,
+				"Persistence annotations skipped",
+				skipReason,
+				eventID,
+				todo.ID,
+			)
+			actionPlan.Actions = nil
+		}
+	}
+
+	// Bind every actual mutation to the exact run and engine-owned branch that
+	// produced it. Setting client provenance is intentionally delayed until the
+	// mutation gate above has succeeded.
+	if len(actionPlan.Actions) > 0 {
+		if client, ok := e.mcpClient.(annotationProvenanceClient); ok && e.state != nil && e.state.RunID != "" && e.state.ScenarioID != "" {
+			provenance := mcpclient.AnnotationProvenance{
+				RunID:      e.state.RunID,
+				ScenarioID: e.state.ScenarioID,
+				Reason:     strings.TrimSpace(analysis.Summary),
+			}
+			if e.deterministicDiscoveryPolicy() != nil {
+				provenance.SeedEventID = admittedDiscovery.SeedEventID
+				provenance.ParentEventID = admittedDiscovery.ParentEventID
+				provenance.Relationship = admittedDiscovery.Relationship
+				provenance.RelationType = admittedDiscovery.RelationType
+				provenance.EvidenceEventIDs = append([]string(nil), admittedDiscovery.EvidenceEventIDs...)
+				provenance.CandidateFamily = admittedDiscovery.Family
+				provenance.Severity = strings.ToLower(strings.TrimSpace(analysis.Severity))
+				provenance.Disposition = strings.ToLower(strings.TrimSpace(analysis.Disposition))
+			} else {
+				relationship := strings.TrimSpace(todo.Relationship)
+				if relationship == "" {
+					relationship = "seed event selected by scenario policy"
+				}
+				provenance.SeedEventID = seedEventID
+				provenance.Relationship = relationship
+			}
+			client.SetAnnotationProvenance(provenance)
+		}
 	}
 
 	// Score-shadow children use one fail-closed, atomic mutation path. The LLM's
 	// structured claim must exactly match the engine-owned lineage proof, and a
 	// tag plus factual comment are committed together or not at all.
-	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
 	if len(actionPlan.Actions) == 0 {
 		// Nothing to mutate.
 	} else if isScoreShadowChild {
@@ -1609,10 +1841,6 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			}
 			return fmt.Errorf("apply atomic score-shadow annotations: %w", err)
 		}
-	} else if analysis.Confidence < minimumActionConfidence {
-		e.thinkingLog.AddWithContext(PhaseSkipping, "Annotations skipped",
-			fmt.Sprintf("Analysis confidence %.2f is below the %.2f mutation threshold", analysis.Confidence, minimumActionConfidence),
-			eventID, todo.ID)
 	} else {
 		for _, action := range actionPlan.Actions {
 			if err := e.executeAction(ctx, action, eventID); err != nil {
@@ -1644,9 +1872,82 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	return nil
 }
 
+func (e *Engine) recordEventAssessment(
+	ctx context.Context,
+	eventID string,
+	todo *TodoItem,
+	investigation *llm.InvestigationContext,
+	analysis *llm.Analysis,
+) (AssessmentWriteOutcome, error) {
+	if e.assessmentRecorder == nil || e.dryRun {
+		// Preserve the previous action behavior in dry runs and in tests or
+		// embeddings that deliberately have no durable assessment store.
+		return AssessmentWriteOutcome{MaterialChange: true}, nil
+	}
+	if e.state == nil || e.scenario == nil {
+		return AssessmentWriteOutcome{}, fmt.Errorf("investigation identity is unavailable")
+	}
+
+	evidenceCandidates := []string{eventID}
+	if todo != nil {
+		evidenceCandidates = append(
+			evidenceCandidates,
+			todo.SeedEventID,
+			todo.ParentEventID,
+		)
+		evidenceCandidates = append(evidenceCandidates, todo.EvidenceEventIDs...)
+	}
+	if investigation != nil {
+		evidenceCandidates = append(
+			evidenceCandidates,
+			investigation.SeedEventID,
+			investigation.ParentEventID,
+		)
+		evidenceCandidates = append(evidenceCandidates, investigation.EvidenceEventIDs...)
+	}
+	// Evidence references are derived only from engine-owned investigation
+	// state. The model may describe a correlation, but it must not be able to
+	// persist invented event IDs in the durable assessment record.
+	evidenceEventIDs := make([]string, 0, len(evidenceCandidates))
+	seenEvidence := make(map[string]struct{}, len(evidenceCandidates))
+	for _, candidate := range evidenceCandidates {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		if _, duplicate := seenEvidence[candidate]; duplicate {
+			continue
+		}
+		seenEvidence[candidate] = struct{}{}
+		evidenceEventIDs = append(evidenceEventIDs, candidate)
+	}
+
+	telemetry := llm.TelemetryFor(e.llmClient)
+	return e.assessmentRecorder(ctx, EventAssessment{
+		EventID:          eventID,
+		RunID:            e.state.RunID,
+		ScenarioID:       e.state.ScenarioID,
+		ScenarioVersion:  e.scenario.Version,
+		Verdict:          analysis.Disposition,
+		Confidence:       analysis.Confidence,
+		Summary:          strings.TrimSpace(analysis.Summary),
+		EvidenceEventIDs: evidenceEventIDs,
+		Provider:         string(telemetry.Provider),
+		Model:            telemetry.Model,
+		WorkerVersion:    version.Version,
+		SchemaVersion:    1,
+		AssessedAt:       time.Now().UTC(),
+	})
+}
+
 func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, analysis *llm.Analysis, actionPlan *llm.ActionPlan) {
 	if todo == nil || event == nil || analysis == nil || actionPlan == nil || todo.Depth >= e.limits.maxDepth {
 		return
+	}
+	if e.deterministicDiscoveryPolicy() != nil {
+		if _, admitted := e.discoveryAdmissionFor(event.EventID); !admitted {
+			return
+		}
 	}
 	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
 		return
@@ -2247,11 +2548,19 @@ func describeContextRelationship(primary, candidate *mcpclient.Event) string {
 	if candidate == nil || primary == nil {
 		return "related context"
 	}
-	if candidate.LineDistance != 0 || len(candidate.SharedOriginIDs) > 0 {
+	sameScope := sameCompositeEvidenceScope(primary, candidate)
+	if sameScope && (candidate.LineDistance != 0 || len(candidate.SharedOriginIDs) > 0) {
 		return fmt.Sprintf("same source log, line distance %d from parent event %s", candidate.LineDistance, primary.EventID)
 	}
-	if candidate.Direct || (len(candidate.MatchTypes) > 0 && !hasOnlySharedContainerMatch(candidate.MatchTypes)) {
+	if candidate.Direct && (sameScope || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
 		return "direct/reference relationship to parent event " + primary.EventID
+	}
+	if len(candidate.MatchTypes) > 0 && !hasOnlySharedContainerMatch(candidate.MatchTypes) &&
+		(sameScope || hasExplicitReferenceMatch(candidate.MatchTypes)) {
+		return "direct/reference relationship to parent event " + primary.EventID
+	}
+	if !sameScope {
+		return "shared characteristic across different source scans; not sufficient to establish a forensic relationship"
 	}
 	if hasOnlySharedContainerMatch(candidate.MatchTypes) {
 		return "shared evidence-container reference with parent event " + primary.EventID + "; not sufficient to establish a factual relationship"
@@ -2278,10 +2587,12 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		seedEventID = parentTodo.SeedEventID
 	}
 	candidateFamily := ""
+	discoveryFamily := ""
 	relationType := ""
 	var evidenceEventIDs []string
+	var discoveryProof discoveryAdmission
 	if parentTodo != nil {
-		if e.scoreShadowPolicy() == nil {
+		if e.scoreShadowPolicy() == nil && e.deterministicDiscoveryPolicy() == nil {
 			candidateFamily = parentTodo.CandidateFamily
 		}
 		if parent, ok := e.eventCache[sourceEventID]; ok && e.scoreShadowPolicy() != nil {
@@ -2296,6 +2607,23 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 			}
 		}
 	}
+	if e.deterministicDiscoveryPolicy() != nil {
+		parent, ok := e.eventCache[sourceEventID]
+		if !ok {
+			return false
+		}
+		parentCopy := parent
+		var admitted bool
+		discoveryProof, admitted = e.buildDeterministicDiscoveryDescendantAdmission(&parentCopy, &event)
+		if !admitted {
+			return false
+		}
+		seedEventID = discoveryProof.SeedEventID
+		relationship = discoveryProof.Relationship
+		discoveryFamily = discoveryProof.Family
+		relationType = discoveryProof.RelationType
+		evidenceEventIDs = append([]string(nil), discoveryProof.EvidenceEventIDs...)
+	}
 	item := TodoItem{
 		Type:             "investigate",
 		Description:      fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
@@ -2307,8 +2635,22 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		ParentEventID:    sourceEventID,
 		Relationship:     relationship,
 		CandidateFamily:  candidateFamily,
+		DiscoveryFamily:  discoveryFamily,
 		RelationType:     relationType,
 		EvidenceEventIDs: evidenceEventIDs,
+	}
+	if e.deterministicDiscoveryPolicy() != nil {
+		if queued := e.state.GetQueuedEvent(event.EventID); queued != nil {
+			if _, admitted := e.discoveryAdmissionFor(event.EventID); !admitted {
+				return false
+			}
+			return e.promoteQueuedEventPriority(queued, priority, source)
+		}
+		if !e.addTodo(item) {
+			return false
+		}
+		e.storeDiscoveryAdmission(event.EventID, discoveryProof)
+		return true
 	}
 	if queued := e.state.GetQueuedEvent(event.EventID); queued != nil {
 		// A globally queued root finding must remain rooted in itself even when it
@@ -2346,6 +2688,15 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 }
 
 func (e *Engine) promoteQueuedEventPriority(queued *TodoItem, priority int, source string) bool {
+	// Deterministically harvested candidates own the negative priority band and
+	// must all be assessed before global root seeds. A root can also appear in a
+	// harvested candidate's context; do not let that incidental context match
+	// move the already queued root into the harvest band.
+	if e.scoreShadowPolicy() != nil && queued != nil &&
+		strings.EqualFold(strings.TrimSpace(queued.SeedEventID), strings.TrimSpace(queued.EventID)) &&
+		e.state.IsScoreShadowRootSeedRegistered(queued.EventID) {
+		priority = max(priority, scoreShadowRootPriorityFloor)
+	}
 	if queued == nil || priority >= queued.Priority {
 		return false
 	}

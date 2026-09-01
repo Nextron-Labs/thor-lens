@@ -1,8 +1,34 @@
 import { useState, useEffect } from 'react';
-import { Modal, Stack, NumberInput, Group, Button, Text, Box, Divider, Tabs, Table, Kbd, Badge, ScrollArea, ActionIcon, Tooltip } from '@mantine/core';
+import {
+  ActionIcon,
+  Badge,
+  Box,
+  Button,
+  Divider,
+  Group,
+  Kbd,
+  Modal,
+  NumberInput,
+  ScrollArea,
+  Stack,
+  Table,
+  Tabs,
+  Text,
+  Tooltip,
+} from '@mantine/core';
 import { DateInput } from '@mantine/dates';
-import { IconClock, IconSettings, IconKeyboard, IconFilter, IconTrash, IconChevronDown, IconChevronRight } from '@tabler/icons-react';
-import type { UIConfig, ExclusionFilter } from '../api/types';
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconClock,
+  IconFilter,
+  IconKeyboard,
+  IconRobot,
+  IconSettings,
+  IconTrash,
+} from '@tabler/icons-react';
+import type { ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
+import { ConnectAIPanel } from './ConnectAIPanel';
 
 // Truncate string in the middle, showing start and end
 function truncateMiddle(str: string, maxLength: number = 60): string {
@@ -89,6 +115,8 @@ interface SettingsModalProps {
   opened: boolean;
   config: UIConfig;
   exclusionFilters: ExclusionFilter[];
+  mcpInfo?: MCPInfo;
+  activeCaseName?: string;
   onClose: () => void;
   onSave: (config: UIConfig) => void;
   onRemoveExclusionFilter: (id: number) => void;
@@ -115,6 +143,8 @@ export function SettingsModal({
   opened, 
   config, 
   exclusionFilters,
+  mcpInfo,
+  activeCaseName,
   onClose, 
   onSave,
   onRemoveExclusionFilter,
@@ -222,6 +252,9 @@ export function SettingsModal({
           >
             Exclusions
           </Tabs.Tab>
+          <Tabs.Tab value="mcp" leftSection={<IconRobot size={16} />}>
+            Connect AI
+          </Tabs.Tab>
         </Tabs.List>
 
         {/* General Tab */}
@@ -240,7 +273,7 @@ export function SettingsModal({
                 Timeline Minimum Date
               </Text>
               <Text size="xs" c="dimmed" mb="xs">
-                Timestamped events before this date are excluded from the timeline and default table.
+                Timeline points before this date are excluded from the timeline and default table.
               </Text>
               <DateInput
                 value={minDate}
@@ -259,7 +292,7 @@ export function SettingsModal({
                 Future Days Buffer
               </Text>
               <Text size="xs" c="dimmed" mb="xs">
-                Exclude timestamped events more than this many days in the future.
+                Exclude timeline points more than this many days in the future.
               </Text>
               <NumberInput
                 value={futureDays}
@@ -390,6 +423,14 @@ export function SettingsModal({
               </ScrollArea>
             )}
           </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="mcp" p={0}>
+          <ScrollArea.Autosize mah="min(72vh, 760px)" type="auto">
+            <Box p="md">
+              <ConnectAIPanel info={mcpInfo} activeCaseName={activeCaseName} />
+            </Box>
+          </ScrollArea.Autosize>
         </Tabs.Panel>
       </Tabs>
     </Modal>

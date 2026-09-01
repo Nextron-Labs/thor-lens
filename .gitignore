@@ -218,10 +218,12 @@ references/default-logs/
 /demo-logs/
 /testdata/audit/*.jsonl
 /testdata/audit/*.jsonl.gz
+/testdata/standard-log/
 
 # THOR Lens Runtime
 cases/
 case-backups/
+cases-review/
 config/
 logs/
 /thorlens

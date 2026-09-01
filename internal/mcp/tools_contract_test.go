@@ -20,8 +20,16 @@ const contractAuditTrailLine = `{"id":"file:C:\\Temp\\evil.exe","object":{"type"
 const contractThorLogLine = `{"log_version":"2","time":"2026-01-08T14:06:07Z","hostname":"HOST1","level":"Alert","module":"FileCheck","message":"Suspicious file","scanid":"scan-1","score":42,"file":{"path":"C:\\Temp\\evil.exe"}}`
 
 func TestToEventResponsePreservesAnnotationProvenance(t *testing.T) {
+	observedAt := time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)
 	row := storage.EventRow{
 		EventID:            "1234567890abcdef",
+		ObservedAt:         &observedAt,
+		TimeBasis:          "artifact",
+		Module:             "Filescan",
+		ScanID:             "scan-1",
+		RecordKind:         "assessment",
+		SourceFile:         "host-1.jsonl",
+		SourceLine:         73,
 		Tags:               []string{"suspicious"},
 		TagDetails:         []storage.Tag{{Name: "suspicious", Category: storage.AnnotationCategoryAgent}},
 		Bookmarked:         true,
@@ -34,6 +42,11 @@ func TestToEventResponsePreservesAnnotationProvenance(t *testing.T) {
 	}
 	if len(response.BookmarkCategories) != 1 || response.BookmarkCategories[0] != storage.AnnotationCategoryAgent {
 		t.Fatalf("bookmark categories = %#v, want agent provenance", response.BookmarkCategories)
+	}
+	if response.ObservedAt == nil || !response.ObservedAt.Equal(observedAt) || response.TimeBasis != "artifact" ||
+		response.Module != "Filescan" || response.ScanID != "scan-1" || response.RecordKind != "assessment" ||
+		response.SourceFile != "host-1.jsonl" || response.SourceLine != 73 {
+		t.Fatalf("semantic/source provenance = %#v", response)
 	}
 }
 

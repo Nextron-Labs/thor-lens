@@ -9,6 +9,7 @@ import (
 )
 
 type relatedEventsToolResponse struct {
+	Scope            relatedEventScopeResponse `json:"scope"`
 	ReferenceMatches struct {
 		Events []referenceRelatedResponse `json:"events"`
 		Count  int                        `json:"count"`
@@ -142,6 +143,61 @@ func TestFindRelatedEventsBalancesEntityAndNearestTemporalMatches(t *testing.T) 
 	}
 	if got := objectIDs(response.TemporalMatches.Events); !equalStrings(got, []string{"nearest-before", "nearest-after"}) {
 		t.Fatalf("temporal matches = %#v, want nearest events on both sides", got)
+	}
+}
+
+func TestFindRelatedEventsScopesInferredBranchesToPivotScan(t *testing.T) {
+	thorLines := []string{
+		`{"log_version":"2","time":"2026-01-13T10:00:00Z","hostname":"HOST-A","level":"Alert","module":"FileCheck","message":"Scoped pivot","scanid":"scan-a","score":90,"file":{"path":"C:\\Cases\\shared.exe"}}`,
+		`{"log_version":"2","time":"2026-01-13T10:04:00Z","hostname":"HOST-A","level":"Notice","module":"FileCheck","message":"Local entity match","scanid":"scan-a","score":0,"file":{"path":"C:\\Cases\\shared.exe"}}`,
+		`{"log_version":"2","time":"2026-01-13T10:00:01Z","hostname":"HOST-A","level":"Notice","module":"FileCheck","message":"Local temporal match","scanid":"scan-a","score":0,"file":{"path":"C:\\Cases\\local.bin"}}`,
+		`{"log_version":"2","time":"2026-01-13T10:00:00Z","hostname":"HOST-B","level":"Notice","module":"FileCheck","message":"Remote entity match","scanid":"scan-b","score":0,"file":{"path":"C:\\Cases\\shared.exe"}}`,
+		`{"log_version":"2","time":"2026-01-13T10:00:00.5Z","hostname":"HOST-B","level":"Notice","module":"FileCheck","message":"Remote temporal match","scanid":"scan-b","score":0,"file":{"path":"C:\\Cases\\remote.bin"}}`,
+	}
+	handler := newContractHandlerFromContent(t, "", strings.Join(thorLines, "\n")+"\n")
+	events, err := handler.query.GetEvents(storage.EventsFilter{Hostname: "HOST-A", Search: "Scoped pivot", Limit: 10})
+	if err != nil || len(events.Events) != 1 {
+		t.Fatalf("find pivot = %#v / %v", events, err)
+	}
+
+	var response relatedEventsToolResponse
+	result, callErr := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+		"event_id": events.Events[0].EventID, "time_window_minutes": 5, "limit": 10,
+	}))
+	decodeToolResult(t, mustCall(t, result, callErr), &response)
+
+	if response.Scope.Mode != "source_scan" || response.Scope.Hostname != "HOST-A" || response.Scope.ScanID != "scan-a" ||
+		!strings.Contains(response.Scope.Note, "Only explicit") {
+		t.Fatalf("scope = %#v", response.Scope)
+	}
+	if got := objectIDs(response.EntityMatches.Events); len(got) != 1 {
+		t.Fatalf("entity matches = %#v, want one same-scan match", response.EntityMatches.Events)
+	}
+	if response.TemporalMatches.Count != 1 {
+		t.Fatalf("temporal matches = %#v, want one same-scan match", response.TemporalMatches.Events)
+	}
+	for _, event := range append(response.EntityMatches.Events, response.TemporalMatches.Events...) {
+		if event.Hostname != "HOST-A" || event.ScanID != "scan-a" {
+			t.Fatalf("cross-scan inferred match leaked into response: %#v", event)
+		}
+	}
+}
+
+func TestRelatedReferenceScopeAllowsOnlyExplicitCrossScanMatches(t *testing.T) {
+	source := &storage.EventRow{Hostname: "HOST-A", ScanID: "scan-a"}
+	other := &storage.EventRow{Hostname: "HOST-B", ScanID: "scan-b"}
+	if sameRelatedEventScope(source, other) {
+		t.Fatal("different composite scans were treated as one relationship scope")
+	}
+	for _, matchType := range []string{referenceSourceTarget, referenceReverse} {
+		if !referenceMatchMayCrossScan(matchType) {
+			t.Fatalf("explicit reference type %q cannot cross scans", matchType)
+		}
+	}
+	for _, matchType := range []string{referenceSharedObject, referenceSharedTarget} {
+		if referenceMatchMayCrossScan(matchType) {
+			t.Fatalf("shared-characteristic type %q can cross scans", matchType)
+		}
 	}
 }
 

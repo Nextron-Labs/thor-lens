@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +124,8 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 	query := `
 		WITH candidate_log_lines AS (
 			SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-			       title, entity, score, hostname, level,
+			       title, entity, score, hostname, level, observed_at, time_basis,
+			       module, scan_id, record_kind, source_file, source_line,
 			       COALESCE(raw_object, '') AS raw_object,
 			       COALESCE(raw_reasons, '') AS raw_reasons,
 			       COALESCE(raw_references, '') AS raw_references,
@@ -133,7 +135,9 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 			WHERE LOWER(TRIM(object_type)) = 'log line'
 		)
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-		       title, entity, score, hostname, level, raw_object, raw_reasons, raw_references,
+		       title, entity, score, hostname, level, observed_at, time_basis,
+		       module, scan_id, record_kind, source_file, source_line,
+		       raw_object, raw_reasons, raw_references,
 		       line_index, line
 		FROM candidate_log_lines
 		WHERE line_index IS NOT NULL
@@ -152,6 +156,7 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 	var total int64
 	for rows.Next() {
 		var event EventRow
+		var observedAt sql.NullTime
 		var rawObject, rawReasons, rawReferences, line string
 		var lineIndex int64
 		if err := rows.Scan(
@@ -166,6 +171,13 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 			&event.Score,
 			&event.Hostname,
 			&event.Level,
+			&observedAt,
+			&event.TimeBasis,
+			&event.Module,
+			&event.ScanID,
+			&event.RecordKind,
+			&event.SourceFile,
+			&event.SourceLine,
 			&rawObject,
 			&rawReasons,
 			&rawReferences,
@@ -175,6 +187,7 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 			return nil, err
 		}
 		event.RawObject = rawObject
+		setObservedAt(&event, observedAt)
 		event.RawReasons = rawReasons
 		event.RawReferences = rawReferences
 		event.Entity = canonicalEntity(event.Entity, event.ObjectType, rawObject, rawReasons)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
+	"github.com/NextronSystems/thor-lens/internal/types"
 )
 
 // thorLogLine is the minimal structure for per-line format detection
@@ -32,6 +33,7 @@ type thorLogLine struct {
 
 	// v3 finding subject
 	Subject json.RawMessage `json:"subject"`
+	Context json.RawMessage `json:"context"`
 }
 
 type thorLogMeta struct {
@@ -44,11 +46,11 @@ type thorLogMeta struct {
 
 // processThorLogLine parses a standard THOR JSON log line into a timeline event
 func processThorLogLine(caseName, line string) ([]timeline.Event, error) {
-	events, _, err := processThorLogLineDetailed(caseName, line)
+	events, _, err := processThorLogLineDetailed(caseName, line, types.NewRegistry())
 	return events, err
 }
 
-func processThorLogLineDetailed(caseName, line string) ([]timeline.Event, *lineDiagnostic, error) {
+func processThorLogLineDetailed(caseName, line string, registry *types.Registry) ([]timeline.Event, *lineDiagnostic, error) {
 	var tl thorLogLine
 	if err := json.Unmarshal([]byte(line), &tl); err != nil {
 		return nil, nil, err
@@ -57,14 +59,21 @@ func processThorLogLineDetailed(caseName, line string) ([]timeline.Event, *lineD
 		return nil, nil, fmt.Errorf("%w: JSON object is not a recognized THOR log record", errUnsupportedRecordSchema)
 	}
 
-	// Extract fields based on version
+	if registry == nil {
+		registry = types.NewRegistry()
+	}
+
+	// Extract fields based on version. In JSON log v3, meta.time is the
+	// observation time of the THOR record. It must never position evidence on
+	// the incident timeline.
 	var (
 		ts         time.Time
-		timeText   string
 		hostname   string
 		level      string
 		module     string
+		scanID     string
 		timeParsed bool
+		observedAt *time.Time
 		diagnostic *lineDiagnostic
 	)
 
@@ -73,31 +82,40 @@ func processThorLogLineDetailed(caseName, line string) ([]timeline.Event, *lineD
 		hostname = tl.Meta.Hostname
 		level = tl.Meta.Level
 		module = tl.Meta.Module
-		timeText = tl.Meta.Time
+		scanID = tl.Meta.ScanID
+		if tl.Meta.Time != "" {
+			if parsed, err := parseTimestamp(tl.Meta.Time); err == nil {
+				observedAt = &parsed
+			} else {
+				diagnostic = &lineDiagnostic{
+					kind:    diagnosticInvalidTimestamp,
+					message: fmt.Sprintf("invalid observation timestamp %q; record preserved without observed_at", tl.Meta.Time),
+				}
+			}
+		}
 	} else {
 		// v1/v2 format: flat fields
 		hostname = tl.Hostname
 		level = tl.Level
 		module = tl.Module
-		timeText = tl.Time
-	}
-
-	if parsedTs, err := parseTimestamp(timeText); err == nil {
-		ts = parsedTs
-		timeParsed = true
-	} else {
-		ts = timeline.UntimedTimestamp()
-		if timeText != "" {
-			diagnostic = &lineDiagnostic{
-				kind:    diagnosticInvalidTimestamp,
-				message: fmt.Sprintf("invalid timestamp %q; raw record preserved as untimed", timeText),
+		scanID = tl.ScanID
+		if parsedTs, err := parseTimestamp(tl.Time); err == nil {
+			ts = parsedTs
+			timeParsed = true
+		} else {
+			ts = timeline.UntimedTimestamp()
+			if tl.Time != "" {
+				diagnostic = &lineDiagnostic{
+					kind:    diagnosticInvalidTimestamp,
+					message: fmt.Sprintf("invalid timestamp %q; raw record preserved as untimed", tl.Time),
+				}
 			}
 		}
 	}
 
 	// Determine object type
 	objectType := module
-	if tl.Type == "THOR finding" && tl.Subject != nil {
+	if (tl.Type == "THOR finding" || tl.Type == "THOR assessment") && tl.Subject != nil {
 		// v3 findings: use subject.type if available
 		var subjectHeader struct {
 			Type string `json:"type"`
@@ -118,12 +136,24 @@ func processThorLogLineDetailed(caseName, line string) ([]timeline.Event, *lineD
 		}
 	}
 
-	// Extract title and entity
+	// Extract title and entity. V3 subjects use the same object handlers as the
+	// audit trail so both import paths present an object consistently.
 	title := tl.Message
 	if title == "" {
 		title = objectType
 	}
 	entity := extractEntity(line, tl)
+	handler := registry.Get(objectType)
+	if len(tl.Subject) > 0 && string(tl.Subject) != "null" {
+		if handledEntity := handler.ExtractEntity(tl.Subject); handledEntity != "" {
+			entity = handledEntity
+		}
+		if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
+			if handledEntity := reasonAware.ExtractEntityWithReasons(tl.Subject, tl.Reasons); handledEntity != "" {
+				entity = handledEntity
+			}
+		}
+	}
 
 	// Truncate title if too long
 	if len(title) > 200 {
@@ -132,17 +162,6 @@ func processThorLogLineDetailed(caseName, line string) ([]timeline.Event, *lineD
 
 	// Generate a deterministic object ID
 	objectID := generateObjectID(line)
-
-	// Generate event ID
-	timeKind := "LOGGED"
-	precision := "second"
-	if !timeParsed {
-		timeKind = timeline.UntimedTimeKind
-		precision = timeline.UntimedTsPrecision
-	} else if ts.Nanosecond() != 0 {
-		precision = "nanosecond"
-	}
-	eventID := timeline.GenerateEventID(caseName, objectID, objectType, timeKind, ts)
 
 	// Store raw reasons
 	rawReasons := string(tl.Reasons)
@@ -153,25 +172,104 @@ func processThorLogLineDetailed(caseName, line string) ([]timeline.Event, *lineD
 		rawObject = string(tl.Subject)
 	}
 
-	evt := timeline.Event{
-		EventID:       eventID,
+	rawReferences := ""
+	var candidates []standardV3TimestampCandidate
+	if tl.Meta != nil && (tl.Type == "THOR assessment" || tl.Type == "THOR finding") {
+		adaptedReferences := standardV3OriginReferences(tl.Context)
+		if len(adaptedReferences) > 0 {
+			rawReferences = string(adaptedReferences)
+		}
+		var invalidSources []string
+		candidates, invalidSources = extractStandardV3Timestamps(objectType, tl.Subject, adaptedReferences, handler)
+		if len(invalidSources) > 0 && diagnostic == nil {
+			diagnostic = &lineDiagnostic{
+				kind: diagnosticInvalidTimestamp,
+				message: fmt.Sprintf(
+					"invalid subject timestamp value(s) at %s; unusable values ignored",
+					strings.Join(invalidSources, ", "),
+				),
+			}
+		}
+	}
+
+	base := timeline.Event{
 		ObjectID:      objectID,
-		Ts:            ts,
-		TsPrecision:   precision,
-		TimeKind:      timeKind,
+		ObservedAt:    observedAt,
 		ObjectType:    objectType,
 		Title:         title,
 		Entity:        entity,
 		RawObject:     rawObject,
 		RawReasons:    rawReasons,
-		RawReferences: "",
+		RawReferences: rawReferences,
 		RawRecord:     line,
 		Score:         tl.Score,
 		Hostname:      hostname,
 		Level:         level,
+		Module:        module,
+		ScanID:        scanID,
+		RecordKind:    normalizedThorRecordKind(tl),
 	}
 
-	return []timeline.Event{evt}, diagnostic, nil
+	if tl.Meta != nil {
+		if len(candidates) == 0 {
+			ts = timeline.UntimedTimestamp()
+			base.EventID = timeline.GenerateEventID(caseName, objectID, objectType, timeline.UntimedTimeKind, ts)
+			base.Ts = ts
+			base.TsPrecision = timeline.UntimedTsPrecision
+			base.TimeKind = timeline.UntimedTimeKind
+			base.TimeBasis = timeline.TimeBasisNone
+			return []timeline.Event{base}, diagnostic, nil
+		}
+
+		events := make([]timeline.Event, 0, len(candidates))
+		for _, candidate := range candidates {
+			evt := base
+			evt.EventID = timeline.GenerateEventID(caseName, objectID, objectType, candidate.TimeKind, candidate.Value)
+			evt.Ts = candidate.Value
+			evt.TsPrecision = timestampPrecision(candidate.Value)
+			evt.TimeKind = candidate.TimeKind
+			evt.TimeBasis = candidate.TimeBasis
+			events = append(events, evt)
+		}
+		return events, diagnostic, nil
+	}
+
+	// V1/V2 retain their legacy top-level log-time behavior. The semantic split
+	// between observation time and evidence time is defined by the strict v3
+	// schema and its nested metadata envelope.
+	timeKind := "LOGGED"
+	precision := timestampPrecision(ts)
+	if !timeParsed {
+		timeKind = timeline.UntimedTimeKind
+		precision = timeline.UntimedTsPrecision
+		base.TimeBasis = timeline.TimeBasisNone
+	} else {
+		base.TimeBasis = timeline.TimeBasisOccurrence
+	}
+	base.EventID = timeline.GenerateEventID(caseName, objectID, objectType, timeKind, ts)
+	base.Ts = ts
+	base.TsPrecision = precision
+	base.TimeKind = timeKind
+
+	return []timeline.Event{base}, diagnostic, nil
+}
+
+func timestampPrecision(ts time.Time) string {
+	if ts.Nanosecond() != 0 {
+		return "nanosecond"
+	}
+	return "second"
+}
+
+func normalizedThorRecordKind(line thorLogLine) string {
+	switch line.Type {
+	case "THOR assessment", "THOR finding":
+		return "assessment"
+	case "THOR message":
+		return "message"
+	default:
+		return "log"
+	}
 }
 
 func isRecognizedV3Line(line thorLogLine) bool {

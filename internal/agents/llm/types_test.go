@@ -1,10 +1,42 @@
 package llm
 
 import (
+	"encoding/json"
 	"testing"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 )
+
+func TestAnalysisUsesVerdictJSONAndAcceptsLegacyDisposition(t *testing.T) {
+	for name, payload := range map[string]string{
+		"verdict":            `{"summary":"reviewed","severity":"info","verdict":"benign","confidence":0.9}`,
+		"legacy disposition": `{"summary":"reviewed","severity":"info","disposition":"benign","confidence":0.9}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var analysis Analysis
+			if err := json.Unmarshal([]byte(payload), &analysis); err != nil {
+				t.Fatal(err)
+			}
+			if analysis.Disposition != "benign" {
+				t.Fatalf("verdict = %q, want benign", analysis.Disposition)
+			}
+			encoded, err := json.Marshal(&analysis)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var object map[string]any
+			if err := json.Unmarshal(encoded, &object); err != nil {
+				t.Fatal(err)
+			}
+			if object["verdict"] != "benign" {
+				t.Fatalf("marshaled analysis = %s, want verdict", encoded)
+			}
+			if _, legacy := object["disposition"]; legacy {
+				t.Fatalf("marshaled analysis retained legacy disposition: %s", encoded)
+			}
+		})
+	}
+}
 
 func TestNewClientRejectsUnsupportedAndMisconfiguredProviders(t *testing.T) {
 	if _, err := NewClient(ProviderOpenAI, ProviderConfig{}); err == nil {

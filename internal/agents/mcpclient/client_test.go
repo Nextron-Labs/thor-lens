@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
@@ -18,20 +19,24 @@ func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 			t.Fatalf("tool name = %q, want search_events", req.Params.Name)
 		}
 		receivedArgs = req.Params.Arguments
-		return `{"events":[]}`
+		return `{"events":[],"has_more":true,"next_offset":25,"data_version":42,"exclusion_version":"filters-7"}`
 	})
 	defer server.Close()
 
 	client := NewClient(server.URL + "/sse")
-	_, err := client.SearchEvents(context.Background(), SearchParams{
-		Query:          "evil.exe",
-		MinScore:       70,
-		MaxScore:       &maxScore,
-		IncludeUntimed: true,
-		ObjectType:     "file",
-		TimeFrom:       "2026-01-08T14:00:00Z",
-		TimeTo:         "2026-01-08T15:00:00Z",
-		Limit:          25,
+	page, err := client.SearchEventsPage(context.Background(), SearchParams{
+		Query:            "evil.exe",
+		MinScore:         70,
+		MaxScore:         &maxScore,
+		IncludeUntimed:   true,
+		ObjectType:       "file",
+		TimeFrom:         "2026-01-08T14:00:00Z",
+		TimeTo:           "2026-01-08T15:00:00Z",
+		SortBy:           "score",
+		SortDescending:   true,
+		DataVersion:      42,
+		ExclusionVersion: "filters-7",
+		Limit:            25,
 	})
 	if err != nil {
 		t.Fatalf("SearchEvents() error = %v", err)
@@ -54,6 +59,18 @@ func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 	}
 	if receivedArgs["include_untimed"] != true {
 		t.Fatalf("include_untimed arg = %#v, want true", receivedArgs["include_untimed"])
+	}
+	if receivedArgs["sort_by"] != "score" || receivedArgs["sort_descending"] != true {
+		t.Fatalf("sort args = (%#v, %#v), want score descending", receivedArgs["sort_by"], receivedArgs["sort_descending"])
+	}
+	if receivedArgs["data_version"] != "42" {
+		t.Fatalf("data_version arg = %#v, want string 42", receivedArgs["data_version"])
+	}
+	if receivedArgs["exclusion_version"] != "filters-7" {
+		t.Fatalf("exclusion_version arg = %#v, want filters-7", receivedArgs["exclusion_version"])
+	}
+	if page.DataVersion != 42 || page.ExclusionVersion != "filters-7" || !page.HasMore || page.NextOffset != 25 {
+		t.Fatalf("search page metadata = %#v", page)
 	}
 }
 
@@ -102,6 +119,10 @@ func TestGetEventPreservesAnnotationAttributionAndDisposition(t *testing.T) {
 		}
 		return `{
 			"event_id":"event-1",
+			"hostname":"HOST-A","scan_id":"scan-a","scan_state":"receiving",
+			"scan_completion_evidence":"completion_not_observed","scan_coverage":"unknown",
+			"scan_population_eligible":false,
+			"scan_first_received_at":"2026-08-21T07:59:00Z","scan_last_received_at":"2026-08-21T08:03:00Z",
 			"tags":[
 				{"name":"analyst-reviewed","category":"human"},
 				{"name":"agent-reviewed","category":"agent","provenance":{"run_id":"run-1","scenario_id":"scenario-1"}}
@@ -127,6 +148,48 @@ func TestGetEventPreservesAnnotationAttributionAndDisposition(t *testing.T) {
 	}
 	if event.CaseDisposition == nil || event.CaseDisposition.Disposition != "dismissed" || event.CaseDisposition.Reason != "false_positive" {
 		t.Fatalf("case disposition = %#v", event.CaseDisposition)
+	}
+	if event.ScanID != "scan-a" || event.ScanState != "receiving" ||
+		event.ScanCompletionEvidence != "completion_not_observed" || event.ScanCoverage != "unknown" ||
+		event.ScanPopulationEligible == nil || *event.ScanPopulationEligible ||
+		event.ScanFirstReceivedAt == nil || event.ScanLastReceivedAt == nil {
+		t.Fatalf("live scan provenance = %#v", event)
+	}
+	if got := event.ScanLastReceivedAt.UTC().Format(time.RFC3339); got != "2026-08-21T08:03:00Z" {
+		t.Fatalf("scan last received = %q", got)
+	}
+}
+
+func TestGetCaseInfoPreservesIngestionAndPopulationContext(t *testing.T) {
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		if req.Params.Name != "get_case_info" {
+			t.Fatalf("tool name = %q, want get_case_info", req.Params.Name)
+		}
+		return `{
+			"case_name":"live-case","data_version":7,
+			"ingestion":{"network_received":true,"lifecycle":"open","identified_scans":1,
+				"scans":[{"hostname":"HOST-A","scan_id":"scan-a","records":12,"finish_observed":false,"coverage":"unknown","population_eligible":false}],
+				"finalization":{"status":"open","finalized_at":"0001-01-01T00:00:00Z","allow_partial":false}},
+			"population_context":{"data_version":7,"tracked_scans":1,
+				"scan_states":{"receiving":1,"complete":0,"partial":0,"unknown":0},
+				"population_eligible_scans":0,"population_ineligible_scans":1,
+				"denominator_scope":"population_eligible_scans_only",
+				"warning":"Receiving scans are not negative evidence."}
+		}`
+	})
+	defer server.Close()
+
+	info, err := NewClient(server.URL).GetCaseInfo(context.Background())
+	if err != nil {
+		t.Fatalf("GetCaseInfo() error = %v", err)
+	}
+	if info.DataVersion != 7 || info.Ingestion == nil || info.Ingestion.Lifecycle != "open" ||
+		len(info.Ingestion.Scans) != 1 || info.Ingestion.Scans[0].ScanID != "scan-a" {
+		t.Fatalf("ingestion metadata = %#v", info)
+	}
+	if info.PopulationContext.TrackedScans != 1 || info.PopulationContext.PopulationEligibleScans != 0 ||
+		info.PopulationContext.ScanStates["receiving"] != 1 || info.PopulationContext.Warning == "" {
+		t.Fatalf("population context = %#v", info.PopulationContext)
 	}
 }
 

@@ -64,6 +64,13 @@ func TestRunReportsProgress(t *testing.T) {
 		if snapshot.ProcessedBytes < previous.ProcessedBytes ||
 			snapshot.InputLines < previous.InputLines ||
 			snapshot.TimelineRows < previous.TimelineRows ||
+			snapshot.SourceRecords < previous.SourceRecords ||
+			snapshot.TimelineTimedRows < previous.TimelineTimedRows ||
+			snapshot.ObservationOnlyRows < previous.ObservationOnlyRows ||
+			snapshot.FullyUntimedRows < previous.FullyUntimedRows ||
+			snapshot.AssessmentSourceRecords < previous.AssessmentSourceRecords ||
+			snapshot.TimedAssessmentRecords < previous.TimedAssessmentRecords ||
+			snapshot.DetectionBearingSourceRecords < previous.DetectionBearingSourceRecords ||
 			snapshot.Diagnostics < previous.Diagnostics {
 			t.Fatalf("progress counters moved backwards: previous=%#v current=%#v", previous, snapshot)
 		}
@@ -86,6 +93,13 @@ func TestRunReportsProgress(t *testing.T) {
 	if final.ProcessedBytes != int64(len(content)) ||
 		final.InputLines != result.InputLines ||
 		final.TimelineRows != result.TimelineRows ||
+		final.SourceRecords != result.SourceRecords ||
+		final.TimelineTimedRows != result.TimelineTimedRows ||
+		final.ObservationOnlyRows != result.ObservationOnlyRows ||
+		final.FullyUntimedRows != result.FullyUntimedRows ||
+		final.AssessmentSourceRecords != result.AssessmentSourceRecords ||
+		final.TimedAssessmentRecords != result.TimedAssessmentRecords ||
+		final.DetectionBearingSourceRecords != result.DetectionBearingSourceRecords ||
 		final.Diagnostics != result.Diagnostics {
 		t.Fatalf("final progress %#v does not match result %#v", final, result)
 	}

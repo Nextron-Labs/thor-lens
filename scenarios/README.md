@@ -56,6 +56,7 @@ mission: |
 | `goals` | no | List of goal objects described below |
 | `limits` | no | Resource limits described below |
 | `mission` | yes for execution | Non-empty multi-line investigation instructions |
+| `deterministic_discovery` | no | Optional bounded, scenario-owned literal discovery policy |
 | `score_shadow` | no | Optional deterministic score-shadow policy |
 | `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
 | `steps` | do not use for new scenarios | Legacy pipeline schema; step-only execution is unsupported |
@@ -131,6 +132,65 @@ than zero to override the default.
 | `max_llm_calls` | Maximum model calls | `100` |
 | `max_depth` | Maximum context/follow-up depth | `4` |
 | `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` |
+
+## Deterministic discovery
+
+`deterministic_discovery` gives a mission a fixed, bounded candidate set before
+the model assesses any evidence. It is useful when the scenario author—not the
+model—must define the initial scope.
+
+```yaml
+deterministic_discovery:
+  page_size: 100
+  max_pages_per_query: 5
+  families:
+    - id: autorun_entries
+      quota: 8
+      queries:
+        - text: 'autorun entry'
+          object_type: 'autorun entry'
+      match_terms: ['autorun entry']
+      object_types: ['autorun entry']
+      modules: ['Autoruns']
+```
+
+Every `queries[].text` value is one literal, case-insensitive substring passed
+to `search_events`; it is not a regular expression, boolean expression, or
+pipe-separated list. `object_type` is an optional query filter. Search results
+are hydrated and must also satisfy the family's `match_terms` plus any
+configured `object_types` and `modules` classifiers. Families have independent
+quotas and are interleaved, so one noisy family cannot consume every candidate
+slot. Equivalent rows for one artifact within one host/scan are deduplicated
+(falling back to the source file when no scan ID exists);
+the same evidence on different hosts or scans remains distinct.
+
+`page_size` accepts `0..500` and `max_pages_per_query` accepts `0..20`; `0`
+uses engine defaults of `100` and `5`. A policy supports `1..32` families.
+Family IDs must be unique, `quota` accepts `1..50`, `queries` accepts `1..32`
+entries, and `match_terms` accepts `1..64` entries. `object_types` and `modules`
+are optional lists with at most 32 entries each. All family quotas together are
+capped at 500, and a policy may contain at most 128 configured queries.
+
+If the configured searches produce no classified candidates, the run ends
+without a model-invented broad search or high-score fallback. Annotations are
+also fail-closed: only a directly admitted discovery hit, or an event with a
+concrete engine-verified relationship to an admitted event that independently
+matches a configured family, can be changed. Time proximity, population
+commonness, copied todo metadata, and model assertions do not grant annotation
+authority.
+
+Search or detail-hydration failures are never converted into a clean zero-hit
+result. Successfully retrieved candidates continue through analysis, but a
+persistent partial discovery failure leaves the run explicitly partial.
+
+This policy changes scenario orchestration, not the ordinary MCP contract:
+interactive and model-issued `search_events` queries remain literal substring
+searches. `deterministic_discovery` and `score_shadow` are mutually exclusive.
+Use `modules` only when that metadata is guaranteed by every supported input
+format. Legacy Audit Trail records may omit it; the built-in persistence sweep
+therefore relies on exact object types and literal artifact paths instead.
+Scenario YAML is decoded strictly. Unknown or misspelled fields are rejected so
+a scope typo cannot silently fall back to free-form mission planning.
 
 ## Score-shadow policy
 

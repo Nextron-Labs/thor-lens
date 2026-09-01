@@ -17,28 +17,28 @@ import (
 // registerAnalysisTools registers analysis helper tools
 func (h *Handler) registerAnalysisTools() {
 	// get_schema - Inspect normalized event schema
-	h.server.AddTool(mcp.NewTool("get_schema",
-		mcp.WithDescription("Get the normalized events schema exposed by THOR Lens."),
+	h.addTool(mcp.NewTool("get_schema",
+		mcp.WithDescription("Get the normalized events schema and the exact characteristic dimensions supported by multi-host population analysis."),
 	), h.handleGetSchema)
 
 	// get_top_entities - Find frequent entities
-	h.server.AddTool(mcp.NewTool("get_top_entities",
-		mcp.WithDescription("Get the most frequent non-empty entities, optionally filtered by object type or minimum score."),
+	h.addTool(mcp.NewTool("get_top_entities",
+		mcp.WithDescription("Get the most frequent non-empty entities by timeline-row count, with population_context warning about incomplete scans."),
 		mcp.WithString("object_type", mcp.Description("Optional object type filter (e.g., file, process, registry value)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 25, max 200)")),
 	), h.handleGetTopEntities)
 
 	// find_related_events - Find events related to a given event
-	h.server.AddTool(mcp.NewTool("find_related_events",
-		mcp.WithDescription("Find events related to a given event by direct or shared references, object identity, entity match, and temporal proximity. Reference correlation also works for untimed evidence."),
+	h.addTool(mcp.NewTool("find_related_events",
+		mcp.WithDescription("Find events related to a given event by direct references, same-source-scan object/entity matches, and same-source-scan temporal proximity. Explicit forensic references may cross scan boundaries. Reference correlation also works for untimed evidence."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to find related events for")),
 		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60)")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
 	), h.handleFindRelatedEvents)
 
 	// get_log_line_neighborhood - Correlate lines from one source file
-	h.server.AddTool(mcp.NewTool("get_log_line_neighborhood",
+	h.addTool(mcp.NewTool("get_log_line_neighborhood",
 		mcp.WithDescription("Get nearby timed and untimed log-line events from the same origin file, ordered by absolute object.line_index distance. Use this to reconstruct source-file context independently of timestamp availability."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("Timed or untimed log-line event ID to use as the pivot")),
 		mcp.WithNumber("radius", mcp.Description("Maximum line-index distance on either side of the pivot (default 20, max 10000)")),
@@ -47,13 +47,13 @@ func (h *Handler) registerAnalysisTools() {
 	), h.handleGetLogLineNeighborhood)
 
 	// summarize_time_range - Get a summary of events in a time range
-	h.server.AddTool(mcp.NewTool("summarize_time_range",
-		mcp.WithDescription("Get a summary of events in a time range including counts by type, score statistics, and notable events."),
+	h.addTool(mcp.NewTool("summarize_time_range",
+		mcp.WithDescription("Get a summary of timeline events in a time range, with population_context warning about incomplete scans."),
 		mcp.WithString("from", mcp.Required(), mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("End timestamp (ISO 8601)")),
 	), h.handleSummarizeTimeRange)
 
-	h.server.AddTool(mcp.NewTool("get_file_activity",
+	h.addTool(mcp.NewTool("get_file_activity",
 		mcp.WithDescription("Search file events with optional text, time range, and score filters."),
 		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
@@ -62,7 +62,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
 	), h.handleGetFileActivity)
 
-	h.server.AddTool(mcp.NewTool("get_process_activity",
+	h.addTool(mcp.NewTool("get_process_activity",
 		mcp.WithDescription("Search process and process start events with optional text, time range, and score filters."),
 		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
@@ -71,7 +71,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
 	), h.handleGetProcessActivity)
 
-	h.server.AddTool(mcp.NewTool("get_registry_activity",
+	h.addTool(mcp.NewTool("get_registry_activity",
 		mcp.WithDescription("Search registry key/value events with optional text, time range, and score filters."),
 		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
@@ -143,11 +143,11 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 	}
 
 	pivot := result.Pivot
-	h.enrichWithAnnotations(&pivot)
+	h.enrichWithAnnotations(ctx, &pivot)
 	events := make([]logLineNeighborhoodEventResponse, 0, len(result.Neighbors))
 	for _, neighbor := range result.Neighbors {
 		event := neighbor.Event
-		h.enrichWithAnnotations(&event)
+		h.enrichWithAnnotations(ctx, &event)
 		events = append(events, logLineNeighborhoodEventResponse{
 			EventResponse:   toEventResponse(&event),
 			LineIndex:       neighbor.LineIndex,
@@ -212,6 +212,15 @@ func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolReque
 	return toolResult(map[string]interface{}{
 		"columns": columns,
 		"count":   len(columns),
+		"population_analysis": map[string]interface{}{
+			"selector_modes":              []string{"pivot_exact", "explicit_filter"},
+			"pivot_default_match_fields":  []string{"object_type", "entity"},
+			"supported_exact_fields":      []string{"object_type", "title", "entity", "module", "level", "record_kind", "object_id"},
+			"scalar_object_field_syntax":  "object.<key>[.<key>...] (one to four simple, case-sensitive JSON keys)",
+			"default_distribution_fields": []string{"object_type", "module", "entity", "title", "score_band", "path", "sha256", "sha1", "md5"},
+			"identity_units":              []string{"source_records", "hosts", "composite_hostname_scan_id"},
+			"relationship_note":           "Shared characteristics and prevalence are population observations, not forensic evidence relationships.",
+		},
 	}), nil
 }
 
@@ -226,24 +235,26 @@ func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallTool
 	}
 
 	return toolResult(map[string]interface{}{
-		"entities": entities,
-		"count":    len(entities),
+		"entities":           entities,
+		"count":              len(entities),
+		"count_basis":        "timeline_rows",
+		"population_context": h.populationContext(ctx),
 	}), nil
 }
 
 func (h *Handler) handleGetFileActivity(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return h.handleObjectActivity(request, []string{"file"})
+	return h.handleObjectActivity(ctx, request, []string{"file"})
 }
 
 func (h *Handler) handleGetProcessActivity(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return h.handleObjectActivity(request, []string{"process", "process start"})
+	return h.handleObjectActivity(ctx, request, []string{"process", "process start"})
 }
 
 func (h *Handler) handleGetRegistryActivity(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return h.handleObjectActivity(request, []string{"registry key", "registry value"})
+	return h.handleObjectActivity(ctx, request, []string{"registry key", "registry value"})
 }
 
-func (h *Handler) handleObjectActivity(request mcp.CallToolRequest, objectTypes []string) (*mcp.CallToolResult, error) {
+func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallToolRequest, objectTypes []string) (*mcp.CallToolResult, error) {
 	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
 	if minScore < 0 || minScore > 100 {
@@ -271,7 +282,7 @@ func (h *Handler) handleObjectActivity(request mcp.CallToolRequest, objectTypes 
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(&result.Events[i])
+		h.enrichWithAnnotations(ctx, &result.Events[i])
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
@@ -314,6 +325,16 @@ type categorizedRelatedEvent struct {
 	category string
 }
 
+type relatedEventScopeResponse struct {
+	Mode             string `json:"mode"`
+	Hostname         string `json:"hostname,omitempty"`
+	ScanID           string `json:"scan_id,omitempty"`
+	ReferenceMatches string `json:"reference_matches"`
+	EntityMatches    string `json:"entity_matches"`
+	TemporalMatches  string `json:"temporal_matches"`
+	Note             string `json:"note"`
+}
+
 // handleFindRelatedEvents handles the find_related_events tool
 func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	eventID := mcp.ParseString(request, "event_id", "")
@@ -332,6 +353,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	if err != nil {
 		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
 	}
+	scanFilter, scope := relatedEventScope(sourceEvent)
 
 	seen := map[string]struct{}{eventID: {}}
 
@@ -353,10 +375,14 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	candidateLimit := limit
 	entityCandidates := make([]storage.EventRow, 0)
 	if remaining > 0 && strings.TrimSpace(sourceEvent.Entity) != "" {
-		entityResult, err := h.query.GetEvents(storage.EventsFilter{
+		entityFilter := storage.EventsFilter{
 			Search: sourceEvent.Entity,
 			Limit:  candidateLimit + 1,
-		})
+		}
+		if scanFilter != nil {
+			entityFilter.Scan = scanFilter
+		}
+		entityResult, err := h.query.GetEvents(entityFilter)
 		if err != nil {
 			return toolError("Failed to find entity-related events", map[string]interface{}{"details": err.Error()}), nil
 		}
@@ -372,13 +398,27 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		// The storage query chooses a balanced nearest-before/nearest-after set.
 		// Sort that candidate set strictly by distance for deterministic
 		// correlation ranking.
-		timeResult, err := h.query.GetEventsAroundTime(
-			sourceEvent.Ts,
-			from,
-			to,
-			sourceEvent.EventID,
-			candidateLimit+1,
-		)
+		var timeResult *storage.EventsAroundTimeResult
+		var err error
+		if scanFilter != nil {
+			timeResult, err = h.query.GetEventsAroundTimeInScan(
+				ctx,
+				sourceEvent.Ts,
+				from,
+				to,
+				sourceEvent.EventID,
+				candidateLimit+1,
+				storage.ScanIdentity{Hostname: sourceEvent.Hostname, ScanID: sourceEvent.ScanID},
+			)
+		} else {
+			timeResult, err = h.query.GetEventsAroundTime(
+				sourceEvent.Ts,
+				from,
+				to,
+				sourceEvent.EventID,
+				candidateLimit+1,
+			)
+		}
 		if err != nil {
 			return toolError("Failed to find temporally related events", map[string]interface{}{"details": err.Error()}), nil
 		}
@@ -405,7 +445,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	referenceMatches := make([]referenceRelatedResponse, 0, len(referenceCandidates))
 	for _, candidate := range referenceCandidates {
 		event := candidate.event
-		h.enrichWithAnnotations(&event)
+		h.enrichWithAnnotations(ctx, &event)
 		matchTypes := orderedReferenceMatchTypes(candidate.matchTypes)
 		referenceMatches = append(referenceMatches, referenceRelatedResponse{
 			EventResponse: toEventResponse(&event),
@@ -417,12 +457,12 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 
 	entityMatches := make([]EventResponse, 0, len(entityRows))
 	for i := range entityRows {
-		h.enrichWithAnnotations(&entityRows[i])
+		h.enrichWithAnnotations(ctx, &entityRows[i])
 		entityMatches = append(entityMatches, toEventResponse(&entityRows[i]))
 	}
 	timeMatches := make([]EventResponse, 0, len(timeRows))
 	for i := range timeRows {
-		h.enrichWithAnnotations(&timeRows[i])
+		h.enrichWithAnnotations(ctx, &timeRows[i])
 		timeMatches = append(timeMatches, toEventResponse(&timeRows[i]))
 	}
 
@@ -452,7 +492,10 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 			"object_type":  sourceEvent.ObjectType,
 			"title":        sourceEvent.Title,
 			"entity":       sourceEvent.Entity,
+			"hostname":     sourceEvent.Hostname,
+			"scan_id":      sourceEvent.ScanID,
 		},
+		"scope": scope,
 		"reference_matches": map[string]interface{}{
 			"events": referenceMatches,
 			"count":  len(referenceMatches),
@@ -466,6 +509,34 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	}), nil
 }
 
+func relatedEventScope(source *storage.EventRow) (*storage.ScanFilter, relatedEventScopeResponse) {
+	legacy := relatedEventScopeResponse{
+		Mode:             "case_legacy",
+		ReferenceMatches: "case",
+		EntityMatches:    "case",
+		TemporalMatches:  "case",
+		Note:             "The pivot has no complete host/scan identity, so legacy case-wide relationship discovery is preserved.",
+	}
+	if source == nil {
+		return nil, legacy
+	}
+	hostname := strings.TrimSpace(source.Hostname)
+	scanID := strings.TrimSpace(source.ScanID)
+	if hostname == "" || scanID == "" {
+		return nil, legacy
+	}
+	identity := storage.ScanIdentity{Hostname: hostname, ScanID: scanID}
+	return &storage.ScanFilter{Included: []storage.ScanIdentity{identity}, Active: true}, relatedEventScopeResponse{
+		Mode:             "source_scan",
+		Hostname:         hostname,
+		ScanID:           scanID,
+		ReferenceMatches: "case_for_explicit_references; source_scan_for_shared_characteristics",
+		EntityMatches:    "source_scan",
+		TemporalMatches:  "source_scan",
+		Note:             "Entity, temporal, shared-object, and shared-target matches are restricted to the pivot source scan. Only explicit source or reverse forensic references may cross scan boundaries.",
+	}
+}
+
 func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int) ([]referenceRelatedCandidate, error) {
 	targetIDs := parseReferenceTargetIDs(source.RawReferences)
 	targetSet := makeStringSet(targetIDs)
@@ -473,6 +544,9 @@ func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int
 	add := func(events []storage.EventRow, matchType string, include func(storage.EventRow) bool) {
 		for _, event := range events {
 			if event.EventID == source.EventID || !include(event) {
+				continue
+			}
+			if !referenceMatchMayCrossScan(matchType) && !sameRelatedEventScope(source, &event) {
 				continue
 			}
 			candidate, ok := candidates[event.EventID]
@@ -538,6 +612,29 @@ func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int
 		return relatedEventLess(source, result[i].event, result[j].event)
 	})
 	return result, nil
+}
+
+func referenceMatchMayCrossScan(matchType string) bool {
+	switch matchType {
+	case referenceSourceTarget, referenceReverse:
+		return true
+	default:
+		return false
+	}
+}
+
+func sameRelatedEventScope(left, right *storage.EventRow) bool {
+	if left == nil || right == nil {
+		return true
+	}
+	leftHost := strings.ToLower(strings.TrimSpace(left.Hostname))
+	rightHost := strings.ToLower(strings.TrimSpace(right.Hostname))
+	leftScan := strings.TrimSpace(left.ScanID)
+	rightScan := strings.TrimSpace(right.ScanID)
+	if leftHost == "" || rightHost == "" || leftScan == "" || rightScan == "" {
+		return true
+	}
+	return leftHost == rightHost && leftScan == rightScan
 }
 
 func parseReferenceTargetIDs(raw string) []string {
@@ -815,10 +912,12 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 			"from": from,
 			"to":   to,
 		},
-		"total_events": totalEvents,
-		"object_types": counts.ObjectTypes,
-		"time_kinds":   counts.TimeKinds,
-		"has_results":  totalEvents > 0,
+		"total_events":       totalEvents,
+		"object_types":       counts.ObjectTypes,
+		"time_kinds":         counts.TimeKinds,
+		"has_results":        totalEvents > 0,
+		"count_basis":        "timeline_rows",
+		"population_context": h.populationContext(ctx),
 	}
 
 	if len(highScoreEvents) > 0 {

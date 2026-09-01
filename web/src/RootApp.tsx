@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Box, Button, Center, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconRefresh } from '@tabler/icons-react';
 import App from './App';
-import { SetupPage } from './components/SetupPage';
+import { SetupPage, type SetupTab } from './components/SetupPage';
 import { closeCase, getAppState } from './api/client';
 import type { ServerAppState } from './api/types';
 
@@ -35,12 +35,14 @@ function bootstrapError(error: unknown): BootstrapError {
 export default function RootApp() {
   const [bootstrap, setBootstrap] = useState<BootstrapState>({ status: 'loading' });
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [setupInitialTab, setSetupInitialTab] = useState<SetupTab>('import');
 
-  const handleCloseCase = useCallback(async () => {
+  const handleCloseCase = useCallback(async (targetTab: SetupTab = 'cases') => {
     const appState = await closeCase();
     if (appState.mode !== 'setup') {
       throw new Error('TorLens did not return to the start page.');
     }
+    setSetupInitialTab(targetTab);
     setBootstrap({ status: 'setup', appState });
   }, []);
 
@@ -68,13 +70,22 @@ export default function RootApp() {
   }, [reloadVersion]);
 
   if (bootstrap.status === 'ready') {
-    return <App key={bootstrap.caseKey} onCloseCase={handleCloseCase} />;
+    return (
+      <App
+        key={bootstrap.caseKey}
+        onCloseCase={() => handleCloseCase('cases')}
+        onReviewReceiver={() => handleCloseCase('receiver')}
+      />
+    );
   }
 
   if (bootstrap.status === 'setup') {
     return (
       <SetupPage
         initialImport={bootstrap.appState.active_import}
+        initialIngestion={bootstrap.appState.ingestion}
+        initialMCP={bootstrap.appState.mcp}
+        initialTab={setupInitialTab}
         onReady={(caseName) => setBootstrap({ status: 'ready', caseKey: caseName })}
       />
     );

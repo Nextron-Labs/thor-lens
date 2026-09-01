@@ -135,6 +135,11 @@ func buildScoreShadowLineageProof(
 		proof.Strength = 700
 		return proof
 	}
+	if !sameCompositeEvidenceScope(seed, candidate) {
+		proof.RelationType = scoreShadowRelationFamilyMatch
+		proof.Relationship = "candidate shares a characteristic across different source scans; population commonness is not sufficient to establish a forensic relationship"
+		return proof
+	}
 	if seed.ObjectID != "" && strings.EqualFold(strings.TrimSpace(seed.ObjectID), strings.TrimSpace(candidate.ObjectID)) {
 		proof.RelationType = scoreShadowRelationSameObject
 		proof.Relationship = fmt.Sprintf("same underlying object %s as seed %s", seed.ObjectID, seed.EventID)

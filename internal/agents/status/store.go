@@ -198,6 +198,34 @@ func (s *StatusStore) Close() error {
 	return s.db.Close()
 }
 
+// ReferencedEventIDs returns evidence IDs retained in completed or active
+// investigation traces. Evidence-set mutations use this to avoid leaving an
+// AI assessment history pointing at an event that no longer exists.
+func (s *StatusStore) ReferencedEventIDs() ([]string, error) {
+	rows, err := s.db.Query(`
+		SELECT DISTINCT event_id
+		FROM agent_investigation_trace
+		WHERE event_id IS NOT NULL AND TRIM(event_id) <> ''
+		ORDER BY event_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]string, 0)
+	for rows.Next() {
+		var eventID string
+		if err := rows.Scan(&eventID); err != nil {
+			return nil, err
+		}
+		result = append(result, eventID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // CreateRun creates a new agent run record
 func (s *StatusStore) CreateRun(runID, scenarioName, scenarioPath string, dryRun bool) error {
 	return s.CreateRunWithScenarioID(runID, "", scenarioName, scenarioPath, dryRun)

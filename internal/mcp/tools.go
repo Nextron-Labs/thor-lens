@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -112,22 +113,35 @@ func (h *Handler) validateEventID(eventID string) *mcp.CallToolResult {
 
 // EventResponse represents an event in API responses (simplified for list views)
 type EventResponse struct {
-	EventID            string                   `json:"event_id"`
-	ObjectID           string                   `json:"object_id"`
-	Ts                 time.Time                `json:"ts"`
-	TsPrecision        string                   `json:"ts_precision"`
-	TimeKind           string                   `json:"time_kind"`
-	ObjectType         string                   `json:"object_type"`
-	Title              string                   `json:"title"`
-	Entity             string                   `json:"entity"`
-	Score              float64                  `json:"score"`
-	Hostname           string                   `json:"hostname,omitempty"`
-	Level              string                   `json:"level,omitempty"`
-	Tags               []storage.Tag            `json:"tags,omitempty"` // Changed to Tag struct to include category
-	Bookmarked         bool                     `json:"bookmarked,omitempty"`
-	BookmarkCategories []string                 `json:"bookmark_categories,omitempty"`
-	CommentCount       int                      `json:"comment_count,omitempty"`
-	CaseDisposition    *storage.CaseDisposition `json:"case_disposition,omitempty"`
+	EventID                string                   `json:"event_id"`
+	ObjectID               string                   `json:"object_id"`
+	Ts                     time.Time                `json:"ts"`
+	TsPrecision            string                   `json:"ts_precision"`
+	TimeKind               string                   `json:"time_kind"`
+	ObservedAt             *time.Time               `json:"observed_at,omitempty"`
+	TimeBasis              string                   `json:"time_basis,omitempty"`
+	ObjectType             string                   `json:"object_type"`
+	Title                  string                   `json:"title"`
+	Entity                 string                   `json:"entity"`
+	Score                  float64                  `json:"score"`
+	Hostname               string                   `json:"hostname,omitempty"`
+	Level                  string                   `json:"level,omitempty"`
+	Module                 string                   `json:"module,omitempty"`
+	ScanID                 string                   `json:"scan_id,omitempty"`
+	RecordKind             string                   `json:"record_kind,omitempty"`
+	SourceFile             string                   `json:"source_file,omitempty"`
+	SourceLine             int64                    `json:"source_line,omitempty"`
+	ScanState              string                   `json:"scan_state,omitempty"`
+	ScanCompletionEvidence string                   `json:"scan_completion_evidence,omitempty"`
+	ScanCoverage           string                   `json:"scan_coverage,omitempty"`
+	ScanPopulationEligible *bool                    `json:"scan_population_eligible,omitempty"`
+	ScanFirstReceivedAt    *time.Time               `json:"scan_first_received_at,omitempty"`
+	ScanLastReceivedAt     *time.Time               `json:"scan_last_received_at,omitempty"`
+	Tags                   []storage.Tag            `json:"tags,omitempty"` // Changed to Tag struct to include category
+	Bookmarked             bool                     `json:"bookmarked,omitempty"`
+	BookmarkCategories     []string                 `json:"bookmark_categories,omitempty"`
+	CommentCount           int                      `json:"comment_count,omitempty"`
+	CaseDisposition        *storage.CaseDisposition `json:"case_disposition,omitempty"`
 }
 
 // EventDetailResponse represents a full event detail
@@ -152,44 +166,70 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 	}
 
 	return EventResponse{
-		EventID:            row.EventID,
-		ObjectID:           row.ObjectID,
-		Ts:                 row.Ts,
-		TsPrecision:        row.TsPrecision,
-		TimeKind:           row.TimeKind,
-		ObjectType:         row.ObjectType,
-		Title:              row.Title,
-		Entity:             row.Entity,
-		Score:              row.Score,
-		Hostname:           row.Hostname,
-		Level:              row.Level,
-		Tags:               tags,
-		Bookmarked:         row.Bookmarked,
-		BookmarkCategories: row.BookmarkCategories,
-		CommentCount:       row.CommentCount,
-		CaseDisposition:    row.CaseDisposition,
+		EventID:                row.EventID,
+		ObjectID:               row.ObjectID,
+		Ts:                     row.Ts,
+		TsPrecision:            row.TsPrecision,
+		TimeKind:               row.TimeKind,
+		ObservedAt:             row.ObservedAt,
+		TimeBasis:              row.TimeBasis,
+		ObjectType:             row.ObjectType,
+		Title:                  row.Title,
+		Entity:                 row.Entity,
+		Score:                  row.Score,
+		Hostname:               row.Hostname,
+		Level:                  row.Level,
+		Module:                 row.Module,
+		ScanID:                 row.ScanID,
+		RecordKind:             row.RecordKind,
+		SourceFile:             row.SourceFile,
+		SourceLine:             row.SourceLine,
+		ScanState:              row.ScanState,
+		ScanCompletionEvidence: row.ScanCompletionEvidence,
+		ScanCoverage:           row.ScanCoverage,
+		ScanPopulationEligible: row.ScanPopulationEligible,
+		ScanFirstReceivedAt:    row.ScanFirstReceivedAt,
+		ScanLastReceivedAt:     row.ScanLastReceivedAt,
+		Tags:                   tags,
+		Bookmarked:             row.Bookmarked,
+		BookmarkCategories:     row.BookmarkCategories,
+		CommentCount:           row.CommentCount,
+		CaseDisposition:        row.CaseDisposition,
 	}
 }
 
 // toEventResponseWithTags converts a storage.EventRow to an EventResponse with full tag details
 func toEventResponseWithTags(row *storage.EventRow, tags []storage.Tag) EventResponse {
 	return EventResponse{
-		EventID:            row.EventID,
-		ObjectID:           row.ObjectID,
-		Ts:                 row.Ts,
-		TsPrecision:        row.TsPrecision,
-		TimeKind:           row.TimeKind,
-		ObjectType:         row.ObjectType,
-		Title:              row.Title,
-		Entity:             row.Entity,
-		Score:              row.Score,
-		Hostname:           row.Hostname,
-		Level:              row.Level,
-		Tags:               tags,
-		Bookmarked:         row.Bookmarked,
-		BookmarkCategories: row.BookmarkCategories,
-		CommentCount:       row.CommentCount,
-		CaseDisposition:    row.CaseDisposition,
+		EventID:                row.EventID,
+		ObjectID:               row.ObjectID,
+		Ts:                     row.Ts,
+		TsPrecision:            row.TsPrecision,
+		TimeKind:               row.TimeKind,
+		ObservedAt:             row.ObservedAt,
+		TimeBasis:              row.TimeBasis,
+		ObjectType:             row.ObjectType,
+		Title:                  row.Title,
+		Entity:                 row.Entity,
+		Score:                  row.Score,
+		Hostname:               row.Hostname,
+		Level:                  row.Level,
+		Module:                 row.Module,
+		ScanID:                 row.ScanID,
+		RecordKind:             row.RecordKind,
+		SourceFile:             row.SourceFile,
+		SourceLine:             row.SourceLine,
+		ScanState:              row.ScanState,
+		ScanCompletionEvidence: row.ScanCompletionEvidence,
+		ScanCoverage:           row.ScanCoverage,
+		ScanPopulationEligible: row.ScanPopulationEligible,
+		ScanFirstReceivedAt:    row.ScanFirstReceivedAt,
+		ScanLastReceivedAt:     row.ScanLastReceivedAt,
+		Tags:                   tags,
+		Bookmarked:             row.Bookmarked,
+		BookmarkCategories:     row.BookmarkCategories,
+		CommentCount:           row.CommentCount,
+		CaseDisposition:        row.CaseDisposition,
 	}
 }
 
@@ -206,7 +246,11 @@ func toEventDetailResponse(row *storage.EventRow) EventDetailResponse {
 }
 
 // enrichWithAnnotations adds annotation data to an event
-func (h *Handler) enrichWithAnnotations(event *storage.EventRow) {
+
+func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.EventRow) {
+	if snapshot, err := h.querySnapshot(ctx); err == nil {
+		snapshot.scanStates.EnrichEvent(event)
+	}
 	annotations, err := h.annotations.GetEventAnnotations(event.EventID)
 	if err != nil {
 		return
@@ -230,7 +274,12 @@ func applyEventAnnotations(event *storage.EventRow, annotations *storage.EventAn
 
 // enrichEventDetail loads the complete, attributable annotation state needed
 // by agent workers. Detail reads fail instead of silently hiding analyst work.
-func (h *Handler) enrichEventDetail(event *storage.EventRow) error {
+func (h *Handler) enrichEventDetail(ctx context.Context, event *storage.EventRow) error {
+	snapshot, err := h.querySnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	snapshot.scanStates.EnrichEvent(event)
 	annotations, err := h.annotations.GetEventAnnotations(event.EventID)
 	if err != nil {
 		return err

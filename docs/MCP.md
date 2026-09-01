@@ -33,6 +33,18 @@ Streamable HTTP is the preferred transport. The default endpoint is:
 http://127.0.0.1:8080/mcp
 ```
 
+Add it to Codex:
+
+```bash
+codex mcp add thor-lens --url http://127.0.0.1:8080/mcp
+```
+
+Or add it to the current Claude Code project:
+
+```bash
+claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp
+```
+
 Example project-level `.mcp.json`:
 
 ```json
@@ -46,8 +58,109 @@ Example project-level `.mcp.json`:
 }
 ```
 
-`--mcp-port <port>` moves MCP to a separate port. `--mcp-port 0` disables MCP
-while leaving the web application running.
+A positive `--mcp-port <port>` that differs from the web port moves all MCP
+routes to a real, separate loopback-only HTTP listener on that port. The routes
+are no longer served by the web port in this mode. Supplying the web port keeps
+the shared listener; `--mcp-port 0` disables MCP while leaving the web
+application running.
+
+### Remote access through SSH
+
+The HTTP and MCP listeners are loopback-only by default. This prevents another
+host from connecting directly to port `8080`, but an AI client on another
+system can use an authenticated, encrypted SSH tunnel without changing the
+THOR Lens listener.
+
+Run the tunnel on the system where Codex, Claude Code, or the other MCP client
+will run:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:8080:127.0.0.1:8080 \
+  <SSH_USER>@<THOR_LENS_HOST>
+```
+
+The forwarding expression has the form:
+
+```text
+127.0.0.1:<CLIENT_PORT>:127.0.0.1:<THOR_LENS_MCP_PORT>
+```
+
+Keep the SSH process running. The AI client then connects to the client-side
+endpoint:
+
+```text
+http://127.0.0.1:8080/mcp
+```
+
+For example:
+
+```bash
+codex mcp add thor-lens --url http://127.0.0.1:8080/mcp
+claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp
+```
+
+Because MCP shares the web listener by default, the same tunnel also exposes
+the THOR Lens web interface locally on the AI-client system at
+`http://127.0.0.1:8080`.
+
+If local port `8080` is already occupied, change only the first port:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:18080:127.0.0.1:8080 \
+  <SSH_USER>@<THOR_LENS_HOST>
+
+codex mcp add thor-lens --url http://127.0.0.1:18080/mcp
+```
+
+When THOR Lens was started with a separate MCP listener such as
+`--mcp-port 9091`, forward that server-side port instead:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:9091:127.0.0.1:9091 \
+  <SSH_USER>@<THOR_LENS_HOST>
+```
+
+The reusable equivalent in `~/.ssh/config` is:
+
+```sshconfig
+Host thor-lens
+  HostName <THOR_LENS_HOST>
+  User <SSH_USER>
+  LocalForward 127.0.0.1:8080 127.0.0.1:8080
+  ExitOnForwardFailure yes
+  ServerAliveInterval 30
+```
+
+Start it with:
+
+```bash
+ssh -N thor-lens
+```
+
+The setup page's **Connect AI** tab generates the one-time command and SSH
+configuration from an operator-entered SSH user, hostname or IP, and local
+port. When the page itself was opened through a non-loopback hostname, that
+hostname is offered as a starting value. Lens deliberately does not enumerate
+interfaces and claim one address is reachable: VPNs, NAT, multiple interfaces,
+and containers make that inference unreliable. THOR Lens does not yet ship a
+Docker image or Compose configuration. A future container deployment must make
+the web/MCP port reachable on the Docker host first; use that host's reachable
+name or address rather than a container-internal IP.
+
+MCP currently has no application-level authentication. The SSH tunnel supplies
+transport encryption and SSH authentication while keeping the service bound to
+loopback; the MCP HTTP transport itself is not TLS-encrypted. The THOR Lens host
+must have a reachable SSH service and the selected account must be permitted to
+log in. Do not expose the MCP HTTP port directly to an untrusted network; MCP
+tools can read case evidence and create or modify analyst annotations.
+
+The MCP initialize response includes short analyst-workflow instructions. It
+directs clients to begin with `get_case_info`, preserve partial-scan semantics,
+keep population commonness distinct from forensic relationships, and retain
+annotation attribution and provenance.
 
 ### SSE compatibility
 
@@ -99,6 +212,21 @@ Example client configuration:
   `next_offset` for pagination.
 - Untimed evidence uses `time_kind: UNTIMED` and `ts_precision: none`. Use
   `include_untimed: true` when a range-filtered search must retain it.
+- Standard JSON log v3 keeps the THOR logging timestamp in `observed_at`; it is
+  not used as `ts`. `time_basis` distinguishes occurrence, artifact, scheduled,
+  and non-timeline records, while `record_kind` distinguishes assessments from
+  observation-only scan messages.
+- Network-received events become queryable after their durable live batch is
+  published; scan completion is not required. Event responses expose
+  `scan_state` (`receiving`, `complete`, `partial`, or `unknown`) separately from
+  completion evidence, count coverage, and population eligibility.
+- Positive evidence from a receiving scan is valid immediately. Absence from a
+  receiving or partial scan is not negative evidence. Aggregate tools therefore
+  return `population_context`, and row-count aggregations identify their
+  `count_basis` rather than presenting expanded timeline rows as host prevalence.
+- `source_file` and `source_line` identify the imported source record. One
+  source record may appear in several event rows when it has several relevant
+  timestamps.
 
 ## Tool reference
 
@@ -109,24 +237,37 @@ Parameters shown in braces are optional. Array parameters are written as
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_case_info` | none | Case name, primary source file, import/tool metadata, time range, row counts, object-type counts, skipped files, and import-diagnostic metadata. |
+| `get_case_info` | none | Case/population overview with the primary and complete source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, and population context including observed/tracked scans, live state, and denominator availability. |
 | `get_object_type_counts` | none | Event counts grouped by `object_type`. |
 | `get_time_kind_counts` | none | Event counts grouped by `time_kind`. |
 | `get_hostname_counts` | none | Event counts grouped by non-empty hostname. |
-| `get_schema` | none | The normalized timeline columns exposed by the active case. |
+| `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
 | `get_top_entities` | `{object_type, min_score, limit}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
 
 ### Event queries
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, limit, offset}` | Paginated event summaries with annotation state. `time_kinds` is comma-separated. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
+| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
 | `get_event` | `event_id` | Full event detail, raw object/reason/reference/record JSON, attributed tags and comments, bookmarks, and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs plus a `not_found` list. |
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction; default limit: 50. |
 | `get_high_score_events` | `{min_score, limit, offset}` | Paginated events at or above the threshold. Default threshold: 50. |
 | `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
 | `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
+
+`search_events` returns `data_version` and `exclusion_version` with every page.
+Pass both first-page values back on every later page. Lens rejects the request
+if live evidence or the user's exclusion filters changed, allowing the caller
+to restart from offset zero instead of silently mixing result sets.
+
+The fixed `discovery` order is intended for bounded scenario sweeps. It treats
+hostnames case-insensitively and returns every host's best occurrence before a
+second occurrence from one host. Within each host, scored evidence and score
+come first; equal-score rows prefer creation/modification/write/change times,
+then other timed rows, access times, and finally untimed evidence. Recency uses
+the forensic timeline timestamp, never `observed_at`. `sort_descending` does not
+alter this fixed order.
 
 `max_score: 0` is useful for explicitly retrieving unscored evidence. When
 both `min_score` and `max_score` are supplied, the minimum must not exceed the
@@ -143,6 +284,106 @@ maximum.
 
 Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, and `month`;
 the default is `hour`.
+
+These aggregation results count normalized timeline rows. For network cases,
+their `population_context` reports complete/receiving/partial scan populations,
+the eligible denominator, and exclusions. It must be used before drawing a
+prevalence or absence conclusion; `hostname_counts` and bucket counts alone are
+not host-prevalence denominators.
+
+### Multi-host population analysis
+
+| Tool | Parameters | Result |
+|---|---|---|
+| `get_event_statistics` | Exactly one of `event_id` or `condition`; `{match_fields[], respect_exclusions, distribution_limit, sample_limit}` | Distinct timeline-row, source-record, composite-scan and host numerators; completed eligible prevalence; positive-evidence-only live/partial/ineligible cohorts; dominant and rare attribute values; bounded representative source records. |
+| `find_hosts` | Exactly one of `event_id` or `condition`; `{match_fields[], respect_exclusions, limit, offset}` | Paginated compact summaries of affected hosts, ordered by maximum score and matching source-record count. |
+| `get_host` | `hostname`, `{scan_id, min_score, finding_limit, respect_exclusions}` | Compact host- or host-and-scan summary with separate row/source-record counts, scan states, object-type/module/score-band distributions (maximum eight values per list), and bounded important findings. |
+| `list_scans` | `{hostname, scan_id, states[], population_eligible, limit, offset}` | Composite `(hostname, scan_id)` identities, defensible scan state and state basis, received versus queryable record counts, coverage and eligibility. |
+
+`get_event_statistics` and `find_hosts` share one selector contract:
+
+- With `event_id`, the default fingerprint is the pivot's exact normalized
+  `object_type` plus the stored normalized `entity` used by population queries.
+  This guarantees that the pivot itself is compared using the same
+  representation as all candidate rows. `match_fields` can override it with
+  one to four of `object_type`, `title`, `entity`, `module`, `level`,
+  `record_kind`, `object_id`, or a safe scalar subject path such as
+  `object.path` or `object.hashes.sha256`.
+- `condition` is an explicit JSON object. It accepts `query`, an `exact`
+  object containing up to four exact predicates, `min_score`, `max_score`, and
+  `detection_bearing`. It must contain `query` or at least one exact predicate;
+  score bounds alone are rejected.
+- Exact strings are compared case-insensitively after trimming. `query` is a
+  case-insensitive substring search. A text hit is never described as an
+  equivalent finding. JSON keys in an `object.<path>` field retain their
+  original spelling and are case-sensitive; predicate values remain
+  case-insensitive. Exact values are limited to 4,096 bytes.
+
+For example:
+
+```json
+{
+  "condition": {
+    "query": "TeamViewer",
+    "exact": {
+      "object_type": "file",
+      "module": "Filescan"
+    },
+    "min_score": 40
+  },
+  "distribution_limit": 10,
+  "sample_limit": 5
+}
+```
+
+Population responses keep these units separate:
+
+- `timeline_rows`: normalized timestamp rows; one source record can produce
+  several rows;
+- `source_records`: distinct imported records;
+- `hosts`: distinct normalized non-empty hostnames;
+- `scans`: distinct composite `(hostname, scan_id)` identities. A scan ID is
+  never assumed to be globally unique.
+
+Only the `completed_eligible` cohort is a prevalence denominator. Its scan and
+host ratios are returned separately because one host can have repeated scans.
+For `receiving_observed_so_far`, `partial_observed_so_far`,
+`completed_ineligible`, and unknown/event-only scans, matches are valid positive
+evidence but non-matches are not negative evidence. Their ratios are labelled
+as observed-so-far or positive-evidence-only rather than prevalence.
+
+The population tools compare shared characteristics. They do not create a
+forensic relationship between events on different hosts. After an unusual host
+or value is identified, use `get_host`, ordinary event queries, and then the
+existing timeline/reference relationship tools inside the selected host.
+
+`list_scans` never invents scan progress or process state. `receiving` means
+Lens has an open ingestion lifecycle and has not observed a completion marker.
+An event-only scan identity without reliable lifecycle metadata remains
+`unknown`, with `population_eligible: null`. `received_records` can temporarily
+exceed `queryable_source_records` while a durable receiver checkpoint is being
+projected. While a network receiver reports global `materialized_records` below
+`records`, even an otherwise-complete scan is temporarily population-ineligible;
+its non-matches are not negative evidence until the queryable projection catches
+up.
+
+All four population tools advertise typed output schemas and return the same
+payload as both MCP `structuredContent` and a JSON text fallback. They are
+declared read-only, non-destructive, idempotent, and closed-world: they inspect
+only the active THOR Lens case and do not contact external systems. A response
+that would exceed the 256 KiB safety bound fails with a narrowing hint instead
+of flooding an autonomous client's context.
+
+Title, entity, path, and sample source-file strings in distributions and
+representative/sample records are individually capped at 512 bytes. Truncated values contain an
+explicit marker with the full value's SHA-256 and original byte length, and
+`output_bounds.truncated_values` plus a response warning make truncation visible.
+Use the sample's `event_id` with `get_event` when the full event value is needed.
+
+`population_context.scan_evidence_status` is `queryable` when Lens could join
+scan metadata with event-only scan identities. If that query fails, the context
+is explicitly marked `metadata_only_degraded`, the prevalence denominator is
+disabled, and the warning explains that absence conclusions are unavailable.
 
 ### Investigation helpers
 
@@ -275,10 +516,14 @@ context such as `details`, `hint`, `event_id`, `invalid_ids`, or
 1. Call `get_case_info` and the count tools to establish scope.
 2. Use `get_high_score_events`, `search_events`, or an activity helper to find
    bounded pivots.
-3. Read exact evidence with `get_event` or `get_events_by_ids`.
-4. Correlate with `find_related_events`, `get_events_around_time`, or
-   `get_log_line_neighborhood` as appropriate.
-5. Apply only evidence-backed annotations and preserve agent provenance.
+3. In a multi-host case, call `get_event_statistics` to measure a pivot's
+   commonness, inspect dominant/rare attributes, and use `find_hosts` for the
+   affected population.
+4. Pivot into an unusual endpoint with `get_host`, then read exact evidence
+   with `get_event` or `get_events_by_ids`.
+5. Correlate within the investigation using `find_related_events`,
+   `get_events_around_time`, or `get_log_line_neighborhood` as appropriate.
+6. Apply only evidence-backed annotations and preserve agent provenance.
 
 See the [main README](../README.md) for application setup and
 [`agents/scenarios.md`](agents/scenarios.md) for worker execution.

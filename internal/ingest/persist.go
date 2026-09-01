@@ -1,0 +1,826 @@
+package ingest
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	manifestVersion     = 1
+	manifestFileName    = "manifest.json"
+	diagnosticFileName  = "receiver-diagnostics.jsonl"
+	sessionLockFileName = ".receiver.lock"
+)
+
+type manifest struct {
+	Version             int                             `json:"version"`
+	SessionID           string                          `json:"session_id"`
+	CaseName            string                          `json:"case_name"`
+	AutoManaged         bool                            `json:"auto_managed,omitempty"`
+	ConnectionsAccepted int64                           `json:"connections_accepted"`
+	DeniedConnections   int64                           `json:"denied_connections"`
+	TransportErrors     int64                           `json:"transport_errors"`
+	Lifecycle           LifecycleState                  `json:"lifecycle"`
+	Health              HealthState                     `json:"health"`
+	Records             int64                           `json:"records"`
+	Bytes               int64                           `json:"bytes"`
+	Rejected            int64                           `json:"rejected"`
+	Diagnostics         int64                           `json:"diagnostics"`
+	FirstReceivedAt     *time.Time                      `json:"first_received_at,omitempty"`
+	LastReceivedAt      *time.Time                      `json:"last_received_at,omitempty"`
+	FinalizedAt         *time.Time                      `json:"finalized_at,omitempty"`
+	AllowPartial        bool                            `json:"allow_partial"`
+	Error               string                          `json:"error,omitempty"`
+	Sources             map[string]*manifestSource      `json:"sources"`
+	Scans               map[string]*manifestScan        `json:"scans"`
+	RemovedScans        map[string]*manifestRemovedScan `json:"removed_scans,omitempty"`
+	Diagnostic          *manifestSource                 `json:"diagnostic_source,omitempty"`
+}
+
+type manifestSource struct {
+	Key          string `json:"key"`
+	Name         string `json:"name"`
+	RelativePath string `json:"relative_path"`
+	Hostname     string `json:"hostname,omitempty"`
+	ScanID       string `json:"scan_id,omitempty"`
+	Records      int64  `json:"records"`
+	Bytes        int64  `json:"bytes"`
+	Diagnostics  int64  `json:"diagnostics,omitempty"`
+	Fallback     bool   `json:"fallback,omitempty"`
+}
+
+type manifestScan struct {
+	Key                   string           `json:"key"`
+	ScanRef               string           `json:"scan_ref,omitempty"`
+	Hostname              string           `json:"hostname"`
+	ScanID                string           `json:"scan_id"`
+	Records               int64            `json:"records"`
+	FirstReceivedAt       *time.Time       `json:"first_received_at,omitempty"`
+	LastReceivedAt        *time.Time       `json:"last_received_at,omitempty"`
+	StartupObservedAt     *time.Time       `json:"startup_observed_at,omitempty"`
+	StartupTimeBasis      string           `json:"startup_time_basis,omitempty"`
+	LastErrorMessage      string           `json:"last_error_message,omitempty"`
+	LastErrorAt           *time.Time       `json:"last_error_at,omitempty"`
+	LastErrorTimeBasis    string           `json:"last_error_time_basis,omitempty"`
+	Assessments           map[string]int64 `json:"assessments,omitempty"`
+	Messages              map[string]int64 `json:"messages,omitempty"`
+	ReportedAssessments   map[string]int64 `json:"reported_assessments,omitempty"`
+	ReportedMessages      map[string]int64 `json:"reported_messages,omitempty"`
+	FooterStarted         bool             `json:"footer_started,omitempty"`
+	FinishObserved        bool             `json:"finish_observed"`
+	CompletionMarkerCount int64            `json:"completion_marker_count,omitempty"`
+	FinishObservedAt      *time.Time       `json:"finish_observed_at,omitempty"`
+	FinishEndTime         *time.Time       `json:"finish_end_time,omitempty"`
+	PostFinishRecords     int64            `json:"post_finish_records,omitempty"`
+	ConflictingFinish     bool             `json:"conflicting_finish,omitempty"`
+}
+
+type manifestRemovedScan struct {
+	Key                string     `json:"key"`
+	ScanRef            string     `json:"scan_ref"`
+	Hostname           string     `json:"hostname"`
+	ScanID             string     `json:"scan_id"`
+	Records            int64      `json:"records"`
+	Bytes              int64      `json:"bytes"`
+	FirstReceivedAt    *time.Time `json:"first_received_at,omitempty"`
+	LastReceivedAt     *time.Time `json:"last_received_at,omitempty"`
+	RemovedAt          *time.Time `json:"removed_at"`
+	SourceName         string     `json:"source_name,omitempty"`
+	SourceRelativePath string     `json:"source_relative_path,omitempty"`
+	SourceDiscarded    bool       `json:"source_discarded,omitempty"`
+	IgnoredRecords     int64      `json:"ignored_records,omitempty"`
+	LastIgnoredAt      *time.Time `json:"last_ignored_at,omitempty"`
+}
+
+func newManifest(caseName string, automatic ...bool) (manifest, error) {
+	sessionID, err := newSessionID()
+	if err != nil {
+		return manifest{}, fmt.Errorf("create ingestion session identity: %w", err)
+	}
+	autoManaged := len(automatic) > 0 && automatic[0]
+	return manifest{
+		Version:      manifestVersion,
+		SessionID:    sessionID,
+		CaseName:     caseName,
+		AutoManaged:  autoManaged,
+		Lifecycle:    LifecycleOpen,
+		Health:       HealthHealthy,
+		Sources:      make(map[string]*manifestSource),
+		Scans:        make(map[string]*manifestScan),
+		RemovedScans: make(map[string]*manifestRemovedScan),
+	}, nil
+}
+
+// loadOrCreateManifest returns created=true only when this call durably created
+// the receiver manifest. Callers can therefore distinguish a new session from
+// recovery of a session that was already owned by an earlier receiver run.
+func loadOrCreateManifest(sessionDir, caseName string, automatic bool) (state manifest, created bool, err error) {
+	path := filepath.Join(sessionDir, manifestFileName)
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return manifest{}, false, fmt.Errorf("ingestion manifest is not a protected regular file")
+		}
+	} else if !os.IsNotExist(statErr) {
+		return manifest{}, false, fmt.Errorf("inspect ingestion manifest: %w", statErr)
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		state, createErr := newManifest(caseName, automatic)
+		if createErr != nil {
+			return manifest{}, false, createErr
+		}
+		if err := saveManifest(sessionDir, state); err != nil {
+			return manifest{}, false, err
+		}
+		return state, true, nil
+	}
+	if err != nil {
+		return manifest{}, false, fmt.Errorf("read ingestion manifest: %w", err)
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return manifest{}, false, fmt.Errorf("decode ingestion manifest: %w", err)
+	}
+	if state.Version != manifestVersion {
+		return manifest{}, false, fmt.Errorf("unsupported ingestion manifest version %d", state.Version)
+	}
+	if state.CaseName != caseName {
+		return manifest{}, false, fmt.Errorf("ingestion manifest belongs to a different case")
+	}
+	if state.SessionID == "" {
+		return manifest{}, false, fmt.Errorf("ingestion manifest has no session identity")
+	}
+	if automatic && !state.AutoManaged {
+		return manifest{}, false, ErrAutomaticCaseConflict
+	}
+	changed := normalizeManifestAdditions(&state)
+	if state.Health == "" {
+		state.Health = HealthHealthy
+		changed = true
+	}
+	if changed {
+		if err := saveManifest(sessionDir, state); err != nil {
+			return manifest{}, false, err
+		}
+	}
+	return state, false, nil
+}
+
+func normalizeManifestAdditions(state *manifest) bool {
+	changed := false
+	if state.Sources == nil {
+		state.Sources = make(map[string]*manifestSource)
+		changed = true
+	}
+	if state.Scans == nil {
+		state.Scans = make(map[string]*manifestScan)
+		changed = true
+	}
+	if state.RemovedScans == nil {
+		state.RemovedScans = make(map[string]*manifestRemovedScan)
+		changed = true
+	}
+	for key, source := range state.Sources {
+		if source != nil && source.Key == "" {
+			source.Key = key
+			changed = true
+		}
+	}
+	for key, scan := range state.Scans {
+		if scan == nil {
+			continue
+		}
+		if scan.Key == "" {
+			scan.Key = key
+			changed = true
+		}
+		if scan.ScanRef == "" {
+			scan.ScanRef = stableScanRef(state.SessionID, key)
+			changed = true
+		}
+	}
+	for key, removed := range state.RemovedScans {
+		if removed == nil {
+			continue
+		}
+		if removed.Key == "" {
+			removed.Key = key
+			changed = true
+		}
+		if removed.ScanRef == "" {
+			removed.ScanRef = stableScanRef(state.SessionID, key)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func stableScanRef(sessionID, key string) string {
+	digest := sha256.Sum256([]byte("thorlens-ingest-scan-v1\x00" + sessionID + "\x00" + key))
+	return "scan-" + hex.EncodeToString(digest[:16])
+}
+
+func newSessionID() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(value[:]), nil
+}
+
+func saveManifest(sessionDir string, state manifest) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode ingestion manifest: %w", err)
+	}
+	temp, err := os.CreateTemp(sessionDir, ".manifest-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temporary ingestion manifest: %w", err)
+	}
+	removeTemp := true
+	defer func() {
+		_ = temp.Close()
+		if removeTemp {
+			_ = os.Remove(temp.Name())
+		}
+	}()
+	if err := temp.Chmod(0o600); err != nil {
+		return fmt.Errorf("protect temporary ingestion manifest: %w", err)
+	}
+	if _, err := temp.Write(data); err != nil {
+		return fmt.Errorf("write temporary ingestion manifest: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		return fmt.Errorf("sync temporary ingestion manifest: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close temporary ingestion manifest: %w", err)
+	}
+	if err := os.Rename(temp.Name(), filepath.Join(sessionDir, manifestFileName)); err != nil {
+		return fmt.Errorf("publish ingestion manifest: %w", err)
+	}
+	removeTemp = false
+	if err := syncDirectory(sessionDir); err != nil {
+		return fmt.Errorf("sync ingestion session directory: %w", err)
+	}
+	return nil
+}
+
+func (r *Receiver) markDirtyLocked(source *manifestSource) error {
+	r.dirtyManifest = true
+	if source != nil {
+		r.dirtySources[source.RelativePath] = struct{}{}
+		r.pendingRecords++
+	}
+	if r.pendingRecords >= checkpointRecordLimit {
+		return r.flushLocked()
+	}
+	return nil
+}
+
+// flushLocked is the group-commit boundary. Every dirty spool is fsynced
+// before the manifest can advertise its new byte/count state. A crash before
+// the manifest rename leaves only a replayable spool tail; a crash afterward
+// has a checkpoint whose source sizes are already durable.
+func (r *Receiver) flushLocked() error {
+	if !r.dirtyManifest {
+		return nil
+	}
+	paths := make([]string, 0, len(r.dirtySources))
+	for relative := range r.dirtySources {
+		paths = append(paths, relative)
+	}
+	sort.Strings(paths)
+	for _, relative := range paths {
+		path, err := r.sourcePath(relative)
+		if err != nil {
+			return fmt.Errorf("validate dirty source before checkpoint")
+		}
+		file, err := openWriteNoFollow(path, 0o600)
+		if err != nil {
+			return fmt.Errorf("open dirty source before checkpoint")
+		}
+		syncErr := file.Sync()
+		closeErr := file.Close()
+		if syncErr != nil || closeErr != nil {
+			return fmt.Errorf("sync dirty source before checkpoint")
+		}
+	}
+	if err := saveManifest(r.sessionDir, r.state); err != nil {
+		return err
+	}
+	clear(r.dirtySources)
+	r.dirtyManifest = false
+	r.pendingRecords = 0
+	return nil
+}
+
+func (r *Receiver) flushLoop() {
+	ticker := time.NewTicker(checkpointInterval)
+	defer func() {
+		ticker.Stop()
+		close(r.flushDone)
+	}()
+	for {
+		select {
+		case <-ticker.C:
+			r.mu.Lock()
+			if err := r.flushLocked(); err != nil {
+				r.failLocked("could not checkpoint received THOR records")
+			}
+			r.mu.Unlock()
+		case <-r.flushStop:
+			return
+		}
+	}
+}
+
+func (r *Receiver) stopFlushLoop() {
+	r.flushStopOnce.Do(func() { close(r.flushStop) })
+	<-r.flushDone
+}
+
+// ensureManagedDirectory creates exactly one managed directory component and
+// refuses pre-existing symlinks or non-directories. Its parent must already be
+// trusted and present; callers use it component-by-component so MkdirAll never
+// follows an attacker-controlled .incoming/session/sources symlink.
+func ensureManagedDirectory(path string, mode os.FileMode) error {
+	info, err := os.Lstat(path)
+	created := false
+	if os.IsNotExist(err) {
+		if err := os.Mkdir(path, mode); err != nil && !os.IsExist(err) {
+			return err
+		}
+		created = true
+		info, err = os.Lstat(path)
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("managed path is not a directory")
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		return err
+	}
+	verified, err := os.Lstat(path)
+	if err != nil || verified.Mode()&os.ModeSymlink != 0 || !verified.IsDir() {
+		return fmt.Errorf("managed directory changed during validation")
+	}
+	if created {
+		if err := syncDirectory(path); err != nil {
+			return err
+		}
+		return syncDirectory(filepath.Dir(path))
+	}
+	return nil
+}
+
+func (r *Receiver) recoverSpools() error {
+	original, err := cloneManifest(r.state)
+	if err != nil {
+		return fmt.Errorf("prepare transactional spool recovery")
+	}
+	failed := false
+	changed := false
+	recoverSource := func(source *manifestSource, diagnostic bool) error {
+		if source == nil {
+			return nil
+		}
+		path, err := r.sourcePath(source.RelativePath)
+		if err != nil {
+			failed = true
+			return nil
+		}
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) && source.Bytes == 0 {
+			return nil
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			failed = true
+			return nil
+		}
+		if info.Size() < source.Bytes {
+			failed = true
+			return nil
+		}
+		if info.Size() > source.Bytes {
+			file, openErr := os.Open(path)
+			if openErr != nil {
+				failed = true
+				return nil
+			}
+			if _, seekErr := file.Seek(source.Bytes, io.SeekStart); seekErr != nil {
+				_ = file.Close()
+				failed = true
+				return nil
+			}
+			partial, readErr := r.replayDurableTail(file, info.Size()-source.Bytes, source, diagnostic, info.ModTime().UTC())
+			closeErr := file.Close()
+			if readErr != nil || closeErr != nil {
+				failed = true
+				return nil
+			}
+			addedDelimiter := int64(0)
+			if partial {
+				appendFile, appendErr := openAppendNoFollow(path, 0o600)
+				if appendErr != nil {
+					failed = true
+					return nil
+				}
+				written, writeErr := appendFile.Write([]byte{'\n'})
+				if writeErr == nil && written != 1 {
+					writeErr = io.ErrShortWrite
+				}
+				if writeErr == nil {
+					writeErr = appendFile.Sync()
+				}
+				closeAppendErr := appendFile.Close()
+				if writeErr != nil || closeAppendErr != nil {
+					failed = true
+					return nil
+				}
+				addedDelimiter = 1
+			} else {
+				// The tail may have survived only in the OS page cache after the
+				// previous process died. Make it durable before advancing the
+				// manifest checkpoint to the observed physical EOF.
+				syncFile, syncOpenErr := openWriteNoFollow(path, 0o600)
+				if syncOpenErr != nil {
+					failed = true
+					return nil
+				}
+				syncErr := syncFile.Sync()
+				closeSyncErr := syncFile.Close()
+				if syncErr != nil || closeSyncErr != nil {
+					failed = true
+					return nil
+				}
+			}
+			delta := info.Size() - source.Bytes + addedDelimiter
+			r.state.Bytes += delta
+			source.Bytes = info.Size() + addedDelimiter
+			observed := info.ModTime().UTC()
+			if r.state.FirstReceivedAt == nil || observed.Before(*r.state.FirstReceivedAt) {
+				r.state.FirstReceivedAt = timePointer(observed)
+			}
+			if r.state.LastReceivedAt == nil || observed.After(*r.state.LastReceivedAt) {
+				r.state.LastReceivedAt = timePointer(observed)
+			}
+			changed = true
+		}
+		return nil
+	}
+	for _, source := range r.state.Sources {
+		if err := recoverSource(source, false); err != nil {
+			return err
+		}
+	}
+	if err := recoverSource(r.state.Diagnostic, true); err != nil {
+		return err
+	}
+	if failed {
+		r.state = original
+		r.state.Health = HealthFailed
+		r.state.Lifecycle = LifecycleFinalizationFailed
+		r.state.Error = "one or more durable source spools failed recovery validation"
+		// Do not overwrite the last checkpoint after a partial replay failure.
+		// A later restart must replay from the same durable offsets without
+		// double-counting lines already reduced in this failed attempt.
+		return nil
+	}
+	if changed {
+		return saveManifest(r.sessionDir, r.state)
+	}
+	return nil
+}
+
+func cloneManifest(input manifest) (manifest, error) {
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		return manifest{}, err
+	}
+	var clone manifest
+	if err := json.Unmarshal(encoded, &clone); err != nil {
+		return manifest{}, err
+	}
+	normalizeManifestAdditions(&clone)
+	return clone, nil
+}
+
+// replayDurableTail closes the fsync-before-manifest crash window without
+// discarding evidence. Fully committed JSONL records are reduced into the
+// manifest. Any incomplete, malformed, or identity-conflicting tail remains in
+// the original spool for importer fallback and makes the session partial.
+func (r *Receiver) replayDurableTail(reader io.Reader, length int64, source *manifestSource, diagnostic bool, receivedAt time.Time) (bool, error) {
+	lineLimit := r.cfg.MaxRecordBytes
+	if diagnostic {
+		// Base64 expands a rejected frame by 4/3. Keep recovery bounded while
+		// allowing every envelope emitted by appendDiagnostic.
+		lineLimit += lineLimit/2 + 8192
+	}
+	limited := &io.LimitedReader{R: reader, N: length}
+	buffered := bufio.NewReaderSize(limited, 64<<10)
+	line := make([]byte, 0, min(lineLimit, 64<<10))
+	oversized := false
+	for {
+		fragment, err := buffered.ReadSlice('\n')
+		if !oversized {
+			if len(line)+len(fragment) > lineLimit+1 {
+				oversized = true
+				line = line[:0]
+			} else {
+				line = append(line, fragment...)
+			}
+		}
+		complete := len(fragment) > 0 && fragment[len(fragment)-1] == '\n'
+		if complete {
+			if oversized {
+				r.markRecoveryDiagnostic(source)
+			} else {
+				record := bytes.TrimSuffix(line[:len(line)-1], []byte{'\r'})
+				r.replayRecoveredLine(source, record, diagnostic, receivedAt)
+			}
+			line = line[:0]
+			oversized = false
+		}
+		switch {
+		case err == nil:
+			continue
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case errors.Is(err, io.EOF):
+			if limited.N != 0 {
+				return false, io.ErrUnexpectedEOF
+			}
+			if oversized || len(line) > 0 {
+				r.markRecoveryDiagnostic(source)
+				return true, nil
+			}
+			return false, nil
+		default:
+			return false, err
+		}
+	}
+}
+
+func (r *Receiver) replayRecoveredLine(source *manifestSource, line []byte, diagnostic bool, receivedAt time.Time) {
+	if diagnostic {
+		if isReceiverDiagnosticEnvelope(line) {
+			source.Records++
+			source.Diagnostics++
+			r.state.Rejected++
+			r.state.Diagnostics++
+			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			return
+		}
+		r.markRecoveryDiagnostic(source)
+		return
+	}
+	_, envelope, err := parseRecord(line)
+	if err != nil {
+		r.markRecoveryDiagnostic(source)
+		return
+	}
+	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
+	if key != source.Key {
+		r.markRecoveryDiagnostic(source)
+		return
+	}
+	source.Records++
+	r.state.Records++
+	if ambiguous {
+		source.Diagnostics++
+		r.state.Diagnostics++
+		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	} else {
+		r.updateScanLocked(key, hostname, scanID, envelope, receivedAt)
+	}
+}
+
+func (r *Receiver) markRecoveryDiagnostic(source *manifestSource) {
+	source.Diagnostics++
+	r.state.Rejected++
+	r.state.Diagnostics++
+	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+}
+
+func isReceiverDiagnosticEnvelope(line []byte) bool {
+	var envelope struct {
+		ID     string `json:"id"`
+		Object struct {
+			Type      string `json:"type"`
+			RawBase64 string `json:"raw_base64"`
+			RawBytes  int    `json:"raw_bytes"`
+			SHA256    string `json:"sha256"`
+		} `json:"object"`
+	}
+	if json.Unmarshal(line, &envelope) != nil || !strings.HasPrefix(envelope.ID, "receiver-diagnostic:") ||
+		envelope.Object.Type != "receiver ingestion diagnostic" || envelope.Object.RawBytes < 0 {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(envelope.Object.RawBase64)
+	if err != nil || len(raw) != envelope.Object.RawBytes {
+		return false
+	}
+	digest := sha256.Sum256(raw)
+	return strings.EqualFold(envelope.Object.SHA256, hex.EncodeToString(digest[:]))
+}
+
+func (r *Receiver) sourcePath(relative string) (string, error) {
+	if relative == "" || filepath.IsAbs(relative) {
+		return "", fmt.Errorf("invalid relative source path")
+	}
+	clean := filepath.Clean(relative)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("source path escapes ingestion session")
+	}
+	path := filepath.Join(r.sessionDir, clean)
+	relativeCheck, err := filepath.Rel(r.sessionDir, path)
+	if err != nil || relativeCheck == ".." || strings.HasPrefix(relativeCheck, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("source path escapes ingestion session")
+	}
+	if info, err := os.Lstat(r.sessionDir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("ingestion session directory is not protected")
+	}
+	components := strings.Split(clean, string(filepath.Separator))
+	current := r.sessionDir
+	for index, component := range components {
+		current = filepath.Join(current, component)
+		info, statErr := os.Lstat(current)
+		if os.IsNotExist(statErr) {
+			if index != len(components)-1 {
+				return "", fmt.Errorf("source parent directory is missing")
+			}
+			break
+		}
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("source path is not protected")
+		}
+		if index < len(components)-1 && !info.IsDir() {
+			return "", fmt.Errorf("source parent is not a directory")
+		}
+		if index == len(components)-1 && !info.Mode().IsRegular() {
+			return "", fmt.Errorf("source is not a regular file")
+		}
+	}
+	return path, nil
+}
+
+func sourceForIdentity(key, hostname, scanID string, ambiguous bool) *manifestSource {
+	if ambiguous {
+		return &manifestSource{
+			Key: "ambiguous", Name: "ambiguous.jsonl", RelativePath: filepath.Join("sources", "ambiguous.jsonl"),
+		}
+	}
+	digest := sha256.Sum256([]byte(key))
+	shortHash := hex.EncodeToString(digest[:8])
+	name := safeSourceComponent(hostname) + "_" + safeSourceComponent(scanID) + "_" + shortHash + ".jsonl"
+	return &manifestSource{
+		Key: key, Name: name, RelativePath: filepath.Join("sources", name), Hostname: hostname, ScanID: scanID,
+	}
+}
+
+func (r *Receiver) appendSource(source *manifestSource, line []byte) error {
+	path, err := r.sourcePath(source.RelativePath)
+	if err != nil {
+		return err
+	}
+	existed := true
+	if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
+		existed = false
+	} else if statErr != nil {
+		return fmt.Errorf("inspect source spool: %w", statErr)
+	}
+	file, err := openAppendNoFollow(path, 0o600)
+	if err != nil {
+		return fmt.Errorf("open source spool: %w", err)
+	}
+	if !existed {
+		if err := file.Chmod(0o600); err != nil {
+			_ = file.Close()
+			return fmt.Errorf("protect source spool: %w", err)
+		}
+	}
+	committed := source.Bytes
+	written, writeErr := file.Write(append(append([]byte(nil), line...), '\n'))
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil || written != len(line)+1 {
+		rollback, rollbackErr := openWriteNoFollow(path, 0o600)
+		if rollbackErr == nil {
+			rollbackErr = rollback.Truncate(committed)
+			if rollbackErr == nil {
+				rollbackErr = rollback.Sync()
+			}
+			_ = rollback.Close()
+		}
+		if rollbackErr != nil {
+			return fmt.Errorf("source spool write and rollback failed")
+		}
+		if writeErr != nil {
+			return fmt.Errorf("write source spool: %w", writeErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close source spool: %w", closeErr)
+		}
+		return fmt.Errorf("short write to source spool")
+	}
+	if !existed {
+		if err := syncDirectory(filepath.Dir(path)); err != nil {
+			return fmt.Errorf("sync source spool directory: %w", err)
+		}
+	}
+	source.Bytes += int64(written)
+	return nil
+}
+
+func (r *Receiver) appendDiagnostic(frame []byte, reason string) error {
+	if r.state.Diagnostic == nil {
+		if err := r.flushLocked(); err != nil {
+			return err
+		}
+		r.state.Diagnostic = &manifestSource{
+			Key: "receiver-diagnostics", Name: diagnosticFileName, RelativePath: diagnosticFileName, Fallback: true,
+		}
+		// Persist the source identity before its first append so a crash before the
+		// next group checkpoint cannot leave an undiscoverable orphan.
+		if err := saveManifest(r.sessionDir, r.state); err != nil {
+			r.state.Diagnostic = nil
+			return err
+		}
+	}
+	digest := sha256.Sum256(frame)
+	sequence := r.state.Diagnostic.Records + 1
+	envelope := map[string]any{
+		"id": fmt.Sprintf("receiver-diagnostic:%d:%s", sequence, hex.EncodeToString(digest[:8])),
+		"object": map[string]any{
+			"type":       "receiver ingestion diagnostic",
+			"reason":     reason,
+			"raw_base64": base64.StdEncoding.EncodeToString(frame),
+			"raw_bytes":  len(frame),
+			"sha256":     hex.EncodeToString(digest[:]),
+		},
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return fmt.Errorf("encode receiver diagnostic")
+	}
+	if bytes.Contains(encoded, []byte{'\n'}) {
+		return fmt.Errorf("receiver diagnostic is not newline safe")
+	}
+	if err := r.appendSource(r.state.Diagnostic, encoded); err != nil {
+		return err
+	}
+	r.state.Diagnostic.Records++
+	r.state.Diagnostic.Diagnostics++
+	return nil
+}
+
+func (r *Receiver) trustedSourcesLocked() ([]Source, error) {
+	sources := make([]Source, 0, len(r.state.Sources)+1)
+	appendSource := func(source *manifestSource) error {
+		if source == nil || source.Bytes == 0 {
+			return nil
+		}
+		path, err := r.sourcePath(source.RelativePath)
+		if err != nil {
+			return err
+		}
+		sources = append(sources, Source{
+			Name: source.Name, Path: path, Hostname: source.Hostname, ScanID: source.ScanID,
+			Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
+		})
+		return nil
+	}
+	keys := make([]string, 0, len(r.state.Sources))
+	for key := range r.state.Sources {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := appendSource(r.state.Sources[key]); err != nil {
+			return nil, err
+		}
+	}
+	if err := appendSource(r.state.Diagnostic); err != nil {
+		return nil, err
+	}
+	return sources, nil
+}
+
+func copyFilePrefix(destination io.Writer, source io.Reader, length int64) error {
+	_, err := io.CopyN(destination, source, length)
+	return err
+}

@@ -27,7 +27,8 @@ func (e *DuckDBEngine) GetEventsMatchingReferenceIDsForCorrelation(referenceIDs 
 
 	query := `
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-		       title, entity, score, hostname, level,
+		       title, entity, score, hostname, level, observed_at, time_basis,
+		       module, scan_id, record_kind, source_file, source_line,
 		       COALESCE(raw_object, ''), COALESCE(raw_reasons, ''), COALESCE(raw_references, '')
 		FROM events
 		WHERE LOWER(TRIM(object_id)) IN (` + strings.Join(placeholders, ", ") + `)
@@ -91,6 +92,8 @@ func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelation(targetIDs []string,
 	query := `
 		SELECT e.event_id, e.object_id, e.ts, e.ts_precision, e.time_kind,
 		       e.object_type, e.title, e.entity, e.score, e.hostname, e.level,
+		       e.observed_at, e.time_basis, e.module, e.scan_id, e.record_kind,
+		       e.source_file, e.source_line,
 		       COALESCE(e.raw_object, ''), COALESCE(e.raw_reasons, ''), COALESCE(e.raw_references, '')
 		FROM events AS e
 		WHERE ` + strings.Join(conditions, " OR ") + `
@@ -129,6 +132,7 @@ func scanCorrelationEvents(rows *sql.Rows) ([]EventRow, error) {
 	events := make([]EventRow, 0)
 	for rows.Next() {
 		var event EventRow
+		var observedAt sql.NullTime
 		var rawObject, rawReasons string
 		if err := rows.Scan(
 			&event.EventID,
@@ -142,6 +146,13 @@ func scanCorrelationEvents(rows *sql.Rows) ([]EventRow, error) {
 			&event.Score,
 			&event.Hostname,
 			&event.Level,
+			&observedAt,
+			&event.TimeBasis,
+			&event.Module,
+			&event.ScanID,
+			&event.RecordKind,
+			&event.SourceFile,
+			&event.SourceLine,
 			&rawObject,
 			&rawReasons,
 			&event.RawReferences,
@@ -149,6 +160,7 @@ func scanCorrelationEvents(rows *sql.Rows) ([]EventRow, error) {
 			return nil, err
 		}
 		event.RawReasons = rawReasons
+		setObservedAt(&event, observedAt)
 		event.Entity = canonicalEntity(event.Entity, event.ObjectType, rawObject, rawReasons)
 		events = append(events, event)
 	}

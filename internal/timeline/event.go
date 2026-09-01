@@ -17,6 +17,22 @@ const (
 
 	// UntimedTsPrecision marks the synthetic timestamp used for untimed records.
 	UntimedTsPrecision = "none"
+
+	// TimeBasisOccurrence marks timestamps that describe when the represented
+	// activity happened (for example, an event-log occurrence time).
+	TimeBasisOccurrence = "occurrence"
+
+	// TimeBasisArtifact marks timestamps that describe the state or lifecycle
+	// of an artifact (for example, file creation or modification times).
+	TimeBasisArtifact = "artifact"
+
+	// TimeBasisScheduled marks timestamps that describe planned activity (for
+	// example, a scheduled task's next-run time).
+	TimeBasisScheduled = "scheduled"
+
+	// TimeBasisNone marks records that have no timestamp suitable for timeline
+	// positioning. They may still have an ObservedAt scan timestamp.
+	TimeBasisNone = "none"
 )
 
 // UntimedTimestamp returns the sentinel timestamp used for untimed records.
@@ -40,7 +56,7 @@ type Event struct {
 
 	// Ts is the event timestamp used for timeline positioning.
 	// Untimed records use UntimedTimestamp and TsPrecision "none".
-	Ts time.Time `json:"ts" parquet:"ts,timestamp(us)"`
+	Ts time.Time `json:"ts" parquet:"ts,timestamp(ns)"`
 
 	// TsPrecision indicates timestamp precision ("second", "nanosecond", or "none")
 	TsPrecision string `json:"ts_precision" parquet:"ts_precision"`
@@ -48,6 +64,15 @@ type Event struct {
 	// TimeKind indicates which timestamp field produced this event
 	// e.g., "CREATED", "MODIFIED", "LOG_TIME_EXTRACTED", "UNTIMED"
 	TimeKind string `json:"time_kind" parquet:"time_kind"`
+
+	// ObservedAt is when THOR observed or logged the record. It is deliberately
+	// separate from Ts because observation time is not necessarily occurrence
+	// time and must not position evidence on the incident timeline.
+	ObservedAt *time.Time `json:"observed_at,omitempty" parquet:"observed_at,timestamp(ns),optional"`
+
+	// TimeBasis classifies the semantics of Ts (occurrence, artifact,
+	// scheduled, or none).
+	TimeBasis string `json:"time_basis,omitempty" parquet:"time_basis"`
 
 	// ObjectType is from object.type (34 possible kinds)
 	ObjectType string `json:"object_type" parquet:"object_type"`
@@ -78,6 +103,22 @@ type Event struct {
 
 	// Level is the severity level (Alert, Warning, Notice, Info) from standard THOR logs
 	Level string `json:"level" parquet:"level"`
+
+	// Module is the THOR module that produced the source record.
+	Module string `json:"module,omitempty" parquet:"module"`
+
+	// ScanID identifies the scan that produced the source record when supplied
+	// by the input format.
+	ScanID string `json:"scan_id,omitempty" parquet:"scan_id"`
+
+	// RecordKind identifies the normalized source-envelope kind (for example,
+	// "assessment" or "message").
+	RecordKind string `json:"record_kind,omitempty" parquet:"record_kind"`
+
+	// SourceFile and SourceLine point back to the exact imported JSONL record.
+	// They are stored separately so the provenance remains reversible.
+	SourceFile string `json:"source_file,omitempty" parquet:"source_file"`
+	SourceLine int64  `json:"source_line,omitempty" parquet:"source_line"`
 }
 
 // GenerateEventID creates a stable deterministic event ID.

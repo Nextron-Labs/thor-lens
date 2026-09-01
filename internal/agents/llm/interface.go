@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 )
 
 // Client defines the interface for LLM providers
@@ -54,21 +55,30 @@ type TodoData struct {
 
 // EventData represents event data for LLM analysis
 type EventData struct {
-	EventID       string                 `json:"event_id"`
-	Timestamp     string                 `json:"timestamp,omitempty"`
-	TsPrecision   string                 `json:"ts_precision,omitempty"`
-	ObjectType    string                 `json:"object_type"`
-	TimeKind      string                 `json:"time_kind"`
-	Title         string                 `json:"title"`
-	Entity        string                 `json:"entity"`
-	Score         float64                `json:"score"`
-	Hostname      string                 `json:"hostname,omitempty"`
-	Level         string                 `json:"level,omitempty"`
-	Annotations   *ExistingAnnotations   `json:"existing_annotations,omitempty"`
-	Details       map[string]interface{} `json:"details,omitempty"`
-	Reasons       interface{}            `json:"reasons,omitempty"`
-	References    interface{}            `json:"references,omitempty"`
-	Investigation *InvestigationContext  `json:"investigation_context,omitempty"`
+	EventID                string                 `json:"event_id"`
+	Timestamp              string                 `json:"timestamp,omitempty"`
+	TsPrecision            string                 `json:"ts_precision,omitempty"`
+	ObjectType             string                 `json:"object_type"`
+	TimeKind               string                 `json:"time_kind"`
+	Title                  string                 `json:"title"`
+	Entity                 string                 `json:"entity"`
+	Score                  float64                `json:"score"`
+	Hostname               string                 `json:"hostname,omitempty"`
+	Level                  string                 `json:"level,omitempty"`
+	Module                 string                 `json:"module,omitempty"`
+	ScanID                 string                 `json:"scan_id,omitempty"`
+	RecordKind             string                 `json:"record_kind,omitempty"`
+	ScanState              string                 `json:"scan_state,omitempty"`
+	ScanCompletionEvidence string                 `json:"scan_completion_evidence,omitempty"`
+	ScanCoverage           string                 `json:"scan_coverage,omitempty"`
+	ScanPopulationEligible *bool                  `json:"scan_population_eligible,omitempty"`
+	ScanFirstReceivedAt    string                 `json:"scan_first_received_at,omitempty"`
+	ScanLastReceivedAt     string                 `json:"scan_last_received_at,omitempty"`
+	Annotations            *ExistingAnnotations   `json:"existing_annotations,omitempty"`
+	Details                map[string]interface{} `json:"details,omitempty"`
+	Reasons                interface{}            `json:"reasons,omitempty"`
+	References             interface{}            `json:"references,omitempty"`
+	Investigation          *InvestigationContext  `json:"investigation_context,omitempty"`
 }
 
 // ExistingAnnotations carries prior analyst and worker observations without
@@ -119,19 +129,22 @@ type HumanCaseDisposition struct {
 // must be judged in relation to the high-score seed that led the engine to it,
 // rather than as an isolated event.
 type InvestigationContext struct {
-	Mission           string     `json:"mission"`
-	Goals             []GoalData `json:"goals,omitempty"`
-	AnnotationContext string     `json:"annotation_context"`
-	SeedEventID       string     `json:"seed_event_id"`
-	ParentEventID     string     `json:"parent_event_id,omitempty"`
-	Relationship      string     `json:"relationship,omitempty"`
-	CandidateFamily   string     `json:"candidate_family,omitempty"`
-	RelationType      string     `json:"relation_type,omitempty"`
-	EvidenceEventIDs  []string   `json:"evidence_event_ids,omitempty"`
-	Depth             int        `json:"depth"`
-	ScoreShadow       bool       `json:"score_shadow,omitempty"`
-	SeedMinScore      float64    `json:"seed_min_score,omitempty"`
-	ChildMaxScore     float64    `json:"child_max_score,omitempty"`
+	Mission                string     `json:"mission"`
+	Goals                  []GoalData `json:"goals,omitempty"`
+	AnnotationContext      string     `json:"annotation_context"`
+	SeedEventID            string     `json:"seed_event_id"`
+	ParentEventID          string     `json:"parent_event_id,omitempty"`
+	Relationship           string     `json:"relationship,omitempty"`
+	CandidateFamily        string     `json:"candidate_family,omitempty"`
+	DiscoveryFamily        string     `json:"discovery_family,omitempty"`
+	AnnotationEligible     bool       `json:"annotation_eligible,omitempty"`
+	DeterministicDiscovery bool       `json:"deterministic_discovery,omitempty"`
+	RelationType           string     `json:"relation_type,omitempty"`
+	EvidenceEventIDs       []string   `json:"evidence_event_ids,omitempty"`
+	Depth                  int        `json:"depth"`
+	ScoreShadow            bool       `json:"score_shadow,omitempty"`
+	SeedMinScore           float64    `json:"seed_min_score,omitempty"`
+	ChildMaxScore          float64    `json:"child_max_score,omitempty"`
 }
 
 // ToolRequest is a structured, engine-executed request for an allow-listed
@@ -148,7 +161,7 @@ type ToolRequest struct {
 type Analysis struct {
 	Summary          string                 `json:"summary"`
 	Severity         string                 `json:"severity"`         // "critical", "high", "medium", "low", "info"
-	Disposition      string                 `json:"disposition"`      // malicious, suspicious, unknown, benign, routine, false_positive
+	Disposition      string                 `json:"verdict"`          // malicious, suspicious, benign, unknown; retained as a Go field name for source compatibility
 	Confidence       float64                `json:"confidence"`       // 0.0 - 1.0
 	RelatedFindings  []string               `json:"related_findings"` // Narrative observations about related evidence
 	FollowUpRequests []ToolRequest          `json:"follow_up_requests,omitempty"`
@@ -157,6 +170,25 @@ type Analysis struct {
 	SuggestedTags    []string               `json:"suggested_tags"`
 	SuggestedComment string                 `json:"suggested_comment,omitempty"`
 	Correlation      *CorrelationAssessment `json:"correlation,omitempty"`
+}
+
+// UnmarshalJSON accepts the former "disposition" property during the model
+// output transition, while every newly marshaled analysis uses "verdict".
+// The engine canonicalizes the value to the four supported verdicts before it
+// can affect either an assessment or an annotation.
+func (a *Analysis) UnmarshalJSON(data []byte) error {
+	type analysisAlias Analysis
+	decoded := struct {
+		*analysisAlias
+		LegacyDisposition string `json:"disposition"`
+	}{analysisAlias: (*analysisAlias)(a)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if a.Disposition == "" {
+		a.Disposition = decoded.LegacyDisposition
+	}
+	return nil
 }
 
 // CorrelationAssessment is the model's explicit claim about a score-shadow

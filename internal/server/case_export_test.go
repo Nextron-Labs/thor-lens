@@ -7,9 +7,55 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 )
+
+func TestCaseExportsPreserveSemanticTimeAndSourceProvenance(t *testing.T) {
+	ts := time.Date(2026, 8, 22, 9, 0, 0, 0, time.UTC)
+	observedAt := ts.Add(2 * time.Hour)
+	event := storage.EventRow{
+		EventID: "1234567890abcdef", Ts: ts, TsPrecision: "second", TimeKind: "MODIFIED",
+		ObservedAt: &observedAt, TimeBasis: "artifact", ObjectType: "file", Title: "evidence",
+		Module: "Filescan", ScanID: "scan-1", RecordKind: "assessment",
+		SourceFile: "host-1.jsonl", SourceLine: 73,
+	}
+	csvBytes, err := buildCaseCSV([]storage.EventRow{event}, caseEventsSelection{})
+	if err != nil {
+		t.Fatalf("buildCaseCSV() error = %v", err)
+	}
+	records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(csvBytes, []byte{0xEF, 0xBB, 0xBF}))).ReadAll()
+	if err != nil {
+		t.Fatalf("parse CSV: %v", err)
+	}
+	columns := make(map[string]string, len(records[0]))
+	for i, heading := range records[0] {
+		columns[heading] = records[1][i]
+	}
+	for heading, want := range map[string]string{
+		"Observed At (UTC)": observedAt.Format(time.RFC3339Nano),
+		"Time Basis":        "artifact",
+		"Record Kind":       "assessment",
+		"Module":            "Filescan",
+		"Scan ID":           "scan-1",
+		"Source File":       "host-1.jsonl",
+		"Source Line":       "73",
+	} {
+		if columns[heading] != want {
+			t.Fatalf("CSV %s = %q, want %q", heading, columns[heading], want)
+		}
+	}
+	htmlBytes, err := buildCaseHTML("semantic", []storage.EventRow{event}, caseEventsSelection{}, observedAt)
+	if err != nil {
+		t.Fatalf("buildCaseHTML() error = %v", err)
+	}
+	for _, want := range []string{"Time basis:</strong> artifact", "Observed:</strong> 2026-08-22T11:00:00Z", "Source:</strong> host-1.jsonl:73"} {
+		if !strings.Contains(string(htmlBytes), want) {
+			t.Fatalf("HTML export missing %q", want)
+		}
+	}
+}
 
 func TestHandleCaseEventsExportCSVUsesActiveFilters(t *testing.T) {
 	handler := newAPIContractHandler(t)

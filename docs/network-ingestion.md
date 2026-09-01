@@ -1,0 +1,366 @@
+# Network ingestion
+
+THOR Lens can receive THOR 11 JSON Log v3 records directly from THOR over a
+separate Syslog TCP or TCP-TLS listener. The receiver is optional and disabled
+when `--ingest-listen` is omitted. With no receiver configured, the setup page
+reports network receiving as disabled while file import and existing-case
+workflows continue to work normally. The browser and MCP HTTP endpoints remain
+bound to loopback. Exposing the receiver does not expose case data or MCP. An
+AI client on another system can reach MCP through the separate
+[SSH-tunnel workflow](MCP.md#remote-access-through-ssh).
+
+The receiver stores accepted records in a durable, append-only receive session
+and incrementally projects committed records into a queryable case. As soon as
+the first committed batch has been normalized, analysts and MCP clients can
+open the case and investigate those records while further scan output arrives.
+Finalization is still explicit, but it seals the live case; it is not the point
+at which the already received evidence first becomes visible.
+
+## Start a receiver
+
+On a workstation, the normal local-network command is intentionally short:
+
+```bash
+./thorlens serve --ingest-listen 192.168.178.36:9443
+```
+
+When `192.168.178.36` is a private address assigned to a local interface, Lens
+uses these receiver defaults:
+
+- the web interface remains at `http://127.0.0.1:8080`;
+- cases remain below `./cases/`;
+- the preferred destination is `live-thor-network-YYYY-MM-DD`, using the
+  workstation's local calendar date;
+- zone-less timestamps embedded in received log lines are interpreted as UTC;
+- transmission uses TCP without TLS encryption when no TLS certificate and key were supplied; and
+- any source that can reach the selected address and port may connect unless a
+  source CIDR restriction is supplied.
+
+The open receiver default avoids source-network configuration delays during an
+incident. It does not make the receiver reachable through interfaces on which
+it is not listening, or through firewalls and routes that do not expose the
+selected endpoint.
+
+A loopback-only test is equally concise:
+
+```bash
+./thorlens serve --ingest-listen 127.0.0.1:9443
+```
+
+Override only the values that differ for the investigation:
+
+```bash
+./thorlens serve \
+  --ingest-listen 192.168.178.36:9443 \
+  --ingest-case incident-2026-08-23 \
+  --ingest-log-timezone Europe/Berlin
+```
+
+Explicit case names, timezones, source CIDR restrictions, and TLS settings take
+precedence over the receiver defaults.
+
+### Wildcard, container, and public listeners
+
+Lens cannot reliably infer the reachable destination for a wildcard bind,
+hostname, public address, container, VPN, or NAT route. When the bind address is
+not itself reachable by senders, provide a sender-facing address. The receiver
+remains open to any reachable source unless one or more source CIDR restrictions
+are supplied. Without a TLS certificate and key, Lens uses TCP without TLS
+encryption. This example both supplies the reachable address and restricts the
+source network:
+
+```bash
+./thorlens serve \
+  --ingest-listen 0.0.0.0:9443 \
+  --ingest-sender-address 192.168.178.36:9443 \
+  --ingest-allow-cidr 192.168.178.0/24
+```
+
+Use TCP-TLS when the route crosses a network that is not fully trusted:
+
+```bash
+./thorlens serve \
+  --ingest-listen 0.0.0.0:9443 \
+  --ingest-sender-address lens.example.org:9443 \
+  --ingest-tls-cert ./receiver.crt \
+  --ingest-tls-key ./receiver.key \
+  --ingest-allow-cidr 10.20.0.0/16
+```
+
+`--ingest-listen` controls where Lens binds its receiver socket.
+`--ingest-sender-address` is the reachable `host:port` shown to analysts and
+used in the copy-ready THOR sender command on the setup page. `0.0.0.0` and
+`[::]` are valid bind addresses, but they are not reachable THOR destinations
+and are therefore rejected as sender addresses. If the listen address is
+already a concrete reachable address, the sender-address option can be omitted.
+
+This separation is important in a container or behind NAT. Bind the receiver to
+`0.0.0.0:<container-port>`, but advertise the DNS name or IP and published port
+that source hosts can actually reach. Lens deliberately does not guess this
+address: a machine may have several LAN, VPN, container, and public addresses,
+and only the operator knows which route THOR hosts use.
+
+TLS authenticates and protects the receiver endpoint; THOR Syslog does not
+provide a Lens bearer token or client identity. Without
+`--ingest-allow-cidr`, any source that can reach the listener may connect over
+either TCP or TCP-TLS. Supply the option repeatedly to allow several networks,
+for example:
+
+```bash
+  --ingest-allow-cidr 192.168.178.0/24 \
+  --ingest-allow-cidr 10.20.0.0/16
+```
+
+The open default reduces operational friction during incident response, but it
+is not sender authentication. Malformed or unsupported traffic is not imported
+as evidence: rejected frames within the configured size limit are retained in
+diagnostic envelopes and make receiver health partial; oversized frames are
+counted and discarded. A sender that constructs valid THOR JSON Log v3 records
+can still submit them. Received records can also contain sensitive host, file,
+process, account, and detection data. Use source CIDRs, host firewall rules, or
+both when the listener is reachable from a network that is not trusted.
+
+The receiver accepts up to 1,024 concurrent senders by default. Size that limit
+for the intended assessment population with `--ingest-max-connections`; values
+from 1 through 65,536 are accepted. Refused or transport-failed connections are
+shown separately from evidence coverage so network noise cannot masquerade as
+missing accepted records.
+
+Frame assembly is separately bounded: at most eight frames are assembled at
+once and an individual record is limited to 4 MiB by default. An oversized or
+incomplete frame is counted as rejected evidence, changes receiver health, and
+prevents clean finalization rather than being ignored.
+
+If received log-line content contains timestamps without an offset, set their
+case-wide interpretation explicitly when it is not UTC:
+
+```bash
+  --ingest-log-timezone Europe/Berlin
+```
+
+This setting does not change THOR v3 `meta.time`, timestamps with an explicit
+offset, or the typed subject timestamps used by the forensic timeline.
+
+## Configure THOR
+
+THOR's documented Syslog target syntax is:
+
+```text
+server:port:format:transport
+```
+
+The setup page shows a copy-ready command for each supported source platform.
+For the private-interface convenience command above, send JSON over TCP from
+the THOR installation directory:
+
+```powershell
+.\thor64.exe --remote-log 192.168.178.36:9443:JSON:TCP
+```
+
+```bash
+sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP
+```
+
+```bash
+sudo ./thor-macosx --remote-log 192.168.178.36:9443:JSON:TCP
+```
+
+Run the Windows command from an elevated terminal and the Linux or macOS
+commands with administrative privileges. For the TLS example, use TCP-TLS in
+the same platform-specific command, for example on Linux:
+
+```bash
+sudo ./thor-linux-64 --remote-log lens.example.org:9443:JSON:TCPTLS
+```
+
+Add `--remote-log` to the normal THOR scan command on the source system; the
+executable path and other scan options can stay as usual. `-s` and `--syslog`
+are aliases for `--remote-log`, so the equivalent target option is
+`--syslog lens.example.org:9443:JSON:TCPTLS`.
+
+`SYSLOGJSON` is accepted as well. THOR Lens handles newline-delimited TCP
+framing and RFC 6587 octet-counted frames.
+
+UDP is deliberately not supported. A receiver cannot reliably detect a lost
+UDP datagram, so UDP absence cannot support a defensible completeness claim.
+
+See the official [THOR output options](https://thor-manual.nextron-systems.com/en/latest/usage/output-options.html)
+and [JSON Log schema](https://github.com/NextronSystems/jsonlog) for the producer
+and record-format specifications.
+
+## What the status means
+
+The setup page keeps four questions separate:
+
+- **Connection and record activity**: whether a sender is connected, and
+  separately whether Lens received a record recently. A quiet connection is
+  never presented as proof that data or scan work is progressing.
+- **Completion evidence**: THOR Lens observed the exact structured THOR 11
+  `Thor Scan finished` message for every identified scan.
+- **Coverage**: THOR's reported Assessment and pre-footer Message totals match
+  the records received by Lens.
+- **Receiver health**: Lens preserved the frames it processed without parse,
+  persistence, identity, or recovery warnings.
+
+A socket close, EOF, inactivity, or service restart never means that THOR
+finished. The finish message is evidence reported by the producer; it is not a
+schema-level guarantee. Count consistency is additional evidence, not a proof
+against every possible upstream loss.
+
+An accepted and normalized event is valid evidence even while its source scan
+is receiving. The provisional part is the scan population: additional findings
+may still arrive, so absence from a receiving or partial scan is not negative
+evidence. Event rows, details, filters, and MCP results expose the source scan
+state without treating the event itself as incomplete.
+
+Normal finalization is available only when completion was reported, the counts
+are consistent, and receiver health is clean. Otherwise the analyst must choose
+partial finalization explicitly. Before sealing, the setup page groups attempts
+by host and shows whether an incomplete or failed attempt has a successful scan
+from that same host. The analyst can retain those attempts as context or select
+safe cleanup candidates for removal and sealing in one operation.
+
+Case-level host coverage is derived per host, not by treating every scan attempt
+as a separate endpoint. If every observed host has at least one population-eligible
+completed scan, a retained failed attempt is shown as an additional incomplete
+attempt rather than as partial host coverage. A host with no successful completed
+scan still produces a prominent partial-host warning. In either case, missing
+findings from the incomplete attempt itself are not negative evidence.
+
+## Session and storage model
+
+One configured receiver represents one future case and can contain many hosts,
+connections, and scan IDs. Records are grouped by the v3 `meta.hostname` and
+`meta.scan_id`, so a reconnect continues the same logical source while a new
+scan ID creates a new source.
+
+The destination case is fixed when the service starts. If `--ingest-case` is
+omitted, Lens resumes one unfinished automatically managed receive session,
+even when the local date changed while the service was stopped. Otherwise it
+uses `live-thor-network-YYYY-MM-DD` and adds the first free suffix (`-2`, `-3`,
+and so on) when the daily name is already sealed or belongs to another case. If
+more than one unfinished automatic session exists, startup stops with a clear
+request for an explicit `--ingest-case` rather than merging or abandoning
+evidence by guessing. The setup page shows the selected case, but does not
+allow switching it while records may be arriving. This prevents a single
+receive session from being split silently across cases. One case can still
+receive scans from many hosts concurrently.
+
+The canonical receive session is stored below, including while its projected
+case is available for analysis:
+
+```text
+<cases-dir>/.incoming/<ingest-case>/
+```
+
+The directory and evidence files use owner-only permissions. The manifest
+contains relative paths and aggregate evidence state; local filesystem paths,
+raw records, certificates, and peer addresses are not returned by the API.
+Received spools remain after publication as the canonical v3 JSON payloads
+accepted from the network. Transport framing and Syslog prefixes are removed.
+Rejected frames within the configured size bound are retained byte-for-byte
+inside diagnostic envelopes. Oversized frames are counted and make the session
+partial, but are deliberately not buffered or stored because doing so would
+defeat the receiver's memory and disk safety limit. Removal is intentionally
+not automatic.
+
+Spool data and its manifest use grouped durable checkpoints (after 256 records
+or on a 100 ms cadence). Finalization and orderly shutdown force a checkpoint.
+After an interruption, Lens replays complete spool records beyond the last
+manifest checkpoint and preserves incomplete tail bytes as diagnostic evidence;
+it never truncates that tail silently.
+
+Each durable checkpoint is processed by the same normalizer used for file
+imports. A complete immutable Parquet batch and matching metadata generation
+are published atomically, so an API or MCP operation sees either the previous
+generation or the next one, never a half-written update. A crash is recovered
+from source offsets and deterministic batch identities without duplicating
+events. The case appears on the setup page after its first non-empty batch and
+can be opened without stopping receipt.
+
+Finalizing stops that session from accepting more data, projects any remaining
+committed records, and seals the existing case metadata. It does not re-import
+or replace the case, and an already open timeline does not need to be reopened.
+
+### Received scan management
+
+The setup page distinguishes **Hosts** from **Scans observed**. One host can
+contribute several scan IDs, for example after an interrupted THOR start was
+retried. The scrollable received-scans table shows the hostname and scan ID,
+the THOR-reported startup time when available, first and last receipt times,
+record count, completion state, and the latest THOR error message.
+
+Any accidentally included scan can be removed while the receiver case remains
+open, including one for which THOR reported completion. Lens first previews the
+exact number of affected events and then requires a separate confirmation.
+Removal remains unavailable while a sender connection is associated with that
+scan. It is also blocked when an event from the scan is referenced by analyst
+annotations, selections, dispositions, provenance, or an AI investigation
+trace, or while an AI run is active for the case.
+
+On confirmation, Lens rebuilds the queryable case atomically from the remaining
+receive spools. Other scans can continue to receive records during that work.
+The removed scan is tombstoned before its projection is rebuilt, so replaying
+or reconnecting with the same hostname and scan ID cannot silently restore it.
+Its protected receive spool is discarded only after the new case generation is
+published successfully.
+
+The seal action can combine several already previewed removals with finalization
+in one request. Lens revalidates every scan, confirmation token, active
+connection, annotation reference, and active-agent guard before changing any
+scan. It then removes the confirmed set in one durable receiver checkpoint,
+rebuilds the live projection once, and seals only after cleanup succeeds. This
+supports the common workflow of removing failed attempts after successful
+same-host retries without a sequence of separate rebuilds.
+
+After a receive case is sealed, a later receiver without an explicit case name
+uses the next free daily suffix. Use `--ingest-case` when separate populations
+need stable, meaningful names. The configured case name is reserved while its
+receiver session exists, so a browser import cannot silently take the same
+destination.
+
+## Local API
+
+The browser uses these loopback-only control-plane endpoints:
+
+- `GET /api/ingest` returns the redacted receiver and session status.
+- `POST /api/ingest/finalize` finalizes normally with an `allow_partial`
+  decision. It may include previously previewed cleanup confirmations:
+
+  ```json
+  {
+    "allow_partial": false,
+    "cleanup_scans": [
+      {"scan_ref": "scan-…", "confirmation_token": "…"}
+    ]
+  }
+  ```
+
+  Every cleanup entry is prevalidated before any is removed. A stale, blocked,
+  connected, or referenced scan prevents both cleanup and finalization.
+- `POST /api/ingest/scans/{scan_ref}/removal-preview` checks whether a
+  disconnected scan can be removed and returns a short-lived
+  confirmation token plus its impact.
+- `DELETE /api/ingest/scans/{scan_ref}` removes the previewed scan when the
+  unchanged confirmation token is supplied with `If-Match`.
+
+The mutation endpoints use the same setup-mutation protection as browser case
+operations. These endpoints are a local control plane; THOR sends evidence to
+the separate TCP/TLS listener, not to the HTTP API.
+
+## Current boundaries
+
+- Input is limited to THOR JSON Log v3 (`v3.x`) records.
+- Records become queryable after their durable receive checkpoint has been
+  normalized into an immutable live batch. They are not exposed from an
+  uncommitted socket buffer or partial frame.
+- The receiver reports what Lens observed. It does not claim that THOR is still
+  running, failed, or reached a percentage of completion.
+- TCP provides ordered delivery and backpressure, but native Syslog has no
+  application-level receipt acknowledgement. THOR's report totals and the
+  receiver health fields must therefore remain visible in completeness-sensitive
+  population analysis.
+- The receiver defaults zone-less embedded log-line timestamps to UTC. A
+  timezone override is case-wide. Reports from hosts that encode different
+  implicit local zones should be collected into separately configured cases or
+  use timestamps with explicit offsets.

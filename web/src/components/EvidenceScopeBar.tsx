@@ -16,6 +16,7 @@ import {
 import type { CaseMeta, ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
 import { getActiveFilters } from '../utils/filterSummary';
+import { CaseSummaryPopover } from './CaseSummaryPopover';
 
 interface EvidenceScopeBarProps {
   meta: CaseMeta | null;
@@ -27,7 +28,11 @@ interface EvidenceScopeBarProps {
   hiddenEventsCount: number;
   compact: boolean;
   onClearAll: () => void;
+  onShowAssessments: () => void;
+  onShowDetections: () => void;
   onShowUntimed: () => void;
+  onShowScanActivity: () => void;
+  recordRoleSemanticsAvailable: boolean;
   onOpenFilters: () => void;
 }
 
@@ -41,13 +46,42 @@ export function EvidenceScopeBar({
   hiddenEventsCount,
   compact,
   onClearAll,
+  onShowAssessments,
+  onShowDetections,
   onShowUntimed,
+  onShowScanActivity,
+  recordRoleSemanticsAvailable,
   onOpenFilters,
 }: EvidenceScopeBarProps) {
   const activeFilters = getActiveFilters(filters, exclusionFilters);
   const resettableFilters = activeFilters.filter((filter) => filter.key !== 'exclusions');
   const visibleFilters = activeFilters.slice(0, compact ? 1 : 3);
   const hiddenFilterCount = activeFilters.length - visibleFilters.length;
+  const sourceRecords = meta?.source_records ?? meta?.input_lines ?? 0;
+  const timelinePoints = meta?.timeline_timed_rows
+    ?? Math.max(0, (meta?.timeline_rows || 0) - (meta?.untimed_rows || 0));
+  const scanActivityRows = meta?.observation_only_rows || 0;
+  const untimedAssessmentRows = meta?.fully_untimed_rows
+    ?? Math.max(0, (meta?.untimed_rows || 0) - scanActivityRows);
+  const assessmentRecords = meta?.assessment_source_records;
+  const timedAssessmentRecords = meta?.timed_assessment_records;
+  const detectionBearingRecords = meta?.detection_bearing_source_records || 0;
+  const coverageAvailable = recordRoleSemanticsAvailable
+    && assessmentRecords !== undefined
+    && assessmentRecords > 0
+    && timedAssessmentRecords !== undefined;
+  const showingAssessments = filters.selectedRecordKinds.length === 1
+    && filters.selectedRecordKinds[0] === 'assessment'
+    && !filters.detectionBearing
+    && filters.selectedTimeKinds.length === 0;
+  const showingDetections = filters.detectionBearing;
+  const showingUntimedAssessments = filters.timeKindMode === 'include'
+    && filters.selectedTimeKinds.includes('UNTIMED')
+    && (
+      !recordRoleSemanticsAvailable
+      || filters.selectedRecordKinds.includes('assessment')
+    );
+  const showingScanActivity = filters.selectedRecordKinds.includes('message');
   return (
     <Box
       px="sm"
@@ -79,15 +113,87 @@ export function EvidenceScopeBar({
             </Text>
           </Group>
 
-          {(meta?.untimed_rows || 0) > 0 ? (
-            <Tooltip label="Show only untimed evidence" withArrow>
+          {meta ? (
+            <CaseSummaryPopover
+              meta={meta}
+              recordRoleSemanticsAvailable={recordRoleSemanticsAvailable}
+            />
+          ) : null}
+
+          {sourceRecords > 0 ? (
+            <Tooltip
+              label={coverageAvailable
+                ? `${timedAssessmentRecords.toLocaleString()} of ${assessmentRecords.toLocaleString()} assessments have at least one timestamp suitable for timeline placement. The case contains ${timelinePoints.toLocaleString()} expanded timeline points from ${sourceRecords.toLocaleString()} source records.`
+                : `${sourceRecords.toLocaleString()} imported source records produced ${timelinePoints.toLocaleString()} timestamped timeline points. Records with several relevant timestamps produce several points.`}
+              withArrow
+            >
+              <Badge size="sm" variant="outline" color="gray" tt="none" style={{ whiteSpace: 'nowrap' }}>
+                {coverageAvailable
+                  ? compact
+                    ? `${timedAssessmentRecords.toLocaleString()}/${assessmentRecords.toLocaleString()} timed`
+                    : `${timedAssessmentRecords.toLocaleString()} / ${assessmentRecords.toLocaleString()} assessments timed (${assessmentRecords > 0 ? ((timedAssessmentRecords / assessmentRecords) * 100).toFixed(1) : '0.0'}%)`
+                  : compact
+                    ? `${sourceRecords.toLocaleString()} → ${timelinePoints.toLocaleString()}`
+                    : `${sourceRecords.toLocaleString()} records → ${timelinePoints.toLocaleString()} timeline points`}
+              </Badge>
+            </Tooltip>
+          ) : null}
+
+          {recordRoleSemanticsAvailable && assessmentRecords !== undefined && assessmentRecords > 0 ? (
+            <Tooltip label="Show all THOR assessment evidence" withArrow>
               <Button
                 size="compact-xs"
-                variant={filters.selectedTimeKinds.includes('UNTIMED') ? 'filled' : 'subtle'}
-                color={filters.selectedTimeKinds.includes('UNTIMED') ? 'forensicBlue' : 'gray'}
+                variant={showingAssessments ? 'filled' : 'subtle'}
+                color={showingAssessments ? 'forensicBlue' : 'gray'}
+                onClick={onShowAssessments}
+              >
+                {compact ? 'Assessments' : `${assessmentRecords.toLocaleString()} assessments`}
+              </Button>
+            </Tooltip>
+          ) : null}
+
+          {recordRoleSemanticsAvailable && detectionBearingRecords > 0 ? (
+            <Tooltip label="Show assessment records that contain one or more THOR detection reasons" withArrow>
+              <Button
+                size="compact-xs"
+                variant={showingDetections ? 'filled' : 'subtle'}
+                color={showingDetections ? 'forensicYellow' : 'gray'}
+                onClick={onShowDetections}
+              >
+                {detectionBearingRecords.toLocaleString()} {compact ? 'detections' : 'detection-bearing'}
+              </Button>
+            </Tooltip>
+          ) : null}
+
+          {untimedAssessmentRows > 0 ? (
+            <Tooltip
+              label={recordRoleSemanticsAvailable
+                ? 'Show assessments that have no timestamp suitable for timeline placement'
+                : 'Show evidence without a usable timeline timestamp'}
+              withArrow
+            >
+              <Button
+                size="compact-xs"
+                variant={showingUntimedAssessments ? 'filled' : 'subtle'}
+                color={showingUntimedAssessments ? 'forensicBlue' : 'gray'}
                 onClick={onShowUntimed}
               >
-                {(meta?.untimed_rows || 0).toLocaleString()} untimed
+                {untimedAssessmentRows.toLocaleString()} {compact
+                  ? 'untimed'
+                  : recordRoleSemanticsAvailable ? 'untimed assessments' : 'untimed evidence'}
+              </Button>
+            </Tooltip>
+          ) : null}
+
+          {scanActivityRows > 0 ? (
+            <Tooltip label="Show THOR scan messages separately from incident-timeline evidence" withArrow>
+              <Button
+                size="compact-xs"
+                variant={showingScanActivity ? 'filled' : 'subtle'}
+                color={showingScanActivity ? 'forensicBlue' : 'gray'}
+                onClick={onShowScanActivity}
+              >
+                {scanActivityRows.toLocaleString()} {compact ? 'scan' : 'scan messages'}
               </Button>
             </Tooltip>
           ) : null}

@@ -30,6 +30,7 @@ type caseHost struct {
 	removalTokensMu sync.Mutex
 	removalTokens   map[string]caseRemovalToken
 	removeCaseTree  func(*os.Root, string) error
+	ingestion       *ingestionService
 }
 
 func newCaseHost(cfg Config) (*caseHost, error) {
@@ -57,6 +58,9 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 }
 
 func (h *caseHost) Close() {
+	if h.ingestion != nil {
+		_ = h.ingestion.Close()
+	}
 	h.deactivateCase()
 }
 
@@ -117,15 +121,23 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/imports", h.handleCreateImport)
 	mux.HandleFunc("GET /api/imports/{id}", h.handleGetImport)
 	mux.HandleFunc("GET /api/imports/{id}/diagnostics", h.handleImportDiagnostics)
+	mux.HandleFunc("GET /api/ingest", h.handleIngestionState)
+	mux.HandleFunc("POST /api/ingest/finalize", h.handleFinalizeIngestion)
+	mux.HandleFunc("POST /api/ingest/scans/{scanRef}/removal-preview", h.handlePreviewIngestionScanRemoval)
+	mux.HandleFunc("DELETE /api/ingest/scans/{scanRef}", h.handleRemoveIngestionScan)
 
 	// Everything else is delegated to the active case. Returning a structured
 	// conflict keeps clients from mistaking the SPA document for API data.
 	mux.HandleFunc("/api/", h.handleCaseAPI)
-	mux.HandleFunc("/mcp", h.handleMCP)
-	mux.HandleFunc("/mcp/sse", h.handleMCP)
-	mux.HandleFunc("/mcp/message", h.handleMCP)
+	if mcpServedOnWebPort(h.cfg) {
+		h.registerMCPRoutes(mux)
+	} else {
+		// Do not let the SPA document masquerade as an MCP response when MCP is
+		// disabled or has deliberately been moved to its own port.
+		h.registerUnavailableMCPRoutes(mux)
+	}
 
-	staticHandler, err := getStaticHandler(h.cfg.WebDir)
+	staticHandler, err := getStaticHandler()
 	if err != nil {
 		// getStaticHandler only fails for an invalid embedded filesystem, which is
 		// a build error. Preserve Run's error-returning API through this handler.
@@ -138,6 +150,21 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("/", rejectUnknownAPIPaths(staticHandler))
 }
 
+func (h *caseHost) registerMCPRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/mcp", h.handleMCP)
+	mux.HandleFunc("/mcp/sse", h.handleMCP)
+	mux.HandleFunc("/mcp/message", h.handleMCP)
+}
+
+func (h *caseHost) registerUnavailableMCPRoutes(mux *http.ServeMux) {
+	unavailable := func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "MCP is not available on this port")
+	}
+	mux.HandleFunc("/mcp", unavailable)
+	mux.HandleFunc("/mcp/sse", unavailable)
+	mux.HandleFunc("/mcp/message", unavailable)
+}
+
 func (h *caseHost) handleCaseAPI(w http.ResponseWriter, r *http.Request) {
 	h.runtimeMu.RLock()
 	runtime := h.runtime
@@ -146,34 +173,48 @@ func (h *caseHost) handleCaseAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "no case is active")
 		return
 	}
-	runtime.apiHandler.ServeHTTP(w, r)
+	request, release, acquired := runtime.acquireRequest(r)
 	h.runtimeMu.RUnlock()
+	if !acquired {
+		writeError(w, http.StatusConflict, "no case is active")
+		return
+	}
+	defer release()
+	runtime.apiHandler.ServeHTTP(w, request)
 }
 
 func (h *caseHost) handleMCP(w http.ResponseWriter, r *http.Request) {
 	h.runtimeMu.RLock()
-	defer h.runtimeMu.RUnlock()
 	runtime := h.runtime
 	if runtime == nil {
+		h.runtimeMu.RUnlock()
 		writeError(w, http.StatusServiceUnavailable, "no case is active")
 		return
 	}
 	if runtime.mcpHTTP == nil {
+		h.runtimeMu.RUnlock()
 		writeError(w, http.StatusNotFound, "MCP is disabled")
 		return
 	}
+	request, release, acquired := runtime.acquireRequest(r)
+	h.runtimeMu.RUnlock()
+	if !acquired {
+		writeError(w, http.StatusServiceUnavailable, "no case is active")
+		return
+	}
+	defer release()
 
 	switch {
-	case r.URL.Path == "/mcp":
-		runtime.mcpHTTP.ServeHTTP(w, r)
-	case r.URL.Path == "/mcp/sse" && r.Method == http.MethodPost:
-		cloned := r.Clone(r.Context())
+	case request.URL.Path == "/mcp":
+		runtime.mcpHTTP.ServeHTTP(w, request)
+	case request.URL.Path == "/mcp/sse" && request.Method == http.MethodPost:
+		cloned := request.Clone(request.Context())
 		cloned.URL.Path = "/mcp"
 		runtime.mcpHTTP.ServeHTTP(w, cloned)
-	case r.URL.Path == "/mcp/sse" && r.Method == http.MethodGet:
-		runtime.mcpSSE.ServeHTTP(w, r)
-	case r.URL.Path == "/mcp/message" && r.Method == http.MethodPost:
-		runtime.mcpSSE.ServeHTTP(w, r)
+	case request.URL.Path == "/mcp/sse" && request.Method == http.MethodGet:
+		runtime.mcpSSE.ServeHTTP(w, request)
+	case request.URL.Path == "/mcp/message" && request.Method == http.MethodPost:
+		runtime.mcpSSE.ServeHTTP(w, request)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}

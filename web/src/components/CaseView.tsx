@@ -51,25 +51,28 @@ import {
 } from '@tabler/icons-react';
 import * as api from '../api/client';
 import type {
+  AIAssessment,
   AnnotationCategory,
   BookmarkAnnotation,
   CaseAnnotationType,
   CaseEvent,
   CaseDispositionReason,
+  CaseLane,
+  CaseLaneTotals,
   Comment,
   EventDetail,
   EventSummary,
   TagAnnotation,
+  ThreatVerdict,
 } from '../api/types';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
-import { formatEventTime, getEventTimeState } from '../utils/eventTime';
+import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
 
 type CaseTypeFilter = 'all' | CaseAnnotationType;
-type CaseDispositionView = 'active' | 'dismissed';
 type CaseSortDirection = 'asc' | 'desc';
 
 interface CaseViewProps {
@@ -82,8 +85,40 @@ interface CaseViewProps {
 
 const PAGE_SIZE = 50;
 const UNDO_DISMISSAL_DURATION_MS = 3000;
-const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['comment', 'tag', 'bookmark'];
+const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['assessment', 'comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
+const EMPTY_LANE_TOTALS: CaseLaneTotals = {
+  actionable: 0,
+  needs_review: 0,
+  ai_cleared: 0,
+  dismissed: 0,
+};
+const CASE_LANE_DETAILS: Record<CaseLane, {
+  label: string;
+  emptyTitle: string;
+  emptyDescription: string;
+}> = {
+  actionable: {
+    label: 'Actionable',
+    emptyTitle: 'No actionable findings',
+    emptyDescription: 'Malicious or suspicious AI assessments and analyst-marked findings appear here.',
+  },
+  needs_review: {
+    label: 'Needs review',
+    emptyTitle: 'Nothing needs review',
+    emptyDescription: 'Unknown, low-confidence, conflicting, and unclassified AI findings appear here.',
+  },
+  ai_cleared: {
+    label: 'AI-cleared',
+    emptyTitle: 'No AI-cleared findings',
+    emptyDescription: 'High-confidence findings assessed as benign by AI appear here.',
+  },
+  dismissed: {
+    label: 'Dismissed',
+    emptyTitle: 'No dismissed findings',
+    emptyDescription: 'Findings dismissed by an analyst appear here and can be restored.',
+  },
+};
 const DISPOSITION_REASONS: Array<{ value: CaseDispositionReason; label: string }> = [
   { value: 'not_relevant', label: 'Not relevant' },
   { value: 'incorrect_ai_interpretation', label: 'Incorrect AI interpretation' },
@@ -96,6 +131,27 @@ const DISPOSITION_REASONS: Array<{ value: CaseDispositionReason; label: string }
 
 function dispositionReasonLabel(reason: CaseDispositionReason | undefined): string {
   return DISPOSITION_REASONS.find((item) => item.value === reason)?.label || 'Dismissed';
+}
+
+function responseLaneTotals(
+  laneTotals: CaseLaneTotals | undefined,
+  selectedLane: CaseLane,
+  selectedTotal: number,
+  dismissedTotal = 0,
+): CaseLaneTotals {
+  if (laneTotals) {
+    return {
+      actionable: laneTotals.actionable || 0,
+      needs_review: laneTotals.needs_review || 0,
+      ai_cleared: laneTotals.ai_cleared || 0,
+      dismissed: laneTotals.dismissed || 0,
+    };
+  }
+  return {
+    ...EMPTY_LANE_TOTALS,
+    [selectedLane]: selectedTotal,
+    dismissed: selectedLane === 'dismissed' ? selectedTotal : dismissedTotal,
+  };
 }
 
 function formatDayKey(event: CaseEvent): string {
@@ -227,6 +283,208 @@ function visibleBookmarks(
     }));
 }
 
+function visibleAssessments(
+  event: CaseEvent,
+  typeFilter: CaseTypeFilter,
+  categories: AnnotationCategory[],
+): AIAssessment[] {
+  if (!categories.includes('agent')) return [];
+  if (typeFilter !== 'all' && typeFilter !== 'assessment') return [];
+  return event.ai_assessments || [];
+}
+
+const VERDICT_PRESENTATION: Record<ThreatVerdict, { label: string; color: string }> = {
+  malicious: { label: 'Malicious', color: 'forensicRed' },
+  suspicious: { label: 'Suspicious', color: 'forensicYellow' },
+  benign: { label: 'Benign', color: 'forensicGreen' },
+  unknown: { label: 'Unknown', color: 'gray' },
+};
+
+function assessmentConfidencePercentage(confidence: number): number {
+  if (!Number.isFinite(confidence)) return 0;
+  const percentage = confidence <= 1 ? confidence * 100 : confidence;
+  return Math.round(Math.max(0, Math.min(100, percentage)));
+}
+
+function normalizedAssessmentConfidence(confidence: number): number {
+  if (!Number.isFinite(confidence)) return 0;
+  return Math.max(0, Math.min(1, confidence <= 1 ? confidence : confidence / 100));
+}
+
+function assessmentTimestamp(assessment: AIAssessment): string {
+  return assessment.assessed_at || assessment.updated_at || assessment.created_at || '';
+}
+
+function distinctiveRunSuffix(runID: string): string {
+  const normalized = runID.trim();
+  if (!normalized) return '—';
+  if (normalized.length <= 14) return normalized;
+  return `…${normalized.slice(-8)}`;
+}
+
+interface AssessmentConsensus {
+  key: string;
+  verdict: ThreatVerdict;
+  decisive: boolean;
+  assessments: AIAssessment[];
+  representative: AIAssessment;
+  confidenceMin: number;
+  confidenceMax: number;
+  evidenceCount: number;
+}
+
+const VERDICT_ORDER: Record<ThreatVerdict, number> = {
+  malicious: 0,
+  suspicious: 1,
+  unknown: 2,
+  benign: 3,
+};
+
+function compareAssessments(left: AIAssessment, right: AIAssessment): number {
+  const timestampComparison = assessmentTimestamp(right).localeCompare(assessmentTimestamp(left));
+  if (timestampComparison !== 0) return timestampComparison;
+  const scenarioComparison = (left.scenario_id || '').localeCompare(right.scenario_id || '');
+  if (scenarioComparison !== 0) return scenarioComparison;
+  return (left.run_id || '').localeCompare(right.run_id || '');
+}
+
+function groupAssessments(assessments: AIAssessment[]): AssessmentConsensus[] {
+  const grouped = new Map<string, AIAssessment[]>();
+  for (const assessment of assessments) {
+    const decisive = normalizedAssessmentConfidence(assessment.confidence) >= 0.7;
+    const key = `${assessment.verdict}:${decisive ? 'decisive' : 'review'}`;
+    const current = grouped.get(key);
+    if (current) {
+      current.push(assessment);
+    } else {
+      grouped.set(key, [assessment]);
+    }
+  }
+
+  return Array.from(grouped.entries()).map(([key, members]) => {
+    const sorted = [...members].sort(compareAssessments);
+    const confidences = sorted.map((assessment) => (
+      assessmentConfidencePercentage(assessment.confidence)
+    ));
+    const evidenceIDs = new Set(sorted.flatMap((assessment) => assessment.evidence_event_ids || []));
+    return {
+      key,
+      verdict: sorted[0].verdict,
+      decisive: normalizedAssessmentConfidence(sorted[0].confidence) >= 0.7,
+      assessments: sorted,
+      representative: sorted[0],
+      confidenceMin: Math.min(...confidences),
+      confidenceMax: Math.max(...confidences),
+      evidenceCount: evidenceIDs.size,
+    };
+  }).sort((left, right) => {
+    const verdictComparison = VERDICT_ORDER[left.verdict] - VERDICT_ORDER[right.verdict];
+    if (verdictComparison !== 0) return verdictComparison;
+    if (left.decisive !== right.decisive) return left.decisive ? -1 : 1;
+    return left.key.localeCompare(right.key);
+  });
+}
+
+function assessmentConfidenceRange(consensus: AssessmentConsensus): string {
+  if (consensus.confidenceMin === consensus.confidenceMax) {
+    return `${consensus.confidenceMin}% confidence`;
+  }
+  return `${consensus.confidenceMin}–${consensus.confidenceMax}% confidence`;
+}
+
+function AssessmentBlock({ consensus }: { consensus: AssessmentConsensus }) {
+  const { representative } = consensus;
+  const verdict = VERDICT_PRESENTATION[consensus.verdict] || VERDICT_PRESENTATION.unknown;
+  const assessedAt = assessmentTimestamp(representative);
+  const model = [representative.provider, representative.model].filter(Boolean).join(' / ');
+  const worker = representative.worker_version ? `worker ${representative.worker_version}` : '';
+  const workerCount = new Set(consensus.assessments.map((assessment, index) => (
+    assessment.run_id || `${assessment.scenario_id || 'assessment'}:${index}`
+  ))).size;
+
+  return (
+    <Box className="case-ai-assessment" data-verdict={consensus.verdict}>
+      <Group justify="space-between" gap="xs" mb={5} wrap="wrap">
+        <Group gap={6}>
+          <IconRobot size={14} />
+          <Text size="xs" fw={750} c="forensicBlue.3">
+            AI Assessment
+          </Text>
+          <Badge size="xs" variant="outline" color="forensicBlue">
+            {workerCount === 1 ? '1 worker' : `${workerCount} workers agree`}
+          </Badge>
+        </Group>
+        <Group gap={6}>
+          <Badge size="xs" variant="light" color={verdict.color}>
+            {verdict.label}
+          </Badge>
+          <Text size="xs" c="dimmed" ff="monospace">
+            {assessmentConfidenceRange(consensus)}
+          </Text>
+        </Group>
+      </Group>
+      <Text size="sm" c="gray.1" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {representative.summary}
+      </Text>
+      <Stack className="case-ai-assessment-sources" gap={2} mt={6}>
+        {consensus.assessments.map((assessment, index) => (
+          <Group
+            key={`${assessment.scenario_id || 'assessment'}:${assessment.run_id || index}`}
+            gap={6}
+            wrap="wrap"
+          >
+            <Text size="xs" c="dimmed" ff="monospace">
+              scenario {assessment.scenario_id || '—'}
+            </Text>
+            <Text
+              size="xs"
+              c="dimmed"
+              ff="monospace"
+              title={assessment.run_id || undefined}
+            >
+              run {assessment.run_id ? distinctiveRunSuffix(assessment.run_id) : '—'}
+            </Text>
+          </Group>
+        ))}
+      </Stack>
+      {(model || worker || assessedAt || consensus.evidenceCount > 0) && (
+        <Group gap="xs" mt={6} wrap="wrap">
+          {model && <Text size="xs" c="dimmed" ff="monospace">{model}</Text>}
+          {worker && <Text size="xs" c="dimmed" ff="monospace">{worker}</Text>}
+          {consensus.evidenceCount > 0 && (
+            <Text size="xs" c="dimmed" ff="monospace">
+              {consensus.evidenceCount} evidence reference{consensus.evidenceCount === 1 ? '' : 's'}
+            </Text>
+          )}
+          {assessedAt && (
+            <Text size="xs" c="dimmed" ff="monospace">
+              {formatUtcDateTime(assessedAt)}
+            </Text>
+          )}
+        </Group>
+      )}
+    </Box>
+  );
+}
+
+function EarlierAINotes({ comments }: { comments: Comment[] }) {
+  if (comments.length === 0) return null;
+  return (
+    <details className="case-earlier-ai-notes">
+      <summary>
+        <IconChevronDown className="case-earlier-ai-notes-chevron" size={14} />
+        <IconRobot size={14} />
+        <span>Earlier AI notes ({comments.length})</span>
+      </summary>
+      <Stack gap="xs" mt="xs">
+        {comments.map((comment) => (
+          <CommentBlock key={comment.id} comment={comment} />
+        ))}
+      </Stack>
+    </details>
+  );
+}
+
 function CommentBlock({
   comment,
 }: {
@@ -270,30 +528,56 @@ function snapshotValue(value: string | undefined): string {
 function EventSnapshot({
   event,
   comments,
+  collapseAuditTrail,
   onSelectRelatedEvent,
 }: {
   event: CaseEvent;
   comments: Comment[];
+  collapseAuditTrail: boolean;
   onSelectRelatedEvent: (event: EventDetail) => void;
 }) {
   const objectTypeColor = getObjectTypeColor(event.object_type);
   const fields = [
     { label: 'Type', value: snapshotValue(event.object_type), color: objectTypeColor },
-    { label: 'Time', value: formatEventTime(event, true) },
+    { label: 'Timeline time', value: formatEventTime(event, true) },
     { label: 'Time kind', value: snapshotValue(event.time_kind) },
+    ...(event.time_basis
+      ? [{ label: 'Time basis', value: snapshotValue(event.time_basis) }]
+      : []),
+    ...(event.observed_at
+      ? [{ label: 'Observed at', value: formatUtcDateTime(event.observed_at) }]
+      : []),
+    ...(event.record_kind
+      ? [{ label: 'Record role', value: snapshotValue(event.record_kind) }]
+      : []),
+    ...(event.source_file
+      ? [{
+          label: 'Source',
+          value: `${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`,
+          wide: true,
+        }]
+      : []),
     { label: 'Entity', value: snapshotValue(event.entity) },
     { label: 'Object ID', value: snapshotValue(event.object_id), wide: true },
   ];
   const evidenceComments = comments.filter(
     (comment) => comment.category === 'agent' && comment.provenance,
   );
+  const evidenceDisclosures = evidenceComments.map((comment) => (
+    <EvidenceDisclosure
+      key={comment.id}
+      provenance={comment.provenance}
+      currentEventId={event.event_id}
+      onSelectEvent={onSelectRelatedEvent}
+    />
+  ));
 
   return (
     <Box className="case-event-snapshot">
       <Group gap={6} mb="xs">
         <IconInfoCircle size={14} color="var(--mantine-color-forensicBlue-4)" />
         <Text size="xs" fw={750} tt="uppercase" c="gray.3" style={{ letterSpacing: '0.06em' }}>
-          Event snapshot
+          Evidence snapshot
         </Text>
       </Group>
 
@@ -320,14 +604,17 @@ function EventSnapshot({
         ))}
       </Box>
 
-      {evidenceComments.map((comment) => (
-        <EvidenceDisclosure
-          key={comment.id}
-          provenance={comment.provenance}
-          currentEventId={event.event_id}
-          onSelectEvent={onSelectRelatedEvent}
-        />
-      ))}
+      {collapseAuditTrail && evidenceComments.length > 1 ? (
+        <details className="case-event-audit-trail">
+          <summary>
+            <IconChevronDown className="case-event-audit-trail-chevron" size={14} />
+            <span>Audit trail ({evidenceComments.length} worker runs)</span>
+          </summary>
+          <Stack gap={0} mt={4}>
+            {evidenceDisclosures}
+          </Stack>
+        </details>
+      ) : evidenceDisclosures}
     </Box>
   );
 }
@@ -360,11 +647,38 @@ function CaseEventCard({
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
   const comments = visibleComments(event, typeFilter, categories);
+  const assessments = visibleAssessments(event, typeFilter, categories);
+  const assessmentGroups = groupAssessments(assessments);
+  const assessmentRunKeys = new Set((event.ai_assessments || [])
+    .filter((assessment) => Boolean(assessment.run_id))
+    .map((assessment) => `${assessment.event_id}\u0000${assessment.run_id}`));
+  const exposeAllComments = typeFilter === 'comment';
+  const hasStructuredAssessments = (event.ai_assessments || []).length > 0;
+  const humanComments = comments.filter((comment) => comment.category === 'human');
+  const agentComments = comments.filter((comment) => comment.category === 'agent');
+  const assessmentBackedComments = exposeAllComments ? [] : agentComments.filter((comment) => (
+    Boolean(comment.provenance?.run_id)
+      && assessmentRunKeys.has(`${comment.event_id}\u0000${comment.provenance?.run_id}`)
+  ));
+  const assessmentBackedCommentIDs = new Set(assessmentBackedComments.map((comment) => comment.id));
+  const unmatchedAgentComments = agentComments.filter((comment) => !assessmentBackedCommentIDs.has(comment.id));
+  const expandedComments = exposeAllComments
+    ? comments
+    : hasStructuredAssessments
+      ? humanComments
+      : comments;
+  const earlierAgentNotes = !exposeAllComments && hasStructuredAssessments
+    ? unmatchedAgentComments
+    : [];
   const tags = visibleTags(event, typeFilter, categories);
   const bookmarks = visibleBookmarks(event, typeFilter, categories);
   const objectTypeColor = getObjectTypeColor(event.object_type);
   const eventTitle = event.title || event.entity || 'Untitled event';
-  const isDismissed = event.case_disposition?.disposition === 'dismissed';
+  const isDismissed = event.case_lane === 'dismissed'
+    || event.case_disposition?.disposition === 'dismissed';
+  const hasNarrative = expandedComments.length > 0
+    || assessmentGroups.length > 0
+    || earlierAgentNotes.length > 0;
 
   return (
     <Box
@@ -501,17 +815,25 @@ function CaseEventCard({
         </Group>
       )}
 
-      {comments.length > 0 ? (
+      {hasNarrative ? (
         <Box className="case-event-content">
           <Stack className="case-event-narrative" gap="xs">
-            {comments.map((comment) => (
+            {assessmentGroups.map((consensus) => (
+              <AssessmentBlock
+                key={consensus.key}
+                consensus={consensus}
+              />
+            ))}
+            {expandedComments.map((comment) => (
               <CommentBlock key={comment.id} comment={comment} />
             ))}
+            <EarlierAINotes comments={earlierAgentNotes} />
           </Stack>
 
           <EventSnapshot
             event={event}
             comments={comments}
+            collapseAuditTrail={typeFilter !== 'comment' && hasStructuredAssessments}
             onSelectRelatedEvent={onSelectRelatedEvent}
           />
         </Box>
@@ -519,7 +841,7 @@ function CaseEventCard({
 
       {(tags.length > 0 || bookmarks.length > 0) && (
         <Stack
-          className={`case-event-annotations${comments.length === 0 ? ' case-event-annotations--compact' : ''}`}
+          className={`case-event-annotations${!hasNarrative ? ' case-event-annotations--compact' : ''}`}
           gap="xs"
         >
           {tags.length > 0 && (
@@ -561,12 +883,12 @@ export function CaseView({
   onOpenContextMenu,
 }: CaseViewProps) {
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
-  const [dispositionView, setDispositionView] = useState<CaseDispositionView>('active');
+  const [lane, setLane] = useState<CaseLane>('actionable');
   const [sortDirection, setSortDirection] = useState<CaseSortDirection>('desc');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);
   const [events, setEvents] = useState<CaseEvent[]>([]);
   const [total, setTotal] = useState(0);
-  const [dismissedTotal, setDismissedTotal] = useState(0);
+  const [laneTotals, setLaneTotals] = useState<CaseLaneTotals>(EMPTY_LANE_TOTALS);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -588,7 +910,7 @@ export function CaseView({
     () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
     [typeFilter],
   );
-  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${dispositionView}|${sortDirection}`;
+  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${lane}|${sortDirection}`;
   const datasetKeyRef = useRef(datasetKey);
   datasetKeyRef.current = datasetKey;
   const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
@@ -611,7 +933,7 @@ export function CaseView({
       setEvents([]);
       setTotal(0);
       setHasMore(false);
-      setDismissedTotal(0);
+      setLaneTotals(EMPTY_LANE_TOTALS);
       setError(null);
       setLoading(false);
       displayedDatasetKeyRef.current = datasetKey;
@@ -625,7 +947,7 @@ export function CaseView({
     api.getCaseEvents({
       types: queryTypes,
       categories,
-      disposition: dispositionView,
+      lane,
       sortDirection,
       limit: PAGE_SIZE,
       offset: 0,
@@ -633,7 +955,12 @@ export function CaseView({
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
       setEvents(data.events || []);
       setTotal(data.total || 0);
-      setDismissedTotal(data.dismissed_total || 0);
+      setLaneTotals(responseLaneTotals(
+        data.lane_totals,
+        lane,
+        data.total || 0,
+        data.dismissed_total || 0,
+      ));
       setHasMore(data.has_more);
       displayedDatasetKeyRef.current = datasetKey;
     }).catch((loadError: unknown) => {
@@ -665,7 +992,7 @@ export function CaseView({
       const data = await api.getCaseEvents({
         types: queryTypes,
         categories,
-        disposition: dispositionView,
+        lane,
         sortDirection,
         limit: PAGE_SIZE,
         offset: events.length,
@@ -680,7 +1007,12 @@ export function CaseView({
         return [...current, ...(data.events || []).filter((event) => !existingIDs.has(event.event_id))];
       });
       setTotal(data.total || 0);
-      setDismissedTotal(data.dismissed_total || 0);
+      setLaneTotals(responseLaneTotals(
+        data.lane_totals,
+        lane,
+        data.total || 0,
+        data.dismissed_total || 0,
+      ));
       setHasMore(data.has_more);
     } catch (loadError) {
       if (
@@ -696,7 +1028,7 @@ export function CaseView({
         if (!controller.signal.aborted) setLoadingMore(false);
       }
     }
-  }, [categories, dispositionView, events.length, hasMore, loading, queryTypes, sortDirection]);
+  }, [categories, events.length, hasMore, lane, loading, queryTypes, sortDirection]);
 
   const beginAction = useCallback((eventId: string) => {
     if (actionEventIdRef.current !== null) return false;
@@ -757,7 +1089,7 @@ export function CaseView({
   const restoreEvent = useCallback(async (eventId: string) => {
     if (!beginAction(eventId)) return false;
     const actionDatasetKey = datasetKeyRef.current;
-    const removeFromCurrentView = dispositionView === 'dismissed';
+    const removeFromCurrentView = lane === 'dismissed';
     try {
       await api.restoreCaseEvent(eventId);
       setUndoDismissal((current) => current?.eventId === eventId ? null : current);
@@ -774,7 +1106,7 @@ export function CaseView({
     } finally {
       finishAction(eventId);
     }
-  }, [beginAction, dispositionView, finishAction, notifyAnnotationsChanged, refreshAfterAction]);
+  }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -858,6 +1190,7 @@ export function CaseView({
             onChange={(value) => setTypeFilter(value as CaseTypeFilter)}
             data={[
               { value: 'all', label: 'All' },
+              { value: 'assessment', label: 'Assessments' },
               { value: 'comment', label: 'Comments' },
               { value: 'tag', label: 'Tags' },
               { value: 'bookmark', label: 'Bookmarks' },
@@ -885,22 +1218,22 @@ export function CaseView({
           </Group>
           <SegmentedControl
             size="xs"
-            value={dispositionView}
+            value={lane}
             onChange={(value) => {
-              const nextView = value as CaseDispositionView;
-              if (nextView === dispositionView) return;
+              const nextLane = value as CaseLane;
+              if (nextLane === lane) return;
               pageAbortRef.current?.abort();
               setEvents([]);
               setTotal(0);
               setHasMore(false);
               setLoading(true);
-              setDispositionView(nextView);
+              setLane(nextLane);
             }}
-            data={[
-              { value: 'active', label: 'Case' },
-              { value: 'dismissed', label: `Dismissed (${dismissedTotal.toLocaleString()})` },
-            ]}
-            aria-label="Case disposition view"
+            data={(Object.keys(CASE_LANE_DETAILS) as CaseLane[]).map((caseLane) => ({
+              value: caseLane,
+              label: `${CASE_LANE_DETAILS[caseLane].label} (${laneTotals[caseLane].toLocaleString()})`,
+            }))}
+            aria-label="Case assessment lane"
           />
         </Group>
 
@@ -932,7 +1265,7 @@ export function CaseView({
                 size="compact-sm"
                 leftSection={<IconDownload size={14} />}
                 rightSection={<IconChevronDown size={12} />}
-                disabled={categories.length === 0 || dispositionView === 'dismissed'}
+                disabled={categories.length === 0}
               >
                 Export
               </Button>
@@ -941,14 +1274,14 @@ export function CaseView({
               <Menu.Label>Current case view</Menu.Label>
               <Menu.Item
                 component="a"
-                href={api.getCaseExportURL('csv', { types: queryTypes, categories, sortDirection })}
+                href={api.getCaseExportURL('csv', { types: queryTypes, categories, lane, sortDirection })}
                 leftSection={<IconFileTypeCsv size={16} />}
               >
                 Export CSV
               </Menu.Item>
               <Menu.Item
                 component="a"
-                href={api.getCaseExportURL('html', { types: queryTypes, categories, sortDirection })}
+                href={api.getCaseExportURL('html', { types: queryTypes, categories, lane, sortDirection })}
                 leftSection={<IconFileTypeHtml size={16} />}
               >
                 Export HTML Report
@@ -1001,7 +1334,7 @@ export function CaseView({
         </Alert>
       )}
 
-      {undoDismissal && dispositionView === 'active' && (
+      {undoDismissal && lane !== 'dismissed' && (
         <Alert
           mx="sm"
           mt="sm"
@@ -1103,16 +1436,12 @@ export function CaseView({
               <Text size="sm" fw={650}>
                 {categories.length === 0
                   ? 'No author selected'
-                  : dispositionView === 'dismissed'
-                    ? 'No dismissed case items'
-                    : 'No case items found'}
+                  : CASE_LANE_DETAILS[lane].emptyTitle}
               </Text>
               <Text size="xs" c="dimmed" maw={420}>
                 {categories.length === 0
                   ? 'Select Human, AI, or both to show their annotations.'
-                  : dispositionView === 'dismissed'
-                    ? 'Events removed by an analyst appear here and can be restored.'
-                    : 'Events appear here after they receive a comment, tag, or bookmark.'}
+                  : CASE_LANE_DETAILS[lane].emptyDescription}
               </Text>
             </Stack>
           </Center>
@@ -1238,8 +1567,8 @@ export function CaseView({
               <Center py="lg">
                 <Text size="xs" c="dimmed" ff="monospace">
                   {sortDirection === 'desc'
-                    ? `Beginning of ${dispositionView === 'dismissed' ? 'dismissed' : 'annotated'} case evidence`
-                    : `End of ${dispositionView === 'dismissed' ? 'dismissed' : 'annotated'} case evidence`}
+                    ? `Beginning of ${CASE_LANE_DETAILS[lane].label.toLowerCase()} case evidence`
+                    : `End of ${CASE_LANE_DETAILS[lane].label.toLowerCase()} case evidence`}
                 </Text>
               </Center>
             )}

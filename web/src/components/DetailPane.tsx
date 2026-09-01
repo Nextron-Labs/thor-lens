@@ -39,7 +39,7 @@ import type {
   TagAnnotation,
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
-import { formatEventTime } from '../utils/eventTime';
+import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import {
   OverviewDetails,
@@ -52,6 +52,8 @@ import { EvidenceDisclosure } from './EvidenceDisclosure';
 
 interface DetailPaneProps {
   event: EventDetail | null;
+  showScanStatus?: boolean;
+  comparedHostnames: string[];
   tagInputRef: React.RefObject<HTMLInputElement>;
   onClose: () => void;
   onAddTag: (tag: string) => void;
@@ -191,10 +193,75 @@ function hasReferences(rawReferences: string | undefined): boolean {
   }
 }
 
+function SourceScanStatus({ event }: { event: EventDetail }) {
+  if (!event.scan_state || event.scan_state === 'complete') return null;
+  const presentation = {
+    receiving: {
+      color: 'cyan',
+      label: 'Receiving',
+      description: 'This is valid evidence; additional findings may appear.',
+    },
+    partial: {
+      color: 'orange',
+      label: 'Partial',
+      description: 'Completion is not confirmed; missing findings are not negative evidence.',
+    },
+    unknown: {
+      color: 'gray',
+      label: 'Unknown',
+      description: 'Scan completion could not be determined; missing findings are not negative evidence.',
+    },
+  }[event.scan_state];
+
+  return (
+    <Box
+      px="xs"
+      py={6}
+      mb="xs"
+      style={{
+        borderLeft: `2px solid var(--mantine-color-${presentation.color}-6)`,
+        background: `color-mix(in srgb, var(--mantine-color-${presentation.color}-9) 14%, var(--mantine-color-dark-7))`,
+      }}
+    >
+      <Group align="center" gap="xs" wrap="nowrap">
+        <Badge size="xs" variant="light" color={presentation.color} style={{ flexShrink: 0 }}>
+          {presentation.label}
+        </Badge>
+        <Text size="xs" c="gray.2" lh={1.35}>
+          <Text component="span" inherit fw={600}>Source scan:</Text>{' '}
+          {presentation.description}
+        </Text>
+      </Group>
+    </Box>
+  );
+}
+
 function getDetailContent(event: EventDetail, tab: string): string {
   switch (tab) {
     case 'overview':
-      return `Type: ${event.object_type}\nTime: ${formatEventTime(event)}\nTime Kind: ${event.time_kind}\nEntity: ${event.entity}\nObject ID: ${event.object_id}`;
+      return [
+        `Type: ${event.object_type}`,
+        `Timeline time: ${formatEventTime(event)}`,
+        `Time kind: ${event.time_kind}`,
+        event.time_basis ? `Time basis: ${event.time_basis}` : '',
+        event.observed_at ? `Observed at: ${formatUtcDateTime(event.observed_at)}` : '',
+        event.record_kind ? `Record role: ${event.record_kind}` : '',
+        event.hostname ? `Hostname: ${event.hostname}` : '',
+        event.module ? `Module: ${event.module}` : '',
+        event.scan_id ? `Scan ID: ${event.scan_id}` : '',
+        event.scan_state ? `Source scan status: ${event.scan_state}` : '',
+        event.scan_first_received_at
+          ? `First record received: ${formatUtcDateTime(event.scan_first_received_at)}`
+          : '',
+        event.scan_last_received_at
+          ? `Last record received: ${formatUtcDateTime(event.scan_last_received_at)}`
+          : '',
+        event.source_file
+          ? `Source: ${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`
+          : '',
+        `Entity: ${event.entity}`,
+        `Object ID: ${event.object_id}`,
+      ].filter(Boolean).join('\n');
     case 'subject':
       return prettifyJSON(event.raw_object);
     case 'raw':
@@ -210,6 +277,8 @@ function getDetailContent(event: EventDetail, tab: string): string {
 
 export function DetailPane({
   event,
+  showScanStatus = false,
+  comparedHostnames,
   tagInputRef,
   onClose,
   onAddTag,
@@ -306,7 +375,10 @@ export function DetailPane({
     : (event.tags || []).map((name) => ({ name, category: 'human' }));
   const parentPath = extractParentPath(event.entity);
   const hasDistinctParentPath = Boolean(parentPath && parentPath !== event.entity);
-  const hasTimestamp = Boolean(event.ts && !Number.isNaN(new Date(event.ts).getTime()));
+  const hasTimestamp = getEventTimeState(event) === 'timed';
+  const source = event.source_file
+    ? `${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`
+    : undefined;
 
   return (
     <Box
@@ -332,6 +404,11 @@ export function DetailPane({
                   style={{ fontWeight: 700 }}
                 >
                   {Math.round(event.score)}
+                </Badge>
+              )}
+              {event.record_kind === 'message' && (
+                <Badge size="sm" variant="light" color="gray" tt="none">
+                  Scan activity
                 </Badge>
               )}
               <Text size="sm" fw={600} lineClamp={2}>
@@ -522,13 +599,21 @@ export function DetailPane({
 
         <Tabs.Panel value="overview">
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
+            {showScanStatus ? <SourceScanStatus event={event} /> : null}
             <OverviewDetails
               score={event.score}
               objectType={event.object_type}
               time={formatEventTime(event)}
               timeKind={event.time_kind}
+              timeBasis={event.time_basis}
+              observedAt={event.observed_at ? formatUtcDateTime(event.observed_at) : undefined}
               hostname={event.hostname}
+              comparedHostnames={comparedHostnames}
               level={event.level}
+              module={event.module}
+              scanId={event.scan_id}
+              recordKind={event.record_kind}
+              source={source}
               entity={event.entity}
               objectId={event.object_id}
             />
