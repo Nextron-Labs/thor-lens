@@ -290,13 +290,35 @@ retried. The scrollable received-scans table shows the hostname and scan ID,
 the THOR-reported startup time when available, first and last receipt times,
 record count, completion state, and the latest THOR error message.
 
+#### Identify an incomplete attempt
+
+The green coverage banner inside an open case answers whether every observed
+host has at least one usable completed scan. It does not identify which retained
+attempt is incomplete, because the same host may also have a successful retry.
+
+1. Use the case-name menu to close the active case and return to setup.
+2. Open **Network receiver**.
+3. In **Received scans**, find **Completion not observed** or a reported error
+   state.
+4. Use that row's hostname and scan ID to distinguish the failed attempt from a
+   completed retry for the same host. The row also shows its last receipt time,
+   record count, and latest THOR error when one was received.
+
+An incomplete attempt can be retained without making host coverage partial when
+that host has another complete scan. Population analysis still treats the two
+scan attempts separately: absence from an incomplete scan is never negative
+evidence.
+
+![Network receiver and received-scan status](../images/network-receiver.jpg)
+
 Any accidentally included scan can be removed while the receiver case remains
 open, including one for which THOR reported completion. Lens first previews the
 exact number of affected events and then requires a separate confirmation.
 Removal remains unavailable while a sender connection is associated with that
 scan. It is also blocked when an event from the scan is referenced by analyst
-annotations, selections, dispositions, provenance, or an AI investigation
-trace, or while an AI run is active for the case.
+annotations, selections, dispositions, structured AI assessments or their
+evidence references, provenance, or an AI investigation trace, or while an AI
+run is active for the case.
 
 On confirmation, Lens rebuilds the queryable case atomically from the remaining
 receive spools. Other scans can continue to receive records during that work.

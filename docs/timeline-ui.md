@@ -28,6 +28,14 @@ imports. Closing an active case returns to setup and preserves its files.
 Removing a saved case deletes its case directory and cannot be undone; see
 [`../README.md`](../README.md#managing-cases) for the complete distinction.
 
+To identify an incomplete network scan, close the active case and open
+**Network receiver** on the setup page. The coverage banner inside a case is an
+aggregate summary; the **Received scans** table is the authoritative place to
+find the **Completion not observed** row (or a reported error state), including
+its hostname, scan ID, last receipt time, record count, and latest THOR error.
+See
+[Network ingestion](network-ingestion.md#identify-an-incomplete-attempt).
+
 ### Connect AI
 
 The **Connect AI** tab reports the active case, transport, authentication,
@@ -152,18 +160,43 @@ and exclusion actions expose a short-lived Undo control.
 
 ## Case review
 
-The Case view is a chronological review of annotated evidence rather than the
-complete event stream. Filter it by annotation type (comments, tags, or
-bookmarks) and by analyst/AI origin, then choose newest-first or oldest-first.
+The Case view is an assessment-aware chronological review rather than the
+complete event stream. It has four lanes and opens on **Actionable**:
 
-An analyst can remove an item from the active case review with a disposition
-such as false positive, benign/expected, duplicate, or out of scope, optionally
-adding a note. Dismissed items remain in the evidence store and can be reviewed
-and restored from the **Dismissed** view. This is different from deleting a
+| Lane | What appears there |
+|---|---|
+| **Actionable** | Any event with a human tag, comment, or bookmark, plus events whose effective AI assessments are all decisive (confidence `>= 0.7`) and malicious or suspicious. |
+| **Needs review** | Unknown, invalid, or low-confidence assessments; benign-versus-harmful conflicts; and legacy or otherwise unclassified AI annotations that do not have a structured assessment. |
+| **AI-cleared** | Events whose effective assessments are all decisive and benign, provided there is no human annotation. These are deliberately absent from the default Actionable lane but remain fully inspectable. |
+| **Dismissed** | Events dismissed by a human analyst. Human disposition takes precedence over every AI result. |
+
+For each event and scenario, the newest active non-dry-run assessment is
+effective. Matching assessments are grouped by verdict and confidence class so
+several workers agreeing on the same decision appear as one consensus card,
+with the contributing runs still available as sources. The card preserves the
+verdict and confidence range and shows a representative summary,
+provider/model/worker, assessment time, evidence-reference count, and the
+contributing scenario/run sources. The underlying assessment records also
+retain their scenario and schema versions and concrete evidence event IDs.
+
+Equivalent cross-run decisions do not generate repeated narrative comments.
+An assessment with a different verdict or one that crosses the `0.7` confidence
+boundary is a material decision change and may add one new supporting comment.
+The full structured assessment history remains retained in the case database
+for audit and rollback even when reworded supporting comments are collapsed.
+Select **Comments** when the free-form annotation audit trail is needed.
+
+Filter a lane by assessment, comment, tag, or bookmark and by analyst/AI origin,
+then choose newest-first or oldest-first. An analyst can dismiss an item as
+false positive, benign/expected, duplicate, not relevant, out of scope, or an
+incorrect AI interpretation, optionally adding a note. Dismissed items remain
+in the evidence store and can be restored; this is different from deleting a
 saved case on the setup page.
 
-The current active Case view can be exported as CSV or a printable HTML report.
-Exports honor the selected annotation types, origins, and sort direction.
+The selected Case lane can be exported as CSV or a printable HTML report.
+Exports honor the lane, selected annotation types, origins, and sort direction.
+
+![Assessment-aware Case review](../images/case-review.jpg)
 
 ## Agent Management
 

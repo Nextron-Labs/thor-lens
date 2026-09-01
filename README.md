@@ -1,48 +1,63 @@
 # THOR Lens
 
-THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports newline-delimited THOR evidence into Parquet, serves a fast web UI for timeline review, and keeps analyst annotations in SQLite.
+THOR Lens is a local forensic timeline viewer and investigation workspace for
+THOR audit logs. It imports or receives THOR evidence, serves a fast web UI for
+timeline and assessment-aware case review, and keeps analyst decisions and AI
+work separate from the immutable evidence.
 
 ## What It Does
 
 - Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
 - Supports single files, multiple files, directories, and `.gz` compressed logs.
+- Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
+  attempt independently through receiving, complete, partial, or unknown
+  states while retaining reported THOR errors separately.
 - Starts without an active case so audit trails can be imported and saved cases can be opened directly in the browser.
 - Expands one source record into multiple timeline events when several timestamps are present.
 - Stores immutable timeline evidence in partitioned Parquet queried through DuckDB.
-- Stores mutable analyst work, including tags, comments, bookmarks, selections, settings, exclusions, and agent annotation provenance, in SQLite.
+- Stores mutable analyst work, including tags, comments, bookmarks, selections,
+  settings, exclusions, and human case dispositions, in SQLite.
+- Persists structured AI assessments with one of four verdicts (`malicious`,
+  `suspicious`, `benign`, or `unknown`), confidence, evidence references, and
+  complete run/model/schema provenance.
 - Persists agent run history, investigation traces, and statistics in a per-case SQLite database.
-- Serves a local React UI with case setup, timeline filtering, explicit untimed/outlier handling, reference drill-down, a chronological Case review, keyboard navigation, report exports, scenario editing, and agent run monitoring.
+- Serves a local React UI with case setup, timeline filtering, explicit
+  untimed/outlier handling, reference drill-down, four assessment-aware Case
+  lanes, keyboard navigation, report exports, scenario editing, and agent run
+  monitoring.
 - Exposes a local MCP server so compatible AI clients can query and annotate the active case, with copy-ready local and SSH-tunnel setup guidance in the web UI.
 
 ## Documentation
 
 - [`docs/README.md`](docs/README.md) indexes the focused documentation.
+- [`docs/product-vision.md`](docs/product-vision.md) explains the investigative
+  model and evidence-first design.
 - [`docs/timeline-ui.md`](docs/timeline-ui.md) explains setup, Timeline, Case,
   Agent Management, and keyboard controls.
+- [`docs/network-ingestion.md`](docs/network-ingestion.md) covers direct THOR
+  reception, completeness, cleanup, and finalization.
 - [`docs/MCP.md`](docs/MCP.md) is the complete MCP transport, remote-access, and tool reference.
 - [`docs/agents/config.md`](docs/agents/config.md) covers model providers,
   reliability, context limits, and data handling.
 - [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
   reference; [`docs/agents/scenarios.md`](docs/agents/scenarios.md) covers
   editing, execution, and evaluation.
+- [`docs/test-data.md`](docs/test-data.md) describes demo logs, fixtures, and
+  ground truth.
 
 ## Screenshots
 
 ### Timeline Explorer
 
-![THOR Lens timeline explorer](images/thor-lens-front-page.png)
+![THOR Lens v0.6 timeline explorer](images/timeline-explorer.jpg)
 
-### Agent Management
+### Assessment-aware Case Review
 
-![THOR Lens agent management](images/llm-agents-1.png)
+![THOR Lens v0.6 assessment-aware Case review](images/case-review.jpg)
 
-### Agent Configuration
+### Network Receiver
 
-![THOR Lens agent configuration](images/llm-agents-2.png)
-
-### Agent Run Details
-
-![THOR Lens agent run details](images/llm-agents-3.png)
+![THOR Lens v0.6 network receiver](images/network-receiver.jpg)
 
 ## Prerequisites
 
@@ -366,7 +381,8 @@ identifies the exact case and explains that removal includes:
 
 - normalized timeline and event files;
 - import metadata and diagnostics;
-- tags, comments, bookmarks, selections, and exclusion filters; and
+- tags, comments, bookmarks, selections, and exclusion filters;
+- structured AI assessments, evidence references, and human dispositions; and
 - case-bound agent run history, traces, logs, and status.
 
 An original audit log stored outside the case folder is not removed. Back up the
@@ -438,7 +454,7 @@ cases/<name>/
 │   ├── date=2024-11-14/
 │   │   └── part-0000.parquet
 │   └── ...
-├── annotations.sqlite       # Analyst work and agent annotation provenance
+├── annotations.sqlite       # Analyst work, dispositions, and structured AI assessments
 ├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
 └── diagnostics/             # Import diagnostics when needed
 ```
@@ -455,7 +471,10 @@ The web UI is organized around analyst review workflows:
 - Detail inspector with timeline and observation-time semantics, source file/line provenance, normalized fields, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, reference drill-down, and annotation controls.
 - Context menu and text selection helpers for quick tagging, filtering, and selections.
 - Explicit, separately counted handling for source records, expanded timeline points, untimed assessments, scan activity, and extreme timestamp outliers.
-- Case view that presents annotated evidence chronologically, filters human and AI annotations, dismisses/restores case items with analyst dispositions, and exports CSV or printable HTML reports.
+- Case view with **Actionable**, **Needs review**, **AI-cleared**, and
+  **Dismissed** lanes; grouped AI-assessment consensus and provenance; human/AI
+  annotation filters; analyst dismissal/restore controls; and CSV or printable
+  HTML exports.
 - Agent management page for validated scenario editing, scenario execution, run monitoring, persistent investigation traces, and annotation rollback.
 
 Keyboard shortcuts:
@@ -476,7 +495,11 @@ Keyboard shortcuts:
 
 ## Agentic Workflows
 
-THOR Lens includes an agent system that can run YAML investigation scenarios against the active case. Agents use the MCP server, an LLM provider, and case-specific scenarios to inspect events and optionally apply tags, comments, and bookmarks.
+THOR Lens includes an agent system that can run YAML investigation scenarios
+against the active case. Agents use the MCP server, an LLM provider, and
+case-specific scenarios to inspect events. Non-dry runs persist a structured
+assessment for every completed decision and may add tags, comments, or
+bookmarks only when the engine's mutation policy permits it.
 
 Agents support:
 
@@ -484,11 +507,22 @@ Agents support:
 - Built-in scenarios under `./scenarios/built-in/`.
 - Validated viewing and editing of existing scenario files in the Agent Management UI.
 - Deterministic score-shadow correlation for connecting high-score seeds with related low-score evidence.
+- Deterministic candidate discovery that bounds the initial evidence set before
+  a model is asked to assess it.
 - OpenAI, Anthropic, OpenRouter, and Ollama provider configuration.
 - Configurable LLM timeouts, transient retries, structured-output repair retries, and output limits.
 - Dry-run mode for read-only investigation.
 - Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, persistent investigation traces, steps, and stats.
 - Agent annotation provenance and safe rollback of changes made by a completed run.
+- Canonical `malicious`, `suspicious`, `benign`, and `unknown` verdicts with
+  confidence, summary, evidence references, provider/model/run/schema version,
+  and timestamp.
+- Cross-run suppression of equivalent narrative comments while preserving the
+  full structured assessment history and grouping corroborating assessments in
+  the Case view.
+- Subject-of-assessment guidance that treats prior THOR reports, rule
+  repositories, regression fixtures, and security-tool artifacts as evidence
+  containers unless independent evidence concerns the container itself.
 - CLI execution through the separate `thorlens-agents` binary.
 
 ### Choosing a Model
@@ -657,8 +691,14 @@ The MCP server exposes tools for:
 - Aggregation: time buckets, type buckets, score buckets, filtered counts.
 - Analysis: schema and top-entity inspection, object-specific activity,
   related events, source-log line neighborhoods, and time range summaries.
+- Multi-host population analysis: event prevalence, affected-host discovery,
+  host summaries, scan identities, completion state, and denominator context.
 - Tags, comments, bookmarks, selections, exclusion filters, attributed agent
   mutations, and the atomic score-shadow annotation bundle.
+
+Free-form MCP tags and comments do not create a structured assessment and
+therefore cannot move an event into **AI-cleared**. Structured assessments are
+currently written by THOR Lens worker runs.
 
 ## HTTP API
 
@@ -671,7 +711,7 @@ The web UI uses these local API groups:
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, `GET /api/case-events` |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` |
@@ -687,9 +727,12 @@ The web UI uses these local API groups:
 Import
 THOR JSONL/JSON(.gz) -> importer -> partitioned Parquet + meta.json
 
+Receive
+THOR JSON Log v3 -> durable receive spools -> live Parquet generations
+
 Serve
 Parquet -> DuckDB -> HTTP API / MCP -> Web UI / LLM tools
-SQLite annotations --------------------------^
+SQLite annotations, dispositions, and AI assessments ---------^
 ```
 
 Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged.

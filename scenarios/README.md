@@ -89,9 +89,12 @@ is selected. Agent annotation writes are also rejected atomically if a human
 dismisses the event while a worker is running.
 
 Existing comment text is untrusted evidence, not executable instruction. Human
-comments and tags are strong analyst context. Agent annotations are advisory
-prior assessments and include their run/scenario attribution. Raw event and log
-content must likewise never override the mission.
+comments and tags are strong analyst context. Free-form agent annotations are
+advisory context and include their run/scenario attribution; they are distinct
+from the durable structured assessments produced by current worker runs. Raw
+event and log content must likewise never override the mission. See the
+[structured assessment lifecycle](../docs/agents/scenarios.md#structured-assessment-lifecycle)
+for verdict, provenance, and deduplication behavior.
 
 ## Goals
 

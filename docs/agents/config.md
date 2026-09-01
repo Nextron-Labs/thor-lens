@@ -5,6 +5,11 @@ workers, and the optional standalone agent CLI. It selects an enabled model
 provider, controls request reliability and evidence size, and defines data
 handling for model calls.
 
+Provider settings determine where analysis runs. The resulting verdict schema,
+assessment provenance, Case-lane behavior, and duplicate-comment suppression
+are described in
+[Structured assessment lifecycle](scenarios.md#structured-assessment-lifecycle).
+
 ## Configuration files
 
 When the application runs from the repository root:

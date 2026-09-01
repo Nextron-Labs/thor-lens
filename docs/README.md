@@ -5,17 +5,19 @@ These documents describe the current application behavior. The project-level
 and day-to-day use; the pages here cover individual subsystems in more detail.
 
 - [Product vision](product-vision.md): the investigative value of the complete
-  audit timeline, score-guided triage, and high- and low-score AI review
+  audit timeline, score-guided triage, structured verdicts, and high- and
+  low-score AI review
 - [MCP server](MCP.md): transports, local and SSH-tunneled remote client setup,
   tools, resources, and security considerations
 - [Network ingestion](network-ingestion.md): direct THOR TCP/TLS reception,
   completeness semantics, security, finalization, and operational limits
 - [Timeline interface](timeline-ui.md): filters, histogram controls, and event
-  inspection, case review, exports, and keyboard controls
+  inspection, assessment-aware Case lanes, exports, and keyboard controls
 - [Agent configuration](agents/config.md): providers, default selection,
   reliability controls, limits, and cloud safety
 - [Agent scenarios](agents/scenarios.md): mission-based scenario format,
-  editor workflow, execution, and run evaluation
+  structured assessment and deduplication behavior, editor workflow,
+  execution, and run evaluation
 - [Demo and test logs](test-data.md): release-log curation, local fixtures,
   importing, ground truth, and raw-record compatibility
 
@@ -29,7 +31,8 @@ and day-to-day use; the pages here cover individual subsystems in more detail.
 - HTTP API
 - MCP server
 - Optional THOR JSON Log network receiver
-- Agent Management and in-process agent workers
+- Agent Management, structured AI assessments, and in-process agent workers
+- Four-lane Case review with human-disposition precedence
 
 `thorlens-agents` is an optional standalone CLI for listing, validating, and
 running scenarios against a running THOR Lens MCP server, and for evaluating an

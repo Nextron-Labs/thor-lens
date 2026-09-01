@@ -90,6 +90,59 @@ is not analyzed or annotated by a worker, regardless of
 `annotation_context`. Storage also rejects an agent mutation if an analyst
 dismisses the event concurrently.
 
+## Structured assessment lifecycle
+
+Every completed non-dry-run decision is stored as a structured assessment,
+separately from free-form tags, comments, and bookmarks. Its schema contains:
+
+- a verdict of `malicious`, `suspicious`, `benign`, or `unknown`;
+- confidence from `0` to `1` and a non-empty summary;
+- concrete supporting event IDs selected and admitted by the engine;
+- provider, model, run ID, scenario ID and version, worker version, and schema
+  version; and
+- created and assessed timestamps, plus rollback state when applicable.
+
+There is deliberately no separate false-positive verdict or expectedness field.
+An expected, routine, authorized, or false-positive explanation belongs in the
+summary for a `benign` assessment. Older model values such as `routine` and
+`false_positive` normalize to `benign`; a missing verdict fails safe as
+`unknown`.
+
+A run updates its own `(event, run)` row idempotently. For Case review, the
+newest active non-dry-run assessment for each `(event, scenario)` pair is
+effective, so several different scenarios may still contribute independent
+effective assessments.
+
+Narrative comments are intentionally quieter than the structured history. The
+decision key is the verdict plus confidence class (`< 0.7` means review;
+`>= 0.7` means decisive). A later run that reaches the same decision key is
+corroboration and does not publish another reworded comment. A verdict change or
+a crossing of the `0.7` boundary is material and may publish at most one new
+supporting comment. Exact duplicate annotations are filtered as an additional
+safeguard. The Case view groups corroborating assessments while retaining their
+individual run sources.
+
+The mutation gate is stricter than assessment persistence. Only a malicious or
+suspicious result with confidence `>= 0.7` and medium, high, or critical
+severity may add tags, comments, or bookmarks. Benign, unknown, low-confidence,
+or low/informational decisions remain assessment-only. This lets AI conclusions
+influence Case review without manufacturing annotation volume.
+
+`annotation_context` controls which existing free-form annotations the model
+sees; it does not switch off structured-assessment persistence or its storage-
+level deduplication rules.
+
+### Assess the subject, not indicators stored inside it
+
+An event describing a previous THOR JSON/JSONL report, forensic export, rule
+repository, signature database, regression fixture, or other security-tool
+artifact is normally an evidence container. Malicious strings or historical
+findings inside that container do not make the container itself malicious.
+Classify the event's actual subject, usually `benign`, and state the container
+context in the summary. Escalate only when independent evidence concerns the
+artifact itself—for example execution, tampering, unauthorized placement, or
+operational abuse.
+
 ## Limits and outcomes
 
 The scenario controls maximum wall time, task attempts, model calls, annotation

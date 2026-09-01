@@ -228,6 +228,19 @@ Example client configuration:
   source record may appear in several event rows when it has several relevant
   timestamps.
 
+### Structured-assessment boundary
+
+Ordinary MCP annotation calls such as `add_tag`, `add_comment`, and
+`set_bookmark` do not create a structured AI assessment. An annotation-only AI
+finding therefore remains in **Needs review**; it cannot be moved into the
+**AI-cleared** Case lane by applying a `benign` or `false-positive` tag.
+
+Structured assessments are currently produced by THOR Lens worker runs and are
+surfaced through the Case API and web interface. There is no public MCP tool for
+writing one directly. Each assessment uses the canonical verdict set
+`malicious`, `suspicious`, `benign`, or `unknown` and retains confidence,
+summary, engine-approved evidence references, and run/model/schema provenance.
+
 ## Tool reference
 
 Parameters shown in braces are optional. Array parameters are written as
