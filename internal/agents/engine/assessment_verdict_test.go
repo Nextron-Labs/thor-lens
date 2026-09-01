@@ -216,6 +216,47 @@ func TestOrdinaryEventVerdictControlsMutationAndRecordsAssessment(t *testing.T) 
 	}
 }
 
+func TestEventAssessmentIgnoresModelSuppliedEvidenceIDs(t *testing.T) {
+	var recorded EventAssessment
+	engine := newAssessmentVerdictEngine(nil, nil, func(_ context.Context, assessment EventAssessment) (AssessmentWriteOutcome, error) {
+		recorded = assessment
+		return AssessmentWriteOutcome{Recorded: true, MaterialChange: true}, nil
+	})
+
+	_, err := engine.recordEventAssessment(
+		context.Background(),
+		"current-event",
+		&TodoItem{
+			SeedEventID:      "seed-event",
+			ParentEventID:    "parent-event",
+			EvidenceEventIDs: []string{"seed-event", "approved-related-event"},
+		},
+		&llm.InvestigationContext{
+			SeedEventID:      "seed-event",
+			ParentEventID:    "parent-event",
+			EvidenceEventIDs: []string{"approved-related-event"},
+		},
+		&llm.Analysis{
+			Summary:     "model conclusion",
+			Disposition: "suspicious",
+			Confidence:  0.8,
+			Correlation: &llm.CorrelationAssessment{
+				SeedEventID:      "invented-seed",
+				ParentEventID:    "n/a",
+				EvidenceEventIDs: []string{"none", "invented-object-id"},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("recordEventAssessment() error = %v", err)
+	}
+
+	want := []string{"current-event", "seed-event", "parent-event", "approved-related-event"}
+	if strings.Join(recorded.EvidenceEventIDs, ",") != strings.Join(want, ",") {
+		t.Fatalf("assessment evidence IDs = %#v, want engine-approved IDs %#v", recorded.EvidenceEventIDs, want)
+	}
+}
+
 func TestOrdinaryEventAssessmentFailurePreventsMutation(t *testing.T) {
 	sequence := make([]string, 0, 1)
 	client := &assessmentVerdictClient{

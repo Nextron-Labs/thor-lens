@@ -1905,14 +1905,9 @@ func (e *Engine) recordEventAssessment(
 		)
 		evidenceCandidates = append(evidenceCandidates, investigation.EvidenceEventIDs...)
 	}
-	if analysis != nil && analysis.Correlation != nil {
-		evidenceCandidates = append(
-			evidenceCandidates,
-			analysis.Correlation.SeedEventID,
-			analysis.Correlation.ParentEventID,
-		)
-		evidenceCandidates = append(evidenceCandidates, analysis.Correlation.EvidenceEventIDs...)
-	}
+	// Evidence references are derived only from engine-owned investigation
+	// state. The model may describe a correlation, but it must not be able to
+	// persist invented event IDs in the durable assessment record.
 	evidenceEventIDs := make([]string, 0, len(evidenceCandidates))
 	seenEvidence := make(map[string]struct{}, len(evidenceCandidates))
 	for _, candidate := range evidenceCandidates {
