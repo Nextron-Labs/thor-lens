@@ -12,6 +12,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
 )
 
@@ -26,6 +27,7 @@ type AgentWorker struct {
 	limits           status.AgentRunLimits
 	debugMode        bool
 	mcpServerURL     string
+	assessmentStore  *storage.AnnotationsStore
 	lifecycleMu      sync.RWMutex
 	engine           *engine.Engine
 	stopRequested    bool
@@ -58,6 +60,12 @@ func (w *AgentWorker) SetMCPServerURL(url string) {
 // SetDebugMode enables or disables debug mode
 func (w *AgentWorker) SetDebugMode(enabled bool) {
 	w.debugMode = enabled
+}
+
+// SetAssessmentStore configures the case-local, trusted persistence target for
+// structured AI verdicts.
+func (w *AgentWorker) SetAssessmentStore(store *storage.AnnotationsStore) {
+	w.assessmentStore = store
 }
 
 // Run executes the scenario
@@ -155,19 +163,47 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		patternThreshold = w.scenario.Limits.SkipPatternThreshold
 	}
 
+	var assessmentRecorder engine.AssessmentRecorder
+	if w.assessmentStore != nil {
+		assessmentRecorder = func(_ context.Context, assessment engine.EventAssessment) (engine.AssessmentWriteOutcome, error) {
+			_, outcome, err := w.assessmentStore.UpsertAIAssessmentWithOutcome(storage.AIAssessment{
+				EventID:          assessment.EventID,
+				RunID:            assessment.RunID,
+				ScenarioID:       assessment.ScenarioID,
+				ScenarioVersion:  assessment.ScenarioVersion,
+				Verdict:          assessment.Verdict,
+				Confidence:       assessment.Confidence,
+				Summary:          assessment.Summary,
+				EvidenceEventIDs: assessment.EvidenceEventIDs,
+				Provider:         assessment.Provider,
+				Model:            assessment.Model,
+				WorkerVersion:    assessment.WorkerVersion,
+				SchemaVersion:    assessment.SchemaVersion,
+				DryRun:           w.dryRun,
+				UpdatedAt:        assessment.AssessedAt,
+			})
+			return engine.AssessmentWriteOutcome{
+				Recorded:        outcome.Recorded,
+				SameRunRevision: outcome.SameRunRevision,
+				MaterialChange:  outcome.MaterialChange,
+			}, err
+		}
+	}
+
 	cfg := engine.EngineConfig{
-		MCPServerURL:     w.mcpServerURL,
-		LLMProvider:      provider,
-		LLMConfig:        providerConfig,
-		AgentConfig:      w.config,
-		DebugMode:        w.debugMode,
-		MaxRuntime:       time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
-		MaxLLMCalls:      w.limits.MaxLLMCalls,
-		MaxActions:       w.limits.MaxActions,
-		MaxSteps:         w.limits.MaxSteps,
-		MaxDepth:         w.limits.MaxDepth,
-		PatternThreshold: patternThreshold,
-		DryRun:           w.dryRun,
+		MCPServerURL:       w.mcpServerURL,
+		LLMProvider:        provider,
+		LLMConfig:          providerConfig,
+		AgentConfig:        w.config,
+		DebugMode:          w.debugMode,
+		MaxRuntime:         time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
+		MaxLLMCalls:        w.limits.MaxLLMCalls,
+		MaxActions:         w.limits.MaxActions,
+		MaxSteps:           w.limits.MaxSteps,
+		MaxDepth:           w.limits.MaxDepth,
+		PatternThreshold:   patternThreshold,
+		DryRun:             w.dryRun,
+		AssessmentRecorder: assessmentRecorder,
 	}
 
 	// Create engine

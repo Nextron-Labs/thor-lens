@@ -180,7 +180,7 @@ curl --fail --silent --show-error \
   "http://127.0.0.1:${smoke_port}${asset_path}" \
   >"${smoke_root}/frontend.js"
 test -s "${smoke_root}/frontend.js"
-grep --quiet --fixed-strings 'Import an audit trail' "${smoke_root}/frontend.js"
+grep --quiet --fixed-strings 'Import THOR evidence' "${smoke_root}/frontend.js"
 
 curl --fail --silent --show-error \
   --request POST \

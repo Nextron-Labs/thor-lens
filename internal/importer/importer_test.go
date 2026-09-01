@@ -25,6 +25,8 @@ const untimedThorLogLine = `{"log_version":"2","hostname":"HOST1","level":"Warni
 
 const v3ThorFindingLine = `{"type":"THOR finding","meta":{"time":"2026-01-08T14:05:07Z","hostname":"HOST1","level":"Alert","module":"Files","scan_id":"scan-1"},"message":"Suspicious file","score":90,"subject":{"type":"file","path":"C:\\Temp\\evil.exe"},"reasons":[{"signature":{"score":90}}]}`
 
+const v3ThorAssessmentLine = `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-01-08T14:05:07Z","hostname":"HOST1","level":"Notice","module":"SHIMCache","scan_id":"scan-1"},"message":"Shim cache assessment","score":50,"subject":{"type":"shim cache entry","path":"C:\\Temp\\example.exe"},"reasons":[{"signature":{"score":50}}]}`
+
 func TestDetectFormat(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -316,6 +318,24 @@ func TestProcessV3ThorFindingLine(t *testing.T) {
 	}
 }
 
+func TestProcessV3ThorAssessmentUsesSubjectType(t *testing.T) {
+	events, err := processThorLogLine("case-a", v3ThorAssessmentLine)
+	if err != nil {
+		t.Fatalf("processThorLogLine() error = %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("processThorLogLine() produced %d events, want 1", len(events))
+	}
+
+	evt := events[0]
+	if evt.ObjectType != "shim cache entry" {
+		t.Fatalf("ObjectType = %q, want shim cache entry", evt.ObjectType)
+	}
+	if evt.Hostname != "HOST1" {
+		t.Fatalf("Hostname = %q, want HOST1", evt.Hostname)
+	}
+}
+
 func TestParserErrors(t *testing.T) {
 	if _, err := processLine("case-a", "{", types.NewRegistry()); err == nil {
 		t.Fatal("processLine() error = nil, want malformed JSON error")
@@ -455,6 +475,9 @@ func TestRunRecordsParseErrors(t *testing.T) {
 	if record.Line != 2 {
 		t.Fatalf("parse error line = %d, want 2", record.Line)
 	}
+	if record.SourceFile != filepath.Base(logPath) {
+		t.Fatalf("parse error source_file = %q, want logical source name %q", record.SourceFile, filepath.Base(logPath))
+	}
 	if record.Format != FormatAuditTrail.String() {
 		t.Fatalf("parse error format = %q, want %q", record.Format, FormatAuditTrail.String())
 	}
@@ -517,6 +540,15 @@ func TestRunImportsUntimedRecordsWithoutExtendingCaseRange(t *testing.T) {
 	if result.UntimedRows != 1 {
 		t.Fatalf("UntimedRows = %d, want 1", result.UntimedRows)
 	}
+	if result.SourceRecords != 2 || result.TimelineTimedRows != 1 || result.ObservationOnlyRows != 0 || result.FullyUntimedRows != 1 {
+		t.Fatalf(
+			"semantic counts source=%d timed=%d observation-only=%d fully-untimed=%d, want 2/1/0/1",
+			result.SourceRecords, result.TimelineTimedRows, result.ObservationOnlyRows, result.FullyUntimedRows,
+		)
+	}
+	if result.SourceObjectTypeCounts["file"] != 1 || result.SourceObjectTypeCounts["named pipe"] != 1 {
+		t.Fatalf("source object type counts = %#v, want one file and one named pipe", result.SourceObjectTypeCounts)
+	}
 	if result.ParseErrors != 0 {
 		t.Fatalf("ParseErrors = %d, want 0", result.ParseErrors)
 	}
@@ -528,12 +560,145 @@ func TestRunImportsUntimedRecordsWithoutExtendingCaseRange(t *testing.T) {
 	if meta.UntimedRows != 1 {
 		t.Fatalf("meta UntimedRows = %d, want 1", meta.UntimedRows)
 	}
+	if meta.SourceRecords != 2 || meta.TimelineTimedRows != 1 || meta.ObservationOnlyRows != 0 || meta.FullyUntimedRows != 1 {
+		t.Fatalf("meta semantic counts = %#v, want source/timed/observation/fully 2/1/0/1", meta)
+	}
+	if meta.SourceObjectTypeCounts["file"] != 1 || meta.SourceObjectTypeCounts["named pipe"] != 1 {
+		t.Fatalf("meta source object type counts = %#v", meta.SourceObjectTypeCounts)
+	}
 	wantTs := time.Date(2026, 1, 8, 14, 5, 7, 123456789, time.UTC)
 	if meta.MinTs == nil || !meta.MinTs.Equal(wantTs) {
 		t.Fatalf("meta MinTs = %v, want %s", meta.MinTs, wantTs)
 	}
 	if meta.MaxTs == nil || !meta.MaxTs.Equal(wantTs) {
 		t.Fatalf("meta MaxTs = %v, want %s", meta.MaxTs, wantTs)
+	}
+}
+
+func TestRunSeparatesObservationOnlyMessagesFromFullyUntimedAssessments(t *testing.T) {
+	dir := t.TempDir()
+	caseDir := filepath.Join(dir, "case")
+	logPath := filepath.Join(dir, "standard-v3.jsonl")
+	message := `{"log_version":"v3.0.0","type":"THOR message","meta":{"time":"2026-08-22T10:41:33Z","hostname":"HOST1","level":"Info","module":"Startup","scan_id":"scan-1"},"message":"THOR started","fields":{}}`
+	timedAssessment := `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:41:34Z","hostname":"HOST1","level":"Info","module":"FileScan","scan_id":"scan-1"},"message":"File assessment","score":0,"subject":{"type":"file","path":"C:\\Temp\\timed.exe","file_times":{"modified":"2026-08-21T09:00:00Z"}},"reasons":[]}`
+	if err := os.WriteFile(logPath, []byte(v3ThorAssessmentLine+"\n"+timedAssessment+"\n"+message+"\n"), 0644); err != nil {
+		t.Fatalf("write v3 log: %v", err)
+	}
+	result, err := Run(Config{
+		LogPaths: []string{logPath}, CaseName: "semantic-v3", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.SourceRecords != 3 || result.TimelineRows != 3 || result.TimelineTimedRows != 1 ||
+		result.ObservationOnlyRows != 1 || result.FullyUntimedRows != 1 || result.UntimedRows != 2 {
+		t.Fatalf("semantic result counts = %#v, want source/events/timed/observation/fully/untimed 3/3/1/1/1/2", result)
+	}
+	if result.TimeBasisCounts[timeline.TimeBasisNone] != 2 || result.TimeBasisCounts[timeline.TimeBasisArtifact] != 1 ||
+		result.RecordKindCounts["assessment"] != 2 || result.RecordKindCounts["message"] != 1 {
+		t.Fatalf("semantic dimension counts: time basis=%#v record kind=%#v", result.TimeBasisCounts, result.RecordKindCounts)
+	}
+	if result.AssessmentSourceRecords != 2 || result.TimedAssessmentRecords != 1 || result.DetectionBearingSourceRecords != 1 {
+		t.Fatalf("assessment coverage counts = %d/%d/%d, want 2/1/1", result.AssessmentSourceRecords, result.TimedAssessmentRecords, result.DetectionBearingSourceRecords)
+	}
+	if len(result.FileResults) != 1 || result.FileResults[0].AssessmentSourceRecords != 2 ||
+		result.FileResults[0].TimedAssessmentRecords != 1 || result.FileResults[0].DetectionBearingSourceRecords != 1 {
+		t.Fatalf("per-file assessment coverage = %#v, want 2/1/1", result.FileResults)
+	}
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatalf("LoadCaseMeta() error = %v", err)
+	}
+	if meta.ObservationOnlyRows != 1 || meta.FullyUntimedRows != 1 || meta.TimeBasisCounts[timeline.TimeBasisNone] != 2 ||
+		meta.AssessmentSourceRecords != 2 || meta.TimedAssessmentRecords != 1 || meta.DetectionBearingSourceRecords != 1 {
+		t.Fatalf("semantic metadata = %#v", meta)
+	}
+}
+
+func TestRunNormalizesOutOfRangeAssessmentBeforeIDsAndMetadata(t *testing.T) {
+	dir := t.TempDir()
+	caseDir := filepath.Join(dir, "case")
+	logPath := filepath.Join(dir, "standard-v3-out-of-range.jsonl")
+	line := `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2300-01-02T00:00:00Z","hostname":"HOST1","level":"Notice","module":"FileScan","scan_id":"scan-1"},"message":"Future-dated file assessment","score":0,"subject":{"type":"file","path":"C:\\Temp\\future.exe","file_times":{"modified":"2300-01-01T00:00:00Z"}},"reasons":[]}`
+	if err := os.WriteFile(logPath, []byte(line+"\n"), 0644); err != nil {
+		t.Fatalf("write out-of-range v3 log: %v", err)
+	}
+
+	result, err := Run(Config{
+		LogPaths: []string{logPath}, CaseName: "out-of-range-v3", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.SourceRecords != 1 || result.TimelineRows != 1 || result.UntimedRows != 1 ||
+		result.TimelineTimedRows != 0 || result.ObservationOnlyRows != 0 || result.FullyUntimedRows != 1 {
+		t.Fatalf("out-of-range result counts = %#v", result)
+	}
+	if result.AssessmentSourceRecords != 1 || result.TimedAssessmentRecords != 0 ||
+		result.TimeBasisCounts[timeline.TimeBasisNone] != 1 || result.TimeBasisCounts[timeline.TimeBasisArtifact] != 0 {
+		t.Fatalf("out-of-range assessment coverage/time basis = %#v", result)
+	}
+	if len(result.FileResults) != 1 || result.FileResults[0].UntimedRows != 1 ||
+		result.FileResults[0].FullyUntimedRows != 1 || result.FileResults[0].TimedAssessmentRecords != 0 {
+		t.Fatalf("out-of-range per-file counts = %#v", result.FileResults)
+	}
+
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatalf("LoadCaseMeta() error = %v", err)
+	}
+	if meta.MinTs != nil || meta.MaxTs != nil || meta.UntimedRows != 1 || meta.TimelineTimedRows != 0 ||
+		meta.FullyUntimedRows != 1 || meta.TimedAssessmentRecords != 0 ||
+		meta.TimeBasisCounts[timeline.TimeBasisNone] != 1 || meta.TimeBasisCounts[timeline.TimeBasisArtifact] != 0 {
+		t.Fatalf("out-of-range metadata = %#v", meta)
+	}
+
+	engine, err := storage.NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+	events, err := engine.GetEvents(storage.EventsFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if len(events.Events) != 1 {
+		t.Fatalf("stored events = %#v, want one", events.Events)
+	}
+	stored := events.Events[0]
+	if stored.TimeKind != storage.InvalidOutOfRangeTimeKind || stored.TsPrecision != timeline.UntimedTsPrecision ||
+		stored.TimeBasis != timeline.TimeBasisNone || stored.RecordKind != "assessment" || stored.ObservedAt != nil {
+		t.Fatalf("stored out-of-range semantics = %#v", stored)
+	}
+	detail, err := engine.GetEventDetail(stored.EventID)
+	if err != nil {
+		t.Fatalf("GetEventDetail() error = %v", err)
+	}
+	if !strings.Contains(detail.RawRecord, "2300-01-01T00:00:00Z") || !strings.Contains(detail.RawRecord, "2300-01-02T00:00:00Z") {
+		t.Fatalf("raw source timestamps were not retained: %s", detail.RawRecord)
+	}
+}
+
+func TestHasNonEmptyReasonsUsesJSONStructure(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{raw: "", want: false},
+		{raw: "null", want: false},
+		{raw: " [ ] ", want: false},
+		{raw: `{}`, want: false},
+		{raw: `[{"signature":{}}]`, want: true},
+		{raw: `{"signature":{}}`, want: true},
+		{raw: `"reason"`, want: false},
+		{raw: `[{`, want: false},
+	}
+	for _, test := range tests {
+		if got := hasNonEmptyReasons(test.raw); got != test.want {
+			t.Errorf("hasNonEmptyReasons(%q) = %t, want %t", test.raw, got, test.want)
+		}
 	}
 }
 

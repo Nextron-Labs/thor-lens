@@ -123,6 +123,49 @@ not itself authorize an annotation. Score-shadow child tags and comments are
 committed together through the atomic MCP bundle with complete run, seed,
 lineage, evidence, severity, disposition, and gate provenance.
 
+## Deterministic-discovery scenarios
+
+The optional `deterministic_discovery` section lets the scenario author define
+the initial candidate scope instead of asking the mission planner to invent
+it. Before any model assessment, the worker:
+
+1. runs each configured `search_events` query as one bounded literal substring
+   search, including untimed evidence;
+2. hydrates results and applies the family's configured match terms and
+   optional object-type/module classifiers;
+3. deduplicates equivalent rows within each host/scan (or source file when a
+   scan ID is unavailable) and interleaves
+   independently quota-limited families; and
+4. sends only the admitted concrete events to the model for assessment.
+
+A pipe, regular-expression token, or boolean-looking word in a query has no
+special search meaning. This is the same literal behavior exposed by ordinary
+MCP search; deterministic discovery does not alter normal interactive or agent
+queries.
+
+Zero classified hits are a valid result. The run does not replace an empty
+configured search with a broad high-score search. Its annotation boundary is
+also enforced independently of model output: a mutation is allowed only for a
+direct discovery hit or a concretely related event that independently matches
+a configured discovery family. Mere temporal proximity, cross-host
+commonness, or a model-asserted relationship remains read-only context.
+If one configured search or event-detail read fails, surviving candidates are
+still analyzed, while the run remains partial unless a retry completes the
+missing discovery work.
+
+Use `deterministic_discovery` for fixed artifact-family sweeps and
+`score_shadow` for high-score-rooted low-score correlation. A scenario cannot
+enable both. The built-in
+[`persistence-sweep.yaml`](../../scenarios/built-in/persistence-sweep.yaml) is
+the complete deterministic-discovery example. It covers the native THOR
+persistence object types as well as bounded Windows Startup, Linux cron/systemd,
+and macOS launch-item paths. Its classifiers deliberately do not require module
+metadata so the same policy works with standard logs and legacy Audit Trail
+records. Field ranges are documented in
+the [canonical schema](../../scenarios/README.md#deterministic-discovery).
+Unknown YAML fields are rejected during load and validation; a misspelled
+discovery section therefore cannot silently disable this boundary.
+
 ## View and edit in Agent Management
 
 Open **Agent Management → Scenarios**. The page lists valid scenarios and shows

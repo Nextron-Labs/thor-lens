@@ -63,9 +63,41 @@ body {
   outline-offset: 2px;
 }
 
+.setup-dropzone:disabled,
+.setup-dropzone:disabled:hover,
+.setup-dropzone:disabled:focus-visible {
+  cursor: not-allowed;
+  opacity: 0.48;
+  border-color: var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-8);
+  box-shadow: none;
+  outline: none;
+}
+
 /* ScrollArea.Autosize adds a flex wrapper whose default min-width is content-sized. */
 .setup-case-scroll > div {
   min-width: 0;
+}
+
+.setup-task-tabs {
+  min-width: 0;
+}
+
+.setup-task-tabs-list {
+  min-width: max-content;
+  flex-wrap: nowrap;
+}
+
+.setup-task-tabs-list [role="tab"] {
+  min-height: 46px;
+  padding-inline: var(--mantine-spacing-md);
+  white-space: nowrap;
+}
+
+@media (min-width: 62em) {
+  .setup-task-tabs-list {
+    width: 100%;
+  }
 }
 
 [role="separator"]:focus-visible,

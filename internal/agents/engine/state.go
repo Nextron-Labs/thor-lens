@@ -47,6 +47,7 @@ type TodoItem struct {
 	ParentEventID    string                 `json:"parent_event_id,omitempty"`    // Exact event that discovered this item
 	Relationship     string                 `json:"relationship,omitempty"`       // Why the child may be related to its parent/seed
 	CandidateFamily  string                 `json:"candidate_family,omitempty"`   // Independent score-shadow behavior/artifact budget
+	DiscoveryFamily  string                 `json:"discovery_family,omitempty"`   // Engine-admitted deterministic discovery family
 	RelationType     string                 `json:"relation_type,omitempty"`      // Engine-verified structured relationship class
 	EvidenceEventIDs []string               `json:"evidence_event_ids,omitempty"` // Exact evidence rows supporting the relationship
 	Metadata         map[string]interface{} `json:"metadata,omitempty"`

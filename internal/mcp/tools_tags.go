@@ -11,12 +11,12 @@ import (
 // registerTagTools registers tag management tools
 func (h *Handler) registerTagTools() {
 	// list_tags - List all tags with usage counts
-	h.server.AddTool(mcp.NewTool("list_tags",
+	h.addTool(mcp.NewTool("list_tags",
 		mcp.WithDescription("List all tags with their usage counts. Shows how events have been categorized."),
 	), h.handleListTags)
 
 	// get_event_tags - Get tags for a specific event
-	h.server.AddTool(mcp.NewTool("get_event_tags",
+	h.addTool(mcp.NewTool("get_event_tags",
 		mcp.WithDescription("Get all tags assigned to a specific event."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 	), h.handleGetEventTags)
@@ -29,17 +29,17 @@ func (h *Handler) registerTagTools() {
 		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'")),
 	}
 	addTagOptions = append(addTagOptions, annotationProvenanceToolOptions()...)
-	h.server.AddTool(mcp.NewTool("add_tag", addTagOptions...), h.handleAddTag)
+	h.addTool(mcp.NewTool("add_tag", addTagOptions...), h.handleAddTag)
 
 	// remove_tag - Remove a tag from an event
-	h.server.AddTool(mcp.NewTool("remove_tag",
+	h.addTool(mcp.NewTool("remove_tag",
 		mcp.WithDescription("Remove a tag from an event."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to remove")),
 	), h.handleRemoveTag)
 
 	// get_events_by_tags - Get events with specified tags
-	h.server.AddTool(mcp.NewTool("get_events_by_tags",
+	h.addTool(mcp.NewTool("get_events_by_tags",
 		mcp.WithDescription("Get events that have specified tags. Supports AND/OR logic for multiple tags."),
 		mcp.WithArray("tags", mcp.Required(), mcp.Description("Array of tags to search for")),
 		mcp.WithString("logic", mcp.Description("Tag matching logic: 'or' (any tag) or 'and' (all tags). Default: 'or'")),
@@ -47,7 +47,7 @@ func (h *Handler) registerTagTools() {
 	), h.handleGetEventsByTags)
 
 	// bulk_add_tag - Add a tag to multiple events
-	h.server.AddTool(mcp.NewTool("bulk_add_tag",
+	h.addTool(mcp.NewTool("bulk_add_tag",
 		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request."),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add")),
@@ -235,7 +235,7 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(&result.Events[i])
+		h.enrichWithAnnotations(ctx, &result.Events[i])
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 

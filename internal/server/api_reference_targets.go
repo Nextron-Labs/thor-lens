@@ -56,6 +56,7 @@ func (h *APIHandler) HandleReferenceTargets(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "Failed to load event annotations")
 		return
 	}
+	h.enrichScanEvents(r.Context(), events)
 
 	writeJSON(w, &referenceTargetResponse{
 		TargetID: targetID,

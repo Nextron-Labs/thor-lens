@@ -241,3 +241,47 @@ func TestScoreShadowQueuePriorityPromotionPreservesExistingProof(t *testing.T) {
 		t.Fatalf("queue-only promotion replaced existing proof: got %#v want %#v", got, queued)
 	}
 }
+
+func TestScoreShadowQueuedRootCannotPreemptRemainingCandidateHarvest(t *testing.T) {
+	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
+	root := TodoItem{
+		Type: "investigate", EventID: "related-root", Priority: 7, Depth: 0,
+		Source: "query", SeedEventID: "related-root",
+	}
+	engine.state.RegisterScoreShadowRootSeed(root.EventID)
+	if !engine.addTodo(root) {
+		t.Fatal("failed to queue root seed")
+	}
+	if !engine.addTodo(TodoItem{
+		Type: "investigate", EventID: "remaining-harvest", Priority: scoreShadowHarvestPriorityBase + 2,
+		Depth: 1, Source: "candidate_harvest:payload", SeedEventID: "seed", ParentEventID: "seed",
+		CandidateFamily: "payload",
+	}) {
+		t.Fatal("failed to queue remaining harvested candidate")
+	}
+
+	parentTodo := &TodoItem{
+		Type: "investigate", EventID: "harvested-parent", SeedEventID: "seed",
+		Priority: scoreShadowHarvestPriorityBase, Depth: 1,
+	}
+	parent := &mcpclient.Event{EventID: parentTodo.EventID, Entity: "C:/shared/tool.exe", Score: 0}
+	rootEvent := mcpclient.Event{EventID: root.EventID, Entity: parent.Entity, Score: 84}
+	engine.cacheEvent(*parent)
+	engine.promoteContextEvents(
+		parentTodo, parent,
+		[]mcpclient.Event{rootEvent},
+		[]llm.EventData{{EventID: rootEvent.EventID}},
+		&llm.Analysis{}, &llm.ActionPlan{},
+	)
+
+	queuedRoot := engine.state.GetQueuedEvent(root.EventID)
+	if queuedRoot == nil || queuedRoot.Priority != scoreShadowRootPriorityFloor {
+		t.Fatalf("queued root priority = %#v, want %d", queuedRoot, scoreShadowRootPriorityFloor)
+	}
+	if queuedRoot.SeedEventID != root.EventID || queuedRoot.Depth != root.Depth {
+		t.Fatalf("queued root lineage changed: got %#v want self-root depth %d", queuedRoot, root.Depth)
+	}
+	if next := engine.state.PopTodo(); next == nil || next.EventID != "remaining-harvest" {
+		t.Fatalf("next todo = %#v, want remaining harvested candidate before root", next)
+	}
+}

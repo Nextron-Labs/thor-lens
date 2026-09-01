@@ -357,7 +357,8 @@ func contextLinkStrength(primary, candidate *mcpclient.Event) int {
 }
 
 func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRefs, candidateRefs map[string]struct{}) int {
-	if candidate.Direct {
+	sameScope := sameCompositeEvidenceScope(primary, candidate)
+	if candidate.Direct && (sameScope || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
 		return 7
 	}
 	if len(candidate.MatchTypes) > 0 {
@@ -368,20 +369,25 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 		if hasOnlySharedContainerMatch(candidate.MatchTypes) {
 			return 0
 		}
+		if !sameScope && !hasExplicitReferenceMatch(candidate.MatchTypes) {
+			return 0
+		}
 		return 6
 	}
 	if referencesEvent(candidateRefs, primary) || referencesEvent(primaryRefs, candidate) {
 		return 5
 	}
-	if primary.ObjectID != "" && strings.EqualFold(primary.ObjectID, candidate.ObjectID) {
+	if sameScope && primary.ObjectID != "" && strings.EqualFold(primary.ObjectID, candidate.ObjectID) {
 		return 4
 	}
 	if entitiesMatchSpecifically(primary, candidate) {
 		return 3
 	}
-	for value := range primaryRefs {
-		if _, ok := candidateRefs[value]; ok {
-			return 2
+	if sameScope {
+		for value := range primaryRefs {
+			if _, ok := candidateRefs[value]; ok {
+				return 2
+			}
 		}
 	}
 	if primary.Hostname != "" && strings.EqualFold(primary.Hostname, candidate.Hostname) {
@@ -397,6 +403,9 @@ func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 	if primary == nil || candidate == nil {
 		return false
 	}
+	if !sameCompositeEvidenceScope(primary, candidate) {
+		return false
+	}
 	entity := normalizeEvidenceKey(primary.Entity)
 	if entity == "" || entity != normalizeEvidenceKey(candidate.Entity) {
 		return false
@@ -407,6 +416,42 @@ func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 		}
 	}
 	return true
+}
+
+// sameCompositeEvidenceScope keeps inferred forensic relationships inside one
+// identified source scan. When either event predates scan provenance (for
+// example a legacy Audit Trail case), the historical case-wide behavior is
+// preserved. Explicit event/object references are evaluated separately and
+// may cross scan boundaries.
+func sameCompositeEvidenceScope(left, right *mcpclient.Event) bool {
+	leftHost, leftScan, leftScoped := compositeEvidenceScope(left)
+	rightHost, rightScan, rightScoped := compositeEvidenceScope(right)
+	if !leftScoped || !rightScoped {
+		return true
+	}
+	return leftHost == rightHost && leftScan == rightScan
+}
+
+func compositeEvidenceScope(event *mcpclient.Event) (string, string, bool) {
+	if event == nil {
+		return "", "", false
+	}
+	hostname := strings.ToLower(strings.TrimSpace(event.Hostname))
+	scanID := strings.TrimSpace(event.ScanID)
+	if hostname == "" || scanID == "" {
+		return "", "", false
+	}
+	return hostname, scanID, true
+}
+
+func hasExplicitReferenceMatch(matchTypes []string) bool {
+	for _, matchType := range matchTypes {
+		switch strings.ToLower(strings.TrimSpace(matchType)) {
+		case "source_reference_target", "reverse_reference":
+			return true
+		}
+	}
+	return false
 }
 
 func hasOnlySharedContainerMatch(matchTypes []string) bool {
@@ -505,20 +550,29 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 		timestamp = event.Timestamp.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
 	}
 	data := llm.EventData{
-		EventID:     event.EventID,
-		Timestamp:   timestamp,
-		TsPrecision: event.TsPrecision,
-		ObjectType:  event.ObjectType,
-		TimeKind:    event.TimeKind,
-		Title:       event.Title,
-		Entity:      event.Entity,
-		Score:       event.Score,
-		Hostname:    event.Hostname,
-		Level:       event.Level,
-		Annotations: e.prepareExistingAnnotations(event),
-		Details:     parseRawObject(event.RawObject),
-		Reasons:     parseRawJSON(event.RawReasons),
-		References:  parseRawJSON(event.RawReferences),
+		EventID:                event.EventID,
+		Timestamp:              timestamp,
+		TsPrecision:            event.TsPrecision,
+		ObjectType:             event.ObjectType,
+		TimeKind:               event.TimeKind,
+		Title:                  event.Title,
+		Entity:                 event.Entity,
+		Score:                  event.Score,
+		Hostname:               event.Hostname,
+		Level:                  event.Level,
+		Module:                 event.Module,
+		ScanID:                 event.ScanID,
+		RecordKind:             event.RecordKind,
+		ScanState:              event.ScanState,
+		ScanCompletionEvidence: event.ScanCompletionEvidence,
+		ScanCoverage:           event.ScanCoverage,
+		ScanPopulationEligible: event.ScanPopulationEligible,
+		ScanFirstReceivedAt:    formatEvidenceTime(event.ScanFirstReceivedAt),
+		ScanLastReceivedAt:     formatEvidenceTime(event.ScanLastReceivedAt),
+		Annotations:            e.prepareExistingAnnotations(event),
+		Details:                parseRawObject(event.RawObject),
+		Reasons:                parseRawJSON(event.RawReasons),
+		References:             parseRawJSON(event.RawReferences),
 	}
 	data.Title = truncateEvidenceText(data.Title)
 	data.Entity = truncateEvidenceText(data.Entity)
@@ -531,6 +585,13 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 		redactEventData(&data, e.config.Safety.Redaction)
 	}
 	return data
+}
+
+func formatEvidenceTime(value *time.Time) string {
+	if value == nil || value.IsZero() {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339Nano)
 }
 
 func (e *Engine) prepareExistingAnnotations(event *mcpclient.Event) *llm.ExistingAnnotations {

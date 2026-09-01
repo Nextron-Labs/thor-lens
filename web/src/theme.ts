@@ -219,3 +219,56 @@ export function getObjectTypeColor(type: string): string {
 
   return '#8da2b0';
 }
+
+const hostnameColors = [
+  '#35dcff',
+  '#42e925',
+  '#ffd21f',
+  '#ff4f92',
+  '#cc5cff',
+  '#00f0c8',
+  '#ff9f1c',
+  '#7b8cff',
+] as const;
+
+// Breakdown colors are assigned by position in an explicitly selected set,
+// rather than by hashing. This guarantees that the (at most four) hosts shown
+// together in the timeline never collide. Hostnames outside that breakdown
+// set intentionally use a neutral accent and are aggregated as Other.
+const hostnameComparisonColors = [
+  '#35dcff',
+  '#ffd21f',
+  '#ff4f92',
+  '#42e925',
+] as const;
+
+export const NEUTRAL_HOST_COLOR = '#70808c';
+
+export function getComparisonHostnameColor(
+  hostname: string,
+  comparedHostnames: readonly string[],
+): string {
+  const normalized = hostname.trim().toLowerCase();
+  const index = comparedHostnames.findIndex(
+    (candidate) => candidate.trim().toLowerCase() === normalized,
+  );
+  return index >= 0 && index < hostnameComparisonColors.length
+    ? hostnameComparisonColors[index]
+    : NEUTRAL_HOST_COLOR;
+}
+
+// Supporting host swatches are derived from the hostname so they remain stable
+// in filters, table rows, and details. The timeline deliberately does not use
+// this eight-color hash for larger categorical sets; explicit breakdowns use
+// the collision-free palette above instead.
+export function getHostnameColor(hostname: string): string {
+  const normalized = hostname.trim().toLowerCase();
+  if (!normalized) return '#8da2b0';
+
+  let hash = 2166136261;
+  for (let index = 0; index < normalized.length; index += 1) {
+    hash ^= normalized.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hostnameColors[(hash >>> 0) % hostnameColors.length];
+}

@@ -68,6 +68,26 @@ func parseBoolQuery(r *http.Request, name string) (bool, error) {
 	return raw[0] == "true", nil
 }
 
+func parseAliasedOptionalBoolQuery(r *http.Request, primary, alias string) (*bool, error) {
+	_, hasPrimary := r.URL.Query()[primary]
+	_, hasAlias := r.URL.Query()[alias]
+	if hasPrimary && hasAlias {
+		return nil, fmt.Errorf("%s and %s cannot be combined", primary, alias)
+	}
+	name := primary
+	if !hasPrimary {
+		if !hasAlias {
+			return nil, nil
+		}
+		name = alias
+	}
+	value, err := parseBoolQuery(r, name)
+	if err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
 func parseAnnotationCategoriesQuery(r *http.Request, name string) ([]string, error) {
 	raw := strings.TrimSpace(r.URL.Query().Get(name))
 	if raw == "" {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,13 +19,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
+	thormcp "github.com/NextronSystems/thor-lens/internal/mcp"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
+	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog/log"
 )
 
 const (
 	setupRequestHeader            = "X-THOR-Lens-Request"
 	maxSetupFieldBytes      int64 = 4 << 10
+	maxSetupImportFiles           = 256
 	maxDiagnosticPreview          = 500
 	maxRawDiagnosticPreview       = 8 << 10
 	caseRemovalTokenTTL           = 30 * time.Minute
@@ -32,12 +36,20 @@ const (
 )
 
 type caseSummary struct {
-	Name         string    `json:"name"`
-	ImportTime   time.Time `json:"import_time,omitempty"`
-	InputLines   int64     `json:"input_lines,omitempty"`
-	TimelineRows int64     `json:"timeline_rows,omitempty"`
-	SourceFiles  []string  `json:"source_files,omitempty"`
-	RemovalToken string    `json:"removal_token,omitempty"`
+	Name                          string                  `json:"name"`
+	ImportTime                    time.Time               `json:"import_time,omitempty"`
+	InputLines                    int64                   `json:"input_lines,omitempty"`
+	TimelineRows                  int64                   `json:"timeline_rows,omitempty"`
+	SourceRecords                 int64                   `json:"source_records,omitempty"`
+	TimelineTimedRows             int64                   `json:"timeline_timed_rows,omitempty"`
+	ObservationOnlyRows           int64                   `json:"observation_only_rows,omitempty"`
+	FullyUntimedRows              int64                   `json:"fully_untimed_rows,omitempty"`
+	AssessmentSourceRecords       int64                   `json:"assessment_source_records,omitempty"`
+	TimedAssessmentRecords        int64                   `json:"timed_assessment_records,omitempty"`
+	DetectionBearingSourceRecords int64                   `json:"detection_bearing_source_records,omitempty"`
+	SourceFiles                   []string                `json:"source_files,omitempty"`
+	RemovalToken                  string                  `json:"removal_token,omitempty"`
+	Ingestion                     *timeline.IngestionMeta `json:"ingestion,omitempty"`
 }
 
 type caseRemovalToken struct {
@@ -48,46 +60,89 @@ type caseRemovalToken struct {
 }
 
 type serverAppState struct {
-	Mode         string        `json:"mode"`
-	ActiveCase   *caseSummary  `json:"active_case,omitempty"`
-	ActiveImport *importJobDTO `json:"active_import,omitempty"`
+	Mode         string              `json:"mode"`
+	ActiveCase   *caseSummary        `json:"active_case,omitempty"`
+	ActiveImport *importJobDTO       `json:"active_import,omitempty"`
+	Ingestion    ingestionServiceDTO `json:"ingestion"`
+	MCP          mcpSetupDTO         `json:"mcp"`
+}
+
+// mcpSetupDTO is intentionally configuration-only. It exposes no case data or
+// credentials and is safe to show before a case is active.
+type mcpSetupDTO struct {
+	Enabled        bool   `json:"enabled"`
+	Available      bool   `json:"available"`
+	Endpoint       string `json:"endpoint"`
+	Transport      string `json:"transport"`
+	LocalOnly      bool   `json:"local_only"`
+	Authentication string `json:"authentication"`
+	ServerName     string `json:"server_name"`
+	Version        string `json:"version"`
+	ToolCount      int    `json:"tool_count"`
+	ResourceCount  int    `json:"resource_count"`
+	ActiveCase     string `json:"active_case"`
 }
 
 type importJobDTO struct {
-	ID             string        `json:"id"`
-	Status         string        `json:"status"`
-	Phase          string        `json:"phase"`
-	CaseName       string        `json:"case_name"`
-	FileName       string        `json:"file_name"`
-	TotalBytes     int64         `json:"total_bytes"`
-	ProcessedBytes int64         `json:"processed_bytes"`
-	InputLines     int64         `json:"input_lines"`
-	TimelineRows   int64         `json:"timeline_rows"`
-	Diagnostics    int64         `json:"diagnostics"`
-	Error          string        `json:"error,omitempty"`
-	Result         *importResult `json:"result,omitempty"`
+	ID                            string        `json:"id"`
+	Status                        string        `json:"status"`
+	Phase                         string        `json:"phase"`
+	CaseName                      string        `json:"case_name"`
+	FileName                      string        `json:"file_name"`
+	FileNames                     []string      `json:"file_names"`
+	FileCount                     int           `json:"file_count"`
+	CurrentFile                   string        `json:"current_file,omitempty"`
+	CurrentFileIndex              int           `json:"current_file_index,omitempty"`
+	TotalBytes                    int64         `json:"total_bytes"`
+	ProcessedBytes                int64         `json:"processed_bytes"`
+	InputLines                    int64         `json:"input_lines"`
+	TimelineRows                  int64         `json:"timeline_rows"`
+	SourceRecords                 int64         `json:"source_records"`
+	TimelineTimedRows             int64         `json:"timeline_timed_rows"`
+	ObservationOnlyRows           int64         `json:"observation_only_rows"`
+	FullyUntimedRows              int64         `json:"fully_untimed_rows"`
+	AssessmentSourceRecords       int64         `json:"assessment_source_records"`
+	TimedAssessmentRecords        int64         `json:"timed_assessment_records"`
+	DetectionBearingSourceRecords int64         `json:"detection_bearing_source_records"`
+	Diagnostics                   int64         `json:"diagnostics"`
+	Error                         string        `json:"error,omitempty"`
+	Result                        *importResult `json:"result,omitempty"`
 }
 
 type importResult struct {
-	InputLines           int64              `json:"input_lines"`
-	ImportedNormally     int64              `json:"imported_normally"`
-	ImportedWithWarnings int64              `json:"imported_with_warnings"`
-	Unparsed             int64              `json:"unparsed"`
-	Lost                 int64              `json:"lost"`
-	TimelineRows         int64              `json:"timeline_rows"`
-	UntimedRows          int64              `json:"untimed_rows"`
-	Diagnostics          int64              `json:"diagnostics"`
-	DurationMS           int64              `json:"duration_ms"`
-	FileResults          []importFileResult `json:"file_results"`
+	InputLines                    int64              `json:"input_lines"`
+	ImportedNormally              int64              `json:"imported_normally"`
+	ImportedWithWarnings          int64              `json:"imported_with_warnings"`
+	Unparsed                      int64              `json:"unparsed"`
+	Lost                          int64              `json:"lost"`
+	TimelineRows                  int64              `json:"timeline_rows"`
+	UntimedRows                   int64              `json:"untimed_rows"`
+	SourceRecords                 int64              `json:"source_records"`
+	TimelineTimedRows             int64              `json:"timeline_timed_rows"`
+	ObservationOnlyRows           int64              `json:"observation_only_rows"`
+	FullyUntimedRows              int64              `json:"fully_untimed_rows"`
+	AssessmentSourceRecords       int64              `json:"assessment_source_records"`
+	TimedAssessmentRecords        int64              `json:"timed_assessment_records"`
+	DetectionBearingSourceRecords int64              `json:"detection_bearing_source_records"`
+	Diagnostics                   int64              `json:"diagnostics"`
+	DurationMS                    int64              `json:"duration_ms"`
+	FileResults                   []importFileResult `json:"file_results"`
 }
 
 type importFileResult struct {
-	FileName     string `json:"file_name"`
-	Format       string `json:"format"`
-	InputLines   int64  `json:"input_lines"`
-	TimelineRows int64  `json:"timeline_rows"`
-	UntimedRows  int64  `json:"untimed_rows"`
-	Unparsed     int64  `json:"unparsed"`
+	FileName                      string `json:"file_name"`
+	Format                        string `json:"format"`
+	InputLines                    int64  `json:"input_lines"`
+	TimelineRows                  int64  `json:"timeline_rows"`
+	UntimedRows                   int64  `json:"untimed_rows"`
+	SourceRecords                 int64  `json:"source_records"`
+	TimelineTimedRows             int64  `json:"timeline_timed_rows"`
+	ObservationOnlyRows           int64  `json:"observation_only_rows"`
+	FullyUntimedRows              int64  `json:"fully_untimed_rows"`
+	AssessmentSourceRecords       int64  `json:"assessment_source_records"`
+	TimedAssessmentRecords        int64  `json:"timed_assessment_records"`
+	DetectionBearingSourceRecords int64  `json:"detection_bearing_source_records"`
+	Unparsed                      int64  `json:"unparsed"`
 }
 
 type importJobState struct {
@@ -95,7 +150,8 @@ type importJobState struct {
 
 	job         importJobDTO
 	uploadDir   string
-	sourcePath  string
+	sourcePaths []string
+	sourceNames []string
 	caseDir     string
 	logTimezone string
 	startedAt   time.Time
@@ -105,6 +161,7 @@ func (s *importJobState) snapshot() importJobDTO {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	copy := s.job
+	copy.FileNames = append([]string(nil), s.job.FileNames...)
 	if s.job.Result != nil {
 		resultCopy := *s.job.Result
 		resultCopy.FileResults = append([]importFileResult(nil), s.job.Result.FileResults...)
@@ -119,18 +176,60 @@ func (s *importJobState) update(update func(*importJobDTO)) {
 	update(&s.job)
 }
 
+func (s *importJobState) applyProgress(progress importer.Progress) {
+	s.update(func(current *importJobDTO) {
+		current.Phase = string(progress.Phase)
+		current.FileCount = progress.FileCount
+		current.CurrentFile = ""
+		current.CurrentFileIndex = 0
+		if progress.CurrentFile != "" && progress.FileIndex > 0 && progress.FileIndex <= len(s.sourceNames) {
+			current.CurrentFile = s.sourceNames[progress.FileIndex-1]
+			current.CurrentFileIndex = progress.FileIndex
+		}
+		current.ProcessedBytes = progress.ProcessedBytes
+		if progress.TotalBytes > 0 {
+			current.TotalBytes = progress.TotalBytes
+		}
+		current.InputLines = progress.InputLines
+		current.TimelineRows = progress.TimelineRows
+		current.SourceRecords = progress.SourceRecords
+		current.TimelineTimedRows = progress.TimelineTimedRows
+		current.ObservationOnlyRows = progress.ObservationOnlyRows
+		current.FullyUntimedRows = progress.FullyUntimedRows
+		current.AssessmentSourceRecords = progress.AssessmentSourceRecords
+		current.TimedAssessmentRecords = progress.TimedAssessmentRecords
+		current.DetectionBearingSourceRecords = progress.DetectionBearingSourceRecords
+		current.Diagnostics = progress.Diagnostics
+	})
+}
+
 func (h *caseHost) handleAppState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, h.appState())
 }
 
 func (h *caseHost) appState() serverAppState {
-	state := serverAppState{Mode: "setup"}
+	state := serverAppState{
+		Mode:      "setup",
+		Ingestion: h.ingestionState(),
+		MCP:       mcpSetupState(h.cfg),
+	}
 
 	h.runtimeMu.RLock()
 	if h.runtime != nil {
 		state.Mode = "ready"
-		summary := summaryFromMeta(filepath.Base(h.runtime.caseDir), h.runtime.meta)
+		meta := h.runtime.meta
+		if h.runtime.query != nil {
+			if lease, err := h.runtime.query.AcquireQueryGeneration(0); err == nil {
+				if fresh, loadErr := timeline.LoadCaseMeta(h.runtime.caseDir); loadErr == nil {
+					meta = fresh
+				}
+				lease.Release()
+			}
+		}
+		summary := summaryFromMeta(filepath.Base(h.runtime.caseDir), meta)
 		state.ActiveCase = &summary
+		state.MCP.Available = h.runtime.mcpHTTP != nil
+		state.MCP.ActiveCase = summary.Name
 	}
 	h.runtimeMu.RUnlock()
 
@@ -142,6 +241,25 @@ func (h *caseHost) appState() serverAppState {
 		state.ActiveImport = &snapshot
 	}
 	return state
+}
+
+func mcpSetupState(cfg Config) mcpSetupDTO {
+	port, enabled := configuredMCPPort(cfg)
+	endpoint := ""
+	if enabled {
+		endpoint = fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
+	}
+	return mcpSetupDTO{
+		Enabled:        enabled,
+		Endpoint:       endpoint,
+		Transport:      "streamable_http",
+		LocalOnly:      true,
+		Authentication: "none",
+		ServerName:     thormcp.ServerName,
+		Version:        version.Version,
+		ToolCount:      thormcp.RegisteredToolCount,
+		ResourceCount:  thormcp.RegisteredResourceCount,
+	}
 }
 
 func (h *caseHost) handleListCases(w http.ResponseWriter, _ *http.Request) {
@@ -183,6 +301,10 @@ func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, err := h.caseDirForName(name); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.reservesIngestionCase(name) {
+		writeError(w, http.StatusConflict, "this case is bound to the active network ingestion session and cannot be removed while the receiver service is running")
 		return
 	}
 
@@ -426,14 +548,32 @@ func (h *caseHost) listCases() ([]caseSummary, error) {
 }
 
 func summaryFromMeta(directoryName string, meta *timeline.CaseMeta) caseSummary {
+	sourceRecords := meta.SourceRecords
+	if sourceRecords == 0 && meta.InputLines > 0 {
+		sourceRecords = meta.InputLines
+	}
+	timelineTimedRows := meta.TimelineTimedRows
+	fullyUntimedRows := meta.FullyUntimedRows
+	if timelineTimedRows == 0 && meta.ObservationOnlyRows == 0 && fullyUntimedRows == 0 && meta.TimelineRows > 0 {
+		timelineTimedRows = meta.TimelineRows - meta.UntimedRows
+		fullyUntimedRows = meta.UntimedRows
+	}
 	return caseSummary{
 		// The directory name is the stable launcher identifier. Metadata can be
 		// older than a manually renamed case directory.
-		Name:         directoryName,
-		ImportTime:   meta.ImportTime,
-		InputLines:   meta.InputLines,
-		TimelineRows: meta.TimelineRows,
-		SourceFiles:  append([]string(nil), meta.SourceFiles...),
+		Name:                          directoryName,
+		ImportTime:                    meta.ImportTime,
+		InputLines:                    meta.InputLines,
+		TimelineRows:                  meta.TimelineRows,
+		SourceRecords:                 sourceRecords,
+		TimelineTimedRows:             timelineTimedRows,
+		ObservationOnlyRows:           meta.ObservationOnlyRows,
+		FullyUntimedRows:              fullyUntimedRows,
+		AssessmentSourceRecords:       meta.AssessmentSourceRecords,
+		TimedAssessmentRecords:        meta.TimedAssessmentRecords,
+		DetectionBearingSourceRecords: meta.DetectionBearingSourceRecords,
+		SourceFiles:                   append([]string(nil), meta.SourceFiles...),
+		Ingestion:                     timeline.CloneIngestionMeta(meta.Ingestion),
 	}
 }
 
@@ -533,25 +673,20 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uploadRoot := filepath.Join(h.casesDir, ".uploads")
-	if err := os.MkdirAll(uploadRoot, 0o700); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not create upload directory")
-		return
-	}
-	uploadDir, err := os.MkdirTemp(uploadRoot, "upload-*")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not create upload staging directory")
-		return
-	}
+	var uploadDir string
 	keepUpload := false
 	defer func() {
-		if !keepUpload {
+		if !keepUpload && uploadDir != "" {
 			_ = os.RemoveAll(uploadDir)
 		}
 	}()
 
-	var caseName, logTimezone, sourcePath, sourceName string
-	var sourceBytes int64
+	var caseName, logTimezone string
+	caseNameSet := false
+	sourcePaths := make([]string, 0, 4)
+	sourceNames := make([]string, 0, 4)
+	logicalSourceNames := make(map[string]string)
+	var totalSourceBytes int64
 	for {
 		part, nextErr := multipartReader.NextPart()
 		if errors.Is(nextErr, io.EOF) {
@@ -564,31 +699,73 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 
 		fieldName := part.FormName()
 		if fieldName == "file" && part.FileName() != "" {
-			if sourcePath != "" {
+			if !caseNameSet {
 				_ = part.Close()
-				writeError(w, http.StatusBadRequest, "only one source file can be imported at a time")
+				writeError(w, http.StatusBadRequest, "case_name must be provided before source files")
 				return
 			}
-			sourceName = filepath.Base(strings.ReplaceAll(part.FileName(), "\\", "/"))
-			if sourceName == "" || sourceName == "." || !utf8.ValidString(sourceName) || strings.ContainsRune(sourceName, 0) {
+			if len(sourcePaths) >= maxSetupImportFiles {
 				_ = part.Close()
-				writeError(w, http.StatusBadRequest, "uploaded file name is invalid")
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d source files can be imported at a time", maxSetupImportFiles))
 				return
 			}
-			sourcePath = filepath.Join(uploadDir, sourceName)
+			sourceName, logicalName, nameErr := validateUploadedSourceName(part.FileName())
+			if nameErr != nil {
+				_ = part.Close()
+				writeError(w, http.StatusBadRequest, nameErr.Error())
+				return
+			}
+			if previous, exists := logicalSourceNames[logicalName]; exists {
+				_ = part.Close()
+				writeError(w, http.StatusBadRequest, fmt.Sprintf(
+					"source files %q and %q refer to the same logical source; use unique file names and upload only one of a plain or gzip pair",
+					previous,
+					sourceName,
+				))
+				return
+			}
+
+			if uploadDir == "" {
+				uploadRoot := filepath.Join(h.casesDir, ".uploads")
+				if err := os.MkdirAll(uploadRoot, 0o700); err != nil {
+					_ = part.Close()
+					writeError(w, http.StatusInternalServerError, "could not create upload directory")
+					return
+				}
+				uploadDir, err = os.MkdirTemp(uploadRoot, "upload-*")
+				if err != nil {
+					_ = part.Close()
+					writeError(w, http.StatusInternalServerError, "could not create upload staging directory")
+					return
+				}
+			}
+
+			sourcePath := filepath.Join(uploadDir, sourceName)
 			output, createErr := os.OpenFile(sourcePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 			if createErr != nil {
 				_ = part.Close()
 				writeError(w, http.StatusInternalServerError, "could not stage uploaded file")
 				return
 			}
-			sourceBytes, err = io.CopyBuffer(output, part, make([]byte, 1<<20))
+			sourceBytes, copyErr := io.CopyBuffer(output, part, make([]byte, 1<<20))
 			closeErr := output.Close()
 			_ = part.Close()
-			if err != nil || closeErr != nil {
+			if copyErr != nil || closeErr != nil {
 				writeError(w, http.StatusBadRequest, "upload was interrupted before the file was complete")
 				return
 			}
+			if sourceBytes == 0 {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("source file %q is empty", sourceName))
+				return
+			}
+			if totalSourceBytes > int64(^uint64(0)>>1)-sourceBytes {
+				writeError(w, http.StatusBadRequest, "combined source files are too large")
+				return
+			}
+			totalSourceBytes += sourceBytes
+			sourcePaths = append(sourcePaths, sourcePath)
+			sourceNames = append(sourceNames, sourceName)
+			logicalSourceNames[logicalName] = sourceName
 			continue
 		}
 
@@ -600,23 +777,31 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 		}
 		switch fieldName {
 		case "case_name":
-			caseName = value
+			if caseNameSet {
+				writeError(w, http.StatusBadRequest, "case_name must be provided exactly once")
+				return
+			}
+			caseName = strings.TrimSpace(value)
+			if err := validateCaseName(caseName); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if h.reservesIngestionCase(caseName) {
+				writeError(w, http.StatusConflict, "this case name is reserved by the active network ingestion session")
+				return
+			}
+			caseNameSet = true
 		case "log_timezone":
 			logTimezone = value
 		}
 	}
 
-	caseName = strings.TrimSpace(caseName)
 	if err := validateCaseName(caseName); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if sourcePath == "" {
-		writeError(w, http.StatusBadRequest, "source file is required")
-		return
-	}
-	if sourceBytes == 0 {
-		writeError(w, http.StatusBadRequest, "source file is empty")
+	if len(sourcePaths) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one source file is required")
 		return
 	}
 	if strings.TrimSpace(logTimezone) == "" {
@@ -651,11 +836,14 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 			Status:     "queued",
 			Phase:      "queued",
 			CaseName:   caseName,
-			FileName:   sourceName,
-			TotalBytes: sourceBytes,
+			FileName:   sourceNames[0],
+			FileNames:  append([]string(nil), sourceNames...),
+			FileCount:  len(sourceNames),
+			TotalBytes: totalSourceBytes,
 		},
 		uploadDir:   uploadDir,
-		sourcePath:  sourcePath,
+		sourcePaths: append([]string(nil), sourcePaths...),
+		sourceNames: append([]string(nil), sourceNames...),
 		caseDir:     caseDir,
 		logTimezone: logTimezone,
 		startedAt:   time.Now(),
@@ -670,6 +858,25 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(job.snapshot())
+}
+
+func validateUploadedSourceName(uploadedName string) (string, string, error) {
+	sourceName := filepath.Base(strings.ReplaceAll(uploadedName, "\\", "/"))
+	if sourceName == "" || sourceName == "." || sourceName == ".." ||
+		!utf8.ValidString(sourceName) || strings.ContainsRune(sourceName, 0) {
+		return "", "", fmt.Errorf("uploaded file name is invalid")
+	}
+	logicalName := sourceName
+	if strings.HasSuffix(strings.ToLower(logicalName), ".gz") {
+		logicalName = logicalName[:len(logicalName)-len(".gz")]
+	}
+	if logicalName == "" || logicalName == "." || logicalName == ".." {
+		return "", "", fmt.Errorf("uploaded file name is invalid")
+	}
+	// Source provenance is a case-insensitive filename concept for the browser
+	// importer. This also keeps admission behavior consistent across Linux,
+	// macOS, and Windows filesystems.
+	return sourceName, strings.ToLower(logicalName), nil
 }
 
 func readSetupField(reader io.Reader) (string, error) {
@@ -719,7 +926,7 @@ func (h *caseHost) runImport(job *importJobState) {
 		current.Phase = string(importer.ProgressPhaseStarting)
 	})
 	result, err := importer.Run(importer.Config{
-		LogPaths:    []string{job.sourcePath},
+		LogPaths:    append([]string(nil), job.sourcePaths...),
 		CaseName:    job.job.CaseName,
 		CaseDir:     job.caseDir,
 		EventsDir:   filepath.Join(job.caseDir, "events"),
@@ -727,23 +934,14 @@ func (h *caseHost) runImport(job *importJobState) {
 		Replace:     false,
 		LogTimezone: job.logTimezone,
 		Progress: func(progress importer.Progress) {
-			job.update(func(current *importJobDTO) {
-				current.Phase = string(progress.Phase)
-				current.ProcessedBytes = progress.ProcessedBytes
-				if progress.TotalBytes > 0 {
-					current.TotalBytes = progress.TotalBytes
-				}
-				current.InputLines = progress.InputLines
-				current.TimelineRows = progress.TimelineRows
-				current.Diagnostics = progress.Diagnostics
-			})
+			job.applyProgress(progress)
 		},
 	})
 	if err != nil {
 		job.update(func(current *importJobDTO) {
 			current.Status = "failed"
 			current.Phase = "failed"
-			current.Error = fmt.Sprintf("import failed: %v", err)
+			current.Error = fmt.Sprintf("import failed: %s", publicImportError(err, job))
 		})
 		log.Error().Err(err).Str("case", job.job.CaseName).Msg("Browser import failed")
 		return
@@ -752,9 +950,18 @@ func (h *caseHost) runImport(job *importJobState) {
 	job.update(func(current *importJobDTO) {
 		current.Status = "activating"
 		current.Phase = "activating"
+		current.CurrentFile = ""
+		current.CurrentFileIndex = 0
 		current.ProcessedBytes = current.TotalBytes
 		current.InputLines = result.InputLines
 		current.TimelineRows = result.TimelineRows
+		current.SourceRecords = result.SourceRecords
+		current.TimelineTimedRows = result.TimelineTimedRows
+		current.ObservationOnlyRows = result.ObservationOnlyRows
+		current.FullyUntimedRows = result.FullyUntimedRows
+		current.AssessmentSourceRecords = result.AssessmentSourceRecords
+		current.TimedAssessmentRecords = result.TimedAssessmentRecords
+		current.DetectionBearingSourceRecords = result.DetectionBearingSourceRecords
 		current.Diagnostics = result.Diagnostics
 	})
 	webResult := buildImportResult(result, time.Since(job.startedAt))
@@ -764,6 +971,32 @@ func (h *caseHost) runImport(job *importJobState) {
 		return
 	}
 	log.Info().Str("case", job.job.CaseName).Dur("duration", time.Since(job.startedAt)).Msg("Browser import complete")
+}
+
+func publicImportError(err error, job *importJobState) string {
+	message := err.Error()
+	for index, sourcePath := range job.sourcePaths {
+		displayName := "uploaded source file"
+		if index < len(job.sourceNames) {
+			displayName = job.sourceNames[index]
+		}
+		message = strings.ReplaceAll(message, sourcePath, displayName)
+		message = strings.ReplaceAll(message, filepath.ToSlash(sourcePath), displayName)
+	}
+	if job.uploadDir != "" {
+		message = strings.ReplaceAll(message, job.uploadDir, "upload staging directory")
+		message = strings.ReplaceAll(message, filepath.ToSlash(job.uploadDir), "upload staging directory")
+	}
+	if job.caseDir != "" {
+		stagePrefix := "." + filepath.Base(job.caseDir) + ".import-"
+		stagePattern := regexp.MustCompile(regexp.QuoteMeta(stagePrefix) + `[A-Za-z0-9]+`)
+		message = stagePattern.ReplaceAllString(message, "case import staging")
+
+		caseRoot := filepath.Dir(job.caseDir)
+		message = strings.ReplaceAll(message, caseRoot, "case storage")
+		message = strings.ReplaceAll(message, filepath.ToSlash(caseRoot), "case storage")
+	}
+	return message
 }
 
 func (h *caseHost) publishImportedCase(job *importJobState, webResult *importResult) error {
@@ -797,25 +1030,39 @@ func buildImportResult(result *importer.Result, duration time.Duration) *importR
 	fileResults := make([]importFileResult, 0, len(result.FileResults))
 	for _, file := range result.FileResults {
 		fileResults = append(fileResults, importFileResult{
-			FileName:     filepath.Base(file.Path),
-			Format:       file.Format.String(),
-			InputLines:   file.InputLines,
-			TimelineRows: file.TimelineRows,
-			UntimedRows:  file.UntimedRows,
-			Unparsed:     file.FallbackLines,
+			FileName:                      filepath.Base(file.Path),
+			Format:                        file.Format.String(),
+			InputLines:                    file.InputLines,
+			TimelineRows:                  file.TimelineRows,
+			UntimedRows:                   file.UntimedRows,
+			SourceRecords:                 file.SourceRecords,
+			TimelineTimedRows:             file.TimelineTimedRows,
+			ObservationOnlyRows:           file.ObservationOnlyRows,
+			FullyUntimedRows:              file.FullyUntimedRows,
+			AssessmentSourceRecords:       file.AssessmentSourceRecords,
+			TimedAssessmentRecords:        file.TimedAssessmentRecords,
+			DetectionBearingSourceRecords: file.DetectionBearingSourceRecords,
+			Unparsed:                      file.FallbackLines,
 		})
 	}
 	return &importResult{
-		InputLines:           result.InputLines,
-		ImportedNormally:     counts.ImportedNormally,
-		ImportedWithWarnings: counts.ImportedWithWarnings,
-		Unparsed:             counts.Unparsed,
-		Lost:                 counts.Lost,
-		TimelineRows:         result.TimelineRows,
-		UntimedRows:          result.UntimedRows,
-		Diagnostics:          result.Diagnostics,
-		DurationMS:           duration.Milliseconds(),
-		FileResults:          fileResults,
+		InputLines:                    result.InputLines,
+		ImportedNormally:              counts.ImportedNormally,
+		ImportedWithWarnings:          counts.ImportedWithWarnings,
+		Unparsed:                      counts.Unparsed,
+		Lost:                          counts.Lost,
+		TimelineRows:                  result.TimelineRows,
+		UntimedRows:                   result.UntimedRows,
+		SourceRecords:                 result.SourceRecords,
+		TimelineTimedRows:             result.TimelineTimedRows,
+		ObservationOnlyRows:           result.ObservationOnlyRows,
+		FullyUntimedRows:              result.FullyUntimedRows,
+		AssessmentSourceRecords:       result.AssessmentSourceRecords,
+		TimedAssessmentRecords:        result.TimedAssessmentRecords,
+		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
+		Diagnostics:                   result.Diagnostics,
+		DurationMS:                    duration.Milliseconds(),
+		FileResults:                   fileResults,
 	}
 }
 

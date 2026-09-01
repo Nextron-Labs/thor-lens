@@ -14,12 +14,23 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
-const aiCommentPrefix = "[AI agent] "
+const (
+	aiCommentPrefix = "[AI agent] "
+
+	caseLaneActionable  = "actionable"
+	caseLaneNeedsReview = "needs_review"
+	caseLaneAICleared   = "ai_cleared"
+	caseLaneDismissed   = "dismissed"
+	caseLaneOpen        = "open"
+
+	aiClearingConfidence = 0.7
+)
 
 type caseEventsSelection struct {
 	AnnotationTypes []string
 	Categories      []string
 	Disposition     string
+	Lane            string
 	SortDirection   string
 }
 
@@ -27,12 +38,16 @@ type caseEventsMembership struct {
 	EventIDs              []string
 	DismissedCandidateIDs []string
 	Dispositions          map[string]*storage.CaseDisposition
+	Assessments           map[string][]storage.AIAssessment
+	Lanes                 map[string]string
+	LaneCandidateIDs      map[string][]string
 }
 
 type caseExportAnnotations struct {
-	Comments  []storage.Comment
-	Tags      []storage.Tag
-	Bookmarks []storage.Bookmark
+	Comments    []storage.Comment
+	Tags        []storage.Tag
+	Bookmarks   []storage.Bookmark
+	Assessments []storage.AIAssessment
 }
 
 type caseExportReport struct {
@@ -49,18 +64,27 @@ type caseExportDay struct {
 }
 
 type caseExportEvent struct {
-	Timestamp  string
-	Clock      string
-	Score      string
-	ObjectType string
-	Title      string
-	Entity     string
-	TimeKind   string
-	Hostname   string
-	EventID    string
-	Comments   []caseExportComment
-	Tags       []caseExportTag
-	Bookmarks  []caseExportBookmark
+	Timestamp   string
+	ObservedAt  string
+	Clock       string
+	Score       string
+	ObjectType  string
+	Title       string
+	Entity      string
+	TimeKind    string
+	TimeBasis   string
+	Hostname    string
+	Module      string
+	ScanID      string
+	RecordKind  string
+	SourceFile  string
+	SourceLine  string
+	EventID     string
+	CaseLane    string
+	Comments    []caseExportComment
+	Tags        []caseExportTag
+	Bookmarks   []caseExportBookmark
+	Assessments []caseExportAssessment
 }
 
 type caseExportComment struct {
@@ -79,13 +103,22 @@ type caseExportBookmark struct {
 	Label    string
 }
 
+type caseExportAssessment struct {
+	Verdict    string
+	Confidence string
+	Summary    string
+	Scenario   string
+	Model      string
+	Evidence   string
+}
+
 func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelection, error) {
 	annotationTypes := splitTrimmed(r.URL.Query().Get("types"), ",")
 	if len(annotationTypes) == 0 {
-		annotationTypes = []string{"comment", "tag", "bookmark"}
+		annotationTypes = []string{"assessment", "comment", "tag", "bookmark"}
 	}
 	for _, annotationType := range annotationTypes {
-		if err := validateEnum(annotationType, "types", "comment", "tag", "bookmark"); err != nil {
+		if err := validateEnum(annotationType, "types", "assessment", "comment", "tag", "bookmark"); err != nil {
 			return caseEventsSelection{}, err
 		}
 	}
@@ -97,7 +130,12 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 	if len(categories) == 0 {
 		categories = []string{storage.AnnotationCategoryHuman, storage.AnnotationCategoryAgent}
 	}
-	disposition := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("disposition")))
+	dispositionQuery := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("disposition")))
+	laneQuery := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lane")))
+	if dispositionQuery != "" && laneQuery != "" {
+		return caseEventsSelection{}, fmt.Errorf("lane and disposition cannot be combined")
+	}
+	disposition := dispositionQuery
 	if disposition == "" {
 		disposition = storage.CaseDispositionActive
 	}
@@ -108,6 +146,26 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 		storage.CaseDispositionDismissed,
 	); err != nil {
 		return caseEventsSelection{}, err
+	}
+	lane := laneQuery
+	if lane != "" {
+		if err := validateEnum(
+			lane,
+			"lane",
+			caseLaneActionable,
+			caseLaneNeedsReview,
+			caseLaneAICleared,
+			caseLaneDismissed,
+		); err != nil {
+			return caseEventsSelection{}, err
+		}
+	} else if disposition == storage.CaseDispositionDismissed {
+		lane = caseLaneDismissed
+	} else {
+		// Legacy active requests intentionally keep the pre-lane open behavior:
+		// actionable and needs-review items are returned together. The current UI
+		// always sends an explicit lane.
+		lane = caseLaneOpen
 	}
 	sortDirection := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sort_direction")))
 	if sortDirection == "" {
@@ -120,8 +178,19 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 		AnnotationTypes: annotationTypes,
 		Categories:      categories,
 		Disposition:     disposition,
+		Lane:            lane,
 		SortDirection:   sortDirection,
 	}, nil
+}
+
+func (selection caseEventsSelection) selectedLane() string {
+	if selection.Lane != "" {
+		return selection.Lane
+	}
+	if selection.Disposition == storage.CaseDispositionDismissed {
+		return caseLaneDismissed
+	}
+	return caseLaneOpen
 }
 
 func (selection caseEventsSelection) sortDescending() bool {
@@ -132,18 +201,107 @@ func (selection caseEventsSelection) sortDescending() bool {
 
 func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEventsMembership, error) {
 	eventIDSet := make(map[string]struct{})
-	for _, annotationType := range selection.AnnotationTypes {
+	annotationEventIDs, err := h.caseAnnotationEventIDs(selection.AnnotationTypes, selection.Categories)
+	if err != nil {
+		return nil, err
+	}
+	for _, eventID := range annotationEventIDs {
+		eventIDSet[eventID] = struct{}{}
+	}
+	if caseSelectionIncludes(selection.AnnotationTypes, "assessment") &&
+		caseSelectionIncludes(selection.Categories, storage.AnnotationCategoryAgent) {
+		assessmentEventIDs, err := h.annotations.GetAIAssessedEventIDs()
+		if err != nil {
+			return nil, fmt.Errorf("load assessed case event IDs: %w", err)
+		}
+		for _, eventID := range assessmentEventIDs {
+			eventIDSet[eventID] = struct{}{}
+		}
+	}
+
+	humanEventIDs, err := h.caseAnnotationEventIDs(
+		[]string{"comment", "tag", "bookmark"},
+		[]string{storage.AnnotationCategoryHuman},
+	)
+	if err != nil {
+		return nil, err
+	}
+	agentEventIDs, err := h.caseAnnotationEventIDs(
+		[]string{"comment", "tag", "bookmark"},
+		[]string{storage.AnnotationCategoryAgent},
+	)
+	if err != nil {
+		return nil, err
+	}
+	humanEventIDSet := stringSet(humanEventIDs)
+	agentEventIDSet := stringSet(agentEventIDs)
+
+	candidateIDs := make([]string, 0, len(eventIDSet))
+	for eventID := range eventIDSet {
+		candidateIDs = append(candidateIDs, eventID)
+	}
+	assessments, err := h.annotations.GetEffectiveAIAssessmentsBatch(candidateIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load effective AI assessments: %w", err)
+	}
+	dispositions, err := h.annotations.GetDismissedCaseDispositions()
+	if err != nil {
+		return nil, fmt.Errorf("load dismissed case event dispositions: %w", err)
+	}
+
+	eventIDs := make([]string, 0, len(eventIDSet))
+	dismissedCandidateIDs := make([]string, 0, len(dispositions))
+	lanes := make(map[string]string, len(eventIDSet))
+	laneCandidateIDs := map[string][]string{
+		caseLaneActionable:  {},
+		caseLaneNeedsReview: {},
+		caseLaneAICleared:   {},
+		caseLaneDismissed:   {},
+	}
+	selectedLane := selection.selectedLane()
+	for eventID := range eventIDSet {
+		lane := classifyCaseLane(
+			dispositions[eventID],
+			hasStringSetValue(humanEventIDSet, eventID),
+			hasStringSetValue(agentEventIDSet, eventID),
+			assessments[eventID],
+		)
+		lanes[eventID] = lane
+		laneCandidateIDs[lane] = append(laneCandidateIDs[lane], eventID)
+		if lane == caseLaneDismissed {
+			dismissedCandidateIDs = append(dismissedCandidateIDs, eventID)
+		}
+		if lane == selectedLane || (selectedLane == caseLaneOpen &&
+			(lane == caseLaneActionable || lane == caseLaneNeedsReview)) {
+			eventIDs = append(eventIDs, eventID)
+		}
+	}
+	return &caseEventsMembership{
+		EventIDs:              eventIDs,
+		DismissedCandidateIDs: dismissedCandidateIDs,
+		Dispositions:          dispositions,
+		Assessments:           assessments,
+		Lanes:                 lanes,
+		LaneCandidateIDs:      laneCandidateIDs,
+	}, nil
+}
+
+func (h *APIHandler) caseAnnotationEventIDs(annotationTypes, categories []string) ([]string, error) {
+	eventIDSet := make(map[string]struct{})
+	for _, annotationType := range annotationTypes {
 		var (
 			eventIDs []string
 			err      error
 		)
 		switch annotationType {
 		case "comment":
-			eventIDs, err = h.annotations.GetCommentedEventIDsByCategories(selection.Categories)
+			eventIDs, err = h.annotations.GetCommentedEventIDsByCategories(categories)
 		case "tag":
-			eventIDs, err = h.annotations.GetTaggedEventIDsByCategories(selection.Categories)
+			eventIDs, err = h.annotations.GetTaggedEventIDsByCategories(categories)
 		case "bookmark":
-			eventIDs, err = h.annotations.GetBookmarkedEventIDsByCategories(selection.Categories)
+			eventIDs, err = h.annotations.GetBookmarkedEventIDsByCategories(categories)
+		default:
+			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("load %s case event IDs: %w", annotationType, err)
@@ -152,34 +310,72 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 			eventIDSet[eventID] = struct{}{}
 		}
 	}
-
-	dispositions, err := h.annotations.GetDismissedCaseDispositions()
-	if err != nil {
-		return nil, fmt.Errorf("load dismissed case event dispositions: %w", err)
-	}
-
 	eventIDs := make([]string, 0, len(eventIDSet))
-	dismissedCandidateIDs := make([]string, 0, len(dispositions))
 	for eventID := range eventIDSet {
-		_, isDismissed := dispositions[eventID]
-		if isDismissed {
-			dismissedCandidateIDs = append(dismissedCandidateIDs, eventID)
+		eventIDs = append(eventIDs, eventID)
+	}
+	return eventIDs, nil
+}
+
+func stringSet(values []string) map[string]struct{} {
+	result := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		result[value] = struct{}{}
+	}
+	return result
+}
+
+func hasStringSetValue(values map[string]struct{}, value string) bool {
+	_, exists := values[value]
+	return exists
+}
+
+func classifyCaseLane(
+	disposition *storage.CaseDisposition,
+	hasHumanAnnotation bool,
+	hasAgentAnnotation bool,
+	assessments []storage.AIAssessment,
+) string {
+	if disposition != nil && disposition.Status == storage.CaseDispositionDismissed {
+		return caseLaneDismissed
+	}
+	if hasHumanAnnotation {
+		return caseLaneActionable
+	}
+	if len(assessments) == 0 {
+		if hasAgentAnnotation {
+			return caseLaneNeedsReview
 		}
-		if selection.Disposition == storage.CaseDispositionDismissed {
-			if isDismissed {
-				eventIDs = append(eventIDs, eventID)
-			}
-			continue
+		return caseLaneNeedsReview
+	}
+
+	hasHarmful := false
+	hasBenign := false
+	for _, assessment := range assessments {
+		if assessment.Confidence < aiClearingConfidence {
+			return caseLaneNeedsReview
 		}
-		if !isDismissed {
-			eventIDs = append(eventIDs, eventID)
+		switch assessment.Verdict {
+		case storage.AIAssessmentVerdictMalicious, storage.AIAssessmentVerdictSuspicious:
+			hasHarmful = true
+		case storage.AIAssessmentVerdictBenign:
+			hasBenign = true
+		case storage.AIAssessmentVerdictUnknown:
+			return caseLaneNeedsReview
+		default:
+			return caseLaneNeedsReview
 		}
 	}
-	return &caseEventsMembership{
-		EventIDs:              eventIDs,
-		DismissedCandidateIDs: dismissedCandidateIDs,
-		Dispositions:          dispositions,
-	}, nil
+	if hasHarmful && hasBenign {
+		return caseLaneNeedsReview
+	}
+	if hasHarmful {
+		return caseLaneActionable
+	}
+	if hasBenign {
+		return caseLaneAICleared
+	}
+	return caseLaneNeedsReview
 }
 
 func (h *APIHandler) countExistingCaseEvents(ctx context.Context, eventIDs []string) (int, error) {
@@ -194,6 +390,34 @@ func (h *APIHandler) countExistingCaseEvents(ctx context.Context, eventIDs []str
 		return 0, fmt.Errorf("count existing dismissed case events: %w", err)
 	}
 	return int(result.Total), nil
+}
+
+func (h *APIHandler) countExistingCaseLaneTotals(
+	ctx context.Context,
+	membership *caseEventsMembership,
+) (map[string]int, error) {
+	totals := map[string]int{
+		caseLaneActionable:  0,
+		caseLaneNeedsReview: 0,
+		caseLaneAICleared:   0,
+		caseLaneDismissed:   0,
+	}
+	if membership == nil {
+		return totals, nil
+	}
+	for _, lane := range []string{
+		caseLaneActionable,
+		caseLaneNeedsReview,
+		caseLaneAICleared,
+		caseLaneDismissed,
+	} {
+		count, err := h.countExistingCaseEvents(ctx, membership.LaneCandidateIDs[lane])
+		if err != nil {
+			return nil, fmt.Errorf("count existing %s case events: %w", lane, err)
+		}
+		totals[lane] = count
+	}
+	return totals, nil
 }
 
 func (h *APIHandler) loadCaseEvents(
@@ -256,6 +480,19 @@ func (h *APIHandler) loadCaseEvents(
 	return result, nil
 }
 
+func attachCaseMembershipSnapshot(result *storage.EventsResult, membership *caseEventsMembership) {
+	if result == nil || membership == nil {
+		return
+	}
+	for index := range result.Events {
+		eventID := result.Events[index].EventID
+		result.Events[index].CaseLane = membership.Lanes[eventID]
+		if assessments := membership.Assessments[eventID]; len(assessments) > 0 {
+			result.Events[index].AIAssessments = append([]storage.AIAssessment(nil), assessments...)
+		}
+	}
+}
+
 // HandleCaseEventsExport downloads the complete filtered Case View as CSV or
 // as a standalone, printable HTML report.
 func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Request) {
@@ -289,10 +526,12 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "Failed to create case export")
 		return
 	}
+	attachCaseMembershipSnapshot(result, membership)
 
 	caseName := "case"
-	if h.meta != nil && strings.TrimSpace(h.meta.CaseName) != "" {
-		caseName = h.meta.CaseName
+	if snapshot, snapshotErr := h.querySnapshot(r.Context()); snapshotErr == nil &&
+		snapshot.meta != nil && strings.TrimSpace(snapshot.meta.CaseName) != "" {
+		caseName = snapshot.meta.CaseName
 	}
 	generatedAt := time.Now().UTC()
 	baseFilename := fmt.Sprintf(
@@ -359,6 +598,10 @@ func filteredCaseAnnotations(event storage.EventRow, selection caseEventsSelecti
 				annotations.Bookmarks = append(annotations.Bookmarks, bookmark)
 			}
 		}
+	}
+	if caseSelectionIncludes(selection.AnnotationTypes, "assessment") &&
+		caseSelectionIncludes(selection.Categories, storage.AnnotationCategoryAgent) {
+		annotations.Assessments = append(annotations.Assessments, event.AIAssessments...)
 	}
 	return annotations
 }
@@ -458,6 +701,38 @@ func joinCaseBookmarks(bookmarks []storage.Bookmark, category string) string {
 	return strings.Join(values, " | ")
 }
 
+func joinCaseAssessmentVerdicts(assessments []storage.AIAssessment) string {
+	values := make([]string, 0, len(assessments))
+	for _, assessment := range assessments {
+		values = append(values, assessment.Verdict)
+	}
+	return strings.Join(values, " | ")
+}
+
+func joinCaseAssessmentConfidences(assessments []storage.AIAssessment) string {
+	values := make([]string, 0, len(assessments))
+	for _, assessment := range assessments {
+		values = append(values, strconv.FormatFloat(assessment.Confidence, 'f', 2, 64))
+	}
+	return strings.Join(values, " | ")
+}
+
+func joinCaseAssessmentSummaries(assessments []storage.AIAssessment) string {
+	values := make([]string, 0, len(assessments))
+	for _, assessment := range assessments {
+		values = append(values, assessment.Summary)
+	}
+	return strings.Join(values, " | ")
+}
+
+func joinCaseAssessmentEvidence(assessments []storage.AIAssessment) string {
+	values := make([]string, 0, len(assessments))
+	for _, assessment := range assessments {
+		values = append(values, strings.Join(assessment.EvidenceEventIDs, ", "))
+	}
+	return strings.Join(values, " | ")
+}
+
 func caseEventHasTime(event storage.EventRow) bool {
 	return event.TimeKind != "UNTIMED" && event.TsPrecision != "none" && event.Ts.Year() > 1601
 }
@@ -469,6 +744,20 @@ func caseEventTimestamp(event storage.EventRow) string {
 	return event.Ts.UTC().Format(time.RFC3339Nano)
 }
 
+func caseEventObservedAt(event storage.EventRow) string {
+	if event.ObservedAt == nil || event.ObservedAt.IsZero() {
+		return ""
+	}
+	return event.ObservedAt.UTC().Format(time.RFC3339Nano)
+}
+
+func caseEventSourceLine(event storage.EventRow) string {
+	if event.SourceLine <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(event.SourceLine, 10)
+}
+
 func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]byte, error) {
 	var buffer bytes.Buffer
 	buffer.WriteString("\xEF\xBB\xBF")
@@ -476,7 +765,9 @@ func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]b
 	if err := writer.Write([]string{
 		"Timestamp (UTC)", "Time Kind", "Score", "Object Type", "Title", "Entity",
 		"Hostname", "Event ID", "Human Comments", "AI Comments", "Human Tags", "AI Tags",
-		"Human Bookmarks", "AI Bookmarks",
+		"Human Bookmarks", "AI Bookmarks", "Observed At (UTC)", "Time Basis", "Record Kind",
+		"Module", "Scan ID", "Source File", "Source Line", "Case Lane", "AI Verdict",
+		"AI Confidence", "AI Assessment Summary", "AI Evidence References",
 	}); err != nil {
 		return nil, err
 	}
@@ -497,6 +788,18 @@ func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]b
 			joinCaseTags(annotations.Tags, storage.AnnotationCategoryAgent),
 			joinCaseBookmarks(annotations.Bookmarks, storage.AnnotationCategoryHuman),
 			joinCaseBookmarks(annotations.Bookmarks, storage.AnnotationCategoryAgent),
+			caseEventObservedAt(event),
+			event.TimeBasis,
+			event.RecordKind,
+			event.Module,
+			event.ScanID,
+			event.SourceFile,
+			caseEventSourceLine(event),
+			event.CaseLane,
+			joinCaseAssessmentVerdicts(annotations.Assessments),
+			joinCaseAssessmentConfidences(annotations.Assessments),
+			joinCaseAssessmentSummaries(annotations.Assessments),
+			joinCaseAssessmentEvidence(annotations.Assessments),
 		}); err != nil {
 			return nil, err
 		}
@@ -512,6 +815,8 @@ func caseExportFilterLabel(selection caseEventsSelection) string {
 	typeLabel := "All annotations"
 	if len(selection.AnnotationTypes) == 1 {
 		switch selection.AnnotationTypes[0] {
+		case "assessment":
+			typeLabel = "AI assessments"
 		case "comment":
 			typeLabel = "Comments"
 		case "tag":
@@ -524,7 +829,8 @@ func caseExportFilterLabel(selection caseEventsSelection) string {
 	for _, category := range selection.Categories {
 		categoryLabels = append(categoryLabels, annotationCategoryLabel(category))
 	}
-	return typeLabel + " · " + strings.Join(categoryLabels, " + ")
+	laneLabel := strings.ReplaceAll(selection.selectedLane(), "_", " ")
+	return typeLabel + " · " + strings.Join(categoryLabels, " + ") + " · " + laneLabel
 }
 
 func buildCaseHTML(
@@ -555,13 +861,23 @@ func buildCaseHTML(
 		annotations := filteredCaseAnnotations(event, selection)
 		reportEvent := caseExportEvent{
 			Timestamp:  timestamp,
+			ObservedAt: caseEventObservedAt(event),
 			Clock:      clock,
 			ObjectType: event.ObjectType,
 			Title:      event.Title,
 			Entity:     event.Entity,
 			TimeKind:   event.TimeKind,
+			TimeBasis:  event.TimeBasis,
 			Hostname:   event.Hostname,
+			Module:     event.Module,
+			ScanID:     event.ScanID,
+			RecordKind: event.RecordKind,
+			SourceFile: event.SourceFile,
 			EventID:    event.EventID,
+			CaseLane:   event.CaseLane,
+		}
+		if event.SourceLine > 0 {
+			reportEvent.SourceLine = strconv.FormatInt(event.SourceLine, 10)
 		}
 		if event.Score > 0 {
 			reportEvent.Score = strconv.FormatFloat(event.Score, 'f', 0, 64)
@@ -584,6 +900,28 @@ func buildCaseHTML(
 			reportEvent.Bookmarks = append(reportEvent.Bookmarks, caseExportBookmark{
 				Category: bookmark.Category,
 				Label:    label,
+			})
+		}
+		for _, assessment := range annotations.Assessments {
+			scenarioLabel := assessment.ScenarioID
+			if assessment.ScenarioVersion != "" {
+				scenarioLabel += " @ " + assessment.ScenarioVersion
+			}
+			modelLabel := assessment.Model
+			if assessment.Provider != "" {
+				if modelLabel != "" {
+					modelLabel = assessment.Provider + " / " + modelLabel
+				} else {
+					modelLabel = assessment.Provider
+				}
+			}
+			reportEvent.Assessments = append(reportEvent.Assessments, caseExportAssessment{
+				Verdict:    assessment.Verdict,
+				Confidence: strconv.FormatFloat(assessment.Confidence, 'f', 2, 64),
+				Summary:    assessment.Summary,
+				Scenario:   scenarioLabel,
+				Model:      modelLabel,
+				Evidence:   strings.Join(assessment.EvidenceEventIDs, ", "),
 			})
 		}
 		day := &report.Days[len(report.Days)-1]
@@ -622,8 +960,8 @@ var caseExportHTMLTemplate = template.Must(template.New("case-report").Parse(`<!
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.CaseName}} · Case Report</title>
 <style>
-:root{color-scheme:dark;--bg:#0d1316;--panel:#151d21;--line:#2a3b43;--text:#edf3f5;--muted:#9aa8ae;--human:#77e55b;--agent:#38cff5;--gold:#ffc928}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1040px;margin:0 auto;padding:44px 28px 72px}header{border-bottom:1px solid var(--line);padding-bottom:24px;margin-bottom:34px}.eyebrow{color:var(--agent);font-size:12px;font-weight:750;letter-spacing:.14em;text-transform:uppercase}h1{margin:7px 0 12px;font-size:32px;line-height:1.15}.report-meta{display:flex;flex-wrap:wrap;gap:10px 24px;color:var(--muted)}.day{position:relative;margin:32px 0 14px 156px;font-size:14px;letter-spacing:.08em;text-transform:uppercase}.day:after{content:"";position:absolute;left:0;right:0;bottom:-7px;height:1px;background:var(--line)}.event{display:grid;grid-template-columns:116px 1fr;gap:20px;position:relative;padding-bottom:16px}.event:before{content:"";position:absolute;left:125px;top:0;bottom:0;width:1px;background:#176d84}.event:after{content:"";position:absolute;left:121px;top:25px;width:9px;height:9px;border-radius:50%;background:var(--agent);box-shadow:0 0 10px #38cff580}.event-time{padding-top:16px;color:var(--muted);font:12px ui-monospace,SFMono-Regular,Consolas,monospace;text-align:right}.event-card{margin-left:12px;border:1px solid var(--line);border-left:3px solid var(--agent);border-radius:5px;background:var(--panel);overflow:hidden;break-inside:avoid}.event-header{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}h3{margin:0;font-size:16px;overflow-wrap:anywhere}.score{min-width:34px;padding:3px 8px;border-radius:999px;color:#111;background:var(--gold);font-weight:800;text-align:center}.object-type{padding:2px 7px;border:1px solid var(--agent);border-radius:999px;color:var(--agent);font-size:10px;font-weight:750;letter-spacing:.04em;text-transform:uppercase}.event-meta{display:flex;flex-wrap:wrap;gap:6px 18px;padding:9px 14px 0;color:var(--muted);font-size:11px}.entity{padding:8px 14px 2px;color:#c6d1d5;font:11px ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}.annotations{display:grid;gap:8px;padding:12px 14px 14px}.comment{padding:10px 12px;border-left:3px solid;white-space:pre-wrap;overflow-wrap:anywhere}.comment.human{border-color:var(--human);background:#15301c}.comment.agent{border-color:var(--agent);background:#102c34}.annotation-author{margin-bottom:4px;font-size:11px;font-weight:800}.human .annotation-author,.bookmark.human{color:var(--human)}.agent .annotation-author,.bookmark.agent{color:var(--agent)}.tags{display:flex;flex-wrap:wrap;gap:6px}.tag{padding:2px 7px;border-radius:999px;font-size:10px;font-weight:750;text-transform:uppercase}.tag.human{color:var(--human);background:#203d25}.tag.agent{color:var(--agent);background:#153640}.bookmark{font-size:11px;font-weight:700}.empty{margin:60px 0;color:var(--muted);text-align:center}footer{margin:36px 0 0 156px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}@media(max-width:700px){main{padding:24px 14px}.day{margin-left:0}.event{grid-template-columns:1fr;gap:4px}.event:before,.event:after{display:none}.event-time{text-align:left}.event-card{margin-left:0}footer{margin-left:0}}@media print{:root{color-scheme:light;--bg:#fff;--panel:#fff;--line:#cdd5d8;--text:#111;--muted:#566268}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}main{max-width:none;padding:20px}}
+:root{color-scheme:dark;--bg:#0d1316;--panel:#151d21;--line:#2a3b43;--text:#edf3f5;--muted:#9aa8ae;--human:#77e55b;--agent:#38cff5;--gold:#ffc928}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1040px;margin:0 auto;padding:44px 28px 72px}header{border-bottom:1px solid var(--line);padding-bottom:24px;margin-bottom:34px}.eyebrow{color:var(--agent);font-size:12px;font-weight:750;letter-spacing:.14em;text-transform:uppercase}h1{margin:7px 0 12px;font-size:32px;line-height:1.15}.report-meta{display:flex;flex-wrap:wrap;gap:10px 24px;color:var(--muted)}.day{position:relative;margin:32px 0 14px 156px;font-size:14px;letter-spacing:.08em;text-transform:uppercase}.day:after{content:"";position:absolute;left:0;right:0;bottom:-7px;height:1px;background:var(--line)}.event{display:grid;grid-template-columns:116px 1fr;gap:20px;position:relative;padding-bottom:16px}.event:before{content:"";position:absolute;left:125px;top:0;bottom:0;width:1px;background:#176d84}.event:after{content:"";position:absolute;left:121px;top:25px;width:9px;height:9px;border-radius:50%;background:var(--agent);box-shadow:0 0 10px #38cff580}.event-time{padding-top:16px;color:var(--muted);font:12px ui-monospace,SFMono-Regular,Consolas,monospace;text-align:right}.event-card{margin-left:12px;border:1px solid var(--line);border-left:3px solid var(--agent);border-radius:5px;background:var(--panel);overflow:hidden;break-inside:avoid}.event-header{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}h3{margin:0;font-size:16px;overflow-wrap:anywhere}.score{min-width:34px;padding:3px 8px;border-radius:999px;color:#111;background:var(--gold);font-weight:800;text-align:center}.object-type{padding:2px 7px;border:1px solid var(--agent);border-radius:999px;color:var(--agent);font-size:10px;font-weight:750;letter-spacing:.04em;text-transform:uppercase}.event-meta{display:flex;flex-wrap:wrap;gap:6px 18px;padding:9px 14px 0;color:var(--muted);font-size:11px}.entity{padding:8px 14px 2px;color:#c6d1d5;font:11px ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}.annotations{display:grid;gap:8px;padding:12px 14px 14px}.assessment{padding:10px 12px;border-left:3px solid var(--agent);background:#102c34}.assessment-head{display:flex;gap:12px;color:var(--agent);font-size:11px;font-weight:800;text-transform:uppercase}.assessment-meta{margin-top:4px;color:var(--muted);font-size:10px}.comment{padding:10px 12px;border-left:3px solid;white-space:pre-wrap;overflow-wrap:anywhere}.comment.human{border-color:var(--human);background:#15301c}.comment.agent{border-color:var(--agent);background:#102c34}.annotation-author{margin-bottom:4px;font-size:11px;font-weight:800}.human .annotation-author,.bookmark.human{color:var(--human)}.agent .annotation-author,.bookmark.agent{color:var(--agent)}.tags{display:flex;flex-wrap:wrap;gap:6px}.tag{padding:2px 7px;border-radius:999px;font-size:10px;font-weight:750;text-transform:uppercase}.tag.human{color:var(--human);background:#203d25}.tag.agent{color:var(--agent);background:#153640}.bookmark{font-size:11px;font-weight:700}.empty{margin:60px 0;color:var(--muted);text-align:center}footer{margin:36px 0 0 156px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}@media(max-width:700px){main{padding:24px 14px}.day{margin-left:0}.event{grid-template-columns:1fr;gap:4px}.event:before,.event:after{display:none}.event-time{text-align:left}.event-card{margin-left:0}footer{margin-left:0}}@media print{:root{color-scheme:light;--bg:#fff;--panel:#fff;--line:#cdd5d8;--text:#111;--muted:#566268}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}main{max-width:none;padding:20px}}
 </style></head>
 <body><main><header><div class="eyebrow">THOR Lens · Case Report</div><h1>{{.CaseName}}</h1><div class="report-meta"><span><strong>{{.ItemCount}}</strong> case items</span><span>{{.FilterLabel}}</span><span>Generated {{.GeneratedAt}}</span></div></header>
-{{if .Days}}{{range .Days}}<h2 class="day">{{.Label}}</h2>{{range .Events}}<article class="event"><div class="event-time">{{.Clock}}</div><div class="event-card"><div class="event-header">{{if .Score}}<span class="score">{{.Score}}</span>{{end}}<span class="object-type">{{.ObjectType}}</span><h3>{{if .Title}}{{.Title}}{{else}}{{.Entity}}{{end}}</h3></div><div class="event-meta"><span><strong>Timestamp:</strong> {{.Timestamp}}</span><span><strong>Time kind:</strong> {{.TimeKind}}</span>{{if .Hostname}}<span><strong>Host:</strong> {{.Hostname}}</span>{{end}}<span><strong>Event ID:</strong> {{.EventID}}</span></div>{{if .Entity}}<div class="entity">{{.Entity}}</div>{{end}}<div class="annotations">{{range .Comments}}<div class="comment {{.Category}}"><div class="annotation-author">{{.Author}}</div><div>{{.Text}}</div></div>{{end}}{{if .Tags}}<div class="tags">{{range .Tags}}<span class="tag {{.Category}}">{{.Name}}</span>{{end}}</div>{{end}}{{range .Bookmarks}}<div class="bookmark {{.Category}}">★ {{.Label}}</div>{{end}}</div></div></article>{{end}}{{end}}{{else}}<div class="empty">No case items matched the selected filters.</div>{{end}}
+{{if .Days}}{{range .Days}}<h2 class="day">{{.Label}}</h2>{{range .Events}}<article class="event"><div class="event-time">{{.Clock}}</div><div class="event-card"><div class="event-header">{{if .Score}}<span class="score">{{.Score}}</span>{{end}}<span class="object-type">{{.ObjectType}}</span><h3>{{if .Title}}{{.Title}}{{else}}{{.Entity}}{{end}}</h3></div><div class="event-meta"><span><strong>Timestamp:</strong> {{.Timestamp}}</span><span><strong>Lane:</strong> {{.CaseLane}}</span><span><strong>Time kind:</strong> {{.TimeKind}}</span>{{if .TimeBasis}}<span><strong>Time basis:</strong> {{.TimeBasis}}</span>{{end}}{{if .ObservedAt}}<span><strong>Observed:</strong> {{.ObservedAt}}</span>{{end}}{{if .RecordKind}}<span><strong>Record kind:</strong> {{.RecordKind}}</span>{{end}}{{if .Module}}<span><strong>Module:</strong> {{.Module}}</span>{{end}}{{if .ScanID}}<span><strong>Scan ID:</strong> {{.ScanID}}</span>{{end}}{{if .Hostname}}<span><strong>Host:</strong> {{.Hostname}}</span>{{end}}{{if .SourceFile}}<span><strong>Source:</strong> {{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</span>{{end}}<span><strong>Event ID:</strong> {{.EventID}}</span></div>{{if .Entity}}<div class="entity">{{.Entity}}</div>{{end}}<div class="annotations">{{range .Assessments}}<div class="assessment"><div class="assessment-head"><span>{{.Verdict}}</span><span>{{.Confidence}}</span></div><div>{{.Summary}}</div><div class="assessment-meta">{{if .Scenario}}Scenario {{.Scenario}}{{end}}{{if .Model}} · Model {{.Model}}{{end}}{{if .Evidence}} · Evidence {{.Evidence}}{{end}}</div></div>{{end}}{{range .Comments}}<div class="comment {{.Category}}"><div class="annotation-author">{{.Author}}</div><div>{{.Text}}</div></div>{{end}}{{if .Tags}}<div class="tags">{{range .Tags}}<span class="tag {{.Category}}">{{.Name}}</span>{{end}}</div>{{end}}{{range .Bookmarks}}<div class="bookmark {{.Category}}">★ {{.Label}}</div>{{end}}</div></div></article>{{end}}{{end}}{{else}}<div class="empty">No case items matched the selected filters.</div>{{end}}
 <footer>Generated by THOR Lens. Times are shown in UTC.</footer></main></body></html>`))

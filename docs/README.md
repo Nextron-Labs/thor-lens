@@ -6,7 +6,10 @@ and day-to-day use; the pages here cover individual subsystems in more detail.
 
 - [Product vision](product-vision.md): the investigative value of the complete
   audit timeline, score-guided triage, and high- and low-score AI review
-- [MCP server](MCP.md): transports, tools, resources, and client setup
+- [MCP server](MCP.md): transports, local and SSH-tunneled remote client setup,
+  tools, resources, and security considerations
+- [Network ingestion](network-ingestion.md): direct THOR TCP/TLS reception,
+  completeness semantics, security, finalization, and operational limits
 - [Timeline interface](timeline-ui.md): filters, histogram controls, and event
   inspection, case review, exports, and keyboard controls
 - [Agent configuration](agents/config.md): providers, default selection,
@@ -25,6 +28,7 @@ and day-to-day use; the pages here cover individual subsystems in more detail.
 - Web UI
 - HTTP API
 - MCP server
+- Optional THOR JSON Log network receiver
 - Agent Management and in-process agent workers
 
 `thorlens-agents` is an optional standalone CLI for listing, validating, and

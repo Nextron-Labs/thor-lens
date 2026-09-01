@@ -12,6 +12,7 @@ import (
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
+	"github.com/NextronSystems/thor-lens/internal/types"
 )
 
 type stubEventWriter struct {
@@ -118,6 +119,65 @@ func TestRunRecordsExtractedLogTimestampsAndTimezone(t *testing.T) {
 	got := events.Events[0]
 	if got.TimeKind != timeline.ExtractedLogTimeKind || got.Ts.UTC().Format(time.RFC3339) != "2026-07-20T09:41:18Z" {
 		t.Fatalf("event time kind=%q timestamp=%s", got.TimeKind, got.Ts.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+func TestRunPersistsImmutableNetworkIngestionMetadata(t *testing.T) {
+	dir := t.TempDir()
+	caseDir := filepath.Join(dir, "case")
+	logPath := filepath.Join(dir, "host-scan.jsonl")
+	if err := os.WriteFile(logPath, []byte(auditTrailLine+"\n"), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	finalizedAt := time.Date(2026, 8, 22, 14, 5, 6, 0, time.UTC)
+	ingestion := &timeline.IngestionMeta{
+		NetworkReceived:     true,
+		Transport:           "tls",
+		SessionID:           "session-1",
+		Sessions:            1,
+		ConnectionsAccepted: 2,
+		DeniedConnections:   3,
+		TransportErrors:     4,
+		Lifecycle:           "published",
+		Health:              "healthy",
+		Completeness:        "reported_complete",
+		Coverage:            "count_consistent",
+		Records:             1,
+		Finalization: timeline.IngestionFinalizationMeta{
+			Status: "published", FinalizedAt: finalizedAt, AllowPartial: false,
+		},
+		Scans: []timeline.IngestionScanMeta{{
+			Hostname: "HOST-A", ScanID: "scan-1", Records: 1,
+			Assessments:    map[string]int64{"warnings": 1},
+			FinishObserved: true, CompletionMarkerCount: 1,
+			Coverage: "count_consistent", PopulationEligible: true,
+		}},
+	}
+
+	_, err := runWithWriterFactory(Config{
+		LogPaths: []string{logPath}, CaseName: "network-meta", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1, LogTimezone: "UTC",
+		Ingestion: ingestion,
+	}, func(string) (eventWriter, error) {
+		// Mutation after Run begins must not alter the staged case metadata.
+		ingestion.Health = "failed"
+		ingestion.Scans[0].Assessments["warnings"] = 99
+		return &stubEventWriter{}, nil
+	})
+	if err != nil {
+		t.Fatalf("runWithWriterFactory() error = %v", err)
+	}
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatalf("LoadCaseMeta() error = %v", err)
+	}
+	if meta.Ingestion == nil || !meta.Ingestion.NetworkReceived || meta.Ingestion.Health != "healthy" ||
+		meta.Ingestion.SessionID != "session-1" || meta.Ingestion.ConnectionsAccepted != 2 ||
+		meta.Ingestion.DeniedConnections != 3 || meta.Ingestion.TransportErrors != 4 ||
+		len(meta.Ingestion.Scans) != 1 || meta.Ingestion.Scans[0].Assessments["warnings"] != 1 ||
+		meta.Ingestion.Scans[0].CompletionMarkerCount != 1 ||
+		!meta.Ingestion.Finalization.FinalizedAt.Equal(finalizedAt) {
+		t.Fatalf("persisted ingestion metadata = %#v", meta.Ingestion)
 	}
 }
 
@@ -380,6 +440,57 @@ func TestGzipAndPlainImportsProduceEquivalentEvents(t *testing.T) {
 	}
 }
 
+func TestDuplicateLogicalBasenamesUseReversibleSourcePaths(t *testing.T) {
+	dir := t.TempDir()
+	paths := []string{
+		filepath.Join(dir, "host-a", "input.jsonl"),
+		filepath.Join(dir, "host-b", "input.jsonl"),
+	}
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatalf("create source directory: %v", err)
+		}
+		if err := os.WriteFile(path, []byte(auditTrailLine+"\n"), 0644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	caseDir := filepath.Join(dir, "case")
+	if _, err := Run(Config{
+		LogPaths: paths, CaseName: "duplicate-basename", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 2,
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	engine, err := storage.NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+	result, err := engine.GetEvents(storage.EventsFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents() error = %v", err)
+	}
+	if len(result.Events) != 2 {
+		t.Fatalf("events = %#v, want one event per source", result.Events)
+	}
+	if result.Events[0].EventID == result.Events[1].EventID {
+		t.Fatalf("duplicate basenames received colliding event ID %q", result.Events[0].EventID)
+	}
+	gotSources := make(map[string]bool, 2)
+	for _, event := range result.Events {
+		if event.SourceLine != 1 {
+			t.Fatalf("source line = %d, want 1 for %#v", event.SourceLine, event)
+		}
+		gotSources[event.SourceFile] = true
+	}
+	for _, path := range paths {
+		want := filepath.ToSlash(filepath.Clean(path))
+		if !gotSources[want] {
+			t.Fatalf("source provenance = %#v, missing reversible path %q", gotSources, want)
+		}
+	}
+}
+
 func TestSourceLineIdentityPreventsStandardLogEventIDCollisions(t *testing.T) {
 	dir := t.TempDir()
 	caseDir := filepath.Join(dir, "case")
@@ -406,6 +517,152 @@ func TestSourceLineIdentityPreventsStandardLogEventIDCollisions(t *testing.T) {
 	}
 	if events[0] == events[1] {
 		t.Fatalf("distinct source lines received the same event identity: %q", events[0])
+	}
+}
+
+func TestAssignSourceEventIDsRemainStableWhenEarlierCandidateIsInserted(t *testing.T) {
+	work := lineWork{
+		lineNum:    17,
+		line:       `{"id":"record-1","timestamps":{"MODIFIED":"2026-08-22T12:00:00Z"}}`,
+		sourceFile: "/evidence/input.jsonl",
+	}
+	later := timeline.Event{
+		ObjectID:    "record-1",
+		ObjectType:  "file",
+		TimeKind:    "MODIFIED",
+		TimeBasis:   timeline.TimeBasisArtifact,
+		Ts:          time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC),
+		TsPrecision: "second",
+	}
+
+	original := []timeline.Event{later}
+	assignSourceEventIDs("stable-case", work, original)
+	originalLaterID := original[0].EventID
+
+	earlier := later
+	earlier.TimeKind = "CREATED"
+	earlier.Ts = time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
+	expanded := []timeline.Event{earlier, later}
+	assignSourceEventIDs("stable-case", work, expanded)
+
+	if expanded[1].EventID != originalLaterID {
+		t.Fatalf("later candidate ID changed after an earlier candidate was inserted: got %q, want %q", expanded[1].EventID, originalLaterID)
+	}
+}
+
+func TestAssignSourceEventIDsDisambiguateIdenticalCandidatesDeterministically(t *testing.T) {
+	work := lineWork{
+		lineNum:    23,
+		line:       `{"id":"record-2","timestamps":{"STARTED":"2026-08-22T12:00:00Z"}}`,
+		sourceFile: "/evidence/input.jsonl",
+	}
+	candidate := timeline.Event{
+		ObjectID:    "record-2",
+		ObjectType:  "process start",
+		TimeKind:    "STARTED",
+		TimeBasis:   timeline.TimeBasisOccurrence,
+		Ts:          time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC),
+		TsPrecision: "second",
+	}
+
+	firstImport := []timeline.Event{candidate, candidate}
+	assignSourceEventIDs("stable-case", work, firstImport)
+	if firstImport[0].EventID == firstImport[1].EventID {
+		t.Fatalf("identical candidates received the same event ID %q", firstImport[0].EventID)
+	}
+
+	secondImport := []timeline.Event{candidate, candidate}
+	assignSourceEventIDs("stable-case", work, secondImport)
+	for i := range firstImport {
+		if secondImport[i].EventID != firstImport[i].EventID {
+			t.Fatalf("duplicate candidate %d ID changed across imports: got %q, want %q", i, secondImport[i].EventID, firstImport[i].EventID)
+		}
+	}
+
+	differentBasis := []timeline.Event{candidate, candidate}
+	differentBasis[1].TimeBasis = timeline.TimeBasisArtifact
+	assignSourceEventIDs("stable-case", work, differentBasis)
+	if differentBasis[0].EventID == differentBasis[1].EventID {
+		t.Fatalf("candidates with different time bases received the same event ID %q", differentBasis[0].EventID)
+	}
+}
+
+func TestAssignSourceEventIDsKeepFallbackDiagnosticsStable(t *testing.T) {
+	work := lineWork{
+		lineNum:    31,
+		line:       `{"malformed":`,
+		sourceFile: "/evidence/input.jsonl",
+	}
+	diagnostic := &lineDiagnostic{kind: diagnosticMalformedJSON, message: "unexpected end of JSON input"}
+
+	first := []timeline.Event{fallbackEvent("stable-case", work, diagnostic)}
+	second := []timeline.Event{fallbackEvent("stable-case", work, diagnostic)}
+	assignSourceEventIDs("stable-case", work, first)
+	assignSourceEventIDs("stable-case", work, second)
+
+	if first[0].EventID != second[0].EventID {
+		t.Fatalf("fallback event ID changed across imports: got %q, want %q", second[0].EventID, first[0].EventID)
+	}
+	if first[0].RawReasons != second[0].RawReasons || !strings.Contains(first[0].RawReasons, diagnosticMalformedJSON) {
+		t.Fatalf("fallback diagnostic provenance is not stable: first=%q second=%q", first[0].RawReasons, second[0].RawReasons)
+	}
+	if first[0].SourceFile != "input.jsonl" || first[0].SourceLine != work.lineNum {
+		t.Fatalf("fallback source provenance = %q:%d, want input.jsonl:%d", first[0].SourceFile, first[0].SourceLine, work.lineNum)
+	}
+	if first[0].TimeKind != timeline.UntimedTimeKind || first[0].TsPrecision != timeline.UntimedTsPrecision ||
+		first[0].TimeBasis != timeline.TimeBasisNone || first[0].RecordKind != "diagnostic" || !timeline.IsUntimedEvent(first[0]) {
+		t.Fatalf("fallback semantic invariant = %#v, want untimed/none/diagnostic", first[0])
+	}
+}
+
+func TestAuditTrailTimestampCandidatesAreDeterministicallySorted(t *testing.T) {
+	line := `{"id":"file:stable","object":{"type":"file","path":"C:\\Temp\\stable.exe"},"timestamps":{"MODIFIED":"2026-08-22T12:00:00Z","CREATED":"2026-08-21T12:00:00Z","ACCESSED":"2026-08-21T12:00:00Z"},"reasons":null,"references":null}`
+	wantKinds := []string{"ACCESSED", "CREATED", "MODIFIED"}
+
+	for attempt := 0; attempt < 20; attempt++ {
+		events, err := processLine("stable-case", line, types.NewRegistry())
+		if err != nil {
+			t.Fatalf("processLine() attempt %d: %v", attempt, err)
+		}
+		if len(events) != len(wantKinds) {
+			t.Fatalf("processLine() attempt %d produced %d events, want %d", attempt, len(events), len(wantKinds))
+		}
+		for i, want := range wantKinds {
+			if events[i].TimeKind != want {
+				t.Fatalf("processLine() attempt %d event %d kind = %q, want %q", attempt, i, events[i].TimeKind, want)
+			}
+		}
+	}
+}
+
+func TestAuditTrailExpandedEventIDsRepeatAcrossImports(t *testing.T) {
+	dir := t.TempDir()
+	line := `{"id":"file:repeat","object":{"type":"file","path":"C:\\Temp\\repeat.exe"},"timestamps":{"MODIFIED":"2026-08-22T12:00:00Z","CREATED":"2026-08-21T12:00:00Z"},"reasons":null,"references":null}`
+	logPath := filepath.Join(dir, "input.jsonl")
+	if err := os.WriteFile(logPath, []byte(line+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	caseDirs := []string{filepath.Join(dir, "first-case"), filepath.Join(dir, "second-case")}
+	for _, caseDir := range caseDirs {
+		if _, err := Run(Config{
+			LogPaths:  []string{logPath},
+			CaseName:  "repeat-case",
+			CaseDir:   caseDir,
+			EventsDir: filepath.Join(caseDir, "events"),
+			Workers:   2,
+		}); err != nil {
+			t.Fatalf("import into %s: %v", caseDir, err)
+		}
+	}
+
+	first := readEventIdentity(t, caseDirs[0])
+	second := readEventIdentity(t, caseDirs[1])
+	if len(first) != 2 || len(second) != 2 {
+		t.Fatalf("expanded rows = (%d, %d), want (2, 2)", len(first), len(second))
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("repeat import identities differ:\nfirst=%v\nsecond=%v", first, second)
 	}
 }
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sync"
@@ -24,7 +25,12 @@ type caseRuntime struct {
 	mcpHTTP      http.Handler
 	mcpSSE       http.Handler
 
-	closeOnce sync.Once
+	lifecycleMu     sync.Mutex
+	lifecycleCtx    context.Context
+	cancelLifecycle context.CancelFunc
+	activeRequests  sync.WaitGroup
+	closing         bool
+	closeOnce       sync.Once
 }
 
 func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
@@ -61,6 +67,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	if agentErr != nil {
 		log.Warn().Err(agentErr).Msg("Failed to initialize agent service (agents will not be available)")
 	} else {
+		agentService.SetAssessmentStore(annotations)
 		mcpPort := cfg.Port
 		if cfg.MCPPort > 0 {
 			mcpPort = cfg.MCPPort
@@ -74,7 +81,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	api := NewAPIHandler(queryEngine, annotations, caseDir, agentService)
 	apiMux := http.NewServeMux()
 	registerCaseAPIRoutes(apiMux, api, agentService != nil)
-	runtime.apiHandler = apiMux
+	runtime.apiHandler = api.WithQuerySnapshot(apiMux)
 
 	if cfg.MCPPort != 0 {
 		mcpHandler, mcpErr := mcp.NewHandler(queryEngine, annotations, caseDir)
@@ -95,11 +102,57 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	return runtime, nil
 }
 
+// acquireRequest keeps the runtime resources alive for the complete request
+// while allowing caseHost to release its global runtime lock before invoking a
+// handler. The returned request is cancelled when the runtime is closed, which
+// lets persistent transports such as MCP SSE stop promptly during a case
+// switch.
+func (r *caseRuntime) acquireRequest(request *http.Request) (*http.Request, func(), bool) {
+	if r == nil {
+		return nil, nil, false
+	}
+
+	r.lifecycleMu.Lock()
+	if r.lifecycleCtx == nil {
+		r.lifecycleCtx, r.cancelLifecycle = context.WithCancel(context.Background())
+	}
+	if r.closing {
+		r.lifecycleMu.Unlock()
+		return nil, nil, false
+	}
+
+	requestCtx, cancelRequest := context.WithCancel(request.Context())
+	stopCancellation := context.AfterFunc(r.lifecycleCtx, cancelRequest)
+	r.activeRequests.Add(1)
+	r.lifecycleMu.Unlock()
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			stopCancellation()
+			cancelRequest()
+			r.activeRequests.Done()
+		})
+	}
+	return request.WithContext(requestCtx), release, true
+}
+
 func (r *caseRuntime) Close() {
 	if r == nil {
 		return
 	}
 	r.closeOnce.Do(func() {
+		r.lifecycleMu.Lock()
+		if r.lifecycleCtx == nil {
+			r.lifecycleCtx, r.cancelLifecycle = context.WithCancel(context.Background())
+		}
+		r.closing = true
+		cancelLifecycle := r.cancelLifecycle
+		r.lifecycleMu.Unlock()
+
+		cancelLifecycle()
+		r.activeRequests.Wait()
+
 		if r.agentService != nil {
 			if err := r.agentService.Close(); err != nil {
 				log.Warn().Err(err).Msg("Failed to close agent service")

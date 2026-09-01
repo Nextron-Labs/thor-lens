@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -233,6 +234,16 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 
 // SearchEvents searches for events matching the given criteria
 func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event, error) {
+	page, err := c.SearchEventsPage(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	return page.Events, nil
+}
+
+// SearchEventsPage returns pagination metadata and a data version that can be
+// supplied on subsequent pages to reject a mixed live-data snapshot.
+func (c *Client) SearchEventsPage(ctx context.Context, params SearchParams) (*SearchEventsPage, error) {
 	args := make(map[string]interface{})
 
 	if params.Query != "" {
@@ -256,6 +267,18 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 	if params.TimeTo != "" {
 		args["to"] = params.TimeTo
 	}
+	if params.SortBy != "" {
+		args["sort_by"] = params.SortBy
+	}
+	if params.SortDescending {
+		args["sort_descending"] = true
+	}
+	if params.DataVersion > 0 {
+		args["data_version"] = strconv.FormatUint(params.DataVersion, 10)
+	}
+	if params.ExclusionVersion != "" {
+		args["exclusion_version"] = params.ExclusionVersion
+	}
 	if params.Limit > 0 {
 		args["limit"] = params.Limit
 	}
@@ -268,19 +291,17 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 		return nil, err
 	}
 
-	var response struct {
-		Events []Event `json:"events"`
-	}
+	var response SearchEventsPage
 	if err := json.Unmarshal(result, &response); err != nil {
 		// Try as direct array
 		var events []Event
 		if err2 := json.Unmarshal(result, &events); err2 != nil {
 			return nil, fmt.Errorf("failed to parse events: %w", err)
 		}
-		return events, nil
+		return &SearchEventsPage{Events: events}, nil
 	}
 
-	return response.Events, nil
+	return &response, nil
 }
 
 // GetHighScoreEvents gets events with score above threshold

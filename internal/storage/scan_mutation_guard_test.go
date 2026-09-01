@@ -1,0 +1,90 @@
+package storage
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+)
+
+func TestScanEventReferenceStatsUsesCompositeIdentity(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, event := range []timeline.Event{
+		{EventID: "host-a-one", ObjectID: "a1", Hostname: "HOST-A", ScanID: "shared", RawObject: `{}`},
+		{EventID: "host-a-two", ObjectID: "a2", Hostname: "host-a", ScanID: "shared", RawObject: `{}`},
+		{EventID: "host-b", ObjectID: "b", Hostname: "HOST-B", ScanID: "shared", RawObject: `{}`},
+	} {
+		event.Ts = time.Date(2026, 8, 24, 12, 0, index, 0, time.UTC)
+		event.TsPrecision = "second"
+		event.TimeKind = "LOG_TIME"
+		event.ObjectType = "log line"
+		if err := writer.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	stats, err := engine.ScanEventReferenceStatsContext(context.Background(), ScanIdentity{
+		Hostname: " host-A ", ScanID: "shared",
+	}, []string{"host-a-two", "host-b", "host-a-two", "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Events != 2 || stats.ReferencedEventIDs != 1 {
+		t.Fatalf("stats = %#v, want 2 events and 1 referenced event", stats)
+	}
+}
+
+func TestReferencedEventIDsIncludesAnalystAndAgentState(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{"INSERT INTO tags (event_id, tag) VALUES (?, ?)", []any{"tagged", "review"}},
+		{"INSERT INTO comments (event_id, comment) VALUES (?, ?)", []any{"commented", "note"}},
+		{"INSERT INTO bookmarks (event_id, label) VALUES (?, ?)", []any{"bookmarked", "pivot"}},
+		{"INSERT INTO selections (name) VALUES (?)", []any{"triage"}},
+		{"INSERT INTO selection_events (selection_id, event_id) VALUES (1, ?)", []any{"selected"}},
+		{"INSERT INTO case_dispositions (event_id, status, reason, note, category) VALUES (?, ?, ?, ?, ?)", []any{"dismissed", "dismissed", "test", "ui", "human"}},
+		{`INSERT INTO annotation_provenance
+			(annotation_type, event_id, value, run_id, scenario_id, seed_event_id)
+			VALUES ('tag', ?, 'x', 'run', 'scenario', ?)`, []any{"agent-child", "agent-seed"}},
+	}
+	for _, statement := range statements {
+		if _, err := store.db.Exec(statement.query, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.query, err)
+		}
+	}
+
+	got, err := store.ReferencedEventIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"agent-child", "agent-seed", "bookmarked", "commented", "dismissed", "selected", "tagged"}
+	if len(got) != len(want) {
+		t.Fatalf("ReferencedEventIDs() = %#v, want %#v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("ReferencedEventIDs() = %#v, want %#v", got, want)
+		}
+	}
+}

@@ -9,6 +9,33 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
+func TestReferencedEventIDsIncludesDistinctInvestigationTraceEvents(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.CreateRun("run-references", "scenario", "scenario.yaml", true); err != nil {
+		t.Fatal(err)
+	}
+	for sequence, eventID := range []string{"event-b", "event-a", "event-b", ""} {
+		_, err := store.AppendInvestigationTrace("run-references", InvestigationTraceEntry{
+			Sequence: int64(sequence + 1), Timestamp: time.Now().UTC(), Phase: "test",
+			Summary: "reference", EventID: eventID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.ReferencedEventIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "event-a" || got[1] != "event-b" {
+		t.Fatalf("ReferencedEventIDs() = %#v", got)
+	}
+}
+
 func TestStatusStorePersistsPartialRunAndFailedTodos(t *testing.T) {
 	store, err := NewStatusStore(t.TempDir())
 	if err != nil {

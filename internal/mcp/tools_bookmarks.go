@@ -11,12 +11,12 @@ import (
 // registerBookmarkTools registers bookmark management tools
 func (h *Handler) registerBookmarkTools() {
 	// list_bookmarks - List all bookmarked event IDs
-	h.server.AddTool(mcp.NewTool("list_bookmarks",
+	h.addTool(mcp.NewTool("list_bookmarks",
 		mcp.WithDescription("List all bookmarked event IDs. Bookmarks mark important events for quick access."),
 	), h.handleListBookmarks)
 
 	// get_bookmarked_events - Get full details of bookmarked events
-	h.server.AddTool(mcp.NewTool("get_bookmarked_events",
+	h.addTool(mcp.NewTool("get_bookmarked_events",
 		mcp.WithDescription("Get full details of all bookmarked events."),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
 	), h.handleGetBookmarkedEvents)
@@ -28,10 +28,10 @@ func (h *Handler) registerBookmarkTools() {
 		mcp.WithString("label", mcp.Description("Optional label for the bookmark")),
 	}
 	setBookmarkOptions = append(setBookmarkOptions, annotationProvenanceToolOptions()...)
-	h.server.AddTool(mcp.NewTool("set_bookmark", setBookmarkOptions...), h.handleSetBookmark)
+	h.addTool(mcp.NewTool("set_bookmark", setBookmarkOptions...), h.handleSetBookmark)
 
 	// remove_bookmark - Remove a bookmark
-	h.server.AddTool(mcp.NewTool("remove_bookmark",
+	h.addTool(mcp.NewTool("remove_bookmark",
 		mcp.WithDescription("Remove a bookmark from an event."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to unbookmark")),
 	), h.handleRemoveBookmark)
@@ -90,7 +90,7 @@ func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.Cal
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(&result.Events[i])
+		h.enrichWithAnnotations(ctx, &result.Events[i])
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 

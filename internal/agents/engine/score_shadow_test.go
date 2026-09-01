@@ -1119,3 +1119,14 @@ func TestToolRequestAllowListRejectsMutation(t *testing.T) {
 		t.Fatal("normalizeToolRequest() accepted a mutating MCP tool")
 	}
 }
+
+func TestToolRequestAllowListKeepsPopulationToolsOutOfPerEventAgent(t *testing.T) {
+	for _, tool := range []string{"get_event_statistics", "find_hosts", "get_host", "list_scans"} {
+		t.Run(tool, func(t *testing.T) {
+			_, err := normalizeToolRequest(llm.ToolRequest{Tool: tool}, &TodoItem{})
+			if err == nil {
+				t.Fatalf("normalizeToolRequest() accepted population tool %q", tool)
+			}
+		})
+	}
+}

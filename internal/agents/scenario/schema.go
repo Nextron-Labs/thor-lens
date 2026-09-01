@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strings"
@@ -22,6 +23,11 @@ type Scenario struct {
 	Tagging           map[string]TagRule `yaml:"tagging,omitempty" json:"tagging,omitempty"`
 	Steps             []Step             `yaml:"steps,omitempty" json:"steps,omitempty"`
 	ScoreShadow       *ScoreShadowConfig `yaml:"score_shadow,omitempty" json:"score_shadow,omitempty"`
+	// DeterministicDiscovery defines bounded, scenario-owned candidate
+	// discovery. Unlike mission-planner searches, these literals and filters
+	// are parsed from trusted scenario configuration rather than invented by an
+	// LLM at run time.
+	DeterministicDiscovery *DeterministicDiscoveryConfig `yaml:"deterministic_discovery,omitempty" json:"deterministic_discovery,omitempty"`
 }
 
 const (
@@ -74,6 +80,36 @@ type ScoreShadowCandidateFamily struct {
 	SeedTerms             []string `yaml:"seed_terms,omitempty" json:"seed_terms,omitempty"`
 	DeriveSeedQueries     bool     `yaml:"derive_seed_queries,omitempty" json:"derive_seed_queries,omitempty"`
 	MaxDerivedSeedQueries int      `yaml:"max_derived_seed_queries,omitempty" json:"max_derived_seed_queries,omitempty"`
+}
+
+// DeterministicDiscoveryConfig defines a bounded, deterministic first phase
+// for mission scenarios. The engine pages each literal query, classifies the
+// returned candidates against the owning family, and only then lets the LLM
+// assess the concrete events.
+type DeterministicDiscoveryConfig struct {
+	PageSize         int                            `yaml:"page_size,omitempty" json:"page_size,omitempty"`
+	MaxPagesPerQuery int                            `yaml:"max_pages_per_query,omitempty" json:"max_pages_per_query,omitempty"`
+	Families         []DeterministicDiscoveryFamily `yaml:"families" json:"families"`
+}
+
+// DeterministicDiscoveryFamily is one independently budgeted artifact or
+// behavior family. MatchTerms, ObjectTypes, and Modules are engine-owned scope
+// evidence; they are not free-form instructions for the model.
+type DeterministicDiscoveryFamily struct {
+	ID          string                        `yaml:"id" json:"id"`
+	Quota       int                           `yaml:"quota" json:"quota"`
+	Queries     []DeterministicDiscoveryQuery `yaml:"queries" json:"queries"`
+	MatchTerms  []string                      `yaml:"match_terms" json:"match_terms"`
+	ObjectTypes []string                      `yaml:"object_types,omitempty" json:"object_types,omitempty"`
+	Modules     []string                      `yaml:"modules,omitempty" json:"modules,omitempty"`
+}
+
+// DeterministicDiscoveryQuery is a literal search_events query with an
+// optional exact object-type filter. Text is deliberately not interpreted as
+// a regex, boolean expression, or query language.
+type DeterministicDiscoveryQuery struct {
+	Text       string `yaml:"text" json:"text"`
+	ObjectType string `yaml:"object_type,omitempty" json:"object_type,omitempty"`
 }
 
 // ScenarioGoal represents a specific objective to achieve
@@ -193,7 +229,9 @@ func LoadScenario(path string) (*Scenario, error) {
 // ParseScenario parses scenario YAML content.
 func ParseScenario(data []byte) (*Scenario, error) {
 	var scenario Scenario
-	if err := yaml.Unmarshal(data, &scenario); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&scenario); err != nil {
 		return nil, fmt.Errorf("failed to parse scenario YAML: %w", err)
 	}
 
@@ -219,6 +257,98 @@ func (s *Scenario) Validate() error {
 			AnnotationContextHumanOnly,
 			AnnotationContextNone,
 		)
+	}
+
+	if s.ScoreShadow != nil && s.DeterministicDiscovery != nil {
+		return fmt.Errorf("score_shadow and deterministic_discovery are mutually exclusive")
+	}
+
+	if discovery := s.DeterministicDiscovery; discovery != nil {
+		if discovery.PageSize < 0 || discovery.PageSize > 500 {
+			return fmt.Errorf("deterministic_discovery.page_size must be between 0 and 500")
+		}
+		if discovery.MaxPagesPerQuery < 0 || discovery.MaxPagesPerQuery > 20 {
+			return fmt.Errorf("deterministic_discovery.max_pages_per_query must be between 0 and 20")
+		}
+		if len(discovery.Families) == 0 {
+			return fmt.Errorf("deterministic_discovery.families must not be empty")
+		}
+		if len(discovery.Families) > 32 {
+			return fmt.Errorf("deterministic_discovery.families must contain at most 32 entries")
+		}
+
+		seenFamilies := make(map[string]struct{}, len(discovery.Families))
+		totalQuota := 0
+		totalQueries := 0
+		for index, family := range discovery.Families {
+			familyID := strings.TrimSpace(family.ID)
+			if familyID == "" {
+				return fmt.Errorf("deterministic_discovery.families[%d].id is required", index)
+			}
+			familyKey := strings.ToLower(familyID)
+			if _, exists := seenFamilies[familyKey]; exists {
+				return fmt.Errorf("deterministic_discovery family id %q is duplicated", family.ID)
+			}
+			seenFamilies[familyKey] = struct{}{}
+
+			if family.Quota < 1 || family.Quota > 50 {
+				return fmt.Errorf("deterministic_discovery family %q quota must be between 1 and 50", family.ID)
+			}
+			totalQuota += family.Quota
+			if len(family.Queries) == 0 || len(family.Queries) > 32 {
+				return fmt.Errorf("deterministic_discovery family %q must have between 1 and 32 queries", family.ID)
+			}
+			totalQueries += len(family.Queries)
+			for queryIndex, query := range family.Queries {
+				if strings.TrimSpace(query.Text) == "" {
+					return fmt.Errorf("deterministic_discovery family %q query %d text is required", family.ID, queryIndex)
+				}
+				if query.ObjectType != "" && strings.TrimSpace(query.ObjectType) == "" {
+					return fmt.Errorf("deterministic_discovery family %q query %d object_type must not be whitespace", family.ID, queryIndex)
+				}
+				if query.ObjectType != "" && len(family.ObjectTypes) > 0 && !containsCaseInsensitive(family.ObjectTypes, query.ObjectType) {
+					return fmt.Errorf("deterministic_discovery family %q query %d object_type %q is not included in object_types", family.ID, queryIndex, query.ObjectType)
+				}
+			}
+
+			if len(family.MatchTerms) == 0 || len(family.MatchTerms) > 64 {
+				return fmt.Errorf("deterministic_discovery family %q must have between 1 and 64 match_terms", family.ID)
+			}
+			if len(family.ObjectTypes) > 32 {
+				return fmt.Errorf("deterministic_discovery family %q must contain at most 32 object_types", family.ID)
+			}
+			if len(family.Modules) > 32 {
+				return fmt.Errorf("deterministic_discovery family %q must contain at most 32 modules", family.ID)
+			}
+			fields := []struct {
+				name   string
+				values []string
+			}{
+				{name: "match_terms", values: family.MatchTerms},
+				{name: "object_types", values: family.ObjectTypes},
+				{name: "modules", values: family.Modules},
+			}
+			for _, field := range fields {
+				seenValues := make(map[string]struct{}, len(field.values))
+				for valueIndex, value := range field.values {
+					trimmed := strings.TrimSpace(value)
+					if trimmed == "" {
+						return fmt.Errorf("deterministic_discovery family %q %s[%d] must not be empty", family.ID, field.name, valueIndex)
+					}
+					key := strings.ToLower(trimmed)
+					if _, exists := seenValues[key]; exists {
+						return fmt.Errorf("deterministic_discovery family %q %s value %q is duplicated", family.ID, field.name, value)
+					}
+					seenValues[key] = struct{}{}
+				}
+			}
+		}
+		if totalQuota > 500 {
+			return fmt.Errorf("deterministic_discovery family quotas total %d; maximum is 500", totalQuota)
+		}
+		if totalQueries > 128 {
+			return fmt.Errorf("deterministic_discovery contains %d queries; maximum is 128", totalQueries)
+		}
 	}
 
 	if s.ScoreShadow != nil {
@@ -385,4 +515,13 @@ func (s *Scenario) Validate() error {
 	}
 
 	return nil
+}
+
+func containsCaseInsensitive(values []string, want string) bool {
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(want)) {
+			return true
+		}
+	}
+	return false
 }

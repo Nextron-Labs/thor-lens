@@ -3,22 +3,54 @@
 THOR Lens has four working areas: case setup, the Timeline explorer, the Case
 review, and Agent Management. The header switches between the three
 case-dependent views and its case-name menu closes the active case without
-deleting it.
+deleting it. Case setup is organized into **Import logs**, **Open case**,
+**Network receiver**, and **Connect AI** tabs.
 
 ## Case setup
 
 Starting `./thorlens serve` without `--case` opens the setup page. It can:
 
-- import one JSONL, JSON, LOG, or Gzip-compressed THOR log;
+- import one or more JSONL, JSON, LOG, or Gzip-compressed THOR logs into one
+  atomic case;
+- show and edit the selected file set, its combined size, and the per-file
+  completion results;
 - set the case name and timezone for zone-less log-line timestamps;
-- show upload, processing, outcome, and diagnostic progress;
-- open a valid case below the configured `--cases-dir`; and
+- show aggregate upload progress, the current file, processing outcomes, and
+  diagnostics;
+- open a valid case below the configured `--cases-dir`;
+- display receiver configuration, live received-scan state, and scan controls;
+- show MCP availability, client-specific setup snippets, and remote connection
+  guidance; and
 - permanently remove an inactive saved case after confirmation.
 
-Use the command-line importer for multi-file or whole-directory imports. Closing
-an active case returns to setup and preserves its files. Removing a saved case
-deletes its case directory and cannot be undone; see
+The command-line importer remains useful for scripted and whole-directory
+imports. Closing an active case returns to setup and preserves its files.
+Removing a saved case deletes its case directory and cannot be undone; see
 [`../README.md`](../README.md#managing-cases) for the complete distinction.
+
+### Connect AI
+
+The **Connect AI** tab reports the active case, transport, authentication,
+reachability, MCP endpoint, and current tool/resource counts. Codex, Claude
+Code, and generic client selectors produce copy-ready setup commands or
+configuration. Clients discover the current tool definitions after connecting;
+the operator does not need to paste a static tool list into an agent prompt.
+
+For an AI client on another machine, expand **Connect from another system**.
+The panel generates either a one-time SSH tunnel command or a reusable
+`~/.ssh/config` entry. Enter the SSH account, the hostname or IP of the system
+running THOR Lens, and optionally a different local port if the suggested port
+is occupied. The resulting client-side MCP endpoint is shown separately.
+
+THOR Lens uses the browser hostname as a suggestion only when the page was
+opened through a non-loopback address. It does not guess a LAN address from
+local interfaces because VPN, NAT, Docker, and multi-interface systems can make
+that address unreachable. THOR Lens does not yet ship a Docker image or Compose
+configuration. A future container deployment must publish the web/MCP port on
+the Docker host; that host, rather than a container-internal address, is the SSH
+destination. See the
+[MCP remote-access guide](MCP.md#remote-access-through-ssh) for complete
+commands and security notes.
 
 ## Timeline explorer
 
@@ -32,32 +64,50 @@ The evidence table supports:
 
 - case-insensitive text search across object IDs, normalized titles and
   entities, raw object data, and source/reference paths;
-- object-type and time-kind include/exclude filters;
-- hostname filtering in multi-host cases;
+- object-type, time-kind, and timestamp-basis include/exclude filters;
+- separate filters for assessment evidence and scan activity;
+- counted hostname filtering in multi-host cases;
 - an inclusive minimum-score filter with `0+`, `30+`, `50+`, and `70+`
   shortcuts;
 - separate analyst and AI filters for bookmarked, tagged, or commented events;
 - tag matching with `OR` or `AND` logic; and
 - saved entity/path exclusions.
 
-Object Types, Time Kind, Hostnames, and Exclusions start collapsed. Counts are
-loaded independently from the current event page, so a brief loading state is
-normal when a case opens. The refresh button reloads evidence and annotations.
+Object Types, Time Kind, and Exclusions start collapsed. Timeline meaning is
+expanded when semantic timestamp metadata is available, and Hosts is expanded
+for multi-host cases. Counts are loaded independently from the current evidence
+page, so a brief loading state is normal when a case opens. The refresh button
+reloads evidence and annotations.
 
-An active-filter summary appears above the table. Untimed evidence and extreme
-timestamp outliers are called out separately so an investigator can include or
-reveal them deliberately instead of silently losing them from a dated range.
+An active-filter summary appears above the table. It distinguishes imported
+source records from expanded timeline points and provides direct views for
+untimed assessments and observation-only scan messages. Extreme timestamp
+outliers are called out separately so an investigator can reveal them
+deliberately instead of silently losing them from a dated range.
 
 ### Histogram
 
-The histogram always summarizes all dated evidence in the selected time range.
-Search, type, score, hostname, tag, bookmark, comment, and exclusion filters
-apply to the table below, not to the bars. This stable scope makes the chart a
-case-level orientation aid while filters refine the review queue.
+The histogram summarizes timeline-eligible evidence in the selected time range
+and reflects the active search, type, timestamp, record-role, score, hostname,
+tag, bookmark, comment, and exclusion filters. Untimed assessments and scan
+activity stay searchable in the table but never receive a synthetic position
+in the histogram.
 
-Bar height can show event volume or total score on a logarithmic scale; bar
-color represents the highest score in that bucket. Hovering a bar shows its
-time span, event count, and score details.
+When those filters narrow the scope, the full timeline remains visible as a
+muted baseline and the selected evidence is drawn above it. The header and
+bucket tooltips show selected versus total timeline points. Cases with up to
+four hosts show all host contributions by default. In larger cases, **Host
+breakdown** lets the investigator highlight up to four hosts while all
+remaining hosts are grouped as **Other**.
+
+Bar height can show timeline-point volume or total score on a logarithmic
+scale, and the bar body color represents the highest score in that bucket. In
+the event-volume view, a proportional strip at the foot of each bar shows the
+share contributed by the selected hosts and **Other** without changing the bar
+height or score color. The strip is not shown in total-score mode because the
+bucket API does not expose per-host score sums. Tooltips provide exact host
+counts and percentages, rank the five largest host contributions, and summarize
+the remainder instead of relying on color alone.
 
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
@@ -68,8 +118,13 @@ histogram height is also resizable.
 
 ### Evidence table and inspection
 
-The table loads events incrementally and supports time-first or score-first
-sorting. Columns are resizable. Selecting a row opens its detail view; a right
+The table loads evidence incrementally and supports timeline-time,
+observation-time, or score sorting. Columns are resizable; Host is enabled by
+default for multi-host cases, and Level and Module are recommended for standard
+THOR logs. Time basis, record role, observation time, and source file/line are
+available explicitly. The scope bar reports assessment timestamp coverage and
+offers one-click views for all assessments, detection-bearing assessments,
+untimed assessments, and scan messages. Selecting a row opens its detail view; a right
 click opens actions for filtering, annotations, exclusions, and selections.
 Selecting useful text also offers quick search/filter actions.
 
@@ -80,7 +135,8 @@ when one was used.
 
 Detail tabs are:
 
-- **Overview**: normalized event fields and score;
+- **Overview**: normalized evidence fields, timeline time and basis, observation
+  time, score, module/scan identity, and source provenance;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
   and new analyst comments;
 - **Subject**: structured `raw_object` data;

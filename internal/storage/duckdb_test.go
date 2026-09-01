@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -79,6 +80,56 @@ func TestCanonicalEntityUsesRegistryValueMatches(t *testing.T) {
 	}
 }
 
+func TestGetEventDetailPreservesStoredEntityBeforeCanonicalDisplay(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := timeline.Event{
+		EventID: "stored-entity", ObjectID: "stored-entity-object",
+		Ts: time.Date(2026, 8, 23, 3, 0, 0, 0, time.UTC), TsPrecision: "second",
+		TimeKind: "LOG_TIME", TimeBasis: timeline.TimeBasisOccurrence,
+		ObjectType: "eventlog entry", Title: "Suspicious Process", Entity: "HOST-1",
+		RawObject:  `{"type":"eventlog entry","entry":{"Computer":"HOST-1"}}`,
+		RawReasons: `[{"summary":"Sigma rule Suspicious Process","signature":{"score":70},"matched":[{"data":"cmd.exe","field":"/entry/NewProcessName"}]}]`,
+		Score:      70,
+	}
+	if err := writer.Write(event); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	detail, err := engine.GetEventDetail(event.EventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.StoredEntity != "HOST-1" {
+		t.Fatalf("stored entity = %q, want HOST-1", detail.StoredEntity)
+	}
+	if detail.Entity != "Sigma rule Suspicious Process · cmd.exe" {
+		t.Fatalf("canonical display entity = %q", detail.Entity)
+	}
+	encoded, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var public map[string]interface{}
+	if err := json.Unmarshal(encoded, &public); err != nil {
+		t.Fatal(err)
+	}
+	if _, exposed := public["stored_entity"]; exposed {
+		t.Fatalf("stored entity leaked into public event JSON: %s", encoded)
+	}
+}
+
 func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	caseDir := t.TempDir()
 	eventsDir := filepath.Join(caseDir, "events")
@@ -113,6 +164,18 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 			RawObject:   `{"path":"C:\\Temp\\evilX1.exe"}`,
 			Score:       50,
 		},
+		{
+			EventID:     "event-pipe",
+			ObjectID:    "object-pipe",
+			Ts:          base.Add(2 * time.Second),
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "named pipe",
+			Title:       "literal named|pipe artifact",
+			Entity:      `\\.\pipe\literal`,
+			RawObject:   `{"name":"named|pipe"}`,
+			Score:       10,
+		},
 	} {
 		if err := writer.Write(evt); err != nil {
 			t.Fatalf("write event: %v", err)
@@ -145,6 +208,14 @@ func TestSearchTreatsLikeMetaCharactersLiterally(t *testing.T) {
 	}
 	if len(byObjectID.Events) != 1 || byObjectID.Events[0].EventID != "event-underscore" {
 		t.Fatalf("object ID search events = %#v, want event-underscore", byObjectID.Events)
+	}
+
+	byLiteralPipe, err := engine.GetEvents(EventsFilter{Search: "named|pipe", Limit: 10})
+	if err != nil {
+		t.Fatalf("GetEvents(literal pipe) error = %v", err)
+	}
+	if len(byLiteralPipe.Events) != 1 || byLiteralPipe.Events[0].EventID != "event-pipe" {
+		t.Fatalf("literal pipe search events = %#v, want event-pipe", byLiteralPipe.Events)
 	}
 }
 
@@ -211,6 +282,180 @@ func TestGetEventsScoreSortIncludesUnscoredEvidenceAtLowEnd(t *testing.T) {
 	}
 }
 
+func TestGetEventsScoreSortUsesTimestampDirectionForEqualScores(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	base := time.Date(2026, 1, 8, 14, 0, 0, 0, time.UTC)
+	for index, eventID := range []string{"older", "newer"} {
+		if err := writer.Write(timeline.Event{
+			EventID:     eventID,
+			ObjectID:    "object-" + eventID,
+			Ts:          base.Add(time.Duration(index) * time.Hour),
+			TsPrecision: "second",
+			TimeKind:    "MODIFIED",
+			ObjectType:  "file",
+			Title:       eventID,
+			Entity:      eventID,
+			Score:       50,
+		}); err != nil {
+			t.Fatalf("write %s: %v", eventID, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	for _, test := range []struct {
+		name       string
+		descending bool
+		want       []string
+	}{
+		{name: "ascending score tie", want: []string{"older", "newer"}},
+		{name: "descending score tie", descending: true, want: []string{"newer", "older"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := engine.GetEvents(EventsFilter{
+				SortBy:         "score",
+				SortDescending: test.descending,
+				Limit:          10,
+			})
+			if err != nil {
+				t.Fatalf("GetEvents() error = %v", err)
+			}
+			if len(result.Events) != len(test.want) {
+				t.Fatalf("events = %d, want %d", len(result.Events), len(test.want))
+			}
+			for index, wantID := range test.want {
+				if result.Events[index].EventID != wantID {
+					t.Fatalf("event %d = %q, want %q", index, result.Events[index].EventID, wantID)
+				}
+			}
+		})
+	}
+}
+
+func TestGetEventsDiscoverySortDiversifiesHostsAndPrefersMutationTimesBeforeLimit(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+
+	base := time.Date(2026, 1, 8, 14, 0, 0, 0, time.UTC)
+	for index, fixture := range []struct {
+		id       string
+		hostname string
+		score    int
+	}{
+		{id: "host-a-100", hostname: "HOST-A", score: 100},
+		{id: "host-a-99", hostname: "host-a", score: 99},
+		{id: "host-a-98", hostname: "HOST-A", score: 98},
+		{id: "host-b-10", hostname: "HOST-B", score: 10},
+		{id: "host-c-5", hostname: "HOST-C", score: 5},
+	} {
+		if err := writer.Write(timeline.Event{
+			EventID: fixture.id, ObjectID: fixture.id,
+			Ts: base.Add(time.Duration(index) * time.Minute), TsPrecision: "second",
+			TimeKind: "MODIFIED", ObjectType: "Windows service",
+			Title: fixture.id, Entity: fixture.id, Hostname: fixture.hostname, Score: fixture.score,
+		}); err != nil {
+			t.Fatalf("write %s: %v", fixture.id, err)
+		}
+	}
+	for _, fixture := range []struct {
+		id       string
+		timeKind string
+		ts       time.Time
+	}{
+		{id: "accessed-newer", timeKind: "ACCESSED", ts: base.Add(30 * 24 * time.Hour)},
+		{id: "modified-older", timeKind: "MODIFIED", ts: base},
+	} {
+		if err := writer.Write(timeline.Event{
+			EventID: fixture.id, ObjectID: "same-persistence-file",
+			Ts: fixture.ts, TsPrecision: "second", TimeKind: fixture.timeKind,
+			ObjectType: "file", Title: fixture.id, Entity: "/etc/systemd/system/example.service",
+			Hostname: "HOST-A", Score: 50,
+		}); err != nil {
+			t.Fatalf("write %s: %v", fixture.id, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	diverse, err := engine.GetEvents(EventsFilter{
+		ObjectType: "Windows service", SortBy: "discovery", SortDescending: true, Limit: 3,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents(discovery host diversity) error = %v", err)
+	}
+	wantHosts := []string{"HOST-A", "HOST-B", "HOST-C"}
+	if len(diverse.Events) != len(wantHosts) {
+		t.Fatalf("host-diverse events = %d, want %d", len(diverse.Events), len(wantHosts))
+	}
+	for index, wantHost := range wantHosts {
+		if diverse.Events[index].Hostname != wantHost {
+			t.Fatalf("discovery host %d = %q, want %q (events %#v)", index, diverse.Events[index].Hostname, wantHost, diverse.Events)
+		}
+	}
+	full, err := engine.GetEvents(EventsFilter{
+		ObjectType: "Windows service", SortBy: "discovery", SortDescending: true, Limit: 5,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents(discovery full order) error = %v", err)
+	}
+	var pagedIDs []string
+	for offset := 0; offset < 5; offset += 2 {
+		page, pageErr := engine.GetEvents(EventsFilter{
+			ObjectType: "Windows service", SortBy: "discovery", SortDescending: true,
+			Limit: 2, Offset: offset,
+		})
+		if pageErr != nil {
+			t.Fatalf("GetEvents(discovery page at %d) error = %v", offset, pageErr)
+		}
+		for _, event := range page.Events {
+			pagedIDs = append(pagedIDs, event.EventID)
+		}
+	}
+	if len(full.Events) != len(pagedIDs) {
+		t.Fatalf("paged discovery events = %d, want %d", len(pagedIDs), len(full.Events))
+	}
+	for index := range full.Events {
+		if pagedIDs[index] != full.Events[index].EventID {
+			t.Fatalf("paged discovery order = %#v, want full order %#v", pagedIDs, full.Events)
+		}
+	}
+	if full.Total != 5 {
+		t.Fatalf("discovery total = %d, want 5 despite bounded pages", full.Total)
+	}
+
+	mutation, err := engine.GetEvents(EventsFilter{
+		ObjectType: "file", SortBy: "discovery", SortDescending: true, Limit: 1,
+	})
+	if err != nil {
+		t.Fatalf("GetEvents(discovery time kind) error = %v", err)
+	}
+	if len(mutation.Events) != 1 || mutation.Events[0].EventID != "modified-older" {
+		t.Fatalf("discovery time-kind result = %#v, want modified-older before newer ACCESS row", mutation.Events)
+	}
+}
+
 func TestGetEventsCanKeepNonChronologicalTimestampsLast(t *testing.T) {
 	caseDir := t.TempDir()
 	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
@@ -254,6 +499,14 @@ func TestGetEventsCanKeepNonChronologicalTimestampsLast(t *testing.T) {
 		t.Fatalf("NewDuckDBEngine() error = %v", err)
 	}
 	defer engine.Close()
+	invalid, err := engine.GetEventDetail("invalid-zero")
+	if err != nil {
+		t.Fatalf("GetEventDetail(invalid-zero) error = %v", err)
+	}
+	if invalid.TimeKind != InvalidOutOfRangeTimeKind || invalid.TsPrecision != timeline.UntimedTsPrecision ||
+		invalid.TimeBasis != timeline.TimeBasisNone || !invalid.Ts.Equal(parquetNanosecondSentinel) {
+		t.Fatalf("normalized invalid timestamp semantics = %#v", invalid)
+	}
 
 	for _, test := range []struct {
 		name       string
@@ -572,6 +825,50 @@ func TestGetEventsAroundTimeBalancesDenseWindow(t *testing.T) {
 		}
 		if i > 0 && result.Events[i].Ts.Before(result.Events[i-1].Ts) {
 			t.Errorf("events are not chronological: %s precedes %s", result.Events[i].EventID, result.Events[i-1].EventID)
+		}
+	}
+}
+
+func TestGetEventsAroundTimeInScanExcludesOtherCompositeIdentities(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+	center := time.Date(2026, 8, 23, 9, 0, 0, 0, time.UTC)
+	for _, event := range []timeline.Event{
+		{EventID: "local-before", ObjectID: "local-before", Ts: center.Add(-time.Second), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-a"},
+		{EventID: "pivot", ObjectID: "pivot", Ts: center, TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-a"},
+		{EventID: "local-after", ObjectID: "local-after", Ts: center.Add(time.Second), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-a"},
+		{EventID: "other-host", ObjectID: "other-host", Ts: center.Add(time.Nanosecond), TsPrecision: "nanosecond", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-B", ScanID: "scan-a"},
+		{EventID: "other-scan", ObjectID: "other-scan", Ts: center.Add(2 * time.Nanosecond), TsPrecision: "nanosecond", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-b"},
+	} {
+		if err := writer.Write(event); err != nil {
+			t.Fatalf("write %s: %v", event.EventID, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+	result, err := engine.GetEventsAroundTimeInScan(
+		context.Background(), center, center.Add(-time.Minute), center.Add(time.Minute), "pivot", 10,
+		ScanIdentity{Hostname: "host-a", ScanID: "scan-a"},
+	)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTimeInScan() error = %v", err)
+	}
+	if result.Total != 3 || result.HasMore || len(result.Events) != 3 {
+		t.Fatalf("scoped result = %#v, want three local events", result)
+	}
+	for _, event := range result.Events {
+		if event.Hostname != "HOST-A" || event.ScanID != "scan-a" {
+			t.Fatalf("out-of-scope event = %#v", event)
 		}
 	}
 }

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader, UnstyledButton } from '@mantine/core';
-import { IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
+import { Alert, Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader, UnstyledButton, VisuallyHidden } from '@mantine/core';
+import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
-import type { AnnotationCategory, ExclusionFilter } from '../api/types';
+import type { AnnotationCategory, ExclusionFilter, ScanState } from '../api/types';
+import { getComparisonHostnameColor } from '../theme';
 
 // Truncate string in the middle, showing start and end
 function truncateMiddle(str: string, maxLength: number = 40): string {
@@ -15,14 +16,23 @@ interface FiltersPanelProps {
   filters: Filters;
   objectTypeCounts: Record<string, number>;
   objectTypeCountsLoading: boolean;
+  facetCountsLoading: boolean;
+  facetCountsError: string | null;
   timeKindCounts: Record<string, number>;
+  timeBasisCounts: Record<string, number>;
+  recordKindCounts: Record<string, number>;
+  assessmentRoleAvailable: boolean;
   tagCounts: Record<string, number>;
   hostnames: string[];
+  hostnameCounts: Record<string, number>;
+  scanStateCounts: Record<string, number>;
+  comparedHostnames: string[];
   exclusionFilters: ExclusionFilter[];
   searchInputRef: React.RefObject<HTMLInputElement>;
   onFiltersChange: (filters: Filters) => void;
   onSearch: () => void;
   onRefresh: () => void;
+  onRetryFacetCounts: () => void;
   refreshing: boolean;
   onRemoveExclusionFilter: (id: number) => void;
 }
@@ -32,26 +42,129 @@ const ANNOTATION_ORIGIN_GROUPS = [
   { category: 'agent', label: 'AI', color: 'forensicBlue', icon: IconRobot },
 ] as const;
 
+const TIME_BASIS_LABELS: Record<string, { label: string; description: string }> = {
+  occurrence: {
+    label: 'Occurred activity',
+    description: 'A timestamp that describes when an activity happened.',
+  },
+  artifact: {
+    label: 'Artifact timestamp',
+    description: 'A timestamp stored on or derived from a forensic artifact.',
+  },
+  scheduled: {
+    label: 'Scheduled activity',
+    description: 'A planned future time, such as a scheduled task next run.',
+  },
+  none: {
+    label: 'No timeline time',
+    description: 'The record has no timestamp suitable for timeline placement.',
+  },
+  '(empty)': {
+    label: 'Legacy / unknown',
+    description: 'This older case does not record timestamp semantics.',
+  },
+};
+
+const RECORD_KIND_LABELS: Record<string, { label: string; description: string }> = {
+  assessment: {
+    label: 'Assessment evidence',
+    description: 'An object assessed by THOR.',
+  },
+  message: {
+    label: 'Scan activity',
+    description: 'A message about the scan itself, not an incident-timeline event.',
+  },
+  diagnostic: {
+    label: 'Import diagnostics',
+    description: 'A source record retained because it could not be normalized completely.',
+  },
+  '(empty)': {
+    label: 'Legacy record',
+    description: 'This older case does not record the source role.',
+  },
+};
+
+const SCAN_STATE_LABELS: Record<ScanState, { label: string; description: string }> = {
+  receiving: {
+    label: 'Receiving',
+    description: 'THOR Lens is still receiving data for the source scan. Additional findings may appear.',
+  },
+  complete: {
+    label: 'Complete',
+    description: 'THOR Lens observed a reliable completion indication for the source scan.',
+  },
+  partial: {
+    label: 'Partial',
+    description: 'Receiving has ended without enough evidence to treat the source scan as complete.',
+  },
+  unknown: {
+    label: 'Unknown',
+    description: 'The available data is not sufficient to determine the source scan state.',
+  },
+};
+
+function facetEntries(
+  counts: Record<string, number>,
+  selected: string[],
+): Array<readonly [string, number]> {
+  return [...new Set([...Object.keys(counts), ...selected])]
+    .map((value) => [value, counts[value] || 0] as const)
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+}
+
+const NON_MEANINGFUL_FACET_VALUES = new Set([
+  '',
+  '(empty)',
+  '(unknown)',
+  'legacy',
+  'unknown',
+]);
+
+function hasMeaningfulFacetEntry(
+  entries: Array<readonly [string, number]>,
+  additionallyIgnoredValue?: string,
+): boolean {
+  return entries.some(([value, count]) => {
+    const normalizedValue = value.trim().toLowerCase();
+    return count > 0
+      && !NON_MEANINGFUL_FACET_VALUES.has(normalizedValue)
+      && normalizedValue !== additionallyIgnoredValue;
+  });
+}
+
 export function FiltersPanel({
   filters,
   objectTypeCounts,
   objectTypeCountsLoading,
+  facetCountsLoading,
+  facetCountsError,
   timeKindCounts,
+  timeBasisCounts,
+  recordKindCounts,
+  assessmentRoleAvailable,
   tagCounts,
   hostnames,
+  hostnameCounts,
+  scanStateCounts,
+  comparedHostnames,
   exclusionFilters,
   searchInputRef,
   onFiltersChange,
   onSearch,
   onRefresh,
+  onRetryFacetCounts,
   refreshing,
   onRemoveExclusionFilter,
 }: FiltersPanelProps) {
   const [exclusionsExpanded, setExclusionsExpanded] = useState(false);
   const [typesExpanded, setTypesExpanded] = useState(false);
   const [timeKindsExpanded, setTimeKindsExpanded] = useState(false);
-  const [hostnamesExpanded, setHostnamesExpanded] = useState(false);
+  const [semanticsExpanded, setSemanticsExpanded] = useState(false);
+  const [hostnamesExpanded, setHostnamesExpanded] = useState(true);
+  const [scanStatesExpanded, setScanStatesExpanded] = useState(true);
   const [minScoreDraft, setMinScoreDraft] = useState(filters.minScore);
+  const facetCountsUpdating = facetCountsLoading && !facetCountsError;
+  const refreshIndicatorActive = refreshing || facetCountsUpdating;
 
   useEffect(() => {
     setMinScoreDraft(filters.minScore);
@@ -71,11 +184,37 @@ export function FiltersPanel({
     onFiltersChange({ ...filters, selectedTimeKinds: newKinds });
   };
 
+  const handleTimeBasisChange = (basis: string, checked: boolean) => {
+    const newBases = checked
+      ? [...filters.selectedTimeBases, basis]
+      : filters.selectedTimeBases.filter(value => value !== basis);
+    onFiltersChange({ ...filters, selectedTimeBases: newBases });
+  };
+
+  const handleRecordKindChange = (kind: string, checked: boolean) => {
+    const newKinds = checked
+      ? [...filters.selectedRecordKinds, kind]
+      : filters.selectedRecordKinds.filter(value => value !== kind);
+    const remainsDetectionScope = newKinds.length === 1 && newKinds[0] === 'assessment';
+    onFiltersChange({
+      ...filters,
+      selectedRecordKinds: newKinds,
+      detectionBearing: filters.detectionBearing && remainsDetectionScope,
+    });
+  };
+
   const handleHostnameChange = (hostname: string, checked: boolean) => {
     const newHostnames = checked
       ? [...filters.selectedHostnames, hostname]
       : filters.selectedHostnames.filter(h => h !== hostname);
     onFiltersChange({ ...filters, selectedHostnames: newHostnames });
+  };
+
+  const handleScanStateChange = (scanState: ScanState, checked: boolean) => {
+    const selectedScanStates = checked
+      ? [...filters.selectedScanStates, scanState]
+      : filters.selectedScanStates.filter((value) => value !== scanState);
+    onFiltersChange({ ...filters, selectedScanStates });
   };
 
   const handleTagChange = (tag: string, checked: boolean) => {
@@ -84,6 +223,20 @@ export function FiltersPanel({
       : filters.selectedTags.filter(t => t !== tag);
     onFiltersChange({ ...filters, selectedTags: newTags });
   };
+
+  const hostnameEntries = [...new Set([...hostnames, ...Object.keys(hostnameCounts)])]
+    .filter((hostname) => hostname && hostname !== '(unknown)')
+    .map((hostname) => [hostname, hostnameCounts[hostname] || 0] as const)
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+  const objectTypeEntries = facetEntries(objectTypeCounts, filters.selectedTypes);
+  const timeKindEntries = facetEntries(timeKindCounts, filters.selectedTimeKinds);
+  const timeBasisEntries = facetEntries(timeBasisCounts, filters.selectedTimeBases);
+  const recordKindEntries = facetEntries(recordKindCounts, filters.selectedRecordKinds);
+  const timelineMeaningAvailable = assessmentRoleAvailable
+    || hasMeaningfulFacetEntry(timeBasisEntries, 'none')
+    || hasMeaningfulFacetEntry(recordKindEntries);
+  const scanStateEntries = facetEntries(scanStateCounts, filters.selectedScanStates)
+    .filter(([state]) => ['receiving', 'complete', 'partial', 'unknown'].includes(state)) as Array<readonly [ScanState, number]>;
 
   const handleAnnotationFilterChange = (
     field: 'bookmarkedBy' | 'taggedBy' | 'commentedBy',
@@ -130,19 +283,52 @@ export function FiltersPanel({
           onKeyDown={(e) => e.key === 'Enter' && onSearch()}
           style={{ flex: 1 }}
         />
-        <Tooltip label="Refresh events and annotations">
+        <Tooltip label={refreshIndicatorActive ? 'Updating evidence and filter counts' : 'Refresh evidence and annotations'}>
           <ActionIcon
             variant="light"
             color="forensicBlue"
             size="input-xs"
             onClick={onRefresh}
-            loading={refreshing}
-            aria-label="Refresh events and annotations"
+            disabled={refreshing}
+            aria-label={refreshIndicatorActive ? 'Updating evidence and filter counts' : 'Refresh evidence and annotations'}
+            aria-busy={refreshIndicatorActive}
           >
-            <IconRefresh size={14} />
+            <IconRefresh size={14} className={refreshIndicatorActive ? 'spin' : undefined} />
           </ActionIcon>
         </Tooltip>
       </Group>
+
+      <VisuallyHidden role="status" aria-live="polite">
+        {facetCountsUpdating ? 'Updating filter counts.' : ''}
+      </VisuallyHidden>
+
+      {facetCountsError ? (
+        <Alert
+          color="forensicYellow"
+          variant="light"
+          icon={<IconAlertTriangle size={15} />}
+          title="Filter counts unavailable"
+          role="alert"
+          mb="sm"
+          py={6}
+        >
+          <Stack gap={6}>
+            <Text size="xs" c="dimmed" lineClamp={2}>
+              {facetCountsError}
+            </Text>
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="forensicYellow"
+              onClick={onRetryFacetCounts}
+              loading={facetCountsLoading}
+              style={{ alignSelf: 'flex-start' }}
+            >
+              Retry counts
+            </Button>
+          </Stack>
+        </Alert>
+      ) : null}
 
       <ScrollArea style={{ flex: 1 }} scrollbarSize={6}>
         <Stack gap="md">
@@ -186,13 +372,13 @@ export function FiltersPanel({
                   color="forensicBlue"
                 />
               </Group>
-              {objectTypeCountsLoading ? (
+              {objectTypeCountsLoading && objectTypeEntries.length === 0 ? (
                 <Group justify="center" py="sm">
                   <Loader size="xs" color="forensicBlue" aria-label="Loading object type counts" />
                 </Group>
               ) : (
                 <Stack gap={4}>
-                  {Object.entries(objectTypeCounts).map(([type, count]) => (
+                  {objectTypeEntries.map(([type, count]) => (
                     <Checkbox
                       key={type}
                       label={
@@ -223,8 +409,141 @@ export function FiltersPanel({
             </Collapse>
           </Box>
 
+          {timelineMeaningAvailable ? (
+            <Box>
+              <UnstyledButton
+                w="100%"
+                mb="xs"
+                onClick={() => setSemanticsExpanded(!semanticsExpanded)}
+                aria-expanded={semanticsExpanded}
+              >
+                <Group gap="xs">
+                  {semanticsExpanded ? (
+                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  ) : (
+                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  )}
+                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                    Timeline meaning
+                  </Text>
+                  {(filters.selectedRecordKinds.length + filters.selectedTimeBases.length + (filters.detectionBearing ? 1 : 0)) > 0 && (
+                    <Badge size="xs" variant="filled" color="forensicBlue">
+                      {filters.selectedRecordKinds.length + filters.selectedTimeBases.length + (filters.detectionBearing ? 1 : 0)}
+                    </Badge>
+                  )}
+                </Group>
+              </UnstyledButton>
+              <Collapse in={semanticsExpanded}>
+                <Stack gap="sm">
+                  {recordKindEntries.length > 0 && (
+                    <Box>
+                      <Text size="xs" c="dimmed" fw={600} mb={4}>
+                        Record role
+                      </Text>
+                      <Stack gap={4}>
+                        {recordKindEntries.map(([kind, count]) => {
+                          const copy = RECORD_KIND_LABELS[kind] || { label: kind, description: kind };
+                          return (
+                            <Tooltip key={kind} label={copy.description} position="right" withArrow>
+                              <Checkbox
+                                label={
+                                  <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
+                                    <Text size="xs" style={{ flex: 1 }}>{copy.label}</Text>
+                                    <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                                  </Group>
+                                }
+                                checked={filters.selectedRecordKinds.includes(kind)}
+                                disabled={filters.detectionBearing}
+                                onChange={(event) => handleRecordKindChange(kind, event.currentTarget.checked)}
+                                size="xs"
+                                styles={{ label: { width: '100%' } }}
+                              />
+                            </Tooltip>
+                          );
+                        })}
+                      </Stack>
+                      {assessmentRoleAvailable ? <Checkbox
+                        mt="xs"
+                        label={
+                          <Box>
+                            <Text size="xs">Detection-bearing only</Text>
+                            <Text size="xs" c="dimmed">Assessments with THOR detection reasons</Text>
+                          </Box>
+                        }
+                        checked={filters.detectionBearing}
+                        onChange={(event) => onFiltersChange({
+                          ...filters,
+                          detectionBearing: event.currentTarget.checked,
+                          ...(event.currentTarget.checked ? { selectedRecordKinds: ['assessment'] } : {}),
+                        })}
+                        size="xs"
+                      /> : null}
+                    </Box>
+                  )}
+
+                  {timeBasisEntries.length > 0 && (
+                    <Box>
+                      <Group justify="space-between" align="center" mb={4}>
+                        <Text size="xs" c="dimmed" fw={600}>
+                          Timestamp basis
+                        </Text>
+                        <SegmentedControl
+                          value={filters.timeBasisMode}
+                          onChange={(value) => onFiltersChange({ ...filters, timeBasisMode: value as 'include' | 'exclude' })}
+                          data={[
+                            { label: 'Include', value: 'include' },
+                            { label: 'Exclude', value: 'exclude' },
+                          ]}
+                          size="xs"
+                          color="forensicBlue"
+                        />
+                      </Group>
+                      <Stack gap={4}>
+                        {timeBasisEntries.map(([basis, count]) => {
+                          const copy = TIME_BASIS_LABELS[basis] || { label: basis, description: basis };
+                          return (
+                            <Tooltip key={basis} label={copy.description} position="right" withArrow>
+                              <Checkbox
+                                label={
+                                  <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
+                                    <Text size="xs" style={{ flex: 1 }}>{copy.label}</Text>
+                                    <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                                  </Group>
+                                }
+                                checked={filters.selectedTimeBases.includes(basis)}
+                                onChange={(event) => handleTimeBasisChange(basis, event.currentTarget.checked)}
+                                size="xs"
+                                styles={{ label: { width: '100%' } }}
+                              />
+                            </Tooltip>
+                          );
+                        })}
+                      </Stack>
+                    </Box>
+                  )}
+
+                  {(filters.selectedRecordKinds.length > 0 || filters.selectedTimeBases.length > 0 || filters.detectionBearing) && (
+                    <Button
+                      variant="subtle"
+                      size="xs"
+                      color="gray"
+                      onClick={() => onFiltersChange({
+                        ...filters,
+                        selectedRecordKinds: [],
+                        selectedTimeBases: [],
+                        detectionBearing: false,
+                      })}
+                    >
+                      Clear
+                    </Button>
+                  )}
+                </Stack>
+              </Collapse>
+            </Box>
+          ) : null}
+
           {/* Time Kinds - Collapsible (collapsed by default) */}
-          {Object.keys(timeKindCounts).length > 0 && (
+          {timeKindEntries.length > 0 && (
             <Box>
               <UnstyledButton
                 w="100%"
@@ -265,7 +584,7 @@ export function FiltersPanel({
                 />
               </Group>
                 <Stack gap={4}>
-                  {Object.entries(timeKindCounts).map(([kind, count]) => (
+                  {timeKindEntries.map(([kind, count]) => (
                     <Checkbox
                       key={kind}
                       label={
@@ -296,8 +615,70 @@ export function FiltersPanel({
             </Box>
           )}
 
+          {scanStateEntries.length > 0 && (
+            <Box>
+              <UnstyledButton
+                w="100%"
+                mb="xs"
+                onClick={() => setScanStatesExpanded(!scanStatesExpanded)}
+                aria-expanded={scanStatesExpanded}
+              >
+                <Group gap="xs">
+                  {scanStatesExpanded ? (
+                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  ) : (
+                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+                  )}
+                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                    Source scan status
+                  </Text>
+                  {filters.selectedScanStates.length > 0 && (
+                    <Badge size="xs" variant="filled" color="forensicBlue">
+                      {filters.selectedScanStates.length}
+                    </Badge>
+                  )}
+                </Group>
+              </UnstyledButton>
+              <Collapse in={scanStatesExpanded}>
+                <Stack gap={4}>
+                  {scanStateEntries.map(([state, count]) => {
+                    const copy = SCAN_STATE_LABELS[state];
+                    return (
+                      <Tooltip key={state} label={copy.description} position="right" withArrow>
+                        <Checkbox
+                          label={(
+                            <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
+                              <Text size="xs" style={{ flex: 1 }}>{copy.label}</Text>
+                              <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                            </Group>
+                          )}
+                          checked={filters.selectedScanStates.includes(state)}
+                          onChange={(event) => handleScanStateChange(state, event.currentTarget.checked)}
+                          size="xs"
+                          color={state === 'receiving' ? 'cyan' : state === 'partial' ? 'orange' : 'forensicBlue'}
+                          styles={{ label: { width: '100%' } }}
+                        />
+                      </Tooltip>
+                    );
+                  })}
+                </Stack>
+                {filters.selectedScanStates.length > 0 && (
+                  <Button
+                    variant="subtle"
+                    size="xs"
+                    color="gray"
+                    mt="xs"
+                    onClick={() => onFiltersChange({ ...filters, selectedScanStates: [] })}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </Collapse>
+            </Box>
+          )}
+
           {/* Hostnames - only shown for multi-host cases */}
-          {hostnames.length > 1 && (
+          {hostnameEntries.length > 1 && (
             <Box>
               <UnstyledButton
                 w="100%"
@@ -312,7 +693,7 @@ export function FiltersPanel({
                     <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
                   )}
                   <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Hostnames
+                    Hosts
                   </Text>
                   {filters.selectedHostnames.length > 0 && (
                     <Badge size="xs" variant="filled" color="forensicBlue">
@@ -323,11 +704,24 @@ export function FiltersPanel({
               </UnstyledButton>
               <Collapse in={hostnamesExpanded}>
                 <Stack gap={4}>
-                  {hostnames.map((hostname) => (
+                  {hostnameEntries.map(([hostname, count]) => (
                     <Checkbox
                       key={hostname}
                       label={
-                        <Text size="xs">{hostname}</Text>
+                        <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
+                          <Group gap={6} wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+                            <Box
+                              aria-hidden="true"
+                              style={{ width: 8, height: 8, borderRadius: 2, background: getComparisonHostnameColor(hostname, comparedHostnames), flexShrink: 0 }}
+                            />
+                            <Text size="xs" ff="monospace" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {hostname}
+                            </Text>
+                          </Group>
+                          <Tooltip label="Expanded evidence rows matching all other active filters" withArrow>
+                            <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                          </Tooltip>
+                        </Group>
                       }
                       checked={filters.selectedHostnames.includes(hostname)}
                       onChange={(e) => handleHostnameChange(hostname, e.currentTarget.checked)}

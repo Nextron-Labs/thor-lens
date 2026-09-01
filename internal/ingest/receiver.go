@@ -1,0 +1,872 @@
+package ingest
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Receiver struct {
+	cfg          Config
+	sessionDir   string
+	allowedCIDRs []netip.Prefix
+	lock         *sessionLock
+	// resumed is process-local opening context. It is true only when Open
+	// recovered an existing automatically managed manifest instead of creating
+	// the receiver session during this service run.
+	resumed bool
+
+	mu            sync.RWMutex
+	state         manifest
+	listener      net.Listener
+	listenAddress string
+	closed        bool
+	serving       bool
+
+	connectionsMu sync.Mutex
+	connections   map[net.Conn]*connectionState
+	connectionsWG sync.WaitGroup
+	processMu     sync.RWMutex
+	finalizeMu    sync.Mutex
+
+	deniedConnections atomic.Int64
+	transportErrors   atomic.Int64
+	framePermits      chan struct{}
+
+	dirtySources   map[string]struct{}
+	dirtyManifest  bool
+	pendingRecords int
+	flushStop      chan struct{}
+	flushDone      chan struct{}
+	flushStopOnce  sync.Once
+	shutdown       chan struct{}
+	shutdownOnce   sync.Once
+}
+
+type connectionState struct {
+	scanKeys map[string]struct{}
+}
+
+// Open validates the listener safety policy, recovers durable state, takes an
+// exclusive process lock for the configured case session, and opens the TCP or
+// TLS listener. It does not start accepting connections until Serve is called.
+func Open(cfg Config) (*Receiver, error) {
+	normalized, prefixes, loopback, err := validateConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(normalized.CasesDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create cases directory: %w", err)
+	}
+	incomingDir := filepath.Join(normalized.CasesDir, ".incoming")
+	if err := ensureManagedDirectory(incomingDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create protected incoming directory: %w", err)
+	}
+	sessionDir := filepath.Join(incomingDir, normalized.CaseName)
+	if err := ensureManagedDirectory(sessionDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create protected ingestion session directory: %w", err)
+	}
+	lock, err := acquireSessionLock(filepath.Join(sessionDir, sessionLockFileName))
+	if err != nil {
+		if errors.Is(err, ErrSessionLocked) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("lock ingestion session: %w", err)
+	}
+	releaseOnError := true
+	defer func() {
+		if releaseOnError {
+			_ = lock.Close()
+		}
+	}()
+
+	state, created, err := loadOrCreateManifest(sessionDir, normalized.CaseName, normalized.CaseNameAutomatic)
+	if err != nil {
+		return nil, err
+	}
+	receiver := &Receiver{
+		cfg: normalized, sessionDir: sessionDir, allowedCIDRs: prefixes, lock: lock,
+		state: state, connections: make(map[net.Conn]*connectionState),
+		framePermits: make(chan struct{}, normalized.MaxInFlightFrames),
+		dirtySources: make(map[string]struct{}), flushStop: make(chan struct{}), flushDone: make(chan struct{}),
+		shutdown: make(chan struct{}),
+	}
+	receiver.deniedConnections.Store(state.DeniedConnections)
+	receiver.transportErrors.Store(state.TransportErrors)
+	if err := receiver.recoverSpools(); err != nil {
+		return nil, err
+	}
+	caseSession, caseInspectErr := inspectPublishedCaseSession(normalized.CasesDir, normalized.CaseName)
+	if caseInspectErr != nil {
+		return nil, caseInspectErr
+	}
+	if caseSession.Exists && caseSession.SessionID != receiver.state.SessionID {
+		receiver.state.Lifecycle = LifecycleFinalizationFailed
+		receiver.state.Error = "destination case belongs to a different ingestion session"
+		_ = saveManifest(sessionDir, receiver.state)
+		return nil, ErrCaseConflict
+	}
+	if normalized.CaseNameAutomatic && caseSession.Exists &&
+		caseSession.SessionID == receiver.state.SessionID && caseSession.Published {
+		return nil, ErrAutomaticCaseConflict
+	}
+	if caseSession.Exists && caseSession.SessionID == receiver.state.SessionID && caseSession.Published {
+		receiver.state.Lifecycle = LifecyclePublished
+		receiver.state.Error = ""
+		if err := saveManifest(sessionDir, receiver.state); err != nil {
+			return nil, err
+		}
+	} else if receiver.state.Lifecycle == LifecycleFinalizing || receiver.state.Lifecycle == LifecyclePublished {
+		// A process can be terminated after persisting the transition but before
+		// publishing. Retain the spools and make the retry state explicit.
+		receiver.state.Lifecycle = LifecycleFinalizationFailed
+		receiver.state.Error = "finalization was interrupted and must be retried"
+		if err := saveManifest(sessionDir, receiver.state); err != nil {
+			return nil, err
+		}
+	}
+	if receiver.state.Lifecycle == LifecycleOpen {
+		listener, listenErr := net.Listen("tcp", normalized.ListenAddress)
+		if listenErr != nil {
+			return nil, fmt.Errorf("listen for THOR JSON Log v3: %w", listenErr)
+		}
+		if normalized.TLSCertFile != "" {
+			certificate, certErr := tls.LoadX509KeyPair(normalized.TLSCertFile, normalized.TLSKeyFile)
+			if certErr != nil {
+				_ = listener.Close()
+				return nil, fmt.Errorf("load receiver TLS certificate: %w", certErr)
+			}
+			listener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
+		}
+		receiver.listener = listener
+		receiver.listenAddress = listener.Addr().String()
+		_ = loopback
+	}
+	receiver.resumed = !created && receiver.state.AutoManaged && receiver.state.Lifecycle == LifecycleOpen
+	go receiver.flushLoop()
+	releaseOnError = false
+	return receiver, nil
+}
+
+type caseSessionInspection struct {
+	SessionID string
+	Exists    bool
+	Published bool
+}
+
+func inspectPublishedCaseSession(casesDir, caseName string) (caseSessionInspection, error) {
+	entries, err := os.ReadDir(casesDir)
+	if err != nil {
+		return caseSessionInspection{}, fmt.Errorf("inspect destination cases")
+	}
+	for _, entry := range entries {
+		if entry.Name() != caseName && !strings.EqualFold(entry.Name(), ".incoming") && strings.EqualFold(entry.Name(), caseName) {
+			return caseSessionInspection{Exists: true}, nil
+		}
+	}
+	caseDir := filepath.Join(casesDir, caseName)
+	info, err := os.Lstat(caseDir)
+	if os.IsNotExist(err) {
+		return caseSessionInspection{}, nil
+	}
+	if err != nil {
+		return caseSessionInspection{}, fmt.Errorf("inspect destination case")
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return caseSessionInspection{Exists: true}, nil
+	}
+	data, err := os.ReadFile(filepath.Join(caseDir, "meta.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return caseSessionInspection{Exists: true}, nil
+		}
+		return caseSessionInspection{}, fmt.Errorf("read destination case metadata")
+	}
+	var metadata struct {
+		Ingestion *struct {
+			SessionID    string `json:"session_id"`
+			Lifecycle    string `json:"lifecycle"`
+			Finalization struct {
+				Status string `json:"status"`
+			} `json:"finalization"`
+		} `json:"ingestion"`
+	}
+	if err := json.Unmarshal(data, &metadata); err != nil || metadata.Ingestion == nil {
+		return caseSessionInspection{Exists: true}, nil
+	}
+	lifecycle := strings.TrimSpace(metadata.Ingestion.Lifecycle)
+	finalization := strings.TrimSpace(metadata.Ingestion.Finalization.Status)
+	// Metadata created before live cases had no explicit lifecycle marker. Keep
+	// treating those same-session destinations as finalized for recovery.
+	published := (lifecycle == "" && finalization == "") ||
+		strings.EqualFold(lifecycle, string(LifecyclePublished)) ||
+		strings.EqualFold(finalization, string(LifecyclePublished))
+	return caseSessionInspection{
+		SessionID: metadata.Ingestion.SessionID,
+		Exists:    true, Published: published,
+	}, nil
+}
+
+func validateConfig(cfg Config) (Config, []netip.Prefix, bool, error) {
+	cfg.ListenAddress = strings.TrimSpace(cfg.ListenAddress)
+	if cfg.ListenAddress == "" {
+		cfg.ListenAddress = "127.0.0.1:8090"
+	}
+	if strings.TrimSpace(cfg.CasesDir) == "" {
+		cfg.CasesDir = "cases"
+	}
+	absCasesDir, err := filepath.Abs(cfg.CasesDir)
+	if err != nil {
+		return Config{}, nil, false, fmt.Errorf("resolve cases directory: %w", err)
+	}
+	cfg.CasesDir = absCasesDir
+	if err := validateCaseName(cfg.CaseName); err != nil {
+		return Config{}, nil, false, err
+	}
+	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
+		return Config{}, nil, false, fmt.Errorf("TLS certificate and key must be configured together")
+	}
+	if cfg.MaxRecordBytes == 0 {
+		cfg.MaxRecordBytes = defaultMaxRecordBytes
+	} else if cfg.MaxRecordBytes < minimumRecordBytes || cfg.MaxRecordBytes > maximumRecordBytes {
+		return Config{}, nil, false, fmt.Errorf("maximum record size must be between %d and %d bytes", minimumRecordBytes, maximumRecordBytes)
+	}
+	if cfg.MaxConnections == 0 {
+		cfg.MaxConnections = defaultMaxConnections
+	} else if cfg.MaxConnections < 1 || cfg.MaxConnections > maximumConnections {
+		return Config{}, nil, false, fmt.Errorf("maximum connections must be between 1 and %d", maximumConnections)
+	}
+	if cfg.MaxInFlightFrames == 0 {
+		cfg.MaxInFlightFrames = defaultMaxInFlightFrames
+		if cfg.MaxInFlightFrames > cfg.MaxConnections {
+			cfg.MaxInFlightFrames = cfg.MaxConnections
+		}
+		if budgetLimit := max(1, defaultInFlightByteBudget/cfg.MaxRecordBytes); cfg.MaxInFlightFrames > budgetLimit {
+			cfg.MaxInFlightFrames = budgetLimit
+		}
+	} else if budgetLimit := max(1, defaultInFlightByteBudget/cfg.MaxRecordBytes); cfg.MaxInFlightFrames < 1 || cfg.MaxInFlightFrames > cfg.MaxConnections || cfg.MaxInFlightFrames > budgetLimit {
+		return Config{}, nil, false, fmt.Errorf("maximum in-flight frames exceeds the connection or %d-byte frame budget", defaultInFlightByteBudget)
+	}
+	if cfg.HandshakeTimeout == 0 {
+		cfg.HandshakeTimeout = defaultHandshakeTimeout
+	} else if cfg.HandshakeTimeout < 0 {
+		return Config{}, nil, false, fmt.Errorf("TLS handshake timeout must not be negative")
+	}
+	if cfg.FrameTimeout == 0 {
+		cfg.FrameTimeout = defaultFrameTimeout
+	} else if cfg.FrameTimeout < 0 {
+		return Config{}, nil, false, fmt.Errorf("frame completion timeout must not be negative")
+	}
+	if cfg.ReadTimeout == 0 {
+		// A quiet THOR module is not transport failure. Keep connections open by
+		// default; operators may configure an independent read timeout.
+		cfg.ReadTimeout = 0
+	} else if cfg.ReadTimeout < 0 {
+		return Config{}, nil, false, fmt.Errorf("connection read timeout must not be negative")
+	}
+	host, _, err := net.SplitHostPort(cfg.ListenAddress)
+	if err != nil {
+		return Config{}, nil, false, fmt.Errorf("invalid listen address: %w", err)
+	}
+	loopback := isLoopbackHost(host)
+	prefixes := make([]netip.Prefix, 0, len(cfg.AllowedCIDRs))
+	for _, value := range cfg.AllowedCIDRs {
+		prefix, parseErr := netip.ParsePrefix(strings.TrimSpace(value))
+		if parseErr != nil {
+			return Config{}, nil, false, fmt.Errorf("invalid allowed CIDR %q", value)
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	if !loopback && len(prefixes) == 0 {
+		return Config{}, nil, false, fmt.Errorf("a non-loopback listener requires at least one allowed CIDR")
+	}
+	return cfg, prefixes, loopback, nil
+}
+
+func validateCaseName(name string) error {
+	if name == "" || name != strings.TrimSpace(name) {
+		return fmt.Errorf("case name is required and must not have surrounding whitespace")
+	}
+	if len(name) > 128 || name == "." || name == ".." || strings.HasPrefix(name, ".") ||
+		filepath.IsAbs(name) || filepath.Clean(name) != filepath.Base(name) || strings.ContainsAny(name, `/\\`) {
+		return fmt.Errorf("case name is not a safe directory name")
+	}
+	for _, character := range name {
+		if character < 0x20 || character == 0x7f {
+			return fmt.Errorf("case name must not contain control characters")
+		}
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	address, err := netip.ParseAddr(host)
+	return err == nil && address.IsLoopback()
+}
+
+// Serve accepts connections until the context is cancelled, Close is called,
+// or finalization closes admission. A normal receiver shutdown returns nil.
+func (r *Receiver) Serve(ctx context.Context) error {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return ErrClosed
+	}
+	if r.state.Lifecycle != LifecycleOpen || r.listener == nil {
+		state := r.state.Lifecycle
+		r.mu.Unlock()
+		if state == LifecyclePublished {
+			return ErrAlreadyFinalized
+		}
+		return ErrFinalizing
+	}
+	if r.serving {
+		r.mu.Unlock()
+		return fmt.Errorf("receiver is already serving")
+	}
+	r.serving = true
+	listener := r.listener
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.serving = false
+		r.mu.Unlock()
+	}()
+
+	stop := context.AfterFunc(ctx, func() { _ = r.Close() })
+	defer stop()
+	for {
+		connection, err := listener.Accept()
+		if err != nil {
+			r.mu.RLock()
+			closed := r.closed || r.state.Lifecycle != LifecycleOpen || r.listener == nil
+			r.mu.RUnlock()
+			if closed || errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("accept THOR log connection: %w", err)
+		}
+		if !r.remoteAllowed(connection.RemoteAddr()) {
+			_ = connection.Close()
+			r.recordDeniedConnection()
+			continue
+		}
+		if !r.addConnection(connection) {
+			_ = connection.Close()
+			continue
+		}
+		go r.handleConnection(connection)
+	}
+}
+
+func (r *Receiver) remoteAllowed(remote net.Addr) bool {
+	if len(r.allowedCIDRs) == 0 {
+		return true
+	}
+	host, _, err := net.SplitHostPort(remote.String())
+	if err != nil {
+		return false
+	}
+	address, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return false
+	}
+	for _, prefix := range r.allowedCIDRs {
+		if prefix.Contains(address) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Receiver) addConnection(connection net.Conn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.state.Lifecycle != LifecycleOpen {
+		return false
+	}
+	r.connectionsMu.Lock()
+	if len(r.connections) >= r.cfg.MaxConnections {
+		r.connectionsMu.Unlock()
+		r.transportErrors.Add(1)
+		return false
+	}
+	r.state.ConnectionsAccepted++
+	if err := r.markDirtyLocked(nil); err != nil {
+		r.connectionsMu.Unlock()
+		r.failLocked("could not checkpoint accepted connection")
+		return false
+	}
+	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{})}
+	r.connectionsWG.Add(1)
+	r.connectionsMu.Unlock()
+	return true
+}
+
+func (r *Receiver) handleConnection(connection net.Conn) {
+	defer func() {
+		_ = connection.Close()
+		r.connectionsMu.Lock()
+		delete(r.connections, connection)
+		r.connectionsMu.Unlock()
+		r.connectionsWG.Done()
+	}()
+	if tlsConnection, ok := connection.(*tls.Conn); ok {
+		handshakeContext, cancel := context.WithTimeout(context.Background(), r.cfg.HandshakeTimeout)
+		err := tlsConnection.HandshakeContext(handshakeContext)
+		cancel()
+		if err != nil {
+			r.recordTransportError()
+			return
+		}
+	}
+	reader := bufio.NewReaderSize(connection, 4<<10)
+	for {
+		if r.cfg.ReadTimeout > 0 {
+			_ = connection.SetReadDeadline(time.Now().Add(r.cfg.ReadTimeout))
+		} else {
+			_ = connection.SetReadDeadline(time.Time{})
+		}
+		if _, err := reader.Peek(1); err != nil {
+			if !errors.Is(err, io.EOF) {
+				r.recordTransportError()
+			}
+			return
+		}
+		select {
+		case r.framePermits <- struct{}{}:
+		case <-r.shutdown:
+			return
+		}
+		if r.cfg.FrameTimeout > 0 {
+			_ = connection.SetReadDeadline(time.Now().Add(r.cfg.FrameTimeout))
+		}
+		frame, err := readFrame(reader, r.cfg.MaxRecordBytes)
+		if err != nil {
+			if errors.Is(err, io.EOF) && len(frame) == 0 {
+				<-r.framePermits
+				return
+			}
+			if errors.Is(err, errFrameTooLarge) {
+				r.recordUnpersistedRejection()
+			} else if len(frame) > 0 {
+				r.processMu.RLock()
+				r.recordDiagnosticFrame(frame, "invalid or truncated transport frame")
+				r.processMu.RUnlock()
+			} else {
+				r.recordTransportError()
+			}
+			<-r.framePermits
+			return
+		}
+		if len(frame) == 0 {
+			<-r.framePermits
+			continue
+		}
+		r.processMu.RLock()
+		r.processFrameFrom(connection, frame)
+		r.processMu.RUnlock()
+		<-r.framePermits
+	}
+}
+
+func (r *Receiver) processFrame(frame []byte) {
+	r.processFrameFrom(nil, frame)
+}
+
+func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
+	payload, envelope, err := parseRecord(frame)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state.Lifecycle != LifecycleOpen {
+		return
+	}
+	if err != nil {
+		oldBytes := int64(0)
+		if r.state.Diagnostic != nil {
+			oldBytes = r.state.Diagnostic.Bytes
+		}
+		if appendErr := r.appendDiagnostic(frame, err.Error()); appendErr != nil {
+			r.failLocked("could not persist receiver diagnostic")
+			return
+		}
+		r.state.Rejected++
+		r.state.Diagnostics++
+		r.state.Bytes += r.state.Diagnostic.Bytes - oldBytes
+		now := time.Now().UTC()
+		if r.state.FirstReceivedAt == nil {
+			r.state.FirstReceivedAt = timePointer(now)
+		}
+		r.state.LastReceivedAt = timePointer(now)
+		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		if saveErr := r.markDirtyLocked(r.state.Diagnostic); saveErr != nil {
+			r.failLocked("could not checkpoint receiver diagnostic")
+		}
+		return
+	}
+	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
+	if !ambiguous {
+		r.bindConnectionIdentityLocked(connection, key)
+		if removed := r.state.RemovedScans[key]; removed != nil {
+			now := time.Now().UTC()
+			removed.IgnoredRecords++
+			removed.LastIgnoredAt = timePointer(now)
+			if saveErr := r.markDirtyLocked(nil); saveErr != nil {
+				r.failLocked("could not checkpoint ignored removed scan record")
+			}
+			return
+		}
+	}
+	source := r.state.Sources[key]
+	if source == nil {
+		source = sourceForIdentity(key, hostname, scanID, ambiguous)
+		if err := r.flushLocked(); err != nil {
+			r.failLocked("could not checkpoint records before creating source")
+			return
+		}
+		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
+			r.failLocked("could not create protected source spool directory")
+			return
+		}
+		r.state.Sources[key] = source
+		// Make the source discoverable before its first append. Recovery can then
+		// adopt any physical tail left before the next group checkpoint.
+		if saveErr := saveManifest(r.sessionDir, r.state); saveErr != nil {
+			delete(r.state.Sources, key)
+			r.failLocked("could not persist received source identity")
+			return
+		}
+	}
+	oldBytes := source.Bytes
+	if appendErr := r.appendSource(source, payload); appendErr != nil {
+		r.failLocked("could not persist received THOR record")
+		return
+	}
+	now := time.Now().UTC()
+	source.Records++
+	r.state.Records++
+	r.state.Bytes += source.Bytes - oldBytes
+	if r.state.FirstReceivedAt == nil {
+		r.state.FirstReceivedAt = timePointer(now)
+	}
+	r.state.LastReceivedAt = timePointer(now)
+	if ambiguous {
+		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.state.Diagnostics++
+		source.Diagnostics++
+	} else {
+		r.updateScanLocked(key, hostname, scanID, envelope, now)
+	}
+	if saveErr := r.markDirtyLocked(source); saveErr != nil {
+		r.failLocked("could not checkpoint received THOR record")
+		return
+	}
+	if finishObserved, _, _, _ := exactFinishEvidence(envelope); finishObserved {
+		// A completion marker is lifecycle evidence, so force the current group
+		// (including all records before the footer) across the durable boundary.
+		if err := r.flushLocked(); err != nil {
+			r.failLocked("could not checkpoint THOR completion evidence")
+		}
+	}
+}
+
+func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recordEnvelope, receivedAt time.Time) {
+	scan := r.state.Scans[key]
+	if scan == nil {
+		scan = &manifestScan{
+			Key: key, ScanRef: stableScanRef(r.state.SessionID, key), Hostname: hostname, ScanID: scanID,
+			Assessments: make(map[string]int64), Messages: make(map[string]int64),
+		}
+		r.state.Scans[key] = scan
+	}
+	if scan.FirstReceivedAt == nil || receivedAt.Before(*scan.FirstReceivedAt) {
+		scan.FirstReceivedAt = timePointer(receivedAt)
+	}
+	if scan.LastReceivedAt == nil || receivedAt.After(*scan.LastReceivedAt) {
+		scan.LastReceivedAt = timePointer(receivedAt)
+	}
+	if envelope.Type == "THOR message" && envelope.Meta.Module == "Startup" {
+		if startupAt, valid := parseV3Time(envelope.Meta.Time); valid &&
+			(scan.StartupObservedAt == nil || startupAt.Before(*scan.StartupObservedAt)) {
+			scan.StartupObservedAt = timePointer(startupAt)
+			scan.StartupTimeBasis = ScanTimeBasisTHORStartupRecord
+		}
+	}
+	if envelope.Type == "THOR message" && normalizedLevel(envelope.Meta.Level) == "errors" {
+		errorAt, valid := parseV3Time(envelope.Meta.Time)
+		if valid {
+			scan.LastErrorTimeBasis = ScanTimeBasisTHORRecord
+		} else {
+			errorAt = receivedAt
+			scan.LastErrorTimeBasis = ScanTimeBasisReceiverReceipt
+		}
+		scan.LastErrorMessage = strings.TrimSpace(envelope.Message)
+		scan.LastErrorAt = timePointer(errorAt)
+	}
+	finishObserved, _, finishObservedAt, finishEndTime := exactFinishEvidence(envelope)
+	if scan.FinishObserved && !finishObserved {
+		scan.PostFinishRecords++
+	}
+	scan.Records++
+	if envelope.Type == "THOR assessment" || envelope.Type == "THOR finding" {
+		appendCount(scan.Assessments, normalizedLevel(envelope.Meta.Level))
+	}
+	if isFooterStart(envelope) {
+		scan.FooterStarted = true
+	}
+	if envelope.Type == "THOR message" && !scan.FooterStarted {
+		appendCount(scan.Messages, normalizedLevel(envelope.Meta.Level))
+	}
+	if envelope.Type == "THOR message" && envelope.Meta.Module == "Report" && envelope.Message == "Assessments" {
+		if counts, valid := reportCounts(envelope, "assessments"); valid {
+			scan.ReportedAssessments = counts
+		} else {
+			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			r.state.Diagnostics++
+		}
+	}
+	if envelope.Type == "THOR message" && envelope.Meta.Module == "Report" && envelope.Message == "Messages" {
+		if counts, valid := reportCounts(envelope, "messages"); valid {
+			scan.ReportedMessages = counts
+		} else {
+			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			r.state.Diagnostics++
+		}
+	}
+	if finishObserved {
+		scan.CompletionMarkerCount++
+		if scan.FinishObserved && scan.FinishEndTime != nil && !scan.FinishEndTime.Equal(finishEndTime) {
+			scan.ConflictingFinish = true
+			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			r.state.Diagnostics++
+		}
+		if !scan.FinishObserved {
+			scan.FinishObserved = true
+			scan.FinishObservedAt = timePointer(finishObservedAt)
+			scan.FinishEndTime = timePointer(finishEndTime)
+		}
+	}
+}
+
+// bindConnectionIdentityLocked associates an accepted connection with every
+// identified scan it has actually carried. The caller holds r.mu, preserving
+// the receiver's established r.mu -> connectionsMu lock order.
+func (r *Receiver) bindConnectionIdentityLocked(connection net.Conn, key string) {
+	if connection == nil || key == "" {
+		return
+	}
+	r.connectionsMu.Lock()
+	defer r.connectionsMu.Unlock()
+	if state := r.connections[connection]; state != nil {
+		state.scanKeys[key] = struct{}{}
+	}
+}
+
+// scanConnectionCountsLocked returns exact current connections for scan keys
+// that have already been observed on accepted connections. The caller holds
+// r.mu so admission and scan removal cannot cross this snapshot boundary.
+func (r *Receiver) scanConnectionCountsLocked() map[string]int {
+	counts := make(map[string]int)
+	r.connectionsMu.Lock()
+	defer r.connectionsMu.Unlock()
+	for _, connection := range r.connections {
+		for key := range connection.scanKeys {
+			counts[key]++
+		}
+	}
+	return counts
+}
+
+func (r *Receiver) recordUnpersistedRejection() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state.Lifecycle != LifecycleOpen {
+		return
+	}
+	r.state.Rejected++
+	r.state.Diagnostics++
+	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	if err := r.markDirtyLocked(nil); err != nil {
+		r.failLocked("could not checkpoint receiver rejection")
+	}
+}
+
+func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state.Lifecycle != LifecycleOpen {
+		return
+	}
+	oldBytes := int64(0)
+	if r.state.Diagnostic != nil {
+		oldBytes = r.state.Diagnostic.Bytes
+	}
+	if err := r.appendDiagnostic(frame, reason); err != nil {
+		r.failLocked("could not persist receiver diagnostic")
+		return
+	}
+	r.state.Rejected++
+	r.state.Diagnostics++
+	r.state.Bytes += r.state.Diagnostic.Bytes - oldBytes
+	now := time.Now().UTC()
+	if r.state.FirstReceivedAt == nil {
+		r.state.FirstReceivedAt = timePointer(now)
+	}
+	r.state.LastReceivedAt = timePointer(now)
+	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	if err := r.markDirtyLocked(r.state.Diagnostic); err != nil {
+		r.failLocked("could not checkpoint receiver diagnostic")
+	}
+}
+
+func (r *Receiver) recordDeniedConnection() {
+	r.deniedConnections.Add(1)
+}
+
+func (r *Receiver) recordTransportError() {
+	r.transportErrors.Add(1)
+}
+
+func (r *Receiver) checkpointTransportLocked() {
+	r.state.DeniedConnections = r.deniedConnections.Load()
+	r.state.TransportErrors = r.transportErrors.Load()
+}
+
+func (r *Receiver) failLocked(message string) {
+	r.state.Health = HealthFailed
+	r.state.Lifecycle = LifecycleFinalizationFailed
+	r.state.Error = message
+	// Never checkpoint live offsets after an append/fsync/checkpoint failure.
+	// The previous manifest remains the recovery boundary and any surviving
+	// spool tail will be replayed on restart.
+	if !r.dirtyManifest {
+		_ = saveManifest(r.sessionDir, r.state)
+	}
+	if r.listener != nil {
+		_ = r.listener.Close()
+		r.listener = nil
+	}
+	r.shutdownOnce.Do(func() { close(r.shutdown) })
+	// Do not wait here: failLocked is called with r.mu held and may run on one
+	// of these handlers. Closing a snapshot wakes idle Peek/read/permit waits;
+	// handler defers remove themselves and drive active_connections to zero.
+	r.connectionsMu.Lock()
+	connections := make([]net.Conn, 0, len(r.connections))
+	for connection := range r.connections {
+		connections = append(connections, connection)
+	}
+	r.connectionsMu.Unlock()
+	for _, connection := range connections {
+		_ = connection.Close()
+	}
+}
+
+func (r *Receiver) addConnectionCount() int {
+	r.connectionsMu.Lock()
+	defer r.connectionsMu.Unlock()
+	return len(r.connections)
+}
+
+// activeConnectionsLocked is called while r.mu is held. addConnection acquires
+// r.mu before registering a connection, so this forms one atomic admission and
+// finalization boundary without exposing peer identities.
+func (r *Receiver) activeConnectionsLocked() int {
+	r.connectionsMu.Lock()
+	defer r.connectionsMu.Unlock()
+	return len(r.connections)
+}
+
+func (r *Receiver) closeNetwork() {
+	r.mu.Lock()
+	listener := r.listener
+	r.listener = nil
+	r.mu.Unlock()
+	if listener != nil {
+		_ = listener.Close()
+	}
+	r.connectionsMu.Lock()
+	connections := make([]net.Conn, 0, len(r.connections))
+	for connection := range r.connections {
+		connections = append(connections, connection)
+	}
+	r.connectionsMu.Unlock()
+	for _, connection := range connections {
+		_ = connection.Close()
+	}
+	r.connectionsWG.Wait()
+}
+
+// Close stops network receipt and releases the exclusive session lock. An open
+// manifest remains recoverable on the next Open call.
+func (r *Receiver) Close() error {
+	r.finalizeMu.Lock()
+	defer r.finalizeMu.Unlock()
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil
+	}
+	r.closed = true
+	r.mu.Unlock()
+	r.shutdownOnce.Do(func() { close(r.shutdown) })
+	r.closeNetwork()
+	r.stopFlushLoop()
+	r.processMu.Lock()
+	r.mu.Lock()
+	r.checkpointTransportLocked()
+	r.dirtyManifest = true
+	flushErr := r.flushLocked()
+	if flushErr != nil {
+		r.failLocked("could not checkpoint receiver while closing")
+	}
+	r.mu.Unlock()
+	r.processMu.Unlock()
+	var lockErr error
+	if r.lock != nil {
+		lockErr = r.lock.Close()
+		r.lock = nil
+	}
+	if flushErr != nil {
+		return fmt.Errorf("checkpoint receiver while closing")
+	}
+	return lockErr
+}
+
+func timePointer(value time.Time) *time.Time {
+	copy := value.UTC()
+	return &copy
+}
+
+func maxHealth(current, next HealthState) HealthState {
+	rank := map[HealthState]int{HealthHealthy: 0, HealthDegraded: 1, HealthFailed: 2}
+	if rank[next] > rank[current] {
+		return next
+	}
+	return current
+}
+
+func sortedScanKeys(scans map[string]*manifestScan) []string {
+	keys := make([]string, 0, len(scans))
+	for key := range scans {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}

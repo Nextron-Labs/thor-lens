@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	eventtypes "github.com/NextronSystems/thor-lens/internal/types"
@@ -15,21 +17,35 @@ import (
 
 // EventRow represents an event from query results
 type EventRow struct {
-	EventID       string    `json:"event_id"`
-	ObjectID      string    `json:"object_id"`
-	Ts            time.Time `json:"ts"`
-	TsPrecision   string    `json:"ts_precision"`
-	TimeKind      string    `json:"time_kind"`
-	ObjectType    string    `json:"object_type"`
-	Title         string    `json:"title"`
-	Entity        string    `json:"entity"`
-	RawObject     string    `json:"raw_object,omitempty"`
-	RawReasons    string    `json:"raw_reasons,omitempty"`
-	RawReferences string    `json:"raw_references,omitempty"`
-	RawRecord     string    `json:"raw_record,omitempty"`
-	Score         float64   `json:"score"`
-	Hostname      string    `json:"hostname,omitempty"`
-	Level         string    `json:"level,omitempty"`
+	EventID                string     `json:"event_id"`
+	ObjectID               string     `json:"object_id"`
+	Ts                     time.Time  `json:"ts"`
+	TsPrecision            string     `json:"ts_precision"`
+	TimeKind               string     `json:"time_kind"`
+	ObservedAt             *time.Time `json:"observed_at,omitempty"`
+	TimeBasis              string     `json:"time_basis,omitempty"`
+	ObjectType             string     `json:"object_type"`
+	Title                  string     `json:"title"`
+	Entity                 string     `json:"entity"`
+	StoredEntity           string     `json:"-"`
+	RawObject              string     `json:"raw_object,omitempty"`
+	RawReasons             string     `json:"raw_reasons,omitempty"`
+	RawReferences          string     `json:"raw_references,omitempty"`
+	RawRecord              string     `json:"raw_record,omitempty"`
+	Score                  float64    `json:"score"`
+	Hostname               string     `json:"hostname,omitempty"`
+	Level                  string     `json:"level,omitempty"`
+	Module                 string     `json:"module,omitempty"`
+	ScanID                 string     `json:"scan_id,omitempty"`
+	RecordKind             string     `json:"record_kind,omitempty"`
+	SourceFile             string     `json:"source_file,omitempty"`
+	SourceLine             int64      `json:"source_line,omitempty"`
+	ScanState              string     `json:"scan_state,omitempty"`
+	ScanCompletionEvidence string     `json:"scan_completion_evidence,omitempty"`
+	ScanCoverage           string     `json:"scan_coverage,omitempty"`
+	ScanPopulationEligible *bool      `json:"scan_population_eligible,omitempty"`
+	ScanFirstReceivedAt    *time.Time `json:"scan_first_received_at,omitempty"`
+	ScanLastReceivedAt     *time.Time `json:"scan_last_received_at,omitempty"`
 
 	// Merged from annotations
 	Tags               []string         `json:"tags,omitempty"`
@@ -40,29 +56,34 @@ type EventRow struct {
 	CommentCount       int              `json:"comment_count,omitempty"`
 	Comments           []Comment        `json:"comments,omitempty"`
 	CaseDisposition    *CaseDisposition `json:"case_disposition,omitempty"`
+	CaseLane           string           `json:"case_lane,omitempty"`
+	AIAssessments      []AIAssessment   `json:"ai_assessments,omitempty"`
 }
 
 // Bucket represents a time-bucket aggregation result
 type Bucket struct {
-	Bucket   string  `json:"bucket"`
-	Count    int64   `json:"count"`
-	MaxScore float64 `json:"max_score"`
+	Bucket         string           `json:"bucket"`
+	Count          int64            `json:"count"`
+	MaxScore       float64          `json:"max_score"`
+	HostnameCounts map[string]int64 `json:"hostname_counts,omitempty"`
 }
 
 // BucketByType represents a time-bucket with per-type counts for stacked histogram
 type BucketByType struct {
-	Bucket     string           `json:"bucket"`
-	TypeCounts map[string]int64 `json:"type_counts"`
-	Total      int64            `json:"total"`
-	MaxScore   float64          `json:"max_score"`
+	Bucket         string           `json:"bucket"`
+	TypeCounts     map[string]int64 `json:"type_counts"`
+	HostnameCounts map[string]int64 `json:"hostname_counts,omitempty"`
+	Total          int64            `json:"total"`
+	MaxScore       float64          `json:"max_score"`
 }
 
 // ScoreBucket represents a time-bucket with aggregated score
 type ScoreBucket struct {
-	Bucket   string  `json:"bucket"`
-	MaxScore float64 `json:"max_score"`
-	SumScore float64 `json:"sum_score"`
-	Count    int64   `json:"count"`
+	Bucket         string           `json:"bucket"`
+	MaxScore       float64          `json:"max_score"`
+	SumScore       float64          `json:"sum_score"`
+	Count          int64            `json:"count"`
+	HostnameCounts map[string]int64 `json:"hostname_counts,omitempty"`
 }
 
 // ColumnInfo describes a column exposed by the normalized events view.
@@ -86,6 +107,17 @@ const DefaultMinDate = "2000-01-01T00:00:00Z"
 
 const timedEventsPredicate = "NOT (COALESCE(time_kind, '') = 'UNTIMED' OR COALESCE(ts_precision, '') = 'none')"
 
+// detectionBearingPredicate accepts non-empty JSON arrays and objects only.
+// This avoids treating textual placeholders such as null, [], {}, whitespace,
+// or malformed JSON as detection reasons.
+const detectionBearingPredicate = `(CASE
+	WHEN LOWER(COALESCE(record_kind, '')) = 'diagnostic' THEN FALSE
+	WHEN TRIM(COALESCE(raw_reasons, '')) = '' OR NOT json_valid(raw_reasons) THEN FALSE
+	WHEN json_type(raw_reasons) = 'ARRAY' THEN COALESCE(json_array_length(raw_reasons), 0) > 0
+	WHEN json_type(raw_reasons) = 'OBJECT' THEN COALESCE(array_length(json_keys(raw_reasons)), 0) > 0
+	ELSE FALSE
+END)`
+
 var entityRegistry = eventtypes.NewRegistry()
 
 func canonicalEntity(storedEntity, objectType, rawObject, rawReasons string) string {
@@ -106,6 +138,36 @@ func canonicalEntity(storedEntity, objectType, rawObject, rawReasons string) str
 type DuckDBEngine struct {
 	db      *sql.DB
 	caseDir string
+	gate    queryGenerationGate
+}
+
+var ErrQueryGenerationChanged = errors.New("query generation changed")
+
+type queryGenerationGate struct {
+	mu         sync.RWMutex
+	generation uint64
+}
+
+// QueryGenerationLease pins one complete API request or MCP tool call to a
+// publication generation. Release must be called exactly once.
+type QueryGenerationLease struct {
+	gate       *queryGenerationGate
+	generation uint64
+	once       sync.Once
+}
+
+func (lease *QueryGenerationLease) Generation() uint64 {
+	if lease == nil {
+		return 0
+	}
+	return lease.generation
+}
+
+func (lease *QueryGenerationLease) Release() {
+	if lease == nil || lease.gate == nil {
+		return
+	}
+	lease.once.Do(lease.gate.mu.RUnlock)
 }
 
 // NewDuckDBEngine creates a new DuckDB query engine
@@ -120,6 +182,7 @@ func NewDuckDBEngine(caseDir string) (*DuckDBEngine, error) {
 		db:      db,
 		caseDir: caseDir,
 	}
+	engine.gate.generation = 1
 
 	// Create view over Parquet files
 	if err := engine.createView(); err != nil {
@@ -130,26 +193,130 @@ func NewDuckDBEngine(caseDir string) (*DuckDBEngine, error) {
 	return engine, nil
 }
 
+// AcquireQueryGeneration prevents a live publication from becoming visible in
+// the middle of a multi-statement request. expected=0 accepts the current
+// generation; a non-zero mismatch is reported while still under the gate.
+func (e *DuckDBEngine) AcquireQueryGeneration(expected uint64) (*QueryGenerationLease, error) {
+	e.gate.mu.RLock()
+	generation := e.gate.generation
+	if expected != 0 && expected != generation {
+		e.gate.mu.RUnlock()
+		return nil, fmt.Errorf("%w: requested %d, current %d", ErrQueryGenerationChanged, expected, generation)
+	}
+	return &QueryGenerationLease{gate: &e.gate, generation: generation}, nil
+}
+
+// CommitQueryGeneration serializes an atomic evidence/meta publication against
+// all leased readers and advances the visible generation only after success.
+func (e *DuckDBEngine) CommitQueryGeneration(update func() error) (uint64, error) {
+	e.gate.mu.Lock()
+	defer e.gate.mu.Unlock()
+	if update != nil {
+		if err := update(); err != nil {
+			return e.gate.generation, err
+		}
+	}
+	e.gate.generation++
+	return e.gate.generation, nil
+}
+
+func (e *DuckDBEngine) CurrentQueryGeneration() uint64 {
+	e.gate.mu.RLock()
+	defer e.gate.mu.RUnlock()
+	return e.gate.generation
+}
+
 // createView creates a view over the Parquet files
 func (e *DuckDBEngine) createView() error {
 	eventsPath := filepath.Join(e.caseDir, "events", "**", "*.parquet")
 	eventsPath = strings.ReplaceAll(eventsPath, "'", "''")
 
-	// Cases are immutable and use one canonical schema, so DuckDB can bind the
-	// dataset directly without inspecting and unioning every Parquet schema.
+	// Inspect the physical schema before binding the normalized view. Cases are
+	// immutable, but older imports legitimately lack columns introduced by
+	// newer THOR Lens versions. union_by_name also permits an interrupted-era
+	// case containing compatible files from more than one schema generation.
+	inspectQuery := fmt.Sprintf(
+		"SELECT * FROM read_parquet('%s', hive_partitioning=true, union_by_name=true) LIMIT 0",
+		eventsPath,
+	)
+	rows, err := e.db.Query(inspectQuery)
+	if err != nil {
+		return err
+	}
+	columns, err := rows.Columns()
+	if err != nil {
+		_ = rows.Close()
+		return err
+	}
+	columnTypes, err := rows.ColumnTypes()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	available := make(map[string]struct{}, len(columns))
+	physicalTypes := make(map[string]string, len(columns))
+	for index, column := range columns {
+		available[strings.ToLower(column)] = struct{}{}
+		if index < len(columnTypes) {
+			physicalTypes[strings.ToLower(column)] = strings.ToUpper(columnTypes[index].DatabaseTypeName())
+		}
+	}
+	hasColumn := func(name string) bool {
+		_, ok := available[strings.ToLower(name)]
+		return ok
+	}
+	optionalString := func(name string) string {
+		if hasColumn(name) {
+			return fmt.Sprintf("COALESCE(\"%s\", '') AS \"%s\"", name, name)
+		}
+		return fmt.Sprintf("CAST('' AS VARCHAR) AS \"%s\"", name)
+	}
+	optionalTimestamp := func(name string) string {
+		if hasColumn(name) {
+			// Older Arrow writers stored UTC timestamps as TIMESTAMP WITH TIME
+			// ZONE. Preserve that schema's microsecond range after converting it to
+			// an equivalent UTC wall-clock timestamp: legacy cases can contain real
+			// or sentinel dates before TIMESTAMP_NS begins in 1677. Current Parquet
+			// files remain TIMESTAMP_NS and retain their nanosecond precision.
+			physicalType := physicalTypes[strings.ToLower(name)]
+			if strings.Contains(physicalType, "WITH TIME ZONE") || strings.Contains(physicalType, "TIMESTAMPTZ") {
+				return fmt.Sprintf("CAST(\"%s\" AS TIMESTAMP) AS \"%s\"", name, name)
+			}
+			return fmt.Sprintf("CAST(\"%s\" AS TIMESTAMP_NS) AS \"%s\"", name, name)
+		}
+		return fmt.Sprintf("CAST(NULL AS TIMESTAMP_NS) AS \"%s\"", name)
+	}
+	optionalInt64 := func(name string) string {
+		if hasColumn(name) {
+			return fmt.Sprintf("COALESCE(CAST(\"%s\" AS BIGINT), 0) AS \"%s\"", name, name)
+		}
+		return fmt.Sprintf("CAST(0 AS BIGINT) AS \"%s\"", name)
+	}
+
 	query := fmt.Sprintf(`
 		CREATE OR REPLACE VIEW events AS
-		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-		       title, entity, raw_object, raw_reasons, raw_references,
-		       COALESCE(raw_record, '') AS raw_record,
+		SELECT event_id, object_id, %s, ts_precision, time_kind, object_type,
+		       title, entity, raw_object, %s, %s,
+		       %s,
 		       CAST(score AS DOUBLE) AS score,
-		       COALESCE(hostname, '') AS hostname,
-		       COALESCE(level, '') AS level,
+		       %s,
+		       %s,
+		       %s,
+		       %s,
+		       %s,
+		       %s,
+		       %s,
+		       %s,
+		       %s,
 		       CAST("month" AS DATE) AS event_month
-		FROM read_parquet('%s', hive_partitioning=true)
-	`, eventsPath)
+		FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)
+	`, optionalTimestamp("ts"), optionalString("raw_reasons"), optionalString("raw_references"),
+		optionalString("raw_record"), optionalString("hostname"), optionalString("level"),
+		optionalTimestamp("observed_at"), optionalString("time_basis"), optionalString("module"),
+		optionalString("scan_id"), optionalString("record_kind"), optionalString("source_file"),
+		optionalInt64("source_line"), eventsPath)
 
-	_, err := e.db.Exec(query)
+	_, err = e.db.Exec(query)
 	return err
 }
 
@@ -293,6 +460,10 @@ func (e *DuckDBEngine) GetTimeKindCounts() (map[string]int64, error) {
 type FilteredCountsResult struct {
 	ObjectTypes map[string]int64 `json:"object_types"`
 	TimeKinds   map[string]int64 `json:"time_kinds"`
+	TimeBases   map[string]int64 `json:"time_bases"`
+	RecordKinds map[string]int64 `json:"record_kinds"`
+	Hostnames   map[string]int64 `json:"hostnames"`
+	ScanStates  map[string]int64 `json:"scan_states"`
 }
 
 func appendConfiguredTimeBounds(query string, args []interface{}, argNum int, minDate, maxDate string, includeUntimed bool) (string, []interface{}, int) {
@@ -305,7 +476,7 @@ func appendConfiguredTimeBounds(query string, args []interface{}, argNum int, mi
 	}
 	if minDate != "" {
 		query += fmt.Sprintf(
-			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP_NS)",
 			argNum, argNum,
 		)
 		args = append(args, minDate)
@@ -313,7 +484,7 @@ func appendConfiguredTimeBounds(query string, args []interface{}, argNum int, mi
 	}
 	if maxDate != "" {
 		query += fmt.Sprintf(
-			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
+			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP_NS)",
 			argNum, argNum,
 		)
 		args = append(args, maxDate)
@@ -336,7 +507,7 @@ func appendExplicitTimeBounds(query string, args []interface{}, argNum int, from
 	}
 	if from != "" {
 		query += fmt.Sprintf(
-			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
+			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP_NS)",
 			argNum, argNum,
 		)
 		args = append(args, from)
@@ -344,7 +515,7 @@ func appendExplicitTimeBounds(query string, args []interface{}, argNum int, from
 	}
 	if to != "" {
 		query += fmt.Sprintf(
-			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
+			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP_NS)",
 			argNum, argNum,
 		)
 		args = append(args, to)
@@ -385,7 +556,9 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilter(f EventsFilter) (*FilteredCou
 // GetFilteredCountsWithFilterContext returns facet counts and cancels the
 // underlying DuckDB scan when the caller no longer needs the result.
 func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f EventsFilter) (*FilteredCountsResult, error) {
-	// Build WHERE clause for time filtering
+	// Build the shared scope once. Facet dimensions are applied separately below
+	// so each facet can omit its own active selection while honoring the other
+	// dimensions.
 	whereClause := "WHERE 1=1"
 	args := []interface{}{}
 	argNum := 1
@@ -394,51 +567,71 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 		whereClause, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
 	)
 	whereClause, args, argNum = appendExplicitTimeBounds(whereClause, args, argNum, f.From, f.To, f.IncludeUntimedInRange)
-	if len(f.TimeKinds) > 0 {
-		placeholders := make([]string, 0, len(f.TimeKinds))
-		for _, timeKind := range f.TimeKinds {
-			placeholders = append(placeholders, fmt.Sprintf("$%d", argNum))
-			if timeKind == "(empty)" {
-				timeKind = ""
-			}
-			args = append(args, timeKind)
-			argNum++
-		}
-		operator := "IN"
-		if strings.EqualFold(f.TimeKindMode, "exclude") {
-			operator = "NOT IN"
-		}
-		whereClause += " AND COALESCE(time_kind, '') " + operator + " (" + strings.Join(placeholders, ", ") + ")"
-	}
-	if len(f.EventIDs) > 0 {
-		placeholders := make([]string, 0, len(f.EventIDs))
-		for _, eventID := range f.EventIDs {
-			placeholders = append(placeholders, fmt.Sprintf("$%d", argNum))
-			args = append(args, eventID)
-			argNum++
-		}
-		whereClause += " AND event_id IN (" + strings.Join(placeholders, ", ") + ")"
-	}
+	sharedFilter := f
+	sharedFilter.ObjectType = ""
+	sharedFilter.ObjectTypes = nil
+	sharedFilter.TimeKinds = nil
+	sharedFilter.TimeBases = nil
+	sharedFilter.RecordKinds = nil
+	sharedFilter.Hostname = ""
+	sharedFilter.Hostnames = nil
+	sharedFilter.Scan = nil
+	whereClause, args, argNum = appendNonTemporalEventFilters(whereClause, args, argNum, sharedFilter)
+
+	objectTypeWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetObjectType)
+	timeKindWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetTimeKind)
+	timeBasisWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetTimeBasis)
+	recordKindWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetRecordKind)
+	hostnameWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetHostname)
+	scanStateWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetScanState)
+	scanStateExpression, args, _ := appendScanStateExpression(args, argNum, f.Scan)
 
 	result := &FilteredCountsResult{
 		ObjectTypes: make(map[string]int64),
 		TimeKinds:   make(map[string]int64),
+		TimeBases:   make(map[string]int64),
+		RecordKinds: make(map[string]int64),
+		Hostnames:   make(map[string]int64),
+		ScanStates:  make(map[string]int64),
 	}
 
-	// GROUPING SETS computes both facets from a single Parquet scan. Running two
-	// independent GROUP BY queries roughly doubled filter latency on large cases.
+	// The materialized CTE keeps the expensive shared Parquet scope to one scan.
+	// Each UNION arm then applies every facet dimension except the one it counts,
+	// preserving alternative choices for multi-select controls.
 	query := fmt.Sprintf(`
-		SELECT object_type, COALESCE(time_kind, '') AS time_kind,
-		       GROUPING_ID(object_type, COALESCE(time_kind, '')) AS facet,
-		       COUNT(*) AS count
-		FROM events
-		%s
-		GROUP BY GROUPING SETS (
-			(object_type),
-			(COALESCE(time_kind, ''))
+		WITH scoped_events AS MATERIALIZED (
+			SELECT object_type,
+			       COALESCE(time_kind, '') AS time_kind,
+			       COALESCE(time_basis, '') AS time_basis,
+			       COALESCE(record_kind, '') AS record_kind,
+			       COALESCE(hostname, '') AS hostname,
+			       COALESCE(scan_id, '') AS scan_id,
+			       %s AS scan_state
+			FROM events
+			%s
+		), facet_counts AS (
+			SELECT 'object_types' AS facet, object_type AS value, COUNT(*) AS count
+			FROM scoped_events %s GROUP BY object_type
+			UNION ALL
+			SELECT 'time_kinds' AS facet, time_kind AS value, COUNT(*) AS count
+			FROM scoped_events %s GROUP BY time_kind
+			UNION ALL
+			SELECT 'time_bases' AS facet, time_basis AS value, COUNT(*) AS count
+			FROM scoped_events %s GROUP BY time_basis
+			UNION ALL
+			SELECT 'record_kinds' AS facet, record_kind AS value, COUNT(*) AS count
+			FROM scoped_events %s GROUP BY record_kind
+			UNION ALL
+			SELECT 'hostnames' AS facet, hostname AS value, COUNT(*) AS count
+			FROM scoped_events %s GROUP BY hostname
+			UNION ALL
+			SELECT 'scan_states' AS facet, scan_state AS value, COUNT(*) AS count
+			FROM scoped_events %s GROUP BY scan_state
 		)
-		ORDER BY facet, count DESC
-	`, whereClause)
+		SELECT facet, value, count
+		FROM facet_counts
+		ORDER BY facet, count DESC, value
+	`, scanStateExpression, whereClause, objectTypeWhere, timeKindWhere, timeBasisWhere, recordKindWhere, hostnameWhere, scanStateWhere)
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -447,23 +640,43 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 	defer rows.Close()
 
 	for rows.Next() {
-		var objectType, timeKind sql.NullString
-		var facet int64
+		var facet string
+		var value sql.NullString
 		var count int64
-		if err := rows.Scan(&objectType, &timeKind, &facet, &count); err != nil {
+		if err := rows.Scan(&facet, &value, &count); err != nil {
 			return nil, err
 		}
 		switch facet {
-		case 1:
-			if objectType.Valid {
-				result.ObjectTypes[objectType.String] = count
+		case "object_types":
+			if value.Valid {
+				result.ObjectTypes[value.String] = count
 			}
-		case 2:
-			value := timeKind.String
-			if value == "" {
-				value = "(empty)"
+		case "time_kinds":
+			name := value.String
+			if name == "" {
+				name = "(empty)"
 			}
-			result.TimeKinds[value] = count
+			result.TimeKinds[name] = count
+		case "time_bases":
+			name := value.String
+			if name == "" {
+				name = "(empty)"
+			}
+			result.TimeBases[name] = count
+		case "record_kinds":
+			name := value.String
+			if name == "" {
+				name = "(empty)"
+			}
+			result.RecordKinds[name] = count
+		case "hostnames":
+			name := value.String
+			if name == "" {
+				name = "(unknown)"
+			}
+			result.Hostnames[name] = count
+		case "scan_states":
+			result.ScanStates[value.String] = count
 		}
 	}
 	return result, rows.Err()
@@ -471,10 +684,19 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 
 // GetBuckets returns time-bucketed event counts (with min date filter for timeline)
 func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) ([]Bucket, error) {
-	// Build query with optional filters
-	// Cast ts to TIMESTAMP to work with date_trunc (which doesn't accept TIMESTAMPTZ)
+	return e.GetBucketsWithFilterContext(context.Background(), bucket, EventsFilter{
+		From: from, To: to, MinDate: minDate, ObjectType: objectType,
+	})
+}
+
+// GetBucketsWithFilterContext returns timeline counts for the same event
+// filter context used by the list view. Untimed evidence is always excluded
+// because it has no meaningful histogram position.
+func (e *DuckDBEngine) GetBucketsWithFilterContext(ctx context.Context, bucket string, f EventsFilter) ([]Bucket, error) {
 	query := `
-		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, COUNT(*) as count, MAX(score) as max_score
+		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket,
+		       COALESCE(hostname, '') AS hostname,
+		       COUNT(*) as count, MAX(score) as max_score
 		FROM events
 		WHERE 1=1
 	`
@@ -482,45 +704,16 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 	argNum := 2
 
 	query += " AND " + timedEventsPredicate
-
-	// Apply minimum date filter (excludes invalid/empty timestamps)
-	if minDate == "" {
-		minDate = DefaultMinDate
+	if f.MinDate == "" {
+		f.MinDate = DefaultMinDate
 	}
-	query += fmt.Sprintf(
-		" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
-		argNum, argNum,
-	)
-	args = append(args, minDate)
-	argNum++
+	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, f.MinDate, f.MaxDate, false)
+	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, false)
+	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, f)
 
-	if from != "" {
-		query += fmt.Sprintf(
-			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
-			argNum, argNum,
-		)
-		args = append(args, from)
-		argNum++
-	}
+	query += " GROUP BY 1, 2 ORDER BY 1, 2"
 
-	if to != "" {
-		query += fmt.Sprintf(
-			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
-			argNum, argNum,
-		)
-		args = append(args, to)
-		argNum++
-	}
-
-	if objectType != "" {
-		query += fmt.Sprintf(" AND object_type = $%d", argNum)
-		args = append(args, objectType)
-		argNum++
-	}
-
-	query += " GROUP BY 1 ORDER BY 1"
-
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -528,13 +721,25 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 
 	var buckets []Bucket
 	for rows.Next() {
-		var b Bucket
 		var ts time.Time
-		if err := rows.Scan(&ts, &b.Count, &b.MaxScore); err != nil {
+		var hostname string
+		var count int64
+		var maxScore float64
+		if err := rows.Scan(&ts, &hostname, &count, &maxScore); err != nil {
 			return nil, err
 		}
-		b.Bucket = ts.Format(time.RFC3339)
-		buckets = append(buckets, b)
+		bucketKey := ts.Format(time.RFC3339)
+		if len(buckets) == 0 || buckets[len(buckets)-1].Bucket != bucketKey {
+			buckets = append(buckets, Bucket{
+				Bucket: bucketKey, HostnameCounts: make(map[string]int64),
+			})
+		}
+		current := &buckets[len(buckets)-1]
+		current.Count += count
+		if maxScore > current.MaxScore {
+			current.MaxScore = maxScore
+		}
+		current.HostnameCounts[displayHostname(hostname)] += count
 	}
 
 	return buckets, rows.Err()
@@ -542,16 +747,28 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 
 // GetBucketsByType returns time-bucketed event counts grouped by object type (for stacked histogram)
 func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]BucketByType, error) {
-	return e.GetBucketsByTypeContext(context.Background(), from, to, bucket, minDate)
+	return e.GetBucketsByTypeWithFilterContext(context.Background(), bucket, EventsFilter{
+		From: from, To: to, MinDate: minDate,
+	})
 }
 
 // GetBucketsByTypeContext returns count histogram buckets and supports
 // cancellation when a newer UI request supersedes the current one.
 func (e *DuckDBEngine) GetBucketsByTypeContext(ctx context.Context, from, to, bucket, minDate string) ([]BucketByType, error) {
+	return e.GetBucketsByTypeWithFilterContext(ctx, bucket, EventsFilter{
+		From: from, To: to, MinDate: minDate,
+	})
+}
+
+// GetBucketsByTypeWithFilterContext returns stacked histogram buckets for a
+// complete event filter context.
+func (e *DuckDBEngine) GetBucketsByTypeWithFilterContext(ctx context.Context, bucket string, f EventsFilter) ([]BucketByType, error) {
 	// Build query with optional filters
 	// Cast ts to TIMESTAMP to work with date_trunc (which doesn't accept TIMESTAMPTZ)
 	query := `
-		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, object_type, COUNT(*) as count, MAX(score) as max_score
+		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, object_type,
+		       COALESCE(hostname, '') AS hostname,
+		       COUNT(*) as count, MAX(score) as max_score
 		FROM events
 		WHERE 1=1
 	`
@@ -561,35 +778,14 @@ func (e *DuckDBEngine) GetBucketsByTypeContext(ctx context.Context, from, to, bu
 	query += " AND " + timedEventsPredicate
 
 	// Apply minimum date filter (excludes invalid/empty timestamps)
-	if minDate == "" {
-		minDate = DefaultMinDate
+	if f.MinDate == "" {
+		f.MinDate = DefaultMinDate
 	}
-	query += fmt.Sprintf(
-		" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
-		argNum, argNum,
-	)
-	args = append(args, minDate)
-	argNum++
+	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, f.MinDate, f.MaxDate, false)
+	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, false)
+	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, f)
 
-	if from != "" {
-		query += fmt.Sprintf(
-			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
-			argNum, argNum,
-		)
-		args = append(args, from)
-		argNum++
-	}
-
-	if to != "" {
-		query += fmt.Sprintf(
-			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
-			argNum, argNum,
-		)
-		args = append(args, to)
-		argNum++
-	}
-
-	query += " GROUP BY 1, 2 ORDER BY 1, 2"
+	query += " GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -601,20 +797,22 @@ func (e *DuckDBEngine) GetBucketsByTypeContext(ctx context.Context, from, to, bu
 	bucketMap := make(map[string]*BucketByType)
 	for rows.Next() {
 		var ts time.Time
-		var objectType string
+		var objectType, hostname string
 		var count int64
 		var maxScore float64
-		if err := rows.Scan(&ts, &objectType, &count, &maxScore); err != nil {
+		if err := rows.Scan(&ts, &objectType, &hostname, &count, &maxScore); err != nil {
 			return nil, err
 		}
 		bucketKey := ts.Format(time.RFC3339)
 		if bucketMap[bucketKey] == nil {
 			bucketMap[bucketKey] = &BucketByType{
-				Bucket:     bucketKey,
-				TypeCounts: make(map[string]int64),
+				Bucket:         bucketKey,
+				TypeCounts:     make(map[string]int64),
+				HostnameCounts: make(map[string]int64),
 			}
 		}
-		bucketMap[bucketKey].TypeCounts[objectType] = count
+		bucketMap[bucketKey].TypeCounts[objectType] += count
+		bucketMap[bucketKey].HostnameCounts[displayHostname(hostname)] += count
 		bucketMap[bucketKey].Total += count
 		if maxScore > bucketMap[bucketKey].MaxScore {
 			bucketMap[bucketKey].MaxScore = maxScore
@@ -656,15 +854,21 @@ type EventsFilter struct {
 	ObjectTypeMode        string   // "include" or "exclude"
 	TimeKinds             []string // Filter by time_kind values
 	TimeKindMode          string   // "include" or "exclude"
+	TimeBases             []string // Filter by time_basis values
+	TimeBasisMode         string   // "include" or "exclude"
+	RecordKinds           []string // Filter by record_kind values
+	RecordKindMode        string   // "include" or "exclude"
 	Search                string
 	EventIDs              []string // Filter to only these event IDs (for tag/bookmark filtering)
 	MinScore              float64  // Filter events with score >= MinScore
 	MaxScore              *float64 // Optional inclusive maximum score; pointer preserves max_score=0
+	DetectionBearing      *bool    // Optional true/false filter for structurally non-empty reasons
 	ExclusionPatterns     []string // Patterns to exclude from results
 	Hostname              string   // Filter by single hostname
 	Hostnames             []string // Filter by multiple hostnames
-	PartitionMonth        string   // Optional month hint for a point lookup
-	SortBy                string   // "timestamp" (default) or "score"
+	Scan                  *ScanFilter
+	PartitionMonth        string // Optional month hint for a point lookup
+	SortBy                string // "timestamp" (default), "score", "observation", or fixed "discovery" relevance
 	SortDescending        bool
 	NonChronologicalLast  bool // Keep invalid/sentinel timestamps after dated evidence
 	Limit                 int
@@ -775,6 +979,8 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders)
 		}
 	}
+	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(time_basis, '')", f.TimeBases, f.TimeBasisMode, true)
+	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(record_kind, '')", f.RecordKinds, f.RecordKindMode, true)
 
 	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
 
@@ -789,6 +995,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		args = append(args, *f.MaxScore)
 		argNum++
 	}
+	query = appendDetectionBearingFilter(query, f.DetectionBearing)
 
 	// Filter by specific event IDs (used for tag/bookmark filtering)
 	if len(f.EventIDs) > 0 {
@@ -816,7 +1023,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	// Filter by hostname
 	if f.Hostname != "" {
 		query += fmt.Sprintf(" AND hostname = $%d", argNum)
-		args = append(args, f.Hostname)
+		args = append(args, storedHostnameFilterValue(f.Hostname))
 		argNum++
 	} else if len(f.Hostnames) > 0 {
 		placeholders := ""
@@ -825,17 +1032,21 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 				placeholders += ", "
 			}
 			placeholders += fmt.Sprintf("$%d", argNum)
-			args = append(args, h)
+			args = append(args, storedHostnameFilterValue(h))
 			argNum++
 		}
 		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders)
 	}
+	query, args, argNum = appendScanFilter(query, args, argNum, f.Scan)
 
 	pageOffset := f.Offset
 	sortBy := strings.ToLower(f.SortBy)
 	sortTimedPredicate := timedEventsPredicate
 	if f.NonChronologicalLast {
-		sortTimedPredicate = "(" + timedEventsPredicate + " AND EXTRACT(YEAR FROM CAST(ts AS TIMESTAMP)) > 1601)"
+		// TIMESTAMP_NS cannot represent legacy year-zero/1601 sentinels. New
+		// Parquet writes normalize those values into 1677; old microsecond files
+		// retain their original year. Both must remain outside chronology.
+		sortTimedPredicate = "(" + timedEventsPredicate + " AND EXTRACT(YEAR FROM CAST(ts AS TIMESTAMP)) > 1677)"
 	}
 	if f.AnchorEventID != "" && !f.AnchorTimestamp.IsZero() &&
 		(sortBy == "" || sortBy == "timestamp") && !f.SortDescending {
@@ -865,6 +1076,25 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	)
 
 	switch sortBy {
+	case "discovery":
+		// Deterministic scenario sweeps must diversify hosts and prefer useful
+		// forensic artifact times before LIMIT/OFFSET is applied. Doing this in
+		// storage prevents a noisy host or thousands of ACCESS rows from hiding
+		// another host's best occurrence outside the bounded discovery window.
+		unscoredRank := "CASE WHEN COALESCE(score, 0) > 0 THEN 0 ELSE 1 END"
+		timeKindRank := "CASE " +
+			"WHEN NOT (" + sortTimedPredicate + ") THEN 3 " +
+			"WHEN UPPER(COALESCE(time_kind, '')) LIKE '%CREATE%' " +
+			"OR UPPER(COALESCE(time_kind, '')) LIKE '%BIRTH%' " +
+			"OR UPPER(COALESCE(time_kind, '')) LIKE '%MODIF%' " +
+			"OR UPPER(COALESCE(time_kind, '')) LIKE '%WRITE%' " +
+			"OR UPPER(COALESCE(time_kind, '')) LIKE '%CHANGE%' THEN 0 " +
+			"WHEN UPPER(COALESCE(time_kind, '')) LIKE '%ACCESS%' THEN 2 " +
+			"ELSE 1 END"
+		hostKey := "LOWER(COALESCE(NULLIF(TRIM(hostname), ''), '(unknown host)'))"
+		withinHostOrder := unscoredRank + ", score DESC, " + timeKindRank + ", ts DESC, event_id"
+		query += " ORDER BY ROW_NUMBER() OVER (PARTITION BY " + hostKey + " ORDER BY " + withinHostOrder + "), " +
+			withinHostOrder + ", " + hostKey
 	case "score":
 		direction := "ASC"
 		unscoredRank := "CASE WHEN COALESCE(score, 0) > 0 THEN 1 ELSE 0 END"
@@ -875,7 +1105,13 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		// A zero score means that no detection score was assigned. Treat it as
 		// the lowest value for ascending order, but keep it after scored evidence
 		// when showing the highest scores first.
-		query += " ORDER BY " + unscoredRank + ", score " + direction + ", CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts, event_id"
+		query += " ORDER BY " + unscoredRank + ", score " + direction + ", CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
+	case "observation":
+		direction := "ASC"
+		if f.SortDescending {
+			direction = "DESC"
+		}
+		query += " ORDER BY observed_at " + direction + " NULLS LAST, event_id"
 	default:
 		direction := "ASC"
 		if f.SortDescending {
@@ -954,7 +1190,7 @@ func (e *DuckDBEngine) timestampAnchorOffset(
 	timestampArg := fmt.Sprintf("$%d", nextArg)
 	eventIDArg := fmt.Sprintf("$%d", nextArg+1)
 	withinGroupPrecedes := fmt.Sprintf(
-		"(ts < CAST(%s AS TIMESTAMP) OR (ts = CAST(%s AS TIMESTAMP) AND event_id < %s))",
+		"(ts < CAST(%s AS TIMESTAMP_NS) OR (ts = CAST(%s AS TIMESTAMP_NS) AND event_id < %s))",
 		timestampArg,
 		timestampArg,
 		eventIDArg,
@@ -971,7 +1207,7 @@ func (e *DuckDBEngine) timestampAnchorOffset(
 		FROM (` + anchorSource + `) AS filtered_events
 	`
 	args := append([]interface{}{}, filterArgs...)
-	args = append(args, anchorTimestamp, anchorEventID)
+	args = append(args, anchorTimestamp.UTC().Format(time.RFC3339Nano), anchorEventID)
 
 	var total int64
 	var preceding int64
@@ -1020,7 +1256,8 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 
 	query := `
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-		       title, entity, score, hostname, level
+		       title, entity, score, hostname, level, observed_at, time_basis,
+		       module, scan_id, record_kind, source_file, source_line
 		FROM events
 		WHERE event_month >= CAST(date_trunc('month', CAST($1 AS TIMESTAMP)) AS DATE)
 		  AND event_month <= CAST(date_trunc('month', CAST($2 AS TIMESTAMP)) AS DATE)
@@ -1035,6 +1272,7 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 	eventsByID := make(map[string]EventRow, len(pageKeys))
 	for rows.Next() {
 		var event EventRow
+		var observedAt sql.NullTime
 		if err := rows.Scan(
 			&event.EventID,
 			&event.ObjectID,
@@ -1047,9 +1285,17 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 			&event.Score,
 			&event.Hostname,
 			&event.Level,
+			&observedAt,
+			&event.TimeBasis,
+			&event.Module,
+			&event.ScanID,
+			&event.RecordKind,
+			&event.SourceFile,
+			&event.SourceLine,
 		); err != nil {
 			return nil, err
 		}
+		setObservedAt(&event, observedAt)
 		eventsByID[event.EventID] = event
 	}
 	if err := rows.Err(); err != nil {
@@ -1073,27 +1319,68 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 // the exact center that are not the pivot participate as a third group. The
 // final result is chronological for readability.
 func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
+	return e.getEventsAroundTime(context.Background(), center, from, to, pivotEventID, limit, nil)
+}
+
+// GetEventsAroundTimeInScan returns the same balanced temporal neighborhood as
+// GetEventsAroundTime, restricted to one composite host/scan identity. Scan IDs
+// are not assumed to be globally unique across hosts.
+func (e *DuckDBEngine) GetEventsAroundTimeInScan(
+	ctx context.Context,
+	center, from, to time.Time,
+	pivotEventID string,
+	limit int,
+	identity ScanIdentity,
+) (*EventsAroundTimeResult, error) {
+	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, &identity)
+}
+
+func (e *DuckDBEngine) getEventsAroundTime(
+	ctx context.Context,
+	center, from, to time.Time,
+	pivotEventID string,
+	limit int,
+	identity *ScanIdentity,
+) (*EventsAroundTimeResult, error) {
 	if limit <= 0 {
 		limit = 100
 	}
+	args := []interface{}{
+		center.UTC().Format(time.RFC3339Nano),
+		from.UTC().Format(time.RFC3339Nano),
+		to.UTC().Format(time.RFC3339Nano),
+		pivotEventID,
+	}
+	scopeClause := ""
+	if identity != nil && strings.TrimSpace(identity.Hostname) != "" && strings.TrimSpace(identity.ScanID) != "" {
+		scopeClause = fmt.Sprintf(
+			" AND LOWER(TRIM(COALESCE(hostname, ''))) = $%d AND TRIM(COALESCE(scan_id, '')) = $%d",
+			len(args)+1,
+			len(args)+2,
+		)
+		args = append(args, strings.ToLower(strings.TrimSpace(identity.Hostname)), strings.TrimSpace(identity.ScanID))
+	}
+	limitArg := len(args) + 1
+	args = append(args, limit)
 
-	query := `
+	query := fmt.Sprintf(`
 		WITH window_index AS (
 			SELECT event_id, ts,
 			       COUNT(*) OVER () AS total,
 			       CASE
 			           WHEN $4 <> '' AND event_id = $4 THEN 0
-			           WHEN ts < CAST($1 AS TIMESTAMP) THEN 1
-			           WHEN ts > CAST($1 AS TIMESTAMP) THEN 2
+			           WHEN ts < CAST($1 AS TIMESTAMP_NS) THEN 1
+			           WHEN ts > CAST($1 AS TIMESTAMP_NS) THEN 2
 			           ELSE 3
 			       END AS proximity_side,
-			       ABS(epoch(CAST(ts AS TIMESTAMP)) - epoch(CAST($1 AS TIMESTAMP))) AS proximity_distance
+			       ABS(CAST(epoch_ns(ts) AS HUGEINT) - CAST(epoch_ns(CAST($1 AS TIMESTAMP_NS)) AS HUGEINT)) AS proximity_distance
 			FROM events
-			WHERE ` + timedEventsPredicate + `
+			WHERE `+timedEventsPredicate+`
 			  AND event_month >= CAST(date_trunc('month', CAST($2 AS TIMESTAMP)) AS DATE)
 			  AND event_month <= CAST(date_trunc('month', CAST($3 AS TIMESTAMP)) AS DATE)
-			  AND ts >= CAST($2 AS TIMESTAMP)
-			  AND ts <= CAST($3 AS TIMESTAMP)
+			  AND ts >= CAST($2 AS TIMESTAMP_NS)
+			  AND ts <= CAST($3 AS TIMESTAMP_NS)
+			  %s
 		), ranked AS (
 			SELECT event_id, ts, total, proximity_side, proximity_distance,
 			       ROW_NUMBER() OVER (
@@ -1112,24 +1399,19 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 			    proximity_distance,
 			    ts,
 			    event_id
-			LIMIT $5
+			LIMIT $%d
 		)
 		SELECT e.event_id, e.object_id, e.ts, e.ts_precision, e.time_kind, e.object_type,
 		       e.title, e.entity, e.score, e.hostname, e.level,
+		       e.observed_at, e.time_basis, e.module, e.scan_id, e.record_kind,
+		       e.source_file, e.source_line,
 		       COALESCE(e.raw_object, ''), COALESCE(e.raw_reasons, ''), selected_ids.total
 		FROM selected_ids
 		JOIN events AS e ON e.event_id = selected_ids.event_id
 		ORDER BY e.ts, e.event_id
-	`
+	`, scopeClause, limitArg)
 
-	rows, err := e.db.Query(
-		query,
-		center.UTC().Format(time.RFC3339Nano),
-		from.UTC().Format(time.RFC3339Nano),
-		to.UTC().Format(time.RFC3339Nano),
-		pivotEventID,
-		limit,
-	)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1139,6 +1421,7 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 	var total int64
 	for rows.Next() {
 		var evt EventRow
+		var observedAt sql.NullTime
 		var rawObject, rawReasons string
 		if err := rows.Scan(
 			&evt.EventID,
@@ -1152,12 +1435,20 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 			&evt.Score,
 			&evt.Hostname,
 			&evt.Level,
+			&observedAt,
+			&evt.TimeBasis,
+			&evt.Module,
+			&evt.ScanID,
+			&evt.RecordKind,
+			&evt.SourceFile,
+			&evt.SourceLine,
 			&rawObject,
 			&rawReasons,
 			&total,
 		); err != nil {
 			return nil, err
 		}
+		setObservedAt(&evt, observedAt)
 		evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, rawObject, rawReasons)
 		events = append(events, evt)
 	}
@@ -1187,13 +1478,13 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 	var timeConditions []string
 
 	if f.MinDate != "" {
-		timeConditions = append(timeConditions, fmt.Sprintf("ts < CAST($%d AS TIMESTAMP)", argNum))
+		timeConditions = append(timeConditions, fmt.Sprintf("ts < CAST($%d AS TIMESTAMP_NS)", argNum))
 		args = append(args, f.MinDate)
 		argNum++
 	}
 
 	if f.MaxDate != "" {
-		timeConditions = append(timeConditions, fmt.Sprintf("ts > CAST($%d AS TIMESTAMP)", argNum))
+		timeConditions = append(timeConditions, fmt.Sprintf("ts > CAST($%d AS TIMESTAMP_NS)", argNum))
 		args = append(args, f.MaxDate)
 		argNum++
 	}
@@ -1253,6 +1544,8 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders)
 		}
 	}
+	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(time_basis, '')", f.TimeBases, f.TimeBasisMode, true)
+	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(record_kind, '')", f.RecordKinds, f.RecordKindMode, true)
 
 	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
 
@@ -1266,6 +1559,7 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		args = append(args, *f.MaxScore)
 		argNum++
 	}
+	query = appendDetectionBearingFilter(query, f.DetectionBearing)
 
 	if len(f.EventIDs) > 0 {
 		placeholders := ""
@@ -1289,7 +1583,7 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 
 	if f.Hostname != "" {
 		query += fmt.Sprintf(" AND hostname = $%d", argNum)
-		args = append(args, f.Hostname)
+		args = append(args, storedHostnameFilterValue(f.Hostname))
 		argNum++
 	} else if len(f.Hostnames) > 0 {
 		placeholders := ""
@@ -1298,15 +1592,196 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 				placeholders += ", "
 			}
 			placeholders += fmt.Sprintf("$%d", argNum)
-			args = append(args, hostname)
+			args = append(args, storedHostnameFilterValue(hostname))
 			argNum++
 		}
 		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders)
 	}
+	query, args, argNum = appendScanFilter(query, args, argNum, f.Scan)
 
 	var count int64
 	err := e.db.QueryRowContext(ctx, query, args...).Scan(&count)
 	return count, err
+}
+
+type eventFacetDimension uint8
+
+const (
+	eventFacetNone eventFacetDimension = iota
+	eventFacetObjectType
+	eventFacetTimeKind
+	eventFacetTimeBasis
+	eventFacetRecordKind
+	eventFacetHostname
+	eventFacetScanState
+)
+
+// appendFacetEventFilters applies the checkbox facet dimensions, except
+// for omit. Facet-count queries use this to keep every alternative in the
+// facet currently being counted while still respecting the other selections.
+func appendFacetEventFilters(query string, args []interface{}, argNum int, f EventsFilter, omit eventFacetDimension) (string, []interface{}, int) {
+	if omit != eventFacetObjectType {
+		if f.ObjectType != "" {
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) = $%d", argNum)
+			args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
+			argNum++
+		} else {
+			values := make([]string, 0, len(f.ObjectTypes))
+			for _, value := range f.ObjectTypes {
+				values = append(values, strings.ToLower(strings.TrimSpace(value)))
+			}
+			query, args, argNum = appendListFilter(query, args, argNum, "LOWER(TRIM(object_type))", values, f.ObjectTypeMode, false)
+		}
+	}
+	if omit != eventFacetTimeKind {
+		query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(time_kind, '')", f.TimeKinds, f.TimeKindMode, true)
+	}
+	if omit != eventFacetTimeBasis {
+		query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(time_basis, '')", f.TimeBases, f.TimeBasisMode, true)
+	}
+	if omit != eventFacetRecordKind {
+		query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(record_kind, '')", f.RecordKinds, f.RecordKindMode, true)
+	}
+	if omit != eventFacetHostname {
+		if f.Hostname != "" {
+			query += fmt.Sprintf(" AND hostname = $%d", argNum)
+			args = append(args, storedHostnameFilterValue(f.Hostname))
+			argNum++
+		} else {
+			query, args, argNum = appendListFilter(query, args, argNum, "hostname", f.Hostnames, "include", true)
+		}
+	}
+	if omit != eventFacetScanState {
+		query, args, argNum = appendScanFilter(query, args, argNum, f.Scan)
+	}
+	return query, args, argNum
+}
+
+// appendNonTemporalEventFilters applies the filter dimensions shared by event
+// pages, facet counts, and timeline histograms. Time bounds are deliberately
+// handled by each caller because histograms must always exclude untimed rows.
+func appendNonTemporalEventFilters(query string, args []interface{}, argNum int, f EventsFilter) (string, []interface{}, int) {
+	query, args, argNum = appendFacetEventFilters(query, args, argNum, f, eventFacetNone)
+	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
+
+	if f.MinScore > 0 {
+		query += fmt.Sprintf(" AND score >= $%d", argNum)
+		args = append(args, f.MinScore)
+		argNum++
+	}
+	if f.MaxScore != nil {
+		query += fmt.Sprintf(" AND score <= $%d", argNum)
+		args = append(args, *f.MaxScore)
+		argNum++
+	}
+	query = appendDetectionBearingFilter(query, f.DetectionBearing)
+
+	query, args, argNum = appendListFilter(query, args, argNum, "event_id", f.EventIDs, "include", false)
+	for _, pattern := range f.ExclusionPatterns {
+		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
+		searchPattern := containsLikePattern(pattern)
+		args = append(args, searchPattern, searchPattern, searchPattern)
+		argNum += 3
+	}
+
+	return query, args, argNum
+}
+
+func appendScanFilter(query string, args []interface{}, argNum int, filter *ScanFilter) (string, []interface{}, int) {
+	if filter == nil || !filter.Active {
+		return query, args, argNum
+	}
+
+	parts := make([]string, 0, 2)
+	if len(filter.Included) > 0 {
+		predicate, nextArgs, nextArgNum := appendScanIdentityPredicate(args, argNum, filter.Included)
+		args, argNum = nextArgs, nextArgNum
+		parts = append(parts, predicate)
+	}
+	if filter.IncludeUnknown {
+		if len(filter.Known) == 0 {
+			parts = append(parts, "TRUE")
+		} else {
+			predicate, nextArgs, nextArgNum := appendScanIdentityPredicate(args, argNum, filter.Known)
+			args, argNum = nextArgs, nextArgNum
+			parts = append(parts, "NOT "+predicate)
+		}
+	}
+	predicate := "FALSE"
+	if len(parts) > 0 {
+		predicate = "(" + strings.Join(parts, " OR ") + ")"
+	}
+	if filter.Exclude {
+		predicate = "NOT (" + predicate + ")"
+	}
+	return query + " AND " + predicate, args, argNum
+}
+
+func appendScanStateExpression(args []interface{}, argNum int, filter *ScanFilter) (string, []interface{}, int) {
+	if filter == nil {
+		return "'unknown'", args, argNum
+	}
+	clauses := make([]string, 0, 3)
+	for _, state := range []ScanState{ScanStateReceiving, ScanStateComplete, ScanStatePartial} {
+		identities := filter.ByState[state]
+		if len(identities) == 0 {
+			continue
+		}
+		predicate, nextArgs, nextArgNum := appendScanIdentityPredicate(args, argNum, identities)
+		args, argNum = nextArgs, nextArgNum
+		clauses = append(clauses, fmt.Sprintf("WHEN %s THEN '%s'", predicate, state))
+	}
+	if len(clauses) == 0 {
+		return "'unknown'", args, argNum
+	}
+	return "CASE " + strings.Join(clauses, " ") + " ELSE 'unknown' END", args, argNum
+}
+
+func appendScanIdentityPredicate(args []interface{}, argNum int, identities []ScanIdentity) (string, []interface{}, int) {
+	parts := make([]string, 0, len(identities))
+	for _, identity := range identities {
+		parts = append(parts, fmt.Sprintf(
+			"(LOWER(TRIM(COALESCE(hostname, ''))) = $%d AND TRIM(COALESCE(scan_id, '')) = $%d)",
+			argNum, argNum+1,
+		))
+		args = append(args, strings.ToLower(strings.TrimSpace(identity.Hostname)), strings.TrimSpace(identity.ScanID))
+		argNum += 2
+	}
+	if len(parts) == 0 {
+		return "FALSE", args, argNum
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args, argNum
+}
+
+func appendDetectionBearingFilter(query string, detectionBearing *bool) string {
+	if detectionBearing == nil {
+		return query
+	}
+	if *detectionBearing {
+		return query + " AND " + detectionBearingPredicate
+	}
+	return query + " AND NOT (" + detectionBearingPredicate + ")"
+}
+
+func appendListFilter(query string, args []interface{}, argNum int, expression string, values []string, mode string, emptyAlias bool) (string, []interface{}, int) {
+	if len(values) == 0 {
+		return query, args, argNum
+	}
+	placeholders := make([]string, 0, len(values))
+	for _, value := range values {
+		if emptyAlias && (value == "(empty)" || value == "(unknown)") {
+			value = ""
+		}
+		placeholders = append(placeholders, fmt.Sprintf("$%d", argNum))
+		args = append(args, value)
+		argNum++
+	}
+	operator := "IN"
+	if strings.EqualFold(mode, "exclude") {
+		operator = "NOT IN"
+	}
+	query += " AND " + expression + " " + operator + " (" + strings.Join(placeholders, ", ") + ")"
+	return query, args, argNum
 }
 
 func containsLikePattern(value string) string {
@@ -1338,6 +1813,20 @@ func escapeLike(value string) string {
 	return b.String()
 }
 
+func displayHostname(hostname string) string {
+	if strings.TrimSpace(hostname) == "" {
+		return "(unknown)"
+	}
+	return hostname
+}
+
+func storedHostnameFilterValue(hostname string) string {
+	if hostname == "(unknown)" {
+		return ""
+	}
+	return hostname
+}
+
 // GetHostnameCounts returns counts by hostname
 func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
 	rows, err := e.db.Query(`
@@ -1358,10 +1847,7 @@ func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
 		if err := rows.Scan(&hostname, &count); err != nil {
 			return nil, err
 		}
-		if hostname == "" {
-			hostname = "(unknown)"
-		}
-		counts[hostname] = count
+		counts[displayHostname(hostname)] = count
 	}
 
 	return counts, rows.Err()
@@ -1372,7 +1858,8 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	query := `
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
 		       title, entity, raw_object, raw_reasons, raw_references, raw_record,
-		       score, hostname, level
+		       score, hostname, level, observed_at, time_basis, module, scan_id,
+		       record_kind, source_file, source_line
 		FROM events
 		WHERE event_id = $1
 		LIMIT 1
@@ -1380,6 +1867,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 
 	var evt EventRow
 	var rawReasons, rawReferences, rawRecord sql.NullString
+	var observedAt sql.NullTime
 
 	err := e.db.QueryRow(query, eventID).Scan(
 		&evt.EventID,
@@ -1397,6 +1885,13 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 		&evt.Score,
 		&evt.Hostname,
 		&evt.Level,
+		&observedAt,
+		&evt.TimeBasis,
+		&evt.Module,
+		&evt.ScanID,
+		&evt.RecordKind,
+		&evt.SourceFile,
+		&evt.SourceLine,
 	)
 	if err != nil {
 		return nil, err
@@ -1411,9 +1906,19 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	if rawRecord.Valid {
 		evt.RawRecord = rawRecord.String
 	}
+	setObservedAt(&evt, observedAt)
+	evt.StoredEntity = evt.Entity
 	evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, evt.RawObject, evt.RawReasons)
 
 	return &evt, nil
+}
+
+func setObservedAt(event *EventRow, value sql.NullTime) {
+	if !value.Valid {
+		return
+	}
+	observedAt := value.Time.UTC()
+	event.ObservedAt = &observedAt
 }
 
 // EventExists checks if an event with the given ID exists in the Parquet data
@@ -1428,14 +1933,25 @@ func (e *DuckDBEngine) EventExists(eventID string) (bool, error) {
 
 // GetBucketsByScore returns time-bucketed max scores for score-based histogram
 func (e *DuckDBEngine) GetBucketsByScore(from, to, bucket, minDate string) ([]ScoreBucket, error) {
-	return e.GetBucketsByScoreContext(context.Background(), from, to, bucket, minDate)
+	return e.GetBucketsByScoreWithFilterContext(context.Background(), bucket, EventsFilter{
+		From: from, To: to, MinDate: minDate,
+	})
 }
 
 // GetBucketsByScoreContext returns score histogram buckets and supports
 // cancellation when a newer UI request supersedes the current one.
 func (e *DuckDBEngine) GetBucketsByScoreContext(ctx context.Context, from, to, bucket, minDate string) ([]ScoreBucket, error) {
+	return e.GetBucketsByScoreWithFilterContext(ctx, bucket, EventsFilter{
+		From: from, To: to, MinDate: minDate,
+	})
+}
+
+// GetBucketsByScoreWithFilterContext returns score histogram buckets for a
+// complete event filter context.
+func (e *DuckDBEngine) GetBucketsByScoreWithFilterContext(ctx context.Context, bucket string, f EventsFilter) ([]ScoreBucket, error) {
 	query := `
-		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, 
+		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket,
+		       COALESCE(hostname, '') AS hostname,
 		       MAX(score) as max_score,
 		       SUM(score) as sum_score,
 		       COUNT(*) as count
@@ -1448,35 +1964,14 @@ func (e *DuckDBEngine) GetBucketsByScoreContext(ctx context.Context, from, to, b
 	query += " AND " + timedEventsPredicate
 
 	// Apply minimum date filter
-	if minDate == "" {
-		minDate = DefaultMinDate
+	if f.MinDate == "" {
+		f.MinDate = DefaultMinDate
 	}
-	query += fmt.Sprintf(
-		" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
-		argNum, argNum,
-	)
-	args = append(args, minDate)
-	argNum++
+	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, f.MinDate, f.MaxDate, false)
+	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, false)
+	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, f)
 
-	if from != "" {
-		query += fmt.Sprintf(
-			" AND event_month >= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts >= CAST($%d AS TIMESTAMP)",
-			argNum, argNum,
-		)
-		args = append(args, from)
-		argNum++
-	}
-
-	if to != "" {
-		query += fmt.Sprintf(
-			" AND event_month <= CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE) AND ts <= CAST($%d AS TIMESTAMP)",
-			argNum, argNum,
-		)
-		args = append(args, to)
-		argNum++
-	}
-
-	query += " GROUP BY 1 ORDER BY 1"
+	query += " GROUP BY 1, 2 ORDER BY 1, 2"
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1486,13 +1981,26 @@ func (e *DuckDBEngine) GetBucketsByScoreContext(ctx context.Context, from, to, b
 
 	var buckets []ScoreBucket
 	for rows.Next() {
-		var b ScoreBucket
 		var ts time.Time
-		if err := rows.Scan(&ts, &b.MaxScore, &b.SumScore, &b.Count); err != nil {
+		var hostname string
+		var maxScore, sumScore float64
+		var count int64
+		if err := rows.Scan(&ts, &hostname, &maxScore, &sumScore, &count); err != nil {
 			return nil, err
 		}
-		b.Bucket = ts.Format(time.RFC3339)
-		buckets = append(buckets, b)
+		bucketKey := ts.Format(time.RFC3339)
+		if len(buckets) == 0 || buckets[len(buckets)-1].Bucket != bucketKey {
+			buckets = append(buckets, ScoreBucket{
+				Bucket: bucketKey, HostnameCounts: make(map[string]int64),
+			})
+		}
+		current := &buckets[len(buckets)-1]
+		if maxScore > current.MaxScore {
+			current.MaxScore = maxScore
+		}
+		current.SumScore += sumScore
+		current.Count += count
+		current.HostnameCounts[displayHostname(hostname)] += count
 	}
 
 	return buckets, rows.Err()
@@ -1500,5 +2008,7 @@ func (e *DuckDBEngine) GetBucketsByScoreContext(ctx context.Context, from, to, b
 
 // Close closes the DuckDB connection
 func (e *DuckDBEngine) Close() error {
+	e.gate.mu.Lock()
+	defer e.gate.mu.Unlock()
 	return e.db.Close()
 }

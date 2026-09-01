@@ -16,6 +16,9 @@ import type {
   CaseSummary,
   ImportJob,
   ImportDiagnosticsResponse,
+  NetworkIngestResponse,
+  IngestFinalizeCleanupScan,
+  IngestScanRemovalPreview,
 } from './types';
 
 const API_BASE = '/api';
@@ -72,27 +75,88 @@ export async function getCases(signal?: AbortSignal): Promise<CaseSummary[]> {
   });
 }
 
+export async function getNetworkIngest(signal?: AbortSignal): Promise<NetworkIngestResponse> {
+  return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function finalizeNetworkIngest(
+  allowPartial: boolean,
+  cleanupScans: IngestFinalizeCleanupScan[] = [],
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/ingest/finalize`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      [SETUP_REQUEST_HEADER]: '1',
+    },
+    body: JSON.stringify({
+      allow_partial: allowPartial,
+      ...(cleanupScans.length > 0 ? { cleanup_scans: cleanupScans } : {}),
+    }),
+  });
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+}
+
+export async function previewNetworkIngestScanRemoval(
+  scanRef: string,
+): Promise<IngestScanRemovalPreview> {
+  return fetchJSON<IngestScanRemovalPreview>(
+    `${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}/removal-preview`,
+    {
+      method: 'POST',
+      headers: { [SETUP_REQUEST_HEADER]: '1' },
+    },
+  );
+}
+
+export async function removeNetworkIngestScan(
+  scanRef: string,
+  removalToken: string,
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
+    method: 'DELETE',
+    headers: {
+      [SETUP_REQUEST_HEADER]: '1',
+      'If-Match': `"${removalToken}"`,
+    },
+  });
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+}
+
 export interface ImportUploadOptions {
-  file: File;
+  files: File[];
   caseName: string;
   logTimezone: string;
   onProgress?: (loaded: number, total: number) => void;
 }
 
 export function createImport({
-  file,
+  files,
   caseName,
   logTimezone,
   onProgress,
 }: ImportUploadOptions): Promise<ImportJob> {
   return new Promise((resolve, reject) => {
+    if (files.length === 0) {
+      reject(new Error('Choose at least one THOR log file.'));
+      return;
+    }
+
+    const evidenceBytes = files.reduce((total, file) => total + file.size, 0);
     const request = new XMLHttpRequest();
     request.open('POST', `${API_BASE}/imports`);
     request.setRequestHeader(SETUP_REQUEST_HEADER, '1');
     request.responseType = 'json';
 
     request.upload.addEventListener('progress', (event) => {
-      onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
+      onProgress?.(event.loaded, event.lengthComputable ? event.total : evidenceBytes);
     });
     request.addEventListener('load', () => {
       if (request.status >= 200 && request.status < 300) {
@@ -105,16 +169,16 @@ export function createImport({
       reject(new Error(`API error: ${detail}`));
     });
     request.addEventListener('error', () => {
-      reject(new Error('The upload could not reach the TorLens server.'));
+      reject(new Error('The upload could not reach the THOR Lens server.'));
     });
     request.addEventListener('abort', () => {
       reject(new DOMException('The upload was cancelled.', 'AbortError'));
     });
 
     const form = new FormData();
-    form.append('file', file, file.name);
     form.append('case_name', caseName);
     form.append('log_timezone', logTimezone);
+    files.forEach((file) => form.append('file', file, file.name));
     request.send(form);
   });
 }
@@ -172,8 +236,8 @@ export async function removeCase(
 }
 
 // Metadata
-export async function getMeta(): Promise<CaseMeta> {
-  return fetchJSON<CaseMeta>(`${API_BASE}/meta`);
+export async function getMeta(signal?: AbortSignal): Promise<CaseMeta> {
+  return fetchJSON<CaseMeta>(`${API_BASE}/meta`, { cache: 'no-store', signal });
 }
 
 // UI Config
@@ -189,60 +253,7 @@ export async function saveConfig(config: UIConfig): Promise<void> {
   });
 }
 
-// Time buckets for histogram (count mode)
-export async function getBucketsByType(
-  from?: string,
-  to?: string,
-  bucket: string = 'day',
-  minDate?: string,
-  signal?: AbortSignal,
-): Promise<TimeBucket[]> {
-  const params = new URLSearchParams({ bucket });
-  if (from) params.set('from', from);
-  if (to) params.set('to', to);
-  if (minDate) params.set('min_date', minDate);
-  return fetchJSON<TimeBucket[]>(`${API_BASE}/buckets-by-type?${params}`, { signal });
-}
-
-// Score buckets for histogram (score mode)
-export async function getBucketsByScore(
-  from?: string,
-  to?: string,
-  bucket: string = 'day',
-  minDate?: string,
-  signal?: AbortSignal,
-): Promise<ScoreBucket[]> {
-  const params = new URLSearchParams({ bucket });
-  if (from) params.set('from', from);
-  if (to) params.set('to', to);
-  if (minDate) params.set('min_date', minDate);
-  return fetchJSON<ScoreBucket[]>(`${API_BASE}/buckets-by-score?${params}`, { signal });
-}
-
-// Filtered counts (for sidebar)
-export async function getFilteredCounts(
-	filter: EventsFilter,
-	signal?: AbortSignal,
-): Promise<FilteredCounts> {
-	const params = new URLSearchParams();
-	if (filter.from) params.set('from', filter.from);
-	if (filter.to) params.set('to', filter.to);
-	if (filter.minDate) params.set('min_date', filter.minDate);
-	if (filter.maxDate) params.set('max_date', filter.maxDate);
-	if (filter.includeUntimed) params.set('include_untimed', 'true');
-	if (filter.bookmarkedBy?.length) params.set('bookmarked_by', filter.bookmarkedBy.join(','));
-	if (filter.taggedBy?.length) params.set('tagged_by', filter.taggedBy.join(','));
-	if (filter.commentedBy?.length) params.set('commented_by', filter.commentedBy.join(','));
-	if (filter.timeKinds?.length) params.set('time_kinds', filter.timeKinds.join(','));
-	if (filter.timeKinds?.length && filter.timeKindMode) {
-		params.set('time_kind_mode', filter.timeKindMode);
-	}
-	return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`, { signal });
-}
-
-// Events list
-export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Promise<EventsResponse> {
-  const params = new URLSearchParams();
+function appendEventsFilterParams(params: URLSearchParams, filter: EventsFilter): void {
   if (filter.from) params.set('from', filter.from);
   if (filter.to) params.set('to', filter.to);
   if (filter.minDate) params.set('min_date', filter.minDate);
@@ -254,9 +265,17 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   } else if (filter.objectType) {
     params.set('object_type', filter.objectType);
   }
-  if (filter.timeKinds?.length) params.set('time_kinds', filter.timeKinds.join(','));
-  if (filter.timeKinds?.length && filter.timeKindMode) {
-    params.set('time_kind_mode', filter.timeKindMode);
+  if (filter.timeKinds?.length) {
+    params.set('time_kinds', filter.timeKinds.join(','));
+    params.set('time_kind_mode', filter.timeKindMode || 'include');
+  }
+  if (filter.timeBases?.length) {
+    params.set('time_bases', filter.timeBases.join(','));
+    params.set('time_basis_mode', filter.timeBasisMode || 'include');
+  }
+  if (filter.recordKinds?.length) params.set('record_kinds', filter.recordKinds.join(','));
+  if (filter.detectionBearing !== undefined) {
+    params.set('detection_bearing', String(filter.detectionBearing));
   }
   if (filter.search) params.set('q', filter.search);
   if (filter.tags?.length) {
@@ -269,6 +288,53 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   if (filter.minScore && filter.minScore > 0) params.set('min_score', String(filter.minScore));
   if (filter.hostname) params.set('hostname', filter.hostname);
   if (filter.hostnames?.length) params.set('hostnames', filter.hostnames.join(','));
+  if (filter.scanStates?.length) params.set('scan_states', filter.scanStates.join(','));
+}
+
+// Time buckets for histogram (count mode)
+export async function getBucketsByType(
+  filter: EventsFilter,
+  bucket: string = 'day',
+  minDate?: string,
+  signal?: AbortSignal,
+): Promise<TimeBucket[]> {
+  const params = new URLSearchParams({ bucket });
+  appendEventsFilterParams(params, filter);
+  if (minDate) params.set('min_date', minDate);
+  return fetchJSON<TimeBucket[]>(`${API_BASE}/buckets-by-type?${params}`, { signal });
+}
+
+// Score buckets for histogram (score mode)
+export async function getBucketsByScore(
+  filter: EventsFilter,
+  bucket: string = 'day',
+  minDate?: string,
+  signal?: AbortSignal,
+): Promise<ScoreBucket[]> {
+  const params = new URLSearchParams({ bucket });
+  appendEventsFilterParams(params, filter);
+  if (minDate) params.set('min_date', minDate);
+  return fetchJSON<ScoreBucket[]>(`${API_BASE}/buckets-by-score?${params}`, { signal });
+}
+
+export async function getHostnameCounts(signal?: AbortSignal): Promise<Record<string, number>> {
+  return fetchJSON<Record<string, number>>(`${API_BASE}/hostname-counts`, { signal });
+}
+
+// Filtered counts (for sidebar)
+export async function getFilteredCounts(
+	filter: EventsFilter,
+	signal?: AbortSignal,
+): Promise<FilteredCounts> {
+  const params = new URLSearchParams();
+  appendEventsFilterParams(params, filter);
+  return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`, { signal });
+}
+
+// Events list
+export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Promise<EventsResponse> {
+  const params = new URLSearchParams();
+  appendEventsFilterParams(params, filter);
   if (filter.selectedEventId) params.set('selected_event_id', filter.selectedEventId);
   if (filter.selectedEventTs) params.set('selected_event_ts', filter.selectedEventTs);
   if (filter.sortBy) params.set('sort_by', filter.sortBy);
@@ -280,7 +346,7 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`, { signal });
 }
 
-// Chronological case narrative (annotated events only)
+// Chronological case narrative, classified into assessment-aware lanes.
 export async function getCaseEvents(
   filter: CaseEventsFilter,
   signal?: AbortSignal,
@@ -288,7 +354,7 @@ export async function getCaseEvents(
   const params = new URLSearchParams();
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
-  if (filter.disposition) params.set('disposition', filter.disposition);
+  params.set('lane', filter.lane);
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
@@ -299,7 +365,7 @@ export function getCaseExportURL(
   format: 'csv' | 'html',
   filter: CaseEventsFilter,
 ): string {
-  const params = new URLSearchParams({ format, disposition: 'active' });
+  const params = new URLSearchParams({ format, lane: filter.lane });
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);

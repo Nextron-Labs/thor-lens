@@ -20,7 +20,7 @@ func (h *Handler) registerAnnotationBundleTools() {
 		mcp.WithString("bookmark_label", mcp.Description("Optional bookmark label")),
 	}
 	options = append(options, annotationProvenanceToolOptions()...)
-	h.server.AddTool(mcp.NewTool("apply_agent_annotation_bundle", options...), h.handleApplyAgentAnnotationBundle)
+	h.addTool(mcp.NewTool("apply_agent_annotation_bundle", options...), h.handleApplyAgentAnnotationBundle)
 }
 
 func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {

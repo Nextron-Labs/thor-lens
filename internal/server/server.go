@@ -1,14 +1,22 @@
 package server
 
 import (
+	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/importer"
+	"github.com/NextronSystems/thor-lens/internal/ingest"
 	"github.com/NextronSystems/thor-lens/internal/mcp"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
@@ -19,17 +27,195 @@ var staticFS embed.FS
 
 // Config holds server configuration
 type Config struct {
-	CaseDir     string
-	CasesDir    string // Root used by the no-case launcher for imports and saved cases (default: ./cases)
-	Port        int
-	WebDir      string // Optional: path to built frontend assets for development
-	MCPStdio    bool   // Enable MCP over stdio
-	MCPPort     int    // MCP SSE port (-1=default same as HTTP, 0=disabled, N=specific port)
-	ScenarioDir string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
+	CaseDir             string
+	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: ./cases)
+	Port                int
+	MCPStdio            bool   // Enable MCP over stdio
+	MCPPort             int    // MCP HTTP port (-1=default same as web UI, 0=disabled, N=separate loopback port)
+	ScenarioDir         string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
+	IngestListen        string
+	IngestSenderAddress string
+	IngestCase          string
+	// IngestCaseAutomatic is set only when ApplyReceiverDefaults allocates the
+	// case name for the receiver shorthand.
+	IngestCaseAutomatic  bool
+	IngestTLSCert        string
+	IngestTLSKey         string
+	IngestAllowCIDRs     []string
+	IngestLogTimezone    string
+	IngestMaxConnections int
+}
+
+const (
+	// DefaultIngestLogTimezone keeps live receiver imports deterministic across
+	// machines. File imports retain their existing Local default.
+	DefaultIngestLogTimezone = "UTC"
+	defaultIngestCasePrefix  = "live-thor-network-"
+)
+
+// ApplyReceiverDefaults fills the receiver shorthand defaults. A receiver with
+// no explicit source CIDRs accepts every source that can reach its listening
+// socket. Operators can turn that open default into an allowlist by supplying
+// one or more --ingest-allow-cidr values.
+func ApplyReceiverDefaults(cfg Config) (Config, error) {
+	return applyReceiverDefaults(cfg, time.Now())
+}
+
+func applyReceiverDefaults(cfg Config, now time.Time) (Config, error) {
+	listen := strings.TrimSpace(cfg.IngestListen)
+	if listen == "" {
+		return cfg, nil
+	}
+	var err error
+	cfg, err = resolveReceiverCaseDefault(cfg, now)
+	if err != nil {
+		return cfg, err
+	}
+	if strings.TrimSpace(cfg.IngestLogTimezone) == "" {
+		cfg.IngestLogTimezone = DefaultIngestLogTimezone
+	}
+
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		// Preserve the existing validation error for malformed listen addresses.
+		return cfg, nil
+	}
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	if isLoopbackListenHost(host) || len(cfg.IngestAllowCIDRs) > 0 {
+		return cfg, nil
+	}
+	cfg.IngestAllowCIDRs = defaultReceiverAllowCIDRs(host)
+	return cfg, nil
+}
+
+func defaultReceiverAllowCIDRs(host string) []string {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		// Hostnames may resolve to either family.
+		return []string{"0.0.0.0/0", "::/0"}
+	}
+	if ip.To4() != nil {
+		if strings.Contains(host, ":") {
+			// Keep an IPv4-mapped IPv6 listener compatible with either remote
+			// address representation returned by the platform.
+			return []string{"0.0.0.0/0", "::/0"}
+		}
+		return []string{"0.0.0.0/0"}
+	}
+	if ip.IsUnspecified() {
+		// An IPv6 wildcard socket may be dual-stack depending on the platform.
+		return []string{"0.0.0.0/0", "::/0"}
+	}
+	return []string{"::/0"}
+}
+
+// ValidateConfig validates combinations that affect the server topology. File
+// existence for an explicitly opened case remains a CLI concern. An empty
+// source-CIDR list is valid at this layer: ApplyReceiverDefaults resolves it to
+// the universal prefixes before the lower-level receiver is opened.
+func ValidateConfig(cfg Config) error {
+	if cfg.MCPPort < -1 || cfg.MCPPort > 65535 {
+		return fmt.Errorf("--mcp-port must be -1, 0, or a port between 1 and 65535")
+	}
+	if err := importer.ValidateLogTimezone(cfg.IngestLogTimezone); err != nil {
+		return fmt.Errorf("invalid --ingest-log-timezone: %w", err)
+	}
+	listen := strings.TrimSpace(cfg.IngestListen)
+	if listen == "" {
+		if strings.TrimSpace(cfg.IngestSenderAddress) != "" || strings.TrimSpace(cfg.IngestCase) != "" || strings.TrimSpace(cfg.IngestTLSCert) != "" ||
+			strings.TrimSpace(cfg.IngestTLSKey) != "" || len(cfg.IngestAllowCIDRs) > 0 {
+			return fmt.Errorf("--ingest-listen is required when network ingestion options are used")
+		}
+		return nil
+	}
+	if cfg.MCPStdio {
+		return fmt.Errorf("--ingest-listen cannot be used with --mcp-stdio")
+	}
+	if err := validateCaseName(cfg.IngestCase); err != nil {
+		return fmt.Errorf("invalid --ingest-case: %w", err)
+	}
+	hasCert := cfg.IngestTLSCert != ""
+	hasKey := cfg.IngestTLSKey != ""
+	if hasCert != hasKey {
+		return fmt.Errorf("--ingest-tls-cert and --ingest-tls-key must be provided together")
+	}
+	if cfg.IngestMaxConnections < 1 || cfg.IngestMaxConnections > 65536 {
+		return fmt.Errorf("--ingest-max-connections must be between 1 and 65536")
+	}
+	_, portText, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("invalid --ingest-listen address %q: %w", listen, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("invalid --ingest-listen port %q", portText)
+	}
+	senderAddress := strings.TrimSpace(cfg.IngestSenderAddress)
+	if senderAddress != "" {
+		senderHost, senderPortText, senderErr := net.SplitHostPort(senderAddress)
+		if senderErr != nil {
+			return fmt.Errorf("invalid --ingest-sender-address %q: %w", senderAddress, senderErr)
+		}
+		senderHost = strings.TrimSpace(strings.Trim(senderHost, "[]"))
+		if senderHost == "" {
+			return fmt.Errorf("invalid --ingest-sender-address %q: host is required", senderAddress)
+		}
+		senderPort, senderPortErr := strconv.Atoi(senderPortText)
+		if senderPortErr != nil || senderPort < 1 || senderPort > 65535 {
+			return fmt.Errorf("invalid --ingest-sender-address port %q", senderPortText)
+		}
+		if senderIP := net.ParseIP(senderHost); senderIP != nil && senderIP.IsUnspecified() {
+			return fmt.Errorf("invalid --ingest-sender-address %q: wildcard hosts are not reachable sender targets", senderAddress)
+		}
+	}
+	for _, allowed := range cfg.IngestAllowCIDRs {
+		if _, _, err := net.ParseCIDR(strings.TrimSpace(allowed)); err != nil {
+			return fmt.Errorf("invalid --ingest-allow-cidr %q", allowed)
+		}
+	}
+	return nil
+}
+
+func isLoopbackListenHost(host string) bool {
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func configuredMCPPort(cfg Config) (int, bool) {
+	if cfg.MCPPort == 0 {
+		return 0, false
+	}
+	if cfg.MCPPort > 0 {
+		return cfg.MCPPort, true
+	}
+	return cfg.Port, true
+}
+
+func mcpServedOnWebPort(cfg Config) bool {
+	port, enabled := configuredMCPPort(cfg)
+	return enabled && port == cfg.Port
 }
 
 // Run starts the HTTP server
 func Run(cfg Config) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return run(ctx, cfg)
+}
+
+func run(ctx context.Context, cfg Config) error {
+	var err error
+	cfg, err = ApplyReceiverDefaults(cfg)
+	if err != nil {
+		return err
+	}
+	if err := ValidateConfig(cfg); err != nil {
+		return err
+	}
 	// Stdio has no browser in which a case can be selected or imported, so it
 	// intentionally keeps the historical requirement for an explicit case.
 	if cfg.MCPStdio {
@@ -58,6 +244,34 @@ func Run(cfg Config) error {
 		return err
 	}
 	defer host.Close()
+	if strings.TrimSpace(cfg.IngestListen) != "" {
+		receiver, err := ingest.Open(ingest.Config{
+			ListenAddress:     cfg.IngestListen,
+			CasesDir:          host.casesDir,
+			CaseName:          cfg.IngestCase,
+			CaseNameAutomatic: cfg.IngestCaseAutomatic,
+			TLSCertFile:       cfg.IngestTLSCert,
+			TLSKeyFile:        cfg.IngestTLSKey,
+			AllowedCIDRs:      append([]string(nil), cfg.IngestAllowCIDRs...),
+			MaxConnections:    cfg.IngestMaxConnections,
+			Finalize:          host.finalizeReceivedCase,
+		})
+		if err != nil {
+			return fmt.Errorf("initialize network ingestion receiver: %w", err)
+		}
+		transport := "tcp"
+		if strings.TrimSpace(cfg.IngestTLSCert) != "" {
+			transport = "tls"
+		}
+		service, serviceErr := newIngestionService(
+			host, receiver, cfg.IngestCase, cfg.IngestListen, cfg.IngestSenderAddress, transport,
+		)
+		if serviceErr != nil {
+			_ = receiver.Close()
+			return serviceErr
+		}
+		host.ingestion = service
+	}
 
 	if strings.TrimSpace(cfg.CaseDir) != "" {
 		if err := host.activateCase(cfg.CaseDir); err != nil {
@@ -68,33 +282,143 @@ func Run(cfg Config) error {
 	mux := http.NewServeMux()
 	host.registerRoutes(mux)
 
-	// Start server
+	// The browser/API listener deliberately remains loopback-only even when the
+	// independent Syslog receiver is exposed on an allowed network interface.
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
 	log.Info().Str("addr", addr).Msg("Server listening")
 
-	server := &http.Server{
+	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
 	}
-	return server.ListenAndServe()
+
+	mcpHTTPServer := newSeparateMCPHTTPServer(cfg, host)
+	if mcpHTTPServer != nil {
+		log.Info().Str("addr", mcpHTTPServer.Addr).Msg("MCP server listening")
+	}
+	return superviseServers(ctx, httpServer, host.ingestion, mcpHTTPServer)
 }
 
-// getStaticHandler returns a handler for static files. An explicit directory
-// can override the UI during development; release binaries use the React build
-// embedded from internal/server/static.
-func getStaticHandler(webDir string) (http.Handler, error) {
-	// Check for explicit web directory
-	if webDir != "" {
-		if info, err := os.Stat(webDir); err == nil && info.IsDir() {
-			log.Info().Str("dir", webDir).Msg("Serving frontend from local directory")
-			return spaHandler(http.Dir(webDir)), nil
+func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
+	mcpPort, enabled := configuredMCPPort(cfg)
+	if !enabled || mcpPort == cfg.Port {
+		return nil
+	}
+	mux := http.NewServeMux()
+	host.registerMCPRoutes(mux)
+	return &http.Server{
+		Addr:              fmt.Sprintf("127.0.0.1:%d", mcpPort),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
+	}
+}
+
+type supervisedServerResult struct {
+	name string
+	err  error
+}
+
+func superviseServers(ctx context.Context, httpServer *http.Server, ingestion *ingestionService, optionalMCPServer ...*http.Server) error {
+	serviceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if ingestion != nil {
+		ingestion.startProjection(serviceCtx)
+	}
+
+	webResults := make(chan supervisedServerResult, 1)
+	go func() {
+		webResults <- supervisedServerResult{name: "web", err: httpServer.ListenAndServe()}
+	}()
+
+	var mcpHTTPServer *http.Server
+	if len(optionalMCPServer) > 0 {
+		mcpHTTPServer = optionalMCPServer[0]
+	}
+	var mcpResults <-chan supervisedServerResult
+	if mcpHTTPServer != nil {
+		results := make(chan supervisedServerResult, 1)
+		mcpResults = results
+		go func() {
+			results <- supervisedServerResult{name: "MCP", err: mcpHTTPServer.ListenAndServe()}
+		}()
+	}
+
+	// A recovered published or failed-finalization session intentionally has no
+	// listener. Keep exposing its snapshot and finalize action through the local
+	// UI without treating the lack of an accept loop as a server failure.
+	var ingestionResults <-chan supervisedServerResult
+	if ingestion != nil && ingestion.state().Accepting {
+		results := make(chan supervisedServerResult, 1)
+		ingestionResults = results
+		go func() {
+			results <- supervisedServerResult{name: "ingestion", err: ingestion.receiver.Serve(serviceCtx)}
+		}()
+	}
+
+	var primary *supervisedServerResult
+	for primary == nil {
+		select {
+		case <-ctx.Done():
+			primary = &supervisedServerResult{name: "context", err: ctx.Err()}
+		case result := <-webResults:
+			primary = &result
+		case result := <-mcpResults:
+			primary = &result
+		case result := <-ingestionResults:
+			// Finalize closes receiver admission before running the importer. A
+			// clean stop (or the equivalent lifecycle sentinel) is therefore
+			// expected once the lifecycle is no longer open and must not tear
+			// down the browser/API server that is serving the finalize request.
+			ingestionResults = nil
+			snapshot := ingestion.receiver.Snapshot()
+			expectedStop := result.err == nil || errors.Is(result.err, ingest.ErrClosed) ||
+				errors.Is(result.err, ingest.ErrAlreadyFinalized) || errors.Is(result.err, ingest.ErrFinalizing)
+			if expectedStop && (ctx.Err() != nil || snapshot.Lifecycle != ingest.LifecycleOpen) {
+				continue
+			}
+			primary = &result
 		}
 	}
 
-	// Fall back to embedded static files
+	cancel()
+	if ingestion != nil {
+		if err := ingestion.Close(); err != nil && !errors.Is(err, ingest.ErrClosed) {
+			log.Warn().Err(err).Msg("Network ingestion receiver did not close cleanly")
+		}
+	}
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownErr := httpServer.Shutdown(shutdownCtx)
+	var mcpShutdownErr error
+	if mcpHTTPServer != nil {
+		mcpShutdownErr = mcpHTTPServer.Shutdown(shutdownCtx)
+	}
+	shutdownCancel()
+
+	if primary.name == "context" {
+		if shutdownErr != nil {
+			return fmt.Errorf("shut down web server: %w", shutdownErr)
+		}
+		if mcpShutdownErr != nil {
+			return fmt.Errorf("shut down MCP server: %w", mcpShutdownErr)
+		}
+		return nil
+	}
+	if (primary.name == "web" || primary.name == "MCP") && errors.Is(primary.err, http.ErrServerClosed) {
+		primary.err = nil
+	}
+	if primary.err == nil {
+		return fmt.Errorf("%s service stopped unexpectedly", primary.name)
+	}
+	return fmt.Errorf("%s service failed: %w", primary.name, primary.err)
+}
+
+// getStaticHandler returns the React build embedded in the release binary.
+func getStaticHandler() (http.Handler, error) {
 	staticContent, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		return nil, err

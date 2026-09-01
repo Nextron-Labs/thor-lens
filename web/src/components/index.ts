@@ -10,4 +10,4 @@ export { AgentManagementPage } from './AgentManagementPage';
 export { AgentRunCard } from './AgentRunCard';
 export { AgentConfigModal } from './AgentConfigModal';
 export { AgentTaskModal } from './AgentTaskModal';
-
+export { ConnectAIPanel } from './ConnectAIPanel';
