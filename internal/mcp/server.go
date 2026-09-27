@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/NextronSystems/thor-lens/internal/version"
@@ -31,25 +35,57 @@ When creating annotations, preserve human-versus-AI attribution and the availabl
 
 // Handler holds the MCP server and storage references
 type Handler struct {
-	server        *server.MCPServer
-	query         *storage.DuckDBEngine
-	annotations   *storage.AnnotationsStore
-	caseDir       string
-	toolCount     int
-	resourceCount int
+	server           *server.MCPServer
+	query            *storage.DuckDBEngine
+	annotations      *storage.AnnotationsStore
+	caseDir          string
+	caseActivationID string
+	toolCount        int
+	resourceCount    int
+
+	lifecycleMu        sync.Mutex
+	lifecycleCtx       context.Context
+	cancelLifecycle    context.CancelFunc
+	activeRequests     sync.WaitGroup
+	activeRequestCount atomic.Int64
+	closing            bool
+	beginCloseOnce     sync.Once
+	closeOnce          sync.Once
 }
 
 // NewHandler creates a new MCP handler with access to the storage layers
 func NewHandler(query *storage.DuckDBEngine, annotations *storage.AnnotationsStore, caseDir string) (*Handler, error) {
+	caseActivationID, err := mcpprotocol.NewCaseActivationID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create MCP case activation ID: %w", err)
+	}
+	return NewHandlerWithCaseActivationID(query, annotations, caseDir, caseActivationID)
+}
+
+// NewHandlerWithCaseActivationID creates an MCP handler bound to the service
+// runtime identity already exposed by the setup API.
+func NewHandlerWithCaseActivationID(
+	query *storage.DuckDBEngine,
+	annotations *storage.AnnotationsStore,
+	caseDir string,
+	caseActivationID string,
+) (*Handler, error) {
 	_, err := timeline.LoadCaseMeta(caseDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load case metadata: %w", err)
 	}
+	if strings.TrimSpace(caseActivationID) == "" {
+		return nil, fmt.Errorf("case activation ID is required")
+	}
+	lifecycleCtx, cancelLifecycle := context.WithCancel(context.Background())
 
 	h := &Handler{
-		query:       query,
-		annotations: annotations,
-		caseDir:     caseDir,
+		query:            query,
+		annotations:      annotations,
+		caseDir:          caseDir,
+		caseActivationID: caseActivationID,
+		lifecycleCtx:     lifecycleCtx,
+		cancelLifecycle:  cancelLifecycle,
 	}
 
 	// Create MCP server
@@ -59,6 +95,8 @@ func NewHandler(query *storage.DuckDBEngine, annotations *storage.AnnotationsSto
 		server.WithToolCapabilities(true),
 		server.WithResourceCapabilities(true, false),
 		server.WithInstructions(serverInstructions),
+		server.WithToolHandlerMiddleware(h.withToolLifecycle),
+		server.WithResourceHandlerMiddleware(h.withResourceLifecycle),
 	)
 
 	// Register all tools and resources
@@ -175,6 +213,7 @@ func RunStdio(query *storage.DuckDBEngine, annotations *storage.AnnotationsStore
 	if err != nil {
 		return err
 	}
+	defer handler.Close()
 
 	fmt.Fprintln(os.Stderr, "THOR Lens MCP server running on stdio...")
 	return handler.ServeStdio()

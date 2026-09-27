@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -158,45 +159,80 @@ func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.Pop
 	return result
 }
 
-// addTool pins every tool invocation, rather than every individual SQL
-// statement, to one evidence/metadata generation.
+// addTool rejects calls pinned to another case activation, then pins each
+// accepted invocation (rather than each SQL statement) to one data generation.
 func (h *Handler) addTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
 	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		expectedActivationID, err := requestedMCPCaseActivationID(request)
+		if err != nil {
+			return h.withMCPResultMetadata(toolError(err.Error()), h.query.CurrentQueryGeneration()), nil
+		}
+		if expectedActivationID != "" && expectedActivationID != h.caseActivationID {
+			return h.withMCPResultMetadata(toolError("active case changed; reconnect before retrying"), h.query.CurrentQueryGeneration()), nil
+		}
+
 		expected, err := requestedMCPDataVersion(request)
 		if err != nil {
-			return toolError(err.Error()), nil
+			return h.withMCPResultMetadata(toolError(err.Error()), h.query.CurrentQueryGeneration()), nil
 		}
 		lease, err := h.query.AcquireQueryGeneration(expected)
 		if err != nil {
 			if errors.Is(err, storage.ErrQueryGenerationChanged) {
-				return toolError("case data changed; refresh and retry", map[string]interface{}{
+				return h.withMCPResultMetadata(toolError("case data changed; refresh and retry", map[string]interface{}{
 					mcpDataVersionField: h.query.CurrentQueryGeneration(),
-				}), nil
+				}), h.query.CurrentQueryGeneration()), nil
 			}
-			return toolError("case data is unavailable"), nil
+			return h.withMCPResultMetadata(toolError("case data is unavailable"), h.query.CurrentQueryGeneration()), nil
 		}
 		defer lease.Release()
 
 		meta, err := timeline.LoadCaseMeta(h.caseDir)
 		if err != nil {
-			return toolError("case metadata is unavailable"), nil
+			return h.withMCPResultMetadata(toolError("case metadata is unavailable"), lease.Generation()), nil
 		}
 		snapshot := &mcpQuerySnapshot{
 			meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion), generation: lease.Generation(), lease: lease,
 		}
 		result, err := handler(context.WithValue(ctx, mcpSnapshotContextKey{}, snapshot), request)
-		if result != nil {
-			if result.Meta == nil {
-				result.Meta = &mcpgo.Meta{}
-			}
-			if result.Meta.AdditionalFields == nil {
-				result.Meta.AdditionalFields = make(map[string]any)
-			}
-			result.Meta.AdditionalFields[mcpDataVersionField] = snapshot.generation
-		}
-		return result, err
+		return h.withMCPResultMetadata(result, snapshot.generation), err
 	})
 	h.toolCount++
+}
+
+func (h *Handler) withMCPResultMetadata(result *mcpgo.CallToolResult, generation uint64) *mcpgo.CallToolResult {
+	if result == nil {
+		return nil
+	}
+	if result.Meta == nil {
+		result.Meta = &mcpgo.Meta{}
+	}
+	if result.Meta.AdditionalFields == nil {
+		result.Meta.AdditionalFields = make(map[string]any)
+	}
+	result.Meta.AdditionalFields[mcpDataVersionField] = generation
+	result.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField] = h.caseActivationID
+	return result
+}
+
+func requestedMCPCaseActivationID(request mcpgo.CallToolRequest) (string, error) {
+	headerValue := strings.TrimSpace(request.Header.Get(mcpprotocol.CaseActivationIDHeader))
+	metaValue := ""
+	if request.Params.Meta != nil && request.Params.Meta.AdditionalFields != nil {
+		if raw, present := request.Params.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField]; present {
+			value, ok := raw.(string)
+			if !ok || strings.TrimSpace(value) == "" {
+				return "", fmt.Errorf("%s must be a non-empty string", mcpprotocol.CaseActivationIDMetaField)
+			}
+			metaValue = strings.TrimSpace(value)
+		}
+	}
+	if headerValue != "" && metaValue != "" && headerValue != metaValue {
+		return "", fmt.Errorf("conflicting MCP case activation IDs")
+	}
+	if headerValue != "" {
+		return headerValue, nil
+	}
+	return metaValue, nil
 }
 
 func requestedMCPDataVersion(request mcpgo.CallToolRequest) (uint64, error) {

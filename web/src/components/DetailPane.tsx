@@ -48,6 +48,7 @@ import {
   SubjectDetails,
 } from './StructuredEventData';
 import { extractParentPath } from '../hooks/useKeyboard';
+import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 
 interface DetailPaneProps {
@@ -270,6 +271,31 @@ function getDetailContent(event: EventDetail, tab: string): string {
       return prettifyJSON(event.raw_reasons);
     case 'refs':
       return prettifyJSON(event.raw_references);
+    case 'assessments':
+      return (event.ai_assessments || []).map((assessment) => {
+        const confidence = assessment.confidence <= 1
+          ? assessment.confidence * 100
+          : assessment.confidence;
+        const assessedAt = assessment.assessed_at
+          || assessment.updated_at
+          || assessment.created_at;
+        return [
+          `Verdict: ${assessment.verdict}`,
+          `Confidence: ${Math.round(Math.max(0, Math.min(100, confidence)))}%`,
+          `Summary: ${assessment.summary}`,
+          assessment.scenario_id ? `Scenario: ${assessment.scenario_id}` : '',
+          assessment.scenario_version ? `Scenario version: ${assessment.scenario_version}` : '',
+          assessment.run_id ? `Run: ${assessment.run_id}` : '',
+          assessment.provider ? `Provider: ${assessment.provider}` : '',
+          assessment.model ? `Model: ${assessment.model}` : '',
+          assessment.worker_version ? `Worker version: ${assessment.worker_version}` : '',
+          assessment.schema_version ? `Schema version: ${assessment.schema_version}` : '',
+          assessedAt ? `Assessed at: ${formatUtcDateTime(assessedAt)}` : '',
+          assessment.evidence_event_ids?.length
+            ? `Evidence event IDs: ${assessment.evidence_event_ids.join(', ')}`
+            : '',
+        ].filter(Boolean).join('\n');
+      }).join('\n\n');
     default:
       return '';
   }
@@ -301,7 +327,12 @@ export function DetailPane({
   const eventKey = event?.event_id || '';
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
   const referencesAvailable = hasReferences(event?.raw_references);
-  const visibleActiveTab = activeTab === 'refs' && !referencesAvailable ? 'overview' : activeTab;
+  const assessments = event?.ai_assessments || [];
+  const assessmentsAvailable = assessments.length > 0;
+  const visibleActiveTab = (
+    (activeTab === 'refs' && !referencesAvailable)
+    || (activeTab === 'assessments' && !assessmentsAvailable)
+  ) ? 'overview' : activeTab;
 
   const handleActiveTabChange = useCallback((value: string | null) => {
     if (!eventKey) return;
@@ -561,6 +592,24 @@ export function DetailPane({
         <Group justify="space-between" gap={0} pr={4} wrap="nowrap">
           <Tabs.List>
             <Tabs.Tab value="overview">Overview</Tabs.Tab>
+            {assessmentsAvailable ? (
+              <Tabs.Tab
+                value="assessments"
+                leftSection={<IconRobot size={12} />}
+                rightSection={(
+                  <Badge
+                    size="xs"
+                    variant="filled"
+                    color="forensicBlue"
+                    style={{ minWidth: 18, height: 18, padding: 0 }}
+                  >
+                    {assessments.length}
+                  </Badge>
+                )}
+              >
+                Assessments
+              </Tabs.Tab>
+            ) : null}
             <Tabs.Tab 
               value="comments"
               leftSection={<IconMessageCircle size={12} />}
@@ -620,9 +669,46 @@ export function DetailPane({
           </ScrollArea>
         </Tabs.Panel>
 
+        {assessmentsAvailable ? (
+          <Tabs.Panel value="assessments">
+            <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+              <AIAssessmentCards
+                assessments={assessments}
+                currentEventId={event.event_id}
+                onSelectEvent={onSelectRelatedEvent}
+              />
+            </ScrollArea>
+          </Tabs.Panel>
+        ) : null}
+
         <Tabs.Panel value="comments">
           <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
             <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
+              {assessmentsAvailable ? (
+                <Alert
+                  color="forensicBlue"
+                  variant="light"
+                  icon={<IconRobot size={16} />}
+                  mb="sm"
+                  role="note"
+                >
+                  <Group justify="space-between" align="center" gap="xs" wrap="wrap">
+                    <Text size="xs">
+                      Comments are free-form notes. This event also has{' '}
+                      {assessments.length} structured AI assessment
+                      {assessments.length === 1 ? '' : 's'}.
+                    </Text>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="forensicBlue"
+                      onClick={() => handleActiveTabChange('assessments')}
+                    >
+                      View Assessments
+                    </Button>
+                  </Group>
+                </Alert>
+              ) : null}
               {event.comments && event.comments.length > 0 ? (
                 <Stack gap="md">
                   {event.comments.map((comment) => {
@@ -759,7 +845,7 @@ export function DetailPane({
                 >
                   <IconMessageCircle size={48} style={{ marginBottom: 16, opacity: 0.3 }} />
                   <Text size="sm" c="dimmed">
-                    No comments yet
+                    No free-form comments yet
                   </Text>
                 </Box>
               )}

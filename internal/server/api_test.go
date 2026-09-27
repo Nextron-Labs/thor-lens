@@ -739,6 +739,61 @@ func TestAnnotationWritesValidateBodyAndEvent(t *testing.T) {
 	}
 }
 
+func TestHandleEventDetailKeepsEffectiveAIAssessmentsAndCommentsSeparate(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 1})
+	if err != nil || len(result.Events) != 1 {
+		t.Fatalf("get fixture event: result=%#v err=%v", result, err)
+	}
+	eventID := result.Events[0].EventID
+	for _, assessment := range []storage.AIAssessment{
+		{
+			EventID: eventID, RunID: "run-benign", ScenarioID: "scenario-benign",
+			Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.9,
+			Summary: "Known Windows system process.", EvidenceEventIDs: []string{eventID},
+		},
+		{
+			EventID: eventID, RunID: "run-suspicious", ScenarioID: "scenario-suspicious",
+			Verdict: storage.AIAssessmentVerdictSuspicious, Confidence: 0.6,
+			Summary: "Low-confidence heuristic concern.", EvidenceEventIDs: []string{eventID},
+		},
+	} {
+		if _, err := handler.annotations.UpsertAIAssessment(assessment); err != nil {
+			t.Fatalf("UpsertAIAssessment() error = %v", err)
+		}
+	}
+	if err := handler.annotations.AddCommentWithCategory(
+		eventID,
+		"One supporting narrative for the malicious assessment.",
+		storage.AnnotationCategoryAgent,
+	); err != nil {
+		t.Fatalf("AddCommentWithCategory() error = %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/event/"+eventID, nil)
+	request.SetPathValue("id", eventID)
+	response := httptest.NewRecorder()
+	handler.HandleEventDetail(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	var detail storage.EventRow
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode event detail: %v", err)
+	}
+	if len(detail.AIAssessments) != 2 {
+		t.Fatalf("ai_assessments = %#v, want two effective assessments", detail.AIAssessments)
+	}
+	if len(detail.Comments) != 1 || detail.Comments[0].Category != storage.AnnotationCategoryAgent {
+		t.Fatalf("comments = %#v, want one separate agent comment", detail.Comments)
+	}
+	for _, assessment := range detail.AIAssessments {
+		if len(assessment.EvidenceEventIDs) != 1 || assessment.EvidenceEventIDs[0] != eventID {
+			t.Fatalf("assessment evidence = %#v, want %s", assessment.EvidenceEventIDs, eventID)
+		}
+	}
+}
+
 func TestSelectionEndpointsRejectMissingSelectionAndEvent(t *testing.T) {
 	handler := newAPIContractHandler(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/selections/999/events", bytes.NewBufferString(`{"event_id":"0000000000000000"}`))

@@ -3,11 +3,15 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 )
 
 func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
@@ -348,6 +352,124 @@ func TestCallToolRejectsLegacyErrorPayload(t *testing.T) {
 	}
 }
 
+func TestCallToolPinsCaseActivationAndRejectsChangedServer(t *testing.T) {
+	const firstActivation = "11111111111111111111111111111111"
+	const replacementActivation = "22222222222222222222222222222222"
+	call := 0
+	server := newMCPResultTestServer(t, func(req toolCallRequest) ToolCallResult {
+		call++
+		if call == 1 {
+			if got := req.Header.Get(mcpprotocol.CaseActivationIDHeader); got != "" {
+				t.Fatalf("initial activation header = %q, want empty", got)
+			}
+			return ToolCallResult{
+				Content: []ContentItem{{Type: "text", Text: `{}`}},
+				Meta:    map[string]any{mcpprotocol.CaseActivationIDMetaField: firstActivation},
+			}
+		}
+		if got := req.Header.Get(mcpprotocol.CaseActivationIDHeader); got != firstActivation {
+			t.Fatalf("bound activation header = %q, want %q", got, firstActivation)
+		}
+		activation := firstActivation
+		isError := false
+		if call == 3 {
+			activation = replacementActivation
+			isError = true
+		}
+		return ToolCallResult{
+			Content: []ContentItem{{Type: "text", Text: `{}`}},
+			IsError: isError,
+			Meta:    map[string]any{mcpprotocol.CaseActivationIDMetaField: activation},
+		}
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	if _, err := client.CallTool(context.Background(), "get_case_info", nil); err != nil {
+		t.Fatalf("initial CallTool() error = %v", err)
+	}
+	if _, err := client.CallTool(context.Background(), "get_case_info", nil); err != nil {
+		t.Fatalf("bound CallTool() error = %v", err)
+	}
+	if _, err := client.CallTool(context.Background(), "get_case_info", nil); err == nil || !strings.Contains(err.Error(), "active case changed") {
+		t.Fatalf("replacement CallTool() error = %v, want active-case change", err)
+	}
+}
+
+func TestCallToolSerializesConcurrentInitialCaseBinding(t *testing.T) {
+	const activationID = "11111111111111111111111111111111"
+	firstArrived := make(chan struct{})
+	allowFirstResponse := make(chan struct{})
+	secondHeader := make(chan string, 1)
+	var callMu sync.Mutex
+	callCount := 0
+	server := newMCPResultTestServer(t, func(req toolCallRequest) ToolCallResult {
+		callMu.Lock()
+		callCount++
+		call := callCount
+		callMu.Unlock()
+		switch call {
+		case 1:
+			close(firstArrived)
+			<-allowFirstResponse
+		case 2:
+			secondHeader <- req.Header.Get(mcpprotocol.CaseActivationIDHeader)
+		}
+		return ToolCallResult{
+			Content: []ContentItem{{Type: "text", Text: `{}`}},
+			Meta:    map[string]any{mcpprotocol.CaseActivationIDMetaField: activationID},
+		}
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := client.CallTool(context.Background(), "get_case_info", nil)
+		firstDone <- err
+	}()
+	select {
+	case <-firstArrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first MCP call did not reach the server")
+	}
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.CallTool(cancelledCtx, "get_case_info", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled binding wait error = %v, want context.Canceled", err)
+	}
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := client.CallTool(context.Background(), "add_tag", map[string]interface{}{"event_id": "event-1", "tag": "reviewed"})
+		secondDone <- err
+	}()
+	prematureSecondCall := false
+	select {
+	case <-secondHeader:
+		prematureSecondCall = true
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(allowFirstResponse)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first CallTool() error = %v", err)
+	}
+	if prematureSecondCall {
+		t.Fatal("second initial MCP call reached the server before case binding completed")
+	}
+	select {
+	case got := <-secondHeader:
+		if got != activationID {
+			t.Fatalf("second activation header = %q, want %q", got, activationID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second MCP call did not reach the server")
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second CallTool() error = %v", err)
+	}
+}
+
 func TestGetEventRejectsEmptySuccessPayload(t *testing.T) {
 	server := newMCPTestServer(t, func(req toolCallRequest) string {
 		return `{}`
@@ -549,8 +671,9 @@ func TestConcurrentCallToolUsesUniqueRequestIDs(t *testing.T) {
 }
 
 type toolCallRequest struct {
-	ID     uint64 `json:"id"`
-	Method string `json:"method"`
+	ID     uint64      `json:"id"`
+	Method string      `json:"method"`
+	Header http.Header `json:"-"`
 	Params struct {
 		Name      string                 `json:"name"`
 		Arguments map[string]interface{} `json:"arguments"`
@@ -574,6 +697,7 @@ func newMCPResultTestServer(t *testing.T, handle func(req toolCallRequest) ToolC
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatalf("decode request: %v", err)
 		}
+		req.Header = r.Header.Clone()
 		if req.Method != "tools/call" {
 			t.Fatalf("method = %q, want tools/call", req.Method)
 		}

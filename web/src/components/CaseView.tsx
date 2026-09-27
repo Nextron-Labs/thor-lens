@@ -63,12 +63,12 @@ import type {
   EventDetail,
   EventSummary,
   TagAnnotation,
-  ThreatVerdict,
 } from '../api/types';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
 
@@ -293,180 +293,6 @@ function visibleAssessments(
   return event.ai_assessments || [];
 }
 
-const VERDICT_PRESENTATION: Record<ThreatVerdict, { label: string; color: string }> = {
-  malicious: { label: 'Malicious', color: 'forensicRed' },
-  suspicious: { label: 'Suspicious', color: 'forensicYellow' },
-  benign: { label: 'Benign', color: 'forensicGreen' },
-  unknown: { label: 'Unknown', color: 'gray' },
-};
-
-function assessmentConfidencePercentage(confidence: number): number {
-  if (!Number.isFinite(confidence)) return 0;
-  const percentage = confidence <= 1 ? confidence * 100 : confidence;
-  return Math.round(Math.max(0, Math.min(100, percentage)));
-}
-
-function normalizedAssessmentConfidence(confidence: number): number {
-  if (!Number.isFinite(confidence)) return 0;
-  return Math.max(0, Math.min(1, confidence <= 1 ? confidence : confidence / 100));
-}
-
-function assessmentTimestamp(assessment: AIAssessment): string {
-  return assessment.assessed_at || assessment.updated_at || assessment.created_at || '';
-}
-
-function distinctiveRunSuffix(runID: string): string {
-  const normalized = runID.trim();
-  if (!normalized) return '—';
-  if (normalized.length <= 14) return normalized;
-  return `…${normalized.slice(-8)}`;
-}
-
-interface AssessmentConsensus {
-  key: string;
-  verdict: ThreatVerdict;
-  decisive: boolean;
-  assessments: AIAssessment[];
-  representative: AIAssessment;
-  confidenceMin: number;
-  confidenceMax: number;
-  evidenceCount: number;
-}
-
-const VERDICT_ORDER: Record<ThreatVerdict, number> = {
-  malicious: 0,
-  suspicious: 1,
-  unknown: 2,
-  benign: 3,
-};
-
-function compareAssessments(left: AIAssessment, right: AIAssessment): number {
-  const timestampComparison = assessmentTimestamp(right).localeCompare(assessmentTimestamp(left));
-  if (timestampComparison !== 0) return timestampComparison;
-  const scenarioComparison = (left.scenario_id || '').localeCompare(right.scenario_id || '');
-  if (scenarioComparison !== 0) return scenarioComparison;
-  return (left.run_id || '').localeCompare(right.run_id || '');
-}
-
-function groupAssessments(assessments: AIAssessment[]): AssessmentConsensus[] {
-  const grouped = new Map<string, AIAssessment[]>();
-  for (const assessment of assessments) {
-    const decisive = normalizedAssessmentConfidence(assessment.confidence) >= 0.7;
-    const key = `${assessment.verdict}:${decisive ? 'decisive' : 'review'}`;
-    const current = grouped.get(key);
-    if (current) {
-      current.push(assessment);
-    } else {
-      grouped.set(key, [assessment]);
-    }
-  }
-
-  return Array.from(grouped.entries()).map(([key, members]) => {
-    const sorted = [...members].sort(compareAssessments);
-    const confidences = sorted.map((assessment) => (
-      assessmentConfidencePercentage(assessment.confidence)
-    ));
-    const evidenceIDs = new Set(sorted.flatMap((assessment) => assessment.evidence_event_ids || []));
-    return {
-      key,
-      verdict: sorted[0].verdict,
-      decisive: normalizedAssessmentConfidence(sorted[0].confidence) >= 0.7,
-      assessments: sorted,
-      representative: sorted[0],
-      confidenceMin: Math.min(...confidences),
-      confidenceMax: Math.max(...confidences),
-      evidenceCount: evidenceIDs.size,
-    };
-  }).sort((left, right) => {
-    const verdictComparison = VERDICT_ORDER[left.verdict] - VERDICT_ORDER[right.verdict];
-    if (verdictComparison !== 0) return verdictComparison;
-    if (left.decisive !== right.decisive) return left.decisive ? -1 : 1;
-    return left.key.localeCompare(right.key);
-  });
-}
-
-function assessmentConfidenceRange(consensus: AssessmentConsensus): string {
-  if (consensus.confidenceMin === consensus.confidenceMax) {
-    return `${consensus.confidenceMin}% confidence`;
-  }
-  return `${consensus.confidenceMin}–${consensus.confidenceMax}% confidence`;
-}
-
-function AssessmentBlock({ consensus }: { consensus: AssessmentConsensus }) {
-  const { representative } = consensus;
-  const verdict = VERDICT_PRESENTATION[consensus.verdict] || VERDICT_PRESENTATION.unknown;
-  const assessedAt = assessmentTimestamp(representative);
-  const model = [representative.provider, representative.model].filter(Boolean).join(' / ');
-  const worker = representative.worker_version ? `worker ${representative.worker_version}` : '';
-  const workerCount = new Set(consensus.assessments.map((assessment, index) => (
-    assessment.run_id || `${assessment.scenario_id || 'assessment'}:${index}`
-  ))).size;
-
-  return (
-    <Box className="case-ai-assessment" data-verdict={consensus.verdict}>
-      <Group justify="space-between" gap="xs" mb={5} wrap="wrap">
-        <Group gap={6}>
-          <IconRobot size={14} />
-          <Text size="xs" fw={750} c="forensicBlue.3">
-            AI Assessment
-          </Text>
-          <Badge size="xs" variant="outline" color="forensicBlue">
-            {workerCount === 1 ? '1 worker' : `${workerCount} workers agree`}
-          </Badge>
-        </Group>
-        <Group gap={6}>
-          <Badge size="xs" variant="light" color={verdict.color}>
-            {verdict.label}
-          </Badge>
-          <Text size="xs" c="dimmed" ff="monospace">
-            {assessmentConfidenceRange(consensus)}
-          </Text>
-        </Group>
-      </Group>
-      <Text size="sm" c="gray.1" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-        {representative.summary}
-      </Text>
-      <Stack className="case-ai-assessment-sources" gap={2} mt={6}>
-        {consensus.assessments.map((assessment, index) => (
-          <Group
-            key={`${assessment.scenario_id || 'assessment'}:${assessment.run_id || index}`}
-            gap={6}
-            wrap="wrap"
-          >
-            <Text size="xs" c="dimmed" ff="monospace">
-              scenario {assessment.scenario_id || '—'}
-            </Text>
-            <Text
-              size="xs"
-              c="dimmed"
-              ff="monospace"
-              title={assessment.run_id || undefined}
-            >
-              run {assessment.run_id ? distinctiveRunSuffix(assessment.run_id) : '—'}
-            </Text>
-          </Group>
-        ))}
-      </Stack>
-      {(model || worker || assessedAt || consensus.evidenceCount > 0) && (
-        <Group gap="xs" mt={6} wrap="wrap">
-          {model && <Text size="xs" c="dimmed" ff="monospace">{model}</Text>}
-          {worker && <Text size="xs" c="dimmed" ff="monospace">{worker}</Text>}
-          {consensus.evidenceCount > 0 && (
-            <Text size="xs" c="dimmed" ff="monospace">
-              {consensus.evidenceCount} evidence reference{consensus.evidenceCount === 1 ? '' : 's'}
-            </Text>
-          )}
-          {assessedAt && (
-            <Text size="xs" c="dimmed" ff="monospace">
-              {formatUtcDateTime(assessedAt)}
-            </Text>
-          )}
-        </Group>
-      )}
-    </Box>
-  );
-}
-
 function EarlierAINotes({ comments }: { comments: Comment[] }) {
   if (comments.length === 0) return null;
   return (
@@ -648,7 +474,6 @@ function CaseEventCard({
 }) {
   const comments = visibleComments(event, typeFilter, categories);
   const assessments = visibleAssessments(event, typeFilter, categories);
-  const assessmentGroups = groupAssessments(assessments);
   const assessmentRunKeys = new Set((event.ai_assessments || [])
     .filter((assessment) => Boolean(assessment.run_id))
     .map((assessment) => `${assessment.event_id}\u0000${assessment.run_id}`));
@@ -677,7 +502,7 @@ function CaseEventCard({
   const isDismissed = event.case_lane === 'dismissed'
     || event.case_disposition?.disposition === 'dismissed';
   const hasNarrative = expandedComments.length > 0
-    || assessmentGroups.length > 0
+    || assessments.length > 0
     || earlierAgentNotes.length > 0;
 
   return (
@@ -818,12 +643,11 @@ function CaseEventCard({
       {hasNarrative ? (
         <Box className="case-event-content">
           <Stack className="case-event-narrative" gap="xs">
-            {assessmentGroups.map((consensus) => (
-              <AssessmentBlock
-                key={consensus.key}
-                consensus={consensus}
-              />
-            ))}
+            <AIAssessmentCards
+              assessments={assessments}
+              currentEventId={event.event_id}
+              onSelectEvent={onSelectRelatedEvent}
+            />
             {expandedComments.map((comment) => (
               <CommentBlock key={comment.id} comment={comment} />
             ))}
@@ -894,11 +718,33 @@ export function CaseView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'html' | null>(null);
   const [actionEventId, setActionEventId] = useState<string | null>(null);
   const [undoDismissal, setUndoDismissal] = useState<{ eventId: string; title: string } | null>(null);
   const [otherReasonEvent, setOtherReasonEvent] = useState<CaseEvent | null>(null);
   const [otherReasonNote, setOtherReasonNote] = useState('');
   const [retryVersion, setRetryVersion] = useState(0);
+
+  const exportCurrentView = async (format: 'csv' | 'html') => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    setExportError(null);
+    try {
+      await api.downloadCaseExport(format, {
+        types: queryTypes,
+        categories,
+        lane,
+        sortDirection,
+      });
+    } catch (exportFailure: unknown) {
+      setExportError(exportFailure instanceof Error
+        ? exportFailure.message
+        : 'The case export could not be downloaded.');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
   const viewportRef = useRef<HTMLDivElement>(null);
   const requestIdRef = useRef(0);
   const pageAbortRef = useRef<AbortController | null>(null);
@@ -1265,26 +1111,28 @@ export function CaseView({
                 size="compact-sm"
                 leftSection={<IconDownload size={14} />}
                 rightSection={<IconChevronDown size={12} />}
-                disabled={categories.length === 0}
+                loading={exportingFormat !== null}
+                disabled={categories.length === 0 || exportingFormat !== null}
+                aria-busy={exportingFormat !== null}
               >
-                Export
+                {exportingFormat ? 'Exporting…' : 'Export'}
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Label>Current case view</Menu.Label>
               <Menu.Item
-                component="a"
-                href={api.getCaseExportURL('csv', { types: queryTypes, categories, lane, sortDirection })}
                 leftSection={<IconFileTypeCsv size={16} />}
+                disabled={exportingFormat !== null}
+                onClick={() => void exportCurrentView('csv')}
               >
-                Export CSV
+                {exportingFormat === 'csv' ? 'Exporting CSV…' : 'Export CSV'}
               </Menu.Item>
               <Menu.Item
-                component="a"
-                href={api.getCaseExportURL('html', { types: queryTypes, categories, lane, sortDirection })}
                 leftSection={<IconFileTypeHtml size={16} />}
+                disabled={exportingFormat !== null}
+                onClick={() => void exportCurrentView('html')}
               >
-                Export HTML Report
+                {exportingFormat === 'html' ? 'Exporting HTML report…' : 'Export HTML Report'}
               </Menu.Item>
             </Menu.Dropdown>
           </Menu>
@@ -1301,6 +1149,12 @@ export function CaseView({
           </Tooltip>
         </Group>
       </Group>
+
+      {exportError ? (
+        <Alert color="red" variant="light" icon={<IconAlertCircle size={16} />} role="alert">
+          The current case view could not be exported. {exportError}
+        </Alert>
+      ) : null}
 
       {error && (
         <Alert

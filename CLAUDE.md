@@ -83,8 +83,12 @@ The preferred endpoint is Streamable HTTP at `http://127.0.0.1:8080/mcp`:
 }
 ```
 
-The endpoint is available only while a case is active. Close or switch cases in
-the web UI without restarting the server. Older clients may use the SSE
+The endpoint is available only while a service case is active. A receiver-only
+service automatically activates its destination after the first queryable
+batch. Navigating to Operations does not deactivate it; explicit deactivation
+interrupts MCP requests and built-in AI runs, and pauses receiver auto-binding
+for the rest of the process. Manual activation restores MCP access; a service
+restart restores automatic binding. Older clients may use the SSE
 compatibility routes at `/mcp/sse` and `/mcp/message`; stdio clients can run:
 
 ```bash

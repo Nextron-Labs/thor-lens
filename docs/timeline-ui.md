@@ -1,10 +1,21 @@
 # Web interface
 
-THOR Lens has four working areas: case setup, the Timeline explorer, the Case
-review, and Agent Management. The header switches between the three
-case-dependent views and its case-name menu closes the active case without
-deleting it. Case setup is organized into **Import logs**, **Open case**,
-**Network receiver**, and **Connect AI** tabs.
+THOR Lens separates the case launcher from the four views of an active case.
+Without an active case, the launcher offers **Import logs**, **Open case**,
+**Network receiver**, and **Connect AI**. Once a case is active, the persistent
+case header switches between **Timeline**, **Case**, **Agents**, and
+**Operations** without leaving or deactivating that case. Its case-name menu can
+explicitly deactivate the service case without deleting it.
+
+The **Operations** view is the operator dashboard for the active case. It shows
+case and source size, source records, timed timeline points, observed hosts and
+scans, free capacity on the volume containing the case, receiver activity,
+received scans, MCP binding, active MCP requests, and running AI workers.
+For file imports, the host total comes from THOR log metadata. Audit-trail
+imports, whose envelope has no hostname field, show an inferred total only when
+each source file contains one consistent `COMPUTERNAME` or `HOSTNAME` value;
+otherwise the host total remains unknown rather than displaying a misleading
+zero.
 
 ## Case setup
 
@@ -24,13 +35,19 @@ Starting `./thorlens serve` without `--case` opens the setup page. It can:
 - permanently remove an inactive saved case after confirmation.
 
 The command-line importer remains useful for scripted and whole-directory
-imports. Closing an active case returns to setup and preserves its files.
+imports. Switching to Operations preserves the active service case, MCP
+availability, AI runs, and the current analysis state. Explicitly deactivating
+the service case preserves its files but interrupts MCP requests and cancels
+active built-in AI runs. Receiver ingestion
+continues, but automatic receiver binding stays paused for the rest of the
+process. Open a case manually to restore MCP access, or restart the service to
+restore automatic receiver binding.
 Removing a saved case deletes its case directory and cannot be undone; see
 [`../README.md`](../README.md#managing-cases) for the complete distinction.
 
-To identify an incomplete network scan, close the active case and open
-**Network receiver** on the setup page. The coverage banner inside a case is an
-aggregate summary; the **Received scans** table is the authoritative place to
+To identify an incomplete network scan, open **Operations** and review the
+**Network receiver** section. The coverage banner inside a case is an aggregate
+summary; the **Receiver scans** table is the authoritative place to
 find the **Completion not observed** row (or a reported error state), including
 its hostname, scan ID, last receipt time, record count, and latest THOR error.
 See
@@ -165,9 +182,9 @@ complete event stream. It has four lanes and opens on **Actionable**:
 
 | Lane | What appears there |
 |---|---|
-| **Actionable** | Any event with a human tag, comment, or bookmark, plus events whose effective AI assessments are all decisive (confidence `>= 0.7`) and malicious or suspicious. |
-| **Needs review** | Unknown, invalid, or low-confidence assessments; benign-versus-harmful conflicts; and legacy or otherwise unclassified AI annotations that do not have a structured assessment. |
-| **AI-cleared** | Events whose effective assessments are all decisive and benign, provided there is no human annotation. These are deliberately absent from the default Actionable lane but remain fully inspectable. |
+| **Actionable** | Any event with a human tag, comment, or bookmark, plus events whose highest-confidence effective AI assessment is decisive (confidence `>= 0.7`) and malicious or suspicious. |
+| **Needs review** | A highest-confidence assessment that is unknown, invalid, or below `0.7`; an equal-confidence tie between benign and harmful conclusions; and legacy or otherwise unclassified AI annotations that do not have a structured assessment. |
+| **AI-cleared** | Events whose highest-confidence effective assessment is decisive and benign, provided there is no human annotation. These are deliberately absent from the default Actionable lane but remain fully inspectable. |
 | **Dismissed** | Events dismissed by a human analyst. Human disposition takes precedence over every AI result. |
 
 For each event and scenario, the newest active non-dry-run assessment is
@@ -178,13 +195,21 @@ verdict and confidence range and shows a representative summary,
 provider/model/worker, assessment time, evidence-reference count, and the
 contributing scenario/run sources. The underlying assessment records also
 retain their scenario and schema versions and concrete evidence event IDs.
+Across effective scenarios, the highest confidence determines the Case lane;
+lower-confidence disagreement remains visible without overruling that result.
+An equal-confidence benign-versus-harmful tie remains in **Needs review**. The
+cards are ordered by confidence and identify the leading or tied conclusion.
+
+The evidence inspector exposes structured worker conclusions on a dedicated
+**Assessments** tab. The separate **Comments** tab is the writable free-form
+annotation trail and always distinguishes those notes from structured assessments,
+with a link back to the assessment history when assessments exist.
 
 Equivalent cross-run decisions do not generate repeated narrative comments.
 An assessment with a different verdict or one that crosses the `0.7` confidence
 boundary is a material decision change and may add one new supporting comment.
 The full structured assessment history remains retained in the case database
 for audit and rollback even when reworded supporting comments are collapsed.
-Select **Comments** when the free-form annotation audit trail is needed.
 
 Filter a lane by assessment, comment, tag, or bookmark and by analyst/AI origin,
 then choose newest-first or oldest-first. An analyst can dismiss an item as

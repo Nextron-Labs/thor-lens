@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -370,7 +371,7 @@ func TestSuperviseServersKeepsWebAvailableAfterExpectedReceiverFinalization(t *t
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
-		result <- superviseServers(ctx, &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}, service)
+		result <- superviseServers(ctx, &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}, service, nil)
 	}()
 
 	<-receiver.serveStarted
@@ -406,7 +407,7 @@ func TestSuperviseServersDoesNotServeRecoveredPublishedSession(t *testing.T) {
 	service := &ingestionService{receiver: receiver, listenAddress: "127.0.0.1:0", transport: "tcp"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := superviseServers(ctx, &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}, service); err != nil {
+	if err := superviseServers(ctx, &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}, service, nil); err != nil {
 		t.Fatalf("superviseServers() recovered-published error = %v", err)
 	}
 	receiver.mu.Lock()
@@ -414,6 +415,143 @@ func TestSuperviseServersDoesNotServeRecoveredPublishedSession(t *testing.T) {
 	receiver.mu.Unlock()
 	if serveCalls != 0 || closeCalls != 1 {
 		t.Fatalf("recovered receiver lifecycle calls: serve=%d close=%d, want serve=0 close=1", serveCalls, closeCalls)
+	}
+}
+
+func TestSuperviseServersCancelsCaseRuntimeBeforeHTTPShutdown(t *testing.T) {
+	requestStarted := make(chan struct{})
+	requestDone := make(chan struct{})
+	persistentHandler := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		close(requestStarted)
+		<-request.Context().Done()
+		close(requestDone)
+	})
+	runtime := &caseRuntime{
+		caseDir: t.TempDir(),
+		meta:    &timeline.CaseMeta{CaseName: "shutdown-case"},
+		mcpHTTP: persistentHandler,
+		mcpSSE:  persistentHandler,
+	}
+	host := &caseHost{runtime: runtime}
+	t.Cleanup(host.Close)
+	mux := http.NewServeMux()
+	host.registerMCPRoutes(mux)
+	listenerAddress := make(chan string, 1)
+	httpServer := &http.Server{
+		Addr:    "127.0.0.1:0",
+		Handler: mux,
+		BaseContext: func(listener net.Listener) context.Context {
+			listenerAddress <- listener.Addr().String()
+			return context.Background()
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	supervisorDone := make(chan error, 1)
+	go func() {
+		supervisorDone <- superviseServers(ctx, httpServer, nil, host)
+	}()
+
+	var address string
+	select {
+	case address = <-listenerAddress:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP server did not start")
+	}
+	requestResult := make(chan error, 1)
+	go func() {
+		response, err := (&http.Client{Timeout: 3 * time.Second}).Get("http://" + address + "/mcp/sse")
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		requestResult <- err
+	}()
+	waitForLifecycleSignal(t, requestStarted, "persistent MCP HTTP request to start")
+
+	cancel()
+	select {
+	case err := <-supervisorDone:
+		if err != nil {
+			t.Fatalf("superviseServers() shutdown error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP shutdown waited for the persistent MCP request instead of cancelling it")
+	}
+	waitForLifecycleSignal(t, requestDone, "persistent MCP HTTP request cancellation")
+	select {
+	case <-requestResult:
+	case <-time.After(2 * time.Second):
+		t.Fatal("persistent MCP client request did not return")
+	}
+
+	host.runtimeMu.RLock()
+	activeRuntime := host.runtime
+	host.runtimeMu.RUnlock()
+	if activeRuntime != runtime {
+		t.Fatal("request cancellation unexpectedly deactivated the case runtime")
+	}
+	if _, _, acquired := runtime.acquireRequest(httptest.NewRequest(http.MethodGet, "/api/meta", nil)); acquired {
+		t.Fatal("case runtime still admitted requests after shutdown began")
+	}
+}
+
+func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
+	host, service, caseDir := newReceiverActivationTestService(t, t.TempDir(), "close-during-publish", false)
+	if err := service.projectCommittedAndMaybeActivate(context.Background()); err != nil {
+		t.Fatalf("project initial receiver batch: %v", err)
+	}
+	host.runtimeMu.RLock()
+	runtime := host.runtime
+	host.runtimeMu.RUnlock()
+	if runtime == nil || runtime.query == nil {
+		t.Fatal("receiver case did not activate a query runtime")
+	}
+
+	request, releaseRequest, acquired := runtime.acquireRequest(httptest.NewRequest(http.MethodGet, "/api/events", nil))
+	if !acquired {
+		t.Fatal("failed to acquire synthetic query request")
+	}
+	lease, err := runtime.query.AcquireQueryGeneration(0)
+	if err != nil {
+		releaseRequest()
+		t.Fatalf("acquire query generation: %v", err)
+	}
+	requestCancelled := make(chan struct{})
+	go func() {
+		<-request.Context().Done()
+		lease.Release()
+		releaseRequest()
+		close(requestCancelled)
+	}()
+
+	publicationDone := make(chan error, 1)
+	go func() {
+		publicationDone <- host.commitCaseData(caseDir, func() error { return nil })
+	}()
+	select {
+	case err := <-publicationDone:
+		t.Fatalf("publication did not wait for the query lease: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	deactivationDone := make(chan bool, 1)
+	go func() { deactivationDone <- host.deactivateCase() }()
+	waitForLifecycleSignal(t, requestCancelled, "blocking query request cancellation")
+	select {
+	case err := <-publicationDone:
+		if err != nil {
+			t.Fatalf("receiver publication after query cancellation: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("receiver publication remained blocked after query cancellation")
+	}
+	select {
+	case deactivated := <-deactivationDone:
+		if !deactivated {
+			t.Fatal("deactivateCase returned false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("deactivateCase deadlocked with receiver publication")
 	}
 }
 

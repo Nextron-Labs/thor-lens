@@ -349,12 +349,29 @@ func classifyCaseLane(
 		return caseLaneNeedsReview
 	}
 
+	// Confidence is the cross-scenario precedence signal. Keep every effective
+	// assessment for the audit trail, but only the most confident conclusion(s)
+	// determine the lane. Lower-confidence disagreement must not strand a
+	// decisive conclusion in Needs review.
+	highestConfidence := -1.0
+	leaders := make([]storage.AIAssessment, 0, len(assessments))
+	for _, assessment := range assessments {
+		switch {
+		case assessment.Confidence > highestConfidence:
+			highestConfidence = assessment.Confidence
+			leaders = leaders[:0]
+			leaders = append(leaders, assessment)
+		case assessment.Confidence == highestConfidence:
+			leaders = append(leaders, assessment)
+		}
+	}
+	if highestConfidence < aiClearingConfidence || len(leaders) == 0 {
+		return caseLaneNeedsReview
+	}
+
 	hasHarmful := false
 	hasBenign := false
-	for _, assessment := range assessments {
-		if assessment.Confidence < aiClearingConfidence {
-			return caseLaneNeedsReview
-		}
+	for _, assessment := range leaders {
 		switch assessment.Verdict {
 		case storage.AIAssessmentVerdictMalicious, storage.AIAssessmentVerdictSuspicious:
 			hasHarmful = true

@@ -241,10 +241,10 @@ uses `live-thor-network-YYYY-MM-DD` and adds the first free suffix (`-2`, `-3`,
 and so on) when the daily name is already sealed or belongs to another case. If
 more than one unfinished automatic session exists, startup stops with a clear
 request for an explicit `--ingest-case` rather than merging or abandoning
-evidence by guessing. The setup page shows the selected case, but does not
-allow switching it while records may be arriving. This prevents a single
-receive session from being split silently across cases. One case can still
-receive scans from many hosts concurrently.
+evidence by guessing. The Operations page shows the selected case, but does not
+allow switching the receiver destination while records may be arriving. This
+prevents a single receive session from being split silently across cases. One
+case can still receive scans from many hosts concurrently.
 
 The canonical receive session is stored below, including while its projected
 case is available for analysis:
@@ -275,8 +275,14 @@ imports. A complete immutable Parquet batch and matching metadata generation
 are published atomically, so an API or MCP operation sees either the previous
 generation or the next one, never a half-written update. A crash is recovered
 from source offsets and deterministic batch identities without duplicating
-events. The case appears on the setup page after its first non-empty batch and
-can be opened without stopping receipt.
+events. After its first non-empty batch, the case becomes queryable and—unless
+another service case is already active—is activated automatically for the
+Timeline, MCP, and built-in AI workers. This never displaces a case selected
+with `--case` or opened in the UI first. Opening Operations never stops receipt
+or deactivates that service case. Explicit deactivation keeps receipt running
+but pauses receiver auto-activation for the rest of the process. A case can
+still be opened manually to restore MCP access; restarting restores automatic
+receiver binding.
 
 Finalizing stops that session from accepting more data, projects any remaining
 committed records, and seals the existing case metadata. It does not re-import
@@ -296,9 +302,9 @@ The green coverage banner inside an open case answers whether every observed
 host has at least one usable completed scan. It does not identify which retained
 attempt is incomplete, because the same host may also have a successful retry.
 
-1. Use the case-name menu to close the active case and return to setup.
-2. Open **Network receiver**.
-3. In **Received scans**, find **Completion not observed** or a reported error
+1. Open **Operations** from the case header.
+2. Review the **Network receiver** status and counters.
+3. In **Receiver scans**, find **Completion not observed** or a reported error
    state.
 4. Use that row's hostname and scan ID to distinguish the failed attempt from a
    completed retry for the same host. The row also shows its last receipt time,

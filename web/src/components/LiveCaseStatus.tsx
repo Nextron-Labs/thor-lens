@@ -1,7 +1,6 @@
 import { Badge, Box, Button, Group, Loader, Text, Tooltip } from '@mantine/core';
 import { IconActivity, IconAlertTriangle, IconCheck } from '@tabler/icons-react';
-import { useEffect, useState } from 'react';
-import * as api from '../api/client';
+import { useState } from 'react';
 import type { CaseMeta, IngestScanSummary, ScanState } from '../api/types';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 
@@ -50,71 +49,12 @@ export function LiveCaseStatus({
   onReviewReceiver,
 }: {
   meta: CaseMeta | null;
-  onReviewReceiver: () => Promise<void>;
+  onReviewReceiver: () => void | Promise<void>;
 }) {
   const ingestion = meta?.ingestion?.network_received ? meta.ingestion : null;
   const lifecycle = ingestion?.lifecycle;
-  const networkReceived = Boolean(ingestion);
-  const sessionId = ingestion?.session_id;
-  const caseName = meta?.case_name;
   const [reviewPending, setReviewPending] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
-  const [activeConnections, setActiveConnections] = useState<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (!networkReceived || lifecycle !== 'open') {
-      setActiveConnections(undefined);
-      return undefined;
-    }
-
-    let stopped = false;
-    let timer: number | null = null;
-    let controller: AbortController | null = null;
-    const schedule = (delay: number) => {
-      if (stopped || document.hidden) return;
-      timer = window.setTimeout(() => void poll(), delay);
-    };
-    const poll = async () => {
-      if (stopped || document.hidden) return;
-      controller = new AbortController();
-      try {
-        const response = await api.getNetworkIngest(controller.signal);
-        if (stopped) return;
-        const snapshot = response.session ?? response.snapshot;
-        const sameSession = !sessionId
-          || !snapshot?.session_id
-          || sessionId === snapshot.session_id;
-        const sameCase = !caseName
-          || !snapshot?.case_name
-          || caseName.trim().toLowerCase() === snapshot.case_name.trim().toLowerCase();
-        setActiveConnections(
-          snapshot && sameSession && sameCase ? snapshot.active_connections : undefined,
-        );
-        schedule(2_000);
-      } catch (error) {
-        if (stopped || (error instanceof DOMException && error.name === 'AbortError')) return;
-        setActiveConnections(undefined);
-        schedule(5_000);
-      }
-    };
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        if (timer !== null) window.clearTimeout(timer);
-        controller?.abort();
-        return;
-      }
-      schedule(0);
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    schedule(0);
-    return () => {
-      stopped = true;
-      if (timer !== null) window.clearTimeout(timer);
-      controller?.abort();
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [caseName, lifecycle, networkReceived, sessionId]);
 
   if (!ingestion) return null;
 
@@ -154,15 +94,9 @@ export function LiveCaseStatus({
   const sealedCompleteWithRetainedAttempts = !live
     && hostCoverage.state === 'complete'
     && hostCoverage.retainedIncompleteAttemptCount > 0;
-  const activeConnectionSafe = activeConnections === 0;
-  const hasQueryableData = materializedRecords > 0 || (meta?.timeline_rows ?? 0) > 0;
-  const canFinalize = lifecycle === 'open'
-    && activeConnectionSafe
-    && hasQueryableData
-    && !reviewPending;
 
   const openReceiverReview = async () => {
-    if (!canFinalize) return;
+    if (reviewPending) return;
     setReviewPending(true);
     setReviewError(null);
     try {
@@ -173,14 +107,6 @@ export function LiveCaseStatus({
       setReviewPending(false);
     }
   };
-
-  const finalizeDisabledReason = activeConnections === undefined
-    ? 'Connection status is unavailable. Return to case setup to finalize safely.'
-    : activeConnections > 0
-      ? `Wait for ${activeConnections} active ${activeConnections === 1 ? 'connection' : 'connections'} to close before finalizing.`
-      : !hasQueryableData
-        ? 'Wait until at least one event is available for analysis.'
-        : 'Open the receiver review to inspect scan attempts before sealing.';
 
   if (!live && !sealedPartial && !sealedCompleteWithRetainedAttempts) return null;
 
@@ -309,20 +235,15 @@ export function LiveCaseStatus({
           </Group>
 
           {lifecycle === 'open' ? (
-            <Tooltip label={finalizeDisabledReason} disabled={canFinalize} withArrow>
-              <span>
-                <Button
-                  size="compact-xs"
-                  variant="light"
-                  color="cyan"
-                  disabled={!canFinalize}
-                  loading={reviewPending}
-                  onClick={() => void openReceiverReview()}
-                >
-                  Review and seal
-                </Button>
-              </span>
-            </Tooltip>
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="cyan"
+              loading={reviewPending}
+              onClick={() => void openReceiverReview()}
+            >
+              Receiver operations
+            </Button>
           ) : null}
         </Group>
         {reviewError ? (

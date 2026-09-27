@@ -247,6 +247,28 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 	}
 }
 
+func TestPrintServeBannerExplainsReceiverCaseActivation(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	printServeBanner(&stdout, &stderr, server.Config{
+		Port:         8080,
+		MCPPort:      -1,
+		IngestListen: "127.0.0.1:9443",
+		IngestCase:   "live-receiver",
+	})
+
+	banner := stdout.String()
+	for _, want := range []string{
+		"monitor Operations",
+		"receiver case activates after its first queryable batch",
+		"MCP:  http://127.0.0.1:8080/mcp (available after the first receiver batch is queryable)",
+	} {
+		if !strings.Contains(banner, want) {
+			t.Fatalf("receiver banner does not contain %q:\n%s", want, banner)
+		}
+	}
+}
+
 func TestServeFlagDefaults(t *testing.T) {
 	for name, want := range map[string]string{
 		"port":                   "8080",

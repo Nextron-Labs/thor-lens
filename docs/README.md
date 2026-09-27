@@ -26,7 +26,7 @@ and day-to-day use; the pages here cover individual subsystems in more detail.
 `thorlens` is the main application. It provides:
 
 - Browser and command-line case import
-- Saved-case activation, closing, and removal
+- Saved-case activation, deactivation, and removal
 - Web UI
 - HTTP API
 - MCP server

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/config"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -42,15 +44,26 @@ type APIHandler struct {
 	caseDir      string
 	meta         *timeline.CaseMeta // legacy test/embedder field; runtime reads fresh metadata per request
 	agentService *AgentService      // May be nil if agents not available
+
+	operationsMu     sync.Mutex
+	operationsCache  operationsMeasurement
+	operationsUntil  time.Time
+	operationsVolume func(string) (*operationsStorageVolume, error)
+
+	operationsHostMu     sync.Mutex
+	operationsHostCached bool
+	operationsHostCount  *int
+	operationsHostBasis  string
 }
 
 // NewAPIHandler creates a new API handler
 func NewAPIHandler(query *storage.DuckDBEngine, annotations *storage.AnnotationsStore, caseDir string, agentService *AgentService) *APIHandler {
 	return &APIHandler{
-		query:        query,
-		annotations:  annotations,
-		caseDir:      caseDir,
-		agentService: agentService,
+		query:            query,
+		annotations:      annotations,
+		caseDir:          caseDir,
+		agentService:     agentService,
+		operationsVolume: storageVolumeForPath,
 	}
 }
 
@@ -964,6 +977,13 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Failed to load event comments")
 		return
 	}
+	assessmentsByEvent, err := h.annotations.GetEffectiveAIAssessmentsBatch([]string{eventID})
+	if err != nil {
+		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event AI assessments")
+		writeError(w, http.StatusInternalServerError, "Failed to load event AI assessments")
+		return
+	}
+	event.AIAssessments = assessmentsByEvent[eventID]
 	h.enrichScanEvent(r.Context(), event)
 
 	writeJSON(w, event)

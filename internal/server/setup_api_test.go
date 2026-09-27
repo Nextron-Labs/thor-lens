@@ -954,6 +954,7 @@ func TestCaseHostCloseCaseTransitionsToSetupAndPreservesCase(t *testing.T) {
 
 	closeRequest := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
 	closeRequest.Header.Set(setupRequestHeader, "1")
+	closeRequest.Header.Set("If-Match", fmt.Sprintf("%q", readyState.MCP.CaseActivationID))
 	closedResponse := serveSetupRequest(handler, closeRequest)
 	if closedResponse.Code != http.StatusOK {
 		t.Fatalf("close status = %d, want 200; body=%s", closedResponse.Code, closedResponse.Body.String())
@@ -963,7 +964,7 @@ func TestCaseHostCloseCaseTransitionsToSetupAndPreservesCase(t *testing.T) {
 	if closedState.Mode != "setup" || closedState.ActiveCase != nil || closedState.ActiveImport != nil {
 		t.Fatalf("close response = %#v, want clean setup state", closedState)
 	}
-	if strings.TrimSpace(closedResponse.Body.String()) != `{"mode":"setup","ingestion":{"enabled":false,"accepting":false},"mcp":{"enabled":false,"available":false,"endpoint":"","transport":"streamable_http","local_only":true,"authentication":"none","server_name":"thor-lens","version":"0.6","tool_count":47,"resource_count":1,"active_case":""}}` {
+	if strings.TrimSpace(closedResponse.Body.String()) != `{"mode":"setup","ingestion":{"enabled":false,"accepting":false},"mcp":{"enabled":false,"available":false,"endpoint":"","transport":"streamable_http","local_only":true,"authentication":"none","server_name":"thor-lens","version":"0.7","tool_count":47,"resource_count":1,"active_case":"","binding_mode":"manual","status_reason":"deactivated","active_requests":0,"active_agent_runs":0}}` {
 		t.Fatalf("close response body = %q, want exact setup contract", closedResponse.Body.String())
 	}
 
@@ -1016,6 +1017,75 @@ func TestCaseHostCloseCaseIsIdempotentWithoutActiveCase(t *testing.T) {
 	}
 	if state.ActiveImport == nil || state.ActiveImport.ID != jobID || state.ActiveImport.Status != "importing" {
 		t.Fatalf("active import = %#v, want in-progress import preserved", state.ActiveImport)
+	}
+}
+
+func TestCaseHostCloseCaseRejectsStaleActivationWithoutChangingCurrentCase(t *testing.T) {
+	runtime := &caseRuntime{
+		caseDir:      "/cases/replacement-case",
+		meta:         &timeline.CaseMeta{CaseName: "replacement-case"},
+		activationID: "current-activation",
+	}
+	host := &caseHost{
+		cfg:     Config{Port: 8080, MCPPort: -1, IngestListen: "127.0.0.1:9443"},
+		runtime: runtime,
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
+	request.Header.Set(setupRequestHeader, "1")
+	request.Header.Set("If-Match", `"stale-activation"`)
+	response := httptest.NewRecorder()
+	host.handleCloseCase(response, request)
+
+	if response.Code != http.StatusPreconditionFailed {
+		t.Fatalf("status = %d, want 412; body=%s", response.Code, response.Body.String())
+	}
+	host.runtimeMu.RLock()
+	stillActive := host.runtime
+	host.runtimeMu.RUnlock()
+	if stillActive != runtime {
+		t.Fatalf("stale close changed active runtime: got %#v, want %#v", stillActive, runtime)
+	}
+	if host.receiverBindingIsSuppressed() {
+		t.Fatal("stale close suppressed receiver auto-activation")
+	}
+}
+
+func TestCaseHostCloseCaseRequiresCurrentActivationIdentity(t *testing.T) {
+	runtime := &caseRuntime{
+		caseDir:      "/cases/current-case",
+		meta:         &timeline.CaseMeta{CaseName: "current-case"},
+		activationID: "current-activation",
+	}
+	host := &caseHost{cfg: Config{Port: 8080, MCPPort: -1}, runtime: runtime}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
+	request.Header.Set(setupRequestHeader, "1")
+	response := httptest.NewRecorder()
+	host.handleCloseCase(response, request)
+
+	if response.Code != http.StatusPreconditionRequired {
+		t.Fatalf("status = %d, want 428; body=%s", response.Code, response.Body.String())
+	}
+	if host.runtime != runtime {
+		t.Fatal("close without activation identity changed the active runtime")
+	}
+}
+
+func TestCaseHostEmptyCloseDoesNotSuppressFutureReceiverActivation(t *testing.T) {
+	host := &caseHost{
+		cfg: Config{Port: 8080, MCPPort: -1, IngestListen: "127.0.0.1:9443"},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
+	request.Header.Set(setupRequestHeader, "1")
+	response := httptest.NewRecorder()
+	host.handleCloseCase(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", response.Code, response.Body.String())
+	}
+	if host.receiverBindingIsSuppressed() {
+		t.Fatal("idempotent close without an active case suppressed receiver auto-activation")
 	}
 }
 

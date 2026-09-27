@@ -18,6 +18,7 @@ import {
   Tooltip,
 } from '@mantine/core';
 import {
+  IconAlertTriangle,
   IconBinaryTree,
   IconBook,
   IconChartBar,
@@ -158,15 +159,31 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   const localOnly = info?.local_only ?? inferredLocalOnly;
   const explicitlyDisabled = info?.enabled === false;
   const isAvailable = info?.available === true;
+  const waitingForReceiverData = info?.status_reason === 'waiting_for_first_batch';
+  const activationFailed = info?.status_reason === 'activation_failed';
+  const deliberatelyDeactivated = info?.status_reason === 'deactivated';
   const availability = !info
     ? { label: 'Status unavailable', color: 'gray' }
     : explicitlyDisabled
       ? { label: 'Disabled', color: 'gray' }
-      : isAvailable
-        ? { label: 'Available', color: 'green' }
-        : activeCase
-          ? { label: 'Check connection', color: 'orange' }
-          : { label: 'Open a case first', color: 'gray' };
+      : activationFailed
+        ? { label: 'Activation failed', color: 'red' }
+        : deliberatelyDeactivated
+          ? { label: 'Deactivated', color: 'orange' }
+          : isAvailable
+            ? { label: 'Available', color: 'green' }
+            : activeCase
+              ? { label: 'Check connection', color: 'orange' }
+              : waitingForReceiverData
+                ? { label: 'Waiting for receiver data', color: 'blue' }
+                : { label: 'Waiting for service case', color: 'gray' };
+  const bindingLabel = deliberatelyDeactivated && info?.binding_mode === 'receiver'
+    ? 'Receiver following paused'
+    : info?.binding_mode === 'receiver'
+      ? 'Follows receiver'
+    : info?.binding_mode === 'manual'
+      ? 'Manual service case'
+      : 'Active service case';
   const snippet = clientSnippet(client, endpoint);
   const tunnel = tunnelEndpointDetails(endpoint);
   const requestedLocalPort = localTunnelPort.trim() || tunnel.port;
@@ -204,7 +221,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
         <Box>
           <Title order={2} size="h3">Connect an AI assistant</Title>
           <Text size="sm" c="dimmed" mt={4} maw={720}>
-            Connect Codex, Claude Code, or another MCP client to investigate the active case
+            Connect Codex, Claude Code, or another MCP client to investigate the active service case
             with THOR Lens tools. The client discovers the available tools automatically.
           </Text>
         </Box>
@@ -240,9 +257,25 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
         {panelHeader}
 
         {!activeCase ? (
-          <Alert color="blue" variant="light" icon={<IconBook size={17} />}>
-            Open or import a case first. Connection details are available now, but evidence tools
-            become useful when THOR Lens has an active case.
+          <Alert
+            color={activationFailed ? 'red' : deliberatelyDeactivated ? 'orange' : 'blue'}
+            variant="light"
+            icon={activationFailed || deliberatelyDeactivated
+              ? <IconAlertTriangle size={17} />
+              : <IconBook size={17} />}
+            role={activationFailed ? 'alert' : 'status'}
+          >
+            {activationFailed
+              ? 'THOR Lens could not activate the receiver case automatically. Review the service log before relying on AI queries.'
+              : deliberatelyDeactivated
+                ? 'The active service case was deliberately deactivated for this service session. MCP has no data source; activate a case to restore access. Automatic receiver following remains paused for this session.'
+                : waitingForReceiverData
+                  ? 'The receiver is waiting for its first committed batch. THOR Lens will activate that case for MCP automatically; no browser action is required.'
+                  : info?.status_reason === 'blocked_by_active_import'
+                    ? 'Automatic receiver activation is waiting for the current import to finish.'
+                    : info?.status_reason === 'blocked_by_service_operation'
+                      ? 'Automatic receiver activation is waiting for the current service operation to finish.'
+                    : 'Activate or import a service case first. Connection details are available now, but evidence tools need an active MCP data source.'}
           </Alert>
         ) : null}
 
@@ -253,12 +286,24 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
           </Alert>
         ) : null}
 
-        <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="sm">
+        <SimpleGrid cols={{ base: 1, sm: 2, lg: 5 }} spacing="sm">
           <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Active case</Text>
+            <Text size="xs" c="dimmed">MCP data source</Text>
             <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No active case'}>
               {activeCase || 'No active case'}
             </Text>
+            {info && (info.active_requests !== undefined || info.active_agent_runs !== undefined) ? (
+              <Text size="xs" c="dimmed" mt={3}>
+                {(info.active_requests ?? 0).toLocaleString()} active MCP{' '}
+                {(info.active_requests ?? 0) === 1 ? 'request' : 'requests'} ·{' '}
+                {(info.active_agent_runs ?? 0).toLocaleString()} running AI{' '}
+                {(info.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}
+              </Text>
+            ) : null}
+          </Paper>
+          <Paper p="sm" bg="dark.8" withBorder>
+            <Text size="xs" c="dimmed">Case binding</Text>
+            <Text size="sm" fw={700} mt={4}>{bindingLabel}</Text>
           </Paper>
           <Paper p="sm" bg="dark.8" withBorder>
             <Text size="xs" c="dimmed">Transport</Text>

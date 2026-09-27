@@ -234,6 +234,22 @@ export interface NetworkIngestResponse {
   snapshot?: NetworkIngestSnapshot;
 }
 
+export interface OperationsStorageVolume {
+  total_bytes: number;
+  free_bytes: number;
+  available_bytes: number;
+}
+
+export interface OperationsResponse {
+  case_name: string;
+  case_storage_bytes: number;
+  input_bytes: number;
+  measured_at: string;
+  observed_host_count?: number;
+  host_count_basis?: 'metadata' | 'audit_environment';
+  storage_volume?: OperationsStorageVolume;
+}
+
 // Server startup and browser-based import
 export interface CaseSummary {
   name: string;
@@ -350,6 +366,23 @@ export interface MCPInfo {
   tool_count: number;
   resource_count: number;
   active_case: string;
+  // Optional on newer servers. The UI keeps the legacy active-case fallback
+  // so it can still connect to older THOR Lens versions.
+  binding_mode?: 'receiver' | 'manual';
+  status_reason?:
+    | 'waiting_for_first_batch'
+    | 'waiting_for_service_case'
+    | 'ready'
+    | 'blocked_by_active_case'
+    | 'blocked_by_active_import'
+    | 'blocked_by_service_operation'
+    | 'activation_failed'
+    | 'deactivated';
+  active_requests?: number;
+  active_agent_runs?: number;
+  // Opaque identity for the currently installed service-case runtime. It is
+  // used as an If-Match precondition for safe deactivation across browser tabs.
+  case_activation_id?: string;
 }
 
 export interface ServerAppState {
@@ -406,6 +439,7 @@ export interface EventDetail extends EventSummary {
   tag_details?: TagAnnotation[];
   bookmarks?: BookmarkAnnotation[];
   comments?: Comment[];
+  ai_assessments?: AIAssessment[];
 }
 
 export interface TagAnnotation {
@@ -496,6 +530,7 @@ export type CaseLane = 'actionable' | 'needs_review' | 'ai_cleared' | 'dismissed
 export type CaseLaneTotals = Record<CaseLane, number>;
 
 export interface AIAssessment {
+  id?: number;
   event_id: string;
   run_id?: string;
   scenario_id?: string;

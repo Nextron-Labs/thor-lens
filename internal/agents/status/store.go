@@ -285,12 +285,16 @@ func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
 	var err error
 	if status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
 		_, err = s.db.Exec(
-			"UPDATE agent_runs SET status = ?, completed_at = ?, error_message = ? WHERE run_id = ?",
+			`UPDATE agent_runs
+			 SET status = ?, completed_at = ?, error_message = ?
+			 WHERE run_id = ? AND status IN ('pending', 'running')`,
 			status, now, errorMsg, runID,
 		)
 	} else {
 		_, err = s.db.Exec(
-			"UPDATE agent_runs SET status = ?, error_message = ? WHERE run_id = ?",
+			`UPDATE agent_runs
+			 SET status = ?, error_message = ?
+			 WHERE run_id = ? AND status IN ('pending', 'running')`,
 			status, errorMsg, runID,
 		)
 	}
@@ -299,6 +303,53 @@ func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
 		return fmt.Errorf("failed to update run status: %w", err)
 	}
 	return nil
+}
+
+// FinishActiveRun atomically settles a pending/running run and all of its
+// unfinished steps. It returns false when another terminal transition (for
+// example cancellation during service-case shutdown) won the race first.
+func (s *StatusStore) FinishActiveRun(runID, terminalStatus, errorMsg string) (bool, error) {
+	switch terminalStatus {
+	case "completed", "partial", "failed", "cancelled":
+	default:
+		return false, fmt.Errorf("run terminal status must be completed, partial, failed, or cancelled")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("begin active run completion: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	result, err := tx.Exec(
+		`UPDATE agent_runs
+		 SET status = ?, completed_at = ?, error_message = ?
+		 WHERE run_id = ? AND status IN ('pending', 'running')`,
+		terminalStatus, now, errorMsg, runID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("finish active run: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count finished runs: %w", err)
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(
+		`UPDATE agent_steps
+		 SET status = ?, completed_at = ?, error_message = ?
+		 WHERE run_id = ? AND status IN ('pending', 'running')`,
+		terminalStatus, now, errorMsg, runID,
+	); err != nil {
+		return false, fmt.Errorf("finish active run steps: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit active run completion: %w", err)
+	}
+	return true, nil
 }
 
 // CancelActiveRun marks a pending/running run and its unfinished steps as
@@ -408,12 +459,22 @@ func (s *StatusStore) MarkRunAnnotationsReverted(runID, revertStatus string) err
 
 // AddStep adds a step to a run
 func (s *StatusStore) AddStep(runID string, stepIndex int, stepName, stepType string) error {
-	_, err := s.db.Exec(
-		"INSERT INTO agent_steps (run_id, step_index, step_name, step_type, status) VALUES (?, ?, ?, ?, 'pending')",
-		runID, stepIndex, stepName, stepType,
+	result, err := s.db.Exec(
+		`INSERT INTO agent_steps (run_id, step_index, step_name, step_type, status)
+		 SELECT ?, ?, ?, ?, 'pending'
+		 FROM agent_runs
+		 WHERE run_id = ? AND status IN ('pending', 'running')`,
+		runID, stepIndex, stepName, stepType, runID,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to add step: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count added steps: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("run not found or no longer active: %s", runID)
 	}
 	return nil
 }
@@ -425,17 +486,23 @@ func (s *StatusStore) UpdateStepStatus(runID string, stepIndex int, status, erro
 	var err error
 	if status == "running" {
 		_, err = s.db.Exec(
-			"UPDATE agent_steps SET status = ?, started_at = ? WHERE run_id = ? AND step_index = ?",
+			`UPDATE agent_steps
+			 SET status = ?, started_at = ?
+			 WHERE run_id = ? AND step_index = ? AND status IN ('pending', 'running')`,
 			status, now, runID, stepIndex,
 		)
 	} else if status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
 		_, err = s.db.Exec(
-			"UPDATE agent_steps SET status = ?, completed_at = ?, error_message = ? WHERE run_id = ? AND step_index = ?",
+			`UPDATE agent_steps
+			 SET status = ?, completed_at = ?, error_message = ?
+			 WHERE run_id = ? AND step_index = ? AND status IN ('pending', 'running')`,
 			status, now, errorMsg, runID, stepIndex,
 		)
 	} else {
 		_, err = s.db.Exec(
-			"UPDATE agent_steps SET status = ?, error_message = ? WHERE run_id = ? AND step_index = ?",
+			`UPDATE agent_steps
+			 SET status = ?, error_message = ?
+			 WHERE run_id = ? AND step_index = ? AND status IN ('pending', 'running')`,
 			status, errorMsg, runID, stepIndex,
 		)
 	}

@@ -6,8 +6,33 @@ import (
 	"testing"
 	"time"
 
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
+
+func TestCaseAPIRejectsRequestPinnedToPreviousActivation(t *testing.T) {
+	called := false
+	runtime := &caseRuntime{
+		meta:         &timeline.CaseMeta{CaseName: "replacement-case"},
+		activationID: "replacement-activation",
+		apiHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			called = true
+		}),
+	}
+	host := &caseHost{runtime: runtime}
+	request := httptest.NewRequest(http.MethodGet, "/api/events", nil)
+	request.Header.Set(mcpprotocol.CaseActivationIDHeader, "previous-activation")
+	response := httptest.NewRecorder()
+
+	host.handleCaseAPI(response, request)
+
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", response.Code, response.Body.String())
+	}
+	if called {
+		t.Fatal("stale case-bound request reached the replacement runtime")
+	}
+}
 
 func TestDeactivateCaseCancelsPersistentMCPRequestBeforeClosingRuntime(t *testing.T) {
 	started := make(chan struct{})

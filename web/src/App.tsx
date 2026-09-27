@@ -18,12 +18,13 @@ import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { UndoToast } from './components/UndoToast';
 import { LiveCaseStatus } from './components/LiveCaseStatus';
+import { ServiceOperationsView } from './components/ServiceOperationsView';
 import * as api from './api/client';
-import type { EventDetail, EventSummary, MCPInfo } from './api/types';
+import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 
-type ViewMode = 'timeline' | 'case' | 'agents';
+export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
 type TimelineSelectionSnapshot = {
   from: string | null;
@@ -179,12 +180,21 @@ function formatUtcFilterDateTime(d: Date): string {
 }
 
 interface AppProps {
-  onCloseCase: () => Promise<void>;
-  onReviewReceiver: () => Promise<void>;
+  activeCaseName: string;
+  caseActivationID: string;
+  initialView?: Extract<ViewMode, 'timeline' | 'operations'>;
+  onCloseCase: (caseActivationID: string) => Promise<void>;
+  onServiceCaseChanged: (appState: ServerAppState) => void;
 }
 
-function App({ onCloseCase, onReviewReceiver }: AppProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>('timeline');
+function App({
+  activeCaseName,
+  caseActivationID,
+  initialView = 'timeline',
+  onCloseCase,
+  onServiceCaseChanged,
+}: AppProps) {
+  const [viewMode, setViewMode] = useState<ViewMode>(initialView);
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
@@ -192,6 +202,7 @@ function App({ onCloseCase, onReviewReceiver }: AppProps) {
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
   const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
+  const serviceStateRequestIDRef = useRef(0);
   const [comparedHostnames, setComparedHostnamesState] = useState<string[]>([]);
   const hostComparisonCaseRef = useRef<{
     key: string | null;
@@ -281,19 +292,42 @@ function App({ onCloseCase, onReviewReceiver }: AppProps) {
     clearAllTags,
   } = useAppState();
 
+  const refreshMCPInfo = useCallback(async (signal?: AbortSignal) => {
+    const requestID = serviceStateRequestIDRef.current + 1;
+    serviceStateRequestIDRef.current = requestID;
+    const appState = await api.getAppState(signal);
+    if (signal?.aborted || requestID !== serviceStateRequestIDRef.current) return;
+    if (appState.mode !== 'ready'
+      || appState.active_case?.name !== activeCaseName
+      || appState.mcp?.case_activation_id !== caseActivationID) {
+      onServiceCaseChanged(appState);
+      return;
+    }
+    setMCPInfo(appState.mcp);
+  }, [activeCaseName, caseActivationID, onServiceCaseChanged]);
+
   useEffect(() => {
-    if (!showSettings) return;
-
     const controller = new AbortController();
-    void api.getAppState(controller.signal)
-      .then((appState) => setMCPInfo(appState.mcp))
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
-        console.warn('Could not load MCP connection details:', error);
-      });
+    const refresh = () => {
+      if (document.hidden) return;
+      void refreshMCPInfo(controller.signal)
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          console.warn('Could not load MCP connection details:', error);
+        });
+    };
 
-    return () => controller.abort();
-  }, [showSettings]);
+    refresh();
+    const interval = window.setInterval(refresh, 5000);
+    window.addEventListener('focus', refresh);
+
+    return () => {
+      serviceStateRequestIDRef.current += 1;
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [refreshMCPInfo, showSettings]);
 
   const availableHostnames = useMemo(() => (
     [...new Set([
@@ -301,9 +335,12 @@ function App({ onCloseCase, onReviewReceiver }: AppProps) {
       ...Object.keys(hostnameCounts),
     ])]
       .map((hostname) => hostname.trim())
-      .filter((hostname) => hostname && hostname !== '(unknown)')
+      .filter((hostname) => hostname && hostname.toLowerCase() !== '(unknown)')
       .sort((left, right) => left.localeCompare(right))
   ), [hostnameCounts, meta?.hostnames]);
+  const observedHostCount = useMemo(() => new Set(
+    availableHostnames.map((hostname) => hostname.toLowerCase()),
+  ).size, [availableHostnames]);
   const comparisonStorageKey = meta?.case_name
     ? hostComparisonStorageKey(meta.case_name, meta.import_time || '')
     : null;
@@ -469,6 +506,10 @@ function App({ onCloseCase, onReviewReceiver }: AppProps) {
       console.error('Failed to refresh Timeline data:', refreshError);
     });
   }, [refreshData]);
+
+  const navigateToOperations = useCallback(() => {
+    setViewMode('operations');
+  }, []);
 
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
@@ -1273,14 +1314,17 @@ function App({ onCloseCase, onReviewReceiver }: AppProps) {
       <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
         <Header
           meta={meta}
+          mcpInfo={mcpInfo}
           onSettingsClick={() => setShowSettings(true)}
           onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
+          onNavigateOperations={navigateToOperations}
+          onRefreshServiceState={refreshMCPInfo}
           onCloseCase={onCloseCase}
           currentView="case"
         />
-        <LiveCaseStatus meta={meta} onReviewReceiver={onReviewReceiver} />
+        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
 
         {compactLayout ? (
           <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -1354,15 +1398,61 @@ function App({ onCloseCase, onReviewReceiver }: AppProps) {
       <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
         <Header
           meta={meta}
+          mcpInfo={mcpInfo}
           onSettingsClick={() => setShowSettings(true)}
           onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
+          onNavigateOperations={navigateToOperations}
+          onRefreshServiceState={refreshMCPInfo}
           onCloseCase={onCloseCase}
           currentView="agents"
         />
-        <LiveCaseStatus meta={meta} onReviewReceiver={onReviewReceiver} />
+        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
         <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
+        <SettingsModal
+          opened={showSettings}
+          config={uiConfig}
+          exclusionFilters={exclusionFilters}
+          mcpInfo={mcpInfo}
+          activeCaseName={meta?.case_name}
+          onClose={() => setShowSettings(false)}
+          onSave={saveSettings}
+          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
+          onClearAllTags={() => void handleClearAllTags()}
+        />
+        {undoNotice ? (
+          <UndoToast
+            {...undoNotice}
+            onDismiss={() => setUndoNotice(null)}
+          />
+        ) : null}
+      </Box>
+    );
+  }
+
+  if (viewMode === 'operations') {
+    return (
+      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+        <Header
+          meta={meta}
+          mcpInfo={mcpInfo}
+          onSettingsClick={() => setShowSettings(true)}
+          onNavigateTimeline={navigateToTimeline}
+          onNavigateCase={navigateToCase}
+          onNavigateAgents={() => setViewMode('agents')}
+          onNavigateOperations={navigateToOperations}
+          onRefreshServiceState={refreshMCPInfo}
+          onCloseCase={onCloseCase}
+          currentView="operations"
+        />
+        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
+        <ServiceOperationsView
+          meta={meta}
+          mcpInfo={mcpInfo}
+          observedHostCount={observedHostCount}
+          onRefreshServiceState={refreshMCPInfo}
+        />
         <SettingsModal
           opened={showSettings}
           config={uiConfig}
@@ -1389,14 +1479,17 @@ function App({ onCloseCase, onReviewReceiver }: AppProps) {
       {/* Header */}
       <Header
         meta={meta}
+        mcpInfo={mcpInfo}
         onSettingsClick={() => setShowSettings(true)}
         onNavigateTimeline={navigateToTimeline}
         onNavigateCase={navigateToCase}
         onNavigateAgents={() => setViewMode('agents')}
+        onNavigateOperations={navigateToOperations}
+        onRefreshServiceState={refreshMCPInfo}
         onCloseCase={onCloseCase}
         currentView="timeline"
       />
-      <LiveCaseStatus meta={meta} onReviewReceiver={onReviewReceiver} />
+      <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
 
       {/* Timeline Histogram */}
       <TimelineHistogram

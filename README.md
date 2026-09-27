@@ -49,15 +49,15 @@ work separate from the immutable evidence.
 
 ### Timeline Explorer
 
-![THOR Lens v0.6 timeline explorer](images/timeline-explorer.jpg)
+![THOR Lens timeline explorer](images/timeline-explorer.jpg)
 
 ### Assessment-aware Case Review
 
-![THOR Lens v0.6 assessment-aware Case review](images/case-review.jpg)
+![THOR Lens assessment-aware Case review](images/case-review.jpg)
 
 ### Network Receiver
 
-![THOR Lens v0.6 network receiver](images/network-receiver.jpg)
+![THOR Lens network receiver](images/network-receiver.jpg)
 
 ## Prerequisites
 
@@ -86,10 +86,10 @@ start the import. All selected files form one atomic case, so multi-host reports
 can be reviewed together. THOR Lens shows aggregate upload progress and the file
 currently being processed, preserves the case below `./cases/`, and opens the
 timeline only after every input has imported successfully. Use the case-name
-menu in the timeline header to close the active case and return to the selector;
-closing a case does not delete it. From the selector, saved cases can be reopened
+menu in the timeline header to deactivate the active case and return to the selector;
+deactivating a case does not delete it. From the selector, saved cases can be reopened
 or permanently removed after reviewing a detailed warning. See
-[Managing cases](#managing-cases) for the difference between closing and removing
+[Managing cases](#managing-cases) for the difference between deactivating and removing
 a case.
 
 The command-line import workflow remains available for scripts and batch work:
@@ -218,7 +218,7 @@ Serve options:
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
 | `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
-| `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
+| `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, its destination becomes the active service case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
 | `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. |
 | `--ingest-tls-cert`, `--ingest-tls-key` | TLS certificate and key for the receiver. They must be supplied together. |
@@ -340,6 +340,15 @@ case batches as they arrive, so the case can be opened and queried from the UI
 and MCP before every scan finishes. An event already received is valid evidence;
 the still-changing scan population is what remains provisional.
 
+When the receiver is started without an explicit `--case`, Lens automatically
+activates its destination as the service case after the first non-empty batch
+has been published. MCP clients and built-in AI workers can then use the live
+case without a browser action. Until that first batch exists, the Operations UI
+reports that MCP is waiting for receiver data. The receiver never silently
+displaces another service case, whether it was selected with `--case` or opened
+in the UI before the first batch arrived. Operations shows both the receiver
+destination and the case MCP is actually serving.
+
 Finalization stops receipt, catches up any remaining committed records, and
 seals the existing case without re-importing it. Partial finalization must be
 requested explicitly. The pre-seal review groups attempts by host, identifies
@@ -373,10 +382,11 @@ without changing the stored name.
 | Action | Where | Result |
 |--------|-------|--------|
 | Open | **Open** beside a saved case | Activates the case and opens its timeline. |
-| Close | Case-name menu in the timeline header | Releases the active case and returns to the start page. No case files are deleted. |
+| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The active case and current analysis state remain available. |
+| Deactivate | Case-name menu in the case header | Releases the active service case, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
 | Remove | Trash button beside a saved case | Opens a confirmation dialog and, after confirmation, permanently deletes that case folder. |
 
-Removal is deliberately separate from closing and cannot be undone. The warning
+Removal is deliberately separate from deactivation and cannot be undone. The warning
 identifies the exact case and explains that removal includes:
 
 - normalized timeline and event files;
@@ -388,7 +398,7 @@ identifies the exact case and explains that removal includes:
 An original audit log stored outside the case folder is not removed. Back up the
 case directory first if any of its generated data or analyst work must be kept.
 THOR Lens refuses removal while a case is active or an import is running, and it
-asks for a fresh confirmation if the listed case changed in the meantime. Close
+asks for a fresh confirmation if the listed case changed in the meantime. Deactivate
 the active case before removing it from the start page.
 
 MCP routes are exposed by default when serving over HTTP and become available
@@ -464,11 +474,11 @@ cases/<name>/
 The web UI is organized around analyst review workflows:
 
 - Start page for browser imports and opening or permanently removing saved cases.
-- Header with case metadata, a close-case menu, and navigation between Timeline, Case, and Agents.
+- Header with case metadata, a deactivate-case menu, and navigation between Timeline, Case, Agents, and Operations.
 - Histogram with count and score modes, a selected-versus-total baseline, stable host accents, active-filter parity, brush selection, bucket zooming, and date presets.
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
-- Detail inspector with timeline and observation-time semantics, source file/line provenance, normalized fields, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, reference drill-down, and annotation controls.
+- Detail inspector with timeline and observation-time semantics, source file/line provenance, normalized fields, structured AI assessments, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, reference drill-down, and annotation controls.
 - Context menu and text selection helpers for quick tagging, filtering, and selections.
 - Explicit, separately counted handling for source records, expanded timeline points, untimed assessments, scan activity, and extreme timestamp outliers.
 - Case view with **Actionable**, **Needs review**, **AI-cleared**, and
@@ -707,6 +717,7 @@ The web UI uses these local API groups:
 | Group | Routes |
 |-------|--------|
 | Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
@@ -720,6 +731,12 @@ The web UI uses these local API groups:
 | Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, and `GET /api/case-events/export` with `csv`, `html`, or `pdf` format |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
+
+Deactivating a service case is guarded against stale clients. Read the current
+`mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
+close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
+returns `428 Precondition Required` when the header is missing and `412
+Precondition Failed` when another case activation has replaced it.
 
 ## Architecture
 

@@ -191,12 +191,20 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 		}
 	}
 	if cfg.CaseDir == "" {
-		fmt.Fprintln(stdout, "   Open the URL to import one or more THOR logs or open an existing case.")
+		if strings.TrimSpace(cfg.IngestListen) != "" {
+			fmt.Fprintln(stdout, "   Open the URL to monitor Operations; the receiver case activates after its first queryable batch.")
+		} else {
+			fmt.Fprintln(stdout, "   Open the URL to import one or more THOR logs or open an existing case.")
+		}
 	}
 	if cfg.MCPPort != 0 {
 		suffix := ""
 		if cfg.CaseDir == "" {
-			suffix = " (available after a case is opened)"
+			if strings.TrimSpace(cfg.IngestListen) != "" {
+				suffix = " (available after the first receiver batch is queryable)"
+			} else {
+				suffix = " (available after a case is opened)"
+			}
 		}
 		mcpPort, _ := configuredBannerMCPPort(cfg)
 		fmt.Fprintf(stdout, "   MCP:  http://127.0.0.1:%d/mcp%s\n", mcpPort, suffix)

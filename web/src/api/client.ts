@@ -17,6 +17,7 @@ import type {
   ImportJob,
   ImportDiagnosticsResponse,
   NetworkIngestResponse,
+  OperationsResponse,
   IngestFinalizeCleanupScan,
   IngestScanRemovalPreview,
 } from './types';
@@ -24,6 +25,25 @@ import type {
 const API_BASE = '/api';
 const GET_NETWORK_RETRY_DELAY_MS = 150;
 const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
+const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
+
+let caseAPIBinding: { caseName: string; activationID: string } | null = null;
+
+export function bindCaseAPIToAppState(appState: ServerAppState): void {
+  const caseName = appState.active_case?.name?.trim() || '';
+  const activationID = appState.mcp?.case_activation_id?.trim() || '';
+  caseAPIBinding = appState.mode === 'ready' && caseName && activationID
+    ? { caseName, activationID }
+    : null;
+}
+
+export function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+  const headers = new Headers(options?.headers);
+  if (caseAPIBinding) {
+    headers.set(CASE_ACTIVATION_HEADER, caseAPIBinding.activationID);
+  }
+  return fetch(input, { ...options, headers });
+}
 
 async function apiResponseError(res: Response): Promise<Error> {
   let detail = `${res.status} ${res.statusText}`;
@@ -38,11 +58,19 @@ async function apiResponseError(res: Response): Promise<Error> {
   return new Error(`API error: ${detail}`);
 }
 
+async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+  const response = await fetchWithCaseBinding(input, options);
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+  return response;
+}
+
 async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const method = (options?.method || 'GET').toUpperCase();
   let res: Response;
   try {
-    res = await fetch(url, options);
+    res = await fetchWithCaseBinding(url, options);
   } catch (error) {
     const canRetry = method === 'GET'
       && error instanceof TypeError
@@ -52,7 +80,7 @@ async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
     // A filter change can briefly race a closing keep-alive connection. GETs
     // are safe to repeat, so absorb that one transport-level interruption.
     await new Promise((resolve) => window.setTimeout(resolve, GET_NETWORK_RETRY_DELAY_MS));
-    res = await fetch(url, options);
+    res = await fetchWithCaseBinding(url, options);
   }
   if (!res.ok) {
     throw await apiResponseError(res);
@@ -86,7 +114,7 @@ export async function finalizeNetworkIngest(
   allowPartial: boolean,
   cleanupScans: IngestFinalizeCleanupScan[] = [],
 ): Promise<void> {
-  const response = await fetch(`${API_BASE}/ingest/finalize`, {
+  const response = await fetchWithCaseBinding(`${API_BASE}/ingest/finalize`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -118,7 +146,7 @@ export async function removeNetworkIngestScan(
   scanRef: string,
   removalToken: string,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
+  const response = await fetchWithCaseBinding(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
     method: 'DELETE',
     headers: {
       [SETUP_REQUEST_HEADER]: '1',
@@ -203,20 +231,30 @@ export async function getImportDiagnostics(
 }
 
 export async function activateCase(caseName: string): Promise<ServerAppState> {
-  return fetchJSON<ServerAppState>(
+  const appState = await fetchJSON<ServerAppState>(
     `${API_BASE}/cases/${encodeURIComponent(caseName)}/activate`,
     {
       method: 'POST',
       headers: { [SETUP_REQUEST_HEADER]: '1' },
     },
   );
+  bindCaseAPIToAppState(appState);
+  return appState;
 }
 
-export async function closeCase(): Promise<ServerAppState> {
-  return fetchJSON<ServerAppState>(`${API_BASE}/case/close`, {
+export async function closeCase(caseActivationID: string): Promise<ServerAppState> {
+  if (!caseActivationID.trim()) {
+    throw new Error('The active service-case identity is unavailable. Refresh the service state and try again.');
+  }
+  const appState = await fetchJSON<ServerAppState>(`${API_BASE}/case/close`, {
     method: 'POST',
-    headers: { [SETUP_REQUEST_HEADER]: '1' },
+    headers: {
+      [SETUP_REQUEST_HEADER]: '1',
+      'If-Match': `"${caseActivationID}"`,
+    },
   });
+  bindCaseAPIToAppState(appState);
+  return appState;
 }
 
 export async function removeCase(
@@ -240,13 +278,20 @@ export async function getMeta(signal?: AbortSignal): Promise<CaseMeta> {
   return fetchJSON<CaseMeta>(`${API_BASE}/meta`, { cache: 'no-store', signal });
 }
 
+export async function getOperations(signal?: AbortSignal): Promise<OperationsResponse> {
+  return fetchJSON<OperationsResponse>(`${API_BASE}/operations`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
 // UI Config
 export async function getConfig(): Promise<UIConfig> {
   return fetchJSON<UIConfig>(`${API_BASE}/config`);
 }
 
 export async function saveConfig(config: UIConfig): Promise<void> {
-  await fetch(`${API_BASE}/config`, {
+  await fetchOK(`${API_BASE}/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),
@@ -372,12 +417,35 @@ export function getCaseExportURL(
   return `${API_BASE}/case-events/export?${params}`;
 }
 
+export async function downloadCaseExport(
+  format: 'csv' | 'html',
+  filter: CaseEventsFilter,
+): Promise<void> {
+  const response = await fetchWithCaseBinding(getCaseExportURL(format, filter));
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const reportedName = /filename="([^"\\]+)"/i.exec(disposition)?.[1];
+  const filename = reportedName || `thor-lens-case.${format}`;
+  const objectURL = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectURL;
+    link.download = filename;
+    link.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectURL), 0);
+  }
+}
+
 export async function dismissCaseEvent(
   eventId: string,
   reason: CaseDispositionReason,
   note?: string,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
+  const res = await fetchWithCaseBinding(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ disposition: 'dismissed', reason, ...(note?.trim() ? { note: note.trim() } : {}) }),
@@ -388,7 +456,7 @@ export async function dismissCaseEvent(
 }
 
 export async function restoreCaseEvent(eventId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
+  const res = await fetchWithCaseBinding(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -420,13 +488,13 @@ export async function getAllTags(): Promise<Record<string, number>> {
 }
 
 export async function clearAllTags(): Promise<void> {
-  await fetch(`${API_BASE}/tags`, {
+  await fetchOK(`${API_BASE}/tags`, {
     method: 'DELETE',
   });
 }
 
 export async function addTag(eventId: string, tag: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/tags`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/tags`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ tag }),
@@ -434,14 +502,14 @@ export async function addTag(eventId: string, tag: string): Promise<void> {
 }
 
 export async function removeTag(eventId: string, tag: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/tags/${encodeURIComponent(tag)}`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/tags/${encodeURIComponent(tag)}`, {
     method: 'DELETE',
   });
 }
 
 // Bookmarks
 export async function setBookmark(eventId: string, label?: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/bookmark`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/bookmark`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label }),
@@ -449,14 +517,14 @@ export async function setBookmark(eventId: string, label?: string): Promise<void
 }
 
 export async function deleteBookmark(eventId: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/bookmark`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/bookmark`, {
     method: 'DELETE',
   });
 }
 
 // Comments
 export async function addComment(eventId: string, comment: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/comments`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/comments`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ comment }),
@@ -469,7 +537,7 @@ export async function getExclusionFilters(): Promise<ExclusionFilter[]> {
 }
 
 export async function addExclusionFilter(pattern: string, filterType: 'entity' | 'path'): Promise<{ id: number }> {
-  const res = await fetch(`${API_BASE}/exclusion-filters`, {
+  const res = await fetchOK(`${API_BASE}/exclusion-filters`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pattern, filter_type: filterType }),
@@ -478,7 +546,7 @@ export async function addExclusionFilter(pattern: string, filterType: 'entity' |
 }
 
 export async function removeExclusionFilter(id: number): Promise<void> {
-  await fetch(`${API_BASE}/exclusion-filters/${id}`, {
+  await fetchOK(`${API_BASE}/exclusion-filters/${id}`, {
     method: 'DELETE',
   });
 }

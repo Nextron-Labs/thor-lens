@@ -76,8 +76,9 @@ interface SetupPageProps {
   initialImport?: ImportJob;
   initialIngestion?: NetworkIngestResponse;
   initialMCP?: MCPInfo;
+  initialActiveCase?: CaseSummary;
   initialTab?: SetupTab;
-  onReady: (caseName: string) => void;
+  onReady: (caseName: string, initialView?: 'timeline' | 'operations') => void;
 }
 
 interface SummaryMetricProps {
@@ -89,6 +90,11 @@ interface SummaryMetricProps {
 interface CaseRemovalNotice {
   kind: 'success' | 'warning';
   message: string;
+}
+
+interface ServiceCaseCloseTarget {
+  name: string;
+  activationID: string;
 }
 
 interface DuplicateSourceGroup {
@@ -434,10 +440,12 @@ export function SetupPage({
   initialImport,
   initialIngestion,
   initialMCP,
+  initialActiveCase,
   initialTab = 'import',
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
+  const readyTransitionReportedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
   const [files, setFiles] = useState<File[]>([]);
@@ -462,14 +470,19 @@ export function SetupPage({
   const [removingCase, setRemovingCase] = useState(false);
   const [removeCaseError, setRemoveCaseError] = useState<string | null>(null);
   const [caseRemovalNotice, setCaseRemovalNotice] = useState<CaseRemovalNotice | null>(null);
-  const [activeServiceCase, setActiveServiceCase] = useState<CaseSummary | null>(null);
+  const [activeServiceCase, setActiveServiceCase] = useState<CaseSummary | null>(
+    initialActiveCase ?? null,
+  );
   const [ingestionInfo, setIngestionInfo] = useState<NetworkIngestResponse | undefined>(initialIngestion);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>(initialMCP);
   const [launcherStateError, setLauncherStateError] = useState<string | null>(null);
   const [checkingImportAvailability, setCheckingImportAvailability] = useState(false);
   const [closeActiveCaseConfirmationOpen, setCloseActiveCaseConfirmationOpen] = useState(false);
+  const [closeActiveCaseTarget, setCloseActiveCaseTarget] = useState<ServiceCaseCloseTarget | null>(null);
   const [closingActiveCase, setClosingActiveCase] = useState(false);
   const [closeActiveCaseError, setCloseActiveCaseError] = useState<string | null>(null);
+  const [refreshingCloseImpact, setRefreshingCloseImpact] = useState(false);
+  const [closeImpactRefreshError, setCloseImpactRefreshError] = useState<string | null>(null);
   const caseRemovalNoticeRef = useRef<HTMLDivElement>(null);
   const currentJobId = job?.id;
   const currentJobStatus = job?.status;
@@ -487,12 +500,22 @@ export function SetupPage({
   const tooManyFiles = files.length > MAX_IMPORT_FILES;
   const importBlocked = activeServiceCase !== null;
 
+  const reportReady = useCallback((
+    activeCaseName: string,
+    initialView: 'timeline' | 'operations' = 'timeline',
+  ) => {
+    if (readyTransitionReportedRef.current) return;
+    readyTransitionReportedRef.current = true;
+    onReady(activeCaseName, initialView);
+  }, [onReady]);
+
   useEffect(() => {
     pageRef.current?.scrollTo({ top: 0 });
   }, [contentMode]);
 
   const refreshLauncherState = useCallback(async (signal?: AbortSignal) => {
     const appState = await api.getAppState(signal);
+    api.bindCaseAPIToAppState(appState);
     const nextActiveCase = appState.mode === 'ready'
       ? appState.active_case ?? null
       : null;
@@ -513,7 +536,16 @@ export function SetupPage({
       requestInFlight = true;
       controller = new AbortController();
       try {
-        await refreshLauncherState(controller.signal);
+        const appState = await refreshLauncherState(controller.signal);
+        const activeCaseName = appState.active_case?.name;
+        if (appState.mode === 'ready' && activeCaseName) {
+          reportReady(
+            activeCaseName,
+            appState.mcp?.binding_mode === 'receiver' ? 'operations' : 'timeline',
+          );
+        } else {
+          readyTransitionReportedRef.current = false;
+        }
       } catch (error: unknown) {
         if (!stopped && !(error instanceof DOMException && error.name === 'AbortError')) {
           setLauncherStateError(readableError(error));
@@ -540,7 +572,7 @@ export function SetupPage({
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [refreshLauncherState]);
+  }, [refreshLauncherState, reportReady]);
 
   const loadCases = useCallback(async (signal?: AbortSignal) => {
     setCasesLoading(true);
@@ -721,26 +753,26 @@ export function SetupPage({
       if (currentState.mode === 'ready') {
         const activeCaseName = currentState.active_case?.name;
         if (activeCaseName === existingCaseName) {
-          onReady(activeCaseName);
+          reportReady(activeCaseName);
           return;
         }
-        throw new Error(`Case “${activeCaseName || 'another case'}” is already open. Use the notice above to open or close it first.`);
+        throw new Error(`Case “${activeCaseName || 'another case'}” is the active service case. Return to its analysis or deactivate it before activating another case.`);
       }
       const appState = await api.activateCase(existingCaseName);
       if (appState.mode !== 'ready') {
         throw new Error('The server did not activate the selected case.');
       }
-      onReady(appState.active_case?.name || existingCaseName);
+      reportReady(appState.active_case?.name || existingCaseName);
     } catch (error: unknown) {
       if (isActiveCaseConflict(error)) {
         const appState = await refreshLauncherState();
         if (appState.mode === 'ready') {
           const activeCaseName = appState.active_case?.name;
           if (activeCaseName === existingCaseName) {
-            onReady(activeCaseName);
+            reportReady(activeCaseName);
             return;
           }
-          throw new Error(`Case “${activeCaseName || 'another case'}” became active. Use the notice above to open or close it first.`);
+          throw new Error(`Case “${activeCaseName || 'another case'}” became the active service case. Return to its analysis or deactivate it before activating another case.`);
         }
         throw new Error('Another case was active when this request started. Review the service state and try again.');
       }
@@ -748,7 +780,7 @@ export function SetupPage({
     } finally {
       setActivatingCase(null);
     }
-  }, [onReady, refreshLauncherState]);
+  }, [refreshLauncherState, reportReady]);
 
   const activateExistingCase = async (existingCase: CaseSummary) => {
     setCasesError(null);
@@ -761,21 +793,39 @@ export function SetupPage({
 
   const requestCloseActiveCase = () => {
     if (!activeServiceCase || closingActiveCase) return;
+    setCloseActiveCaseTarget({
+      name: activeServiceCase.name,
+      activationID: mcpInfo?.case_activation_id?.trim() || '',
+    });
     setCloseActiveCaseError(null);
+    setCloseImpactRefreshError(null);
     setCloseActiveCaseConfirmationOpen(true);
+    setRefreshingCloseImpact(true);
+    void refreshLauncherState()
+      .catch((error: unknown) => {
+        setCloseImpactRefreshError(readableError(error));
+      })
+      .finally(() => setRefreshingCloseImpact(false));
   };
 
   const closeActiveCase = async () => {
-    if (!activeServiceCase || closingActiveCase) return;
+    if (!closeActiveCaseTarget || closingActiveCase) return;
     setClosingActiveCase(true);
     setCloseActiveCaseError(null);
     try {
-      const appState = await api.closeCase();
+      const caseActivationID = closeActiveCaseTarget.activationID;
+      if (!caseActivationID) {
+        throw new Error('The current service-case identity is unavailable. Refresh the service state and confirm again.');
+      }
+      const appState = await api.closeCase(caseActivationID);
       if (appState.mode !== 'setup') {
         throw new Error('THOR Lens did not release the active case.');
       }
       setActiveServiceCase(null);
+      setIngestionInfo(appState.ingestion);
+      setMCPInfo(appState.mcp);
       setCloseActiveCaseConfirmationOpen(false);
+      setCloseActiveCaseTarget(null);
       setSubmitError(null);
     } catch (error: unknown) {
       setCloseActiveCaseError(readableError(error));
@@ -787,6 +837,7 @@ export function SetupPage({
   useEffect(() => {
     if (!activeServiceCase && !closingActiveCase) {
       setCloseActiveCaseConfirmationOpen(false);
+      setCloseActiveCaseTarget(null);
       setCloseActiveCaseError(null);
     }
   }, [activeServiceCase, closingActiveCase]);
@@ -904,7 +955,7 @@ export function SetupPage({
         diagnostics={diagnostics}
         diagnosticsError={diagnosticsError}
         diagnosticsLoading={diagnosticsLoading}
-        onOpenTimeline={() => onReady(job.case_name)}
+        onOpenTimeline={() => reportReady(job.case_name)}
       />
     );
   } else if (job?.status === 'failed') {
@@ -1054,7 +1105,8 @@ export function SetupPage({
                 <Alert color="orange" icon={<IconFolderOff size={16} />} role="status">
                   Import is paused while case{' '}
                   <Text component="span" inherit fw={700}>{activeServiceCase.name}</Text>{' '}
-                  is open. Use the active-case controls above to return to it or release its analysis view.
+                  is the active service case. Use the controls above to return to its analysis or
+                  deactivate it for the entire service.
                 </Alert>
               ) : null}
 
@@ -1555,15 +1607,26 @@ export function SetupPage({
               ? { label: 'Not accepting', color: 'orange' }
               : { label: 'Ready', color: 'green' };
   const mcpActiveCase = mcpInfo?.active_case?.trim() || activeServiceCase?.name || '';
+  const closeTargetStillCurrent = Boolean(
+    closeActiveCaseTarget
+      && activeServiceCase?.name === closeActiveCaseTarget.name
+      && mcpInfo?.case_activation_id === closeActiveCaseTarget.activationID,
+  );
   const mcpTabStatus = !mcpInfo
     ? { label: 'Status unknown', color: 'gray' }
     : mcpInfo.enabled === false
       ? { label: 'Disabled', color: 'gray' }
-      : mcpInfo.available
-        ? { label: 'Available', color: 'green' }
-        : mcpActiveCase
-          ? { label: 'Check', color: 'orange' }
-          : { label: 'Open case first', color: 'gray' };
+      : mcpInfo.status_reason === 'activation_failed'
+        ? { label: 'Activation failed', color: 'red' }
+        : mcpInfo.status_reason === 'deactivated'
+          ? { label: 'Deactivated', color: 'orange' }
+          : mcpInfo.available
+            ? { label: 'Ready', color: 'green' }
+            : mcpActiveCase
+              ? { label: 'Check', color: 'orange' }
+              : mcpInfo.status_reason === 'waiting_for_first_batch'
+                ? { label: 'Waiting for data', color: 'blue' }
+                : { label: 'Waiting for service case', color: 'gray' };
 
   return (
     <Box ref={pageRef} className="setup-page">
@@ -1581,8 +1644,12 @@ export function SetupPage({
               />
               <Badge variant="outline" size="xs" color="forensicBlue">v{APP_VERSION}</Badge>
             </Group>
-            <Badge variant="light" color="gray" leftSection={<IconDatabase size={12} />}>
-              Workspace
+            <Badge
+              variant="light"
+              color={activeServiceCase ? 'forensicBlue' : 'gray'}
+              leftSection={<IconDatabase size={12} />}
+            >
+              {activeServiceCase ? 'Service operations' : 'Workspace'}
             </Badge>
           </Group>
         </Container>
@@ -1592,32 +1659,35 @@ export function SetupPage({
         <Stack gap="xl">
           <Box maw={720}>
             <Text tt="uppercase" size="xs" fw={700} c="forensicBlue.3" lts="0.08em">
-              Investigation workspace
+              {activeServiceCase ? 'Service operations' : 'Investigation workspace'}
             </Text>
-            <Title order={1} mt={6}>Start or continue an investigation</Title>
+            <Title order={1} mt={6}>
+              {activeServiceCase ? 'Monitor this THOR Lens service' : 'Start or continue an investigation'}
+            </Title>
             <Text c="dimmed" size="md" mt="xs">
-              Import THOR logs, reopen a saved case, or receive scans over the network.
-              {' '}Connect an AI assistant after opening a case.
+              {activeServiceCase
+                ? 'Monitor receiver operations and AI access without deactivating the service case.'
+                : 'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after activating a service case.'}
             </Text>
           </Box>
           {contentMode === 'setup' && activeServiceCase ? (
             <Alert
-              color="orange"
+              color="forensicBlue"
               variant="light"
               icon={<IconFolderOpen size={18} />}
-              title="Another case is currently open"
+              title="Active service case"
               role="status"
             >
               <Stack gap="sm">
                 <Text size="sm">
                   Case <Text component="span" inherit fw={700}>{activeServiceCase.name}</Text>{' '}
-                  is active in this THOR Lens service. Imports and other case changes are paused
-                  in this tab while that case remains open.
+                  remains available to the analysis APIs, MCP, and AI workers while you review
+                  these operations. Imports and other case changes are paused.
                 </Text>
                 {files.length > 0 ? (
                   <Text size="xs" c="dimmed">
                     Your {files.length} selected {files.length === 1 ? 'file is' : 'files are'} still here.
-                    Closing the active case will not start the import automatically.
+                    Deactivating the service case will not start the import automatically.
                   </Text>
                 ) : null}
                 <Group gap="xs">
@@ -1625,18 +1695,21 @@ export function SetupPage({
                     variant="light"
                     color="forensicPurple"
                     leftSection={<IconFolderOpen size={15} />}
-                    onClick={() => onReady(activeServiceCase.name)}
+                    onClick={() => reportReady(
+                      activeServiceCase.name,
+                      mcpInfo?.binding_mode === 'receiver' ? 'operations' : 'timeline',
+                    )}
                   >
-                    Open active case
+                    Return to active analysis
                   </Button>
                   <Button
                     variant="light"
-                    color="orange"
+                    color="red"
                     leftSection={<IconFolderOff size={15} />}
                     onClick={requestCloseActiveCase}
                     disabled={closingActiveCase}
                   >
-                    Close active case view
+                    Deactivate service case…
                   </Button>
                 </Group>
               </Stack>
@@ -1646,7 +1719,7 @@ export function SetupPage({
             <Alert color="gray" icon={<IconAlertTriangle size={16} />} role="status">
               <Group justify="space-between" align="center" gap="sm" wrap="wrap">
                 <Text size="sm">
-                  The active-case status could not be refreshed. Controls reflect the last known state.
+                  The active service-case status could not be refreshed. Controls reflect the last known state.
                   {' '}{launcherStateError}
                 </Text>
                 <Button
@@ -1725,6 +1798,8 @@ export function SetupPage({
             <Tabs.Panel value="receiver" pt="lg">
               <NetworkIngestPanel
                 initialState={ingestionInfo}
+                activeServiceCaseName={activeServiceCase?.name}
+                mcpInfo={mcpInfo}
                 onCasesChanged={refreshCasesAfterIngest}
                 onOpenCase={activateCaseByName}
               />
@@ -1739,35 +1814,73 @@ export function SetupPage({
       <Modal
         opened={closeActiveCaseConfirmationOpen}
         onClose={() => {
-          if (!closingActiveCase) setCloseActiveCaseConfirmationOpen(false);
+          if (!closingActiveCase) {
+            setCloseActiveCaseConfirmationOpen(false);
+            setCloseActiveCaseTarget(null);
+          }
         }}
-        title="Close the active case view for this THOR Lens service?"
+        title="Deactivate the active service case?"
         centered
         closeOnClickOutside={!closingActiveCase}
         closeOnEscape={!closingActiveCase}
         withCloseButton={!closingActiveCase}
       >
         <Stack gap="md">
-          <Alert color="orange" icon={<IconAlertTriangle size={18} />}>
-            This is a shared service action. It also closes the active case view in other browser
-            tabs using this THOR Lens service.
+          <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />}>
+            This changes the shared THOR Lens service, not just this Operations page.
           </Alert>
 
           <Box>
-            <Text size="sm">Active case:</Text>
+            <Text size="sm" c="dimmed">Active service case</Text>
             <Text fw={700} mt={4} style={{ overflowWrap: 'anywhere' }}>
-              {activeServiceCase?.name}
+              {closeActiveCaseTarget?.name}
             </Text>
           </Box>
 
           <Text size="sm">
-            Closing only releases the case so another case can be imported or opened. The case
-            data, AI assessments, tags, comments, bookmarks, and other annotations are preserved.
+            MCP will become unavailable for this case, current MCP requests will be interrupted,
+            and running AI workers for this case will be stopped. Other browser tabs will also
+            leave the active analysis.
           </Text>
           <Text size="sm" c="dimmed">
-            Network receiving continues when it is configured, including processing records for
-            its fixed destination case. No import will start automatically after this case closes.
+            Case data, AI assessments, tags, comments, bookmarks, and other annotations are
+            preserved. A configured network receiver continues collecting into its fixed
+            destination case. No import will start automatically.
           </Text>
+
+          {!closeTargetStillCurrent ? (
+            <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} role="alert">
+              The active service case changed after this confirmation opened. Close this dialog,
+              review the current service state, and confirm again.
+            </Alert>
+          ) : null}
+
+          {closeTargetStillCurrent && mcpInfo && (mcpInfo.active_requests !== undefined
+            || mcpInfo.active_agent_runs !== undefined) ? (
+              <Group gap="xs" wrap="wrap" aria-label="Active work that may be interrupted">
+                <Badge color={(mcpInfo.active_requests ?? 0) > 0 ? 'red' : 'gray'} variant="light">
+                  {formatNumber(mcpInfo.active_requests ?? 0)} active MCP{' '}
+                  {(mcpInfo.active_requests ?? 0) === 1 ? 'request' : 'requests'}
+                </Badge>
+                <Badge color={(mcpInfo.active_agent_runs ?? 0) > 0 ? 'red' : 'gray'} variant="light">
+                  {formatNumber(mcpInfo.active_agent_runs ?? 0)} running AI{' '}
+                  {(mcpInfo.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}
+                </Badge>
+              </Group>
+            ) : null}
+
+          {refreshingCloseImpact ? (
+            <Group gap="xs" role="status" aria-live="polite">
+              <Loader size={14} />
+              <Text size="xs" c="dimmed">Refreshing active MCP requests and AI workers…</Text>
+            </Group>
+          ) : null}
+          {closeImpactRefreshError ? (
+            <Alert color="orange" variant="light" role="status">
+              Current activity counts could not be refreshed. The service impact described above
+              still applies. {closeImpactRefreshError}
+            </Alert>
+          ) : null}
 
           {closeActiveCaseError ? (
             <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
@@ -1778,19 +1891,22 @@ export function SetupPage({
           <Group justify="flex-end">
             <Button
               variant="default"
-              onClick={() => setCloseActiveCaseConfirmationOpen(false)}
+              onClick={() => {
+                setCloseActiveCaseConfirmationOpen(false);
+                setCloseActiveCaseTarget(null);
+              }}
               disabled={closingActiveCase}
             >
-              Keep case open
+              Keep service case active
             </Button>
             <Button
-              color="orange"
+              color="red"
               leftSection={<IconFolderOff size={16} />}
               loading={closingActiveCase}
-              disabled={!activeServiceCase || closingActiveCase}
+              disabled={!closeTargetStillCurrent || !closeActiveCaseTarget?.activationID || closingActiveCase}
               onClick={() => void closeActiveCase()}
             >
-              Close case view
+              Deactivate service case
             </Button>
           </Group>
         </Stack>

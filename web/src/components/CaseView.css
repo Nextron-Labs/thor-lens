@@ -38,33 +38,6 @@
   line-height: 1.55;
 }
 
-.case-ai-assessment {
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  border-left: 3px solid var(--mantine-color-forensicBlue-5);
-  background: color-mix(
-    in srgb,
-    var(--mantine-color-forensicBlue-9) 34%,
-    var(--mantine-color-dark-7)
-  );
-}
-
-.case-ai-assessment[data-verdict='malicious'] {
-  border-left-color: var(--mantine-color-forensicRed-5);
-}
-
-.case-ai-assessment[data-verdict='suspicious'] {
-  border-left-color: var(--mantine-color-forensicYellow-5);
-}
-
-.case-ai-assessment[data-verdict='benign'] {
-  border-left-color: var(--mantine-color-forensicGreen-5);
-}
-
-.case-ai-assessment-sources {
-  padding-top: 5px;
-  border-top: 1px solid color-mix(in srgb, var(--mantine-color-dark-4) 55%, transparent);
-}
-
 .case-earlier-ai-notes {
   padding: 7px var(--mantine-spacing-sm);
   color: var(--mantine-color-gray-4);

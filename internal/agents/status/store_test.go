@@ -89,6 +89,53 @@ func TestStatusStorePersistsPartialRunAndFailedTodos(t *testing.T) {
 	}
 }
 
+func TestStatusStoreDoesNotOverwriteTerminalRunOrStep(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const runID = "run-terminal"
+	if err := store.CreateRun(runID, "Terminal run", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddStep(runID, 0, "Dynamic Investigation", "mission"); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := store.FinishActiveRun(runID, "completed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settled {
+		t.Fatal("FinishActiveRun() did not settle an active run")
+	}
+	if err := store.UpdateStepStatus(runID, 0, "cancelled", "late stop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus(runID, "cancelled", "late stop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddStep(runID, 1, "Late step", "mission"); err == nil {
+		t.Fatal("AddStep() added work to a terminal run")
+	}
+
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "completed" || run.ErrorMessage != "" {
+		t.Fatalf("terminal run was overwritten: %#v", run)
+	}
+	steps, err := store.GetRunSteps(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0].Status != "completed" || steps[0].ErrorMessage != "" {
+		t.Fatalf("terminal step was overwritten: %#v", steps)
+	}
+}
+
 func TestStatusStorePersistsRunLimitsAndExactBudgetUsage(t *testing.T) {
 	store, err := NewStatusStore(t.TempDir())
 	if err != nil {

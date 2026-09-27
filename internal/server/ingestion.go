@@ -191,7 +191,7 @@ func (s *ingestionService) projectionLoop(ctx context.Context) {
 	defer ticker.Stop()
 	var lastFailureLog time.Time
 	for {
-		if err := s.projectCommitted(ctx); err != nil && ctx.Err() == nil {
+		if err := s.projectCommittedAndMaybeActivate(ctx); err != nil && ctx.Err() == nil {
 			if lastFailureLog.IsZero() || time.Since(lastFailureLog) >= 10*time.Second {
 				log.Warn().Err(err).Str("case", s.caseName).Msg("Live ingestion projection will retry")
 				lastFailureLog = time.Now()
@@ -205,6 +205,17 @@ func (s *ingestionService) projectionLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// projectCommittedAndMaybeActivate keeps receiver-case activation outside the
+// projection critical section. This preserves the global admission lock order
+// used by finalization and manual case lifecycle operations.
+func (s *ingestionService) projectCommittedAndMaybeActivate(ctx context.Context) error {
+	err := s.projectCommitted(ctx)
+	if s.host != nil && ctx.Err() == nil {
+		s.host.maybeActivateReceiverCase()
+	}
+	return err
 }
 
 func (s *ingestionService) projectCommitted(ctx context.Context) error {
@@ -461,16 +472,27 @@ func (s *ingestionService) state() ingestionServiceDTO {
 
 func (h *caseHost) commitCaseData(caseDir string, update func() error) error {
 	// Keep activation from constructing a runtime from a half-published case.
-	// The lock order matches activateCase/deactivateCase: activationMu first,
-	// then runtimeMu.
+	// When the destination already has a runtime, take a lifecycle reference and
+	// release the host locks before waiting for query readers. That lets
+	// deactivateCase cancel a long-running reader while Runtime.Close waits for
+	// this publication to finish, rather than forming a lock cycle.
 	h.activationMu.Lock()
-	defer h.activationMu.Unlock()
 	h.runtimeMu.RLock()
-	defer h.runtimeMu.RUnlock()
 	runtime := h.runtime
 	if runtime == nil || runtime.query == nil || !sameCaseDirectory(runtime.caseDir, caseDir) {
+		h.runtimeMu.RUnlock()
+		defer h.activationMu.Unlock()
 		return update()
 	}
+	releaseRuntime, acquired := runtime.acquireOperation()
+	h.runtimeMu.RUnlock()
+	if !acquired {
+		defer h.activationMu.Unlock()
+		return update()
+	}
+	h.activationMu.Unlock()
+	defer releaseRuntime()
+
 	_, err := runtime.query.CommitQueryGeneration(update)
 	return err
 }

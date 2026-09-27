@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	thormcp "github.com/NextronSystems/thor-lens/internal/mcp"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -47,6 +48,49 @@ func TestMCPSetupStateBecomesAvailableWithActiveCase(t *testing.T) {
 	}
 	if state.MCP.Endpoint != "http://127.0.0.1:8080/mcp" {
 		t.Fatalf("same-port MCP endpoint = %q", state.MCP.Endpoint)
+	}
+}
+
+func TestMCPSetupStateReportsActiveRequestsAndAgentRuns(t *testing.T) {
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	runtime := &caseRuntime{
+		caseDir: "/cases/incident-42",
+		meta:    &timeline.CaseMeta{CaseName: "incident-42"},
+		mcpHTTP: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			close(requestStarted)
+			<-releaseRequest
+		}),
+		agentService: &AgentService{workers: map[string]*AgentWorker{
+			"run-1": {},
+			"run-2": {},
+		}},
+	}
+	host := &caseHost{cfg: Config{Port: 8080, MCPPort: -1}, runtime: runtime}
+
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		host.handleMCP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	}()
+	select {
+	case <-requestStarted:
+	case <-time.After(time.Second):
+		t.Fatal("MCP request did not reach blocking handler")
+	}
+
+	state := host.appState()
+	if state.MCP.ActiveRequests != 1 || state.MCP.ActiveAgentRuns != 2 {
+		t.Fatalf("active MCP request/run counts = %d/%d, want 1/2", state.MCP.ActiveRequests, state.MCP.ActiveAgentRuns)
+	}
+	close(releaseRequest)
+	select {
+	case <-requestDone:
+	case <-time.After(time.Second):
+		t.Fatal("MCP request did not finish")
+	}
+	if after := host.appState().MCP.ActiveRequests; after != 0 {
+		t.Fatalf("active MCP request count after completion = %d, want 0", after)
 	}
 }
 

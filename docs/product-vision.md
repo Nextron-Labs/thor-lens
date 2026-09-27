@@ -193,10 +193,12 @@ Context can weaken a finding as easily as it can strengthen one. Surrounding
 evidence may show that a high-score artifact belongs to an approved tool,
 administrator activity, software deployment, or a recurring known pattern.
 Stopping those branches is a valuable result because it protects analyst time.
-A decisive benign assessment moves an unannotated item into the reversible
-**AI-cleared** lane instead of leaving it in the default actionable queue.
-Unknown, low-confidence, and conflicting results remain visible in **Needs
-review**. A human dismissal is a separate authoritative decision and always
+A decisive highest-confidence benign assessment moves an unannotated item into
+the reversible **AI-cleared** lane instead of leaving it in the default
+actionable queue. Unknown or low-confidence leading results and equally
+confident benign-versus-harmful ties remain visible in **Needs review**;
+lower-confidence dissent remains visible but does not overrule the leading
+assessment. A human dismissal is a separate authoritative decision and always
 takes precedence over AI review.
 
 ### It supports attack-chain reconstruction

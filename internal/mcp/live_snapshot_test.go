@@ -2,9 +2,11 @@ package mcp
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -34,7 +36,8 @@ func TestMCPToolSnapshotReadsFreshMetadataAndReturnsVersion(t *testing.T) {
 	if info.CaseName != "fresh-mcp-name" || info.DataVersion != 1 || info.SourceFormat != "thor-jsonlog-v3" || len(info.SourceFiles) != 2 || len(info.Hostnames) != 2 || info.Hostnames[1] != "HOST2" {
 		t.Fatalf("fresh MCP metadata = %#v", info)
 	}
-	if result.Meta == nil || result.Meta.AdditionalFields[mcpDataVersionField] != uint64(1) {
+	if result.Meta == nil || result.Meta.AdditionalFields[mcpDataVersionField] != uint64(1) ||
+		result.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField] != handler.caseActivationID {
 		t.Fatalf("MCP result metadata = %#v", result.Meta)
 	}
 
@@ -46,6 +49,56 @@ func TestMCPToolSnapshotReadsFreshMetadataAndReturnsVersion(t *testing.T) {
 	result, err = tool.Handler(context.Background(), request)
 	if err != nil || result == nil || !result.IsError {
 		t.Fatalf("stale MCP request result/error = %#v / %v", result, err)
+	}
+}
+
+func TestMCPToolCaseActivationBindingRejectsSwitchBeforeExecution(t *testing.T) {
+	handler := newContractHandler(t)
+	if len(handler.caseActivationID) != 32 {
+		t.Fatalf("case activation ID length = %d, want 32", len(handler.caseActivationID))
+	}
+
+	called := 0
+	handler.addTool(mcpgo.NewTool("case_activation_probe"), func(_ context.Context, _ mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		called++
+		return toolResult(map[string]bool{"called": true}), nil
+	})
+	tool := handler.server.GetTool("case_activation_probe")
+	if tool == nil {
+		t.Fatal("case activation probe tool is not registered")
+	}
+
+	// Clients that do not implement the optional binding extension remain
+	// compatible and receive the activation ID in standard result metadata.
+	result, err := tool.Handler(context.Background(), callArgs(nil))
+	if err != nil || result == nil || result.IsError || called != 1 {
+		t.Fatalf("unbound call result/error/calls = %#v / %v / %d", result, err, called)
+	}
+	if got := result.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField]; got != handler.caseActivationID {
+		t.Fatalf("activation metadata = %#v, want %q", got, handler.caseActivationID)
+	}
+
+	stale := callArgs(nil)
+	stale.Header = make(http.Header)
+	stale.Header.Set(mcpprotocol.CaseActivationIDHeader, "previous-case-activation")
+	result, err = tool.Handler(context.Background(), stale)
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("stale activation result/error = %#v / %v", result, err)
+	}
+	if called != 1 {
+		t.Fatalf("tool executed for stale case activation; calls = %d, want 1", called)
+	}
+	if got := result.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField]; got != handler.caseActivationID {
+		t.Fatalf("stale response activation metadata = %#v, want %q", got, handler.caseActivationID)
+	}
+
+	bound := callArgs(nil)
+	bound.Params.Meta = &mcpgo.Meta{AdditionalFields: map[string]any{
+		mcpprotocol.CaseActivationIDMetaField: handler.caseActivationID,
+	}}
+	result, err = tool.Handler(context.Background(), bound)
+	if err != nil || result == nil || result.IsError || called != 2 {
+		t.Fatalf("bound call result/error/calls = %#v / %v / %d", result, err, called)
 	}
 }
 

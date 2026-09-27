@@ -19,9 +19,37 @@ browser:
 ./thorlens serve
 ```
 
-MCP routes return a no-active-case error until a case is open. Closing a case
-releases its MCP handler; opening another case makes the same configured route
-serve the new case.
+For a receiver-only service, no browser activation is required:
+
+```bash
+./thorlens serve --ingest-listen 192.168.178.36:9443
+```
+
+When no explicit `--case` is supplied, the receiver destination becomes the
+active service case as soon as its first non-empty batch is queryable. Before
+then, the Operations view reports that it is waiting for receiver data and the
+MCP route has no active case. Supplying an explicit `--case` keeps that case
+active instead. The receiver also never replaces a case opened in the UI before
+its first batch arrives.
+
+MCP routes return a no-active-case error while no service case is active.
+Navigating between Timeline and Operations does not change that binding.
+Explicitly deactivating the service case releases its MCP handler, interrupts
+in-flight requests, and cancels active built-in AI runs. For a receiver-managed
+service, this pauses automatic binding for the rest of the process: open a case
+manually to restore MCP access, or restart the service to restore automatic
+receiver binding. Opening another case makes the same configured route serve
+the new case, so clients should verify the case identity returned by THOR Lens
+rather than assuming a stable dataset from the URL alone.
+
+Every tool result includes an opaque activation identity in
+`_meta.thor_lens_case_activation_id`. It changes whenever a service case is
+deactivated and activated again, even if the same case is reopened. THOR Lens'
+built-in HTTP client pins the first identity it receives and sends it on later
+calls in the `Thor-Lens-Case-Activation-ID` header; the server rejects a stale
+identity before executing the tool. Other clients remain compatible when they
+omit this optional extension and can opt into the same protection by returning
+the identity in that header or in request `_meta`.
 
 ## Transports
 

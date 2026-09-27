@@ -67,20 +67,25 @@ type serverAppState struct {
 	MCP          mcpSetupDTO         `json:"mcp"`
 }
 
-// mcpSetupDTO is intentionally configuration-only. It exposes no case data or
-// credentials and is safe to show before a case is active.
+// mcpSetupDTO exposes only safe service routing and activity metadata. It
+// contains no case evidence or credentials and is safe before activation.
 type mcpSetupDTO struct {
-	Enabled        bool   `json:"enabled"`
-	Available      bool   `json:"available"`
-	Endpoint       string `json:"endpoint"`
-	Transport      string `json:"transport"`
-	LocalOnly      bool   `json:"local_only"`
-	Authentication string `json:"authentication"`
-	ServerName     string `json:"server_name"`
-	Version        string `json:"version"`
-	ToolCount      int    `json:"tool_count"`
-	ResourceCount  int    `json:"resource_count"`
-	ActiveCase     string `json:"active_case"`
+	Enabled          bool   `json:"enabled"`
+	Available        bool   `json:"available"`
+	Endpoint         string `json:"endpoint"`
+	Transport        string `json:"transport"`
+	LocalOnly        bool   `json:"local_only"`
+	Authentication   string `json:"authentication"`
+	ServerName       string `json:"server_name"`
+	Version          string `json:"version"`
+	ToolCount        int    `json:"tool_count"`
+	ResourceCount    int    `json:"resource_count"`
+	ActiveCase       string `json:"active_case"`
+	BindingMode      string `json:"binding_mode,omitempty"`
+	StatusReason     string `json:"status_reason,omitempty"`
+	ActiveRequests   int64  `json:"active_requests"`
+	ActiveAgentRuns  int    `json:"active_agent_runs"`
+	CaseActivationID string `json:"case_activation_id,omitempty"`
 }
 
 type importJobDTO struct {
@@ -215,22 +220,36 @@ func (h *caseHost) appState() serverAppState {
 	}
 
 	h.runtimeMu.RLock()
-	if h.runtime != nil {
+	runtime := h.runtime
+	if runtime != nil {
 		state.Mode = "ready"
-		meta := h.runtime.meta
-		if h.runtime.query != nil {
-			if lease, err := h.runtime.query.AcquireQueryGeneration(0); err == nil {
-				if fresh, loadErr := timeline.LoadCaseMeta(h.runtime.caseDir); loadErr == nil {
+		meta := runtime.meta
+		if runtime.query != nil {
+			if lease, err := runtime.query.AcquireQueryGeneration(0); err == nil {
+				if fresh, loadErr := timeline.LoadCaseMeta(runtime.caseDir); loadErr == nil {
 					meta = fresh
 				}
 				lease.Release()
 			}
 		}
-		summary := summaryFromMeta(filepath.Base(h.runtime.caseDir), meta)
+		summary := summaryFromMeta(filepath.Base(runtime.caseDir), meta)
 		state.ActiveCase = &summary
-		state.MCP.Available = h.runtime.mcpHTTP != nil
+		state.MCP.Available = runtime.mcpHTTP != nil
 		state.MCP.ActiveCase = summary.Name
+		state.MCP.CaseActivationID = runtime.activationID
+		if runtime.mcpHandler != nil {
+			state.MCP.ActiveRequests = runtime.mcpHandler.ActiveRequestCount()
+		} else {
+			// Tests and deliberately minimal runtimes may supply only an HTTP
+			// handler. Production runtimes use the transport-independent handler
+			// counter above, which also covers detached legacy SSE work.
+			state.MCP.ActiveRequests = runtime.activeMCPRequests.Load()
+		}
+		if runtime.agentService != nil {
+			state.MCP.ActiveAgentRuns = runtime.agentService.ActiveRunCount()
+		}
 	}
+	state.MCP.BindingMode, state.MCP.StatusReason = h.mcpBindingState(runtime)
 	h.runtimeMu.RUnlock()
 
 	h.jobsMu.RLock()
@@ -636,6 +655,30 @@ func (h *caseHost) handleCloseCase(w http.ResponseWriter, r *http.Request) {
 	h.importAdmission.Lock()
 	defer h.importAdmission.Unlock()
 
+	h.runtimeMu.RLock()
+	runtime := h.runtime
+	h.runtimeMu.RUnlock()
+	if runtime == nil {
+		// Closing an already empty slot is idempotent, but it is not an
+		// operator decision to suppress future receiver auto-activation.
+		writeJSON(w, h.appState())
+		return
+	}
+	expectedActivationID, ok := parseCaseRemovalPrecondition(r.Header.Get("If-Match"))
+	if !ok {
+		writeError(w, http.StatusPreconditionRequired, "deactivating a service case requires its current activation identity; refresh the service state and confirm again")
+		return
+	}
+	if expectedActivationID != runtime.activationID {
+		writeError(w, http.StatusPreconditionFailed, "the active service case changed after confirmation; refresh the service state and confirm again")
+		return
+	}
+	h.markServiceCaseDeactivated()
+
+	// An explicit close is an operator override. Do this before detaching the
+	// runtime so the projection loop cannot reclaim the empty slot immediately
+	// after this request releases import admission.
+	h.suppressReceiverCaseAutoActivation()
 	if h.deactivateCase() {
 		// A completed browser import is retained for direct job/diagnostic API
 		// access, but it must no longer be advertised as the setup page's active

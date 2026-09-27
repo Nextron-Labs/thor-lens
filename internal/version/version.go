@@ -1,4 +1,4 @@
 package version
 
 // Version is set at build time
-var Version = "0.6"
+var Version = "0.7"

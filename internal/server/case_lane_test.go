@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 )
@@ -117,15 +118,49 @@ func TestCaseLaneAssessmentClassification(t *testing.T) {
 			wantLane: caseLaneNeedsReview,
 		},
 		{
-			name: "conflicting verdicts need review",
+			name: "older higher confidence benign overrides newer lower confidence suspicious",
 			assessments: []storage.AIAssessment{
 				{
-					RunID: "run-conflict-benign", ScenarioID: "scenario-conflict-benign",
-					Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.93,
+					RunID: "run-benign", ScenarioID: "top-score-neighborhood",
+					Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.90,
+					Summary:   "Known-good Windows system process.",
+					UpdatedAt: time.Date(2026, time.August, 31, 16, 23, 54, 0, time.UTC),
+				},
+				{
+					RunID: "run-suspicious", ScenarioID: "highlights-rabbit-hole",
+					Verdict: storage.AIAssessmentVerdictSuspicious, Confidence: 0.60,
+					Summary:   "Low-confidence heuristic concern.",
+					UpdatedAt: time.Date(2026, time.September, 10, 14, 17, 41, 0, time.UTC),
+				},
+			},
+			wantLane: caseLaneAICleared,
+		},
+		{
+			name: "higher confidence harmful overrides lower confidence benign",
+			assessments: []storage.AIAssessment{
+				{
+					RunID: "run-leading-suspicious", ScenarioID: "scenario-zzz-leading-suspicious",
+					Verdict: storage.AIAssessmentVerdictSuspicious, Confidence: 0.91,
+					Summary: "Behavior indicates suspicious activity.",
+				},
+				{
+					RunID: "run-lower-benign", ScenarioID: "scenario-aaa-lower-benign",
+					Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.82,
+					Summary: "Possibly a known-good tool artifact.",
+				},
+			},
+			wantLane: caseLaneActionable,
+		},
+		{
+			name: "equally confident conflicting verdicts need review",
+			assessments: []storage.AIAssessment{
+				{
+					RunID: "run-tied-benign", ScenarioID: "scenario-tied-benign",
+					Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.91,
 					Summary: "Known-good tool artifact.",
 				},
 				{
-					RunID: "run-conflict-malicious", ScenarioID: "scenario-conflict-malicious",
+					RunID: "run-tied-malicious", ScenarioID: "scenario-tied-malicious",
 					Verdict: storage.AIAssessmentVerdictMalicious, Confidence: 0.91,
 					Summary: "Behavior indicates malicious activity.",
 				},

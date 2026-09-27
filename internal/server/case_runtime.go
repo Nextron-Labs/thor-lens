@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/NextronSystems/thor-lens/internal/mcp"
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
@@ -24,13 +26,16 @@ type caseRuntime struct {
 	apiHandler   http.Handler
 	mcpHTTP      http.Handler
 	mcpSSE       http.Handler
+	mcpHandler   *mcp.Handler
+	activationID string
 
-	lifecycleMu     sync.Mutex
-	lifecycleCtx    context.Context
-	cancelLifecycle context.CancelFunc
-	activeRequests  sync.WaitGroup
-	closing         bool
-	closeOnce       sync.Once
+	lifecycleMu       sync.Mutex
+	lifecycleCtx      context.Context
+	cancelLifecycle   context.CancelFunc
+	activeRequests    sync.WaitGroup
+	activeMCPRequests atomic.Int64
+	closing           bool
+	closeOnce         sync.Once
 }
 
 func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
@@ -49,12 +54,19 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		_ = queryEngine.Close()
 		return nil, fmt.Errorf("failed to initialize annotations store: %w", err)
 	}
+	activationID, err := mcpprotocol.NewCaseActivationID()
+	if err != nil {
+		_ = annotations.Close()
+		_ = queryEngine.Close()
+		return nil, fmt.Errorf("failed to create case activation ID: %w", err)
+	}
 
 	runtime := &caseRuntime{
-		caseDir:     caseDir,
-		meta:        meta,
-		query:       queryEngine,
-		annotations: annotations,
+		caseDir:      caseDir,
+		meta:         meta,
+		query:        queryEngine,
+		annotations:  annotations,
+		activationID: activationID,
 	}
 	cleanupOnError := true
 	defer func() {
@@ -81,10 +93,17 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	api := NewAPIHandler(queryEngine, annotations, caseDir, agentService)
 	apiMux := http.NewServeMux()
 	registerCaseAPIRoutes(apiMux, api, agentService != nil)
-	runtime.apiHandler = api.WithQuerySnapshot(apiMux)
+	querySnapshotAPI := api.WithQuerySnapshot(apiMux)
+	caseMux := http.NewServeMux()
+	// Keep Operations outside the request-wide query-generation lease so its
+	// filesystem walk cannot delay a live publication. The optional audit host
+	// inference acquires its own short lease around only that DuckDB query.
+	caseMux.HandleFunc("GET /api/operations", api.HandleOperations)
+	caseMux.Handle("/", querySnapshotAPI)
+	runtime.apiHandler = caseMux
 
 	if cfg.MCPPort != 0 {
-		mcpHandler, mcpErr := mcp.NewHandler(queryEngine, annotations, caseDir)
+		mcpHandler, mcpErr := mcp.NewHandlerWithCaseActivationID(queryEngine, annotations, caseDir, activationID)
 		if mcpErr != nil {
 			return nil, fmt.Errorf("failed to initialize MCP handler: %w", mcpErr)
 		}
@@ -95,6 +114,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		baseURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
 		runtime.mcpHTTP = mcpHandler.ServeHTTP()
 		runtime.mcpSSE = mcpHandler.ServeSSE(baseURL)
+		runtime.mcpHandler = mcpHandler
 		log.Info().Str("base_url", baseURL).Msg("MCP server enabled (HTTP + SSE transport)")
 	}
 
@@ -137,21 +157,62 @@ func (r *caseRuntime) acquireRequest(request *http.Request) (*http.Request, func
 	return request.WithContext(requestCtx), release, true
 }
 
+// acquireOperation keeps case-owned resources alive for internal work that has
+// no HTTP request context, such as publishing a receiver projection. The
+// caller can then release host-level activation locks before waiting on query
+// readers, allowing Close to cancel those readers without a lock cycle.
+func (r *caseRuntime) acquireOperation() (func(), bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.lifecycleMu.Lock()
+	if r.closing {
+		r.lifecycleMu.Unlock()
+		return nil, false
+	}
+	r.activeRequests.Add(1)
+	r.lifecycleMu.Unlock()
+
+	var releaseOnce sync.Once
+	return func() {
+		releaseOnce.Do(r.activeRequests.Done)
+	}, true
+}
+
+// beginClose rejects new case-bound work and cancels active HTTP and detached
+// MCP operations. It deliberately does not wait or dispose resources, so the
+// server supervisor can release persistent HTTP handlers before graceful HTTP
+// shutdown while the normal case-host close path retains disposal ownership.
+func (r *caseRuntime) beginClose() {
+	if r == nil {
+		return
+	}
+	r.lifecycleMu.Lock()
+	if r.lifecycleCtx == nil {
+		r.lifecycleCtx, r.cancelLifecycle = context.WithCancel(context.Background())
+	}
+	r.closing = true
+	cancelLifecycle := r.cancelLifecycle
+	r.lifecycleMu.Unlock()
+
+	cancelLifecycle()
+	// Legacy SSE may detach tool work from the outer HTTP request. Cancel that
+	// handler-owned work at the same boundary as the transport request.
+	if r.mcpHandler != nil {
+		r.mcpHandler.BeginClose()
+	}
+}
+
 func (r *caseRuntime) Close() {
 	if r == nil {
 		return
 	}
 	r.closeOnce.Do(func() {
-		r.lifecycleMu.Lock()
-		if r.lifecycleCtx == nil {
-			r.lifecycleCtx, r.cancelLifecycle = context.WithCancel(context.Background())
-		}
-		r.closing = true
-		cancelLifecycle := r.cancelLifecycle
-		r.lifecycleMu.Unlock()
-
-		cancelLifecycle()
+		r.beginClose()
 		r.activeRequests.Wait()
+		if r.mcpHandler != nil {
+			r.mcpHandler.Close()
+		}
 
 		if r.agentService != nil {
 			if err := r.agentService.Close(); err != nil {
@@ -174,6 +235,7 @@ func (r *caseRuntime) Close() {
 func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable bool) {
 	// Case data.
 	mux.HandleFunc("GET /api/meta", api.HandleMeta)
+	mux.HandleFunc("GET /api/operations", api.HandleOperations)
 	mux.HandleFunc("GET /api/buckets", api.HandleBuckets)
 	mux.HandleFunc("GET /api/buckets-by-type", api.HandleBucketsByType)
 	mux.HandleFunc("GET /api/buckets-by-score", api.HandleBucketsByScore)

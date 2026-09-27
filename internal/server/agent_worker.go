@@ -30,8 +30,12 @@ type AgentWorker struct {
 	assessmentStore  *storage.AnnotationsStore
 	lifecycleMu      sync.RWMutex
 	engine           *engine.Engine
+	runCancel        context.CancelFunc
 	stopRequested    bool
+	stopMessage      string
 	engineStopIssued bool
+	done             chan struct{}
+	doneOnce         sync.Once
 }
 
 // NewAgentWorker creates a new agent worker
@@ -49,6 +53,7 @@ func NewAgentWorker(runID string, sc *scenario.Scenario, scenarioPath string, ag
 		statusStore:  statusStore,
 		dryRun:       dryRun,
 		limits:       effectiveRunLimits(sc, maxActions),
+		done:         make(chan struct{}),
 	}
 }
 
@@ -68,6 +73,13 @@ func (w *AgentWorker) SetAssessmentStore(store *storage.AnnotationsStore) {
 	w.assessmentStore = store
 }
 
+// SetRunCancel binds the asynchronous worker to its owning case runtime.
+func (w *AgentWorker) SetRunCancel(cancel context.CancelFunc) {
+	w.lifecycleMu.Lock()
+	w.runCancel = cancel
+	w.lifecycleMu.Unlock()
+}
+
 // Run executes the scenario
 func (w *AgentWorker) Run(ctx context.Context) {
 	log.Debug().
@@ -77,9 +89,7 @@ func (w *AgentWorker) Run(ctx context.Context) {
 		Bool("dry_run", w.dryRun).
 		Msg("Agent worker starting")
 	if w.isStopRequested() {
-		if err := w.statusStore.UpdateRunStatus(w.runID, "cancelled", "Stopped by user"); err != nil {
-			log.Error().Err(err).Str("run_id", w.runID).Msg("Failed to mark pre-stopped run as cancelled")
-		}
+		w.settleRun("cancelled", w.cancellationMessage())
 		return
 	}
 
@@ -108,28 +118,32 @@ func (w *AgentWorker) Run(ctx context.Context) {
 		if w.mcpServerURL == "" {
 			err := fmt.Errorf("MCP server URL is not configured")
 			w.statusStore.AddLog(w.runID, nil, "error", err.Error())
-			w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
+			w.settleRun("failed", err.Error())
 			return
 		}
 		var err error
 		terminalStatus, terminalMessage, err = w.runWithEngine(ctx)
 		if err != nil {
-			log.Error().Err(err).Str("run_id", w.runID).Msg("Engine execution failed")
-			w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Engine failed: %v", err))
-			w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
+			terminalStatus, terminalMessage = w.engineRunErrorState(ctx, err)
+			if terminalStatus == "failed" {
+				log.Error().Err(err).Str("run_id", w.runID).Msg("Engine execution failed")
+				w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Engine failed: %v", err))
+			}
+			w.settleRun(terminalStatus, terminalMessage)
 			return
 		}
 	} else if hasSteps {
 		err := fmt.Errorf("step-based scenarios are not implemented")
 		w.statusStore.AddLog(w.runID, nil, "error", err.Error())
-		w.statusStore.UpdateRunStatus(w.runID, "failed", err.Error())
+		w.settleRun("failed", err.Error())
 		return
 	} else {
 		// Neither mission nor steps
 		w.statusStore.AddLog(w.runID, nil, "error", "Scenario has neither mission nor steps")
-		w.statusStore.UpdateRunStatus(w.runID, "failed", "Invalid scenario: no mission or steps")
+		w.settleRun("failed", "Invalid scenario: no mission or steps")
 		return
 	}
+	terminalStatus, terminalMessage = w.applyRequestedStop(terminalStatus, terminalMessage)
 
 	// Persist the terminal state reported by the engine.
 	log.Info().
@@ -138,22 +152,19 @@ func (w *AgentWorker) Run(ctx context.Context) {
 		Str("status", terminalStatus).
 		Msg("Agent run finished")
 
-	if err := w.statusStore.UpdateRunStatus(w.runID, terminalStatus, terminalMessage); err != nil {
-		log.Error().Err(err).Str("run_id", w.runID).Str("status", terminalStatus).Msg("Failed to mark run as finished")
-		w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Failed to complete run: %v", err))
-	}
+	w.settleRun(terminalStatus, terminalMessage)
 }
 
 // runWithEngine runs the scenario using the investigation engine
 func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error) {
 	if w.isStopRequested() {
-		return "cancelled", "Stopped by user", nil
+		return "cancelled", w.cancellationMessage(), nil
 	}
 
 	provider, providerConfig, err := w.getLLMProviderConfig()
 	if err != nil {
 		if w.isStopRequested() {
-			return "cancelled", "Stopped by user", nil
+			return "cancelled", w.cancellationMessage(), nil
 		}
 		return "", "", err
 	}
@@ -210,7 +221,7 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 	eng, err := engine.NewEngine(cfg)
 	if err != nil {
 		if w.isStopRequested() {
-			return "cancelled", "Stopped by user", nil
+			return "cancelled", w.cancellationMessage(), nil
 		}
 		return "", "", fmt.Errorf("failed to create engine: %w", err)
 	}
@@ -218,7 +229,7 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to persist initial LLM telemetry")
 	}
 	if !w.publishEngine(eng) {
-		return "cancelled", "Stopped by user", nil
+		return "cancelled", w.cancellationMessage(), nil
 	}
 	defer func() {
 		if err := w.persistEngineStats(eng); err != nil {
@@ -248,12 +259,12 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 	// Add initial step for tracking
 	if err := w.statusStore.AddStep(w.runID, 0, "Dynamic Investigation", "mission"); err != nil {
 		log.Warn().Err(err).Msg("Failed to add mission step")
+		return "", "", err
 	}
 	w.statusStore.UpdateStepStatus(w.runID, 0, "running", "")
 
 	// Run the engine
 	if err := eng.Run(ctx, w.scenario, w.runID); err != nil {
-		w.statusStore.UpdateStepStatus(w.runID, 0, "failed", err.Error())
 		return "", "", err
 	}
 
@@ -275,10 +286,31 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		eng.LimitReached(),
 		eng.CompletionReason(),
 	)
-	if err := w.statusStore.UpdateStepStatus(w.runID, 0, terminalStatus, terminalMessage); err != nil {
-		log.Warn().Err(err).Str("run_id", w.runID).Str("status", terminalStatus).Msg("Failed to update mission step")
-	}
+	terminalStatus, terminalMessage = w.applyRequestedStop(terminalStatus, terminalMessage)
 	return terminalStatus, terminalMessage, nil
+}
+
+func (w *AgentWorker) settleRun(terminalStatus, terminalMessage string) {
+	settled, err := w.statusStore.FinishActiveRun(w.runID, terminalStatus, terminalMessage)
+	if err != nil {
+		log.Error().Err(err).Str("run_id", w.runID).Str("status", terminalStatus).Msg("Failed to settle agent run")
+		_ = w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Failed to settle run: %v", err))
+		return
+	}
+	if !settled {
+		log.Debug().Str("run_id", w.runID).Str("status", terminalStatus).Msg("Agent run already has a terminal status")
+	}
+}
+
+// applyRequestedStop gives a stop that arrived during the engine's final
+// bookkeeping precedence over a successful terminal classification. Durable
+// status updates are also conditional, so whichever terminal transition wins
+// in the database cannot subsequently be overwritten.
+func (w *AgentWorker) applyRequestedStop(terminalStatus, terminalMessage string) (string, string) {
+	if w.isStopRequested() {
+		return "cancelled", w.cancellationMessage()
+	}
+	return terminalStatus, terminalMessage
 }
 
 func (w *AgentWorker) persistEngineStats(eng *engine.Engine) error {
@@ -579,16 +611,58 @@ func (w *AgentWorker) providerConfig(provider config.ProviderConfig) llm.Provide
 
 // Stop stops the worker
 func (w *AgentWorker) Stop() {
+	w.StopWithReason("Stopped by user")
+}
+
+// StopWithReason stops the worker and preserves the operator-visible reason.
+func (w *AgentWorker) StopWithReason(message string) {
 	w.lifecycleMu.Lock()
 	w.stopRequested = true
+	if w.stopMessage == "" {
+		w.stopMessage = strings.TrimSpace(message)
+	}
 	eng := w.engine
+	cancelRun := w.runCancel
 	shouldStop := eng != nil && !w.engineStopIssued
 	if shouldStop {
 		w.engineStopIssued = true
 	}
 	w.lifecycleMu.Unlock()
 
+	if cancelRun != nil {
+		cancelRun()
+	}
 	if shouldStop {
 		w.stopEngine(eng)
 	}
+}
+
+func (w *AgentWorker) cancellationMessage() string {
+	w.lifecycleMu.RLock()
+	defer w.lifecycleMu.RUnlock()
+	if w.stopMessage != "" {
+		return w.stopMessage
+	}
+	return "Agent run context was cancelled"
+}
+
+func (w *AgentWorker) engineRunErrorState(ctx context.Context, runErr error) (string, string) {
+	if w.isStopRequested() || ctx.Err() != nil {
+		return "cancelled", w.cancellationMessage()
+	}
+	return "failed", runErr.Error()
+}
+
+func (w *AgentWorker) markDone() {
+	if w == nil || w.done == nil {
+		return
+	}
+	w.doneOnce.Do(func() { close(w.done) })
+}
+
+func (w *AgentWorker) waitDone() {
+	if w == nil || w.done == nil {
+		return
+	}
+	<-w.done
 }

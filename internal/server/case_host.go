@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/rs/zerolog/log"
 )
 
@@ -21,6 +22,11 @@ type caseHost struct {
 	activationMu sync.Mutex
 	runtimeMu    sync.RWMutex
 	runtime      *caseRuntime
+
+	receiverBindingMu         sync.RWMutex
+	receiverBindingSuppressed bool
+	receiverBindingStatus     string
+	serviceCaseDeactivated    bool
 
 	jobsMu          sync.RWMutex
 	jobs            map[string]*importJobState
@@ -46,7 +52,7 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 			return nil, fmt.Errorf("create cases directory: %w", err)
 		}
 	}
-	return &caseHost{
+	host := &caseHost{
 		cfg:           cfg,
 		casesDir:      casesDir,
 		jobs:          make(map[string]*importJobState),
@@ -54,14 +60,37 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 		removeCaseTree: func(root *os.Root, name string) error {
 			return root.RemoveAll(name)
 		},
-	}, nil
+	}
+	if receiverCaseAutoActivationEnabled(cfg) {
+		host.receiverBindingStatus = mcpStatusWaitingForFirstBatch
+	}
+	return host, nil
 }
 
 func (h *caseHost) Close() {
+	if h == nil {
+		return
+	}
 	if h.ingestion != nil {
 		_ = h.ingestion.Close()
 	}
 	h.deactivateCase()
+}
+
+// cancelActiveCaseRequests starts the runtime's close phase without detaching
+// it from the host. This lets persistent HTTP transports return before
+// http.Server.Shutdown waits for them; the regular host Close path still owns
+// case deactivation and resource disposal.
+func (h *caseHost) cancelActiveCaseRequests() {
+	if h == nil {
+		return
+	}
+	h.runtimeMu.RLock()
+	runtime := h.runtime
+	if runtime != nil {
+		runtime.beginClose()
+	}
+	h.runtimeMu.RUnlock()
 }
 
 // deactivateCase makes the active runtime unavailable before releasing its
@@ -107,6 +136,7 @@ func (h *caseHost) activateCase(caseDir string) error {
 	h.runtimeMu.Lock()
 	h.runtime = runtime
 	h.runtimeMu.Unlock()
+	h.clearServiceCaseDeactivated()
 	log.Info().Str("case", runtime.meta.CaseName).Str("case_dir", absCaseDir).Msg("Case activated")
 	return nil
 }
@@ -173,6 +203,11 @@ func (h *caseHost) handleCaseAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "no case is active")
 		return
 	}
+	if expectedActivationID := strings.TrimSpace(r.Header.Get(mcpprotocol.CaseActivationIDHeader)); expectedActivationID != "" && expectedActivationID != runtime.activationID {
+		h.runtimeMu.RUnlock()
+		writeError(w, http.StatusConflict, "active service case changed; return to Operations and reopen the intended case")
+		return
+	}
 	request, release, acquired := runtime.acquireRequest(r)
 	h.runtimeMu.RUnlock()
 	if !acquired {
@@ -197,12 +232,17 @@ func (h *caseHost) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request, release, acquired := runtime.acquireRequest(r)
-	h.runtimeMu.RUnlock()
 	if !acquired {
+		h.runtimeMu.RUnlock()
 		writeError(w, http.StatusServiceUnavailable, "no case is active")
 		return
 	}
-	defer release()
+	runtime.activeMCPRequests.Add(1)
+	h.runtimeMu.RUnlock()
+	defer func() {
+		runtime.activeMCPRequests.Add(-1)
+		release()
+	}()
 
 	switch {
 	case request.URL.Path == "/mcp":

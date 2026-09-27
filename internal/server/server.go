@@ -270,7 +270,7 @@ func run(ctx context.Context, cfg Config) error {
 			_ = receiver.Close()
 			return serviceErr
 		}
-		host.ingestion = service
+		host.installIngestionService(service)
 	}
 
 	if strings.TrimSpace(cfg.CaseDir) != "" {
@@ -299,7 +299,7 @@ func run(ctx context.Context, cfg Config) error {
 	if mcpHTTPServer != nil {
 		log.Info().Str("addr", mcpHTTPServer.Addr).Msg("MCP server listening")
 	}
-	return superviseServers(ctx, httpServer, host.ingestion, mcpHTTPServer)
+	return superviseServers(ctx, httpServer, host.ingestion, host, mcpHTTPServer)
 }
 
 func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
@@ -323,7 +323,7 @@ type supervisedServerResult struct {
 	err  error
 }
 
-func superviseServers(ctx context.Context, httpServer *http.Server, ingestion *ingestionService, optionalMCPServer ...*http.Server) error {
+func superviseServers(ctx context.Context, httpServer *http.Server, ingestion *ingestionService, host *caseHost, optionalMCPServer ...*http.Server) error {
 	serviceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if ingestion != nil {
@@ -386,6 +386,13 @@ func superviseServers(ctx context.Context, httpServer *http.Server, ingestion *i
 	}
 
 	cancel()
+	// Persistent MCP transports are valid long-lived HTTP requests, so
+	// http.Server.Shutdown waits for them rather than cancelling them. Begin the
+	// runtime close phase first, without changing which case is activated; the
+	// deferred host.Close still owns deactivation and resource disposal.
+	if host != nil {
+		host.cancelActiveCaseRequests()
+	}
 	if ingestion != nil {
 		if err := ingestion.Close(); err != nil && !errors.Is(err, ingest.ErrClosed) {
 			log.Warn().Err(err).Msg("Network ingestion receiver did not close cleanly")

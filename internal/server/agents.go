@@ -26,6 +26,8 @@ type AgentService struct {
 	debugMode    bool
 	annotations  *storage.AnnotationsStore
 	workers      map[string]*AgentWorker
+	workerWG     sync.WaitGroup
+	closing      bool
 	mu           sync.RWMutex
 }
 
@@ -33,12 +35,18 @@ type AgentService struct {
 // current case. Evidence-set mutations use this to avoid changing a case below
 // an in-flight analysis.
 func (s *AgentService) HasActiveRuns() bool {
+	return s.ActiveRunCount() > 0
+}
+
+// ActiveRunCount reports the number of in-process workers that can still use
+// the case. It is exposed in the service MCP status for operator visibility.
+func (s *AgentService) ActiveRunCount() int {
 	if s == nil {
-		return false
+		return 0
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.workers) > 0
+	return len(s.workers)
 }
 
 // ReferencedEventIDs returns evidence retained by the case's AI investigation
@@ -52,7 +60,7 @@ func (s *AgentService) ReferencedEventIDs() ([]string, error) {
 
 const (
 	restartInterruptionMessage  = "Interrupted by service restart"
-	shutdownInterruptionMessage = "Interrupted by service shutdown"
+	shutdownInterruptionMessage = "Interrupted because the service case was closed"
 	orphanedWorkerMessage       = "Stopped after worker was no longer available"
 )
 
@@ -94,16 +102,27 @@ func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 // Close closes the agent service and cleans up resources
 func (s *AgentService) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Stop all workers
+	if s.closing {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closing = true
+	workers := make(map[string]*AgentWorker, len(s.workers))
 	for runID, worker := range s.workers {
-		worker.Stop()
+		workers[runID] = worker
+	}
+	s.mu.Unlock()
+
+	// Cancel every worker's run context as well as its engine stop signal. LLM
+	// and MCP calls observe the context; waiting below keeps the case stores
+	// alive until each background goroutine has actually returned.
+	for runID, worker := range workers {
+		worker.StopWithReason(shutdownInterruptionMessage)
 		if _, err := s.statusStore.CancelActiveRun(runID, shutdownInterruptionMessage); err != nil {
 			log.Warn().Err(err).Str("run_id", runID).Msg("Failed to persist interrupted agent run during shutdown")
 		}
-		delete(s.workers, runID)
 	}
+	s.workerWG.Wait()
 
 	return s.statusStore.Close()
 }
@@ -148,24 +167,36 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	worker.SetMCPServerURL(s.mcpServerURL)
 	worker.SetDebugMode(s.debugMode)
 	worker.SetAssessmentStore(s.annotations)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	worker.SetRunCancel(cancelRun)
 
 	// Create the run record with the exact effective budget the worker will use.
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		cancelRun()
+		return "", fmt.Errorf("agent service is closing")
+	}
 	if err := s.statusStore.CreateRunWithLimits(runID, sc.ID, sc.Name, scenarioPath, dryRun, worker.limits); err != nil {
+		s.mu.Unlock()
+		cancelRun()
 		return "", fmt.Errorf("failed to create run record: %w", err)
 	}
-
-	s.mu.Lock()
 	s.workers[runID] = worker
+	s.workerWG.Add(1)
 	s.mu.Unlock()
 
 	// Start execution in goroutine
 	go func() {
+		defer s.workerWG.Done()
+		defer worker.markDone()
 		defer func() {
 			s.mu.Lock()
 			delete(s.workers, runID)
 			s.mu.Unlock()
 		}()
-		worker.Run(ctx)
+		defer cancelRun()
+		worker.Run(runCtx)
 	}()
 
 	return runID, nil
@@ -422,14 +453,11 @@ func (s *AgentService) StopRun(runID string) error {
 
 	worker.Stop()
 
-	// Update status
-	if err := s.statusStore.UpdateRunStatus(runID, "cancelled", "Stopped by user"); err != nil {
+	// Use the conditional cancellation transition so a worker that completed
+	// between the map lookup and this write retains its genuine terminal state.
+	if _, err := s.statusStore.CancelActiveRun(runID, "Stopped by user"); err != nil {
 		return err
 	}
-
-	s.mu.Lock()
-	delete(s.workers, runID)
-	s.mu.Unlock()
 
 	return nil
 }
@@ -472,11 +500,11 @@ func (s *AgentService) DeleteRun(runID string) error {
 	s.mu.RUnlock()
 
 	if exists {
-		// Stop the worker if it's running
+		// Keep the worker registered until its goroutine has actually returned.
+		// This preserves ActiveRunCount/HasActiveRuns as a resource-safety signal
+		// and prevents deletion while the worker can still write run state.
 		worker.Stop()
-		s.mu.Lock()
-		delete(s.workers, runID)
-		s.mu.Unlock()
+		worker.waitDone()
 	}
 
 	// Delete from database (CASCADE will clean up related records)
