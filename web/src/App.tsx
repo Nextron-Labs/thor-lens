@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, useMemo, useState } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
@@ -203,6 +203,7 @@ function App({
   const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
   const serviceStateRequestIDRef = useRef(0);
+  const inspectorRequestIDRef = useRef(0);
   const [comparedHostnames, setComparedHostnamesState] = useState<string[]>([]);
   const hostComparisonCaseRef = useRef<{
     key: string | null;
@@ -261,7 +262,7 @@ function App({
     showSettings,
     setShowSettings,
     showDetailPanel,
-    setShowDetailPanel,
+    setShowDetailPanel: setDetailPanelVisible,
     filters,
     setFilters,
     sortMode,
@@ -272,9 +273,9 @@ function App({
     exclusionFilters,
     addExclusionFilter,
     removeExclusionFilter,
-    selectEvent,
-    selectNext,
-    selectPrev,
+    selectEvent: selectTimelineEvent,
+    selectNext: selectNextTimelineEvent,
+    selectPrev: selectPrevTimelineEvent,
     loadEvents,
     refreshTags,
     refreshData,
@@ -291,6 +292,35 @@ function App({
     setForceIncludeOutliers,
     clearAllTags,
   } = useAppState();
+
+  // Invalidate pending drill-downs at the start of a navigation action, even
+  // before React commits the new row or panel visibility.
+  const selectEvent = useCallback((event: EventSummary) => {
+    inspectorRequestIDRef.current += 1;
+    selectTimelineEvent(event);
+  }, [selectTimelineEvent]);
+
+  const selectNext = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
+    selectNextTimelineEvent();
+  }, [selectNextTimelineEvent]);
+
+  const selectPrev = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
+    selectPrevTimelineEvent();
+  }, [selectPrevTimelineEvent]);
+
+  const setShowDetailPanel = useCallback((visible: boolean) => {
+    if (!visible) inspectorRequestIDRef.current += 1;
+    setDetailPanelVisible(visible);
+  }, [setDetailPanelVisible]);
+
+  // Selection can also be cleared by a data refresh. Invalidate those changes
+  // before asynchronous work can attach to the newly committed inspector.
+  useLayoutEffect(() => {
+    inspectorRequestIDRef.current += 1;
+    return () => { inspectorRequestIDRef.current += 1; };
+  }, [selectedEvent?.event_id, showDetailPanel, viewMode]);
 
   const refreshMCPInfo = useCallback(async (signal?: AbortSignal) => {
     const requestID = serviceStateRequestIDRef.current + 1;
@@ -469,8 +499,11 @@ function App({
     event: EventSummary,
     referenceTarget?: string,
   ) => {
+    const requestID = ++inspectorRequestIDRef.current;
     const detail = await api.getEventDetail(event.event_id);
+    if (requestID !== inspectorRequestIDRef.current) return;
     setInspectorStack((current) => {
+      if (requestID !== inspectorRequestIDRef.current) return current;
       if (current[current.length - 1]?.event.event_id === detail.event_id) return current;
       const next = [...current, { event: detail, referenceTarget }];
       if (next.length <= MAX_INSPECTOR_DEPTH) return next;
@@ -480,6 +513,7 @@ function App({
   }, [setShowDetailPanel]);
 
   const inspectPreviousEvent = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
     setInspectorStack((current) => current.length > 1 ? current.slice(0, -1) : current);
   }, []);
 
@@ -866,6 +900,9 @@ function App({
   const configuredRangeExcludedCount = useMemo(() => {
     if (
       !meta
+      // Metadata totals include excluded evidence, while histogram baselines
+      // do not. Their difference cannot measure date-window omissions.
+      || exclusionFilters.length > 0
       || forceIncludeOutliers
       || filters.from
       || filters.to
@@ -887,6 +924,7 @@ function App({
     if (histogramBaselinePointCount > totalTimelinePoints) return null;
     return totalTimelinePoints - histogramBaselinePointCount;
   }, [
+    exclusionFilters.length,
     filters.from,
     filters.to,
     forceIncludeOutliers,

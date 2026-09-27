@@ -1004,7 +1004,7 @@ export function TimelineHistogram({
             </Tooltip>
           ) : configuredDateWindowActive && caseRangeAvailable ? (
             <Tooltip
-              label={`This case metadata does not expose a reliable exact outside-window count. Show the full usable case range: ${caseRangeDescription}.`}
+              label={`An exact outside-window count is unavailable for the current view. Show the full usable case range: ${caseRangeDescription}.`}
               withArrow
               multiline
               maw={360}

@@ -241,6 +241,7 @@ export function useAppState() {
   const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
   const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
   const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
+  const exclusionFilterKey = JSON.stringify(exclusionFilters);
   const eventListRequestId = useRef(0);
   const eventDetailRequestId = useRef(0);
   const tagRefreshRequestId = useRef(0);
@@ -889,6 +890,7 @@ export function useAppState() {
   // Using a stable dependency to prevent infinite loops
   // Buckets use main filters only (not affected by brush selection)
   const bucketFilterKey = JSON.stringify({
+    exclusions: exclusionFilterKey,
     from: filters.from,
     to: filters.to,
     histogramMinDate,
@@ -915,6 +917,7 @@ export function useAppState() {
 
   // Events and counts use brush selection when active
   const eventFilterKey = JSON.stringify({
+    exclusions: exclusionFilterKey,
     from: filters.from,
     to: filters.to,
     brushFrom: brushSelection?.from,
@@ -943,6 +946,7 @@ export function useAppState() {
   });
 
   const countsFilterKey = JSON.stringify({
+    exclusions: exclusionFilterKey,
     from: filters.from,
     to: filters.to,
     brushFrom: brushSelection?.from,
@@ -1072,20 +1076,17 @@ export function useAppState() {
     const created = await api.addExclusionFilter(normalizedPattern, filterType);
     const updatedFilters = await api.getExclusionFilters();
     setExclusionFilters(updatedFilters || []);
-    // Reload events to apply the new filter
-    void loadEvents();
+    // The exclusion key refreshes events, histogram data, and facet counts together.
     return updatedFilters.find((filter) => filter.id === created.id);
-  }, [loadEvents]);
+  }, []);
 
   const removeExclusionFilter = useCallback(async (id: number): Promise<ExclusionFilter | undefined> => {
     const removedFilter = exclusionFilters.find((filter) => filter.id === id);
     await api.removeExclusionFilter(id);
     const updatedFilters = await api.getExclusionFilters();
     setExclusionFilters(updatedFilters || []);
-    // Reload events to apply the filter removal
-    void loadEvents();
     return removedFilter;
-  }, [exclusionFilters, loadEvents]);
+  }, [exclusionFilters]);
 
   // Bookmark operations
   const setHumanBookmark = useCallback(async (eventId: string, bookmarked: boolean) => {
@@ -1141,13 +1142,14 @@ export function useAppState() {
     const tasks: Promise<unknown>[] = [
       loadEvents(),
       loadFilteredCounts(),
+      histogramMode === 'count' ? loadBuckets() : loadScoreBuckets(),
       refreshTags(),
     ];
     if (selectedEvent) {
       tasks.push(loadEventDetail(selectedEvent.event_id));
     }
     await Promise.all(tasks);
-  }, [loadEvents, loadFilteredCounts, refreshTags, selectedEvent, loadEventDetail]);
+  }, [loadEvents, loadFilteredCounts, histogramMode, loadBuckets, loadScoreBuckets, refreshTags, selectedEvent, loadEventDetail]);
 
   const refreshLiveCaseData = useCallback(async () => {
     const tasks: Promise<unknown>[] = [loadEvents(), loadFilteredCounts()];

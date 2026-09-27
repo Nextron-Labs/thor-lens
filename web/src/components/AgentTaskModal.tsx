@@ -15,7 +15,7 @@ import {
   Badge,
   Divider,
 } from '@mantine/core';
-import { IconInfoCircle, IconShieldCheck } from '@tabler/icons-react';
+import { IconInfoCircle, IconShield } from '@tabler/icons-react';
 import {
   getAgentConfig,
   listScenarios,
@@ -31,6 +31,13 @@ interface AgentTaskModalProps {
 }
 
 type ExecutionMode = 'single' | 'multiple';
+
+const redactionOptions = [
+  { key: 'strip_hostnames', label: 'Hostnames' },
+  { key: 'strip_usernames', label: 'Usernames' },
+  { key: 'strip_paths', label: 'File paths' },
+  { key: 'strip_ips', label: 'IP addresses' },
+] as const;
 
 export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps) {
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
@@ -138,11 +145,6 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
   const providerModel = configuredProvider
     ? agentConfig?.providers[configuredProvider]?.model
     : '';
-  const enabledRedactions = agentConfig
-    ? Object.entries(agentConfig.safety.redaction)
-        .filter(([, enabled]) => enabled)
-        .map(([name]) => name.replace('strip_', '').replace(/_/g, ' '))
-    : [];
 
   return (
     <Modal
@@ -266,7 +268,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
 
         {agentConfig ? (
           <Alert
-            icon={<IconShieldCheck size={16} />}
+            icon={<IconShield size={16} />}
             color="forensicBlue"
             variant="light"
             title="Run context"
@@ -277,20 +279,23 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
                   ? `${configuredProvider}${providerModel ? ` · ${providerModel}` : ''}`
                   : 'No default provider'}
               </Badge>
-              <Badge
-                variant="light"
-                color={agentConfig.safety.require_cloud_explicit ? 'forensicGreen' : 'gray'}
-                tt="none"
-              >
-                {agentConfig.safety.require_cloud_explicit
-                  ? 'Cloud use requires confirmation'
-                  : 'Cloud confirmation disabled'}
-              </Badge>
+            </Group>
+            <Text size="sm" fw={500} mb={6}>Data redaction</Text>
+            <Group gap="xs" mb={6}>
+              {redactionOptions.map(({ key, label }) => (
+                <Badge
+                  key={key}
+                  variant="light"
+                  color={agentConfig.safety.redaction[key] ? 'forensicGreen' : 'gray'}
+                  tt="none"
+                >
+                  {label}: {agentConfig.safety.redaction[key] ? 'On' : 'Off'}
+                </Badge>
+              ))}
             </Group>
             <Text size="xs" c="dimmed">
-              {enabledRedactions.length > 0
-                ? `Cloud redaction removes: ${enabledRedactions.join(', ')}.`
-                : 'No cloud redaction fields are enabled.'}
+              These settings apply to input sent to built-in agent models, including local models.
+              Adjust them in Configure LLM.
             </Text>
           </Alert>
         ) : null}

@@ -29,7 +29,20 @@ func (e *DuckDBEngine) ScanEventReferenceStatsContext(
 		return ScanEventReferenceStats{}, err
 	}
 	defer lease.Release()
+	return e.ScanEventReferenceStatsWithLeaseContext(ctx, lease, identity, referencedEventIDs)
+}
 
+// ScanEventReferenceStatsWithLeaseContext reuses the caller's read or exclusive
+// publication lease so validation cannot race with an evidence-set mutation.
+func (e *DuckDBEngine) ScanEventReferenceStatsWithLeaseContext(
+	ctx context.Context,
+	lease *QueryGenerationLease,
+	identity ScanIdentity,
+	referencedEventIDs []string,
+) (ScanEventReferenceStats, error) {
+	if lease == nil || lease.gate != &e.gate {
+		return ScanEventReferenceStats{}, fmt.Errorf("scan reference validation requires a query generation lease from this engine")
+	}
 	hostname := strings.ToLower(strings.TrimSpace(identity.Hostname))
 	scanID := strings.TrimSpace(identity.ScanID)
 	if hostname == "" || scanID == "" {

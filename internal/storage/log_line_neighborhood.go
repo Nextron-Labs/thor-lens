@@ -26,8 +26,8 @@ var (
 )
 
 // LogLineNeighbor is a timed or untimed log-line event that shares an origin
-// reference with a pivot. LineOffset is signed (candidate minus pivot), while
-// LineDistance is its absolute value.
+// reference and source scope with a pivot. LineOffset is signed (candidate minus
+// pivot), while LineDistance is its absolute value.
 type LogLineNeighbor struct {
 	Event           EventRow
 	LineIndex       int64
@@ -63,8 +63,10 @@ type logLineReference struct {
 }
 
 // GetLogLineNeighborhood returns timed and untimed log-line rows with the same
-// origin reference and a nearby object.line_index. Event IDs are read directly
-// from storage and are never regenerated or changed.
+// origin reference, source scope and a nearby object.line_index. Host and scan
+// identify a source scope when both are available; imported source provenance
+// supplies the fallback for audit trails and incomplete identities. Event IDs
+// are read directly from storage and are never regenerated or changed.
 func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int, includePivot bool) (*LogLineNeighborhood, error) {
 	if radius < 0 {
 		return nil, fmt.Errorf("radius must be zero or greater")
@@ -90,7 +92,7 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 		return nil, ErrLogLinePivotMissingOrigin
 	}
 
-	args := make([]interface{}, 0, len(originIDs)+4)
+	args := make([]interface{}, 0, len(originIDs)+7)
 	targetConditions := make([]string, 0, len(originIDs))
 	validReferences := `CASE
 		WHEN json_valid(COALESCE(raw_references, '')) THEN raw_references
@@ -121,6 +123,27 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 	nextArg++
 	includePivotArg := nextArg
 	args = append(args, includePivot)
+	nextArg++
+	hostnameArg := nextArg
+	args = append(args, strings.ToLower(strings.TrimSpace(pivot.Hostname)))
+	nextArg++
+	scanIDArg := nextArg
+	args = append(args, strings.TrimSpace(pivot.ScanID))
+	nextArg++
+	sourceFileArg := nextArg
+	args = append(args, pivot.SourceFile)
+	// Shared path-based origin IDs alone do not identify one host or scan. A
+	// complete matching identity can span imported files; incomplete identities
+	// require matching provenance without contradicting any known identity.
+	// Legacy rows with no provenance retain only their exact partial identity.
+	sourceScope := fmt.Sprintf(`
+		  AND (source_hostname = '' OR $%[1]d = '' OR source_hostname = $%[1]d)
+		  AND (source_scan_id = '' OR $%[2]d = '' OR source_scan_id = $%[2]d)
+		  AND (
+		      ($%[1]d <> '' AND $%[2]d <> '' AND source_hostname = $%[1]d AND source_scan_id = $%[2]d)
+		      OR ($%[3]d <> '' AND source_provenance = $%[3]d)
+		      OR ($%[3]d = '' AND source_provenance = '' AND source_hostname = $%[1]d AND source_scan_id = $%[2]d)
+		  )`, hostnameArg, scanIDArg, sourceFileArg)
 	query := `
 		WITH candidate_log_lines AS (
 			SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
@@ -129,6 +152,9 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 			       COALESCE(raw_object, '') AS raw_object,
 			       COALESCE(raw_reasons, '') AS raw_reasons,
 			       COALESCE(raw_references, '') AS raw_references,
+			       LOWER(TRIM(COALESCE(hostname, ''))) AS source_hostname,
+			       TRIM(COALESCE(scan_id, '')) AS source_scan_id,
+			       COALESCE(source_file, '') AS source_provenance,
 			       TRY_CAST(json_extract_string(raw_object, '$.line_index') AS BIGINT) AS line_index,
 			       COALESCE(json_extract_string(raw_object, '$.line'), '') AS line
 			FROM events
@@ -143,7 +169,7 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 		WHERE line_index IS NOT NULL
 		  AND ABS(line_index - $` + fmt.Sprintf("%d", pivotIndexArg) + `) <= $` + fmt.Sprintf("%d", radiusArg) + `
 		  AND ($` + fmt.Sprintf("%d", includePivotArg) + ` OR event_id <> $` + fmt.Sprintf("%d", pivotIDArg) + `)
-		  AND (` + strings.Join(targetConditions, " OR ") + `)
+		  AND (` + strings.Join(targetConditions, " OR ") + `)` + sourceScope + `
 		ORDER BY ABS(line_index - $` + fmt.Sprintf("%d", pivotIndexArg) + `),
 		         line_index, event_id`
 	rows, err := e.db.Query(query, args...)

@@ -441,6 +441,12 @@ disabled, and the warning explains that absence conclusions are unavailable.
 `get_log_line_neighborhood` requires a `log line` event with a valid
 `object.line_index` and a source-origin reference; it is the preferred way to
 reconstruct neighboring source lines when timestamps are missing or unreliable.
+Matching origin paths are scoped to the same host and scan when both identities
+are available. Audit trails and rows with incomplete identities must share the
+same imported source file, and any known host or scan values must not conflict.
+Legacy rows without source-file provenance match only an identical available
+host/scan identity; rows lacking all provenance retain origin-only matching.
+The scope is applied before counting neighbors or applying the result limit.
 
 ### Tags and comments
 

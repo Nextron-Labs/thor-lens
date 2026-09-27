@@ -15,6 +15,7 @@ import (
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/ingest"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
@@ -471,6 +472,12 @@ func (s *ingestionService) state() ingestionServiceDTO {
 }
 
 func (h *caseHost) commitCaseData(caseDir string, update func() error) error {
+	return h.commitCaseDataWithLease(caseDir, func(_ *caseRuntime, _ *storage.QueryGenerationLease) error {
+		return update()
+	})
+}
+
+func (h *caseHost) commitCaseDataWithLease(caseDir string, update func(*caseRuntime, *storage.QueryGenerationLease) error) error {
 	// Keep activation from constructing a runtime from a half-published case.
 	// When the destination already has a runtime, take a lifecycle reference and
 	// release the host locks before waiting for query readers. That lets
@@ -482,18 +489,23 @@ func (h *caseHost) commitCaseData(caseDir string, update func() error) error {
 	if runtime == nil || runtime.query == nil || !sameCaseDirectory(runtime.caseDir, caseDir) {
 		h.runtimeMu.RUnlock()
 		defer h.activationMu.Unlock()
-		return update()
+		return update(nil, nil)
 	}
 	releaseRuntime, acquired := runtime.acquireOperation()
 	h.runtimeMu.RUnlock()
 	if !acquired {
 		defer h.activationMu.Unlock()
-		return update()
+		// A closing runtime can still have requests or workers writing saved
+		// references. Drain them before an unbound destructive publication.
+		runtime.Close()
+		return update(nil, nil)
 	}
 	h.activationMu.Unlock()
 	defer releaseRuntime()
 
-	_, err := runtime.query.CommitQueryGeneration(update)
+	_, err := runtime.query.CommitQueryGenerationWithLease(func(lease *storage.QueryGenerationLease) error {
+		return update(runtime, lease)
+	})
 	return err
 }
 

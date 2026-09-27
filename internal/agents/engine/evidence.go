@@ -28,9 +28,10 @@ const (
 
 var (
 	ipv4Pattern        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	windowsUserPattern = regexp.MustCompile(`(?i)([A-Z]:\\Users\\)[^\\\s]+`)
+	windowsUserPattern = regexp.MustCompile(`(?i)([A-Z]:[\\/]Users[\\/])[^\\/\s]+`)
 	unixUserPattern    = regexp.MustCompile(`(?i)(/(?:home|Users)/)[^/\s]+`)
-	windowsPathPattern = regexp.MustCompile(`(?i)[A-Z]:\\[^\r\n\t"']+`)
+	windowsPathPattern = regexp.MustCompile(`(?i)[A-Z]:[\\/][^\r\n\t"']+`)
+	unixPathPattern    = regexp.MustCompile(`(^|[\s("'=])(/[^\s"'<>]+)`)
 )
 
 func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpclient.Event) (llm.EventData, []llm.EventData) {
@@ -821,7 +822,10 @@ func limitEvidenceValue(value interface{}, depth int) interface{} {
 }
 
 func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
-	hostname := data.Hostname
+	redactEventDataForHost(data, data.Hostname, cfg)
+}
+
+func redactEventDataForHost(data *llm.EventData, hostname string, cfg agentconfig.RedactionConfig) {
 	if cfg.StripHostnames {
 		data.Hostname = "[REDACTED_HOSTNAME]"
 	}
@@ -833,6 +837,15 @@ func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
 	data.Details, _ = redactEvidenceValue(data.Details, "", hostname, cfg).(map[string]interface{})
 	data.Reasons = redactEvidenceValue(data.Reasons, "", hostname, cfg)
 	data.References = redactEvidenceValue(data.References, "", hostname, cfg)
+	if data.Investigation != nil {
+		data.Investigation.Mission = redactString(data.Investigation.Mission, hostname, cfg)
+		data.Investigation.Relationship = redactString(data.Investigation.Relationship, hostname, cfg)
+		for index := range data.Investigation.Goals {
+			goal := &data.Investigation.Goals[index]
+			goal.Description = redactString(goal.Description, hostname, cfg)
+			goal.SuccessCriteria = redactString(goal.SuccessCriteria, hostname, cfg)
+		}
+	}
 	if data.Annotations != nil {
 		for index := range data.Annotations.Tags {
 			data.Annotations.Tags[index].Name = redactString(data.Annotations.Tags[index].Name, hostname, cfg)
@@ -846,6 +859,59 @@ func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
 			data.Annotations.CaseDisposition.Note = redactString(data.Annotations.CaseDisposition.Note, hostname, cfg)
 		}
 	}
+}
+
+// redactLLMRequest is the final boundary after lineage and discovery admission
+// have been attached. Raw events, todos, and admission proofs stay local and
+// unchanged. IDs remain intact so model claims can still be checked against
+// the exact engine-owned evidence set.
+func (e *Engine) redactLLMRequest(primary *llm.EventData, context []llm.EventData) {
+	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
+		return
+	}
+	hostnames := e.redactionHostnames()
+	for _, hostname := range hostnames {
+		redactEventDataForHost(primary, hostname, e.config.Safety.Redaction)
+		for index := range context {
+			redactEventDataForHost(&context[index], hostname, e.config.Safety.Redaction)
+		}
+	}
+}
+
+func (e *Engine) redactLLMText(value string) string {
+	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
+		return value
+	}
+	for _, hostname := range e.redactionHostnames() {
+		value = redactString(value, hostname, e.config.Safety.Redaction)
+	}
+	return value
+}
+
+func (e *Engine) redactionHostnames() []string {
+	if e.config == nil || !e.config.Safety.Redaction.StripHostnames {
+		return []string{""}
+	}
+	seen := make(map[string]struct{})
+	for _, event := range e.eventCache {
+		if hostname := strings.ToLower(strings.TrimSpace(event.Hostname)); hostname != "" {
+			seen[hostname] = struct{}{}
+		}
+	}
+	hostnames := make([]string, 0, len(seen)+1)
+	for hostname := range seen {
+		hostnames = append(hostnames, hostname)
+	}
+	// Replace longer names first so a short hostname cannot leave a suffix of
+	// an observed FQDN behind. Empty host still applies the other redactions
+	// when no event has been fetched yet (for example mission planning).
+	sort.Slice(hostnames, func(i, j int) bool {
+		if len(hostnames[i]) != len(hostnames[j]) {
+			return len(hostnames[i]) > len(hostnames[j])
+		}
+		return hostnames[i] < hostnames[j]
+	})
+	return append(hostnames, "")
 }
 
 func redactExistingProvenance(provenance *llm.ExistingAnnotationProvenance, hostname string, cfg agentconfig.RedactionConfig) {
@@ -898,6 +964,7 @@ func redactString(value, hostname string, cfg agentconfig.RedactionConfig) strin
 	}
 	if cfg.StripPaths {
 		value = windowsPathPattern.ReplaceAllString(value, "[REDACTED_PATH]")
+		value = unixPathPattern.ReplaceAllString(value, `${1}[REDACTED_PATH]`)
 	}
 	if cfg.StripIPs {
 		value = ipv4Pattern.ReplaceAllString(value, "[REDACTED_IP]")

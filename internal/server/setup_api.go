@@ -221,6 +221,20 @@ func (h *caseHost) appState() serverAppState {
 
 	h.runtimeMu.RLock()
 	runtime := h.runtime
+	closingRuntime := false
+	if runtime != nil {
+		releaseRuntime, acquired := runtime.acquireOperation()
+		if acquired {
+			defer releaseRuntime()
+		} else {
+			closingRuntime = true
+			runtime = nil
+		}
+	}
+	// A pending publication blocks new query leases. Release the host lock
+	// before waiting so deactivation can cancel existing readers and let the
+	// publication finish; the lifecycle reference keeps these resources alive.
+	h.runtimeMu.RUnlock()
 	if runtime != nil {
 		state.Mode = "ready"
 		meta := runtime.meta
@@ -250,7 +264,9 @@ func (h *caseHost) appState() serverAppState {
 		}
 	}
 	state.MCP.BindingMode, state.MCP.StatusReason = h.mcpBindingState(runtime)
-	h.runtimeMu.RUnlock()
+	if closingRuntime {
+		state.MCP.StatusReason = mcpStatusDeactivated
+	}
 
 	h.jobsMu.RLock()
 	activeImport := h.jobs[h.activeImportID]

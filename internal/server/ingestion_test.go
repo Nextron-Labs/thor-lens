@@ -516,6 +516,12 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 		releaseRequest()
 		t.Fatalf("acquire query generation: %v", err)
 	}
+	t.Cleanup(func() {
+		// Unblock publication and lifecycle cleanup even if a regression stops
+		// deactivation from reaching the request cancellation below.
+		lease.Release()
+		releaseRequest()
+	})
 	requestCancelled := make(chan struct{})
 	go func() {
 		<-request.Context().Done()
@@ -531,6 +537,17 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 	select {
 	case err := <-publicationDone:
 		t.Fatalf("publication did not wait for the query lease: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// App-state polling also needs a query lease. It must not hold runtimeMu
+	// while queued behind the publication, because deactivation needs that
+	// lock to cancel the older request that the publication is waiting for.
+	appStateDone := make(chan serverAppState, 1)
+	go func() { appStateDone <- host.appState() }()
+	select {
+	case <-appStateDone:
+		t.Fatal("app-state read did not wait for the pending publication")
 	case <-time.After(50 * time.Millisecond):
 	}
 
@@ -552,6 +569,14 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("deactivateCase deadlocked with receiver publication")
+	}
+	select {
+	case <-appStateDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("app-state read remained blocked after publication and deactivation")
+	}
+	if state := host.appState(); state.Mode != "setup" || state.ActiveCase != nil || state.MCP.Available {
+		t.Fatalf("app-state after deactivation = %#v", state)
 	}
 }
 

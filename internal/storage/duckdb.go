@@ -149,10 +149,12 @@ type queryGenerationGate struct {
 }
 
 // QueryGenerationLease pins one complete API request or MCP tool call to a
-// publication generation. Release must be called exactly once.
+// publication generation. Acquired leases must be released when the request
+// completes; publication callbacks borrow a lease owned by the commit operation.
 type QueryGenerationLease struct {
 	gate       *queryGenerationGate
 	generation uint64
+	release    func()
 	once       sync.Once
 }
 
@@ -164,10 +166,10 @@ func (lease *QueryGenerationLease) Generation() uint64 {
 }
 
 func (lease *QueryGenerationLease) Release() {
-	if lease == nil || lease.gate == nil {
+	if lease == nil || lease.release == nil {
 		return
 	}
-	lease.once.Do(lease.gate.mu.RUnlock)
+	lease.once.Do(lease.release)
 }
 
 // NewDuckDBEngine creates a new DuckDB query engine
@@ -203,16 +205,31 @@ func (e *DuckDBEngine) AcquireQueryGeneration(expected uint64) (*QueryGeneration
 		e.gate.mu.RUnlock()
 		return nil, fmt.Errorf("%w: requested %d, current %d", ErrQueryGenerationChanged, expected, generation)
 	}
-	return &QueryGenerationLease{gate: &e.gate, generation: generation}, nil
+	return &QueryGenerationLease{gate: &e.gate, generation: generation, release: e.gate.mu.RUnlock}, nil
 }
 
 // CommitQueryGeneration serializes an atomic evidence/meta publication against
 // all leased readers and advances the visible generation only after success.
 func (e *DuckDBEngine) CommitQueryGeneration(update func() error) (uint64, error) {
+	return e.CommitQueryGenerationWithLease(func(_ *QueryGenerationLease) error {
+		if update != nil {
+			return update()
+		}
+		return nil
+	})
+}
+
+// CommitQueryGenerationWithLease also lets a publication validate evidence
+// references after all API/MCP readers and writers have drained. The callback
+// borrows a lease under the exclusive lock: use WithLease query methods instead
+// of acquiring a nested read lock. The lease is valid only during the callback;
+// Release is a no-op because this method owns its lifetime.
+func (e *DuckDBEngine) CommitQueryGenerationWithLease(update func(*QueryGenerationLease) error) (uint64, error) {
 	e.gate.mu.Lock()
 	defer e.gate.mu.Unlock()
 	if update != nil {
-		if err := update(); err != nil {
+		lease := &QueryGenerationLease{gate: &e.gate, generation: e.gate.generation}
+		if err := update(lease); err != nil {
 			return e.gate.generation, err
 		}
 	}

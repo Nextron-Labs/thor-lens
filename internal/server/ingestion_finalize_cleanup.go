@@ -8,6 +8,7 @@ import (
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/ingest"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
 )
 
@@ -78,6 +79,23 @@ func (s *ingestionService) cleanupScansForFinalize(
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
 
+	update := func(runtime *caseRuntime, lease *storage.QueryGenerationLease) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return s.cleanupScansForFinalizeWithLease(ctx, receiver, cleanup, runtime, lease)
+	}
+	if s.host == nil {
+		return update(nil, nil)
+	}
+	return s.host.commitCaseDataWithLease(s.caseDir, update)
+}
+
+func (s *ingestionService) cleanupScansForFinalizeWithLease(
+	ctx context.Context, receiver batchMutableNetworkIngestionReceiver, cleanup []finalizeScanCleanupRequest,
+	runtime *caseRuntime, lease *storage.QueryGenerationLease,
+) error {
+
 	before := s.receiver.Snapshot()
 	seen := make(map[string]struct{}, len(cleanup))
 	expected := make([]ingest.ScanRemoval, 0, len(cleanup))
@@ -102,7 +120,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 		if err != nil {
 			return &scanCleanupTargetError{ScanRef: scanRef, Err: err}
 		}
-		stats, activeAgent, err := s.scanRemovalReferenceStats(ctx, removal)
+		stats, activeAgent, err := s.scanRemovalReferenceStatsWithLease(ctx, removal, runtime, lease)
 		if err != nil {
 			return &scanCleanupTargetError{ScanRef: scanRef, Err: fmt.Errorf("inspect received scan references: %w", err)}
 		}
@@ -157,7 +175,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
 		var next importer.LiveSnapshot
 		var rebuildErr error
-		commitErr := s.publish(func() error {
+		recoveryErr := func() error {
 			next, rebuildErr = s.live.Rebuild(ctx, liveCheckpoint)
 			if rebuildErr == nil {
 				return nil
@@ -182,9 +200,9 @@ func (s *ingestionService) cleanupScansForFinalize(
 				}
 			}
 			return errors.Join(rebuildErr, recoveryErr)
-		})
-		if commitErr != nil || rebuildErr != nil {
-			return restore(errors.Join(commitErr, rebuildErr))
+		}()
+		if recoveryErr != nil || rebuildErr != nil {
+			return restore(errors.Join(recoveryErr, rebuildErr))
 		}
 		checkpointID, identityErr := liveCheckpointIdentity(checkpoint)
 		if identityErr != nil {

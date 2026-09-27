@@ -29,9 +29,17 @@ key rather than erasing it.
 
 ## Configure in the web UI
 
-Open **Agent Management → Configure LLM**. The modal has Provider, Reliability,
-Context, and Safety sections. Enable one or more providers and select the
-default used by new jobs. Saving fails if the selected default is disabled.
+Open **Agent Management → Configure LLM**. The modal opens on **LLM Providers**,
+with the default provider and a visible **Data privacy** summary. Choose **Review
+privacy** or open the **Privacy** tab to see where evidence is sent and configure
+redaction. Each redaction option has its own On/Off toggle, explanation, and
+example. Enable one or more providers and select the default used by new jobs.
+Saving fails if the selected default is disabled. Reliability and Context have
+separate tabs.
+
+Redaction is optional and all four options default to off. Save applies your
+choices to new runs; the Start Agent dialog shows the saved On/Off state of
+every option alongside the selected provider and model.
 
 Implemented providers are:
 
@@ -163,11 +171,24 @@ Scenario limits separately bound wall time, task attempts, model calls,
 relationship depth, repetition, and annotation actions. See
 [`scenarios.md`](scenarios.md).
 
-## Safety and redaction
+## Privacy and redaction
 
 Forensic evidence may contain sensitive hostnames, user names, paths, and IP
 addresses. The four `strip_*` settings redact those classes from structured
-evidence before model calls. Pattern-based redaction reduces exposure but is not
+evidence before built-in agent model calls, including calls to local models.
+They also apply to investigation relationships, mission and goal text, and
+progress findings sent to the model. Hostname matching in free text uses hostnames
+already observed in the run's evidence.
+They do not alter the original case evidence or configure external MCP clients.
+
+| UI toggle | Configuration key | Recognized evidence |
+|---|---|---|
+| Hostnames | `strip_hostnames` | Host/computer fields and occurrences of the event hostname. |
+| Usernames | `strip_usernames` | User fields and recognized usernames in home-folder paths. |
+| File paths | `strip_paths` | Path/directory fields and recognized Windows or Unix absolute paths in text. |
+| IP addresses | `strip_ips` | IPv4 addresses in evidence text. |
+
+Masking can remove context useful for analysis. Pattern-based redaction reduces exposure but is not
 a guarantee that arbitrary sensitive content in commands or raw data will be
 removed.
 
@@ -176,7 +197,10 @@ removed.
 provider, model, retention terms, and case-handling policy before granting that
 approval. In the web workflow, enabling and selecting a cloud provider is the
 operator's configuration decision; there is no separate `--allow-cloud` flag on
-an in-process job.
+an in-process job. The browser dialog does not expose this CLI-only setting and
+preserves its saved value when other settings change. It is not an option for
+`thorlens serve`. Starting a run sends evidence to the configured model; saving
+configuration alone does not start a run or send case evidence.
 
 Local Ollama avoids a cloud transfer only when its configured base URL actually
 points to a local service.

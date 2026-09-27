@@ -198,9 +198,42 @@ func scanSummaryForRemoval(snapshot ingest.Snapshot, removal ingest.ScanRemoval)
 	}
 }
 
+// scanRemovalReferenceStats is the read-only preview path. A lifecycle reference
+// lets us release host locks before waiting for a query lease.
 func (s *ingestionService) scanRemovalReferenceStats(
 	ctx context.Context,
 	removal ingest.ScanRemoval,
+) (storage.ScanEventReferenceStats, bool, error) {
+	if s.host != nil {
+		s.host.runtimeMu.RLock()
+		runtime := s.host.runtime
+		var release func()
+		var acquired bool
+		if runtime != nil && sameCaseDirectory(runtime.caseDir, s.caseDir) {
+			release, acquired = runtime.acquireOperation()
+		}
+		s.host.runtimeMu.RUnlock()
+		if acquired {
+			defer release()
+			lease, err := runtime.query.AcquireQueryGeneration(0)
+			if err != nil {
+				return storage.ScanEventReferenceStats{}, false, err
+			}
+			defer lease.Release()
+			return s.scanRemovalReferenceStatsWithLease(ctx, removal, runtime, lease)
+		}
+	}
+	return s.scanRemovalReferenceStatsWithLease(ctx, removal, nil, nil)
+}
+
+// The mutation path supplies the runtime captured before publication and its
+// exclusive lease. Do not look up the host's runtime again: deactivation may
+// detach it while waiting for this operation to finish.
+func (s *ingestionService) scanRemovalReferenceStatsWithLease(
+	ctx context.Context,
+	removal ingest.ScanRemoval,
+	runtime *caseRuntime,
+	lease *storage.QueryGenerationLease,
 ) (storage.ScanEventReferenceStats, bool, error) {
 	s.statusMu.RLock()
 	materialized := s.liveSnapshot.Materialized
@@ -208,31 +241,24 @@ func (s *ingestionService) scanRemovalReferenceStats(
 	if s.host == nil || !materialized {
 		return storage.ScanEventReferenceStats{}, false, nil
 	}
-
-	s.host.runtimeMu.RLock()
-	runtime := s.host.runtime
-	if runtime != nil && sameCaseDirectory(runtime.caseDir, s.caseDir) {
+	if runtime != nil {
 		activeAgent := runtime.agentService != nil && runtime.agentService.HasActiveRuns()
 		references, err := runtime.annotations.ReferencedEventIDs()
 		if err != nil {
-			s.host.runtimeMu.RUnlock()
 			return storage.ScanEventReferenceStats{}, activeAgent, err
 		}
 		if runtime.agentService != nil {
-			agentReferences, agentErr := runtime.agentService.ReferencedEventIDs()
-			if agentErr != nil {
-				s.host.runtimeMu.RUnlock()
-				return storage.ScanEventReferenceStats{}, activeAgent, agentErr
+			agentReferences, err := runtime.agentService.ReferencedEventIDs()
+			if err != nil {
+				return storage.ScanEventReferenceStats{}, activeAgent, err
 			}
 			references = append(references, agentReferences...)
 		}
-		stats, err := runtime.query.ScanEventReferenceStatsContext(ctx, storage.ScanIdentity{
+		stats, err := runtime.query.ScanEventReferenceStatsWithLeaseContext(ctx, lease, storage.ScanIdentity{
 			Hostname: removal.Hostname, ScanID: removal.ScanID,
 		}, references)
-		s.host.runtimeMu.RUnlock()
 		return stats, activeAgent, err
 	}
-	s.host.runtimeMu.RUnlock()
 
 	// The receiver case does not need to be open in the analysis view for scan
 	// management. Open short-lived read helpers only when the materialized case
@@ -383,13 +409,40 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
+
+	var scan ingest.ScanSummary
+	var warning string
+	update := func(runtime *caseRuntime, lease *storage.QueryGenerationLease) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var err error
+		scan, warning, err = s.removeScanWithLease(ctx, receiver, scanRef, token, runtime, lease)
+		return err
+	}
+	var err error
+	if s.host == nil {
+		err = update(nil, nil)
+	} else {
+		err = s.host.commitCaseDataWithLease(s.caseDir, update)
+	}
+	return scan, warning, err
+}
+
+// Call only under projectionMu and the host's publication boundary. This keeps
+// reference validation, receiver mutation and evidence rebuild indivisible to
+// API/MCP annotations and new built-in agent runs.
+func (s *ingestionService) removeScanWithLease(
+	ctx context.Context, receiver mutableNetworkIngestionReceiver, scanRef, token string,
+	runtime *caseRuntime, lease *storage.QueryGenerationLease,
+) (ingest.ScanSummary, string, error) {
 	removal, err := receiver.PreviewScanRemoval(scanRef)
 	if err != nil {
 		return ingest.ScanSummary{}, "", err
 	}
 	before := s.receiver.Snapshot()
 	scan := scanSummaryForRemoval(before, removal)
-	stats, activeAgent, err := s.scanRemovalReferenceStats(ctx, removal)
+	stats, activeAgent, err := s.scanRemovalReferenceStatsWithLease(ctx, removal, runtime, lease)
 	if err != nil {
 		return ingest.ScanSummary{}, "", fmt.Errorf("inspect received scan references: %w", err)
 	}
@@ -427,7 +480,7 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
 		var next importer.LiveSnapshot
 		var rebuildErr error
-		commitErr := s.publish(func() error {
+		recoveryErr := func() error {
 			next, rebuildErr = s.live.Rebuild(ctx, liveCheckpoint)
 			if rebuildErr == nil {
 				return nil
@@ -445,9 +498,9 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 				}
 			}
 			return errors.Join(rebuildErr, recoveryErr)
-		})
-		if commitErr != nil || rebuildErr != nil {
-			mutationErr := errors.Join(commitErr, rebuildErr)
+		}()
+		if recoveryErr != nil || rebuildErr != nil {
+			mutationErr := errors.Join(recoveryErr, rebuildErr)
 			if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
 				return ingest.ScanSummary{}, "", errors.Join(mutationErr, restoreErr)
 			}

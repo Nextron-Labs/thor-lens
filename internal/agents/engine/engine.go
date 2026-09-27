@@ -476,7 +476,7 @@ func (e *Engine) parseMission(ctx context.Context) error {
 	if err := e.beginLLMCall(); err != nil {
 		return err
 	}
-	plan, err := e.llmClient.ParseMission(ctx, e.scenario.Mission)
+	plan, err := e.llmClient.ParseMission(ctx, e.redactLLMText(e.scenario.Mission))
 	if err != nil {
 		e.debugLog("LLM ParseMission failed: %v", err)
 		return fmt.Errorf("LLM failed to parse mission: %w", err)
@@ -1636,6 +1636,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		eventData.Investigation.ChildMaxScore = float64(policy.ChildMaxScore)
 	}
 	contextData = e.ensureLineageEvidence(eventData, contextData, todo)
+	e.redactLLMRequest(&eventData, contextData)
 
 	// Analyze with LLM
 	e.thinkingLog.AddWithContext(PhaseAnalyzing,
@@ -1721,9 +1722,9 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
 	// A same-run retry may need to finish mutations after an earlier transient
 	// failure. The comment and atomic-bundle stores are idempotent for that run,
-	// so retrying is safe while cross-run corroboration remains silent.
-	mayPublishNarrative := assessmentOutcome.MaterialChange ||
-		(assessmentOutcome.Recorded && assessmentOutcome.SameRunRevision)
+	// so retrying is safe even when an identical assessment writes no new row.
+	// Cross-run corroboration remains silent.
+	mayPublishNarrative := assessmentOutcome.MaterialChange || assessmentOutcome.SameRunRevision
 	if !mayPublishNarrative {
 		if isScoreShadowChild {
 			// A score-shadow tag/comment pair is intentionally atomic. If the
@@ -1847,7 +1848,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 				if errors.Is(err, ErrLimitReached) {
 					return err
 				}
-				log.Warn().Err(err).Str("action", action.Type).Msg("Action failed")
+				return fmt.Errorf("apply %s annotation: %w", action.Type, err)
 			}
 		}
 	}
@@ -2896,7 +2897,7 @@ func (e *Engine) checkGoalProgress(ctx context.Context) error {
 	keyFindings := make([]string, 0)
 	for _, entry := range e.thinkingLog.GetRecent(10) {
 		if entry.Phase == PhaseAnalyzing && entry.Summary != "" {
-			keyFindings = append(keyFindings, entry.Summary)
+			keyFindings = append(keyFindings, e.redactLLMText(entry.Summary))
 		}
 	}
 
@@ -2904,13 +2905,13 @@ func (e *Engine) checkGoalProgress(ctx context.Context) error {
 	for _, g := range e.state.Goals {
 		goalData = append(goalData, llm.GoalData{
 			ID:              g.ID,
-			Description:     g.Description,
-			SuccessCriteria: g.SuccessCriteria,
+			Description:     e.redactLLMText(g.Description),
+			SuccessCriteria: e.redactLLMText(g.SuccessCriteria),
 		})
 	}
 
 	progressState := &llm.ProgressState{
-		Mission:         e.state.Mission,
+		Mission:         e.redactLLMText(e.state.Mission),
 		Goals:           goalData,
 		TodosProcessed:  stats.TodosProcessed,
 		TodosPending:    e.state.GetProgress().Pending,
