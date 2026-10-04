@@ -920,7 +920,7 @@ export function TimelineHistogram({
             <Text size="xs" c="dimmed">· 0 selected / {baselineEventCount.toLocaleString()} total</Text>
           ) : null}
           <Tooltip
-            label="Colored bars reflect the active evidence filters; the muted baseline preserves the full timeline context. When Host breakdown is active in Event volume, the strip inside each bar shows each selected host's proportional share; unselected hosts are grouped as Other. Untimed assessments and scan activity remain table-only."
+            label="Colored bars reflect the active evidence filters; the muted baseline preserves the full timeline context. When Host breakdown is active in Event volume, the strip inside each bar shows each selected host's proportional share; unselected hosts are grouped as Other. Assessments without timeline time and scan activity remain table-only, even when THOR observation times are available."
             multiline
             maw={390}
             withArrow

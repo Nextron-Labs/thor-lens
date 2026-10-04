@@ -21,6 +21,7 @@ func TestStandardV3TimestampBasisMatrix(t *testing.T) {
 		{objectType: "process", path: "image.file_times.created", timeKind: "IMAGE_CREATED", timeBasis: timeline.TimeBasisArtifact},
 		{objectType: "process start", path: "start_times", timeKind: "START_TIMES", timeBasis: timeline.TimeBasisOccurrence},
 		{objectType: "Windows service", path: "modified", timeKind: "MODIFIED", timeBasis: timeline.TimeBasisArtifact},
+		{objectType: "Linux kernel module", path: "file.file_times.modified", timeKind: "FILE_MODIFIED", timeBasis: timeline.TimeBasisArtifact},
 		{objectType: "systemd service", path: "unit.file_times.modified", timeKind: "UNIT_MODIFIED", timeBasis: timeline.TimeBasisArtifact},
 		{objectType: "scheduled task", path: "last_run", timeKind: "LASTRUN", timeBasis: timeline.TimeBasisOccurrence},
 		{objectType: "scheduled task", path: "next_run", timeKind: "NEXTRUN", timeBasis: timeline.TimeBasisScheduled},

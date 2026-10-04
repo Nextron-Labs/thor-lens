@@ -50,6 +50,7 @@ var standardV3TimestampSpecs = func() map[string][]standardV3TimestampSpec {
 		standardV3FileTimeSpecs([]string{"image"}, "IMAGE_")...,
 	)
 	specs["init.d service"] = standardV3FileTimeSpecs([]string{"file"}, "FILE_")
+	specs["Linux kernel module"] = standardV3FileTimeSpecs([]string{"file"}, "FILE_")
 	specs["systemd service"] = append(
 		standardV3FileTimeSpecs([]string{"unit"}, "UNIT_"),
 		standardV3FileTimeSpecs([]string{"image"}, "IMAGE_")...,

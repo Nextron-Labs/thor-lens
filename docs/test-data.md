@@ -8,7 +8,7 @@ Git merely because it is useful during development.
 
 Place local audit-trail inputs under `testdata/audit/` or
 `references/logs/`. The repository ignores JSON/JSONL audit logs in those
-locations, including Gzip-compressed copies.
+locations, including Gzip (`.gz`) and Zstandard (`.zst`, `.zstd`) compressed copies.
 
 Import a local fixture with:
 
@@ -16,7 +16,7 @@ Import a local fixture with:
 make build
 
 ./thorlens import \
-  --log ./testdata/audit/<report>.jsonl.gz \
+  --log ./testdata/audit/<report>.jsonl.zst \
   --case audit-fixture
 ```
 
@@ -58,7 +58,7 @@ Before adding one:
 1. Confirm redistribution rights and the intended audience.
 2. Review paths, hostnames, usernames, email addresses, IP addresses, SIDs,
    credentials, tokens, URLs, and command lines.
-3. Prefer a Gzip-compressed JSONL file.
+3. Prefer a Zstandard-compressed JSONL file; Gzip is also supported.
 4. Record its origin, checksum, expected import counts, and intended use.
 5. Narrow the `/demo-logs/` ignore rule to the exact approved artifact.
 

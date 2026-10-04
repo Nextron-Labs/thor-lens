@@ -218,6 +218,8 @@ references/default-logs/
 /demo-logs/
 /testdata/audit/*.jsonl
 /testdata/audit/*.jsonl.gz
+/testdata/audit/*.jsonl.zst
+/testdata/audit/*.jsonl.zstd
 /testdata/standard-log/
 
 # THOR Lens Runtime

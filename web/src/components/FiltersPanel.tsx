@@ -57,7 +57,7 @@ const TIME_BASIS_LABELS: Record<string, { label: string; description: string }> 
   },
   none: {
     label: 'No timeline time',
-    description: 'The record has no timestamp suitable for timeline placement.',
+    description: 'The record has no incident or artifact timestamp suitable for timeline placement. A THOR observation time may still be available.',
   },
   '(empty)': {
     label: 'Legacy / unknown',

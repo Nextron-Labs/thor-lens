@@ -62,9 +62,10 @@ import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { ConnectAIPanel } from './ConnectAIPanel';
+import { CaseSystemDetails } from './CaseSystemDetails';
 
 const CASE_FILE_EXTENSION = /\.(?:jsonl|json|log)$/i;
-const COMPRESSED_EXTENSION = /\.gz$/i;
+const COMPRESSED_EXTENSION = /\.(?:gz|zst|zstd)$/i;
 const ACTIVE_IMPORT_STATUSES = new Set<ImportStatus>(['queued', 'importing', 'activating']);
 const NUMBER_FORMAT = new Intl.NumberFormat();
 const DIAGNOSTIC_PREVIEW_LIMIT = 100;
@@ -324,10 +325,10 @@ function ImportSummary({
           <SummaryMetric label="Imported with warnings" value={result?.imported_with_warnings ?? '—'} color="orange.4" />
           <SummaryMetric label="Unparsed but preserved" value={result?.unparsed ?? '—'} color="orange.3" />
           <SummaryMetric label="Records lost" value={result?.lost ?? '—'} color={(result?.lost ?? 0) > 0 ? 'red.4' : 'forensicGreen.3'} />
-          <SummaryMetric label="Assessment time coverage" value={assessmentCoverage} color="forensicBlue.3" />
+          <SummaryMetric label="Timeline time coverage" value={assessmentCoverage} color="forensicBlue.3" />
           <SummaryMetric label="Detection-bearing assessments" value={assessmentRecords ? detectionBearingRecords ?? 0 : '—'} color="forensicYellow.3" />
           <SummaryMetric label="Timeline points" value={timelinePoints} />
-          <SummaryMetric label="Untimed evidence" value={fullyUntimedRows} color="gray.4" />
+          <SummaryMetric label="No timeline time" value={fullyUntimedRows} color="gray.4" />
           <SummaryMetric label="Scan activity" value={observationOnlyRows} color="gray.4" />
           <SummaryMetric label="Expanded evidence rows" value={result?.timeline_rows ?? job.timeline_rows} />
           <SummaryMetric label="Duration" value={formatDuration(result?.duration_ms)} color="gray.3" />
@@ -347,7 +348,7 @@ function ImportSummary({
                     <Table.Th ta="right">Timed assessments</Table.Th>
                     <Table.Th ta="right">Detection-bearing</Table.Th>
                     <Table.Th ta="right">Timeline points</Table.Th>
-                    <Table.Th ta="right">Untimed evidence</Table.Th>
+                    <Table.Th ta="right">No timeline time</Table.Th>
                     <Table.Th ta="right">Scan activity</Table.Th>
                     <Table.Th ta="right">Expanded rows</Table.Th>
                     <Table.Th ta="right">Unparsed</Table.Th>
@@ -1115,7 +1116,7 @@ export function SetupPage({
                 type="file"
                 multiple
                 disabled={importBlocked}
-                accept=".jsonl,.json,.log,.gz,application/json,application/x-ndjson,application/gzip"
+                accept=".jsonl,.json,.log,.gz,.zst,.zstd,application/json,application/x-ndjson,application/gzip,application/zstd"
                 onChange={(event) => {
                   if (event.currentTarget.files) addFiles(event.currentTarget.files);
                   event.currentTarget.value = '';
@@ -1161,7 +1162,7 @@ export function SetupPage({
                   </ThemeIcon>
                   <Text fw={600}>{files.length ? 'Add more files or drop them here' : 'Choose a log or drop it here'}</Text>
                   <Text id="audit-file-help" size="xs" c="dimmed">
-                    JSONL, JSON, LOG or GZ · add more files to compare hosts in one case
+                    JSONL, JSON or LOG, including GZ and Zstandard (.zst/.zstd) · add more files to compare hosts in one case
                   </Text>
                 </Stack>
               </UnstyledButton>
@@ -1231,7 +1232,7 @@ export function SetupPage({
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="alert">
                   <Text size="sm" fw={600}>Remove duplicate source files before importing.</Text>
                   <Text size="xs" mt={3}>
-                    A plain log and its .gz copy count as the same source; importing both would duplicate evidence.
+                    A plain log and its compressed copies (.gz, .zst or .zstd) count as the same source; importing more than one would duplicate evidence.
                   </Text>
                   <Box component="ul" pl="lg" mt="xs" style={{ fontSize: 'var(--mantine-font-size-xs)' }}>
                     {duplicateSourceGroups.map((group) => (
@@ -1579,6 +1580,11 @@ export function SetupPage({
                             </Tooltip>
                           </Group>
                         </Group>
+                        <CaseSystemDetails
+                          key={`${existingCase.name}:${existingCase.import_time ?? ''}`}
+                          caseName={existingCase.name}
+                          hostnames={existingCase.hostnames}
+                        />
                       </Paper>
                     );
                   })}

@@ -48,6 +48,7 @@ type caseSummary struct {
 	TimedAssessmentRecords        int64                   `json:"timed_assessment_records,omitempty"`
 	DetectionBearingSourceRecords int64                   `json:"detection_bearing_source_records,omitempty"`
 	SourceFiles                   []string                `json:"source_files,omitempty"`
+	Hostnames                     []string                `json:"hostnames,omitempty"`
 	RemovalToken                  string                  `json:"removal_token,omitempty"`
 	Ingestion                     *timeline.IngestionMeta `json:"ingestion,omitempty"`
 }
@@ -608,6 +609,7 @@ func summaryFromMeta(directoryName string, meta *timeline.CaseMeta) caseSummary 
 		TimedAssessmentRecords:        meta.TimedAssessmentRecords,
 		DetectionBearingSourceRecords: meta.DetectionBearingSourceRecords,
 		SourceFiles:                   append([]string(nil), meta.SourceFiles...),
+		Hostnames:                     append([]string(nil), meta.Hostnames...),
 		Ingestion:                     timeline.CloneIngestionMeta(meta.Ingestion),
 	}
 }
@@ -777,7 +779,7 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 			if previous, exists := logicalSourceNames[logicalName]; exists {
 				_ = part.Close()
 				writeError(w, http.StatusBadRequest, fmt.Sprintf(
-					"source files %q and %q refer to the same logical source; use unique file names and upload only one of a plain or gzip pair",
+					"source files %q and %q refer to the same logical source; use unique file names and upload only one plain, gzip, or Zstandard copy",
 					previous,
 					sourceName,
 				))
@@ -925,10 +927,7 @@ func validateUploadedSourceName(uploadedName string) (string, string, error) {
 		!utf8.ValidString(sourceName) || strings.ContainsRune(sourceName, 0) {
 		return "", "", fmt.Errorf("uploaded file name is invalid")
 	}
-	logicalName := sourceName
-	if strings.HasSuffix(strings.ToLower(logicalName), ".gz") {
-		logicalName = logicalName[:len(logicalName)-len(".gz")]
-	}
+	logicalName := importer.StripCompressionSuffix(sourceName)
 	if logicalName == "" || logicalName == "." || logicalName == ".." {
 		return "", "", fmt.Errorf("uploaded file name is invalid")
 	}

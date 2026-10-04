@@ -263,8 +263,8 @@ export function SettingsModal({
             <Box>
               <Text size="sm" fw={600} mb="xs">Time Range Settings</Text>
               <Text size="xs" c="dimmed" mb="md">
-                Configure the timeline range for timestamped evidence. Untimed evidence remains in
-                the default table until you select a From or To date.
+                Configure the timeline range for evidence with incident or artifact timestamps.
+                Evidence without timeline time remains in the default table until you select a From or To date.
               </Text>
             </Box>
 

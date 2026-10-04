@@ -1,7 +1,8 @@
 # Local audit-trail test data
 
 Audit-trail logs placed in this directory are local development data. Files
-matching `*.jsonl` and `*.jsonl.gz` are ignored and are not shared fixtures.
+matching `*.jsonl`, `*.jsonl.gz`, `*.jsonl.zst`, and `*.jsonl.zstd` are ignored
+and are not shared fixtures.
 Do not make committed tests depend on them.
 
 Small reviewed YAML ground-truth files may be committed here because they

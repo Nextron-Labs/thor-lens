@@ -21,7 +21,7 @@ const (
 )
 
 // fileScanEvidenceTracker derives conservative scan-population metadata from
-// finite standard THOR v3 inputs. A closed file is not automatically a
+// finite THOR v3 inputs. A closed file is not automatically a
 // completed scan: eligibility still requires an exact finish marker and
 // consistent structured Report counters.
 type fileScanEvidenceTracker struct {
@@ -40,6 +40,9 @@ type fileScanEnvelope struct {
 	Message    string          `json:"message"`
 	Meta       fileScanMeta    `json:"meta"`
 	Fields     json.RawMessage `json:"fields"`
+	Time       string          `json:"time"`
+	Level      string          `json:"level"`
+	Module     string          `json:"module"`
 }
 
 type fileScanMeta struct {
@@ -53,17 +56,18 @@ type fileScanMeta struct {
 type accumulatedFileScan struct {
 	meta          timeline.IngestionScanMeta
 	footerStarted bool
+	auditTrail    bool
 }
 
 func (t *fileScanEvidenceTracker) Record(format LogFormat, fileOrder int, line int64, raw string) {
-	// Audit Trail and unknown inputs cannot contain standard THOR v3 scan
-	// lifecycle evidence. Guard on the already detected file format before
-	// unmarshalling so classic imports do not parse every raw record twice.
-	if t == nil || format != FormatThorLog {
+	if t == nil || (format != FormatThorLog && format != FormatAuditTrail) {
 		return
 	}
 	var envelope fileScanEnvelope
 	if json.Unmarshal([]byte(raw), &envelope) != nil || !isFileScanV3(envelope.LogVersion) || !strings.HasPrefix(envelope.Type, "THOR ") {
+		return
+	}
+	if format == FormatAuditTrail && !isAuditEnvelopeType(envelope.Type) {
 		return
 	}
 	t.records = append(t.records, fileScanEvidenceRecord{fileOrder: fileOrder, line: line, envelope: envelope})
@@ -81,12 +85,40 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 	})
 
 	scans := make(map[string]*accumulatedFileScan)
+	auditIdentities := make(map[int]auditSourceIdentity)
 	unidentified := int64(0)
 	trackerDiagnostics := int64(0)
 	for _, record := range t.records {
+		auditTrail := isAuditEnvelopeType(record.envelope.Type)
+		if auditTrail {
+			identity := auditIdentities[record.fileOrder]
+			message := auditMessage{
+				Type: record.envelope.Type, Module: record.envelope.Module,
+				Message: record.envelope.Message,
+			}
+			_ = json.Unmarshal(record.envelope.Fields, &message.Fields)
+			identity.observeMessage(message)
+			auditIdentities[record.fileOrder] = identity
+			record.envelope.Meta = fileScanMeta{
+				Time: record.envelope.Time, Level: record.envelope.Level, Module: record.envelope.Module,
+				Hostname: identity.Hostname, ScanID: identity.ScanID,
+			}
+			if record.envelope.Type == auditMessageType {
+				record.envelope.Type = "THOR message"
+			} else {
+				record.envelope.Type = "THOR assessment"
+			}
+		}
 		hostname := strings.TrimSpace(record.envelope.Meta.Hostname)
 		scanID := strings.TrimSpace(record.envelope.Meta.ScanID)
 		if hostname == "" || scanID == "" {
+			// Audit identity is introduced during Init; preceding startup
+			// messages are expected to be unscoped. They are retained as rows
+			// but do not indicate an ingestion failure or incomplete scan.
+			if auditTrail && record.envelope.Type == "THOR message" &&
+				(record.envelope.Meta.Module == "Startup" || record.envelope.Meta.Module == "Init") {
+				continue
+			}
 			unidentified++
 			continue
 		}
@@ -99,6 +131,7 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 			}}
 			scans[key] = scan
 		}
+		scan.auditTrail = scan.auditTrail || auditTrail
 		finishObserved, observedAt, endTime := fileScanFinishEvidence(record.envelope)
 		if scan.meta.FinishObserved && !finishObserved {
 			scan.meta.PostFinishRecords++
@@ -148,7 +181,14 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 
 	ordered := make([]timeline.IngestionScanMeta, 0, len(scans))
 	for _, scan := range scans {
-		scan.meta.Coverage = fileScanCoverage(scan.meta)
+		if scan.auditTrail {
+			// Audit trails contain referenced objects as well as assessed
+			// elements. Report counters describe standard-log assessments and
+			// cannot certify the audit object population as complete.
+			scan.meta.Coverage = fileScanCoverageUnknown
+		} else {
+			scan.meta.Coverage = fileScanCoverage(scan.meta)
+		}
 		ordered = append(ordered, scan.meta)
 	}
 	sort.Slice(ordered, func(i, j int) bool {

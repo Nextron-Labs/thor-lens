@@ -8,7 +8,7 @@ work separate from the immutable evidence.
 ## What It Does
 
 - Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
-- Supports single files, multiple files, directories, and `.gz` compressed logs.
+- Supports single files, multiple files, directories, and Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`) compressed logs.
 - Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
   attempt independently through receiving, complete, partial, or unknown
   states while retaining reported THOR errors separately.
@@ -92,6 +92,14 @@ or permanently removed after reviewing a detailed warning. See
 [Managing cases](#managing-cases) for the difference between deactivating and removing
 a case.
 
+In **Open an existing case**, cases with one known host have an expandable
+**System & scan details** row. It reads the latest recorded THOR `Init` startup
+information to show the operating system, hardware, network addresses, scanner
+versions, and scan settings. Details load when expanded and are available for
+existing imports without reimporting or activating the case. Cases with several
+hosts or an unknown host do not show this single-system summary; older logs
+without startup information show an empty-state explanation.
+
 The command-line import workflow remains available for scripts and batch work:
 
 ```bash
@@ -121,6 +129,25 @@ Assessments without a suitable subject timestamp remain searchable as
 activity. Compiler-header, link-target, arbitrary payload dates, and known
 zero/sentinel values are not promoted to timeline time.
 
+Newer THOR v11 audit trails can mix `THOR audit message` startup/report entries
+with `THOR audit record` assessments. Their `log_version` field does not change
+the input format. Lens preserves the structured `Init` system and invocation
+information and uses its hostname and scan ID for subsequent records in that
+input file. Messages before that information arrives remain unattributed.
+The audit fallback timestamp `timestamps.OBSERVED` is retained as `observed_at`;
+it records when THOR assessed the object, not when the underlying activity
+occurred. Such assessments display as **Observed only** when no usable timeline
+timestamp exists. Legacy records without timestamps remain supported.
+Epoch and other zero/sentinel values in the new audit envelope are excluded
+from timeline placement while the original record is preserved. An epoch date
+can be stored deliberately in archive metadata; it does not by itself prove
+that a timestamp was missing.
+
+The existing API fields `untimed_rows` and `fully_untimed_rows` describe missing
+**timeline** time; assessments counted there may still have `observed_at`.
+Audit Report counts are preserved but cannot establish complete assessment
+coverage because the audit includes objects outside the standard finding counts.
+
 Examples:
 
 ```bash
@@ -135,6 +162,9 @@ Examples:
 
 # Gzipped input and more workers
 ./thorlens import --log ./audit.jsonl.gz --case investigation1 --workers 8
+
+# Import a Zstandard-compressed THOR v11 audit trail
+./thorlens import --log ./audit.jsonl.zst --case investigation1
 
 # Interpret zone-less log-line timestamps in the evidence host's timezone
 ./thorlens import --log ./audit.jsonl.gz --case investigation1 --log-timezone Europe/Berlin
@@ -161,14 +191,15 @@ Import options:
 
 Imported cases are written below `<cases-dir>/<name>/`.
 
-`--log-dir` scans the named directory non-recursively. When both an
-uncompressed file and its matching `.gz` copy are present in the same import
-set, THOR Lens keeps the uncompressed path and avoids importing the duplicate
-compressed copy.
+`--log-dir` scans the named directory non-recursively. It accepts `.jsonl`,
+`.json`, and `.log` files, including `.gz`, `.zst`, and `.zstd` copies. When an
+uncompressed file and compressed copies share the same path before the
+compression suffix, THOR Lens keeps the uncompressed path. If only compressed
+copies are present, it keeps the first selected copy and imports that source once.
 
 The browser importer also accepts multiple files in one case. Source filenames
-must be unique within that upload; a plain file and a `.gz` file with the same
-logical name are treated as the same source and must not both be selected.
+must be unique within that upload; plain, Gzip, and Zstandard copies with the
+same logical name are treated as the same source and must not be selected together.
 
 For audit-trail objects of type `log line`, the importer also recognizes a
 strict set of common timestamp prefixes and Apache/nginx access-log timestamps.
@@ -228,13 +259,13 @@ Serve options:
 
 ### Browser imports
 
-The start page accepts one or more THOR JSONL, JSON, LOG, or Gzip-compressed
+The start page accepts one or more THOR JSONL, JSON, LOG, Gzip, or Zstandard-compressed
 files. All selected files are imported atomically into one case, so reports from
 multiple hosts can be compared in the same timeline. The selection shows each
 file and its size, supports adding and removing files, and pre-fills an editable
-case name from the first file without overwriting later user edits. A plain log
-and its matching `.gz` copy cannot both be selected because they represent the
-same logical source. The advanced settings allow a log timezone to be chosen
+case name from the first file without overwriting later user edits. Matching
+plain, `.gz`, `.zst`, and `.zstd` copies cannot be selected together because they
+represent the same logical source. The advanced settings allow a log timezone to be chosen
 for timestamps without an explicit offset.
 
 During the import, the page shows aggregate upload and processing progress as
@@ -742,7 +773,7 @@ Precondition Failed` when another case activation has replaced it.
 
 ```text
 Import
-THOR JSONL/JSON(.gz) -> importer -> partitioned Parquet + meta.json
+THOR JSONL/JSON/LOG (plain, .gz, .zst, .zstd) -> importer -> partitioned Parquet + meta.json
 
 Receive
 THOR JSON Log v3 -> durable receive spools -> live Parquet generations

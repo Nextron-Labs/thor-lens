@@ -25,7 +25,7 @@ cmd/thorlens/          Main CLI
 cmd/thorlens-agents/   Optional standalone agent CLI
 internal/agents/       Scenario, model-provider, worker, and evaluation code
 internal/cli/          Import and serve commands
-internal/importer/     THOR JSON/JSONL/Gzip import pipeline
+internal/importer/     THOR JSON/JSONL/Gzip/Zstandard import pipeline
 internal/mcp/          MCP tools and transports
 internal/server/       HTTP API, case lifecycle, and embedded web assets
 internal/storage/      DuckDB, Parquet, and SQLite persistence

@@ -21,7 +21,7 @@ zero.
 
 Starting `./thorlens serve` without `--case` opens the setup page. It can:
 
-- import one or more JSONL, JSON, LOG, or Gzip-compressed THOR logs into one
+- import one or more JSONL, JSON, LOG, Gzip, or Zstandard-compressed THOR logs into one
   atomic case;
 - show and edit the selected file set, its combined size, and the per-file
   completion results;
@@ -33,6 +33,16 @@ Starting `./thorlens serve` without `--case` opens the setup page. It can:
 - show MCP availability, client-specific setup snippets, and remote connection
   guidance; and
 - permanently remove an inactive saved case after confirmation.
+
+In **Open an existing case**, expand **System & scan details** on a case with
+one known host to inspect its latest recorded `Init` information. The panel
+shows the operating system, processor and memory, uptime at scan, network
+addresses, THOR and signature versions, scan identity, limits, and active
+modules when available. Expanding the row reads the imported evidence without
+activating the case. System and scan information are paired from the same
+startup; they are not combined across different scans. Multi-host and
+unknown-host cases have no system disclosure, and older cases without these
+records show a brief explanation when expanded.
 
 The command-line importer remains useful for scripted and whole-directory
 imports. Switching to Operations preserves the active service case, MCP
@@ -106,7 +116,7 @@ reloads evidence and annotations.
 
 An active-filter summary appears above the table. It distinguishes imported
 source records from expanded timeline points and provides direct views for
-untimed assessments and observation-only scan messages. Extreme timestamp
+assessments without timeline time and observation-only scan messages. Extreme timestamp
 outliers are called out separately so an investigator can reveal them
 deliberately instead of silently losing them from a dated range.
 
@@ -114,7 +124,7 @@ deliberately instead of silently losing them from a dated range.
 
 The histogram summarizes timeline-eligible evidence in the selected time range
 and reflects the active search, type, timestamp, record-role, score, hostname,
-tag, bookmark, comment, and exclusion filters. Untimed assessments and scan
+tag, bookmark, comment, and exclusion filters. Assessments without timeline time and scan
 activity stay searchable in the table but never receive a synthetic position
 in the histogram.
 
@@ -149,7 +159,7 @@ default for multi-host cases, and Level and Module are recommended for standard
 THOR logs. Time basis, record role, observation time, and source file/line are
 available explicitly. The scope bar reports assessment timestamp coverage and
 offers one-click views for all assessments, detection-bearing assessments,
-untimed assessments, and scan messages. Selecting a row opens its detail view; a right
+assessments without timeline time, and scan messages. Selecting a row opens its detail view; a right
 click opens actions for filtering, annotations, exclusions, and selections.
 Selecting useful text also offers quick search/filter actions.
 

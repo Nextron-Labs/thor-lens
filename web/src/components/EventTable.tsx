@@ -32,6 +32,11 @@ const ALL_COLUMNS = [
 ] as const;
 
 type ColumnId = typeof ALL_COLUMNS[number]['id'];
+const TIME_COLUMN_DESCRIPTIONS: Partial<Record<ColumnId, string>> = {
+  time: 'Incident or artifact time used for timeline placement. Observed only means THOR recorded when it assessed the element, but no timeline time is available.',
+  observed_at: 'When THOR observed or assessed the element. This scan time does not determine incident timeline placement.',
+  time_kind: 'The kind of timeline timestamp. UNTIMED means no suitable timeline time; a THOR observation time may still be available.',
+};
 type RecommendedColumnGroup =
   | 'multi-host'
   | 'semantic-time'
@@ -112,7 +117,7 @@ function formatTimeBasis(value?: string): string {
     case 'occurrence': return 'Occurred';
     case 'artifact': return 'Artifact';
     case 'scheduled': return 'Scheduled';
-    case 'none': return 'No time';
+    case 'none': return 'No timeline time';
     default: return value || '-';
   }
 }
@@ -489,6 +494,7 @@ export function EventTable({
               {ALL_COLUMNS.filter(col => visibleColumns.has(col.id)).map(col => (
                 <Table.Th 
                   key={col.id}
+                  title={TIME_COLUMN_DESCRIPTIONS[col.id]}
                   style={{ 
                     width: col.id === flexibleColumnId ? undefined : columnWidths[col.id],
                     paddingInline: col.id === 'score' ? 4 : undefined,

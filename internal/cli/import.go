@@ -34,7 +34,7 @@ Supports two formats (auto-detected):
   - Standard THOR JSON logs (v1/v2/v3 with time, hostname, level, module)
 
 Multiple files can be imported into a single case, enabling cross-host analysis.
-Supports both uncompressed (.jsonl, .json) and gzipped (.gz) files.
+Supports uncompressed (.jsonl, .json, .log), Gzip (.gz), and Zstandard (.zst, .zstd) files.
 
 Imports are staged and published only after all evidence and diagnostics are
 written successfully. Existing cases are rejected unless --replace is used.`,
@@ -43,6 +43,7 @@ written successfully. Existing cases are rejected unless --replace is used.`,
   thorlens import --log ./host1.json --log ./host2.json --case multi-host
   thorlens import --log-dir ./scan-outputs/ --case campaign
   thorlens import --log ./audit.log.gz --case demo --workers 8
+  thorlens import --log ./audit.jsonl.zst --case demo
   thorlens import --log ./audit.jsonl --case demo --replace`,
 	RunE: runImport,
 }
@@ -76,10 +77,9 @@ func collectLogPaths() ([]string, error) {
 			if entry.IsDir() {
 				continue
 			}
-			name := strings.ToLower(entry.Name())
+			name := strings.ToLower(importer.StripCompressionSuffix(entry.Name()))
 			if strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".json") ||
-				strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".jsonl.gz") ||
-				strings.HasSuffix(name, ".json.gz") || strings.HasSuffix(name, ".log.gz") {
+				strings.HasSuffix(name, ".log") {
 				paths = append(paths, filepath.Join(importLogDir, entry.Name()))
 			}
 		}
@@ -98,16 +98,16 @@ func dedupeCompressedLogPairs(paths []string) []string {
 	result := make([]string, 0, len(paths))
 	for _, path := range paths {
 		cleanPath := filepath.Clean(path)
-		if _, ok := seen[cleanPath]; ok {
+		logicalPath := importer.StripCompressionSuffix(cleanPath)
+		if _, ok := seen[logicalPath]; ok {
 			continue
 		}
-		if strings.HasSuffix(strings.ToLower(cleanPath), ".gz") {
-			uncompressedPath := strings.TrimSuffix(cleanPath, ".gz")
-			if _, ok := present[uncompressedPath]; ok {
+		if logicalPath != cleanPath {
+			if _, ok := present[logicalPath]; ok {
 				continue
 			}
 		}
-		seen[cleanPath] = struct{}{}
+		seen[logicalPath] = struct{}{}
 		result = append(result, path)
 	}
 
@@ -239,10 +239,10 @@ func printImportSummary(
 			suffixes = append(suffixes, fmt.Sprintf("%d observation-only", fr.ObservationOnlyRows))
 		}
 		if fr.FullyUntimedRows > 0 {
-			suffixes = append(suffixes, fmt.Sprintf("%d fully untimed", fr.FullyUntimedRows))
+			suffixes = append(suffixes, fmt.Sprintf("%d without timeline time", fr.FullyUntimedRows))
 		} else if fr.UntimedRows > 0 && fr.ObservationOnlyRows == 0 {
 			// Compatibility for callers constructing pre-semantic FileResults.
-			suffixes = append(suffixes, fmt.Sprintf("%d untimed", fr.UntimedRows))
+			suffixes = append(suffixes, fmt.Sprintf("%d without timeline time", fr.UntimedRows))
 		}
 		if fr.FallbackLines > 0 {
 			suffixes = append(suffixes, fmt.Sprintf("%d unparsed", fr.FallbackLines))
@@ -270,7 +270,7 @@ func printImportSummary(
 		fmt.Fprintf(w, "  Observation-only scan rows:       %d\n", result.ObservationOnlyRows)
 	}
 	if fullyUntimedRows > 0 {
-		fmt.Fprintf(w, "  Fully untimed evidence rows:      %d\n", fullyUntimedRows)
+		fmt.Fprintf(w, "  Evidence without timeline time:   %d\n", fullyUntimedRows)
 	}
 	if result.AssessmentSourceRecords > 0 {
 		fmt.Fprintf(w, "  Assessment source records:        %d\n", result.AssessmentSourceRecords)

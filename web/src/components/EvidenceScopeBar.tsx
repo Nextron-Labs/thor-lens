@@ -168,8 +168,8 @@ export function EvidenceScopeBar({
           {untimedAssessmentRows > 0 ? (
             <Tooltip
               label={recordRoleSemanticsAvailable
-                ? 'Show assessments that have no timestamp suitable for timeline placement'
-                : 'Show evidence without a usable timeline timestamp'}
+                ? 'Show assessments without an incident or artifact timestamp suitable for timeline placement. THOR observation times may still be available.'
+                : 'Show evidence without a usable timeline timestamp. THOR observation times may still be available.'}
               withArrow
             >
               <Button
@@ -179,8 +179,8 @@ export function EvidenceScopeBar({
                 onClick={onShowUntimed}
               >
                 {untimedAssessmentRows.toLocaleString()} {compact
-                  ? 'untimed'
-                  : recordRoleSemanticsAvailable ? 'untimed assessments' : 'untimed evidence'}
+                  ? 'no timeline'
+                  : 'no timeline time'}
               </Button>
             </Tooltip>
           ) : null}

@@ -2,7 +2,6 @@ package importer
 
 import (
 	"bufio"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -473,16 +472,11 @@ func processFile(
 	}
 
 	physicalReader := &countingReader{reader: file}
-	var reader io.Reader = physicalReader
-	if strings.HasSuffix(strings.ToLower(logPath), ".gz") {
-		gzReader, err := gzip.NewReader(physicalReader)
-		if err != nil {
-			return nil, err
-		}
-		defer gzReader.Close()
-		reader = gzReader
-		log.Info().Msg("Reading gzipped log file")
+	reader, closeReader, err := decompressedLogReader(logPath, physicalReader)
+	if err != nil {
+		return nil, err
 	}
+	defer closeReader()
 
 	// Statistics
 	var inputLines, timelineRows, untimedRows, extractedLogTimes int64
@@ -664,12 +658,16 @@ func processFile(
 	lineReader := bufio.NewReaderSize(reader, 1024*1024)
 	var lineNum int64
 	var readErr error
+	var auditIdentity auditSourceIdentity
 	for {
 		line, err := lineReader.ReadString('\n')
 		if len(line) > 0 {
 			lineNum++
 			line = strings.TrimRight(line, "\r\n")
 			inputLines++
+			if format == FormatAuditTrail {
+				auditIdentity.Observe(line)
+			}
 
 			if lineNum%50000 == 0 {
 				log.Info().Int64("lines", lineNum).Str("file", filepath.Base(logPath)).Msg("Progress")
@@ -678,6 +676,7 @@ func processFile(
 			lineChan <- lineWork{
 				lineNum: lineNum, line: line, sourceFile: logPath,
 				sourceIdentity: source.identity, sourceProvenance: source.provenance,
+				auditIdentity: auditIdentity,
 			}
 		}
 		if err == io.EOF {
@@ -795,6 +794,7 @@ type lineWork struct {
 	sourceFile       string
 	sourceIdentity   string
 	sourceProvenance string
+	auditIdentity    auditSourceIdentity
 }
 
 const (
@@ -852,6 +852,14 @@ func parseInputLine(caseName string, format LogFormat, work lineWork, registry *
 		}
 	}
 
+	for index := range events {
+		if events[index].Hostname == "" {
+			events[index].Hostname = work.auditIdentity.Hostname
+		}
+		if events[index].ScanID == "" {
+			events[index].ScanID = work.auditIdentity.ScanID
+		}
+	}
 	return parsedLine{work: work, events: events, diagnostic: diagnostic}
 }
 
@@ -940,11 +948,7 @@ func assignSourceEventIDs(caseName string, work lineWork, events []timeline.Even
 }
 
 func logicalSourceName(path string) string {
-	name := filepath.Base(path)
-	if strings.HasSuffix(strings.ToLower(name), ".gz") {
-		return name[:len(name)-len(".gz")]
-	}
-	return name
+	return StripCompressionSuffix(filepath.Base(path))
 }
 
 type sourceDescriptor struct {
@@ -953,7 +957,7 @@ type sourceDescriptor struct {
 }
 
 // describeInputSources preserves the historical basename identity for the
-// common single-source case (including plain/gzip equivalence). Only logical
+// common single-source case (including plain/compressed equivalence). Only logical
 // basename collisions within one multi-input import receive path-qualified
 // source keys, making SourceFile+SourceLine reversible and collision-free.
 func describeInputSources(paths []string) []sourceDescriptor {
@@ -1002,10 +1006,16 @@ func processLine(caseName, line string, registry *types.Registry) ([]timeline.Ev
 }
 
 func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]timeline.Event, *lineDiagnostic, error) {
+	if registry == nil {
+		registry = types.NewRegistry()
+	}
 	// Parse envelope
 	var record timeline.AuditRecord
 	if err := json.Unmarshal([]byte(line), &record); err != nil {
 		return nil, nil, err
+	}
+	if record.Type == auditMessageType {
+		return processAuditMessageLine(caseName, line)
 	}
 	if record.ID == "" {
 		return nil, nil, fmt.Errorf("%w: audit record has no id", errUnsupportedRecordSchema)
@@ -1051,6 +1061,17 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	// Get type handler
 	handler := registry.Get(objectType)
 
+	// OBSERVED is THOR's fallback scan timestamp, not an artifact or activity
+	// timestamp. Preserve it separately and still allow source log grammars to
+	// recover an occurrence time when the object contains one.
+	var observedAt *time.Time
+	if observed, exists := record.Timestamps["OBSERVED"]; exists {
+		if parsed, err := parseTimestamp(observed); err == nil && !isStandardV3SentinelTimestamp(parsed) {
+			observedAt = &parsed
+		}
+		delete(record.Timestamps, "OBSERVED")
+	}
+
 	// Extract timestamps from the timestamps map. Source-specific log grammars
 	// also receive origin references so lookalike lines from unrelated files are
 	// not assigned incorrect occurrence times.
@@ -1062,6 +1083,18 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	}
 	if len(timestamps) == 0 {
 		timestamps = types.ExtractObjectTimestamps(record.Object)
+	}
+	if record.Type == auditRecordType {
+		// Explicit v3 audit records share the standard log's unknown-date
+		// sentinels. Keep them in raw_record without placing them on the
+		// timeline. Legacy audit records retain their original event identities.
+		usable := timestamps[:0]
+		for _, candidate := range timestamps {
+			if !isStandardV3SentinelTimestamp(candidate.Value) {
+				usable = append(usable, candidate)
+			}
+		}
+		timestamps = usable
 	}
 	sortTimestampCandidates(timestamps)
 
@@ -1079,6 +1112,10 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 
 	// Calculate score from reasons
 	score := calculateScore(record.Reasons)
+	recordKind := ""
+	if record.Type == auditRecordType {
+		recordKind = "assessment"
+	}
 
 	if len(timestamps) == 0 {
 		ts := timeline.UntimedTimestamp()
@@ -1088,6 +1125,9 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 			Ts:            ts,
 			TsPrecision:   timeline.UntimedTsPrecision,
 			TimeKind:      timeline.UntimedTimeKind,
+			TimeBasis:     auditTimestampBasis(record, objectType, timeline.UntimedTimeKind),
+			ObservedAt:    observedAt,
+			RecordKind:    recordKind,
 			ObjectType:    objectType,
 			Title:         title,
 			Entity:        entity,
@@ -1115,6 +1155,9 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 			Ts:            ts.Value,
 			TsPrecision:   precision,
 			TimeKind:      ts.TimeKind,
+			TimeBasis:     auditTimestampBasis(record, objectType, ts.TimeKind),
+			ObservedAt:    observedAt,
+			RecordKind:    recordKind,
 			ObjectType:    objectType,
 			Title:         title,
 			Entity:        entity,

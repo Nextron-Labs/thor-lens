@@ -55,6 +55,9 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 	if err := json.Unmarshal([]byte(line), &tl); err != nil {
 		return nil, nil, err
 	}
+	if isAuditEnvelopeType(tl.Type) {
+		return processAuditTrailLine(caseName, line, registry)
+	}
 	if tl.LogVersion == "" && tl.Module == "" && !isRecognizedV3Line(tl) {
 		return nil, nil, fmt.Errorf("%w: JSON object is not a recognized THOR log record", errUnsupportedRecordSchema)
 	}

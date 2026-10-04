@@ -145,6 +145,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	// Launcher and import APIs are available before a case exists.
 	mux.HandleFunc("GET /api/app-state", h.handleAppState)
 	mux.HandleFunc("GET /api/cases", h.handleListCases)
+	mux.HandleFunc("GET /api/cases/{name}/system-info", h.handleCaseSystemInfo)
 	mux.HandleFunc("DELETE /api/cases/{name}", h.handleRemoveCase)
 	mux.HandleFunc("POST /api/cases/{name}/activate", h.handleActivateCase)
 	mux.HandleFunc("POST /api/case/close", h.handleCloseCase)

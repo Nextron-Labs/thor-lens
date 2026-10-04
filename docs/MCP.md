@@ -244,6 +244,14 @@ Example client configuration:
   not used as `ts`. `time_basis` distinguishes occurrence, artifact, scheduled,
   and non-timeline records, while `record_kind` distinguishes assessments from
   observation-only scan messages.
+- THOR v11 audit trails likewise retain `timestamps.OBSERVED` and audit-message
+  `time` as `observed_at`, without using scan time to position incident evidence.
+  An assessment can have `time_kind: UNTIMED` and a populated `observed_at`;
+  `fully_untimed_rows` counts assessments without timeline time, not necessarily
+  without any timestamp. Structured `Init` system and invocation information is
+  preserved, with hostname and scan ID applied to subsequent records in the
+  same finite input file. Audit Report counters do not establish complete
+  assessment coverage or population eligibility.
 - Network-received events become queryable after their durable live batch is
   published; scan completion is not required. Event responses expose
   `scan_state` (`receiving`, `complete`, `partial`, or `unknown`) separately from

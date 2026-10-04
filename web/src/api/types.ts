@@ -253,6 +253,7 @@ export interface OperationsResponse {
 // Server startup and browser-based import
 export interface CaseSummary {
   name: string;
+  hostnames?: string[];
   import_time?: string;
   input_lines?: number;
   timeline_rows?: number;
@@ -266,6 +267,40 @@ export interface CaseSummary {
   source_files?: string[];
   removal_token?: string;
   ingestion?: CaseIngestionMeta;
+}
+
+export interface CaseSystemInfo {
+  hostname: string;
+  observed_at?: string;
+  system?: {
+    hostname?: string;
+    domain?: string;
+    platform?: Record<string, string>;
+    system_type?: string;
+    cpu_count?: number;
+    memory?: number;
+    uptime?: number;
+    timezone?: string;
+    language?: string;
+    interfaces?: {
+      name?: string;
+      ip_address?: string;
+      ipv6_address?: string;
+      mac_address?: string;
+    }[];
+  };
+  scan?: {
+    scan_id?: string;
+    versions?: Record<string, string>;
+    user?: string;
+    elevated?: boolean;
+    active_modules?: string[];
+    active_features?: string[];
+    threads?: number;
+    cpu_limit?: number;
+    file_size_limit?: number;
+    timeout?: number;
+  };
 }
 
 export type ImportStatus = 'queued' | 'importing' | 'activating' | 'completed' | 'failed';

@@ -14,6 +14,7 @@ import type {
   CaseEventsResponse,
   ServerAppState,
   CaseSummary,
+  CaseSystemInfo,
   ImportJob,
   ImportDiagnosticsResponse,
   NetworkIngestResponse,
@@ -98,6 +99,13 @@ export async function getAppState(signal?: AbortSignal): Promise<ServerAppState>
 
 export async function getCases(signal?: AbortSignal): Promise<CaseSummary[]> {
   return fetchJSON<CaseSummary[]>(`${API_BASE}/cases`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getCaseSystemInfo(caseName: string, signal?: AbortSignal): Promise<CaseSystemInfo> {
+  return fetchJSON<CaseSystemInfo>(`${API_BASE}/cases/${encodeURIComponent(caseName)}/system-info`, {
     cache: 'no-store',
     signal,
   });
