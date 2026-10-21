@@ -795,9 +795,7 @@ func ingestionMetaFromSummary(summary ingest.Summary, tlsEnabled bool) *timeline
 	meta.Scans = make([]timeline.IngestionScanMeta, 0, len(summary.Scans))
 	populationEligibleScans := 0
 	for _, scan := range summary.Scans {
-		populationEligible := summary.Health == ingest.HealthHealthy && scan.FinishObserved &&
-			scan.Coverage == ingest.CoverageConsistent && scan.PostFinishRecords == 0 && !scan.ConflictingFinish
-		if populationEligible {
+		if scan.PopulationEligible {
 			populationEligibleScans++
 		}
 		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{
@@ -816,11 +814,12 @@ func ingestionMetaFromSummary(summary ingest.Summary, tlsEnabled bool) *timeline
 			FinishObservedAt: cloneIngestionTime(scan.FinishObservedAt),
 			FinishEndTime:    cloneIngestionTime(scan.FinishEndTime), PostFinishRecords: scan.PostFinishRecords,
 			ConflictingFinish: scan.ConflictingFinish, Coverage: string(scan.Coverage),
-			PopulationEligible: populationEligible,
+			PopulationEligible: scan.PopulationEligible,
 		})
 	}
-	// Derive the aggregate from the exact persisted per-scan eligibility rule
-	// instead of trusting a second, potentially divergent aggregate counter.
+	// The receiver's per-scan verdict is the only source of eligibility. Count
+	// the verdicts persisted here instead of trusting the summary's own
+	// aggregate counter, so the two cannot diverge.
 	meta.PopulationEligibleScans = populationEligibleScans
 	return meta
 }
