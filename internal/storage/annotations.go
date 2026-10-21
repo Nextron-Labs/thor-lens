@@ -1800,7 +1800,9 @@ func (s *AnnotationsStore) RemoveFromSelection(selectionID int64, eventID string
 
 // GetEventIDsByTags returns event IDs that have the specified tags
 // tagLogic can be "or" (any of the tags) or "and" (all of the tags)
+// Blank and repeated tags are ignored.
 func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]string, error) {
+	tags = distinctNonBlankTags(tags)
 	if len(tags) == 0 {
 		return nil, nil
 	}
@@ -1860,6 +1862,27 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 		eventIDs = append(eventIDs, eventID)
 	}
 	return eventIDs, rows.Err()
+}
+
+// distinctNonBlankTags drops blank and repeated entries from a tag filter.
+// Without this the AND query, which requires COUNT(DISTINCT tag) to equal the
+// number of tags, can never match a filter that repeats a tag or carries a
+// blank entry. Tags are compared exactly, as stored, so a tag saved with
+// surrounding spaces stays findable.
+func distinctNonBlankTags(tags []string) []string {
+	distinct := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		if strings.TrimSpace(tag) == "" {
+			continue
+		}
+		if _, duplicate := seen[tag]; duplicate {
+			continue
+		}
+		seen[tag] = struct{}{}
+		distinct = append(distinct, tag)
+	}
+	return distinct
 }
 
 func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categories []string) ([]string, error) {
