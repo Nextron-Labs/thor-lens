@@ -11,7 +11,7 @@ import (
 // registerCommentTools registers comment management tools
 func (h *Handler) registerCommentTools() {
 	// get_event_comments - Get comments for an event
-	h.addTool(mcp.NewTool("get_event_comments",
+	h.addAnnotationTool(mcp.NewTool("get_event_comments",
 		mcp.WithDescription("Get all comments for a specific event. Comments are analyst notes and observations."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 	), h.handleGetEventComments)

@@ -175,15 +175,27 @@ func TestAnnotationToolWorkflow(t *testing.T) {
 
 func TestToolResultsCarryCaseActivationAndDataVersion(t *testing.T) {
 	handler := newContractHandler(t)
-	for _, tool := range []string{"get_hostname_counts", "list_tags"} {
-		result := dispatchTool(t, handler, tool, nil)
-		if result.IsError || result.RPCError != "" {
-			t.Fatalf("%s failed: %#v", tool, result)
-		}
-		assertJSONSubset(t, tool+" _meta", result.Meta, map[string]any{
-			"thor_lens_case_activation_id": handler.caseActivationID,
-			"thor_lens_data_version":       1.0,
-		})
+	activation := map[string]any{"thor_lens_case_activation_id": handler.caseActivationID}
+
+	// A tool that reads evidence is pinned to one data generation and reports it.
+	leased := dispatchTool(t, handler, "get_hostname_counts", nil)
+	if leased.IsError || leased.RPCError != "" {
+		t.Fatalf("get_hostname_counts failed: %#v", leased)
+	}
+	assertJSONSubset(t, "get_hostname_counts _meta", leased.Meta, map[string]any{
+		"thor_lens_case_activation_id": handler.caseActivationID,
+		"thor_lens_data_version":       1.0,
+	})
+
+	// An annotation-only tool reads no evidence, so it has no generation to
+	// report, but it is still bound to the case activation.
+	annotation := dispatchTool(t, handler, "list_tags", nil)
+	if annotation.IsError || annotation.RPCError != "" {
+		t.Fatalf("list_tags failed: %#v", annotation)
+	}
+	assertJSONSubset(t, "list_tags _meta", annotation.Meta, activation)
+	if version, present := annotation.Meta["thor_lens_data_version"]; present {
+		t.Fatalf("list_tags reported data version %v although it is not pinned to evidence", version)
 	}
 }
 

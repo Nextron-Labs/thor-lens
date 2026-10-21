@@ -11,12 +11,12 @@ import (
 // registerTagTools registers tag management tools
 func (h *Handler) registerTagTools() {
 	// list_tags - List all tags with usage counts
-	h.addTool(mcp.NewTool("list_tags",
+	h.addAnnotationTool(mcp.NewTool("list_tags",
 		mcp.WithDescription("List all tags with their usage counts. Shows how events have been categorized."),
 	), h.handleListTags)
 
 	// get_event_tags - Get tags for a specific event
-	h.addTool(mcp.NewTool("get_event_tags",
+	h.addAnnotationTool(mcp.NewTool("get_event_tags",
 		mcp.WithDescription("Get all tags assigned to a specific event."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 	), h.handleGetEventTags)
@@ -32,7 +32,7 @@ func (h *Handler) registerTagTools() {
 	h.addTool(mcp.NewTool("add_tag", addTagOptions...), h.handleAddTag)
 
 	// remove_tag - Remove a tag from an event
-	h.addTool(mcp.NewTool("remove_tag",
+	h.addAnnotationTool(mcp.NewTool("remove_tag",
 		mcp.WithDescription("Remove a tag from an event."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to remove")),

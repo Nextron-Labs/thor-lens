@@ -11,7 +11,7 @@ import (
 // registerBookmarkTools registers bookmark management tools
 func (h *Handler) registerBookmarkTools() {
 	// list_bookmarks - List all bookmarked event IDs
-	h.addTool(mcp.NewTool("list_bookmarks",
+	h.addAnnotationTool(mcp.NewTool("list_bookmarks",
 		mcp.WithDescription("List all bookmarked event IDs. Bookmarks mark important events for quick access."),
 	), h.handleListBookmarks)
 
@@ -31,7 +31,7 @@ func (h *Handler) registerBookmarkTools() {
 	h.addTool(mcp.NewTool("set_bookmark", setBookmarkOptions...), h.handleSetBookmark)
 
 	// remove_bookmark - Remove a bookmark
-	h.addTool(mcp.NewTool("remove_bookmark",
+	h.addAnnotationTool(mcp.NewTool("remove_bookmark",
 		mcp.WithDescription("Remove a bookmark from an event."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to unbookmark")),
 	), h.handleRemoveBookmark)
