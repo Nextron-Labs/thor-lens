@@ -1312,9 +1312,9 @@ function App({
       comparedHostnames={comparedHostnames}
       tagInputRef={tagInputRef}
       onClose={closeDetailPanel}
-      onAddTag={(tag) => void handleAddInspectedTag(tag)}
-      onRemoveTag={(tag) => void handleRemoveInspectedTag(tag)}
-      onAddComment={(comment) => void handleAddInspectedComment(comment)}
+      onAddTag={handleAddInspectedTag}
+      onRemoveTag={handleRemoveInspectedTag}
+      onAddComment={handleAddInspectedComment}
       onToggleBookmark={() => void handleToggleInspectedBookmark()}
       onShowRelatedLocation={(value) => {
         showRelatedByLocation(value);

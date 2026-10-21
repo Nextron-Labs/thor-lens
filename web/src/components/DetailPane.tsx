@@ -57,9 +57,9 @@ interface DetailPaneProps {
   comparedHostnames: string[];
   tagInputRef: React.RefObject<HTMLInputElement>;
   onClose: () => void;
-  onAddTag: (tag: string) => void;
-  onRemoveTag: (tag: string) => void;
-  onAddComment: (comment: string) => void;
+  onAddTag: (tag: string) => void | Promise<void>;
+  onRemoveTag: (tag: string) => void | Promise<void>;
+  onAddComment: (comment: string) => void | Promise<void>;
   onToggleBookmark: () => void;
   onShowRelatedLocation: (parentPath: string) => void;
   onShowRelatedTime: (timestamp: string) => void;
@@ -301,6 +301,24 @@ function getDetailContent(event: EventDetail, tab: string): string {
   }
 }
 
+// Annotation writes can be rejected (a tag over 64 bytes, a comment over 10,000,
+// a case that changed in another tab). Report why and tell the caller, so a
+// typed draft is only cleared once the write succeeded.
+async function saveAnnotation(
+  write: () => void | Promise<void>,
+  setError: (message: string | null) => void,
+  fallbackMessage: string,
+): Promise<boolean> {
+  try {
+    await write();
+    setError(null);
+    return true;
+  } catch (error) {
+    setError(error instanceof Error ? error.message : fallbackMessage);
+    return false;
+  }
+}
+
 export function DetailPane({
   event,
   showScanStatus = false,
@@ -324,6 +342,10 @@ export function DetailPane({
   const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
   const [newTag, setNewTag] = useState('');
   const [newComment, setNewComment] = useState('');
+  const [tagError, setTagError] = useState<string | null>(null);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [savingTag, setSavingTag] = useState(false);
+  const [savingComment, setSavingComment] = useState(false);
   const eventKey = event?.event_id || '';
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
   const referencesAvailable = hasReferences(event?.raw_references);
@@ -380,18 +402,30 @@ export function DetailPane({
     [event, onOpenContextMenu]
   );
 
-  const handleAddTag = () => {
-    if (newTag.trim()) {
-      onAddTag(newTag.trim());
-      setNewTag('');
+  // A previous event's rejection message does not belong to this one.
+  useEffect(() => {
+    setTagError(null);
+    setCommentError(null);
+  }, [eventKey]);
+
+  const handleAddTag = async () => {
+    const tag = newTag.trim();
+    if (!tag || savingTag) return;
+    setSavingTag(true);
+    if (await saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')) {
+      setNewTag((draft) => (draft.trim() === tag ? '' : draft));
     }
+    setSavingTag(false);
   };
 
-  const handleAddComment = () => {
-    if (newComment.trim()) {
-      onAddComment(newComment.trim());
-      setNewComment('');
+  const handleAddComment = async () => {
+    const comment = newComment.trim();
+    if (!comment || savingComment) return;
+    setSavingComment(true);
+    if (await saveAnnotation(() => onAddComment(comment), setCommentError, 'Comment could not be saved')) {
+      setNewComment((draft) => (draft.trim() === comment ? '' : draft));
     }
+    setSavingComment(false);
   };
 
   if (!event) {
@@ -864,12 +898,19 @@ export function DetailPane({
                   placeholder="Add a comment (markdown supported)..."
                   size="xs"
                   value={newComment}
-                  onChange={(e) => setNewComment(e.target.value)}
+                  onChange={(e) => {
+                    setNewComment(e.target.value);
+                    setCommentError(null);
+                  }}
+                  error={Boolean(commentError)}
                   minRows={2}
                   maxRows={6}
                   autosize
                   style={{ flex: 1 }}
                 />
+                {commentError && (
+                  <Text size="xs" c="red" role="alert">{commentError}</Text>
+                )}
                 <Group justify="flex-end">
                   <Button
                     size="xs"
@@ -877,6 +918,7 @@ export function DetailPane({
                     color="forensicBlue"
                     onClick={handleAddComment}
                     disabled={!newComment.trim()}
+                    loading={savingComment}
                   >
                     Add Comment
                   </Button>
@@ -934,11 +976,15 @@ export function DetailPane({
             placeholder="Add tag..."
             size="xs"
             value={newTag}
-            onChange={(e) => setNewTag(e.target.value)}
+            onChange={(e) => {
+              setNewTag(e.target.value);
+              setTagError(null);
+            }}
             onKeyDown={(e) => e.key === 'Enter' && handleAddTag()}
+            error={Boolean(tagError)}
             style={{ flex: 1 }}
           />
-          <Button size="xs" variant="filled" color="forensicBlue" onClick={handleAddTag}>
+          <Button size="xs" variant="filled" color="forensicBlue" onClick={handleAddTag} loading={savingTag}>
             Add
           </Button>
           {agentBookmarked && (
@@ -965,6 +1011,9 @@ export function DetailPane({
             </ActionIcon>
           </Tooltip>
         </Group>
+        {tagError && (
+          <Text size="xs" c="red" role="alert" mb="xs">{tagError}</Text>
+        )}
 
         {/* Existing tags */}
         {tagDetails.length > 0 && (
@@ -982,7 +1031,7 @@ export function DetailPane({
                       size="xs"
                       variant="transparent"
                       color="gray"
-                      onClick={() => onRemoveTag(tag.name)}
+                      onClick={() => void saveAnnotation(() => onRemoveTag(tag.name), setTagError, 'Tag could not be removed')}
                       aria-label={`Remove tag ${tag.name}`}
                     >
                       <IconX size={10} />
@@ -1019,7 +1068,7 @@ export function DetailPane({
               variant="outline"
               color="gray"
               style={{ borderStyle: 'dashed' }}
-              onClick={() => onAddTag(tag)}
+              onClick={() => void saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')}
             >
               {tag}
             </Button>
