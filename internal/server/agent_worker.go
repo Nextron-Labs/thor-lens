@@ -115,6 +115,8 @@ func (w *AgentWorker) Run(ctx context.Context) {
 	if err := w.statusStore.UpdateRunStatus(w.runID, "running", ""); err != nil {
 		log.Error().Err(err).Str("run_id", w.runID).Msg("Failed to update status to running")
 		w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Failed to update status: %v", err))
+		// Without a terminal state the run would stay pending until the next restart.
+		w.settleRun("failed", err.Error())
 		return
 	}
 
