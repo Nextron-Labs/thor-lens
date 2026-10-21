@@ -51,6 +51,7 @@ import {
 import { extractParentPath } from '../hooks/useKeyboard';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
+import { GuardedTabPanel } from './PanelBoundary';
 import { RawRecordView } from './RawRecordView';
 
 interface DetailPaneProps {
@@ -616,7 +617,7 @@ export function DetailPane({
           </CopyButton>
         </Group>
 
-        <Tabs.Panel value="overview">
+        <GuardedTabPanel value="overview" resetKey={eventKey} plainText={() => getDetailContent(event, 'overview')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
             {showScanStatus ? <SourceScanStatus event={event} /> : null}
             <OverviewDetails
@@ -637,10 +638,10 @@ export function DetailPane({
               objectId={event.object_id}
             />
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
         {assessmentsAvailable ? (
-          <Tabs.Panel value="assessments">
+          <GuardedTabPanel value="assessments" resetKey={eventKey} plainText={() => getDetailContent(event, 'assessments')}>
             <ScrollArea h="100%" p="sm" scrollbarSize={6}>
               <AIAssessmentCards
                 assessments={assessments}
@@ -648,10 +649,10 @@ export function DetailPane({
                 onSelectEvent={onSelectRelatedEvent}
               />
             </ScrollArea>
-          </Tabs.Panel>
+          </GuardedTabPanel>
         ) : null}
 
-        <Tabs.Panel value="comments">
+        <GuardedTabPanel value="comments" resetKey={eventKey}>
           <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
             <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
               {assessmentsAvailable ? (
@@ -854,32 +855,32 @@ export function DetailPane({
               </Stack>
             </Box>
           </Box>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
-        <Tabs.Panel value="subject">
+        <GuardedTabPanel value="subject" resetKey={eventKey} plainText={() => getDetailContent(event, 'subject')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
             <SubjectDetails raw={event.raw_object} />
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
-        <Tabs.Panel value="reasons">
+        <GuardedTabPanel value="reasons" resetKey={eventKey} plainText={() => getDetailContent(event, 'reasons')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
             <ReasonsDetails raw={event.raw_reasons} />
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
         {referencesAvailable && (
-          <Tabs.Panel value="refs">
+          <GuardedTabPanel value="refs" resetKey={eventKey} plainText={() => getDetailContent(event, 'refs')}>
             <ScrollArea h="100%" p="xs" scrollbarSize={6}>
               <ReferencesDetails
                 raw={event.raw_references}
                 onSelectEvent={onSelectRelatedEvent}
               />
             </ScrollArea>
-          </Tabs.Panel>
+          </GuardedTabPanel>
         )}
 
-        <Tabs.Panel value="raw">
+        <GuardedTabPanel value="raw" resetKey={eventKey} plainText={() => getDetailContent(event, 'raw')}>
           <ScrollArea h="100%" p="sm" scrollbarSize={6}>
             {event.raw_record ? (
               // Inactive panels stay mounted, so only build the highlighted record while shown.
@@ -890,7 +891,7 @@ export function DetailPane({
               </Alert>
             )}
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
       </Tabs>
 
       {/* Annotation controls */}

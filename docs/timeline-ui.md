@@ -179,7 +179,14 @@ Detail tabs are:
 - **Refs**: structured references and navigable targets from `raw_references`;
   hidden when no meaningful reference exists; and
 - **Raw JSON**: the complete imported source record from `raw_record`, always
-  last.
+  last. It is highlighted only while its tab is shown.
+
+If a tab cannot be drawn, for example because of an unexpected value in the
+record, it shows **Could not render this view** with the error message and, when
+there is one, the same plain text the **Copy** button copies. The other tabs and
+the annotation controls keep working. If the page itself fails to draw, THOR Lens
+shows **Something went wrong** with the error message and a **Reload** button
+instead of a blank page.
 
 Analyst tags and bookmarks can be changed from the inspector. AI annotations
 are visually distinct and keep their scenario/run provenance. Common annotation

@@ -6,13 +6,16 @@ import '@mantine/core/styles.css';
 import '@mantine/dates/styles.css';
 import { theme } from './theme';
 import RootApp from './RootApp';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import './index.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <MantineProvider theme={theme} defaultColorScheme="dark">
       <DatesProvider settings={{ firstDayOfWeek: 1, timezone: 'UTC' }}>
-        <RootApp />
+        <AppErrorBoundary>
+          <RootApp />
+        </AppErrorBoundary>
       </DatesProvider>
     </MantineProvider>
   </StrictMode>
