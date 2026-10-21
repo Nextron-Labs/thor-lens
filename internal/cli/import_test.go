@@ -179,6 +179,7 @@ func captureImportFlags() func() {
 	oldCasesDir := importCasesDir
 	oldWorkers := importWorkers
 	oldReplace := importReplace
+	oldDiscardPrevious := importDiscardPrevious
 	oldLogTimezone := importLogTimezone
 	return func() {
 		importLogPaths = oldPaths
@@ -187,6 +188,7 @@ func captureImportFlags() func() {
 		importCasesDir = oldCasesDir
 		importWorkers = oldWorkers
 		importReplace = oldReplace
+		importDiscardPrevious = oldDiscardPrevious
 		importLogTimezone = oldLogTimezone
 	}
 }

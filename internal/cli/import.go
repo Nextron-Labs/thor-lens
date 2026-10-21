@@ -14,13 +14,14 @@ import (
 )
 
 var (
-	importLogPaths    []string
-	importLogDir      string
-	importCase        string
-	importCasesDir    string
-	importWorkers     int
-	importReplace     bool
-	importLogTimezone string
+	importLogPaths        []string
+	importLogDir          string
+	importCase            string
+	importCasesDir        string
+	importWorkers         int
+	importReplace         bool
+	importDiscardPrevious bool
+	importLogTimezone     string
 )
 
 var importCmd = &cobra.Command{
@@ -37,14 +38,21 @@ Multiple files can be imported into a single case, enabling cross-host analysis.
 Supports uncompressed (.jsonl, .json, .log), Gzip (.gz), and Zstandard (.zst, .zstd) files.
 
 Imports are staged and published only after all evidence and diagnostics are
-written successfully. Existing cases are rejected unless --replace is used.`,
+written successfully. Existing cases are rejected unless --replace is used.
+
+--replace keeps the previous case, with its tags, comments, bookmarks, and agent
+runs, in a hidden .replaced-<case>-<time> directory next to the new case. It is
+renamed, not copied, and still takes up its disk space: delete it when you no
+longer need it. Add --discard-previous to delete the previous case right after
+the new one is published instead.`,
 	Example: `  thorlens import --log ./audit.jsonl --case demo
   thorlens import --log ./audit.jsonl --case demo --cases-dir ./investigations
   thorlens import --log ./host1.json --log ./host2.json --case multi-host
   thorlens import --log-dir ./scan-outputs/ --case campaign
   thorlens import --log ./audit.log.gz --case demo --workers 8
   thorlens import --log ./audit.jsonl.zst --case demo
-  thorlens import --log ./audit.jsonl --case demo --replace`,
+  thorlens import --log ./audit.jsonl --case demo --replace
+  thorlens import --log ./audit.jsonl --case demo --replace --discard-previous`,
 	RunE: runImport,
 }
 
@@ -54,7 +62,8 @@ func init() {
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
 	importCmd.Flags().StringVar(&importCasesDir, "cases-dir", defaultCasesDir, "Directory in which to create the case")
 	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, "Number of parallel workers")
-	importCmd.Flags().BoolVar(&importReplace, "replace", false, "Replace an existing case after a successful staged import")
+	importCmd.Flags().BoolVar(&importReplace, "replace", false, "Replace an existing case after a successful staged import; the previous case is kept in a hidden sibling directory")
+	importCmd.Flags().BoolVar(&importDiscardPrevious, "discard-previous", false, "With --replace, delete the previous case, including its tags and comments, after the new case is published")
 	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for log timestamps without an offset (IANA name or Local)")
 
 	importCmd.MarkFlagRequired("case")
@@ -131,6 +140,9 @@ func runImport(cmd *cobra.Command, args []string) error {
 	if err := validateCaseName(importCase); err != nil {
 		return err
 	}
+	if importDiscardPrevious && !importReplace {
+		return fmt.Errorf("--discard-previous requires --replace")
+	}
 
 	// Validate all files exist
 	for _, p := range paths {
@@ -151,14 +163,17 @@ func runImport(cmd *cobra.Command, args []string) error {
 		Msg("Starting import")
 
 	// Run the importer
+	var previousCaseDir string
 	cfg := importer.Config{
-		LogPaths:    paths,
-		CaseName:    importCase,
-		CaseDir:     caseDir,
-		EventsDir:   eventsDir,
-		Workers:     importWorkers,
-		Replace:     importReplace,
-		LogTimezone: importLogTimezone,
+		LogPaths:           paths,
+		CaseName:           importCase,
+		CaseDir:            caseDir,
+		EventsDir:          eventsDir,
+		Workers:            importWorkers,
+		Replace:            importReplace,
+		DiscardPrevious:    importDiscardPrevious,
+		LogTimezone:        importLogTimezone,
+		OnPreviousCaseKept: func(dir string) { previousCaseDir = dir },
 	}
 
 	result, err := importer.Run(cfg)
@@ -192,6 +207,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 		summaryWriter = cmd.ErrOrStderr()
 	}
 	printImportSummary(summaryWriter, importCase, caseDir, paths, importLogTimezone, duration, result)
+	printPreviousCaseKept(summaryWriter, previousCaseDir)
 
 	return nil
 }
@@ -299,6 +315,16 @@ func printImportSummary(
 	}
 	fmt.Fprintf(w, "\n  Duration:                       %s\n", duration.Round(time.Millisecond))
 	fmt.Fprintf(w, "  Output:                         %s\n", caseDir)
+}
+
+// printPreviousCaseKept tells where import --replace left the previous case. It
+// prints nothing when no case was kept.
+func printPreviousCaseKept(w io.Writer, previousCaseDir string) {
+	if previousCaseDir == "" {
+		return
+	}
+	fmt.Fprintf(w, "\n  Previous case kept:             %s\n", previousCaseDir)
+	fmt.Fprintln(w, "    It holds the old tags, comments, and event files; delete it when you no longer need them.")
 }
 
 func validateCaseName(name string) error {

@@ -40,6 +40,15 @@ type Config struct {
 	Ingestion   *timeline.IngestionMeta
 	Progress    func(Progress)
 
+	// DiscardPrevious makes a replacement (Replace) delete the previous case
+	// once the new one is published. By default the previous case directory,
+	// with its analyst annotations, is kept in a hidden sibling.
+	DiscardPrevious bool
+	// OnPreviousCaseKept, when set, is called with the path of the kept
+	// directory after a replacement was published. It is not called when
+	// nothing was kept: no previous case, or DiscardPrevious.
+	OnPreviousCaseKept func(dir string)
+
 	progressReporter *progressReporter
 }
 

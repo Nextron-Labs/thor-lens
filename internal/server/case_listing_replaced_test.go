@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
@@ -80,5 +81,54 @@ func TestCaseHostIgnoresPreviousCasesKeptByImportReplace(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(host.casesDir, name, "annotations.sqlite")); err != nil {
 			t.Errorf("kept directory %s lost its notes: %v", name, err)
 		}
+	}
+}
+
+// The same holds for the directories a real replacement leaves behind.
+func TestCaseHostListsOnlyTheNewCaseAfterImportReplace(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.WriteFile(logPath, []byte(setupTestAuditTrailLine+"\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	caseDir := filepath.Join(host.casesDir, "demo")
+	cfg := importer.Config{
+		LogPaths: []string{logPath}, CaseName: "demo", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1,
+	}
+	if _, err := importer.Run(cfg); err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	cfg.Replace = true
+	for replacement := 1; replacement <= 2; replacement++ {
+		if _, err := importer.Run(cfg); err != nil {
+			t.Fatalf("replacement #%d: %v", replacement, err)
+		}
+	}
+
+	// Both previous cases are on disk, and each is a complete case that would
+	// be listed if its name did not start with a dot.
+	kept, err := filepath.Glob(filepath.Join(host.casesDir, ".replaced-demo-*"))
+	if err != nil || len(kept) != 2 {
+		t.Fatalf("kept previous cases = %v, error %v; want two", kept, err)
+	}
+	for _, dir := range kept {
+		if _, err := timeline.LoadCaseMeta(dir); err != nil {
+			t.Errorf("kept case %s has no readable metadata: %v", dir, err)
+		}
+		if info, err := os.Stat(filepath.Join(dir, "events")); err != nil || !info.IsDir() {
+			t.Errorf("kept case %s has no events directory: %v", dir, err)
+		}
+	}
+
+	listed, err := host.listCases()
+	if err != nil || len(listed) != 1 || listed[0].Name != "demo" {
+		t.Fatalf("listCases() = %#v, error %v; want only demo", listed, err)
+	}
+	response := serveSetupRequest(handler, httptest.NewRequest(http.MethodGet, "/api/cases", nil))
+	var cases []caseSummary
+	decodeSetupResponse(t, response, &cases)
+	if response.Code != http.StatusOK || len(cases) != 1 || cases[0].Name != "demo" {
+		t.Fatalf("GET /api/cases = %d %s, want only demo", response.Code, response.Body.String())
 	}
 }

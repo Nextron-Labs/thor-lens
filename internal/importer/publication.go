@@ -27,7 +27,8 @@ func ValidateLogTimezone(name string) error {
 
 // Run imports all configured files into a private staging directory and only
 // publishes the case after every event, diagnostic, and metadata write has
-// completed successfully.
+// completed successfully. With Config.Replace, an existing case is moved to a
+// hidden sibling directory and kept, unless Config.DiscardPrevious deletes it.
 func Run(cfg Config) (*Result, error) {
 	return runWithWriterFactory(cfg, func(eventsDir string) (eventWriter, error) {
 		return storage.NewParquetWriter(eventsDir)
@@ -99,8 +100,15 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
 		Diagnostics:                   result.Diagnostics,
 	}, true)
-	if err := publishStagedCase(stageDir, caseDir, caseExists); err != nil {
+	keptDir, err := publishStagedCase(stageDir, caseDir, caseExists, cfg.DiscardPrevious)
+	if err != nil {
 		return nil, err
+	}
+	if keptDir != "" {
+		log.Info().Str("previous_case_dir", keptDir).Msg("Previous case kept")
+		if cfg.OnPreviousCaseKept != nil {
+			cfg.OnPreviousCaseKept(keptDir)
+		}
 	}
 	published = true
 	progress.report(Progress{
@@ -170,28 +178,71 @@ func pathExists(path string) (bool, error) {
 	}
 }
 
-func publishStagedCase(stageDir, caseDir string, replacing bool) error {
+// previousCaseTimeLayout formats the UTC time in the name of a kept case. It
+// has no colons, which Windows does not allow in file names.
+const previousCaseTimeLayout = "20060102T150405Z"
+
+// maxPreviousCaseNames bounds the numeric suffixes tried when the name of a
+// kept case is taken.
+const maxPreviousCaseNames = 1000
+
+// previousCasePath returns where a replaced case is kept: the hidden sibling
+// .replaced-<case>-<UTC time> of caseDir, with -2, -3, ... appended while that
+// name is taken. The leading dot keeps the directory out of the case list, like
+// the .<case>.import-* staging directories.
+func previousCasePath(caseDir string, at time.Time) (string, error) {
+	base := filepath.Join(filepath.Dir(caseDir),
+		".replaced-"+filepath.Base(caseDir)+"-"+at.UTC().Format(previousCaseTimeLayout))
+	for attempt := 1; attempt <= maxPreviousCaseNames; attempt++ {
+		candidate := base
+		if attempt > 1 {
+			candidate = base + "-" + strconv.Itoa(attempt)
+		}
+		exists, err := pathExists(candidate)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("all %d names for the previous case are taken: %s", maxPreviousCaseNames, base)
+}
+
+// publishStagedCase moves the staged import to caseDir. When caseDir exists
+// (replacing), the existing case is first renamed, not copied, to the hidden
+// sibling chosen by previousCasePath, and renamed back if the staged case
+// cannot be moved into place, so a failure leaves the previous case as it was.
+// After a successful replacement the previous case stays in that sibling, whose
+// path is returned, unless discardPrevious deletes it.
+func publishStagedCase(stageDir, caseDir string, replacing, discardPrevious bool) (string, error) {
 	if !replacing {
 		if err := os.Rename(stageDir, caseDir); err != nil {
-			return fmt.Errorf("publish imported case: %w", err)
+			return "", fmt.Errorf("publish imported case: %w", err)
 		}
-		return nil
+		return "", nil
 	}
 
-	backupDir := caseDir + ".backup-" + strconv.FormatInt(time.Now().UTC().UnixNano(), 10)
-	if err := os.Rename(caseDir, backupDir); err != nil {
-		return fmt.Errorf("stage existing case for replacement: %w", err)
+	previousDir, err := previousCasePath(caseDir, time.Now())
+	if err != nil {
+		return "", fmt.Errorf("name the previous case for replacement: %w", err)
+	}
+	if err := os.Rename(caseDir, previousDir); err != nil {
+		return "", fmt.Errorf("stage existing case for replacement: %w", err)
 	}
 
 	if err := os.Rename(stageDir, caseDir); err != nil {
-		if restoreErr := os.Rename(backupDir, caseDir); restoreErr != nil {
-			return fmt.Errorf("publish replacement: %w; restore previous case: %v", err, restoreErr)
+		if restoreErr := os.Rename(previousDir, caseDir); restoreErr != nil {
+			return "", fmt.Errorf("publish replacement: %w; restore previous case: %v", err, restoreErr)
 		}
-		return fmt.Errorf("publish replacement: %w", err)
+		return "", fmt.Errorf("publish replacement: %w", err)
 	}
 
-	if err := os.RemoveAll(backupDir); err != nil {
-		log.Warn().Err(err).Str("backup_dir", backupDir).Msg("Imported case published but old case backup could not be removed")
+	if !discardPrevious {
+		return previousDir, nil
 	}
-	return nil
+	if err := os.RemoveAll(previousDir); err != nil {
+		log.Warn().Err(err).Str("backup_dir", previousDir).Msg("Imported case published but old case backup could not be removed")
+	}
+	return "", nil
 }
