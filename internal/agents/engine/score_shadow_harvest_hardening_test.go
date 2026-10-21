@@ -105,6 +105,54 @@ func TestScoreShadowHarvestDeduplicatesObjectsAcrossFamiliesAndRefills(t *testin
 	}
 }
 
+func TestScoreShadowHarvestKeepsSamePathOnDifferentHosts(t *testing.T) {
+	// Audit-trail ObjectIDs are host-less paths: the same dropped file on two
+	// hosts shares one ObjectID but is a separate candidate for each host's seed.
+	file := func(eventID, hostname, scanID, path string, score float64) mcpclient.Event {
+		return mcpclient.Event{
+			EventID: eventID, ObjectID: "File:" + path, ObjectType: "file", Title: path, Entity: path,
+			Hostname: hostname, ScanID: scanID, Score: score,
+			RawObject: `{"type":"file","path":"` + path + `"}`,
+		}
+	}
+	compact := func(event mcpclient.Event) mcpclient.Event {
+		event.RawObject = ""
+		return event
+	}
+	seeds := []mcpclient.Event{
+		file("seed-a", "HOST-A", "scan-a", "/mnt/wp2shell/seed.exe", 80),
+		file("seed-b", "HOST-B", "scan-b", "/mnt/wp2shell/seed2.exe", 80),
+	}
+	childA := file("child-a", "HOST-A", "scan-a", "/mnt/wp2shell/anydesk-payload.exe", 0)
+	childB := file("child-b", "HOST-B", "scan-b", "/mnt/wp2shell/anydesk-payload.exe", 0)
+	client := &scoreShadowForensicClient{
+		events: map[string]mcpclient.Event{"child-a": childA, "child-b": childB},
+		searchResultsByQuery: map[string][]mcpclient.Event{
+			"anydesk": {compact(childA), compact(childB)},
+		},
+	}
+	engine := newScoreShadowTestEngine(client)
+	engine.scenario.ScoreShadow.CandidateHarvest = &scenario.ScoreShadowCandidateHarvestConfig{
+		PageSize: 10, MaxPagesPerQuery: 2,
+		Families: []scenario.ScoreShadowCandidateFamily{{
+			ID: "payload", Quota: 4, Queries: []string{"anydesk"}, MatchTerms: []string{"anydesk"}, SeedTerms: []string{"wp2shell"},
+		}},
+	}
+
+	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), seeds)
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	seedByChild := make(map[string]string, len(selected))
+	for _, candidate := range selected {
+		seedByChild[candidate.Event.EventID] = candidate.Seed.EventID
+	}
+	want := map[string]string{"child-a": "seed-a", "child-b": "seed-b"}
+	if len(selected) != len(want) || seedByChild["child-a"] != want["child-a"] || seedByChild["child-b"] != want["child-b"] {
+		t.Fatalf("selected child -> seed = %v, want %v (same path on each host kept with that host's seed)", seedByChild, want)
+	}
+}
+
 func TestScoreShadowSearchCacheKeepsLiteralQueriesDistinct(t *testing.T) {
 	seed := mcpclient.Event{EventID: "seed", ObjectID: "seed", ObjectType: "process", Score: 80, RawObject: `{"marker":"net user"}`}
 	details := map[string]mcpclient.Event{

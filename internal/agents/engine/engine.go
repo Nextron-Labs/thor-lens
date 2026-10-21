@@ -985,7 +985,7 @@ func distinctSeedRepresentatives(events []mcpclient.Event) ([]mcpclient.Event, i
 	groupIndex := make(map[string]int, len(events))
 	duplicates := 0
 	for _, event := range events {
-		group := eventGroupKey(event)
+		group := scopedEventGroupKey(event)
 		index, exists := groupIndex[group]
 		if !exists {
 			groupIndex[group] = len(representatives)

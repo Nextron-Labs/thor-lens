@@ -531,6 +531,15 @@ func eventGroupKey(event mcpclient.Event) string {
 	}, "|")
 }
 
+// scopedEventGroupKey is eventGroupKey within one host and source scan. THOR v11
+// audit-trail ObjectIDs are host-less paths, so the plain key would merge the
+// same path on two hosts into one finding. Rows without host or scan share an
+// empty scope, which keeps the case-wide grouping of legacy data.
+func scopedEventGroupKey(event mcpclient.Event) string {
+	return strings.ToLower(strings.TrimSpace(event.Hostname)) + "\x00" +
+		strings.TrimSpace(event.ScanID) + "\x00" + eventGroupKey(event)
+}
+
 func (e *Engine) evidenceLimits() (int, int) {
 	maxEvents := defaultContextEvents
 	maxTokens := defaultContextTokens
