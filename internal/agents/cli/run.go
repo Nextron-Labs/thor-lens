@@ -10,6 +10,7 @@ import (
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/engine"
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/spf13/cobra"
 )
@@ -20,9 +21,13 @@ var runCmd = &cobra.Command{
 	Long: `Execute an investigation scenario against a running THOR Lens MCP server.
 
 Examples:
-  thorlens-agents run --server http://127.0.0.1:8080/mcp --scenario ./scenarios/high-score.yaml
-  thorlens-agents run --server http://127.0.0.1:8080/mcp --scenario ./scenarios/triage.yaml --debug`,
-	RunE: runExecute,
+  thorlens-agents run --server http://127.0.0.1:8080/mcp --scenario ./scenarios/built-in/top-score-neighborhood.yaml --dry-run
+  thorlens-agents run --server http://127.0.0.1:8080/mcp --scenario ./scenarios/built-in/persistence-sweep.yaml --debug
+
+The built-in scenarios live in ./scenarios/built-in/; "thorlens-agents list --scenario-dir ./scenarios"
+shows what is available.`,
+	PreRunE: normalizeRunServer,
+	RunE:    runExecute,
 }
 
 var (
@@ -45,6 +50,18 @@ func init() {
 	runCmd.Flags().IntVar(&runMaxActions, "max-actions", 0, "Override max total actions limit (0 = use scenario default)")
 
 	runCmd.MarkFlagRequired("scenario")
+}
+
+// normalizeRunServer rejects a --server value that is not an http(s) URL and
+// maps the legacy spellings (a bare host, /sse) to the /mcp endpoint, so the
+// run header and the client agree on the URL that is really used.
+func normalizeRunServer(cmd *cobra.Command, args []string) error {
+	server, err := mcpclient.NormalizeURL(runServer)
+	if err != nil {
+		return fmt.Errorf("invalid --server: %w", err)
+	}
+	runServer = server
+	return nil
 }
 
 func runExecute(cmd *cobra.Command, args []string) error {
@@ -357,8 +374,8 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 
 	if err != nil {
-		fmt.Printf("❌ Investigation failed: %v\n", err)
-		return err
+		// Cobra prints the returned error once, on stderr.
+		return fmt.Errorf("investigation failed: %w", err)
 	}
 
 	// Print summary

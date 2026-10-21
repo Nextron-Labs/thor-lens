@@ -7,14 +7,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/rs/zerolog/log"
+)
+
+const (
+	// maxLoggedBodyBytes caps request and response bodies in trace logs so a
+	// single tool call cannot flood a terminal even at the most verbose level.
+	maxLoggedBodyBytes = 1024
+	// maxErrorBodyBytes caps response bodies embedded in returned errors, which
+	// end up in CLI output and run records.
+	maxErrorBodyBytes = 256
 )
 
 // Client is an MCP client that communicates with THOR Lens MCP server
@@ -30,12 +41,14 @@ type Client struct {
 	initialBindOnce  sync.Once
 }
 
-// NewClient creates a new MCP client
+// NewClient creates a new MCP client for the server at serverURL, normalized as
+// described at NormalizeURL.
 func NewClient(serverURL string) *Client {
-	// Normalize URL - remove /sse suffix if present since we use HTTP transport
-	baseURL := serverURL
-	if len(baseURL) > 4 && baseURL[len(baseURL)-4:] == "/sse" {
-		baseURL = baseURL[:len(baseURL)-4]
+	baseURL, err := NormalizeURL(serverURL)
+	if err != nil {
+		// Keep an unusable value as given so the first request reports it.
+		// Callers that want to fail early validate with NormalizeURL first.
+		baseURL = serverURL
 	}
 
 	return &Client{
@@ -44,6 +57,28 @@ func NewClient(serverURL string) *Client {
 			Timeout: 60 * time.Second,
 		},
 	}
+}
+
+// NormalizeURL returns the MCP endpoint URL for serverURL. The Streamable HTTP
+// endpoint is /mcp, so a bare host, a trailing slash and the legacy SSE paths
+// (/sse and /mcp/sse) all resolve to it: any other path on the web server's
+// port is answered by the web UI with a 200 HTML page, which only surfaces
+// later as an unreadable JSON-RPC response. Other explicit paths are kept, so
+// an endpoint behind a reverse-proxy prefix still works. Scheme, host and port
+// are kept; anything but http and https is rejected.
+func NormalizeURL(serverURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(serverURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("MCP server URL %q must be an http:// or https:// URL such as http://127.0.0.1:8080/mcp", serverURL)
+	}
+
+	switch path := strings.TrimRight(u.Path, "/"); path {
+	case "", "/sse", "/mcp/sse":
+		u.Path = "/mcp"
+	default:
+		u.Path = path
+	}
+	return u.String(), nil
 }
 
 // SetAnnotationProvenance sets the context automatically attached to future
@@ -167,11 +202,10 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	log.Debug().
+	log.Trace().
 		Str("url", c.baseURL).
 		Str("tool", toolName).
-		Interface("args", args).
-		RawJSON("request", body).
+		Str("request", snippet(body, maxLoggedBodyBytes)).
 		Msg("MCP CallTool request")
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL, bytes.NewReader(body))
@@ -197,19 +231,19 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
-	log.Debug().
+	log.Trace().
 		Int("status", resp.StatusCode).
-		RawJSON("response", respBody).
+		Str("response", snippet(respBody, maxLoggedBodyBytes)).
 		Msg("MCP CallTool response")
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("MCP error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("MCP error (status %d): %s", resp.StatusCode, snippet(respBody, maxErrorBodyBytes))
 	}
 
 	// Parse JSON-RPC response
 	var rpcResp jsonRPCResponse
 	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON-RPC response: %w (body: %s)", err, string(respBody))
+		return nil, fmt.Errorf("failed to parse JSON-RPC response: %w (body: %s)", err, snippet(respBody, maxErrorBodyBytes))
 	}
 
 	// Check for JSON-RPC error
@@ -221,7 +255,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 	var toolResult ToolCallResult
 	if err := json.Unmarshal(rpcResp.Result, &toolResult); err != nil {
 		// Maybe Result is directly the data we want
-		log.Debug().RawJSON("result", rpcResp.Result).Msg("Could not parse as ToolCallResult, returning raw")
+		log.Trace().Str("result", snippet(rpcResp.Result, maxLoggedBodyBytes)).Msg("Could not parse as ToolCallResult, returning raw")
 		return rpcResp.Result, nil
 	}
 	if err := c.bindOrValidateCaseActivation(toolResult.Meta); err != nil {
@@ -253,6 +287,19 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 
 	// Return raw result if we can't parse it
 	return rpcResp.Result, nil
+}
+
+// snippet shortens body to at most limit bytes, cut at a character boundary,
+// and records the original size, e.g. "<!doctype html>…(973 bytes)".
+func snippet(body []byte, limit int) string {
+	if len(body) <= limit {
+		return string(body)
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(body[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s…(%d bytes)", body[:cut], len(body))
 }
 
 func (c *Client) acquireInitialCaseBinding(ctx context.Context) (func(), error) {
