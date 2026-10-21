@@ -179,6 +179,73 @@ func TestRunRejectsServerURLsThatAreNotHTTP(t *testing.T) {
 	}
 }
 
+// A runtime error is one problem. Cobra used to follow it with the complete
+// usage text, and for engine failures run had already printed the error itself.
+func TestRuntimeErrorIsPrintedOnceWithoutUsage(t *testing.T) {
+	llm := newFailingLLM(t, "llm-unavailable")
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantReason string
+	}{
+		{
+			name:       "scenario cannot be loaded",
+			args:       []string{"run", "--scenario", filepath.Join(t.TempDir(), "nope.yaml")},
+			wantReason: "failed to load scenario",
+		},
+		{
+			name:       "engine fails",
+			args:       []string{"run", "--server", "http://127.0.0.1:1/mcp", "--config", writeAgentConfig(t, llm.URL), "--scenario", writeMissionScenario(t), "--dry-run"},
+			wantReason: "llm-unavailable",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, stderr, exitCode := runCLI(t, tt.args...)
+
+			if exitCode != 1 {
+				t.Fatalf("exit code = %d, want 1", exitCode)
+			}
+			output := stdout + stderr
+			if n := strings.Count(output, tt.wantReason); n != 1 {
+				t.Fatalf("%q appears %d times, want once:\n%s", tt.wantReason, n, output)
+			}
+			if strings.Contains(output, "Usage:") {
+				t.Fatalf("usage text printed after a runtime error:\n%s", output)
+			}
+		})
+	}
+}
+
+// Silencing the usage text must not take it away from command-line mistakes,
+// where the flag list is exactly what the user needs.
+func TestUsageIsStillPrintedForCommandLineMistakes(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "unknown flag", args: []string{"run", "--no-such-flag"}, wantErr: "unknown flag: --no-such-flag"},
+		{name: "missing required flag", args: []string{"run"}, wantErr: `required flag(s) "scenario" not set`},
+		{name: "missing flag group", args: []string{"validate"}, wantErr: "at least one of the flags in the group [scenario scenario-dir] is required"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, stderr, exitCode := runCLI(t, tt.args...)
+
+			if exitCode != 1 {
+				t.Fatalf("exit code = %d, want 1", exitCode)
+			}
+			for _, want := range []string{tt.wantErr, "Usage:"} {
+				if !strings.Contains(stderr, want) {
+					t.Fatalf("stderr does not contain %q:\n%s", want, stderr)
+				}
+			}
+		})
+	}
+}
+
 // Help examples are the first thing a user copies: they have to name files that
 // exist and the MCP endpoint itself (the old text pointed at /sse and at
 // scenarios that were never shipped).

@@ -374,8 +374,8 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 
 	if err != nil {
-		fmt.Printf("❌ Investigation failed: %v\n", err)
-		return err
+		// Cobra prints the returned error once, on stderr.
+		return fmt.Errorf("investigation failed: %w", err)
 	}
 
 	// Print summary

@@ -20,17 +20,34 @@ Workflow:
   1. Start THOR Lens server: thorlens serve --case ./cases/<name> --port 8080
   2. Run scenario: thorlens-agents run --server http://127.0.0.1:8080/mcp --scenario ./scenarios/built-in/top-score-neighborhood.yaml
   3. View results in web UI`,
-	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// run defines its own --debug (verbose output plus a debug log file).
 		// Honor it, or the --debug of any command added later, for the log
 		// level too; commands without the flag log warnings and errors only.
 		debug, _ := cmd.Flags().GetBool("debug")
 		configureLogging(cmd.ErrOrStderr(), debug)
+		return silenceUsageOnceFlagsAreValid(cmd)
 	},
 }
 
 func Execute() error {
 	return rootCmd.Execute()
+}
+
+// silenceUsageOnceFlagsAreValid keeps cobra's usage text for command-line
+// mistakes (unknown flag, missing required flag) but drops it for errors the
+// command itself returns: after "failed to load scenario: ..." the flag list
+// only buries the message. Cobra checks required flags after the persistent
+// pre-run hook, so those checks run here first.
+func silenceUsageOnceFlagsAreValid(cmd *cobra.Command) error {
+	if err := cmd.ValidateRequiredFlags(); err != nil {
+		return err
+	}
+	if err := cmd.ValidateFlagGroups(); err != nil {
+		return err
+	}
+	cmd.SilenceUsage = true
+	return nil
 }
 
 // configureLogging sets zerolog's process-wide level and output. Left alone,
