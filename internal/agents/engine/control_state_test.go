@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 )
 
 // awaitParkedAtControlPoint blocks until checkControlPoint has recorded that
@@ -172,5 +174,52 @@ func TestRepeatedPauseResumeNeverStrandsEngine(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the engine stayed parked after the final Resume()")
+	}
+}
+
+// newOfflineRunEngine returns an engine whose Run needs neither an LLM nor an
+// MCP server: a score-shadow scenario seeds itself from an empty result list.
+func newOfflineRunEngine() (*Engine, *scenario.Scenario) {
+	e := newLoopTestEngine(nil)
+	e.mcpClient = &recordingForensicClient{}
+	e.limits.maxRuntime = time.Minute
+	sc := &scenario.Scenario{
+		ID: "scenario", Name: "scenario", Mission: "mission",
+		ScoreShadow: &scenario.ScoreShadowConfig{SeedMinScore: 60, ChildMaxScore: 20},
+	}
+	return e, sc
+}
+
+func TestProgressPollDuringRunStartIsRaceFree(t *testing.T) {
+	// The progress endpoint polls the engine from HTTP handler goroutines while
+	// Run, on the worker goroutine, replaces the investigation state. This test
+	// only detects the problem under -race.
+	e, sc := newOfflineRunEngine()
+
+	stopPolling := make(chan struct{})
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		for {
+			select {
+			case <-stopPolling:
+				return
+			default:
+			}
+			_ = e.GetProgress()
+			_ = e.HasIncompleteWork()
+			_ = e.GetState()
+		}
+	}()
+
+	if err := e.Run(context.Background(), sc, "run-poll"); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	time.Sleep(20 * time.Millisecond) // keep polling after the state was published
+	close(stopPolling)
+	<-polled
+
+	if state := e.GetState(); state == nil || state.RunID != "run-poll" {
+		t.Fatalf("GetState() = %#v, want the state of run-poll", state)
 	}
 }

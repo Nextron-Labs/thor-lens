@@ -298,7 +298,12 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 			SuccessCriteria: g.SuccessCriteria,
 		})
 	}
+	// HTTP handlers poll the accessors below while Run starts, so publish the
+	// state under the control lock. The engine goroutine is the only writer and
+	// reads e.state directly; every other goroutine goes through GetState.
+	e.control.mu.Lock()
 	e.state = NewInvestigationState(runID, sc.ID, sc.Mission, goals)
+	e.control.mu.Unlock()
 
 	// Set control state
 	e.setControlState(StateRunning)
@@ -3148,8 +3153,11 @@ func (e *Engine) setControlState(state ControlState) {
 	}
 }
 
-// GetState returns the current investigation state
+// GetState returns the current investigation state, or nil before Run has
+// created it. It is safe to call from any goroutine.
 func (e *Engine) GetState() *InvestigationState {
+	e.control.mu.RLock()
+	defer e.control.mu.RUnlock()
 	return e.state
 }
 
@@ -3167,10 +3175,11 @@ func (e *Engine) GetThinkingLog() *ThinkingLog {
 
 // GetProgress returns the current todo progress
 func (e *Engine) GetProgress() TodoProgress {
-	if e.state == nil {
+	state := e.GetState()
+	if state == nil {
 		return TodoProgress{}
 	}
-	return e.state.GetProgress()
+	return state.GetProgress()
 }
 
 // CompletionReason explains why a successful Run stopped early. An empty
@@ -3188,7 +3197,8 @@ func (e *Engine) LimitReached() bool {
 // retries for one or more todos. Callers can use this after Run returns nil to
 // distinguish a fully completed investigation from a partial result.
 func (e *Engine) HasIncompleteWork() bool {
-	return e.state != nil && e.state.HasIncompleteWork()
+	state := e.GetState()
+	return state != nil && state.HasIncompleteWork()
 }
 
 // SetOnStateChange sets the state change callback
