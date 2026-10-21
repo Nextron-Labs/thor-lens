@@ -27,11 +27,13 @@ const (
 	// score-shadow verifier. Sharing a potentially very large source file is not
 	// sufficient evidence that distant records belong to the same activity.
 	maxScoreShadowSourceLogLineDistance int64 = 200
-	maxScoreShadowToolArtifactDistance        = 10 * time.Minute
+	maxScoreShadowToolArtifactDistance        = temporalProximityWindow
 )
 
 var (
-	forensicPathPattern = regexp.MustCompile(`(?i)(?:[a-z]:)?/[a-z0-9._~+%=-]+(?:/[a-z0-9._~+%=-]+){1,}`)
+	// The word boundary keeps the last letter of an object ID scheme such as
+	// "File:" or "Registry:" from being read as a drive letter of the path after it.
+	forensicPathPattern = regexp.MustCompile(`(?i)(?:\b[a-z]:)?/[a-z0-9._~+%=-]+(?:/[a-z0-9._~+%=-]+){1,}`)
 	// Only identifiers whose format itself carries substantial uniqueness are
 	// eligible as structured tool artifacts. Ordinary configured family terms
 	// intentionally do not participate in lineage verification.
@@ -179,7 +181,7 @@ func buildScoreShadowLineageProof(
 		}
 	}
 
-	if distance := contextTimeDistance(seed, candidate); distance <= 10*time.Minute {
+	if distance := contextTimeDistance(seed, candidate); distance <= temporalProximityWindow {
 		proof.RelationType = scoreShadowRelationTemporal
 		proof.Relationship = fmt.Sprintf("candidate occurred within %s of seed %s; temporal proximity alone is not verified", distance.Round(time.Second), seed.EventID)
 		proof.TemporalOnly = true

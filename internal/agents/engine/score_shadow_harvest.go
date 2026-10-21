@@ -119,7 +119,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 					queryIndex: queryIndex, pageIndex: hit.pageIndex, searchRank: hit.searchRank,
 					timeDistance: time.Duration(1<<63 - 1),
 				}
-				group := eventGroupKey(candidate)
+				group := scopedEventGroupKey(candidate)
 				if existing, exists := pool[group]; !exists || scoreShadowHarvestProbeLess(candidateHit, existing) {
 					pool[group] = candidateHit
 				}
@@ -153,7 +153,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 			assignment.queryIndex = probe.queryIndex
 			assignment.pageIndex = probe.pageIndex
 			assignment.searchRank = probe.searchRank
-			group := eventGroupKey(hydrated)
+			group := scopedEventGroupKey(hydrated)
 			if existing, exists := eligible[group]; !exists || scoreShadowHarvestLess(assignment, existing) {
 				eligible[group] = assignment
 			}
@@ -197,7 +197,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 			for positions[familyIndex] < len(pool) {
 				candidate := pool[positions[familyIndex]]
 				positions[familyIndex]++
-				group := eventGroupKey(candidate.Event)
+				group := scopedEventGroupKey(candidate.Event)
 				if _, duplicate := seenGroups[group]; duplicate {
 					continue
 				}

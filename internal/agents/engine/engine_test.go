@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -94,6 +95,58 @@ func TestGroupedSeedPriorityProcessesDistinctFindingsBeforeDuplicates(t *testing
 	distinctPriority := groupedSeedPriority(distinctTask, occurrences)
 	if !(firstPriority < distinctPriority && distinctPriority < duplicatePriority) {
 		t.Fatalf("priorities first=%d distinct=%d duplicate=%d; want distinct representative before duplicate", firstPriority, distinctPriority, duplicatePriority)
+	}
+}
+
+func TestDistinctSeedRepresentativesKeepsHostsApart(t *testing.T) {
+	// THOR v11 audit-trail ObjectIDs are host-less paths, so one dropped file on
+	// several hosts shares an ObjectID but is a separate finding on every host.
+	row := func(eventID, hostname, scanID string, score float64) mcpclient.Event {
+		return mcpclient.Event{
+			EventID: eventID, ObjectID: "File:/mnt/x/evil.exe", ObjectType: "file",
+			Hostname: hostname, ScanID: scanID, Score: score,
+		}
+	}
+	tests := []struct {
+		name           string
+		events         []mcpclient.Event
+		wantIDs        []string
+		wantDuplicates int
+	}{
+		{
+			name:    "same path on two hosts",
+			events:  []mcpclient.Event{row("a", "HOST-A", "scan-a", 90), row("b", "HOST-B", "scan-b", 90)},
+			wantIDs: []string{"a", "b"},
+		},
+		{
+			name:    "same path and host in two scans",
+			events:  []mcpclient.Event{row("old-scan", "HOST-A", "scan-1", 90), row("new-scan", "HOST-A", "scan-2", 90)},
+			wantIDs: []string{"old-scan", "new-scan"},
+		},
+		{
+			name:           "timestamp rows of one object in one scan",
+			events:         []mcpclient.Event{row("created", "HOST-A", "scan-a", 70), row("modified", "host-a", "scan-a", 90)},
+			wantIDs:        []string{"modified"},
+			wantDuplicates: 1,
+		},
+		{
+			name:           "legacy rows without host or scan",
+			events:         []mcpclient.Event{row("a", "", "", 80), row("b", "", "", 85)},
+			wantIDs:        []string{"b"},
+			wantDuplicates: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			representatives, duplicates := distinctSeedRepresentatives(tt.events)
+			var gotIDs []string
+			for _, event := range representatives {
+				gotIDs = append(gotIDs, event.EventID)
+			}
+			if !slices.Equal(gotIDs, tt.wantIDs) || duplicates != tt.wantDuplicates {
+				t.Fatalf("distinctSeedRepresentatives() = %v with %d duplicates, want %v with %d", gotIDs, duplicates, tt.wantIDs, tt.wantDuplicates)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -336,6 +337,10 @@ func interleaveTemporalSides(primary *mcpclient.Event, ranked []mcpclient.Event,
 	return result
 }
 
+// temporalProximityWindow is how close in time two events must be to count as
+// temporally related, or for a shared tool artifact to link evidence types.
+const temporalProximityWindow = 10 * time.Minute
+
 func contextTimeDistance(primary, candidate *mcpclient.Event) time.Duration {
 	const farAway = time.Duration(1<<63 - 1)
 	if primary.Timestamp.IsZero() || candidate.Timestamp.IsZero() ||
@@ -344,6 +349,12 @@ func contextTimeDistance(primary, candidate *mcpclient.Event) time.Duration {
 		return farAway
 	}
 	distance := candidate.Timestamp.Sub(primary.Timestamp)
+	if distance == math.MinInt64 {
+		// Time.Sub saturates here for timestamps more than 292 years apart, and
+		// negating it would overflow to a negative distance that every window
+		// check accepts and every ranking sorts first.
+		return farAway
+	}
 	if distance < 0 {
 		return -distance
 	}
@@ -399,7 +410,9 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 
 // entitiesMatchSpecifically rejects the EventLog fallback where entity is only
 // the computer name. A shared host is useful temporal context, but it is not a
-// factual process, user, path, or attack-chain relationship.
+// factual process, user, path, or attack-chain relationship. A ubiquitous system
+// binary such as cmd.exe is shared by unrelated activity however far apart, so
+// it is not a specific entity either.
 func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 	if primary == nil || candidate == nil {
 		return false
@@ -416,7 +429,7 @@ func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 			return false
 		}
 	}
-	return true
+	return !isGenericArtifactBasename(scoreShadowArtifactLeaf(entity))
 }
 
 // sameCompositeEvidenceScope keeps inferred forensic relationships inside one
@@ -529,6 +542,15 @@ func eventGroupKey(event mcpclient.Event) string {
 		normalizeEvidenceKey(event.Title),
 		normalizeEvidenceKey(event.Entity),
 	}, "|")
+}
+
+// scopedEventGroupKey is eventGroupKey within one host and source scan. THOR v11
+// audit-trail ObjectIDs are host-less paths, so the plain key would merge the
+// same path on two hosts into one finding. Rows without host or scan share an
+// empty scope, which keeps the case-wide grouping of legacy data.
+func scopedEventGroupKey(event mcpclient.Event) string {
+	return strings.ToLower(strings.TrimSpace(event.Hostname)) + "\x00" +
+		strings.TrimSpace(event.ScanID) + "\x00" + eventGroupKey(event)
 }
 
 func (e *Engine) evidenceLimits() (int, int) {
