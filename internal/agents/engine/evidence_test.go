@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -204,6 +205,64 @@ func TestContextRankingPrefersReferenceMetadataAndIgnoresRelationLabels(t *testi
 	if got := contextLinkStrength(primary, unrelated); got != 0 {
 		t.Fatalf("shared relation label produced link strength %d, want 0", got)
 	}
+}
+
+func TestContextTimeDistanceSaturates(t *testing.T) {
+	// Time.Sub saturates at the minimum Duration for timestamps more than 292
+	// years before the primary. Negating that value overflows back to a huge
+	// negative distance, which every window check accepts and every ranking
+	// sorts ahead of events minutes away.
+	seedTime := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
+	const sharedSHA256 = "31f81efbcde354e0ba3a65c83e3ddcb82959edc3d9e2f215ed852cefacca5df5"
+	seed := mcpclient.Event{
+		EventID: "seed", ObjectID: "File:/mnt/tools/evilkit/payload.exe", ObjectType: "file", Hostname: "host", ScanID: "scan",
+		Timestamp: seedTime, TimeKind: "MODIFIED", TsPrecision: "second",
+		RawObject: `{"path":"/mnt/tools/evilkit/payload.exe","sha256":"` + sharedSHA256 + `"}`,
+	}
+	candidateAt := func(eventID string, timestamp time.Time) mcpclient.Event {
+		return mcpclient.Event{
+			EventID: eventID, ObjectID: "reg:" + eventID, ObjectType: "registry value", Hostname: "host", ScanID: "scan",
+			Timestamp: timestamp, TimeKind: "MODIFIED", TsPrecision: "second",
+			RawObject: `{"data":"` + sharedSHA256 + `"}`,
+		}
+	}
+	ancient := time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name         string
+		timestamp    time.Time
+		wantVerified bool
+	}{
+		{name: "three minutes away", timestamp: seedTime.Add(3 * time.Minute), wantVerified: true},
+		{name: "one hour away", timestamp: seedTime.Add(time.Hour)},
+		{name: "year 1601", timestamp: ancient},
+		{name: "year 2999", timestamp: time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate := candidateAt("candidate", tt.timestamp)
+			if distance := contextTimeDistance(&seed, &candidate); distance < 0 {
+				t.Errorf("contextTimeDistance() = %v, want a non-negative distance", distance)
+			}
+			proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, scenario.ScoreShadowCandidateFamily{ID: "family"})
+			if proof.Verified != tt.wantVerified {
+				t.Errorf("proof = {type %s, verified %v, relationship %q}, want verified = %v",
+					proof.RelationType, proof.Verified, proof.Relationship, tt.wantVerified)
+			}
+		})
+	}
+
+	t.Run("ancient event ranks after a nearby one", func(t *testing.T) {
+		near := candidateAt("near", seedTime.Add(5*time.Minute))
+		far := candidateAt("ancient", ancient)
+		var gotIDs []string
+		for _, event := range prioritizeContextEvents(&seed, []mcpclient.Event{far, near}) {
+			gotIDs = append(gotIDs, event.EventID)
+		}
+		if want := []string{"near", "ancient"}; !slices.Equal(gotIDs, want) {
+			t.Fatalf("ranked context = %v, want %v", gotIDs, want)
+		}
+	})
 }
 
 func TestPatternTrackerDoesNotGroupDistinctFilesInSameDirectory(t *testing.T) {

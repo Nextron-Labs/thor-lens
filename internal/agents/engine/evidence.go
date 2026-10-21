@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -336,6 +337,10 @@ func interleaveTemporalSides(primary *mcpclient.Event, ranked []mcpclient.Event,
 	return result
 }
 
+// temporalProximityWindow is how close in time two events must be to count as
+// temporally related, or for a shared tool artifact to link evidence types.
+const temporalProximityWindow = 10 * time.Minute
+
 func contextTimeDistance(primary, candidate *mcpclient.Event) time.Duration {
 	const farAway = time.Duration(1<<63 - 1)
 	if primary.Timestamp.IsZero() || candidate.Timestamp.IsZero() ||
@@ -344,6 +349,12 @@ func contextTimeDistance(primary, candidate *mcpclient.Event) time.Duration {
 		return farAway
 	}
 	distance := candidate.Timestamp.Sub(primary.Timestamp)
+	if distance == math.MinInt64 {
+		// Time.Sub saturates here for timestamps more than 292 years apart, and
+		// negating it would overflow to a negative distance that every window
+		// check accepts and every ranking sorts first.
+		return farAway
+	}
 	if distance < 0 {
 		return -distance
 	}

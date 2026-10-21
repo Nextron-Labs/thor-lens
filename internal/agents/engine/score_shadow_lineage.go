@@ -27,7 +27,7 @@ const (
 	// score-shadow verifier. Sharing a potentially very large source file is not
 	// sufficient evidence that distant records belong to the same activity.
 	maxScoreShadowSourceLogLineDistance int64 = 200
-	maxScoreShadowToolArtifactDistance        = 10 * time.Minute
+	maxScoreShadowToolArtifactDistance        = temporalProximityWindow
 )
 
 var (
@@ -179,7 +179,7 @@ func buildScoreShadowLineageProof(
 		}
 	}
 
-	if distance := contextTimeDistance(seed, candidate); distance <= 10*time.Minute {
+	if distance := contextTimeDistance(seed, candidate); distance <= temporalProximityWindow {
 		proof.RelationType = scoreShadowRelationTemporal
 		proof.Relationship = fmt.Sprintf("candidate occurred within %s of seed %s; temporal proximity alone is not verified", distance.Round(time.Second), seed.EventID)
 		proof.TemporalOnly = true

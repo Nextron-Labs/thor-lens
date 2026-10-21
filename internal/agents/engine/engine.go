@@ -2572,7 +2572,7 @@ func describeContextRelationship(primary, candidate *mcpclient.Event) string {
 	if entitiesMatchSpecifically(primary, candidate) {
 		return "same entity as parent event " + primary.EventID
 	}
-	if distance := contextTimeDistance(primary, candidate); distance <= 10*time.Minute {
+	if distance := contextTimeDistance(primary, candidate); distance <= temporalProximityWindow {
 		return fmt.Sprintf("temporal candidate within %s of parent event %s; relationship requires verification", distance.Round(time.Second), primary.EventID)
 	}
 	return "related context discovered from parent event " + primary.EventID
