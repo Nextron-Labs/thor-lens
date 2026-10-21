@@ -164,7 +164,11 @@ func loadDefaultConfig(load func(path string) (*Config, error)) (*Config, error)
 		return config, nil
 	}
 
-	return load(defaultPath)
+	cfg, err := load(defaultPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", defaultPath, err)
+	}
+	return cfg, nil
 }
 
 // ApplyDefaults sets default values for configuration (exported for use by server)

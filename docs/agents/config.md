@@ -16,9 +16,18 @@ When the application runs from the repository root:
 
 - The server first reads `./config/agent_config.yaml`.
 - If that file cannot be loaded, it falls back to
-  `~/.thorlens-agents/config.yaml`, then to built-in defaults.
-- Saving from Agent Management writes `./config/agent_config.yaml` with mode
-  `0600` when the file is created.
+  `~/.thorlens-agents/config.yaml`, then to built-in defaults. A missing file
+  falls back silently; a file that exists but fails to load (invalid YAML, a
+  value out of range, a disabled default provider, no read permission) is
+  reported as a warning in the server log with its path and the reason.
+- Saving from Agent Management writes `./config/agent_config.yaml` atomically
+  (a temporary file in the same directory is flushed and renamed over it), with
+  mode `0600` when the file is created. An existing file keeps its permissions.
+- Agent Management shows the fallback settings for a file it cannot load, so
+  saving from there would replace that file. Before it does, the unreadable
+  file is copied to `./config/agent_config.yaml.bak`. The copy is made once: an
+  existing `.bak` is never overwritten, so remove it to keep a newer backup. If
+  the copy cannot be written, the save is refused.
 - `thorlens-agents run` reads `./config/agent_config.yaml` by default and accepts
   another file with `--config`.
 

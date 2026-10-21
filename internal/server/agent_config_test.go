@@ -3,14 +3,19 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 func TestAgentConfigRoundTripRedactsAndPreservesProviderKeys(t *testing.T) {
@@ -309,6 +314,244 @@ func TestSaveBlankKeyKeepsEnvReferenceFromHomeConfig(t *testing.T) {
 	saved := readAgentConfigFile(t)
 	if !strings.Contains(saved, "${KEEP_REF_KEY}") || strings.Contains(saved, "sk-live-secret") {
 		t.Fatalf("saved config did not keep the home config's reference:\n%s", saved)
+	}
+}
+
+func TestSaveConfigIsAtomicAndKeepsBackup(t *testing.T) {
+	t.Run("unreadable file is copied to .bak once", func(t *testing.T) {
+		restoreCWD := chdirTemp(t)
+		defer restoreCWD()
+
+		const precious = "default_provider: openai\nproviders:\n  openai:\n    enabled: true\n    api_key: \"sk-precious\"\n    model: my-model\nllm:\n  timeout_seconds: 99999\n"
+		writeAgentConfigFile(t, precious)
+		handler := &APIHandler{agentService: &AgentService{}}
+
+		// The settings screen shows defaults for a file it cannot load, and the
+		// analyst saves from there.
+		shown := getAgentConfig(t, handler)
+		if shown.Providers.OpenAI.Enabled {
+			t.Fatalf("GET /agents/config returned settings from an unreadable file: %+v", shown.Providers.OpenAI)
+		}
+		shown.Providers.Ollama.Enabled = true
+		shown.DefaultProvider = "ollama"
+		postAgentConfig(t, handler, shown)
+
+		backupPath := getConfigPath() + ".bak"
+		backup, err := os.ReadFile(backupPath)
+		if err != nil {
+			t.Fatalf("read backup: %v", err)
+		}
+		if string(backup) != precious {
+			t.Fatalf("backup = %q, want the original file %q", backup, precious)
+		}
+		if runtime.GOOS != "windows" {
+			assertFileMode(t, backupPath, 0o600)
+		}
+		if saved := loadSavedAgentConfig(t); !saved.Providers.Ollama.Enabled {
+			t.Fatalf("save did not write the new settings: %+v", saved.Providers)
+		}
+
+		// The first backup wins: a later unreadable file does not replace it.
+		writeAgentConfigFile(t, "providers: [")
+		postAgentConfig(t, handler, shown)
+		backup, err = os.ReadFile(backupPath)
+		if err != nil {
+			t.Fatalf("read backup: %v", err)
+		}
+		if string(backup) != precious {
+			t.Fatalf("second save replaced the backup with %q", backup)
+		}
+	})
+
+	t.Run("a file that cannot be backed up is not replaced", func(t *testing.T) {
+		restoreCWD := chdirTemp(t)
+		defer restoreCWD()
+
+		// A directory in place of the file cannot be read, so it cannot be
+		// copied either, and the save has to stop instead of destroying it.
+		if err := os.MkdirAll(getConfigPath(), 0o755); err != nil {
+			t.Fatalf("create config directory: %v", err)
+		}
+		kept := filepath.Join(getConfigPath(), "kept.txt")
+		if err := os.WriteFile(kept, []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write kept file: %v", err)
+		}
+		handler := &APIHandler{agentService: &AgentService{}}
+		cfg := agentconfig.Config{}
+		agentconfig.ApplyDefaults(&cfg)
+		body, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal config: %v", err)
+		}
+
+		res := httptest.NewRecorder()
+		handler.HandleSaveAgentConfig(res, httptest.NewRequest(http.MethodPost, "/api/agents/config", bytes.NewReader(body)))
+
+		if res.Code != http.StatusInternalServerError || !strings.Contains(res.Body.String(), "back up") {
+			t.Fatalf("save status = %d body=%s, want a 500 that mentions the backup", res.Code, res.Body.String())
+		}
+		if got, err := os.ReadFile(kept); err != nil || string(got) != "keep" {
+			t.Fatalf("save touched the unreadable config: kept.txt = %q (err %v)", got, err)
+		}
+	})
+
+	t.Run("readable and missing files are not backed up", func(t *testing.T) {
+		restoreCWD := chdirTemp(t)
+		defer restoreCWD()
+
+		handler := &APIHandler{agentService: &AgentService{}}
+		cfg := agentconfig.Config{}
+		agentconfig.ApplyDefaults(&cfg)
+		postAgentConfig(t, handler, cfg) // no file yet
+		postAgentConfig(t, handler, cfg) // a readable file
+
+		if _, err := os.Stat(getConfigPath() + ".bak"); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("stat backup error = %v, want it not to exist", err)
+		}
+	})
+
+	t.Run("save replaces the file instead of rewriting it in place", func(t *testing.T) {
+		restoreCWD := chdirTemp(t)
+		defer restoreCWD()
+
+		handler := &APIHandler{agentService: &AgentService{}}
+		cfg := agentconfig.Config{}
+		agentconfig.ApplyDefaults(&cfg)
+		postAgentConfig(t, handler, cfg)
+		before := readAgentConfigFile(t)
+
+		// A second name for the old file keeps showing what was there: an
+		// in-place rewrite would change it, a replacement does not.
+		link := filepath.Join(filepath.Dir(getConfigPath()), "old-config-link.yaml")
+		if err := os.Link(getConfigPath(), link); err != nil {
+			t.Skipf("hard links are not available: %v", err)
+		}
+		cfg.LLM.TimeoutSeconds = 240
+		postAgentConfig(t, handler, cfg)
+
+		if readAgentConfigFile(t) == before {
+			t.Fatal("save did not change the configuration")
+		}
+		kept, err := os.ReadFile(link)
+		if err != nil {
+			t.Fatalf("read old file: %v", err)
+		}
+		if string(kept) != before {
+			t.Fatalf("save rewrote the file in place; the old file now reads:\n%s", kept)
+		}
+	})
+
+	t.Run("existing permissions are kept and a new file is private", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("permission bits are not meaningful on Windows")
+		}
+		restoreCWD := chdirTemp(t)
+		defer restoreCWD()
+
+		handler := &APIHandler{agentService: &AgentService{}}
+		cfg := agentconfig.Config{}
+		agentconfig.ApplyDefaults(&cfg)
+		postAgentConfig(t, handler, cfg)
+		assertFileMode(t, getConfigPath(), 0o600)
+
+		if err := os.Chmod(getConfigPath(), 0o640); err != nil {
+			t.Fatalf("chmod config: %v", err)
+		}
+		cfg.LLM.TimeoutSeconds = 240
+		postAgentConfig(t, handler, cfg)
+		assertFileMode(t, getConfigPath(), 0o640)
+	})
+
+	t.Run("a symlinked file stays a symlink", func(t *testing.T) {
+		restoreCWD := chdirTemp(t)
+		defer restoreCWD()
+
+		handler := &APIHandler{agentService: &AgentService{}}
+		cfg := agentconfig.Config{}
+		agentconfig.ApplyDefaults(&cfg)
+		postAgentConfig(t, handler, cfg)
+		target := filepath.Join(t.TempDir(), "real-config.yaml")
+		if err := os.Rename(getConfigPath(), target); err != nil {
+			t.Fatalf("move config: %v", err)
+		}
+		if err := os.Symlink(target, getConfigPath()); err != nil {
+			t.Skipf("symlinks are not available: %v", err)
+		}
+
+		cfg.LLM.TimeoutSeconds = 240
+		postAgentConfig(t, handler, cfg)
+
+		if info, err := os.Lstat(getConfigPath()); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("save replaced the symlink (err %v)", err)
+		}
+		saved, err := agentconfig.LoadConfig(target)
+		if err != nil {
+			t.Fatalf("load target: %v", err)
+		}
+		if saved.LLM.TimeoutSeconds != 240 {
+			t.Fatalf("target timeout = %d, want the saved value", saved.LLM.TimeoutSeconds)
+		}
+	})
+}
+
+func TestGetConfigWarnsWhenExistingFileCannotBeLoaded(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	service := &AgentService{}
+	getters := map[string]func() (*agentconfig.Config, error){
+		"GetConfig":    service.GetConfig,
+		"GetConfigRaw": service.GetConfigRaw,
+	}
+	logs := captureLog(t)
+
+	// A missing file is the normal first-run state and stays quiet.
+	for name, get := range getters {
+		if _, err := get(); err != nil {
+			t.Fatalf("%s() without a file error = %v", name, err)
+		}
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("a missing config was logged: %s", logs.String())
+	}
+
+	// An existing file that fails to load is replaced by defaults, which the
+	// operator needs to be told about.
+	writeAgentConfigFile(t, "llm:\n  timeout_seconds: 99999\n")
+	for name, get := range getters {
+		logs.Reset()
+		cfg, err := get()
+		if err != nil {
+			t.Fatalf("%s() with an unusable file error = %v", name, err)
+		}
+		if cfg.LLM.TimeoutSeconds != agentconfig.DefaultLLMTimeoutSeconds {
+			t.Fatalf("%s() did not fall back to the defaults: %+v", name, cfg.LLM)
+		}
+		for _, want := range []string{`"level":"warn"`, "agent_config.yaml", "timeout_seconds"} {
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("%s() log lacks %q: %s", name, want, logs.String())
+			}
+		}
+	}
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs := &bytes.Buffer{}
+	previous := log.Logger
+	log.Logger = zerolog.New(logs)
+	t.Cleanup(func() { log.Logger = previous })
+	return logs
+}
+
+func assertFileMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("%s mode = %v, want %v", path, got, want)
 	}
 }
 
