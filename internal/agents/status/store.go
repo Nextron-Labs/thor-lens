@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -34,10 +35,24 @@ type StatusStore struct {
 	db *sql.DB
 }
 
+// sqliteDSN returns the go-sqlite3 DSN that opens the database file dbPath with
+// the given connection parameters. go-sqlite3 splits the DSN at the first '?',
+// so a '?' inside the path (a case folder named "q?a") would cut the file name
+// short and open a different, shared file. Only such paths are passed as a
+// file: URI with an escaped path; every other path keeps the plain form.
+// This is a copy of sqliteDSN in internal/storage/annotations.go; sharing it
+// would make this package depend on the DuckDB-backed storage package.
+func sqliteDSN(dbPath, params string) string {
+	if !strings.Contains(dbPath, "?") {
+		return dbPath + "?" + params
+	}
+	return "file:" + (&url.URL{Path: filepath.ToSlash(dbPath)}).EscapedPath() + "?" + params
+}
+
 // NewStatusStore creates a new status store
 func NewStatusStore(caseDir string) (*StatusStore, error) {
 	dbPath := filepath.Join(caseDir, "agent_status.sqlite")
-	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", sqliteDSN(dbPath, "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open status database: %w", err)
 	}

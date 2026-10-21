@@ -2,7 +2,10 @@ package storage
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +94,69 @@ func TestGetEventAnnotationsFullBatchIncludesActiveCommentProvenance(t *testing.
 	}
 	if humanComment == nil || humanComment.Provenance != nil {
 		t.Fatalf("human comment inherited agent provenance: %#v", humanComment)
+	}
+}
+
+// The comment readers resolve the active provenance of every comment with a
+// correlated subquery. Without an index on the annotation row id each lookup
+// scans the whole provenance table (about 1 s for a 200-event page at 80k
+// provenance rows), so the plan is pinned here. The statements mirror
+// GetComments and GetEventAnnotationsFullBatch; keep them in sync.
+func TestCommentProvenanceLookupsUseRowIndex(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const commentsWithProvenance = `
+		SELECT c.id, c.event_id, c.comment, c.category, c.created_at,
+		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
+		FROM comments c
+		LEFT JOIN annotation_provenance p ON p.id = (
+			SELECT latest.id
+			FROM annotation_provenance latest
+			WHERE latest.annotation_type = 'comment'
+			  AND latest.annotation_row_id = c.id
+			  AND latest.reverted_at IS NULL
+			ORDER BY latest.id DESC
+			LIMIT 1
+		)
+		WHERE `
+	tests := []struct {
+		name  string
+		where string
+		args  []any
+	}{
+		{"GetComments", "c.event_id = ? ORDER BY c.created_at, c.id", []any{"event-1"}},
+		{"GetEventAnnotationsFullBatch", "c.event_id IN (?, ?) ORDER BY c.created_at, c.id", []any{"event-1", "event-2"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rows, err := store.db.Query("EXPLAIN QUERY PLAN "+commentsWithProvenance+test.where, test.args...)
+			if err != nil {
+				t.Fatalf("EXPLAIN QUERY PLAN error = %v", err)
+			}
+			defer rows.Close()
+			var details, lookups []string
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatalf("scan plan row: %v", err)
+				}
+				details = append(details, detail)
+				if strings.Contains(detail, "latest") {
+					lookups = append(lookups, detail)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read plan: %v", err)
+			}
+			if len(lookups) != 1 || !strings.Contains(lookups[0], "idx_annotation_provenance_row") {
+				t.Fatalf("provenance lookup plan = %q, want one search on idx_annotation_provenance_row (full plan %q)", lookups, details)
+			}
+		})
 	}
 }
 
@@ -351,6 +417,412 @@ func TestAnnotationCategoryMigrationPreservesLegacyData(t *testing.T) {
 	}
 	if len(agentAnnotations.BookmarkCategories) != 1 || agentAnnotations.BookmarkCategories[0] != AnnotationCategoryAgent {
 		t.Fatalf("migrated agent bookmark categories = %#v", agentAnnotations.BookmarkCategories)
+	}
+}
+
+// reopenAnnotationsStore closes store and opens the same case folder again, as
+// a server restart or a case re-activation does.
+func reopenAnnotationsStore(t *testing.T, store *AnnotationsStore, dir string) *AnnotationsStore {
+	t.Helper()
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	reopened, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("reopen annotations store: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	return reopened
+}
+
+func TestReopenKeepsHumanBookmarkNearAgentAnnotations(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	provenance := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
+	if err := store.AddTagWithProvenance("event-1", "suspicious", provenance); err != nil {
+		t.Fatalf("AddTagWithProvenance() error = %v", err)
+	}
+	if err := store.AddCommentWithProvenance("event-1", "[AI agent] Looks malicious.", provenance); err != nil {
+		t.Fatalf("AddCommentWithProvenance() error = %v", err)
+	}
+	// The analyst reacts to the live AI annotations within seconds.
+	if err := store.SetBookmark("event-1", "analyst bookmark"); err != nil {
+		t.Fatalf("SetBookmark() error = %v", err)
+	}
+
+	store = reopenAnnotationsStore(t, store, dir)
+	bookmarks, err := store.GetBookmarks("event-1")
+	if err != nil {
+		t.Fatalf("GetBookmarks() error = %v", err)
+	}
+	if len(bookmarks) != 1 || bookmarks[0].Category != AnnotationCategoryHuman || bookmarks[0].Label != "analyst bookmark" {
+		t.Fatalf("bookmarks after reopen = %#v, want the analyst bookmark to stay human", bookmarks)
+	}
+}
+
+func TestReopenKeepsHumanCommentWithAgentPrefix(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const (
+		pasted = "[AI agent] summary pasted from the report"
+		agent  = "[AI agent] written by an agent"
+	)
+	if err := store.AddComment("event-1", pasted); err != nil {
+		t.Fatalf("AddComment() error = %v", err)
+	}
+	if err := store.AddCommentWithCategory("event-1", agent, AnnotationCategoryAgent); err != nil {
+		t.Fatalf("AddCommentWithCategory() error = %v", err)
+	}
+
+	store = reopenAnnotationsStore(t, store, dir)
+	comments, err := store.GetComments("event-1")
+	if err != nil {
+		t.Fatalf("GetComments() error = %v", err)
+	}
+	categories := make(map[string]string, len(comments))
+	for _, comment := range comments {
+		categories[comment.Comment] = comment.Category
+	}
+	if len(categories) != 2 || categories[pasted] != AnnotationCategoryHuman || categories[agent] != AnnotationCategoryAgent {
+		t.Fatalf("comment categories after reopen = %#v, want pasted=human and agent=agent", categories)
+	}
+}
+
+// dumpAnnotationDatabase renders every table row and every schema object of the
+// store's database as text so two openings can be compared exactly.
+func dumpAnnotationDatabase(t *testing.T, store *AnnotationsStore) map[string][]string {
+	t.Helper()
+	queryLines := func(query string) []string {
+		rows, err := store.db.Query(query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		defer rows.Close()
+		columns, err := rows.Columns()
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		var lines []string
+		for rows.Next() {
+			values := make([]any, len(columns))
+			targets := make([]any, len(columns))
+			for i := range values {
+				targets[i] = &values[i]
+			}
+			if err := rows.Scan(targets...); err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			lines = append(lines, fmt.Sprintf("%#v", values))
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return lines
+	}
+
+	var tables []string
+	nameRows, err := store.db.Query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+	if err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	for nameRows.Next() {
+		var name string
+		if err := nameRows.Scan(&name); err != nil {
+			nameRows.Close()
+			t.Fatalf("scan table name: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := nameRows.Close(); err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+
+	dump := map[string][]string{
+		"sqlite_master": queryLines("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"),
+	}
+	for _, table := range tables {
+		dump[table] = queryLines("SELECT * FROM " + table + " ORDER BY rowid")
+	}
+	return dump
+}
+
+func TestReopenLeavesCurrentSchemaDatabaseUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	run := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
+	must := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s error = %v", what, err)
+		}
+	}
+	// Human and agent annotations of every kind, including identical tag text
+	// from both origins and the situations that look like legacy rows: an
+	// analyst bookmark made right after agent annotations and a human comment
+	// that starts with the agent prefix.
+	must("AddTag(human)", store.AddTag("event-1", "reviewed", AnnotationCategoryHuman))
+	must("AddTag(same text, human)", store.AddTag("event-1", "suspicious", AnnotationCategoryHuman))
+	must("AddTagWithProvenance", store.AddTagWithProvenance("event-1", "suspicious", run))
+	must("AddCommentWithProvenance", store.AddCommentWithProvenance("event-1", "[AI agent] Looks malicious.", run))
+	must("SetBookmark(human)", store.SetBookmark("event-1", "analyst bookmark"))
+	must("AddComment(prefix)", store.AddComment("event-2", "[AI agent] summary pasted from the report"))
+	must("SetBookmarkWithProvenance", store.SetBookmarkWithProvenance("event-2", "agent bookmark", run))
+	must("ApplyAgentAnnotationBundle", store.ApplyAgentAnnotationBundle(
+		"child-event", []string{"anydesk"}, "[AI agent] Installed by a webshell.", true, "child bookmark",
+		validScoreShadowBundleProvenance("child-event", "seed-event", "parent-event"),
+	))
+	selectionID, err := store.CreateSelection("case set")
+	must("CreateSelection", err)
+	must("AddToSelection", store.AddToSelection(selectionID, "event-1"))
+	_, err = store.AddExclusionFilter("noise", "entity")
+	must("AddExclusionFilter", err)
+	_, err = store.DismissCaseEvent("event-3", CaseDispositionReasonFalsePositive, "reviewed")
+	must("DismissCaseEvent", err)
+	_, err = store.UpsertAIAssessment(validAIAssessment("event-1", "run-1", "scenario-1", time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)))
+	must("UpsertAIAssessment", err)
+
+	want := dumpAnnotationDatabase(t, store)
+	for _, table := range []string{"tags", "comments", "bookmarks", "annotation_provenance", "selection_events", "exclusion_filters", "case_dispositions", "ai_assessments"} {
+		if len(want[table]) == 0 {
+			t.Fatalf("fixture left table %s empty; the comparison would prove nothing", table)
+		}
+	}
+	for opening := 1; opening <= 2; opening++ {
+		store = reopenAnnotationsStore(t, store, dir)
+		got := dumpAnnotationDatabase(t, store)
+		if len(got) != len(want) {
+			t.Fatalf("reopen %d: tables = %d, want %d", opening, len(got), len(want))
+		}
+		for table, wantRows := range want {
+			if gotRows := got[table]; strings.Join(gotRows, "\n") != strings.Join(wantRows, "\n") {
+				t.Fatalf("reopen %d changed table %s:\n got  %s\n want %s",
+					opening, table, strings.Join(gotRows, "\n      "), strings.Join(wantRows, "\n      "))
+			}
+		}
+	}
+}
+
+func TestLegacyCategoryBackfillRunsOnlyWhenUpgrading(t *testing.T) {
+	const legacyRows = `
+		INSERT INTO comments (event_id, comment) VALUES ('legacy-event', 'analyst note');
+		INSERT INTO comments (event_id, comment) VALUES ('agent-event', '[AI agent] automated note');
+	`
+	tests := []struct {
+		name   string
+		schema string
+	}{
+		{
+			name: "no category columns",
+			schema: `
+				CREATE TABLE tags (event_id TEXT NOT NULL, tag TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (event_id, tag));
+				CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, comment TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+				CREATE TABLE bookmarks (event_id TEXT PRIMARY KEY, label TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+			`,
+		},
+		{
+			name: "only tags categorized",
+			schema: `
+				CREATE TABLE tags (event_id TEXT NOT NULL, tag TEXT NOT NULL, category TEXT DEFAULT 'human', created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (event_id, tag));
+				CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, comment TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+				CREATE TABLE bookmarks (event_id TEXT PRIMARY KEY, label TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+			`,
+		},
+		{
+			// The ALTER statements run one table at a time, so a crash can leave
+			// bookmarks as the only table without the column.
+			name: "upgrade interrupted before bookmarks",
+			schema: `
+				CREATE TABLE tags (event_id TEXT NOT NULL, tag TEXT NOT NULL, category TEXT DEFAULT 'human', created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (event_id, tag));
+				CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, comment TEXT NOT NULL, category TEXT DEFAULT 'human', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+				CREATE TABLE bookmarks (event_id TEXT PRIMARY KEY, label TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+			`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			legacy, err := sql.Open("sqlite3", filepath.Join(dir, "annotations.sqlite"))
+			if err != nil {
+				t.Fatalf("open legacy database: %v", err)
+			}
+			if _, err := legacy.Exec(test.schema + legacyRows); err != nil {
+				legacy.Close()
+				t.Fatalf("create legacy database: %v", err)
+			}
+			if err := legacy.Close(); err != nil {
+				t.Fatalf("close legacy database: %v", err)
+			}
+
+			categoryOf := func(store *AnnotationsStore, eventID string) string {
+				t.Helper()
+				comments, err := store.GetComments(eventID)
+				if err != nil || len(comments) != 1 {
+					t.Fatalf("GetComments(%s) = %#v, err = %v", eventID, comments, err)
+				}
+				return comments[0].Category
+			}
+			store, err := NewAnnotationsStore(dir)
+			if err != nil {
+				t.Fatalf("upgrade legacy database: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			if got := categoryOf(store, "agent-event"); got != AnnotationCategoryAgent {
+				t.Fatalf("legacy agent comment category after upgrade = %s, want the backfill to recover it", got)
+			}
+			if got := categoryOf(store, "legacy-event"); got != AnnotationCategoryHuman {
+				t.Fatalf("legacy analyst comment category after upgrade = %s", got)
+			}
+
+			// Once upgraded, the database is current: the backfill must not run
+			// again and relabel analyst annotations.
+			if err := store.AddComment("pasted-event", "[AI agent] pasted by an analyst"); err != nil {
+				t.Fatalf("AddComment() error = %v", err)
+			}
+			store = reopenAnnotationsStore(t, store, dir)
+			if got := categoryOf(store, "pasted-event"); got != AnnotationCategoryHuman {
+				t.Fatalf("analyst comment category after reopen = %s, want human", got)
+			}
+			if got := categoryOf(store, "agent-event"); got != AnnotationCategoryAgent {
+				t.Fatalf("legacy agent comment category after reopen = %s", got)
+			}
+		})
+	}
+}
+
+func TestSQLiteDSNKeepsPlainPathsUnlessTheyContainQuestionMark(t *testing.T) {
+	const params = "_journal_mode=WAL&_busy_timeout=5000"
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"plain path", "/cases/a b/annotations.sqlite", "/cases/a b/annotations.sqlite?" + params},
+		{"windows path", `C:\Cases\50%off #1\annotations.sqlite`, `C:\Cases\50%off #1\annotations.sqlite?` + params},
+		{"question mark", "/cases/what?/annotations.sqlite", "file:/cases/what%3F/annotations.sqlite?" + params},
+		{"question mark and other URI characters", "/cases/q?a=b #1/annotations.sqlite", "file:/cases/q%3Fa=b%20%231/annotations.sqlite?" + params},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sqliteDSN(test.path, params); got != test.want {
+				t.Fatalf("sqliteDSN(%q) = %q, want %q", test.path, got, test.want)
+			}
+		})
+	}
+}
+
+// go-sqlite3 splits its DSN at the first '?', so a '?' inside the case folder
+// path used to open a different file next to the case folder.
+func TestAnnotationsStoreOpensCaseFolderWithQuestionMark(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("'?' is not a valid character in Windows file names")
+	}
+	// Each name also carries a character that is special in URIs, because paths
+	// containing '?' are opened as escaped file: URIs.
+	for _, name := range []string{"what?", "?lead", "a??b", "q?a=b", "a#b?c", "50%off?", "x&y=z?", "sp ace?", "quo'te?", "ünï?"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			caseDir := filepath.Join(root, name)
+			if err := os.MkdirAll(caseDir, 0o755); err != nil {
+				t.Fatalf("create case folder: %v", err)
+			}
+			store, err := NewAnnotationsStore(caseDir)
+			if err != nil {
+				t.Fatalf("NewAnnotationsStore() error = %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			if err := store.AddComment("event-1", "note"); err != nil {
+				t.Fatalf("AddComment() error = %v", err)
+			}
+
+			if _, err := os.Stat(filepath.Join(caseDir, "annotations.sqlite")); err != nil {
+				t.Fatalf("annotations.sqlite was not created inside the case folder: %v", err)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatalf("read cases root: %v", err)
+			}
+			if len(entries) != 1 || entries[0].Name() != name {
+				names := make([]string, len(entries))
+				for i, entry := range entries {
+					names[i] = entry.Name()
+				}
+				t.Fatalf("entries next to the case folder = %q, want only %q", names, name)
+			}
+
+			var journalMode string
+			if err := store.db.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil || journalMode != "wal" {
+				t.Fatalf("journal_mode = %q, err = %v; connection parameters were not applied", journalMode, err)
+			}
+			var foreignKeys int
+			if err := store.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+				t.Fatalf("foreign_keys = %d, err = %v; connection parameters were not applied", foreignKeys, err)
+			}
+		})
+	}
+}
+
+func TestAnnotationsStoresForQuestionMarkCaseFoldersDoNotShareState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("'?' is not a valid character in Windows file names")
+	}
+	root := t.TempDir()
+	open := func(name string) *AnnotationsStore {
+		t.Helper()
+		caseDir := filepath.Join(root, name)
+		if err := os.MkdirAll(caseDir, 0o755); err != nil {
+			t.Fatalf("create case folder: %v", err)
+		}
+		store, err := NewAnnotationsStore(caseDir)
+		if err != nil {
+			t.Fatalf("NewAnnotationsStore(%s) error = %v", name, err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+	commentsOf := func(store *AnnotationsStore) []string {
+		t.Helper()
+		comments, err := store.GetComments("event-1")
+		if err != nil {
+			t.Fatalf("GetComments() error = %v", err)
+		}
+		texts := make([]string, len(comments))
+		for i, comment := range comments {
+			texts[i] = comment.Comment
+		}
+		return texts
+	}
+
+	first := open("q?a")
+	if err := first.AddComment("event-1", "first case note"); err != nil {
+		t.Fatalf("AddComment(first) error = %v", err)
+	}
+	second := open("q?b")
+	if got := commentsOf(second); len(got) != 0 {
+		t.Fatalf("second case sees the first case's comments: %q", got)
+	}
+	if err := second.AddComment("event-1", "second case note"); err != nil {
+		t.Fatalf("AddComment(second) error = %v", err)
+	}
+	if got := commentsOf(first); len(got) != 1 || got[0] != "first case note" {
+		t.Fatalf("first case comments = %q, want only its own note", got)
+	}
+	if got := commentsOf(second); len(got) != 1 || got[0] != "second case note" {
+		t.Fatalf("second case comments = %q, want only its own note", got)
 	}
 }
 
