@@ -1,7 +1,10 @@
 package evaluation
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -37,6 +40,9 @@ type AllowedRelatedObject struct {
 	Label    string `yaml:"label"`
 }
 
+// Target is an object the agent is expected to annotate and to link to one of
+// its acceptable seeds. ExpectedScore is accepted so existing ground-truth
+// files keep loading under strict decoding, but Evaluate does not read it.
 type Target struct {
 	ObjectID                string   `yaml:"object_id"`
 	Group                   string   `yaml:"group"`
@@ -46,7 +52,13 @@ type Target struct {
 	AcceptableSeedObjectIDs []string `yaml:"acceptable_seed_object_ids"`
 }
 
+// EvaluationSpec holds the success criteria. EventHitRequires,
+// CollapseDuplicateTimeKinds and ReportGroupsSeparately are accepted so
+// existing ground-truth files keep loading under strict decoding, but Evaluate
+// does not read them: a candidate hit always needs a tag and a comment, rows
+// are always collapsed by object ID, and groups are always reported separately.
 type EvaluationSpec struct {
+	EventHitRequires           []string        `yaml:"event_hit_requires"`
 	CollapseDuplicateTimeKinds bool            `yaml:"collapse_duplicate_time_kinds_by_object_id"`
 	ReportGroupsSeparately     bool            `yaml:"report_groups_separately"`
 	SuccessCriteria            SuccessCriteria `yaml:"success_criteria"`
@@ -65,7 +77,12 @@ func LoadGroundTruth(path string) (*GroundTruth, error) {
 		return nil, fmt.Errorf("read ground truth: %w", err)
 	}
 	var truth GroundTruth
-	if err := yaml.Unmarshal(data, &truth); err != nil {
+	// Decode strictly: a misspelled success criterion would otherwise load as
+	// zero, and a run without annotations would pass --require-success.
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	// An empty file is io.EOF here; like yaml.Unmarshal before, leave it to Validate.
+	if err := decoder.Decode(&truth); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse ground truth: %w", err)
 	}
 	if err := truth.Validate(); err != nil {
@@ -188,6 +205,10 @@ type GroupResult struct {
 	Recall        float64 `json:"recall"`
 }
 
+// Report is the result of Evaluate. MissedObjectIDs lists targets without both
+// a tag and a comment. UnlinkedObjectIDs lists candidate hits whose comments do
+// not satisfy the target's seed and relation check; they are why linked recall
+// can fall short of candidate recall.
 type Report struct {
 	Targets              int                    `json:"targets"`
 	CandidateHits        int                    `json:"candidate_hits"`
@@ -197,6 +218,7 @@ type Report struct {
 	UnrelatedAnnotations int                    `json:"unrelated_annotations"`
 	Groups               map[string]GroupResult `json:"groups"`
 	MissedObjectIDs      []string               `json:"missed_object_ids"`
+	UnlinkedObjectIDs    []string               `json:"unlinked_object_ids"`
 	GroupsWithLinkedHits int                    `json:"groups_with_linked_hits"`
 	Passed               bool                   `json:"passed"`
 	FailureReasons       []string               `json:"failure_reasons,omitempty"`
@@ -223,7 +245,13 @@ func Evaluate(truth *GroundTruth, observations []Observation) (Report, error) {
 		byObject[observation.ObjectID] = merged
 	}
 
-	report := Report{Targets: len(truth.Targets), Groups: make(map[string]GroupResult)}
+	// The ID lists start empty, not nil, so that the JSON report has [] not null.
+	report := Report{
+		Targets:           len(truth.Targets),
+		Groups:            make(map[string]GroupResult),
+		MissedObjectIDs:   []string{},
+		UnlinkedObjectIDs: []string{},
+	}
 	targetIDs := make(map[string]struct{}, len(truth.Targets))
 	seedIDs := make(map[string]struct{}, len(truth.SeedObjects))
 	allowedRelatedIDs := make(map[string]struct{}, len(truth.AllowedRelatedObjects))
@@ -249,6 +277,8 @@ func Evaluate(truth *GroundTruth, observations []Observation) (Report, error) {
 		if linked {
 			report.LinkedHits++
 			group.LinkedHits++
+		} else if candidate {
+			report.UnlinkedObjectIDs = append(report.UnlinkedObjectIDs, target.ObjectID)
 		}
 		report.Groups[target.Group] = group
 	}
@@ -307,6 +337,7 @@ func Evaluate(truth *GroundTruth, observations []Observation) (Report, error) {
 	}
 	report.Passed = len(report.FailureReasons) == 0
 	sort.Strings(report.MissedObjectIDs)
+	sort.Strings(report.UnlinkedObjectIDs)
 	return report, nil
 }
 

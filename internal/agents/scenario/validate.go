@@ -30,7 +30,8 @@ func ValidateScenarioFile(path string) error {
 
 // ValidateScenarioDir validates all scenario files in a directory recursively
 // Searches subdirectories like built-in/ and custom/
-// Skips directories that start with "." or "test-" (for test fixtures)
+// Skips sub-directories that start with "." or "test-" (for test fixtures);
+// dir itself is always scanned, whatever it is called ("." included)
 // Returns empty list (not error) if directory doesn't exist
 func ValidateScenarioDir(dir string) ([]string, []error) {
 	var allValidFiles []string
@@ -48,10 +49,11 @@ func ValidateScenarioDir(dir string) ([]string, []error) {
 			return nil
 		}
 
-		// Skip directories that start with "." or "test-" (for test fixtures)
+		// Skip sub-directories that start with "." or "test-" (for test
+		// fixtures), but never the walk root: its name is the caller's choice
 		if info.IsDir() {
 			name := info.Name()
-			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "test-") {
+			if path != dir && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "test-")) {
 				return filepath.SkipDir
 			}
 			return nil

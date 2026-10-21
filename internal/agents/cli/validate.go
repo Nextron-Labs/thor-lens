@@ -50,6 +50,13 @@ func runValidate(cmd *cobra.Command, args []string) error {
 			}
 		}
 
+		// An empty or missing directory must not pass: CI would otherwise not
+		// notice a renamed or emptied scenario directory.
+		if len(validFiles) == 0 && len(errors) == 0 {
+			fmt.Fprintf(os.Stderr, "no scenario files found in %s\n", validateScenarioDir)
+			os.Exit(2)
+		}
+
 		if len(validFiles) > 0 {
 			fmt.Printf("\n✅ Valid scenarios (%d):\n", len(validFiles))
 			for _, file := range validFiles {
