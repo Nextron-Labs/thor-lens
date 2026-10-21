@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/apache/arrow/go/v15 v15.0.2
-	github.com/klauspost/compress v1.17.11
+	github.com/klauspost/compress v1.18.7
 	github.com/marcboeker/go-duckdb v1.8.3
 	github.com/mark3labs/mcp-go v0.43.2
 	github.com/mattn/go-sqlite3 v1.14.24
