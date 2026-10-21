@@ -1545,6 +1545,10 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 			}
 			result[eventID].Tags = append(result[eventID].Tags, tag)
 		}
+		if err := tagRows.Err(); err != nil {
+			tagRows.Close()
+			return nil, err
+		}
 		if err := tagRows.Close(); err != nil {
 			return nil, err
 		}
@@ -1563,6 +1567,10 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 			result[eventID].Bookmarked = true
 			result[eventID].BookmarkCategories = append(result[eventID].BookmarkCategories, category)
 		}
+		if err := bookmarkRows.Err(); err != nil {
+			bookmarkRows.Close()
+			return nil, err
+		}
 		if err := bookmarkRows.Close(); err != nil {
 			return nil, err
 		}
@@ -1579,6 +1587,10 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 				return nil, err
 			}
 			result[eventID].CommentCount = count
+		}
+		if err := commentRows.Err(); err != nil {
+			commentRows.Close()
+			return nil, err
 		}
 		if err := commentRows.Close(); err != nil {
 			return nil, err
@@ -1637,6 +1649,10 @@ func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[
 				bookmark,
 			)
 		}
+		if err := bookmarkRows.Err(); err != nil {
+			bookmarkRows.Close()
+			return nil, err
+		}
 		if err := bookmarkRows.Close(); err != nil {
 			return nil, err
 		}
@@ -1688,6 +1704,10 @@ func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[
 				result[comment.EventID].Comments,
 				comment,
 			)
+		}
+		if err := commentRows.Err(); err != nil {
+			commentRows.Close()
+			return nil, err
 		}
 		if err := commentRows.Close(); err != nil {
 			return nil, err
@@ -1949,6 +1969,10 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		}
 		tagKeys = append(tagKeys, key)
 	}
+	if err := tagRows.Err(); err != nil {
+		tagRows.Close()
+		return result, err
+	}
 	if err := tagRows.Close(); err != nil {
 		return result, err
 	}
@@ -2016,6 +2040,10 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		}
 		commentIDs = append(commentIDs, commentID)
 	}
+	if err := commentRows.Err(); err != nil {
+		commentRows.Close()
+		return result, err
+	}
 	if err := commentRows.Close(); err != nil {
 		return result, err
 	}
@@ -2050,6 +2078,10 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 			return result, err
 		}
 		bookmarkKeys = append(bookmarkKeys, key)
+	}
+	if err := bookmarkRows.Err(); err != nil {
+		bookmarkRows.Close()
+		return result, err
 	}
 	if err := bookmarkRows.Close(); err != nil {
 		return result, err
