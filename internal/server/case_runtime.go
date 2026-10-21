@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/NextronSystems/thor-lens/internal/filelock"
 	"github.com/NextronSystems/thor-lens/internal/mcp"
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -28,6 +29,9 @@ type caseRuntime struct {
 	mcpSSE       http.Handler
 	mcpHandler   *mcp.Handler
 	activationID string
+	// lock keeps other THOR Lens processes out of the case. Close releases it
+	// after the stores are closed. Runtimes built without activateCase have none.
+	lock *filelock.Lock
 
 	lifecycleMu       sync.Mutex
 	lifecycleCtx      context.Context
@@ -228,6 +232,9 @@ func (r *caseRuntime) Close() {
 			if err := r.query.Close(); err != nil {
 				log.Warn().Err(err).Msg("Failed to close query engine")
 			}
+		}
+		if err := r.lock.Close(); err != nil {
+			log.Warn().Err(err).Msg("Failed to release case lock")
 		}
 	})
 }

@@ -656,6 +656,11 @@ func (h *caseHost) handleActivateCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.activateCase(caseDir); err != nil {
+		var openElsewhere *caseOpenElsewhereError
+		if errors.As(err, &openElsewhere) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
