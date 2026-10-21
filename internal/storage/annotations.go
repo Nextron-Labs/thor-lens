@@ -2361,16 +2361,32 @@ func (s *AnnotationsStore) GetExclusionFilters() ([]ExclusionFilter, error) {
 	return filters, rows.Err()
 }
 
-// AddExclusionFilter adds a new exclusion filter pattern
+// AddExclusionFilter adds a new exclusion filter pattern and returns its ID. A
+// pattern that is already saved is left unchanged and its existing ID returned.
 func (s *AnnotationsStore) AddExclusionFilter(pattern, filterType string) (int64, error) {
-	result, err := s.db.Exec(
-		"INSERT OR IGNORE INTO exclusion_filters (pattern, filter_type) VALUES (?, ?)",
-		pattern, filterType,
-	)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	return result.LastInsertId()
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		"INSERT OR IGNORE INTO exclusion_filters (pattern, filter_type) VALUES (?, ?)",
+		pattern, filterType,
+	); err != nil {
+		return 0, err
+	}
+	// An ignored insert reports the connection's previous insert as its row ID,
+	// so look the saved filter up by its unique pattern instead.
+	var id int64
+	if err := tx.QueryRow(
+		"SELECT id FROM exclusion_filters WHERE pattern = ?", pattern,
+	).Scan(&id); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // RemoveExclusionFilter removes an exclusion filter by ID
