@@ -149,7 +149,10 @@ func (pt *PatternTracker) extractRuleSignature(event Event) string {
 					return strings.TrimSpace(rule[:idx])
 				}
 			}
-			return strings.Fields(rule)[0]
+			// A bare "Rule:" title has no name; fall through to the other signatures.
+			if fields := strings.Fields(rule); len(fields) > 0 {
+				return fields[0]
+			}
 		}
 	}
 
