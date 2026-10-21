@@ -309,7 +309,9 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	// Set control state
 	e.setControlState(StateRunning)
 	defer func() {
-		if e.getControlState() == StateRunning {
+		// A context that ends while the engine is paused leaves it paused.
+		switch e.getControlState() {
+		case StateRunning, StatePaused:
 			e.setControlState(StateComplete)
 		}
 	}()

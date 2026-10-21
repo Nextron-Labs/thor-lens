@@ -247,6 +247,35 @@ func TestSecondStopAfterRunStartDoesNotPanic(t *testing.T) {
 	}
 }
 
+func TestRunLeavesTerminalControlStateWhenCancelledWhilePaused(t *testing.T) {
+	e, sc := newOfflineRunEngine()
+	// Pausing from the progress callback parks the engine at the control point
+	// right after it popped its first todo.
+	e.onProgress = func(TodoProgress) { _ = e.Pause() }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- e.Run(ctx, sc, "run-cancelled-while-paused") }()
+	awaitParkedAtControlPoint(t, e)
+	cancel()
+
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelling the context did not end the paused run")
+	}
+	if got := e.GetControlState(); got != StateComplete {
+		t.Fatalf("control state after cancelling a paused run = %s, want %s", got, StateComplete)
+	}
+	if !e.HasIncompleteWork() {
+		t.Fatal("the todo that was pending when the run was cancelled was not preserved")
+	}
+}
+
 func TestStopBeforeRunEndsTheRunAsStopped(t *testing.T) {
 	e, sc := newOfflineRunEngine()
 	e.control.state = StateIdle
