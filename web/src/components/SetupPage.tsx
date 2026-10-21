@@ -447,6 +447,7 @@ export function SetupPage({
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
   const readyTransitionReportedRef = useRef(false);
+  const jobStatusRef = useRef(initialImport?.status);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
   const [files, setFiles] = useState<File[]>([]);
@@ -511,6 +512,10 @@ export function SetupPage({
   }, [onReady]);
 
   useEffect(() => {
+    jobStatusRef.current = currentJobStatus;
+  }, [currentJobStatus]);
+
+  useEffect(() => {
     pageRef.current?.scrollTo({ top: 0 });
   }, [contentMode]);
 
@@ -540,6 +545,10 @@ export function SetupPage({
         const appState = await refreshLauncherState(controller.signal);
         const activeCaseName = appState.active_case?.name;
         if (appState.mode === 'ready' && activeCaseName) {
+          // A finished import activates its case, so mode is already "ready"
+          // while its summary is on screen. Do not navigate away from an import
+          // this page owns; "Open Timeline" and "Back to import" are its exits.
+          if (jobStatusRef.current) return;
           reportReady(
             activeCaseName,
             appState.mcp?.binding_mode === 'receiver' ? 'operations' : 'timeline',
