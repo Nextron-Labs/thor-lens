@@ -197,10 +197,12 @@ uncompressed file and compressed copies share the same path before the
 compression suffix, THOR Lens keeps the uncompressed path. If only compressed
 copies are present, it keeps the first selected copy and imports that source once.
 
-Input is read as UTF-8. Bytes that are not valid UTF-8 are stored as the Unicode
-replacement character (U+FFFD) in every text column, including `raw_record`, so a
-stray byte cannot make a case unreadable. `source_file` and `source_line` still
-identify the original record.
+Input is read as UTF-8. A file that starts with a UTF-16 byte order mark, such as
+the output of a Windows PowerShell `>` redirect, is rejected; convert it first.
+Other bytes that are not valid UTF-8 are stored as the Unicode replacement
+character (U+FFFD) in every text column, including `raw_record`, so a stray byte
+cannot make a case unreadable. `source_file` and `source_line` still identify the
+original record.
 
 The browser importer also accepts multiple files in one case. Source filenames
 must be unique within that upload; plain, Gzip, and Zstandard copies with the
@@ -825,6 +827,13 @@ the previous interface.
 ### Import rejects a JSON file
 
 THOR Lens expects newline-delimited JSON objects, not a single pretty-printed JSON object or JSON array.
+
+### Import rejects a UTF-16 file
+
+THOR Lens reads UTF-8 only. A file that starts with a UTF-16 byte order mark is
+rejected with `UTF-16 input is not supported; convert to UTF-8`. Windows
+PowerShell writes such files when it redirects output with `>`. Convert the file
+first, for example with `iconv -f UTF-16 -t UTF-8 in.jsonl > out.jsonl`.
 
 ### Import is slow
 
