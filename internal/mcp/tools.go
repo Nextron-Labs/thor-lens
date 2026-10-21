@@ -157,14 +157,6 @@ type EventDetailResponse struct {
 // toEventResponse converts a storage.EventRow to an EventResponse
 // Note: Tags in EventResponse will have full category info, but EventRow.Tags is []string for backward compatibility
 func toEventResponse(row *storage.EventRow) EventResponse {
-	tags := row.TagDetails
-	if len(tags) == 0 && len(row.Tags) > 0 {
-		tags = make([]storage.Tag, len(row.Tags))
-		for i, tagName := range row.Tags {
-			tags[i] = storage.Tag{Name: tagName, Category: storage.AnnotationCategoryHuman}
-		}
-	}
-
 	return EventResponse{
 		EventID:                row.EventID,
 		ObjectID:               row.ObjectID,
@@ -190,42 +182,7 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 		ScanPopulationEligible: row.ScanPopulationEligible,
 		ScanFirstReceivedAt:    row.ScanFirstReceivedAt,
 		ScanLastReceivedAt:     row.ScanLastReceivedAt,
-		Tags:                   tags,
-		Bookmarked:             row.Bookmarked,
-		BookmarkCategories:     row.BookmarkCategories,
-		CommentCount:           row.CommentCount,
-		CaseDisposition:        row.CaseDisposition,
-	}
-}
-
-// toEventResponseWithTags converts a storage.EventRow to an EventResponse with full tag details
-func toEventResponseWithTags(row *storage.EventRow, tags []storage.Tag) EventResponse {
-	return EventResponse{
-		EventID:                row.EventID,
-		ObjectID:               row.ObjectID,
-		Ts:                     row.Ts,
-		TsPrecision:            row.TsPrecision,
-		TimeKind:               row.TimeKind,
-		ObservedAt:             row.ObservedAt,
-		TimeBasis:              row.TimeBasis,
-		ObjectType:             row.ObjectType,
-		Title:                  row.Title,
-		Entity:                 row.Entity,
-		Score:                  row.Score,
-		Hostname:               row.Hostname,
-		Level:                  row.Level,
-		Module:                 row.Module,
-		ScanID:                 row.ScanID,
-		RecordKind:             row.RecordKind,
-		SourceFile:             row.SourceFile,
-		SourceLine:             row.SourceLine,
-		ScanState:              row.ScanState,
-		ScanCompletionEvidence: row.ScanCompletionEvidence,
-		ScanCoverage:           row.ScanCoverage,
-		ScanPopulationEligible: row.ScanPopulationEligible,
-		ScanFirstReceivedAt:    row.ScanFirstReceivedAt,
-		ScanLastReceivedAt:     row.ScanLastReceivedAt,
-		Tags:                   tags,
+		Tags:                   row.TagDetails,
 		Bookmarked:             row.Bookmarked,
 		BookmarkCategories:     row.BookmarkCategories,
 		CommentCount:           row.CommentCount,
@@ -246,7 +203,6 @@ func toEventDetailResponse(row *storage.EventRow) EventDetailResponse {
 }
 
 // enrichWithAnnotations adds annotation data to an event
-
 func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.EventRow) {
 	if snapshot, err := h.querySnapshot(ctx); err == nil {
 		snapshot.scanStates.EnrichEvent(event)
@@ -298,9 +254,4 @@ func (h *Handler) enrichEventDetail(ctx context.Context, event *storage.EventRow
 	}
 	event.CaseDisposition = disposition
 	return nil
-}
-
-// enrichWithTagDetails adds full tag details (with categories) to an event response
-func enrichWithTagDetails(event *EventResponse, annotations *storage.EventAnnotations) {
-	event.Tags = annotations.Tags
 }

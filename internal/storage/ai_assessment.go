@@ -172,14 +172,6 @@ func normalizeAIAssessment(assessment AIAssessment) (AIAssessment, error) {
 	return assessment, nil
 }
 
-// UpsertAIAssessment persists one structured conclusion. Callers that need to
-// decide whether a new analyst-facing narrative is warranted should use
-// UpsertAIAssessmentWithOutcome.
-func (s *AnnotationsStore) UpsertAIAssessment(assessment AIAssessment) (*AIAssessment, error) {
-	stored, _, err := s.UpsertAIAssessmentWithOutcome(assessment)
-	return stored, err
-}
-
 // UpsertAIAssessmentWithOutcome persists one structured conclusion and
 // transactionally compares it with the pre-write effective assessments for
 // the event. Repeated writes for the same event and run update that row and its

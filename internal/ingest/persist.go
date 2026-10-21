@@ -819,8 +819,3 @@ func (r *Receiver) trustedSourcesLocked() ([]Source, error) {
 	}
 	return sources, nil
 }
-
-func copyFilePrefix(destination io.Writer, source io.Reader, length int64) error {
-	_, err := io.CopyN(destination, source, length)
-	return err
-}

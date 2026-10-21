@@ -434,16 +434,9 @@ func getStaticHandler() (http.Handler, error) {
 	return http.FileServer(http.FS(staticContent)), nil
 }
 
-// spaHandler wraps a file server to handle SPA routing.
-// For any path that doesn't exist, it serves index.html.
-type spaFileHandler struct {
-	root http.FileSystem
-}
-
-func spaHandler(root http.FileSystem) http.Handler {
-	return &spaFileHandler{root: root}
-}
-
+// rejectUnknownAPIPaths answers an /api path that reached the static handler
+// with a JSON 404. The mux routes /api/... to the case API, so this only sees
+// paths it cannot route there, such as a percent-encoded slash (/api%2Fx).
 func rejectUnknownAPIPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
@@ -452,26 +445,4 @@ func rejectUnknownAPIPaths(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (h *spaFileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Try to open the requested path
-	path := r.URL.Path
-	if path == "/" {
-		path = "/index.html"
-	}
-
-	f, err := h.root.Open(path)
-	if err != nil {
-		// If not found, serve index.html for SPA routing
-		f, err = h.root.Open("/index.html")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		r.URL.Path = "/index.html"
-	}
-	f.Close()
-
-	http.FileServer(h.root).ServeHTTP(w, r)
 }

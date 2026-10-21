@@ -218,15 +218,6 @@ func (s *AnnotationsStore) migrate() error {
 			FOREIGN KEY (selection_id) REFERENCES selections(id) ON DELETE CASCADE
 		);
 
-		CREATE TABLE IF NOT EXISTS exports (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			selection_id INTEGER,
-			query_params TEXT,
-			format TEXT,
-			output_path TEXT,
-			created_at TEXT DEFAULT CURRENT_TIMESTAMP
-		);
-
 		CREATE TABLE IF NOT EXISTS exclusion_filters (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			pattern TEXT NOT NULL UNIQUE,
@@ -829,24 +820,6 @@ func (s *AnnotationsStore) GetTags(eventID string) ([]Tag, error) {
 	return tags, rows.Err()
 }
 
-// GetTagNames returns just the tag names for an event (backward compatibility)
-func (s *AnnotationsStore) GetTagNames(eventID string) ([]string, error) {
-	tags, err := s.GetTags(eventID)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(tags))
-	seen := make(map[string]struct{}, len(tags))
-	for _, tag := range tags {
-		if _, duplicate := seen[tag.Name]; duplicate {
-			continue
-		}
-		seen[tag.Name] = struct{}{}
-		names = append(names, tag.Name)
-	}
-	return names, nil
-}
-
 // AddTag adds a tag to an event with optional category
 func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
 	if isReservedCaseDispositionTag(tag) {
@@ -1147,21 +1120,6 @@ func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
 		counts[tag] = count
 	}
 	return counts, rows.Err()
-}
-
-// DeleteAllTags removes all tags for all events
-func (s *AnnotationsStore) DeleteAllTags() error {
-	_, err := s.db.Exec(`
-		DELETE FROM tags
-		WHERE tag <> ? COLLATE NOCASE
-		   OR NOT EXISTS (
-			SELECT 1 FROM case_dispositions d
-			WHERE d.event_id = tags.event_id AND d.status = ?
-		   )`,
-		ReservedCaseDispositionTag,
-		CaseDispositionDismissed,
-	)
-	return err
 }
 
 // DeleteAllTagsWithCategory removes all tags owned by one category.
@@ -1503,16 +1461,6 @@ func (s *AnnotationsStore) DeleteBookmarkWithCategory(eventID, category string) 
 	}
 	_, err = s.db.Exec("DELETE FROM bookmarks WHERE event_id = ? AND category = ?", eventID, category)
 	return err
-}
-
-// IsBookmarked checks if an event is bookmarked
-func (s *AnnotationsStore) IsBookmarked(eventID string) (bool, error) {
-	var count int
-	err := s.db.QueryRow(
-		"SELECT COUNT(*) FROM bookmarks WHERE event_id = ?",
-		eventID,
-	).Scan(&count)
-	return count > 0, err
 }
 
 // GetEventAnnotations returns merged annotation data for an event
