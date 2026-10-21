@@ -95,6 +95,14 @@ func NewHandlerWithCaseActivationID(
 		server.WithToolCapabilities(true),
 		server.WithResourceCapabilities(true, false),
 		server.WithInstructions(serverInstructions),
+		// The first registered middleware is the outermost one. Recovery goes
+		// first so a panic anywhere below it, including the lifecycle wrapper
+		// and addTool, becomes a JSON-RPC error after the deferred lease and
+		// request releases have run. The SSE and stdio transports call
+		// HandleMessage on a bare goroutine where an escaped panic would end
+		// the whole service.
+		server.WithRecovery(),
+		server.WithResourceRecovery(),
 		server.WithToolHandlerMiddleware(h.withToolLifecycle),
 		server.WithResourceHandlerMiddleware(h.withResourceLifecycle),
 	)
