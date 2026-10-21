@@ -36,7 +36,6 @@ var (
 	runScenario   string
 	runDryRun     bool
 	runDebug      bool
-	runAllowCloud bool
 	runMaxActions int
 )
 
@@ -46,8 +45,13 @@ func init() {
 	runCmd.Flags().StringVar(&runScenario, "scenario", "", "Path to scenario YAML file (required)")
 	runCmd.Flags().BoolVar(&runDryRun, "dry-run", false, "Run the investigation without applying annotations")
 	runCmd.Flags().BoolVar(&runDebug, "debug", false, "Enable verbose debug output")
-	runCmd.Flags().BoolVar(&runAllowCloud, "allow-cloud", false, "Allow forensic data to be sent to a cloud LLM provider")
 	runCmd.Flags().IntVar(&runMaxActions, "max-actions", 0, "Override max total actions limit (0 = use scenario default)")
+
+	// --allow-cloud used to approve a transfer of evidence to a cloud provider.
+	// Providers no longer need approval: the flag is accepted so existing
+	// scripts keep working, is hidden from help, and has no effect.
+	runCmd.Flags().Bool("allow-cloud", false, "Deprecated and ignored")
+	_ = runCmd.Flags().MarkDeprecated("allow-cloud", "cloud providers no longer require explicit approval; the flag is ignored")
 
 	runCmd.MarkFlagRequired("scenario")
 }
@@ -85,7 +89,6 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	debug("Scenario: %s", runScenario)
 	debug("Config: %s", runConfig)
 	debug("Dry run: %v", runDryRun)
-	debug("Allow cloud: %v", runAllowCloud)
 	debug("Max actions: %d", runMaxActions)
 
 	// Load config
@@ -198,9 +201,6 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		if cfg.Providers.OpenAI.APIKey == "" {
 			return fmt.Errorf("default LLM provider OpenAI has no API key configured")
 		}
-		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
-			return fmt.Errorf("OpenAI requires explicit cloud approval; rerun with --allow-cloud")
-		}
 		llmProvider = llm.ProviderOpenAI
 		llmConfig = llm.ProviderConfig{
 			APIKey:  cfg.Providers.OpenAI.APIKey,
@@ -214,9 +214,6 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		}
 		if cfg.Providers.Anthropic.APIKey == "" {
 			return fmt.Errorf("default LLM provider Anthropic has no API key configured")
-		}
-		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
-			return fmt.Errorf("Anthropic requires explicit cloud approval; rerun with --allow-cloud")
 		}
 		llmProvider = llm.ProviderAnthropic
 		llmConfig = llm.ProviderConfig{
@@ -232,9 +229,6 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		if cfg.Providers.OpenRouter.APIKey == "" {
 			return fmt.Errorf("default LLM provider OpenRouter has no API key configured")
 		}
-		if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
-			return fmt.Errorf("OpenRouter requires explicit cloud approval; rerun with --allow-cloud")
-		}
 		llmProvider = llm.ProviderOpenRouter
 		llmConfig = llm.ProviderConfig{
 			APIKey:  cfg.Providers.OpenRouter.APIKey,
@@ -249,9 +243,6 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		if cfg.Providers.Ollama.Cloud {
 			if cfg.Providers.Ollama.APIKey == "" {
 				return fmt.Errorf("default LLM provider Ollama Cloud has no API key configured")
-			}
-			if cfg.Safety.RequireCloudExplicit && !runAllowCloud {
-				return fmt.Errorf("Ollama Cloud requires explicit cloud approval; rerun with --allow-cloud")
 			}
 		}
 		llmProvider = llm.ProviderOllama

@@ -776,7 +776,8 @@ export interface DefaultLimitsConfig {
 }
 
 export interface SafetyConfig {
-  require_cloud_explicit: boolean;
+  /** Deprecated and ignored by the server: cloud providers no longer need approval. */
+  require_cloud_explicit?: boolean;
   redaction: RedactionConfig;
 }
 

@@ -73,7 +73,11 @@ type DefaultLimitsConfig struct {
 
 // SafetyConfig holds safety settings
 type SafetyConfig struct {
-	RequireCloudExplicit bool            `yaml:"require_cloud_explicit" json:"require_cloud_explicit"`
+	// RequireCloudExplicit is deprecated and ignored. Cloud providers no longer
+	// need explicit approval: enabling and selecting one is the decision. The key
+	// stays so that existing configuration files and older clients still load
+	// and save; applyDefaults clears it, so a saved file drops it.
+	RequireCloudExplicit bool            `yaml:"require_cloud_explicit,omitempty" json:"require_cloud_explicit,omitempty"`
 	Redaction            RedactionConfig `yaml:"redaction" json:"redaction"`
 }
 
@@ -328,9 +332,10 @@ func applyDefaults(config *Config) {
 		config.Providers.Ollama.Model = DefaultOllamaModel
 	}
 
-	if config.Safety.RequireCloudExplicit {
-		// Default is true, already set
-	}
+	// The cloud-approval setting no longer exists. Drop a value read from an
+	// existing file so that saving the configuration does not keep a stale
+	// "true" that looks like a safeguard but does nothing.
+	config.Safety.RequireCloudExplicit = false
 }
 
 // envRefPattern matches a ${NAME} environment reference. Only this braced form

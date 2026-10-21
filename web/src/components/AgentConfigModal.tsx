@@ -182,7 +182,6 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
           max_context_tokens: 8000,
         },
         safety: {
-          require_cloud_explicit: true,
           redaction: {
             strip_hostnames: false,
             strip_usernames: false,
