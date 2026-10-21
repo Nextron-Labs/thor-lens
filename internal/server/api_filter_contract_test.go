@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -139,6 +140,32 @@ func requireStatus(t *testing.T, serve http.HandlerFunc, target string, want int
 	serve(recorder, httptest.NewRequest(http.MethodGet, target, nil))
 	if recorder.Code != want {
 		t.Fatalf("GET %s: status = %d, want %d: %s", target, recorder.Code, want, recorder.Body.String())
+	}
+}
+
+// The histograms accept the bucket sizes the web UI offers. Anything else used
+// to reach DuckDB's date_trunc, which answered 500 with the driver's text for
+// an unknown unit and built one bucket per event for units like microseconds.
+func TestHistogramEndpointsValidateBucketSize(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	for _, endpoint := range eventFilterEndpoints(handler) {
+		if !strings.HasPrefix(endpoint.name, "buckets") {
+			continue
+		}
+		for _, bucket := range []string{"", "minute", "hour", "day", "week", "month", "year"} {
+			t.Run(endpoint.name+"/accepts "+bucket, func(t *testing.T) {
+				requireStatus(t, endpoint.serve, endpoint.path+"?bucket="+bucket, http.StatusOK)
+			})
+		}
+		t.Run(endpoint.name+"/defaults to hour", func(t *testing.T) {
+			requireStatus(t, endpoint.serve, endpoint.path, http.StatusOK)
+		})
+		for _, bucket := range []string{"bogus", "microseconds", "century", "HOUR", "%20hour", "hours"} {
+			t.Run(endpoint.name+"/rejects "+bucket, func(t *testing.T) {
+				requireAPIError(t, endpoint.serve, endpoint.path+"?bucket="+bucket, http.StatusBadRequest,
+					"bucket must be one of: minute, hour, day, week, month, year")
+			})
+		}
 	}
 }
 

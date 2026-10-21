@@ -361,9 +361,10 @@ func (h *APIHandler) histogramEventsFilter(r *http.Request) (storage.EventsFilte
 
 // HandleBuckets returns time-bucketed event counts
 func (h *APIHandler) HandleBuckets(w http.ResponseWriter, r *http.Request) {
-	bucket := r.URL.Query().Get("bucket")
-	if bucket == "" {
-		bucket = "hour"
+	bucket, err := parseBucketQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	filter, empty, status, err := h.histogramEventsFilter(r)
 	if err != nil {
@@ -389,9 +390,10 @@ func (h *APIHandler) HandleBuckets(w http.ResponseWriter, r *http.Request) {
 
 // HandleBucketsByType returns time-bucketed event counts grouped by object type (for stacked histogram)
 func (h *APIHandler) HandleBucketsByType(w http.ResponseWriter, r *http.Request) {
-	bucket := r.URL.Query().Get("bucket")
-	if bucket == "" {
-		bucket = "hour"
+	bucket, err := parseBucketQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	filter, empty, status, err := h.histogramEventsFilter(r)
 	if err != nil {
@@ -417,9 +419,10 @@ func (h *APIHandler) HandleBucketsByType(w http.ResponseWriter, r *http.Request)
 
 // HandleBucketsByScore returns time-bucketed score aggregations for score-based histogram
 func (h *APIHandler) HandleBucketsByScore(w http.ResponseWriter, r *http.Request) {
-	bucket := r.URL.Query().Get("bucket")
-	if bucket == "" {
-		bucket = "hour"
+	bucket, err := parseBucketQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	filter, empty, status, err := h.histogramEventsFilter(r)
 	if err != nil {
