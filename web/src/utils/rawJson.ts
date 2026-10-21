@@ -1,7 +1,10 @@
 function syntaxHighlight(json: string): string {
   json = json.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // The string alternative is unrolled. A per-character loop such as "(\\.|[^\\"])*" pushes one
+  // backtrack frame per character, and V8 throws RangeError once one string is about 4 million
+  // characters long; this form pushes one frame per escape sequence instead.
   return json.replace(
-    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
+    /("[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
     (match) => {
       let cls = 'json-number';
       if (/^"/.test(match)) {
