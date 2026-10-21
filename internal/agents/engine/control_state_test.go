@@ -276,6 +276,73 @@ func TestRunLeavesTerminalControlStateWhenCancelledWhilePaused(t *testing.T) {
 	}
 }
 
+func TestPauseResumeAndStopReportStateChanges(t *testing.T) {
+	e := newLoopTestEngine(nil)
+	var states []ControlState
+	e.SetOnStateChange(func(state ControlState) {
+		// The callback runs outside the control lock, so it may read the state.
+		if got := e.GetControlState(); got != state {
+			t.Errorf("callback for %s saw control state %s", state, got)
+		}
+		states = append(states, state)
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := e.Pause(); err != nil {
+			t.Errorf("Pause() error = %v", err)
+		}
+		if err := e.Resume(); err != nil {
+			t.Errorf("Resume() error = %v", err)
+		}
+		if err := e.Stop(); err != nil {
+			t.Errorf("Stop() error = %v", err)
+		}
+		if err := e.Pause(); err == nil {
+			t.Error("Pause() succeeded on a stopping engine")
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a state-change callback blocked: it must not run while the control lock is held")
+	}
+
+	want := []ControlState{StatePaused, StateRunning, StateStopping}
+	if len(states) != len(want) {
+		t.Fatalf("reported state changes = %v, want %v (rejected transitions are not reported)", states, want)
+	}
+	for i := range want {
+		if states[i] != want[i] {
+			t.Fatalf("reported state changes = %v, want %v", states, want)
+		}
+	}
+}
+
+func TestSetOnStateChangeDuringPauseResumeIsRaceFree(t *testing.T) {
+	// The worker publishes the engine to the HTTP handlers before it registers
+	// its callback, so Pause/Resume can run while SetOnStateChange does.
+	e := newLoopTestEngine(nil)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 500; i++ {
+			e.SetOnStateChange(func(ControlState) {})
+		}
+	}()
+	for i := 0; i < 500; i++ {
+		if err := e.Pause(); err != nil {
+			t.Fatalf("Pause() #%d error = %v", i, err)
+		}
+		if err := e.Resume(); err != nil {
+			t.Fatalf("Resume() #%d error = %v", i, err)
+		}
+	}
+	<-done
+}
+
 func TestStopBeforeRunEndsTheRunAsStopped(t *testing.T) {
 	e, sc := newOfflineRunEngine()
 	e.control.state = StateIdle

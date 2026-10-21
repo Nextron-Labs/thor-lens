@@ -180,7 +180,7 @@ type Engine struct {
 	limitReached     bool
 	stepsTaken       int
 
-	// Callbacks for status updates
+	// Callbacks for status updates (onStateChange is guarded by control.mu)
 	onStateChange func(state ControlState)
 	onProgress    func(progress TodoProgress)
 }
@@ -3094,14 +3094,15 @@ func (e *Engine) releaseScoreShadowChild(seedEventID, eventID string) {
 // Pause pauses the engine after the current step
 func (e *Engine) Pause() error {
 	e.control.mu.Lock()
-	defer e.control.mu.Unlock()
-
-	if e.control.state != StateRunning {
-		return fmt.Errorf("cannot pause: engine is %s", e.control.state)
+	if state := e.control.state; state != StateRunning {
+		e.control.mu.Unlock()
+		return fmt.Errorf("cannot pause: engine is %s", state)
 	}
-
 	e.control.state = StatePaused
 	e.control.resumed = make(chan struct{})
+	e.control.mu.Unlock()
+
+	e.notifyStateChange(StatePaused)
 	return nil
 }
 
@@ -3110,28 +3111,30 @@ func (e *Engine) Pause() error {
 // parked there is released.
 func (e *Engine) Resume() error {
 	e.control.mu.Lock()
-	defer e.control.mu.Unlock()
-
-	if e.control.state != StatePaused {
-		return fmt.Errorf("cannot resume: engine is %s", e.control.state)
+	if state := e.control.state; state != StatePaused {
+		e.control.mu.Unlock()
+		return fmt.Errorf("cannot resume: engine is %s", state)
 	}
-
 	e.control.state = StateRunning
 	close(e.control.resumed)
+	e.control.mu.Unlock()
+
+	e.notifyStateChange(StateRunning)
 	return nil
 }
 
 // Stop stops the engine gracefully
 func (e *Engine) Stop() error {
 	e.control.mu.Lock()
-	defer e.control.mu.Unlock()
-
-	if e.control.state == StateStopping || e.control.state == StateStopped || e.control.state == StateComplete {
+	if state := e.control.state; state == StateStopping || state == StateStopped || state == StateComplete {
+		e.control.mu.Unlock()
 		return nil
 	}
-
 	e.control.state = StateStopping
 	e.control.stopOnce.Do(func() { close(e.control.stopCh) })
+	e.control.mu.Unlock()
+
+	e.notifyStateChange(StateStopping)
 	return nil
 }
 
@@ -3151,8 +3154,19 @@ func (e *Engine) setControlState(state ControlState) {
 	e.control.state = state
 	e.control.mu.Unlock()
 
-	if e.onStateChange != nil {
-		e.onStateChange(state)
+	e.notifyStateChange(state)
+}
+
+// notifyStateChange reports a state change to the registered callback. It runs
+// on the goroutine that made the change (the engine's for Run, the caller's for
+// Pause, Resume and Stop) and must not be called with the control lock held.
+func (e *Engine) notifyStateChange(state ControlState) {
+	e.control.mu.RLock()
+	onStateChange := e.onStateChange
+	e.control.mu.RUnlock()
+
+	if onStateChange != nil {
+		onStateChange(state)
 	}
 }
 
@@ -3206,7 +3220,9 @@ func (e *Engine) HasIncompleteWork() bool {
 
 // SetOnStateChange sets the state change callback
 func (e *Engine) SetOnStateChange(fn func(ControlState)) {
+	e.control.mu.Lock()
 	e.onStateChange = fn
+	e.control.mu.Unlock()
 }
 
 // SetOnProgress sets the progress callback
