@@ -956,31 +956,31 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
 		argNum++
 	} else if len(f.ObjectTypes) > 0 {
-		placeholders := ""
+		var placeholders strings.Builder
 		for i, ot := range f.ObjectTypes {
 			if i > 0 {
-				placeholders += ", "
+				placeholders.WriteString(", ")
 			}
-			placeholders += fmt.Sprintf("$%d", argNum)
+			fmt.Fprintf(&placeholders, "$%d", argNum)
 			args = append(args, strings.ToLower(strings.TrimSpace(ot)))
 			argNum++
 		}
 		mode := strings.ToLower(f.ObjectTypeMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders.String())
 		} else {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders.String())
 		}
 	}
 
 	// Filter by time_kind values
 	if len(f.TimeKinds) > 0 {
-		placeholders := ""
+		var placeholders strings.Builder
 		for i, tk := range f.TimeKinds {
 			if i > 0 {
-				placeholders += ", "
+				placeholders.WriteString(", ")
 			}
-			placeholders += fmt.Sprintf("$%d", argNum)
+			fmt.Fprintf(&placeholders, "$%d", argNum)
 			// Handle "(empty)" as empty string
 			if tk == "(empty)" {
 				args = append(args, "")
@@ -991,9 +991,9 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		}
 		mode := strings.ToLower(f.TimeKindMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND COALESCE(time_kind, '') NOT IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') NOT IN (%s)", placeholders.String())
 		} else {
-			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders.String())
 		}
 	}
 	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(time_basis, '')", f.TimeBases, f.TimeBasisMode, true)
@@ -1032,16 +1032,16 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		args = append(args, storedHostnameFilterValue(f.Hostname))
 		argNum++
 	} else if len(f.Hostnames) > 0 {
-		placeholders := ""
+		var placeholders strings.Builder
 		for i, h := range f.Hostnames {
 			if i > 0 {
-				placeholders += ", "
+				placeholders.WriteString(", ")
 			}
-			placeholders += fmt.Sprintf("$%d", argNum)
+			fmt.Fprintf(&placeholders, "$%d", argNum)
 			args = append(args, storedHostnameFilterValue(h))
 			argNum++
 		}
-		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders)
+		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders.String())
 	}
 	query, args, argNum = appendScanFilter(query, args, argNum, f.Scan)
 
@@ -1511,30 +1511,30 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
 		argNum++
 	} else if len(f.ObjectTypes) > 0 {
-		placeholders := ""
+		var placeholders strings.Builder
 		for i, ot := range f.ObjectTypes {
 			if i > 0 {
-				placeholders += ", "
+				placeholders.WriteString(", ")
 			}
-			placeholders += fmt.Sprintf("$%d", argNum)
+			fmt.Fprintf(&placeholders, "$%d", argNum)
 			args = append(args, strings.ToLower(strings.TrimSpace(ot)))
 			argNum++
 		}
 		mode := strings.ToLower(f.ObjectTypeMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders.String())
 		} else {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders.String())
 		}
 	}
 
 	if len(f.TimeKinds) > 0 {
-		placeholders := ""
+		var placeholders strings.Builder
 		for i, tk := range f.TimeKinds {
 			if i > 0 {
-				placeholders += ", "
+				placeholders.WriteString(", ")
 			}
-			placeholders += fmt.Sprintf("$%d", argNum)
+			fmt.Fprintf(&placeholders, "$%d", argNum)
 			if tk == "(empty)" {
 				args = append(args, "")
 			} else {
@@ -1544,9 +1544,9 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		}
 		mode := strings.ToLower(f.TimeKindMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND COALESCE(time_kind, '') NOT IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') NOT IN (%s)", placeholders.String())
 		} else {
-			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders)
+			query += fmt.Sprintf(" AND COALESCE(time_kind, '') IN (%s)", placeholders.String())
 		}
 	}
 	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(time_basis, '')", f.TimeBases, f.TimeBasisMode, true)
@@ -1580,16 +1580,16 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		args = append(args, storedHostnameFilterValue(f.Hostname))
 		argNum++
 	} else if len(f.Hostnames) > 0 {
-		placeholders := ""
+		var placeholders strings.Builder
 		for i, hostname := range f.Hostnames {
 			if i > 0 {
-				placeholders += ", "
+				placeholders.WriteString(", ")
 			}
-			placeholders += fmt.Sprintf("$%d", argNum)
+			fmt.Fprintf(&placeholders, "$%d", argNum)
 			args = append(args, storedHostnameFilterValue(hostname))
 			argNum++
 		}
-		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders)
+		query += fmt.Sprintf(" AND hostname IN (%s)", placeholders.String())
 	}
 	query, args, argNum = appendScanFilter(query, args, argNum, f.Scan)
 
