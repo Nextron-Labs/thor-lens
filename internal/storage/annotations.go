@@ -255,6 +255,14 @@ func (s *AnnotationsStore) migrate() error {
 		return err
 	}
 
+	// The category backfill below rewrites rows by heuristic, so it is only valid
+	// for databases that predate annotation categories. Probe for them before the
+	// ALTER statements add the missing columns.
+	legacyCategories, err := s.annotationCategoriesMissing()
+	if err != nil {
+		return err
+	}
+
 	// Add provenance columns to databases created by older versions.
 	_, _ = s.db.Exec("ALTER TABLE tags ADD COLUMN category TEXT DEFAULT 'human'")
 	_, _ = s.db.Exec("ALTER TABLE comments ADD COLUMN category TEXT DEFAULT 'human'")
@@ -265,33 +273,35 @@ func (s *AnnotationsStore) migrate() error {
 	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN previous_value TEXT")
 	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN reverted_at TEXT")
 
-	_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
-	_, _ = s.db.Exec("UPDATE tags SET category = 'agent' WHERE category <> 'human'")
-	_, _ = s.db.Exec("UPDATE comments SET category = 'human' WHERE category IS NULL OR category = ''")
-	_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE comment LIKE '[AI agent] %'")
-	_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE category <> 'human'")
-	_, _ = s.db.Exec("UPDATE bookmarks SET category = 'human' WHERE category IS NULL OR category = ''")
-	_, _ = s.db.Exec("UPDATE bookmarks SET category = 'agent' WHERE category <> 'human'")
-	// Older bookmark rows had no provenance. Agent actions write their bookmark,
-	// comment, and tags together, so recover those rows only when all three
-	// timestamps match within a narrow window.
-	_, _ = s.db.Exec(`
-		UPDATE bookmarks
-		SET category = 'agent'
-		WHERE category = 'human'
-		  AND EXISTS (
-			SELECT 1 FROM comments
-			WHERE comments.event_id = bookmarks.event_id
-			  AND comments.category = 'agent'
-			  AND ABS(strftime('%s', comments.created_at) - strftime('%s', bookmarks.created_at)) <= 10
-		  )
-		  AND EXISTS (
-			SELECT 1 FROM tags
-			WHERE tags.event_id = bookmarks.event_id
-			  AND tags.category = 'agent'
-			  AND ABS(strftime('%s', tags.created_at) - strftime('%s', bookmarks.created_at)) <= 10
-		  )
-	`)
+	if legacyCategories {
+		_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
+		_, _ = s.db.Exec("UPDATE tags SET category = 'agent' WHERE category <> 'human'")
+		_, _ = s.db.Exec("UPDATE comments SET category = 'human' WHERE category IS NULL OR category = ''")
+		_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE comment LIKE '[AI agent] %'")
+		_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE category <> 'human'")
+		_, _ = s.db.Exec("UPDATE bookmarks SET category = 'human' WHERE category IS NULL OR category = ''")
+		_, _ = s.db.Exec("UPDATE bookmarks SET category = 'agent' WHERE category <> 'human'")
+		// Older bookmark rows had no provenance. Agent actions write their bookmark,
+		// comment, and tags together, so recover those rows only when all three
+		// timestamps match within a narrow window.
+		_, _ = s.db.Exec(`
+			UPDATE bookmarks
+			SET category = 'agent'
+			WHERE category = 'human'
+			  AND EXISTS (
+				SELECT 1 FROM comments
+				WHERE comments.event_id = bookmarks.event_id
+				  AND comments.category = 'agent'
+				  AND ABS(strftime('%s', comments.created_at) - strftime('%s', bookmarks.created_at)) <= 10
+			  )
+			  AND EXISTS (
+				SELECT 1 FROM tags
+				WHERE tags.event_id = bookmarks.event_id
+				  AND tags.category = 'agent'
+				  AND ABS(strftime('%s', tags.created_at) - strftime('%s', bookmarks.created_at)) <= 10
+			  )
+		`)
+	}
 
 	if err := s.migrateTagPrimaryKey(); err != nil {
 		return err
@@ -312,6 +322,24 @@ func (s *AnnotationsStore) migrate() error {
 		return err
 	}
 	return s.migrateAIAssessments()
+}
+
+// annotationCategoriesMissing reports whether any annotation table still lacks
+// the category column, which identifies a database created before annotation
+// categories. It must run before the ALTER TABLE statements that add the column.
+func (s *AnnotationsStore) annotationCategoriesMissing() (bool, error) {
+	for _, table := range []string{"tags", "comments", "bookmarks"} {
+		var columns int
+		if err := s.db.QueryRow(
+			"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'category'", table,
+		).Scan(&columns); err != nil {
+			return false, fmt.Errorf("inspect %s columns: %w", table, err)
+		}
+		if columns == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // migrateTagPrimaryKey allows the same tag text to coexist as a human and an
