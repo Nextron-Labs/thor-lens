@@ -170,6 +170,9 @@ func scanCoverage(scan *manifestScan) CoverageState {
 //   - THOR's exact finish marker was observed;
 //   - THOR's Report totals match the records received (count-consistent); and
 //   - no record followed the marker and the markers do not conflict.
+//
+// The receiver applies this to every scan it reports, and the file importer to
+// the scans of finite inputs, so both mean the same thing.
 func ScanPopulationEligible(
 	health HealthState, coverage CoverageState, finishObserved bool, postFinishRecords int64, conflictingFinish bool,
 ) bool {

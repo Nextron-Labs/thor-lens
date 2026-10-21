@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/ingest"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
@@ -226,10 +227,6 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 		if !scan.FinishObserved || scan.ConflictingFinish || scan.PostFinishRecords > 0 {
 			completion = fileScanCompletenessIncomplete
 		}
-		if health == fileScanHealthHealthy && scan.FinishObserved && scan.Coverage == fileScanCoverageConsistent && !scan.ConflictingFinish && scan.PostFinishRecords == 0 {
-			scan.PopulationEligible = true
-			eligible++
-		}
 	}
 	if len(ordered) == 0 || unidentified > 0 {
 		completion = fileScanCompletenessIncomplete
@@ -237,17 +234,18 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 	if hasMismatch {
 		aggregateCoverage = fileScanCoverageMismatch
 		health = fileScanHealthDegraded
-		eligible = 0
-		for index := range ordered {
-			ordered[index].PopulationEligible = false
-		}
 	} else if allConsistent {
 		aggregateCoverage = fileScanCoverageConsistent
 	}
-	if health != fileScanHealthHealthy {
-		eligible = 0
-		for index := range ordered {
-			ordered[index].PopulationEligible = false
+	// Eligibility depends on the final health, which a count mismatch lowers.
+	for index := range ordered {
+		scan := &ordered[index]
+		scan.PopulationEligible = ingest.ScanPopulationEligible(
+			ingest.HealthState(health), ingest.CoverageState(scan.Coverage),
+			scan.FinishObserved, scan.PostFinishRecords, scan.ConflictingFinish,
+		)
+		if scan.PopulationEligible {
+			eligible++
 		}
 	}
 
