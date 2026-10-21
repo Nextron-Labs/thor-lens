@@ -36,8 +36,8 @@ type ThinkingEntry struct {
 	ResultCount *int           `json:"result_count,omitempty"`
 	Decision    string         `json:"decision,omitempty"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
-	LLMPrompt   string         `json:"llm_prompt,omitempty"`   // Only populated in debug mode
-	LLMResponse string         `json:"llm_response,omitempty"` // Only populated in debug mode
+	LLMPrompt   string         `json:"llm_prompt,omitempty"`   // Not populated by the engine
+	LLMResponse string         `json:"llm_response,omitempty"` // Not populated by the engine
 }
 
 // ThinkingLog captures and streams agent reasoning
@@ -85,24 +85,6 @@ func (tl *ThinkingLog) AddStructured(entry ThinkingEntry) {
 	if entry.Timestamp.IsZero() {
 		entry.Timestamp = time.Now()
 	}
-	tl.addEntry(entry)
-}
-
-// AddWithLLM adds a thinking entry with LLM prompt/response (debug mode only)
-func (tl *ThinkingLog) AddWithLLM(phase ThinkingPhase, summary, details, prompt, response string) {
-	entry := ThinkingEntry{
-		Timestamp: time.Now(),
-		Phase:     phase,
-		Summary:   summary,
-		Details:   details,
-	}
-
-	// Only include LLM details in debug mode
-	if tl.debugMode {
-		entry.LLMPrompt = prompt
-		entry.LLMResponse = response
-	}
-
 	tl.addEntry(entry)
 }
 
@@ -179,33 +161,4 @@ func (tl *ThinkingLog) GetAll() []ThinkingEntry {
 	result := make([]ThinkingEntry, len(tl.entries))
 	copy(result, tl.entries)
 	return result
-}
-
-// Clear removes all entries (called on completion unless debug mode)
-func (tl *ThinkingLog) Clear() {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-
-	tl.entries = tl.entries[:0]
-}
-
-// Count returns the number of entries
-func (tl *ThinkingLog) Count() int {
-	tl.mu.RLock()
-	defer tl.mu.RUnlock()
-
-	return len(tl.entries)
-}
-
-// IsDebugMode returns whether debug mode is enabled
-func (tl *ThinkingLog) IsDebugMode() bool {
-	return tl.debugMode
-}
-
-// SetDebugMode enables or disables debug mode
-func (tl *ThinkingLog) SetDebugMode(enabled bool) {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-
-	tl.debugMode = enabled
 }

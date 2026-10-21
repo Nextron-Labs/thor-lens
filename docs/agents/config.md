@@ -198,8 +198,8 @@ relationship depth, repetition, and annotation actions. See
 Forensic evidence may contain sensitive hostnames, user names, paths, and IP
 addresses. The four `strip_*` settings redact those classes from structured
 evidence before built-in agent model calls, including calls to local models.
-They also apply to investigation relationships, mission and goal text, and
-progress findings sent to the model. Hostname matching in free text uses hostnames
+They also apply to investigation relationships and to the mission and goal text
+sent to the model. Hostname matching in free text uses hostnames
 already observed in the run's evidence.
 They do not alter the original case evidence or configure external MCP clients.
 

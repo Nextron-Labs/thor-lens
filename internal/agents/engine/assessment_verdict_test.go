@@ -84,14 +84,6 @@ func (m *assessmentVerdictModel) DecideActions(context.Context, llm.EventData, *
 	return &copy, nil
 }
 
-func (m *assessmentVerdictModel) CheckGoalProgress(context.Context, *llm.ProgressState) (*llm.GoalStatus, error) {
-	return &llm.GoalStatus{}, nil
-}
-
-func (m *assessmentVerdictModel) DetectPattern(context.Context, llm.EventData, []string) (*llm.PatternResult, error) {
-	return &llm.PatternResult{}, nil
-}
-
 func (m *assessmentVerdictModel) Chat(context.Context, string, string) (string, error) {
 	return "", nil
 }

@@ -24,11 +24,6 @@ type OpenAIClient struct {
 	telemetry               *telemetryTracker
 }
 
-// NewOpenAIClient creates a new OpenAI client
-func NewOpenAIClient(config ProviderConfig) *OpenAIClient {
-	return newOpenAIClient(config, ProviderOpenAI)
-}
-
 func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 	baseURL := config.BaseURL
 	if baseURL == "" {
@@ -324,48 +319,4 @@ func (c *OpenAIClient) DecideActions(ctx context.Context, event EventData, analy
 	}
 
 	return &plan, nil
-}
-
-// CheckGoalProgress evaluates if investigation goals are met
-func (c *OpenAIClient) CheckGoalProgress(ctx context.Context, state *ProgressState) (*GoalStatus, error) {
-	stateJSON, _ := json.MarshalIndent(state, "", "  ")
-	userMessage := fmt.Sprintf("Current investigation state:\n%s", string(stateJSON))
-
-	var status GoalStatus
-	_, err := c.ChatStructured(ctx, CheckGoalProgressSystemPrompt, userMessage, &status)
-	if err != nil {
-		return nil, err
-	}
-
-	return &status, nil
-}
-
-// DetectPattern identifies if an event matches a repetitive pattern
-func (c *OpenAIClient) DetectPattern(ctx context.Context, event EventData, seenPatterns []string) (*PatternResult, error) {
-	systemPrompt := `You are analyzing events for repetitive patterns.
-Given an event and previously seen patterns, determine if this is a repetitive finding
-that doesn't need individual analysis (e.g., same rule firing on many files in same folder).
-
-Output JSON:
-{
-  "is_pattern": true,
-  "pattern_key": "short-pattern-identifier",
-  "pattern_name": "human readable pattern name",
-  "should_skip": true,
-  "reasoning": "why this is or isn't a pattern"
-}`
-
-	eventJSON, _ := json.MarshalIndent(event, "", "  ")
-	patternsJSON, _ := json.MarshalIndent(seenPatterns, "", "  ")
-
-	userMessage := fmt.Sprintf("Event:\n%s\n\nPreviously seen patterns:\n%s",
-		string(eventJSON), string(patternsJSON))
-
-	var result PatternResult
-	_, err := c.ChatStructured(ctx, systemPrompt, userMessage, &result)
-	if err != nil {
-		return nil, err
-	}
-
-	return &result, nil
 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestNewOpenAIClientUsesCurrentDefaultModel(t *testing.T) {
-	client := NewOpenAIClient(ProviderConfig{})
+	client := newOpenAIClient(ProviderConfig{}, ProviderOpenAI)
 
 	if client.model != agentconfig.DefaultOpenAIModel {
 		t.Fatalf("model = %q, want %q", client.model, agentconfig.DefaultOpenAIModel)
@@ -30,11 +30,11 @@ func TestNewOpenAIClientUsesCurrentDefaultModel(t *testing.T) {
 }
 
 func TestNewOpenAIClientConfiguresReliabilityControls(t *testing.T) {
-	client := NewOpenAIClient(ProviderConfig{
+	client := newOpenAIClient(ProviderConfig{
 		TimeoutSeconds:          17,
 		RetryAttempts:           4,
 		StructuredOutputRetries: 2,
-	})
+	}, ProviderOpenAI)
 
 	if client.httpClient.Timeout != 17*time.Second {
 		t.Fatalf("HTTP timeout = %s, want 17s", client.httpClient.Timeout)
@@ -88,12 +88,12 @@ func TestOpenRouterTelemetryCountsRetriesAndProviderUsage(t *testing.T) {
 }
 
 func TestOpenAIChatStructuredRequestsJSONModeAndCorrectsMalformedOutput(t *testing.T) {
-	client := NewOpenAIClient(ProviderConfig{
+	client := newOpenAIClient(ProviderConfig{
 		BaseURL:                 "http://llm.test/v1",
 		MaxTokens:               321,
 		RetryAttempts:           1,
 		StructuredOutputRetries: 1,
-	})
+	}, ProviderOpenAI)
 
 	var requests []chatRequest
 	responses := []string{
@@ -138,7 +138,7 @@ func TestOpenAIChatStructuredRequestsJSONModeAndCorrectsMalformedOutput(t *testi
 }
 
 func TestOpenAIChatKeepsJSONModeOffForGenericChat(t *testing.T) {
-	client := NewOpenAIClient(ProviderConfig{BaseURL: "http://llm.test/v1", MaxTokens: 222, RetryAttempts: 1})
+	client := newOpenAIClient(ProviderConfig{BaseURL: "http://llm.test/v1", MaxTokens: 222, RetryAttempts: 1}, ProviderOpenAI)
 	client.httpClient.Transport = testRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
@@ -163,7 +163,7 @@ func TestOpenAIChatKeepsJSONModeOffForGenericChat(t *testing.T) {
 }
 
 func TestOpenAIChatDiagnosesEmptyContentFinishReason(t *testing.T) {
-	client := NewOpenAIClient(ProviderConfig{BaseURL: "http://llm.test/v1", RetryAttempts: 1})
+	client := newOpenAIClient(ProviderConfig{BaseURL: "http://llm.test/v1", RetryAttempts: 1}, ProviderOpenAI)
 	client.httpClient.Transport = testRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return testHTTPResponse(http.StatusOK, `{"choices":[{"message":{"content":""},"finish_reason":"length","native_finish_reason":"MAX_TOKENS"}]}`), nil
 	})
