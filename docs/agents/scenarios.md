@@ -13,8 +13,8 @@ application workflow, execution behavior, and run evaluation.
 By default, `thorlens serve` recursively discovers `.yaml` and `.yml` files
 under `./scenarios`. Use `--scenario-dir <path>` to select another root.
 
-- Hidden directories and directories whose names begin with `test-` are
-  skipped.
+- Hidden sub-directories and sub-directories whose names begin with `test-`
+  are skipped; the root itself is always scanned.
 - Invalid files are reported separately from valid scenarios.
 - Server reads, edits, and runs are restricted to files inside the configured
   scenario root, including after symbolic links are resolved.
