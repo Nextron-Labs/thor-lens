@@ -29,13 +29,6 @@ func openWriteNoFollow(path string, mode os.FileMode) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY, mode)
 }
 
-func openLockNoFollow(path string, mode os.FileMode) (*os.File, error) {
-	if err := rejectExistingSymlink(path); err != nil {
-		return nil, err
-	}
-	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, mode)
-}
-
 // Some platforms do not support opening/fsyncing directories. Atomic rename
 // still protects manifest contents; directory-entry fsync is best-effort there.
 func syncDirectory(string) error { return nil }

@@ -24,14 +24,6 @@ func openWriteNoFollow(path string, mode os.FileMode) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-func openLockNoFollow(path string, mode os.FileMode) (*os.File, error) {
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, uint32(mode.Perm()))
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), path), nil
-}
-
 func syncDirectory(path string) error {
 	directory, err := os.Open(path)
 	if err != nil {

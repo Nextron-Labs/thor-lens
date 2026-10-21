@@ -1,24 +1,26 @@
 //go:build !windows && !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris
 
-package ingest
+package filelock
 
 import (
 	"os"
 	"time"
 )
 
-// Platforms without flock use an exclusive owner file. It is intentionally
-// never stolen automatically: operators must establish that an owner is stale
-// before removing it, avoiding concurrent forensic writers.
-type sessionLock struct {
+// Lock on platforms without flock is an exclusive owner file. It is
+// intentionally never stolen automatically: operators must establish that an
+// owner is stale before removing it, avoiding concurrent forensic writers.
+type Lock struct {
 	file *os.File
 	path string
 }
 
-func acquireSessionLock(path string) (*sessionLock, error) {
+// Acquire takes the lock on the file at path without waiting. It creates the
+// file and returns ErrLocked if the file already exists.
+func Acquire(path string) (*Lock, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if os.IsExist(err) {
-		return nil, ErrSessionLocked
+		return nil, ErrLocked
 	}
 	if err != nil {
 		return nil, err
@@ -33,10 +35,12 @@ func acquireSessionLock(path string) (*sessionLock, error) {
 		_ = os.Remove(path)
 		return nil, err
 	}
-	return &sessionLock{file: file, path: path}, nil
+	return &Lock{file: file, path: path}, nil
 }
 
-func (l *sessionLock) Close() error {
+// Close releases the lock and removes the owner file. It is safe to call more
+// than once.
+func (l *Lock) Close() error {
 	if l == nil || l.file == nil {
 		return nil
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -273,8 +272,4 @@ func mapsEqual(left, right map[string]int64) bool {
 		}
 	}
 	return true
-}
-
-func quoteOwner(pid int, started time.Time) string {
-	return "pid=" + strconv.Itoa(pid) + " started=" + started.UTC().Format(time.RFC3339Nano) + "\n"
 }
