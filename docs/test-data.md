@@ -22,7 +22,7 @@ make build
 
 Do not make a shared automated test depend on an ignored file. Unit and
 integration tests should generate minimal evidence at runtime or use an
-explicitly reviewed, committed fixture such as `testdata/synthetic_agent_live.jsonl`.
+explicitly reviewed, committed fixture.
 
 ## Ground truth
 
