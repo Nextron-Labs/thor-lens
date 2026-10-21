@@ -267,4 +267,5 @@ not intercept Command/Ctrl/Alt combinations.
 Cases whose Parquet schema predates `raw_record` remain usable, but their **Raw
 JSON** tab shows a re-import notice. Re-import the original log with the current
 THOR Lens version to preserve complete source records and current import
-diagnostics.
+diagnostics. `thorlens import --replace` keeps the previous case, with its notes,
+in a hidden directory; see [Replacing a case](../README.md#replacing-a-case).
