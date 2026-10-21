@@ -25,7 +25,8 @@ When the application runs from the repository root:
 The `config/` directory is ignored by Git because it may contain API keys. Do
 not commit, paste, or log a populated configuration. The configuration API
 returns blank API-key fields; saving a blank field preserves the already stored
-key rather than erasing it.
+key (including a `${VAR}` reference, see [Example](#example)) rather than
+erasing it.
 
 ## Configure in the web UI
 
@@ -111,6 +112,12 @@ Only the braced form with a plain name (letters, digits, and underscores, not
 starting with a digit) is a reference. A `$` anywhere else, including `$NAME`
 and `$$`, is kept as written, so a key or token that contains `$` works
 unchanged. Shell-style defaults such as `${VAR:-value}` are not supported.
+
+Agent Management keeps references when it saves. The configuration API returns
+`model`, `base_url`, and the other settings as they are written in the file,
+with the API key blank, so a save from the UI never replaces
+`${OPENAI_API_KEY}` with the key's value. Workers and the CLI use the expanded
+values.
 
 ## Provider fields
 

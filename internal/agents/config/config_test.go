@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -338,5 +340,151 @@ func TestLoadConfigEnvValueCannotChangeConfigStructure(t *testing.T) {
 	}
 	if cfg.LLM.TimeoutSeconds != DefaultLLMTimeoutSeconds {
 		t.Fatalf("llm.timeout_seconds = %d: the environment value changed the configuration", cfg.LLM.TimeoutSeconds)
+	}
+}
+
+func TestLoadConfigRawKeepsEnvReferences(t *testing.T) {
+	t.Setenv("RAW_TEST_KEY", "sk-from-env")
+	t.Setenv("RAW_TEST_MODEL", "env-model")
+	t.Setenv("RAW_TEST_HOST", "gateway.example")
+	path := writeConfig(t, `default_provider: openai
+providers:
+  openai:
+    enabled: true
+    api_key: "${RAW_TEST_KEY}"
+    model: "${RAW_TEST_MODEL}"
+    base_url: "https://${RAW_TEST_HOST}/v1"
+`)
+
+	raw, err := LoadConfigRaw(path)
+	if err != nil {
+		t.Fatalf("LoadConfigRaw() error = %v", err)
+	}
+	openai := raw.Providers.OpenAI
+	if openai.APIKey != "${RAW_TEST_KEY}" || openai.Model != "${RAW_TEST_MODEL}" || openai.BaseURL != "https://${RAW_TEST_HOST}/v1" {
+		t.Fatalf("LoadConfigRaw() expanded the references: %+v", openai)
+	}
+	// Defaults still fill in whatever the file leaves out.
+	if raw.LLM.TimeoutSeconds != DefaultLLMTimeoutSeconds || raw.Providers.Anthropic.Model != DefaultAnthropicModel {
+		t.Fatalf("LoadConfigRaw() did not apply defaults: llm=%+v anthropic=%+v", raw.LLM, raw.Providers.Anthropic)
+	}
+
+	expanded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	openai = expanded.Providers.OpenAI
+	if openai.APIKey != "sk-from-env" || openai.Model != "env-model" || openai.BaseURL != "https://gateway.example/v1" {
+		t.Fatalf("LoadConfig() did not expand the references: %+v", openai)
+	}
+}
+
+func TestLoadConfigRawDecidesLikeLoadConfig(t *testing.T) {
+	t.Run("default provider from the environment", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			provider string
+			wantErr  bool
+			want     string
+		}{
+			{"enabled provider", "openai", false, "openai"},
+			{"empty or unset falls back to the first enabled provider", "", false, "openai"},
+			{"unsupported provider", "nonsense", true, ""},
+			{"disabled provider", "anthropic", true, ""},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Setenv("RAW_TEST_PROVIDER", tt.provider)
+				path := writeConfig(t, "default_provider: \"${RAW_TEST_PROVIDER}\"\nproviders:\n  openai:\n    enabled: true\n")
+
+				expanded, expandedErr := LoadConfig(path)
+				raw, rawErr := LoadConfigRaw(path)
+
+				if (expandedErr != nil) != tt.wantErr || (rawErr != nil) != tt.wantErr {
+					t.Fatalf("LoadConfig() error = %v, LoadConfigRaw() error = %v, want an error: %v", expandedErr, rawErr, tt.wantErr)
+				}
+				if tt.wantErr {
+					return
+				}
+				if expanded.DefaultProvider != tt.want {
+					t.Fatalf("LoadConfig() default_provider = %q, want %q", expanded.DefaultProvider, tt.want)
+				}
+				if raw.DefaultProvider != "${RAW_TEST_PROVIDER}" {
+					t.Fatalf("LoadConfigRaw() default_provider = %q, want the reference kept", raw.DefaultProvider)
+				}
+			})
+		}
+	})
+
+	t.Run("unreadable files", func(t *testing.T) {
+		tests := []struct {
+			name string
+			body string
+		}{
+			{"malformed YAML", "providers: ["},
+			{"value out of range", "llm:\n  timeout_seconds: 99999\n"},
+			{"disabled default provider", "default_provider: ollama\n"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				path := writeConfig(t, tt.body)
+				if _, err := LoadConfig(path); err == nil {
+					t.Fatal("LoadConfig() accepted the file")
+				}
+				if _, err := LoadConfigRaw(path); err == nil {
+					t.Fatal("LoadConfigRaw() accepted the file")
+				}
+			})
+		}
+
+		missing := filepath.Join(t.TempDir(), "missing.yaml")
+		if _, err := LoadConfigRaw(missing); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("LoadConfigRaw() on a missing file error = %v, want fs.ErrNotExist", err)
+		}
+	})
+}
+
+func TestLoadDefaultConfigRawKeepsEnvReferences(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("RAW_TEST_KEY", "sk-from-env")
+
+	// Without a file both forms return the defaults.
+	for name, load := range map[string]func() (*Config, error){
+		"LoadDefaultConfig":    LoadDefaultConfig,
+		"LoadDefaultConfigRaw": LoadDefaultConfigRaw,
+	} {
+		cfg, err := load()
+		if err != nil {
+			t.Fatalf("%s() without a file error = %v", name, err)
+		}
+		if cfg.LLM.TimeoutSeconds != DefaultLLMTimeoutSeconds {
+			t.Fatalf("%s() without a file did not return the defaults: %+v", name, cfg.LLM)
+		}
+	}
+
+	dir := filepath.Join(home, ".thorlens-agents")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	body := "default_provider: openai\nproviders:\n  openai:\n    enabled: true\n    api_key: \"${RAW_TEST_KEY}\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	raw, err := LoadDefaultConfigRaw()
+	if err != nil {
+		t.Fatalf("LoadDefaultConfigRaw() error = %v", err)
+	}
+	if raw.Providers.OpenAI.APIKey != "${RAW_TEST_KEY}" {
+		t.Fatalf("LoadDefaultConfigRaw() api_key = %q, want the reference kept", raw.Providers.OpenAI.APIKey)
+	}
+	expanded, err := LoadDefaultConfig()
+	if err != nil {
+		t.Fatalf("LoadDefaultConfig() error = %v", err)
+	}
+	if expanded.Providers.OpenAI.APIKey != "sk-from-env" {
+		t.Fatalf("LoadDefaultConfig() api_key = %q, want the environment value", expanded.Providers.OpenAI.APIKey)
 	}
 }

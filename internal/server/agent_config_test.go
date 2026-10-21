@@ -231,6 +231,107 @@ func TestAgentConfigKeepsLiteralDollarAcrossSaves(t *testing.T) {
 	}
 }
 
+func TestSaveBlankKeyKeepsEnvReference(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	t.Setenv("KEEP_REF_KEY", "sk-live-secret")
+	t.Setenv("KEEP_REF_URL", "https://gateway.example/v1")
+	t.Setenv("KEEP_REF_MODEL", "gateway-model")
+	writeAgentConfigFile(t, `default_provider: openai
+providers:
+  openai:
+    enabled: true
+    api_key: "${KEEP_REF_KEY}"
+    model: "${KEEP_REF_MODEL}"
+    base_url: "${KEEP_REF_URL}"
+`)
+	handler := &APIHandler{agentService: &AgentService{}}
+
+	// The UI is shown what is stored: no key, and the references as written.
+	shown := getAgentConfig(t, handler)
+	if shown.Providers.OpenAI.APIKey != "" {
+		t.Fatalf("GET /agents/config leaked the API key: %q", shown.Providers.OpenAI.APIKey)
+	}
+	if shown.Providers.OpenAI.Model != "${KEEP_REF_MODEL}" || shown.Providers.OpenAI.BaseURL != "${KEEP_REF_URL}" {
+		t.Errorf("GET /agents/config resolved the references: model=%q base_url=%q",
+			shown.Providers.OpenAI.Model, shown.Providers.OpenAI.BaseURL)
+	}
+
+	// Saving it unchanged must not replace the references with their values.
+	postAgentConfig(t, handler, shown)
+	saved := readAgentConfigFile(t)
+	for _, reference := range []string{"${KEEP_REF_KEY}", "${KEEP_REF_MODEL}", "${KEEP_REF_URL}"} {
+		if !strings.Contains(saved, reference) {
+			t.Errorf("saved config lost %s:\n%s", reference, saved)
+		}
+	}
+	for _, value := range []string{"sk-live-secret", "gateway-model", "gateway.example"} {
+		if strings.Contains(saved, value) {
+			t.Errorf("saved config contains the resolved value %q:\n%s", value, saved)
+		}
+	}
+
+	// Workers keep receiving the resolved values.
+	resolved, err := handler.agentService.GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig() error = %v", err)
+	}
+	openai := resolved.Providers.OpenAI
+	if openai.APIKey != "sk-live-secret" || openai.Model != "gateway-model" || openai.BaseURL != "https://gateway.example/v1" {
+		t.Fatalf("GetConfig() did not resolve the references: %+v", openai)
+	}
+}
+
+func TestSaveBlankKeyKeepsEnvReferenceFromHomeConfig(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	// With no ./config/agent_config.yaml the server shows, and a save builds
+	// on, ~/.thorlens-agents/config.yaml; its references must survive too.
+	t.Setenv("KEEP_REF_KEY", "sk-live-secret")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("home dir: %v", err)
+	}
+	homeConfig := filepath.Join(home, ".thorlens-agents", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(homeConfig), 0o755); err != nil {
+		t.Fatalf("create home config dir: %v", err)
+	}
+	body := "default_provider: openai\nproviders:\n  openai:\n    enabled: true\n    api_key: \"${KEEP_REF_KEY}\"\n"
+	if err := os.WriteFile(homeConfig, []byte(body), 0o600); err != nil {
+		t.Fatalf("write home config: %v", err)
+	}
+	handler := &APIHandler{agentService: &AgentService{}}
+
+	postAgentConfig(t, handler, getAgentConfig(t, handler))
+
+	saved := readAgentConfigFile(t)
+	if !strings.Contains(saved, "${KEEP_REF_KEY}") || strings.Contains(saved, "sk-live-secret") {
+		t.Fatalf("saved config did not keep the home config's reference:\n%s", saved)
+	}
+}
+
+func writeAgentConfigFile(t *testing.T, body string) {
+	t.Helper()
+	path := getConfigPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
+
+func readAgentConfigFile(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(getConfigPath())
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	return string(raw)
+}
+
 func postAgentConfig(t *testing.T, handler *APIHandler, cfg agentconfig.Config) {
 	t.Helper()
 	body, err := json.Marshal(cfg)

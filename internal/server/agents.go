@@ -517,14 +517,29 @@ func getConfigPath() string {
 	return filepath.Join("config", "agent_config.yaml")
 }
 
-// GetConfig returns current agent configuration
+// GetConfig returns the current agent configuration as workers use it:
+// ${NAME} references in string values are replaced by the environment's values.
 func (s *AgentService) GetConfig() (*config.Config, error) {
+	return loadAgentConfig(config.LoadConfig, config.LoadDefaultConfig)
+}
+
+// GetConfigRaw returns the current agent configuration with ${NAME} references
+// as written. The settings API reads and rewrites this form, so saving never
+// replaces a reference with the secret it stands for.
+func (s *AgentService) GetConfigRaw() (*config.Config, error) {
+	return loadAgentConfig(config.LoadConfigRaw, config.LoadDefaultConfigRaw)
+}
+
+// loadAgentConfig loads the global configuration with one pair of loaders
+// (expanding or raw). It falls back to the home-directory file and then to the
+// defaults, and never fails.
+func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func() (*config.Config, error)) (*config.Config, error) {
 	// Load from global config location
 	configPath := getConfigPath()
-	cfg, err := config.LoadConfig(configPath)
+	cfg, err := load(configPath)
 	if err != nil {
 		// Fall back to default config
-		cfg, err = config.LoadDefaultConfig()
+		cfg, err = loadDefault()
 		if err != nil {
 			// If even default fails, return a minimal config with defaults applied
 			cfg = &config.Config{}

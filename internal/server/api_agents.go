@@ -509,7 +509,7 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	cfg, err := h.agentService.GetConfig()
+	cfg, err := h.agentService.GetConfigRaw()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -541,7 +541,7 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid agent configuration: %v", err))
 		return
 	}
-	existing, err := h.agentService.GetConfig()
+	existing, err := h.agentService.GetConfigRaw()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to load existing configuration")
 		return

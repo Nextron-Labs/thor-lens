@@ -95,6 +95,18 @@ type MCPConfig struct {
 // LoadConfig loads configuration from a YAML file. ${NAME} references in string
 // values are replaced by the value of the environment variable NAME.
 func LoadConfig(path string) (*Config, error) {
+	return loadConfig(path, true)
+}
+
+// LoadConfigRaw loads configuration like LoadConfig, with the same defaults and
+// validation, but leaves ${NAME} references as written. The settings UI reads
+// and saves this form so that saving never replaces a reference with the
+// secret it stands for.
+func LoadConfigRaw(path string) (*Config, error) {
+	return loadConfig(path, false)
+}
+
+func loadConfig(path string, expandEnv bool) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
@@ -107,20 +119,37 @@ func LoadConfig(path string) (*Config, error) {
 
 	// Expand environment references in the parsed values, so that neither a
 	// literal $ nor the content of a variable can change how the file parses.
-	expandConfigEnv(&config)
-
-	// Apply defaults
-	applyDefaults(&config)
-	applyLegacyDefaultProvider(&config)
-	if err := Validate(&config); err != nil {
+	// Config holds only plain values, so the copy is independent. Defaults and
+	// validation always judge this expanded form, which is what workers use,
+	// so that LoadConfig and LoadConfigRaw accept and reject the same files.
+	expanded := config
+	expandConfigEnv(&expanded)
+	applyDefaults(&expanded)
+	applyLegacyDefaultProvider(&expanded)
+	if err := Validate(&expanded); err != nil {
 		return nil, fmt.Errorf("invalid agent config: %w", err)
 	}
+	if expandEnv {
+		return &expanded, nil
+	}
 
+	applyDefaults(&config)
+	applyLegacyDefaultProvider(&config)
 	return &config, nil
 }
 
 // LoadDefaultConfig loads configuration from default location
 func LoadDefaultConfig() (*Config, error) {
+	return loadDefaultConfig(LoadConfig)
+}
+
+// LoadDefaultConfigRaw is LoadDefaultConfig without environment expansion, like
+// LoadConfigRaw.
+func LoadDefaultConfigRaw() (*Config, error) {
+	return loadDefaultConfig(LoadConfigRaw)
+}
+
+func loadDefaultConfig(load func(path string) (*Config, error)) (*Config, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get home directory: %w", err)
@@ -135,7 +164,7 @@ func LoadDefaultConfig() (*Config, error) {
 		return config, nil
 	}
 
-	return LoadConfig(defaultPath)
+	return load(defaultPath)
 }
 
 // ApplyDefaults sets default values for configuration (exported for use by server)
