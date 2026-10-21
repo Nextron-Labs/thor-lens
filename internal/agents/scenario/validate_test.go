@@ -1,8 +1,10 @@
 package scenario
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -104,4 +106,65 @@ func TestValidateScenarioDirMissingDirectoryYieldsNothing(t *testing.T) {
 	if len(valid) != 0 || len(errs) != 0 {
 		t.Fatalf("missing directory: valid = %v, errors = %v, want neither", valid, errs)
 	}
+}
+
+func TestBuiltInScenariosValidate(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "scenarios")
+	valid, errs := ValidateScenarioDir(root)
+	for _, err := range errs {
+		t.Errorf("invalid built-in scenario: %v", err)
+	}
+	want := []string{
+		"built-in/highlights-rabbit-hole-investigation.yaml",
+		"built-in/persistence-sweep.yaml",
+		"built-in/score-shadow-correlation.yaml",
+		"built-in/top-score-neighborhood.yaml",
+	}
+	if got := relativeToRoot(t, root, valid); !slices.Equal(got, want) {
+		t.Fatalf("valid scenarios = %v, want %v", got, want)
+	}
+}
+
+// TestDocumentedYAMLExamplesValidate keeps the scenario documentation and the
+// schema in step: every yaml example in the two scenario docs must pass the
+// strict parser and Validate. An example that shows only part of a scenario is
+// completed with whichever of id, name and mission it lacks.
+func TestDocumentedYAMLExamplesValidate(t *testing.T) {
+	example := regexp.MustCompile("(?s)```yaml\r?\n(.*?)```")
+	for _, doc := range []string{
+		filepath.Join("..", "..", "..", "scenarios", "README.md"),
+		filepath.Join("..", "..", "..", "docs", "agents", "scenarios.md"),
+	} {
+		content, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) error = %v", doc, err)
+		}
+		matches := example.FindAllStringSubmatch(string(content), -1)
+		if len(matches) == 0 {
+			t.Fatalf("%s has no yaml examples; does the test still match its code fences?", doc)
+		}
+		for i, match := range matches {
+			t.Run(fmt.Sprintf("%s example %d", filepath.Base(doc), i+1), func(t *testing.T) {
+				body := match[1]
+				if !hasTopLevelKey(body, "id") {
+					for _, key := range []string{"id", "name", "mission"} {
+						if !hasTopLevelKey(body, key) {
+							body = key + ": documented example\n" + body
+						}
+					}
+				}
+				parsed, err := ParseScenario([]byte(body))
+				if err != nil {
+					t.Fatalf("ParseScenario() error = %v\n%s", err, body)
+				}
+				if err := parsed.Validate(); err != nil {
+					t.Fatalf("Validate() error = %v\n%s", err, body)
+				}
+			})
+		}
+	}
+}
+
+func hasTopLevelKey(yamlText, key string) bool {
+	return regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:`).MatchString(yamlText)
 }
