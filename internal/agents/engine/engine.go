@@ -40,7 +40,6 @@ const (
 // Common errors
 var (
 	ErrStopped      = errors.New("engine stopped")
-	ErrPaused       = errors.New("engine paused")
 	ErrLimitReached = errors.New("limit reached")
 	errTodoSkipped  = errors.New("todo skipped")
 )
