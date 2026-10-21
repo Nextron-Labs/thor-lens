@@ -460,7 +460,7 @@ The scope is applied before counting neighbors or applying the result limit.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_tags` | none | All tag names with usage counts. |
+| `list_tags` | none | All tag names, each with the number of events that carry it. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag. |

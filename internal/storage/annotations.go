@@ -1080,9 +1080,11 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 	return tx.Commit()
 }
 
-// GetAllTagsWithCounts returns all unique tags with their usage counts
+// GetAllTagsWithCounts returns all unique tags with the number of events that
+// carry each one. A tag applied by both a human and an agent to the same event
+// counts once, matching the events GetEventIDsByTags returns for it.
 func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
-	rows, err := s.db.Query("SELECT tag, COUNT(*) as count FROM tags GROUP BY tag ORDER BY count DESC")
+	rows, err := s.db.Query("SELECT tag, COUNT(DISTINCT event_id) FROM tags GROUP BY tag")
 	if err != nil {
 		return nil, err
 	}
