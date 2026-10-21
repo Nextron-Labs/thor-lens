@@ -350,7 +350,7 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 			e.setControlState(StateStopped)
 			return nil
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded) {
 			e.debugLog("Investigation reached time limit")
 			e.limitReached = true
 			e.completionReason = fmt.Sprintf("max runtime (%s) reached", e.limits.maxRuntime)
@@ -671,16 +671,16 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 }
 
 // todoInterruption classifies errors that should conclude the current run
-// without consuming a retry or terminally failing the popped todo.
+// without consuming a retry or terminally failing the popped todo. Only the run
+// context ends the run: a request-scoped timeout such as http.Client.Timeout
+// also satisfies errors.Is(err, context.DeadlineExceeded), but while the run
+// context is alive it fails just this todo.
 func (e *Engine) todoInterruption(ctx context.Context, err error) error {
 	if errors.Is(err, ErrLimitReached) || errors.Is(err, ErrStopped) {
 		return err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
 	}
 
 	switch e.getControlState() {
