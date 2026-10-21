@@ -363,8 +363,27 @@ func (h *APIHandler) anchorSelectedEvent(ctx context.Context, filter *storage.Ev
 // decorateEvents adds what every event list response carries besides the stored
 // columns: the annotation summary and the state of the source scan.
 func (h *APIHandler) decorateEvents(ctx context.Context, events []storage.EventRow) error {
-	if err := h.mergeEventSummaryAnnotations(events); err != nil {
+	eventIDs := make([]string, len(events))
+	for i := range events {
+		eventIDs[i] = events[i].EventID
+	}
+	annotationsByEvent, err := h.annotations.GetEventAnnotationsBatch(eventIDs)
+	if err != nil {
 		return err
+	}
+	for i := range events {
+		annotations := annotationsByEvent[events[i].EventID]
+		if annotations == nil {
+			continue
+		}
+		tagNames := make([]string, len(annotations.Tags))
+		for j, tag := range annotations.Tags {
+			tagNames[j] = tag.Name
+		}
+		events[i].Tags = tagNames
+		events[i].Bookmarked = annotations.Bookmarked
+		events[i].BookmarkCategories = annotations.BookmarkCategories
+		events[i].CommentCount = annotations.CommentCount
 	}
 	h.enrichScanEvents(ctx, events)
 	return nil
