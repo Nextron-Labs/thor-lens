@@ -31,7 +31,9 @@ const (
 )
 
 var (
-	forensicPathPattern = regexp.MustCompile(`(?i)(?:[a-z]:)?/[a-z0-9._~+%=-]+(?:/[a-z0-9._~+%=-]+){1,}`)
+	// The word boundary keeps the last letter of an object ID scheme such as
+	// "File:" or "Registry:" from being read as a drive letter of the path after it.
+	forensicPathPattern = regexp.MustCompile(`(?i)(?:\b[a-z]:)?/[a-z0-9._~+%=-]+(?:/[a-z0-9._~+%=-]+){1,}`)
 	// Only identifiers whose format itself carries substantial uniqueness are
 	// eligible as structured tool artifacts. Ordinary configured family terms
 	// intentionally do not participate in lineage verification.

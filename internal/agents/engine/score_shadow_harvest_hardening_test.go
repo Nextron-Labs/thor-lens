@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,6 +30,58 @@ func TestScoreShadowFamilyQueriesDeriveRareSeedPivots(t *testing.T) {
 	}
 	if scoreShadowDerivedPivotSafe(`C:\Windows\System32\cmd.exe`) {
 		t.Fatal("common system binary was accepted as a derived rare pivot")
+	}
+}
+
+func TestScoreShadowDerivedSeedQueriesDoNotInventDriveLetters(t *testing.T) {
+	// Object ID schemes such as "File:" and "Registry:" end in a letter and a
+	// colon. The path extractor must not read that as the drive of the path that
+	// follows, or the sweep searches for text that no event contains.
+	driveLetterPivot := regexp.MustCompile(`(?i)^[a-z]:/`)
+	tests := []struct {
+		name      string
+		seed      mcpclient.Event
+		want      string
+		realDrive string // the only derived query allowed to start with a drive letter
+	}{
+		{
+			name: "mounted file",
+			seed: mcpclient.Event{
+				EventID: "seed", ObjectType: "file", ObjectID: "File:/mnt/case/plugins/webshell_abcd/payload-42.exe",
+				Entity: "/mnt/case/plugins/webshell_abcd/payload-42.exe",
+			},
+			want: "/mnt/case/plugins/webshell_abcd/payload-42.exe",
+		},
+		{
+			name: "registry value",
+			seed: mcpclient.Event{
+				EventID: "seed", ObjectType: "registry value",
+				ObjectID: "Registry:/HKEY_LOCAL_MACHINE/SOFTWARE/Microsoft/Windows/CurrentVersion/Run/evilkit-updater",
+			},
+			want: "Registry:/HKEY_LOCAL_MACHINE/SOFTWARE/Microsoft/Windows/CurrentVersion/Run/evilkit-updater",
+		},
+		{
+			name: "windows file keeps its drive letter",
+			seed: mcpclient.Event{
+				EventID: "seed", ObjectType: "file", ObjectID: `File:C:\Windows\Temp\evilkit-7f3a\payload.exe`,
+				Entity: `C:\Windows\Temp\evilkit-7f3a\payload.exe`,
+			},
+			want:      "c:/windows/temp/evilkit-7f3a/payload.exe",
+			realDrive: "c:/windows/temp/evilkit-7f3a/payload.exe",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			queries := scoreShadowDerivedSeedQueries(test.seed)
+			if !slices.Contains(queries, test.want) {
+				t.Errorf("derived queries = %q, want %q among them", queries, test.want)
+			}
+			for _, query := range queries {
+				if driveLetterPivot.MatchString(query) && query != test.realDrive {
+					t.Errorf("derived query %q starts with a drive letter that is not in the seed", query)
+				}
+			}
+		})
 	}
 }
 

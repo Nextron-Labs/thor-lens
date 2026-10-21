@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -310,6 +311,27 @@ func TestScoreShadowLineageHardeningRejectsGenericEntities(t *testing.T) {
 			}
 			if described := describeContextRelationship(&seed, &candidate); strings.Contains(described, "same entity") != test.wantSpecific {
 				t.Errorf("relationship description = %q, want a same-entity claim only for a specific entity", described)
+			}
+		})
+	}
+}
+
+func TestForensicPathPatternDoesNotReadSchemeLettersAsDriveLetter(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{name: "mounted file object id", text: "file:/mnt/x/y", want: []string{"/mnt/x/y"}},
+		{name: "registry object id", text: "registry:/hkey_local_machine/software/run", want: []string{"/hkey_local_machine/software/run"}},
+		{name: "windows drive path", text: "c:/windows/system32/cmd.exe", want: []string{"c:/windows/system32/cmd.exe"}},
+		{name: "drive path inside a command line", text: "dir c:/users/bob/x.exe now", want: []string{"c:/users/bob/x.exe"}},
+		{name: "scheme before a drive path", text: "file:c:/windows/temp/evilkit/payload.exe", want: []string{"c:/windows/temp/evilkit/payload.exe"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := forensicPathPattern.FindAllString(test.text, -1); !slices.Equal(got, test.want) {
+				t.Fatalf("forensicPathPattern matches in %q = %q, want %q", test.text, got, test.want)
 			}
 		})
 	}
