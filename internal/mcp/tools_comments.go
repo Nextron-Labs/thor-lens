@@ -64,7 +64,7 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 		return toolError("comment is required"), nil
 	}
 
-	if errResult := h.validateEventID(eventID); errResult != nil {
+	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
 		return errResult, nil
 	}
 

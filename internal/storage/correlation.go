@@ -1,17 +1,19 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
 )
 
-// GetEventsMatchingReferenceIDsForCorrelation returns events whose original
-// object ID (or generated event ID) matches one of the supplied reference IDs.
-// Comparisons are case-insensitive because many THOR object IDs contain Windows
-// paths whose casing varies between collectors.
-func (e *DuckDBEngine) GetEventsMatchingReferenceIDsForCorrelation(referenceIDs []string, limit int) ([]EventRow, error) {
+// GetEventsMatchingReferenceIDsForCorrelationContext returns events whose
+// original object ID (or generated event ID) matches one of the supplied
+// reference IDs. Comparisons are case-insensitive because many THOR object IDs
+// contain Windows paths whose casing varies between collectors. The query stops
+// when its request context is cancelled.
+func (e *DuckDBEngine) GetEventsMatchingReferenceIDsForCorrelationContext(ctx context.Context, referenceIDs []string, limit int) ([]EventRow, error) {
 	ids := normalizeCorrelationIDs(referenceIDs)
 	if len(ids) == 0 || limit <= 0 {
 		return []EventRow{}, nil
@@ -37,7 +39,7 @@ func (e *DuckDBEngine) GetEventsMatchingReferenceIDsForCorrelation(referenceIDs 
 		         ts, event_id
 		LIMIT $` + fmt.Sprintf("%d", len(ids)+1)
 
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -46,11 +48,12 @@ func (e *DuckDBEngine) GetEventsMatchingReferenceIDsForCorrelation(referenceIDs 
 	return scanCorrelationEvents(rows)
 }
 
-// GetEventsReferencingIDsForCorrelation returns events whose raw reference
-// list contains one of the supplied target IDs. It supports the normal THOR
-// array-of-objects representation, a single reference object, and string-only
-// reference arrays retained by older or third-party importers.
-func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelation(targetIDs []string, limit int) ([]EventRow, error) {
+// GetEventsReferencingIDsForCorrelationContext returns events whose raw
+// reference list contains one of the supplied target IDs. It supports the
+// normal THOR array-of-objects representation, a single reference object, and
+// string-only reference arrays retained by older or third-party importers. The
+// query stops when its request context is cancelled.
+func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelationContext(ctx context.Context, targetIDs []string, limit int) ([]EventRow, error) {
 	ids := normalizeCorrelationIDs(targetIDs)
 	if len(ids) == 0 || limit <= 0 {
 		return []EventRow{}, nil
@@ -101,7 +104,7 @@ func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelation(targetIDs []string,
 		         e.ts, e.event_id
 		LIMIT $` + fmt.Sprintf("%d", len(ids)+1)
 
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,16 @@ import (
 
 const mcpDataVersionField = "thor_lens_data_version"
 
+// defaultToolTimeout bounds one tool call. A call holds a query-generation
+// lease until it returns, and a waiting live publication blocks every later
+// lease behind it, so a query that never finishes would otherwise stall
+// ingestion, the web UI and every other tool call.
+const defaultToolTimeout = 120 * time.Second
+
+// errToolTimeout is the cancellation cause of a call's own deadline, which
+// distinguishes it from a caller deadline or a case deactivation.
+var errToolTimeout = errors.New("tool call timed out")
+
 type mcpSnapshotContextKey struct{}
 
 type mcpQuerySnapshot struct {
@@ -160,9 +170,14 @@ func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.Pop
 }
 
 // addTool rejects calls pinned to another case activation, then pins each
-// accepted invocation (rather than each SQL statement) to one data generation.
+// accepted invocation (rather than each SQL statement) to one data generation
+// and bounds its run time with toolCallTimeout.
 func (h *Handler) addTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
 	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		timeout := h.toolCallTimeout()
+		ctx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
+		defer cancel()
+
 		expectedActivationID, err := requestedMCPCaseActivationID(request)
 		if err != nil {
 			return h.withMCPResultMetadata(toolError(err.Error()), h.query.CurrentQueryGeneration()), nil
@@ -194,9 +209,32 @@ func (h *Handler) addTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
 			meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion), generation: lease.Generation(), lease: lease,
 		}
 		result, err := handler(context.WithValue(ctx, mcpSnapshotContextKey{}, snapshot), request)
+		result, err = toolTimeoutResult(ctx, timeout, result, err)
 		return h.withMCPResultMetadata(result, snapshot.generation), err
 	})
 	h.toolCount++
+}
+
+func (h *Handler) toolCallTimeout() time.Duration {
+	if h.toolTimeout > 0 {
+		return h.toolTimeout
+	}
+	return defaultToolTimeout
+}
+
+// toolTimeoutResult replaces a failed outcome with a narrowing hint when the
+// call's own deadline expired, because the handler only reports the interrupted
+// query as a storage failure. A result that did finish is returned unchanged:
+// write tools may already have committed, and the caller must learn that.
+func toolTimeoutResult(ctx context.Context, timeout time.Duration, result *mcpgo.CallToolResult, err error) (*mcpgo.CallToolResult, error) {
+	if !errors.Is(context.Cause(ctx), errToolTimeout) || (err == nil && result != nil && !result.IsError) {
+		return result, err
+	}
+	limit := timeout.String()
+	if timeout%time.Second == 0 {
+		limit = fmt.Sprintf("%ds", int64(timeout/time.Second))
+	}
+	return toolError(fmt.Sprintf("tool call exceeded %s; narrow the query (time range, min_score, object_type, smaller limit)", limit)), nil
 }
 
 func (h *Handler) withMCPResultMetadata(result *mcpgo.CallToolResult, generation uint64) *mcpgo.CallToolResult {

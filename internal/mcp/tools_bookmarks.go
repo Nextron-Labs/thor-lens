@@ -83,7 +83,7 @@ func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.Cal
 		Limit:    limit,
 	}
 
-	result, err := h.query.GetEvents(filter)
+	result, err := h.query.GetEventsContext(ctx, filter)
 	if err != nil {
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -109,7 +109,7 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 		return toolError("event_id is required"), nil
 	}
 
-	if errResult := h.validateEventID(eventID); errResult != nil {
+	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
 		return errResult, nil
 	}
 

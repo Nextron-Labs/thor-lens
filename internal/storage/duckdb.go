@@ -337,9 +337,10 @@ func (e *DuckDBEngine) createView() error {
 	return err
 }
 
-// GetSchema returns the normalized events view schema.
-func (e *DuckDBEngine) GetSchema() ([]ColumnInfo, error) {
-	rows, err := e.db.Query("PRAGMA table_info('events')")
+// GetSchemaContext returns the normalized events view schema and stops when
+// its request context is cancelled.
+func (e *DuckDBEngine) GetSchemaContext(ctx context.Context) ([]ColumnInfo, error) {
+	rows, err := e.db.QueryContext(ctx, "PRAGMA table_info('events')")
 	if err != nil {
 		return nil, err
 	}
@@ -361,8 +362,9 @@ func (e *DuckDBEngine) GetSchema() ([]ColumnInfo, error) {
 	return columns, rows.Err()
 }
 
-// GetTopEntities returns the most common non-empty entities with optional filters.
-func (e *DuckDBEngine) GetTopEntities(objectType string, minScore float64, limit int) ([]EntityCount, error) {
+// GetTopEntitiesContext returns the most common non-empty entities with
+// optional filters and stops when its request context is cancelled.
+func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType string, minScore float64, limit int) ([]EntityCount, error) {
 	if limit <= 0 {
 		limit = 25
 	}
@@ -397,7 +399,7 @@ func (e *DuckDBEngine) GetTopEntities(objectType string, minScore float64, limit
 	`, argNum)
 	args = append(args, limit)
 
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -418,9 +420,10 @@ func (e *DuckDBEngine) GetTopEntities(objectType string, minScore float64, limit
 	return entities, rows.Err()
 }
 
-// GetObjectTypeCounts returns counts by object type
-func (e *DuckDBEngine) GetObjectTypeCounts() (map[string]int64, error) {
-	rows, err := e.db.Query(`
+// GetObjectTypeCountsContext returns counts by object type and stops when its
+// request context is cancelled.
+func (e *DuckDBEngine) GetObjectTypeCountsContext(ctx context.Context) (map[string]int64, error) {
+	rows, err := e.db.QueryContext(ctx, `
 		SELECT object_type, COUNT(*) as count
 		FROM events
 		GROUP BY object_type
@@ -444,9 +447,10 @@ func (e *DuckDBEngine) GetObjectTypeCounts() (map[string]int64, error) {
 	return counts, rows.Err()
 }
 
-// GetTimeKindCounts returns counts by time_kind
-func (e *DuckDBEngine) GetTimeKindCounts() (map[string]int64, error) {
-	rows, err := e.db.Query(`
+// GetTimeKindCountsContext returns counts by time_kind and stops when its
+// request context is cancelled.
+func (e *DuckDBEngine) GetTimeKindCountsContext(ctx context.Context) (map[string]int64, error) {
+	rows, err := e.db.QueryContext(ctx, `
 		SELECT COALESCE(time_kind, '') as time_kind, COUNT(*) as count
 		FROM events
 		GROUP BY time_kind
@@ -1336,7 +1340,7 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 // the exact center that are not the pivot participate as a third group. The
 // final result is chronological for readability.
 func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
-	return e.getEventsAroundTime(context.Background(), center, from, to, pivotEventID, limit, nil)
+	return e.GetEventsAroundTimeContext(context.Background(), center, from, to, pivotEventID, limit)
 }
 
 // GetEventsAroundTimeInScan returns the same balanced temporal neighborhood as
@@ -1844,9 +1848,10 @@ func storedHostnameFilterValue(hostname string) string {
 	return hostname
 }
 
-// GetHostnameCounts returns counts by hostname
-func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
-	rows, err := e.db.Query(`
+// GetHostnameCountsContext returns counts by hostname and stops when its
+// request context is cancelled.
+func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context) (map[string]int64, error) {
+	rows, err := e.db.QueryContext(ctx, `
 		SELECT hostname, COUNT(*) as count
 		FROM events
 		GROUP BY hostname
@@ -1870,8 +1875,9 @@ func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
 	return counts, rows.Err()
 }
 
-// GetEventDetail returns full event detail by ID
-func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
+// GetEventDetailContext returns full event detail by ID and stops when its
+// request context is cancelled.
+func (e *DuckDBEngine) GetEventDetailContext(ctx context.Context, eventID string) (*EventRow, error) {
 	query := `
 		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
 		       title, entity, raw_object, raw_reasons, raw_references, raw_record,
@@ -1886,7 +1892,7 @@ func (e *DuckDBEngine) GetEventDetail(eventID string) (*EventRow, error) {
 	var rawReasons, rawReferences, rawRecord sql.NullString
 	var observedAt sql.NullTime
 
-	err := e.db.QueryRow(query, eventID).Scan(
+	err := e.db.QueryRowContext(ctx, query, eventID).Scan(
 		&evt.EventID,
 		&evt.ObjectID,
 		&evt.Ts,
@@ -1938,10 +1944,11 @@ func setObservedAt(event *EventRow, value sql.NullTime) {
 	event.ObservedAt = &observedAt
 }
 
-// EventExists checks if an event with the given ID exists in the Parquet data
-func (e *DuckDBEngine) EventExists(eventID string) (bool, error) {
+// EventExistsContext checks if an event with the given ID exists in the Parquet
+// data and stops when its request context is cancelled.
+func (e *DuckDBEngine) EventExistsContext(ctx context.Context, eventID string) (bool, error) {
 	var count int
-	err := e.db.QueryRow("SELECT COUNT(*) FROM events WHERE event_id = $1", eventID).Scan(&count)
+	err := e.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE event_id = $1", eventID).Scan(&count)
 	if err != nil {
 		return false, err
 	}

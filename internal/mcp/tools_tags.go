@@ -122,7 +122,7 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		return toolError("tag is required"), nil
 	}
 
-	if errResult := h.validateEventID(eventID); errResult != nil {
+	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
 		return errResult, nil
 	}
 
@@ -228,7 +228,7 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 		Limit:    limit,
 	}
 
-	result, err := h.query.GetEvents(filter)
+	result, err := h.query.GetEventsContext(ctx, filter)
 	if err != nil {
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -279,7 +279,12 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 			invalidIDs = append(invalidIDs, eventID)
 			continue
 		}
-		exists, err := h.query.EventExists(eventID)
+		exists, err := h.query.EventExistsContext(ctx, eventID)
+		if err != nil && ctx.Err() != nil {
+			// An interrupted check is not evidence that the event is missing, and
+			// nothing has been written yet.
+			return toolError("Failed to verify event_id", map[string]interface{}{"event_id": eventID, "details": err.Error()}), nil
+		}
 		if err != nil || !exists {
 			notFoundIDs = append(notFoundIDs, eventID)
 			continue

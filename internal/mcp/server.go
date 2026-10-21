@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -42,6 +43,9 @@ type Handler struct {
 	caseActivationID string
 	toolCount        int
 	resourceCount    int
+	// toolTimeout bounds one tool call; zero selects defaultToolTimeout. Tests
+	// shorten it.
+	toolTimeout time.Duration
 
 	lifecycleMu        sync.Mutex
 	lifecycleCtx       context.Context
