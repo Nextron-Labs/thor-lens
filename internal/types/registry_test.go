@@ -2,8 +2,10 @@ package types
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
@@ -785,5 +787,87 @@ func TestEventIDStability(t *testing.T) {
 	id3 := timeline.GenerateEventID(caseName, objectID, objectType, "MODIFIED", ts)
 	if id1 == id3 {
 		t.Error("Different time_kind should produce different event ID")
+	}
+}
+
+func TestSummarizeMultilineTruncatesOnRuneBoundaries(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"short summary", "one\ntwo", "one; two"},
+		{"ASCII at the limit", strings.Repeat("a", 200), strings.Repeat("a", 200)},
+		{"ASCII over the limit", strings.Repeat("a", 201), strings.Repeat("a", 197) + "..."},
+		{
+			"two-byte rune straddling the cut",
+			strings.Repeat("a", 196) + "äbcdefg",
+			strings.Repeat("a", 196) + "ä...",
+		},
+		{
+			"three-byte rune straddling the cut",
+			strings.Repeat("a", 195) + "日bcdefghij",
+			strings.Repeat("a", 195) + "日b...",
+		},
+		{
+			"four-byte rune straddling the cut",
+			strings.Repeat("a", 194) + "😀bcdefghij",
+			strings.Repeat("a", 194) + "😀bc...",
+		},
+		{
+			"rune starting right after the kept text",
+			strings.Repeat("a", 197) + "日bcdef",
+			strings.Repeat("a", 197) + "...",
+		},
+		{
+			"Cyrillic text that fits in 200 characters stays whole",
+			strings.Repeat("я", 150),
+			strings.Repeat("я", 150),
+		},
+		{
+			"CJK text that fits in 200 characters stays whole",
+			strings.Repeat("日本語", 40),
+			strings.Repeat("日本語", 40),
+		},
+		{
+			"long Cyrillic text keeps 197 characters",
+			strings.Repeat("я", 250),
+			strings.Repeat("я", 197) + "...",
+		},
+		{
+			"lines are joined before truncating",
+			strings.Repeat("日", 100) + "\n\n" + strings.Repeat("本", 100) + "\nx",
+			strings.Repeat("日", 100) + "; " + strings.Repeat("本", 95) + "...",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := summarizeMultiline(tt.input, 3, 200)
+			if !utf8.ValidString(got) {
+				t.Fatalf("summarizeMultiline() returned invalid UTF-8: %q", got)
+			}
+			if got != tt.want {
+				t.Fatalf("summarizeMultiline() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEventlogHandlerEntityKeepsNonASCIISummaryValid(t *testing.T) {
+	text := strings.Repeat("я", 150)
+	obj, err := json.Marshal(map[string]any{
+		"type":  "eventlog entry",
+		"entry": map[string]any{"Data_3": text},
+	})
+	if err != nil {
+		t.Fatalf("marshal object: %v", err)
+	}
+	got := (&EventlogHandler{}).ExtractEntity(obj)
+	if !utf8.ValidString(got) {
+		t.Fatalf("ExtractEntity() returned invalid UTF-8: %q", got)
+	}
+	if got != text {
+		t.Fatalf("ExtractEntity() = %d runes, want the unmodified %d-rune summary", utf8.RuneCountInString(got), len([]rune(text)))
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/NextronSystems/thor-lens/internal/types"
@@ -158,9 +159,10 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		}
 	}
 
-	// Truncate title if too long
-	if len(title) > 200 {
-		title = title[:197] + "..."
+	// Truncate title if too long. The limit counts characters: cutting at a byte
+	// offset can split a multi-byte rune, and Parquet rejects invalid UTF-8.
+	if len(title) > 200 && utf8.RuneCountInString(title) > 200 {
+		title = string([]rune(title)[:197]) + "..."
 	}
 
 	// Generate a deterministic object ID
