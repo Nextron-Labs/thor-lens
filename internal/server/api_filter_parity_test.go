@@ -284,6 +284,10 @@ var parityCases = []struct {
 
 	{"min_score", "min_score=60", 6},
 	{"min_score at the top of the range", "min_score=100", 1},
+	{"max_score", "max_score=75", 7},
+	{"max_score of zero keeps unscored events", "max_score=0", 1},
+	{"score range", "min_score=40&max_score=80", 6},
+	{"inverted score range", "min_score=80&max_score=60", 0},
 	{"detection_bearing", "detection_bearing=true", 9},
 	{"has_reasons alias", "has_reasons=false", 1},
 
@@ -339,6 +343,26 @@ func TestEventFilterParityAcrossListCountsAndHistograms(t *testing.T) {
 	handler, _ := newParityHandler(t)
 	for _, test := range parityCases {
 		t.Run(test.name, func(t *testing.T) {
+			requireEventViews(t, handler, test.query, test.want)
+		})
+	}
+}
+
+// The reported case: with scores 70, 80 and 90, max_score=75 listed all three
+// events while the counts and histograms described one.
+func TestEventListAppliesMaxScoreLikeTheOtherEndpoints(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	for _, test := range []struct {
+		query string
+		want  int64
+	}{
+		{"max_score=75", 1},
+		{"max_score=90", 3},
+		{"max_score=69", 0},
+		{"max_score=0", 0},
+		{"min_score=75&max_score=85", 1},
+	} {
+		t.Run(test.query, func(t *testing.T) {
 			requireEventViews(t, handler, test.query, test.want)
 		})
 	}

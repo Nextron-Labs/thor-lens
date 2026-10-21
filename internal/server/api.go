@@ -611,6 +611,15 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	var maxScore *float64
+	if r.URL.Query().Has("max_score") {
+		value, err := parseScoreQuery(r, "max_score", 0)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		maxScore = &value
+	}
 	bookmarkedOnly, err := parseBoolQuery(r, "bookmarked")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -757,6 +766,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		Search:            query,
 		EventIDs:          eventIDFilter,
 		MinScore:          minScore,
+		MaxScore:          maxScore,
 		DetectionBearing:  detectionBearing,
 		ExclusionPatterns: exclusionPatterns,
 		Hostname:          hostname,
