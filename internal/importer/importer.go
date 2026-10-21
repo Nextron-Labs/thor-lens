@@ -109,10 +109,6 @@ type ImportDiagnosticRecord struct {
 	RawLine    string `json:"raw_line"`
 }
 
-// ParseErrorRecord is retained as an alias for compatibility with callers
-// that consumed the original diagnostic record type.
-type ParseErrorRecord = ImportDiagnosticRecord
-
 type eventWriter interface {
 	Write(timeline.Event) error
 	Flush() error
@@ -751,7 +747,7 @@ func newParseErrorReporter(path string) *parseErrorReporter {
 	return &parseErrorReporter{path: path}
 }
 
-func (r *parseErrorReporter) Record(record ParseErrorRecord) error {
+func (r *parseErrorReporter) Record(record ImportDiagnosticRecord) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -869,8 +865,6 @@ func classifyDiagnostic(err error) string {
 	switch {
 	case errors.As(err, &syntaxErr), errors.As(err, &typeErr):
 		return diagnosticMalformedJSON
-	case errors.Is(err, errUnsupportedRecordSchema):
-		return diagnosticUnsupportedSchema
 	default:
 		return diagnosticUnsupportedSchema
 	}
@@ -997,12 +991,6 @@ func sourceProvenanceForWork(work lineWork) string {
 		return work.sourceProvenance
 	}
 	return filepath.Base(work.sourceFile)
-}
-
-// processLine parses a single audit trail JSONL line and extracts timeline events
-func processLine(caseName, line string, registry *types.Registry) ([]timeline.Event, error) {
-	events, _, err := processAuditTrailLine(caseName, line, registry)
-	return events, err
 }
 
 func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]timeline.Event, *lineDiagnostic, error) {

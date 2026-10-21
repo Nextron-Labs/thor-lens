@@ -49,12 +49,6 @@ func validateLiveConfig(cfg LiveConfig) (LiveConfig, *time.Location, error) {
 		return LiveConfig{}, nil, fmt.Errorf("live case directory does not match the case name")
 	}
 	cfg.CaseDir = absoluteCaseDir
-	if cfg.Workers == 0 {
-		cfg.Workers = 1
-	}
-	if cfg.Workers < 1 {
-		return LiveConfig{}, nil, fmt.Errorf("live workers must be at least 1")
-	}
 	if cfg.MaxBatchBytes == 0 {
 		cfg.MaxBatchBytes = defaultLiveBatchBytes
 	}

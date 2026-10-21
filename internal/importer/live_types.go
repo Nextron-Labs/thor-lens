@@ -28,7 +28,6 @@ type LiveConfig struct {
 	CaseName       string
 	CaseDir        string
 	SessionID      string
-	Workers        int
 	LogTimezone    string
 	MaxBatchBytes  int64
 	MaxRecordBytes int

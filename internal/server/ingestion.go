@@ -138,7 +138,7 @@ func newIngestionService(
 	snapshot := receiver.Snapshot()
 	config := importer.LiveConfig{
 		CaseName: caseName, CaseDir: caseDir, SessionID: snapshot.SessionID,
-		Workers: 4, LogTimezone: host.cfg.IngestLogTimezone,
+		LogTimezone: host.cfg.IngestLogTimezone,
 	}
 	service := &ingestionService{
 		receiver: receiver, host: host, caseName: caseName, caseDir: caseDir,

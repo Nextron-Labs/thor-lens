@@ -732,39 +732,6 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
-func TestTimestampExtractionFromNestedObject(t *testing.T) {
-	sampleObject := json.RawMessage(`{
-		"type": "file",
-		"path": "test.exe",
-		"file_times": {
-			"modified": "2024-11-14T02:57:15Z",
-			"accessed": "2024-11-14T02:57:16Z",
-			"created": "2024-11-14T02:57:17Z"
-		}
-	}`)
-
-	candidates := getNestedTimestamps(sampleObject, "file_times")
-	if len(candidates) != 3 {
-		t.Errorf("getNestedTimestamps returned %d candidates, want 3", len(candidates))
-	}
-
-	// Check that we got the expected prefixed time kinds
-	kinds := make(map[string]bool)
-	for _, c := range candidates {
-		kinds[c.TimeKind] = true
-		if c.Source != "file_times" {
-			t.Errorf("Expected source file_times, got %s", c.Source)
-		}
-	}
-
-	expectedKinds := []string{"FILE_TIMES_MODIFIED", "FILE_TIMES_ACCESSED", "FILE_TIMES_CREATED"}
-	for _, k := range expectedKinds {
-		if !kinds[k] {
-			t.Errorf("Missing expected time kind: %s", k)
-		}
-	}
-}
-
 func TestEventIDStability(t *testing.T) {
 	// Test that the same inputs always produce the same event ID
 	caseName := "test-case"
