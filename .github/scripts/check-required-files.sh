@@ -19,6 +19,10 @@ ignore_probes=(
   cmd/thorlens/.ci-ignore-canary
   cmd/thorlens-agents
   cmd/thorlens-agents/.ci-ignore-canary
+  internal/config
+  internal/config/.ci-ignore-canary
+  internal/agents/config
+  internal/agents/config/.ci-ignore-canary
 )
 
 failed=0

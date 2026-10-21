@@ -226,7 +226,9 @@ references/default-logs/
 cases/
 case-backups/
 cases-review/
-config/
+# Anchored: an unanchored `config/` would also ignore the Go packages
+# internal/config and internal/agents/config.
+/config/
 logs/
 /thorlens
 /thorlens-agents

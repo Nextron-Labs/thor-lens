@@ -44,20 +44,3 @@ func SaveUIConfig(caseDir string, cfg UIConfig) error {
 	}
 	return os.WriteFile(configPath, data, 0644)
 }
-
-// DefaultCasesDir returns the default directory for cases
-func DefaultCasesDir() string {
-	return "cases"
-}
-
-// CasePath returns the full path to a case directory
-func CasePath(caseName string) string {
-	return filepath.Join(DefaultCasesDir(), caseName)
-}
-
-// EnsureCaseDir creates the case directory structure if it doesn't exist
-func EnsureCaseDir(caseDir string) error {
-	eventsDir := filepath.Join(caseDir, "events")
-	return os.MkdirAll(eventsDir, 0755)
-}
-
