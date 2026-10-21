@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -185,5 +187,156 @@ func TestValidateLLMReliabilityBounds(t *testing.T) {
 				t.Fatalf("Validate() accepted invalid config: %#v", cfg.LLM)
 			}
 		})
+	}
+}
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "agent_config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+func TestLoadConfigKeepsLiteralDollar(t *testing.T) {
+	// The variable exists, so any expansion without braces would show.
+	t.Setenv("DOLLAR_TEST", "expanded")
+
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{"dollar inside a key", "ab$cd-rest"},
+		{"bare name of a set variable", "$DOLLAR_TEST"},
+		{"double dollar", "pa$$word"},
+		{"trailing dollar", "secret$"},
+		{"lone dollar", "$"},
+		{"unterminated reference", "${DOLLAR_TEST"},
+		{"empty reference", "${}"},
+		{"name starting with a digit", "${1DOLLAR}"},
+		{"shell default syntax", "${DOLLAR_TEST:-fallback}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeConfig(t, "providers:\n  openai:\n    api_key: '"+tt.value+"'\n")
+
+			cfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatalf("LoadConfig() error = %v", err)
+			}
+			if cfg.Providers.OpenAI.APIKey != tt.value {
+				t.Fatalf("api_key = %q, want it unchanged: %q", cfg.Providers.OpenAI.APIKey, tt.value)
+			}
+		})
+	}
+}
+
+func TestLoadConfigExpandsBracedEnvOnly(t *testing.T) {
+	t.Setenv("EXPAND_TEST_KEY", "sk-from-env")
+	t.Setenv("EXPAND_TEST_HOST", "gateway.example")
+	t.Setenv("EXPAND_TEST_MODEL", "env-model")
+	t.Setenv("EXPAND_TEST_UNSET", "")
+	if err := os.Unsetenv("EXPAND_TEST_UNSET"); err != nil {
+		t.Fatalf("unset variable: %v", err)
+	}
+	path := writeConfig(t, `default_provider: openai
+providers:
+  openai:
+    enabled: true
+    api_key: "${EXPAND_TEST_KEY}"
+    model: "${EXPAND_TEST_MODEL}"
+    base_url: "https://${EXPAND_TEST_HOST}/v1"
+  anthropic:
+    api_key: "${EXPAND_TEST_UNSET}"
+    model: "${EXPAND_TEST_UNSET}"
+  openrouter:
+    api_key: "$EXPAND_TEST_KEY"
+  ollama:
+    api_key: "${EXPAND_TEST_KEY}-${EXPAND_TEST_HOST}"
+`)
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if got := cfg.Providers.OpenAI.APIKey; got != "sk-from-env" {
+		t.Fatalf("OpenAI api_key = %q, want the environment value", got)
+	}
+	if got := cfg.Providers.OpenAI.Model; got != "env-model" {
+		t.Fatalf("OpenAI model = %q, want the environment value", got)
+	}
+	if got := cfg.Providers.OpenAI.BaseURL; got != "https://gateway.example/v1" {
+		t.Fatalf("OpenAI base_url = %q, want the reference replaced inside the URL", got)
+	}
+	if got := cfg.Providers.Ollama.APIKey; got != "sk-from-env-gateway.example" {
+		t.Fatalf("Ollama api_key = %q, want both references replaced", got)
+	}
+	// An unset variable becomes empty, and the usual default then applies.
+	if got := cfg.Providers.Anthropic.APIKey; got != "" {
+		t.Fatalf("Anthropic api_key = %q, want empty for an unset variable", got)
+	}
+	if got := cfg.Providers.Anthropic.Model; got != DefaultAnthropicModel {
+		t.Fatalf("Anthropic model = %q, want the default %q", got, DefaultAnthropicModel)
+	}
+	// A name without braces is not a reference.
+	if got := cfg.Providers.OpenRouter.APIKey; got != "$EXPAND_TEST_KEY" {
+		t.Fatalf("OpenRouter api_key = %q, want the bare name kept", got)
+	}
+}
+
+func TestLoadConfigExpandsEveryStringSetting(t *testing.T) {
+	t.Setenv("EXPAND_TEST_PROVIDER", "openai")
+	t.Setenv("EXPAND_TEST_VALUE", "from-env")
+	path := writeConfig(t, `default_provider: "${EXPAND_TEST_PROVIDER}"
+providers:
+  openai: {enabled: true, api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
+  anthropic: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
+  openrouter: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
+  ollama: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
+  gemini: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
+mcp:
+  server_url: "${EXPAND_TEST_VALUE}"
+`)
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if cfg.DefaultProvider != "openai" {
+		t.Fatalf("default_provider = %q, want the environment value", cfg.DefaultProvider)
+	}
+	providers := map[string]ProviderConfig{
+		"openai":     cfg.Providers.OpenAI,
+		"anthropic":  cfg.Providers.Anthropic,
+		"openrouter": cfg.Providers.OpenRouter,
+		"ollama":     cfg.Providers.Ollama,
+		"gemini":     cfg.Providers.Gemini,
+	}
+	for name, provider := range providers {
+		if provider.APIKey != "from-env" || provider.Model != "from-env" || provider.BaseURL != "from-env" {
+			t.Errorf("%s = %+v, want every string setting expanded", name, provider)
+		}
+	}
+	if cfg.MCP.ServerURL != "from-env" {
+		t.Errorf("mcp.server_url = %q, want the environment value", cfg.MCP.ServerURL)
+	}
+}
+
+func TestLoadConfigEnvValueCannotChangeConfigStructure(t *testing.T) {
+	// The value is substituted after parsing, so its YAML syntax is just text.
+	injected := "sk-1\nllm:\n  timeout_seconds: 5\n"
+	t.Setenv("EXPAND_TEST_KEY", injected)
+	path := writeConfig(t, "providers:\n  openai:\n    api_key: ${EXPAND_TEST_KEY}\n")
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if cfg.Providers.OpenAI.APIKey != injected {
+		t.Fatalf("api_key = %q, want the whole environment value %q", cfg.Providers.OpenAI.APIKey, injected)
+	}
+	if cfg.LLM.TimeoutSeconds != DefaultLLMTimeoutSeconds {
+		t.Fatalf("llm.timeout_seconds = %d: the environment value changed the configuration", cfg.LLM.TimeoutSeconds)
 	}
 }

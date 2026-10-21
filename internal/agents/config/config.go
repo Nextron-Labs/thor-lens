@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -90,20 +92,22 @@ type MCPConfig struct {
 	RetryAttempts  int    `yaml:"retry_attempts" json:"retry_attempts"`
 }
 
-// LoadConfig loads configuration from a YAML file
+// LoadConfig loads configuration from a YAML file. ${NAME} references in string
+// values are replaced by the value of the environment variable NAME.
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	// Expand environment variables
-	expanded := os.ExpandEnv(string(data))
-
 	var config Config
-	if err := yaml.Unmarshal([]byte(expanded), &config); err != nil {
+	if err := yaml.Unmarshal(data, &config); err != nil {
 		return nil, fmt.Errorf("failed to parse config YAML: %w", err)
 	}
+
+	// Expand environment references in the parsed values, so that neither a
+	// literal $ nor the content of a variable can change how the file parses.
+	expandConfigEnv(&config)
 
 	// Apply defaults
 	applyDefaults(&config)
@@ -296,9 +300,36 @@ func applyDefaults(config *Config) {
 	}
 }
 
-// ExpandEnvVars expands environment variables in a string
-func ExpandEnvVars(s string) string {
-	return os.ExpandEnv(s)
+// envRefPattern matches a ${NAME} environment reference. Only this braced form
+// with a plain identifier is a reference; a bare $, $NAME, $$ or a shell-style
+// ${NAME:-default} stays literal.
+var envRefPattern = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+
+// expandEnvRefs replaces every ${NAME} reference in s with the value of the
+// environment variable NAME. A variable that is not set becomes empty.
+func expandEnvRefs(s string) string {
+	return envRefPattern.ReplaceAllStringFunc(s, func(ref string) string {
+		return os.Getenv(ref[len("${") : len(ref)-len("}")])
+	})
+}
+
+// expandConfigEnv expands ${NAME} references in every string setting.
+func expandConfigEnv(config *Config) {
+	expandStructEnv(reflect.ValueOf(config).Elem())
+}
+
+// expandStructEnv walks nested structs; Config holds nothing but scalar
+// settings, so strings are the only values that can carry a reference.
+func expandStructEnv(v reflect.Value) {
+	for i := 0; i < v.NumField(); i++ {
+		field := v.Field(i)
+		switch {
+		case field.Kind() == reflect.Struct:
+			expandStructEnv(field)
+		case field.Kind() == reflect.String && field.CanSet():
+			field.SetString(expandEnvRefs(field.String()))
+		}
+	}
 }
 
 // IsCloudProvider checks if a provider name is a cloud provider

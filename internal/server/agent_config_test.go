@@ -202,6 +202,35 @@ func TestAgentConfigLoadMigratesLegacyDefaultProvider(t *testing.T) {
 	}
 }
 
+func TestAgentConfigKeepsLiteralDollarAcrossSaves(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+
+	handler := &APIHandler{agentService: &AgentService{}}
+	cfg := agentconfig.Config{}
+	agentconfig.ApplyDefaults(&cfg)
+	cfg.Providers.OpenAI.Enabled = true
+	cfg.DefaultProvider = "openai"
+	cfg.Providers.OpenAI.APIKey = "ab$cd-rest"
+	postAgentConfig(t, handler, cfg)
+
+	// Workers read the key through GetConfig, which must not treat the dollar
+	// sign as the start of a variable.
+	loaded, err := handler.agentService.GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig() error = %v", err)
+	}
+	if loaded.Providers.OpenAI.APIKey != "ab$cd-rest" {
+		t.Fatalf("GetConfig() api_key = %q, want the key as typed", loaded.Providers.OpenAI.APIKey)
+	}
+
+	// A later save from the UI sends a blank key and keeps the stored one.
+	postAgentConfig(t, handler, getAgentConfig(t, handler))
+	if got := loadSavedAgentConfig(t).Providers.OpenAI.APIKey; got != "ab$cd-rest" {
+		t.Fatalf("api_key after a second save = %q, want the key as typed", got)
+	}
+}
+
 func postAgentConfig(t *testing.T, handler *APIHandler, cfg agentconfig.Config) {
 	t.Helper()
 	body, err := json.Marshal(cfg)

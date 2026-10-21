@@ -102,9 +102,15 @@ safety:
     strip_ips: false
 ```
 
-`${VAR_NAME}` values are expanded from the environment when YAML is loaded.
-If the named variable is absent, the value becomes empty and an enabled cloud
-provider will fail when it needs that credential.
+`${VAR_NAME}` references in string values are expanded from the environment
+after the YAML has been parsed, so the content of a variable can never change
+the structure of the file. If the named variable is absent, the value becomes
+empty and an enabled cloud provider will fail when it needs that credential.
+
+Only the braced form with a plain name (letters, digits, and underscores, not
+starting with a digit) is a reference. A `$` anywhere else, including `$NAME`
+and `$$`, is kept as written, so a key or token that contains `$` works
+unchanged. Shell-style defaults such as `${VAR:-value}` are not supported.
 
 ## Provider fields
 
