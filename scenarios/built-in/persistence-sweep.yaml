@@ -6,6 +6,146 @@ description: >
   while avoiding noise from known benign or recurring patterns.
 annotation_context: all
 
+# Candidate discovery is intentionally scenario-owned and literal. These
+# bounded searches identify concrete persistence records before the model is
+# asked to assess them; the model does not invent the initial search scope.
+deterministic_discovery:
+  page_size: 100
+  max_pages_per_query: 5
+  families:
+    - id: autorun_entries
+      quota: 8
+      queries:
+        - text: 'autorun entry'
+          object_type: 'autorun entry'
+      match_terms:
+        - 'autorun entry'
+      object_types:
+        - 'autorun entry'
+
+    - id: scheduled_tasks
+      quota: 8
+      queries:
+        - text: 'scheduled task'
+          object_type: 'scheduled task'
+      match_terms:
+        - 'scheduled task'
+      object_types:
+        - 'scheduled task'
+
+    - id: registry_scheduled_tasks
+      quota: 8
+      queries:
+        - text: 'registry scheduled task'
+          object_type: 'registry scheduled task'
+      match_terms:
+        - 'registry scheduled task'
+      object_types:
+        - 'registry scheduled task'
+
+    - id: windows_services
+      quota: 8
+      queries:
+        - text: 'Windows service'
+          object_type: 'Windows service'
+      match_terms:
+        - 'Windows service'
+      object_types:
+        - 'Windows service'
+
+    - id: wmi_startup_commands
+      quota: 8
+      queries:
+        - text: 'WMI startup command'
+          object_type: 'WMI startup command'
+      match_terms:
+        - 'WMI startup command'
+      object_types:
+        - 'WMI startup command'
+
+    - id: registry_autostart_values
+      quota: 8
+      queries:
+        - text: 'CurrentVersion\Run'
+          object_type: 'registry value'
+        - text: 'CurrentVersion\RunOnce'
+          object_type: 'registry value'
+        - text: 'CurrentVersion\Winlogon\Shell'
+          object_type: 'registry value'
+        - text: 'CurrentVersion\Winlogon\Userinit'
+          object_type: 'registry value'
+      match_terms:
+        - 'CurrentVersion\Run'
+        - 'CurrentVersion\RunOnce'
+        - 'CurrentVersion\Winlogon\Shell'
+        - 'CurrentVersion\Winlogon\Userinit'
+      object_types:
+        - 'registry value'
+
+    - id: windows_startup_folder_files
+      quota: 8
+      queries:
+        - text: 'Start Menu\Programs\Startup'
+          object_type: 'file'
+        - text: '/Start Menu/Programs/Startup/'
+          object_type: 'file'
+      match_terms:
+        - 'Start Menu\Programs\Startup'
+        - '/Start Menu/Programs/Startup/'
+      object_types:
+        - 'file'
+
+    - id: linux_systemd_units
+      quota: 8
+      queries:
+        - text: '/etc/systemd/system/'
+          object_type: 'file'
+        - text: '/usr/lib/systemd/system/'
+          object_type: 'file'
+        - text: '/lib/systemd/system/'
+          object_type: 'file'
+        - text: '/.config/systemd/user/'
+          object_type: 'file'
+      match_terms:
+        - '/etc/systemd/system/'
+        - '/usr/lib/systemd/system/'
+        - '/lib/systemd/system/'
+        - '/.config/systemd/user/'
+      object_types:
+        - 'file'
+
+    - id: linux_cron_files
+      quota: 8
+      queries:
+        - text: '/etc/crontab'
+          object_type: 'file'
+        - text: '/etc/cron.'
+          object_type: 'file'
+        - text: '/var/spool/cron/'
+          object_type: 'file'
+      match_terms:
+        - '/etc/crontab'
+        - '/etc/cron.'
+        - '/var/spool/cron/'
+      object_types:
+        - 'file'
+
+    - id: macos_launch_items
+      quota: 8
+      queries:
+        - text: '/Library/LaunchAgents/'
+          object_type: 'file'
+        - text: '/Library/LaunchDaemons/'
+          object_type: 'file'
+        - text: '/Library/StartupItems/'
+          object_type: 'file'
+      match_terms:
+        - '/Library/LaunchAgents/'
+        - '/Library/LaunchDaemons/'
+        - '/Library/StartupItems/'
+      object_types:
+        - 'file'
+
 goals:
   - id: find-persistence
     description: "Identify persistence-related mechanisms present in the case"

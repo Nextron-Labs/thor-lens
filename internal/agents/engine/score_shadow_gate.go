@@ -89,7 +89,10 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 		"seed_event_id":   {strings.TrimSpace(claim.SeedEventID), strings.TrimSpace(todo.SeedEventID)},
 		"parent_event_id": {strings.TrimSpace(claim.ParentEventID), expectedParent},
 		"relation_type":   {strings.TrimSpace(claim.RelationType), strings.TrimSpace(todo.RelationType)},
-		"relationship":    {normalizeClaimText(claim.Relationship), normalizeClaimText(todo.Relationship)},
+		// Compare the exact proof shown to the model; the unredacted proof is
+		// retained below as engine-owned provenance. Never redact a model claim
+		// before comparing, which could conceal a fabricated relationship.
+		"relationship": {normalizeClaimText(claim.Relationship), normalizeClaimText(e.redactLLMText(todo.Relationship))},
 	} {
 		if gotWant[0] == "" || gotWant[0] != gotWant[1] {
 			return scoreShadowAnnotationBundle{}, false,

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Modal,
   Tabs,
@@ -12,8 +12,11 @@ import {
   Text,
   Box,
   Alert,
+  Badge,
+  Paper,
+  SimpleGrid,
 } from '@mantine/core';
-import { IconAlertCircle } from '@tabler/icons-react';
+import { IconAlertCircle, IconShieldHalf } from '@tabler/icons-react';
 import { getAgentConfig, saveAgentConfig } from '../api/agents';
 import type { AgentConfig, LLMProviderName, ProviderConfig } from '../api/types';
 
@@ -54,6 +57,38 @@ const providerLabels: Record<LLMProviderName, string> = {
   ollama: 'Ollama',
 };
 const supportedProviders = Object.keys(providerLabels) as LLMProviderName[];
+
+const redactionOptions: {
+  key: keyof AgentConfig['safety']['redaction'];
+  label: string;
+  description: string;
+  example: string;
+}[] = [
+  {
+    key: 'strip_hostnames',
+    label: 'Hostnames',
+    description: 'Mask host and computer names in event evidence.',
+    example: 'workstation-01 → [REDACTED_HOSTNAME]',
+  },
+  {
+    key: 'strip_usernames',
+    label: 'Usernames',
+    description: 'Mask user fields and recognized usernames in home-folder paths.',
+    example: 'alice → [REDACTED_USER]',
+  },
+  {
+    key: 'strip_paths',
+    label: 'File paths',
+    description: 'Mask path fields and recognized Windows or Unix paths in text.',
+    example: 'C:\\Temp\\report.txt → [REDACTED_PATH]',
+  },
+  {
+    key: 'strip_ips',
+    label: 'IP addresses',
+    description: 'Mask IPv4 addresses found in evidence text.',
+    example: '192.0.2.10 → [REDACTED_IP]',
+  },
+];
 
 function mergeProviderDefaults(provider: ProviderConfig | undefined, defaults: ProviderConfig): ProviderConfig {
   return {
@@ -115,12 +150,15 @@ function normalizeAgentConfig(data: AgentConfig): AgentConfig {
 
 export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalProps) {
   const [config, setConfig] = useState<AgentConfig | null>(null);
+  const [activeTab, setActiveTab] = useState<string | null>('providers');
+  const privacyTabRef = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (opened) {
+      setActiveTab('providers');
       loadConfig();
     }
   }, [opened]);
@@ -211,6 +249,9 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
   const enabledProviderOptions = supportedProviders
     .filter((provider) => config.providers[provider].enabled)
     .map((provider) => ({ value: provider, label: providerLabels[provider] }));
+  const enabledRedactionCount = redactionOptions.filter(
+    (option) => config.safety.redaction[option.key],
+  ).length;
 
   const setProviderEnabled = (provider: LLMProviderName, enabled: boolean) => {
     setConfig((current) => {
@@ -240,12 +281,12 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
           {error}
         </Alert>
       )}
-      <Tabs defaultValue="providers">
+      <Tabs value={activeTab} onChange={setActiveTab}>
         <Tabs.List px="md" pt="sm">
           <Tabs.Tab value="providers">LLM Providers</Tabs.Tab>
+          <Tabs.Tab value="privacy" ref={privacyTabRef}>Privacy</Tabs.Tab>
           <Tabs.Tab value="llm">Reliability</Tabs.Tab>
           <Tabs.Tab value="context">Context</Tabs.Tab>
-          <Tabs.Tab value="safety">Safety</Tabs.Tab>
         </Tabs.List>
 
         <Tabs.Panel value="providers" px="md" pb="md">
@@ -271,6 +312,30 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 allowDeselect={false}
               />
             </Box>
+
+            <Paper withBorder p="sm" radius="sm">
+              <Group justify="space-between" gap="sm" align="center">
+                <Box>
+                  <Text size="sm" fw={600}>Data privacy</Text>
+                  <Text size="xs" c="dimmed">
+                    {enabledRedactionCount === 0
+                      ? 'Redaction is off. New runs send evidence without masking.'
+                      : `${enabledRedactionCount} of 4 redaction options enabled for new runs.`}
+                  </Text>
+                </Box>
+                <Button
+                  variant="light"
+                  size="xs"
+                  leftSection={<IconShieldHalf size={14} aria-hidden="true" />}
+                  onClick={() => {
+                    setActiveTab('privacy');
+                    privacyTabRef.current?.focus();
+                  }}
+                >
+                  Review privacy
+                </Button>
+              </Group>
+            </Paper>
 
             {/* OpenAI */}
             <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
@@ -600,86 +665,83 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
           </Stack>
         </Tabs.Panel>
 
-        <Tabs.Panel value="safety" px="md" pb="md">
+        <Tabs.Panel value="privacy" px="md" pb="md">
           <Stack gap="sm" mt="sm">
-            <Switch
-              label="Require --allow-cloud flag for cloud providers"
-              checked={config.safety.require_cloud_explicit}
-              onChange={(e) =>
-                setConfig({
-                  ...config,
-                  safety: {
-                    ...config.safety,
-                    require_cloud_explicit: e.currentTarget.checked,
-                  },
-                })
-              }
-            />
-            <Text size="sm" fw={600} mt="sm">Redaction Settings</Text>
-            <Switch
-              label="Strip hostnames"
-              checked={config.safety.redaction.strip_hostnames}
-              onChange={(e) =>
-                setConfig({
-                  ...config,
-                  safety: {
-                    ...config.safety,
-                    redaction: {
-                      ...config.safety.redaction,
-                      strip_hostnames: e.currentTarget.checked,
-                    },
-                  },
-                })
-              }
-            />
-            <Switch
-              label="Strip usernames"
-              checked={config.safety.redaction.strip_usernames}
-              onChange={(e) =>
-                setConfig({
-                  ...config,
-                  safety: {
-                    ...config.safety,
-                    redaction: {
-                      ...config.safety.redaction,
-                      strip_usernames: e.currentTarget.checked,
-                    },
-                  },
-                })
-              }
-            />
-            <Switch
-              label="Strip paths"
-              checked={config.safety.redaction.strip_paths}
-              onChange={(e) =>
-                setConfig({
-                  ...config,
-                  safety: {
-                    ...config.safety,
-                    redaction: {
-                      ...config.safety.redaction,
-                      strip_paths: e.currentTarget.checked,
-                    },
-                  },
-                })
-              }
-            />
-            <Switch
-              label="Strip IPs"
-              checked={config.safety.redaction.strip_ips}
-              onChange={(e) =>
-                setConfig({
-                  ...config,
-                  safety: {
-                    ...config.safety,
-                    redaction: {
-                      ...config.safety.redaction,
-                      strip_ips: e.currentTarget.checked,
-                    },
-                  },
-                })
-              }
-            />
+            <Box>
+              <Text component="h3" size="sm" fw={600} m={0}>Where your data goes</Text>
+              <Text size="sm" c="dimmed" mt={4}>
+                Starting an agent run sends the evidence it uses to your selected model provider.
+                Cloud providers process it outside this computer. Ollama uses the server address
+                you configure.
+              </Text>
+              <Text size="xs" c="dimmed" mt={4}>
+                Saving these settings does not start a run or send case evidence.
+              </Text>
+            </Box>
+            <Paper
+              component="section"
+              aria-labelledby="agent-redaction-title"
+              withBorder
+              p="md"
+              radius="sm"
+              style={{ borderColor: 'var(--mantine-color-forensicBlue-8)' }}
+            >
+              <Stack gap="sm">
+                <Group justify="space-between" gap="xs">
+                  <Group gap="xs">
+                    <IconShieldHalf size={18} aria-hidden="true" />
+                    <Text id="agent-redaction-title" component="h3" size="sm" fw={600} m={0}>
+                      Data redaction
+                    </Text>
+                  </Group>
+                  <Badge color={enabledRedactionCount > 0 ? 'forensicBlue' : 'gray'} variant="light" tt="none">
+                    {enabledRedactionCount === 0 ? 'Off · no masking selected' : `${enabledRedactionCount} of 4 enabled`}
+                  </Badge>
+                </Group>
+                <Text size="sm" c="dimmed">
+                  Choose what built-in agents mask in evidence sent to a model, local or cloud.
+                  Original case evidence stays unchanged.
+                </Text>
+                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+                  {redactionOptions.map((option) => (
+                    <Paper key={option.key} withBorder p="sm" radius="sm" bg="dark.7">
+                      <Switch
+                        label={option.label}
+                        description={option.description}
+                        labelPosition="left"
+                        onLabel="On"
+                        offLabel="Off"
+                        size="md"
+                        color="forensicBlue"
+                        checked={config.safety.redaction[option.key]}
+                        styles={{
+                          body: { justifyContent: 'space-between', alignItems: 'flex-start' },
+                          track: { flexShrink: 0 },
+                          label: { fontWeight: 600 },
+                        }}
+                        onChange={(event) => {
+                          const enabled = event.currentTarget.checked;
+                          setConfig((current) => current ? {
+                            ...current,
+                            safety: {
+                              ...current.safety,
+                              redaction: { ...current.safety.redaction, [option.key]: enabled },
+                            },
+                          } : current);
+                        }}
+                      />
+                      <Text size="xs" c="dimmed" ff="monospace" mt="xs" style={{ overflowWrap: 'anywhere' }}>
+                        {option.example}
+                      </Text>
+                    </Paper>
+                  ))}
+                </SimpleGrid>
+                <Text size="xs" c="dimmed">
+                  Masking uses recognized fields and patterns and may miss sensitive text.
+                  It can also remove context useful for analysis. Save to apply your choices to new runs.
+                </Text>
+              </Stack>
+            </Paper>
           </Stack>
         </Tabs.Panel>
       </Tabs>

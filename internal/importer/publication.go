@@ -10,12 +10,20 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
 
 var ErrCaseExists = errors.New("case already exists")
 
 const DefaultLogTimezone = "Local"
+
+// ValidateLogTimezone applies the same location rules used by Run without
+// starting an import. An empty value resolves to DefaultLogTimezone.
+func ValidateLogTimezone(name string) error {
+	_, _, err := resolveLogTimezone(name)
+	return err
+}
 
 // Run imports all configured files into a private staging directory and only
 // publishes the case after every event, diagnostic, and metadata write has
@@ -30,6 +38,10 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
+	// Receiver metadata describes the exact finalized spool snapshot. Take an
+	// immutable copy before import work starts so concurrent service snapshots
+	// cannot alter the case metadata being staged for publication.
+	cfg.Ingestion = timeline.CloneIngestionMeta(cfg.Ingestion)
 	progress := newProgressReporter(cfg.Progress, cfg.LogPaths)
 	cfg.progressReporter = progress
 	progress.report(Progress{
@@ -73,24 +85,38 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	}
 
 	progress.report(Progress{
-		Phase:          ProgressPhasePublishing,
-		FileCount:      len(cfg.LogPaths),
-		ProcessedBytes: result.InputBytes,
-		InputLines:     result.InputLines,
-		TimelineRows:   result.TimelineRows,
-		Diagnostics:    result.Diagnostics,
+		Phase:                         ProgressPhasePublishing,
+		FileCount:                     len(cfg.LogPaths),
+		ProcessedBytes:                result.InputBytes,
+		InputLines:                    result.InputLines,
+		TimelineRows:                  result.TimelineRows,
+		SourceRecords:                 result.SourceRecords,
+		TimelineTimedRows:             result.TimelineTimedRows,
+		ObservationOnlyRows:           result.ObservationOnlyRows,
+		FullyUntimedRows:              result.FullyUntimedRows,
+		AssessmentSourceRecords:       result.AssessmentSourceRecords,
+		TimedAssessmentRecords:        result.TimedAssessmentRecords,
+		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
+		Diagnostics:                   result.Diagnostics,
 	}, true)
 	if err := publishStagedCase(stageDir, caseDir, caseExists); err != nil {
 		return nil, err
 	}
 	published = true
 	progress.report(Progress{
-		Phase:          ProgressPhaseCompleted,
-		FileCount:      len(cfg.LogPaths),
-		ProcessedBytes: result.InputBytes,
-		InputLines:     result.InputLines,
-		TimelineRows:   result.TimelineRows,
-		Diagnostics:    result.Diagnostics,
+		Phase:                         ProgressPhaseCompleted,
+		FileCount:                     len(cfg.LogPaths),
+		ProcessedBytes:                result.InputBytes,
+		InputLines:                    result.InputLines,
+		TimelineRows:                  result.TimelineRows,
+		SourceRecords:                 result.SourceRecords,
+		TimelineTimedRows:             result.TimelineTimedRows,
+		ObservationOnlyRows:           result.ObservationOnlyRows,
+		FullyUntimedRows:              result.FullyUntimedRows,
+		AssessmentSourceRecords:       result.AssessmentSourceRecords,
+		TimedAssessmentRecords:        result.TimedAssessmentRecords,
+		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
+		Diagnostics:                   result.Diagnostics,
 	}, true)
 	return result, nil
 }

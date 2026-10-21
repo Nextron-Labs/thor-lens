@@ -24,15 +24,22 @@ const (
 // Progress is a point-in-time snapshot of an import. Counters are cumulative
 // across all configured input files. CurrentFile is empty for case-wide phases.
 type Progress struct {
-	Phase          ProgressPhase `json:"phase"`
-	CurrentFile    string        `json:"current_file,omitempty"`
-	FileIndex      int           `json:"file_index,omitempty"`
-	FileCount      int           `json:"file_count,omitempty"`
-	ProcessedBytes int64         `json:"processed_bytes"`
-	TotalBytes     int64         `json:"total_bytes"`
-	InputLines     int64         `json:"input_lines"`
-	TimelineRows   int64         `json:"timeline_rows"`
-	Diagnostics    int64         `json:"diagnostics"`
+	Phase                         ProgressPhase `json:"phase"`
+	CurrentFile                   string        `json:"current_file,omitempty"`
+	FileIndex                     int           `json:"file_index,omitempty"`
+	FileCount                     int           `json:"file_count,omitempty"`
+	ProcessedBytes                int64         `json:"processed_bytes"`
+	TotalBytes                    int64         `json:"total_bytes"`
+	InputLines                    int64         `json:"input_lines"`
+	TimelineRows                  int64         `json:"timeline_rows"`
+	SourceRecords                 int64         `json:"source_records"`
+	TimelineTimedRows             int64         `json:"timeline_timed_rows"`
+	ObservationOnlyRows           int64         `json:"observation_only_rows"`
+	FullyUntimedRows              int64         `json:"fully_untimed_rows"`
+	AssessmentSourceRecords       int64         `json:"assessment_source_records"`
+	TimedAssessmentRecords        int64         `json:"timed_assessment_records"`
+	DetectionBearingSourceRecords int64         `json:"detection_bearing_source_records"`
+	Diagnostics                   int64         `json:"diagnostics"`
 }
 
 const progressEmitInterval = 100 * time.Millisecond

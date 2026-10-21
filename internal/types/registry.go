@@ -1149,7 +1149,7 @@ func identifyLogSource(references json.RawMessage) string {
 		switch {
 		case strings.Contains(target, "/apache/logs/") && (strings.HasSuffix(target, "/access.log") || strings.HasSuffix(target, "/access_log")):
 			return "apache_access"
-		case strings.Contains(target, "/anydesk/") && strings.HasSuffix(target, "/ad.trace"):
+		case strings.Contains(target, "/anydesk/") && (strings.HasSuffix(target, "/ad.trace") || strings.HasSuffix(target, "/ad_svc.trace")):
 			return "anydesk_trace"
 		case strings.Contains(target, "/microsoft/windows defender/support/") && strings.HasSuffix(target, ".log"):
 			return "defender_support"

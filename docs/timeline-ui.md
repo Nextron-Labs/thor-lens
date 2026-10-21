@@ -1,53 +1,270 @@
-# Timeline Interface
+# Web interface
 
-The timeline view combines filters, a time histogram, an event table, and a
-detail sidebar.
+THOR Lens separates the case launcher from the four views of an active case.
+Without an active case, the launcher offers **Import logs**, **Open case**,
+**Network receiver**, and **Connect AI**. Once a case is active, the persistent
+case header switches between **Timeline**, **Case**, **Agents**, and
+**Operations** without leaving or deactivating that case. Its case-name menu can
+explicitly deactivate the service case without deleting it.
 
-## Filters
+The **Operations** view is the operator dashboard for the active case. It shows
+case and source size, source records, timed timeline points, observed hosts and
+scans, free capacity on the volume containing the case, receiver activity,
+received scans, MCP binding, active MCP requests, and running AI workers.
+For file imports, the host total comes from THOR log metadata. Audit-trail
+imports, whose envelope has no hostname field, show an inferred total only when
+each source file contains one consistent `COMPUTERNAME` or `HOSTNAME` value;
+otherwise the host total remains unknown rather than displaying a misleading
+zero.
 
-The **Object Types**, **Time Kind**, and **Hostnames** groups start collapsed to
-leave more room for the active filters and event list. Expand a group to select
-individual values.
+## Case setup
 
-Object-type counts are loaded separately from the event page. A short loading
-state is therefore normal when a case is first opened.
+Starting `./thorlens serve` without `--case` opens the setup page. It can:
 
-The evidence search covers normalized titles and entities, raw object data,
-object identifiers, and source/reference paths. Searching for a source filename
-such as `ad.trace` therefore also finds log-line events derived from that file.
+- import one or more JSONL, JSON, LOG, Gzip, or Zstandard-compressed THOR logs into one
+  atomic case;
+- show and edit the selected file set, its combined size, and the per-file
+  completion results;
+- set the case name and timezone for zone-less log-line timestamps;
+- show aggregate upload progress, the current file, processing outcomes, and
+  diagnostics;
+- open a valid case below the configured `--cases-dir`;
+- display receiver configuration, live received-scan state, and scan controls;
+- show MCP availability, client-specific setup snippets, and remote connection
+  guidance; and
+- permanently remove an inactive saved case after confirmation.
 
-## Histogram
+In **Open an existing case**, expand **System & scan details** on a case with
+one known host to inspect its latest recorded `Init` information. The panel
+shows the operating system, processor and memory, uptime at scan, network
+addresses, THOR and signature versions, scan identity, limits, and active
+modules when available. Expanding the row reads the imported evidence without
+activating the case. System and scan information are paired from the same
+startup; they are not combined across different scans. Multi-host and
+unknown-host cases have no system disclosure, and older cases without these
+records show a brief explanation when expanded.
 
-The histogram adapts its bucket size to the selected time range and available
-width. Use the bucket selector to override automatic sizing with minute, hour,
-day, week, month, or year buckets when that choice is available.
+The command-line importer remains useful for scripted and whole-directory
+imports. Switching to Operations preserves the active service case, MCP
+availability, AI runs, and the current analysis state. Explicitly deactivating
+the service case preserves its files but interrupts MCP requests and cancels
+active built-in AI runs. Receiver ingestion
+continues, but automatic receiver binding stays paused for the rest of the
+process. Open a case manually to restore MCP access, or restart the service to
+restore automatic receiver binding.
+Removing a saved case deletes its case directory and cannot be undone; see
+[`../README.md`](../README.md#managing-cases) for the complete distinction.
 
-Dragging across the histogram selects a time range. Clearing the selection
-returns to the current filter range.
+To identify an incomplete network scan, open **Operations** and review the
+**Network receiver** section. The coverage banner inside a case is an aggregate
+summary; the **Receiver scans** table is the authoritative place to
+find the **Completion not observed** row (or a reported error state), including
+its hostname, scan ID, last receipt time, record count, and latest THOR error.
+See
+[Network ingestion](network-ingestion.md#identify-an-incomplete-attempt).
 
-## Event details
+### Connect AI
 
-Selecting an event opens the detail sidebar. Clearing the event selection also
-closes the sidebar.
+The **Connect AI** tab reports the active case, transport, authentication,
+reachability, MCP endpoint, and current tool/resource counts. Codex, Claude
+Code, and generic client selectors produce copy-ready setup commands or
+configuration. Clients discover the current tool definitions after connecting;
+the operator does not need to paste a static tool list into an agent prompt.
 
-The available tabs are:
+For an AI client on another machine, expand **Connect from another system**.
+The panel generates either a one-time SSH tunnel command or a reusable
+`~/.ssh/config` entry. Enter the SSH account, the hostname or IP of the system
+running THOR Lens, and optionally a different local port if the suggested port
+is occupied. The resulting client-side MCP endpoint is shown separately.
 
-- **Overview**: normalized event fields and annotations
-- **Comments**: human and agent comments
-- **Subject**: the parsed subject/object stored in `raw_object`
-- **Reasons**: detection reasons stored in `raw_reasons`
-- **Refs**: references stored in `raw_references`; hidden when the event has no
-  references
-- **Raw JSON**: the complete imported JSONL record stored in `raw_record`
+THOR Lens uses the browser hostname as a suggestion only when the page was
+opened through a non-loopback address. It does not guess a LAN address from
+local interfaces because VPN, NAT, Docker, and multi-interface systems can make
+that address unreachable. THOR Lens does not yet ship a Docker image or Compose
+configuration. A future container deployment must publish the web/MCP port on
+the Docker host; that host, rather than a container-internal address, is the SSH
+destination. See the
+[MCP remote-access guide](MCP.md#remote-access-through-ssh) for complete
+commands and security notes.
 
-**Raw JSON** is always the last tab. The **Refs** tab is omitted for `null`,
-empty arrays, empty objects, empty strings, and missing values so that the
-remaining tabs fit more reliably on one line.
+## Timeline explorer
 
-## Legacy cases
+The Timeline combines a histogram, an evidence table, a filter panel, and a
+detail inspector. On narrower screens, filters and details move into drawers
+instead of using the desktop resizable columns.
 
-Cases imported before v0.3 do not have `raw_record`. The other detail tabs
-remain available, but the **Raw JSON** tab displays a re-import notice.
+### Filters
 
-Re-import the original audit log with v0.3 or newer to preserve complete source
-records.
+The evidence table supports:
+
+- case-insensitive text search across object IDs, normalized titles and
+  entities, raw object data, and source/reference paths;
+- object-type, time-kind, and timestamp-basis include/exclude filters;
+- separate filters for assessment evidence and scan activity;
+- counted hostname filtering in multi-host cases;
+- an inclusive minimum-score filter with `0+`, `30+`, `50+`, and `70+`
+  shortcuts;
+- separate analyst and AI filters for bookmarked, tagged, or commented events;
+- tag matching with `OR` or `AND` logic; and
+- saved entity/path exclusions.
+
+Object Types, Time Kind, and Exclusions start collapsed. Timeline meaning is
+expanded when semantic timestamp metadata is available, and Hosts is expanded
+for multi-host cases. Counts are loaded independently from the current evidence
+page, so a brief loading state is normal when a case opens. The refresh button
+reloads evidence and annotations.
+
+An active-filter summary appears above the table. It distinguishes imported
+source records from expanded timeline points and provides direct views for
+assessments without timeline time and observation-only scan messages. Extreme timestamp
+outliers are called out separately so an investigator can reveal them
+deliberately instead of silently losing them from a dated range.
+
+### Histogram
+
+The histogram summarizes timeline-eligible evidence in the selected time range
+and reflects the active search, type, timestamp, record-role, score, hostname,
+tag, bookmark, comment, and exclusion filters. Assessments without timeline time and scan
+activity stay searchable in the table but never receive a synthetic position
+in the histogram.
+
+When those filters narrow the scope, the full timeline remains visible as a
+muted baseline and the selected evidence is drawn above it. The header and
+bucket tooltips show selected versus total timeline points. Cases with up to
+four hosts show all host contributions by default. In larger cases, **Host
+breakdown** lets the investigator highlight up to four hosts while all
+remaining hosts are grouped as **Other**.
+
+Bar height can show timeline-point volume or total score on a logarithmic
+scale, and the bar body color represents the highest score in that bucket. In
+the event-volume view, a proportional strip at the foot of each bar shows the
+share contributed by the selected hosts and **Other** without changing the bar
+height or score color. The strip is not shown in total-score mode because the
+bucket API does not expose per-host score sums. Tooltips provide exact host
+counts and percentages, rank the five largest host contributions, and summarize
+the remainder instead of relying on color alone.
+
+THOR Lens chooses a bar size from the visible width and range. The Bar size
+selector can override it with an available minute, hour, day, week, month, or
+year interval. Drag across the plot to select a range, click a bucket to zoom,
+or use the preset range buttons. Back and forward controls traverse recent
+selections, and **Clear selection** returns to the current case range. The
+histogram height is also resizable.
+
+### Evidence table and inspection
+
+The table loads evidence incrementally and supports timeline-time,
+observation-time, or score sorting. Columns are resizable; Host is enabled by
+default for multi-host cases, and Level and Module are recommended for standard
+THOR logs. Time basis, record role, observation time, and source file/line are
+available explicitly. The scope bar reports assessment timestamp coverage and
+offers one-click views for all assessments, detection-bearing assessments,
+assessments without timeline time, and scan messages. Selecting a row opens its detail view; a right
+click opens actions for filtering, annotations, exclusions, and selections.
+Selecting useful text also offers quick search/filter actions.
+
+The inspector can follow resolvable references into another event while keeping
+a bounded back stack. Use **Reveal in timeline** to reset incompatible filters,
+select the inspected event in the table, and retain a reference-target search
+when one was used.
+
+Detail tabs are:
+
+- **Overview**: normalized evidence fields, timeline time and basis, observation
+  time, score, module/scan identity, and source provenance;
+- **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
+  and new analyst comments;
+- **Subject**: structured `raw_object` data;
+- **Reasons**: detection reasons from `raw_reasons`;
+- **Refs**: structured references and navigable targets from `raw_references`;
+  hidden when no meaningful reference exists; and
+- **Raw JSON**: the complete imported source record from `raw_record`, always
+  last.
+
+Analyst tags and bookmarks can be changed from the inspector. AI annotations
+are visually distinct and keep their scenario/run provenance. Common annotation
+and exclusion actions expose a short-lived Undo control.
+
+## Case review
+
+The Case view is an assessment-aware chronological review rather than the
+complete event stream. It has four lanes and opens on **Actionable**:
+
+| Lane | What appears there |
+|---|---|
+| **Actionable** | Any event with a human tag, comment, or bookmark, plus events whose highest-confidence effective AI assessment is decisive (confidence `>= 0.7`) and malicious or suspicious. |
+| **Needs review** | A highest-confidence assessment that is unknown, invalid, or below `0.7`; an equal-confidence tie between benign and harmful conclusions; and legacy or otherwise unclassified AI annotations that do not have a structured assessment. |
+| **AI-cleared** | Events whose highest-confidence effective assessment is decisive and benign, provided there is no human annotation. These are deliberately absent from the default Actionable lane but remain fully inspectable. |
+| **Dismissed** | Events dismissed by a human analyst. Human disposition takes precedence over every AI result. |
+
+For each event and scenario, the newest active non-dry-run assessment is
+effective. Matching assessments are grouped by verdict and confidence class so
+several workers agreeing on the same decision appear as one consensus card,
+with the contributing runs still available as sources. The card preserves the
+verdict and confidence range and shows a representative summary,
+provider/model/worker, assessment time, evidence-reference count, and the
+contributing scenario/run sources. The underlying assessment records also
+retain their scenario and schema versions and concrete evidence event IDs.
+Across effective scenarios, the highest confidence determines the Case lane;
+lower-confidence disagreement remains visible without overruling that result.
+An equal-confidence benign-versus-harmful tie remains in **Needs review**. The
+cards are ordered by confidence and identify the leading or tied conclusion.
+
+The evidence inspector exposes structured worker conclusions on a dedicated
+**Assessments** tab. The separate **Comments** tab is the writable free-form
+annotation trail and always distinguishes those notes from structured assessments,
+with a link back to the assessment history when assessments exist.
+
+Equivalent cross-run decisions do not generate repeated narrative comments.
+An assessment with a different verdict or one that crosses the `0.7` confidence
+boundary is a material decision change and may add one new supporting comment.
+The full structured assessment history remains retained in the case database
+for audit and rollback even when reworded supporting comments are collapsed.
+
+Filter a lane by assessment, comment, tag, or bookmark and by analyst/AI origin,
+then choose newest-first or oldest-first. An analyst can dismiss an item as
+false positive, benign/expected, duplicate, not relevant, out of scope, or an
+incorrect AI interpretation, optionally adding a note. Dismissed items remain
+in the evidence store and can be restored; this is different from deleting a
+saved case on the setup page.
+
+The selected Case lane can be exported as CSV or a printable HTML report.
+Exports honor the lane, selected annotation types, origins, and sort direction.
+
+![Assessment-aware Case review](../images/case-review.jpg)
+
+## Agent Management
+
+Agent Management configures model providers, views and edits existing scenario
+files, starts one or more scenario runs, and shows live status, investigation
+steps, traces, statistics, and attributed annotations. Completed run
+annotations can be rolled back without changing the immutable timeline.
+
+See [agent configuration](agents/config.md) and
+[agent scenarios](agents/scenarios.md) for setup and safety details.
+
+## Keyboard shortcuts
+
+Timeline shortcuts are disabled while focus is in an input or textarea and do
+not intercept Command/Ctrl/Alt combinations.
+
+| Key | Action |
+|---|---|
+| `j` or `Down` | Select the next event. |
+| `k` or `Up` | Select the previous event. |
+| `Enter` or `Right` | Open/show details for the selected event. |
+| `Left` or `Esc` | Go back in reference inspection or close details. |
+| `b` | Toggle the analyst bookmark. |
+| `t` | Focus the tag input. |
+| `/` | Focus evidence search. |
+| `f` | Add the selected entity to exclusions. |
+| `p` | Add its parent path to exclusions. |
+| `d` | Clear the histogram selection. |
+| `c` | Clear search. |
+
+## Older imported cases
+
+Cases whose Parquet schema predates `raw_record` remain usable, but their **Raw
+JSON** tab shows a re-import notice. Re-import the original log with the current
+THOR Lens version to preserve complete source records and current import
+diagnostics.

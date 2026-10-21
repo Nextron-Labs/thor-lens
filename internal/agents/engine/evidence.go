@@ -28,9 +28,10 @@ const (
 
 var (
 	ipv4Pattern        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	windowsUserPattern = regexp.MustCompile(`(?i)([A-Z]:\\Users\\)[^\\\s]+`)
+	windowsUserPattern = regexp.MustCompile(`(?i)([A-Z]:[\\/]Users[\\/])[^\\/\s]+`)
 	unixUserPattern    = regexp.MustCompile(`(?i)(/(?:home|Users)/)[^/\s]+`)
-	windowsPathPattern = regexp.MustCompile(`(?i)[A-Z]:\\[^\r\n\t"']+`)
+	windowsPathPattern = regexp.MustCompile(`(?i)[A-Z]:[\\/][^\r\n\t"']+`)
+	unixPathPattern    = regexp.MustCompile(`(^|[\s("'=])(/[^\s"'<>]+)`)
 )
 
 func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpclient.Event) (llm.EventData, []llm.EventData) {
@@ -357,7 +358,8 @@ func contextLinkStrength(primary, candidate *mcpclient.Event) int {
 }
 
 func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRefs, candidateRefs map[string]struct{}) int {
-	if candidate.Direct {
+	sameScope := sameCompositeEvidenceScope(primary, candidate)
+	if candidate.Direct && (sameScope || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
 		return 7
 	}
 	if len(candidate.MatchTypes) > 0 {
@@ -368,20 +370,25 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 		if hasOnlySharedContainerMatch(candidate.MatchTypes) {
 			return 0
 		}
+		if !sameScope && !hasExplicitReferenceMatch(candidate.MatchTypes) {
+			return 0
+		}
 		return 6
 	}
 	if referencesEvent(candidateRefs, primary) || referencesEvent(primaryRefs, candidate) {
 		return 5
 	}
-	if primary.ObjectID != "" && strings.EqualFold(primary.ObjectID, candidate.ObjectID) {
+	if sameScope && primary.ObjectID != "" && strings.EqualFold(primary.ObjectID, candidate.ObjectID) {
 		return 4
 	}
 	if entitiesMatchSpecifically(primary, candidate) {
 		return 3
 	}
-	for value := range primaryRefs {
-		if _, ok := candidateRefs[value]; ok {
-			return 2
+	if sameScope {
+		for value := range primaryRefs {
+			if _, ok := candidateRefs[value]; ok {
+				return 2
+			}
 		}
 	}
 	if primary.Hostname != "" && strings.EqualFold(primary.Hostname, candidate.Hostname) {
@@ -397,6 +404,9 @@ func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 	if primary == nil || candidate == nil {
 		return false
 	}
+	if !sameCompositeEvidenceScope(primary, candidate) {
+		return false
+	}
 	entity := normalizeEvidenceKey(primary.Entity)
 	if entity == "" || entity != normalizeEvidenceKey(candidate.Entity) {
 		return false
@@ -407,6 +417,42 @@ func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 		}
 	}
 	return true
+}
+
+// sameCompositeEvidenceScope keeps inferred forensic relationships inside one
+// identified source scan. When either event predates scan provenance (for
+// example a legacy Audit Trail case), the historical case-wide behavior is
+// preserved. Explicit event/object references are evaluated separately and
+// may cross scan boundaries.
+func sameCompositeEvidenceScope(left, right *mcpclient.Event) bool {
+	leftHost, leftScan, leftScoped := compositeEvidenceScope(left)
+	rightHost, rightScan, rightScoped := compositeEvidenceScope(right)
+	if !leftScoped || !rightScoped {
+		return true
+	}
+	return leftHost == rightHost && leftScan == rightScan
+}
+
+func compositeEvidenceScope(event *mcpclient.Event) (string, string, bool) {
+	if event == nil {
+		return "", "", false
+	}
+	hostname := strings.ToLower(strings.TrimSpace(event.Hostname))
+	scanID := strings.TrimSpace(event.ScanID)
+	if hostname == "" || scanID == "" {
+		return "", "", false
+	}
+	return hostname, scanID, true
+}
+
+func hasExplicitReferenceMatch(matchTypes []string) bool {
+	for _, matchType := range matchTypes {
+		switch strings.ToLower(strings.TrimSpace(matchType)) {
+		case "source_reference_target", "reverse_reference":
+			return true
+		}
+	}
+	return false
 }
 
 func hasOnlySharedContainerMatch(matchTypes []string) bool {
@@ -505,20 +551,29 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 		timestamp = event.Timestamp.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
 	}
 	data := llm.EventData{
-		EventID:     event.EventID,
-		Timestamp:   timestamp,
-		TsPrecision: event.TsPrecision,
-		ObjectType:  event.ObjectType,
-		TimeKind:    event.TimeKind,
-		Title:       event.Title,
-		Entity:      event.Entity,
-		Score:       event.Score,
-		Hostname:    event.Hostname,
-		Level:       event.Level,
-		Annotations: e.prepareExistingAnnotations(event),
-		Details:     parseRawObject(event.RawObject),
-		Reasons:     parseRawJSON(event.RawReasons),
-		References:  parseRawJSON(event.RawReferences),
+		EventID:                event.EventID,
+		Timestamp:              timestamp,
+		TsPrecision:            event.TsPrecision,
+		ObjectType:             event.ObjectType,
+		TimeKind:               event.TimeKind,
+		Title:                  event.Title,
+		Entity:                 event.Entity,
+		Score:                  event.Score,
+		Hostname:               event.Hostname,
+		Level:                  event.Level,
+		Module:                 event.Module,
+		ScanID:                 event.ScanID,
+		RecordKind:             event.RecordKind,
+		ScanState:              event.ScanState,
+		ScanCompletionEvidence: event.ScanCompletionEvidence,
+		ScanCoverage:           event.ScanCoverage,
+		ScanPopulationEligible: event.ScanPopulationEligible,
+		ScanFirstReceivedAt:    formatEvidenceTime(event.ScanFirstReceivedAt),
+		ScanLastReceivedAt:     formatEvidenceTime(event.ScanLastReceivedAt),
+		Annotations:            e.prepareExistingAnnotations(event),
+		Details:                parseRawObject(event.RawObject),
+		Reasons:                parseRawJSON(event.RawReasons),
+		References:             parseRawJSON(event.RawReferences),
 	}
 	data.Title = truncateEvidenceText(data.Title)
 	data.Entity = truncateEvidenceText(data.Entity)
@@ -531,6 +586,13 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 		redactEventData(&data, e.config.Safety.Redaction)
 	}
 	return data
+}
+
+func formatEvidenceTime(value *time.Time) string {
+	if value == nil || value.IsZero() {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339Nano)
 }
 
 func (e *Engine) prepareExistingAnnotations(event *mcpclient.Event) *llm.ExistingAnnotations {
@@ -760,7 +822,10 @@ func limitEvidenceValue(value interface{}, depth int) interface{} {
 }
 
 func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
-	hostname := data.Hostname
+	redactEventDataForHost(data, data.Hostname, cfg)
+}
+
+func redactEventDataForHost(data *llm.EventData, hostname string, cfg agentconfig.RedactionConfig) {
 	if cfg.StripHostnames {
 		data.Hostname = "[REDACTED_HOSTNAME]"
 	}
@@ -772,6 +837,15 @@ func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
 	data.Details, _ = redactEvidenceValue(data.Details, "", hostname, cfg).(map[string]interface{})
 	data.Reasons = redactEvidenceValue(data.Reasons, "", hostname, cfg)
 	data.References = redactEvidenceValue(data.References, "", hostname, cfg)
+	if data.Investigation != nil {
+		data.Investigation.Mission = redactString(data.Investigation.Mission, hostname, cfg)
+		data.Investigation.Relationship = redactString(data.Investigation.Relationship, hostname, cfg)
+		for index := range data.Investigation.Goals {
+			goal := &data.Investigation.Goals[index]
+			goal.Description = redactString(goal.Description, hostname, cfg)
+			goal.SuccessCriteria = redactString(goal.SuccessCriteria, hostname, cfg)
+		}
+	}
 	if data.Annotations != nil {
 		for index := range data.Annotations.Tags {
 			data.Annotations.Tags[index].Name = redactString(data.Annotations.Tags[index].Name, hostname, cfg)
@@ -785,6 +859,59 @@ func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
 			data.Annotations.CaseDisposition.Note = redactString(data.Annotations.CaseDisposition.Note, hostname, cfg)
 		}
 	}
+}
+
+// redactLLMRequest is the final boundary after lineage and discovery admission
+// have been attached. Raw events, todos, and admission proofs stay local and
+// unchanged. IDs remain intact so model claims can still be checked against
+// the exact engine-owned evidence set.
+func (e *Engine) redactLLMRequest(primary *llm.EventData, context []llm.EventData) {
+	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
+		return
+	}
+	hostnames := e.redactionHostnames()
+	for _, hostname := range hostnames {
+		redactEventDataForHost(primary, hostname, e.config.Safety.Redaction)
+		for index := range context {
+			redactEventDataForHost(&context[index], hostname, e.config.Safety.Redaction)
+		}
+	}
+}
+
+func (e *Engine) redactLLMText(value string) string {
+	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
+		return value
+	}
+	for _, hostname := range e.redactionHostnames() {
+		value = redactString(value, hostname, e.config.Safety.Redaction)
+	}
+	return value
+}
+
+func (e *Engine) redactionHostnames() []string {
+	if e.config == nil || !e.config.Safety.Redaction.StripHostnames {
+		return []string{""}
+	}
+	seen := make(map[string]struct{})
+	for _, event := range e.eventCache {
+		if hostname := strings.ToLower(strings.TrimSpace(event.Hostname)); hostname != "" {
+			seen[hostname] = struct{}{}
+		}
+	}
+	hostnames := make([]string, 0, len(seen)+1)
+	for hostname := range seen {
+		hostnames = append(hostnames, hostname)
+	}
+	// Replace longer names first so a short hostname cannot leave a suffix of
+	// an observed FQDN behind. Empty host still applies the other redactions
+	// when no event has been fetched yet (for example mission planning).
+	sort.Slice(hostnames, func(i, j int) bool {
+		if len(hostnames[i]) != len(hostnames[j]) {
+			return len(hostnames[i]) > len(hostnames[j])
+		}
+		return hostnames[i] < hostnames[j]
+	})
+	return append(hostnames, "")
 }
 
 func redactExistingProvenance(provenance *llm.ExistingAnnotationProvenance, hostname string, cfg agentconfig.RedactionConfig) {
@@ -837,6 +964,7 @@ func redactString(value, hostname string, cfg agentconfig.RedactionConfig) strin
 	}
 	if cfg.StripPaths {
 		value = windowsPathPattern.ReplaceAllString(value, "[REDACTED_PATH]")
+		value = unixPathPattern.ReplaceAllString(value, `${1}[REDACTED_PATH]`)
 	}
 	if cfg.StripIPs {
 		value = ipv4Pattern.ReplaceAllString(value, "[REDACTED_IP]")

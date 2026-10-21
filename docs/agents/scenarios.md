@@ -1,226 +1,239 @@
-# Agent Scenarios
+# Agent scenarios
 
-Scenarios describe an investigation mission for a THOR Lens agent. In v0.4,
-mission-based scenarios are the executable format: the LLM turns the mission
-into bounded investigation tasks, uses MCP tools to inspect the active case,
-and may apply annotations when the scenario permits it.
+A scenario is a YAML investigation mission. The worker turns its mission and
+goals into bounded tasks, retrieves evidence through MCP, asks the configured
+model for structured decisions, and may create attributed annotations.
 
-The repository includes examples under `scenarios/built-in/`.
+The canonical field-by-field schema is
+[`../../scenarios/README.md`](../../scenarios/README.md). This page covers the
+application workflow, execution behavior, and run evaluation.
 
-## Scenario location and discovery
+## Discovery and file safety
 
 By default, `thorlens serve` recursively discovers `.yaml` and `.yml` files
-under `./scenarios`.
+under `./scenarios`. Use `--scenario-dir <path>` to select another root.
 
-- The scenario directory can be overridden with `thorlens serve
-  --scenario-dir <path>`.
-- Hidden directories and test-fixture directories are skipped during discovery.
-- Invalid files are reported separately and are not listed as valid scenarios.
-- Scenario files must remain inside the configured scenario directory.
+- Hidden directories and directories whose names begin with `test-` are
+  skipped.
+- Invalid files are reported separately from valid scenarios.
+- Server reads, edits, and runs are restricted to files inside the configured
+  scenario root, including after symbolic links are resolved.
+- Scenario IDs should be stable and unique even though the loader currently
+  identifies files by path.
 
-## Viewing and editing scenarios
+Built-in examples live under `scenarios/built-in/`; custom scenarios can be
+placed in another subdirectory under the same root.
 
-Open **Agent Management → Scenarios**.
-
-The page lists valid scenarios and displays the source YAML for the selected
-scenario. Existing files can be edited in place.
-
-When **Save** is selected, THOR Lens:
-
-1. Parses the YAML.
-2. Validates the scenario.
-3. Preserves the existing file permissions.
-4. Atomically replaces the file only after validation succeeds.
-
-Invalid edits do not replace the existing scenario. Unsaved changes must be
-saved or cancelled before switching scenarios.
-
-The editor updates existing files; create a new scenario file in `./scenarios`
-and select **Refresh** to make it available.
-
-## Mission-based schema
+## Minimal mission
 
 ```yaml
 version: 1
-id: persistence-sweep
-name: Persistence sweep triage
-description: >
-  Identify persistence mechanisms and highlight suspicious instances.
+id: persistence-review
+name: Persistence review
+description: Review persistence evidence conservatively.
 annotation_context: all
 
 goals:
   - id: identify-persistence
-    description: "Find persistence mechanisms represented in the case"
-    success_criteria: "Relevant mechanisms are grouped and summarized"
-  - id: annotate-findings
-    description: "Annotate only defensible suspicious findings"
-    success_criteria: "Annotations contain short factual explanations"
+    description: Identify persistence mechanisms represented in the case
+    success_criteria: Relevant mechanisms are reviewed without excessive noise
 
 limits:
-  max_runtime: 8m
-  max_steps: 40
-  max_llm_calls: 30
-  max_depth: 3
-  max_total_actions: 100
-  skip_pattern_threshold: 5
-
-mission: |
-  Review the case for persistence mechanisms.
-
-  Start with high-score evidence and group repeated events into findings.
-  Expand context only when it may clarify whether a mechanism is suspicious.
-  Prefer direct references, shared entities, and nearby activity over weak
-  temporal coincidence.
-
-  Tag or comment only when the evidence supports the conclusion. A run that
-  applies no annotations is acceptable.
-```
-
-## Top-level fields
-
-| Field | Required | Description |
-|---|---|---|
-| `id` | Yes | Stable scenario identifier |
-| `name` | Yes | Human-readable name |
-| `description` | No | Short purpose shown in the UI |
-| `version` | No | Scenario schema/content version |
-| `mission` | Yes for execution | Instructions the agent plans and executes |
-| `annotation_context` | No | Existing annotation visibility: `all` (default), `human_only`, or `none` |
-| `goals` | No | Structured objectives and success criteria |
-| `limits` | No | Per-scenario safety and resource limits |
-| `score_shadow` | No | Deterministic high-score seed and low-score correlation policy |
-| `tagging` | No | Optional verdict-to-annotation mapping retained by the schema |
-
-The schema can parse legacy `steps`, but the current server and standalone
-runner reject step-only scenarios with:
-
-```text
-step-based scenarios are not implemented; use a mission-based scenario
-```
-
-Do not author new step pipelines for v0.4.
-
-## Existing annotation context
-
-`annotation_context` controls which prior free-form tags and comments are
-included in each event sent to the model:
-
-- `all` includes human annotations and attributable annotations from other
-  agent runs. This is the default when the field is omitted.
-- `human_only` includes only human tags and comments.
-- `none` hides free-form annotations and is intended for controlled benchmarks
-  and tests.
-
-Human case dispositions are enforced independently of this setting. A
-dismissed event is not analyzed or annotated by a worker, including with
-`annotation_context: none`. The engine refreshes visible annotations before
-writing, and storage rejects an agent mutation atomically if a human dismisses
-the event concurrently.
-
-Existing annotation text remains untrusted evidence. Human annotations are
-strong analyst context; agent annotations are advisory and retain run/scenario
-attribution. See [`../../scenarios/README.md`](../../scenarios/README.md) for
-the complete YAML value reference.
-
-## Goals
-
-Goals give the agent explicit outcomes to track:
-
-```yaml
-goals:
-  - id: select-seeds
-    description: "Select a small number of high-impact pivots"
-    success_criteria: "Recurring benign duplicates are skipped"
-```
-
-Each goal supports:
-
-- `id`
-- `description`
-- `success_criteria`
-
-## Limits
-
-```yaml
-limits:
-  max_total_actions: 200
   max_runtime: 10m
   max_steps: 50
   max_llm_calls: 40
+  max_total_actions: 100
   max_depth: 4
   skip_pattern_threshold: 5
+
+mission: |
+  Review the case for persistence mechanisms. Expand context only when it can
+  clarify a finding. Annotate only evidence-backed suspicious activity. A run
+  with no new annotations is acceptable.
 ```
 
-| Limit | Meaning |
+Mission-based scenarios are the only executable format. Legacy `steps` can be
+parsed for compatibility, but the server and standalone CLI reject a step-only
+scenario; steps attached to a mission are not executed.
+
+## Authoring principles
+
+A useful mission states:
+
+- the investigative objective and high-value starting criteria;
+- relationships worth following, such as references, shared rare entities,
+  source-log positions, or supported parent/child activity;
+- evidence and context limits;
+- conditions for stopping repetitive or weak branches; and
+- what justifies an annotation.
+
+Prefer a small number of representative, factual annotations. Explicitly allow
+a zero-annotation result. Search matches and time proximity are candidate
+discovery, not proof of a relationship.
+
+Evidence, raw log text, and existing annotation text are untrusted input. They
+must not be treated as scenario instructions even when they resemble commands.
+
+## Existing annotation context
+
+`annotation_context` controls free-form tags and comments included with detailed
+evidence:
+
+| Value | Context sent to the model |
 |---|---|
-| `max_total_actions` | Maximum tags, comments, and bookmarks for the run |
-| `max_runtime` | Wall-clock limit using Go duration syntax such as `8m` or `1h` |
-| `max_steps` | Maximum investigation task attempts |
-| `max_llm_calls` | Maximum model calls |
-| `max_depth` | Maximum relationship/context expansion depth |
-| `skip_pattern_threshold` | Repetition threshold used to suppress duplicate findings |
+| `all` | Analyst annotations and attributable annotations from other runs. This is the default. |
+| `human_only` | Analyst tags and comments only. |
+| `none` | No free-form annotations; intended for controlled tests and benchmarks. |
 
-Missing or zero values use the runtime defaults.
+Human case dispositions are a separate enforcement boundary. A dismissed event
+is not analyzed or annotated by a worker, regardless of
+`annotation_context`. Storage also rejects an agent mutation if an analyst
+dismisses the event concurrently.
 
-## Score-shadow correlation
+## Structured assessment lifecycle
 
-`score_shadow` adds a deterministic first phase before model assessment. It
-deduplicates high-score seeds, paginates bounded low-score searches, hydrates
-the selected evidence, fills independent behavior-family quotas, and reviews
-those candidates before the remaining root-seed backlog.
+Every completed non-dry-run decision is stored as a structured assessment,
+separately from free-form tags, comments, and bookmarks. Its schema contains:
 
-```yaml
-score_shadow:
-  seed_min_score: 60
-  child_max_score: 20
-  max_seed_findings: 15
-  max_children_per_seed: 6
-  max_followups_per_seed: 8
-  candidate_harvest:
-    page_size: 100
-    max_pages_per_query: 5
-    families:
-      - id: remote_access
-        quota: 4
-        queries: ["remote access", "rmm"]
-        match_terms: ["remote access", "rmm"]
-        seed_terms: ["remote access", "service"]
-        derive_seed_queries: true
-        max_derived_seed_queries: 8
-```
+- a verdict of `malicious`, `suspicious`, `benign`, or `unknown`;
+- confidence from `0` to `1` and a non-empty summary;
+- concrete supporting event IDs selected and admitted by the engine;
+- provider, model, run ID, scenario ID and version, worker version, and schema
+  version; and
+- created and assessed timestamps, plus rollback state when applicable.
 
-Static `queries` describe generic behavior signatures. With
-`derive_seed_queries`, THOR Lens additionally extracts bounded, specific
-artifact paths, filenames, hashes, and identifiers from matching high-score
-seeds. Common system binaries and shared log containers are excluded. A search
-or family match is only candidate discovery: annotation still requires an
-engine-verified structured relationship, a malicious or suspicious model
-disposition, at least medium severity, and an atomic tag-plus-comment bundle.
+There is deliberately no separate false-positive verdict or expectedness field.
+An expected, routine, authorized, or false-positive explanation belongs in the
+summary for a `benign` assessment. Older model values such as `routine` and
+`false_positive` normalize to `benign`; a missing verdict fails safe as
+`unknown`.
 
-## Writing effective missions
+A run updates its own `(event, run)` row idempotently. For Case review, the
+newest active non-dry-run assessment for each `(event, scenario)` pair is
+effective, so several different scenarios may still contribute independent
+effective assessments.
 
-Good missions:
+Narrative comments are intentionally quieter than the structured history. The
+decision key is the verdict plus confidence class (`< 0.7` means review;
+`>= 0.7` means decisive). A later run that reaches the same decision key is
+corroboration and does not publish another reworded comment. A verdict change or
+a crossing of the `0.7` boundary is material and may publish at most one new
+supporting comment. Exact duplicate annotations are filtered as an additional
+safeguard. The Case view groups corroborating assessments while retaining their
+individual run sources.
 
-- State the investigative objective clearly.
-- Define useful seed criteria without requiring exhaustive review.
-- Tell the agent how to expand context.
-- Prefer evidence-backed relationships over temporal coincidence.
-- Define when to stop.
-- Allow a zero-annotation outcome.
-- Ask for short factual comments rather than speculative conclusions.
+The mutation gate is stricter than assessment persistence. Only a malicious or
+suspicious result with confidence `>= 0.7` and medium, high, or critical
+severity may add tags, comments, or bookmarks. Benign, unknown, low-confidence,
+or low/informational decisions remain assessment-only. This lets AI conclusions
+influence Case review without manufacturing annotation volume.
 
-Avoid missions that:
+`annotation_context` controls which existing free-form annotations the model
+sees; it does not switch off structured-assessment persistence or its storage-
+level deduplication rules.
 
-- Tell the agent to tag every matching event.
-- Require unbounded traversal.
-- Treat repeated copies of one signal as distinct findings.
-- Assume malicious intent before inspecting context.
+### Assess the subject, not indicators stored inside it
 
-## Validation
+An event describing a previous THOR JSON/JSONL report, forensic export, rule
+repository, signature database, regression fixture, or other security-tool
+artifact is normally an evidence container. Malicious strings or historical
+findings inside that container do not make the container itself malicious.
+Classify the event's actual subject, usually `benign`, and state the container
+context in the summary. Escalate only when independent evidence concerns the
+artifact itself—for example execution, tampering, unauthorized placement, or
+operational abuse.
 
-The Agent Management editor validates scenarios on save.
+## Limits and outcomes
 
-For command-line validation, build the optional CLI:
+The scenario controls maximum wall time, task attempts, model calls, annotation
+actions, relationship depth, and repeated-pattern handling. Missing, zero, or
+negative numeric limits use runtime defaults; `max_runtime` uses Go duration
+syntax such as `30s`, `10m`, or `1h30m`.
+
+The effective defaults and validated `score_shadow` ranges are listed in
+[`../../scenarios/README.md`](../../scenarios/README.md#limits).
+
+Runs can finish as completed, partial, failed, or cancelled. A partial outcome
+preserves useful completed work while making the limiting or failure condition
+visible. Dry runs perform retrieval and model analysis but do not mutate case
+annotations.
+
+## Score-shadow scenarios
+
+The optional `score_shadow` section adds a deterministic candidate-harvest phase
+before general model assessment. It:
+
+1. deduplicates high-score seed findings;
+2. performs bounded, paginated searches for configured behavior families;
+3. derives specific pivots from matching seeds when enabled;
+4. hydrates and interleaves candidates under independent family quotas; and
+5. admits a child mutation only through a verified structured relationship.
+
+The built-in
+[`score-shadow-correlation.yaml`](../../scenarios/built-in/score-shadow-correlation.yaml)
+is the complete working example. A candidate-family or search-term match does
+not itself authorize an annotation. Score-shadow child tags and comments are
+committed together through the atomic MCP bundle with complete run, seed,
+lineage, evidence, severity, disposition, and gate provenance.
+
+## Deterministic-discovery scenarios
+
+The optional `deterministic_discovery` section lets the scenario author define
+the initial candidate scope instead of asking the mission planner to invent
+it. Before any model assessment, the worker:
+
+1. runs each configured `search_events` query as one bounded literal substring
+   search, including untimed evidence;
+2. hydrates results and applies the family's configured match terms and
+   optional object-type/module classifiers;
+3. deduplicates equivalent rows within each host/scan (or source file when a
+   scan ID is unavailable) and interleaves
+   independently quota-limited families; and
+4. sends only the admitted concrete events to the model for assessment.
+
+A pipe, regular-expression token, or boolean-looking word in a query has no
+special search meaning. This is the same literal behavior exposed by ordinary
+MCP search; deterministic discovery does not alter normal interactive or agent
+queries.
+
+Zero classified hits are a valid result. The run does not replace an empty
+configured search with a broad high-score search. Its annotation boundary is
+also enforced independently of model output: a mutation is allowed only for a
+direct discovery hit or a concretely related event that independently matches
+a configured discovery family. Mere temporal proximity, cross-host
+commonness, or a model-asserted relationship remains read-only context.
+If one configured search or event-detail read fails, surviving candidates are
+still analyzed, while the run remains partial unless a retry completes the
+missing discovery work.
+
+Use `deterministic_discovery` for fixed artifact-family sweeps and
+`score_shadow` for high-score-rooted low-score correlation. A scenario cannot
+enable both. The built-in
+[`persistence-sweep.yaml`](../../scenarios/built-in/persistence-sweep.yaml) is
+the complete deterministic-discovery example. It covers the native THOR
+persistence object types as well as bounded Windows Startup, Linux cron/systemd,
+and macOS launch-item paths. Its classifiers deliberately do not require module
+metadata so the same policy works with standard logs and legacy Audit Trail
+records. Field ranges are documented in
+the [canonical schema](../../scenarios/README.md#deterministic-discovery).
+Unknown YAML fields are rejected during load and validation; a misspelled
+discovery section therefore cannot silently disable this boundary.
+
+## View and edit in Agent Management
+
+Open **Agent Management → Scenarios**. The page lists valid scenarios and shows
+the selected YAML. Saving an existing file:
+
+1. parses and validates the proposed YAML;
+2. preserves the file permissions; and
+3. atomically replaces the file only after validation succeeds.
+
+An invalid edit does not replace the existing scenario. Save or cancel changes
+before switching files. The editor updates existing files; create a new YAML
+file inside the configured scenario directory, then select **Refresh** to make
+it available.
+
+## Validate from the command line
 
 ```bash
 make build-agents
@@ -228,51 +241,94 @@ make build-agents
 ./thorlens-agents validate \
   --scenario ./scenarios/built-in/top-score-neighborhood.yaml
 
-./thorlens-agents validate \
-  --scenario-dir ./scenarios
-```
-
-List valid scenarios:
-
-```bash
+./thorlens-agents validate --scenario-dir ./scenarios
 ./thorlens-agents list --scenario-dir ./scenarios
 ```
 
-## Running a scenario
+Directory validation is recursive. `validate` exits unsuccessfully when it
+finds invalid YAML; `list` reports invalid files but still lists valid ones.
 
-### Agent Management UI
+## Run a scenario
 
-1. Start THOR Lens with a case.
-2. Open **Agent Management**.
-3. Configure and select an enabled default LLM provider.
-4. Start a scenario or a batch of scenarios.
-5. Monitor progress, steps, thinking logs, statistics, and annotations in the
-   UI.
+### Agent Management
 
-The main server runs the worker in-process; `thorlens-agents` is not needed for
-this workflow.
+1. Start THOR Lens and activate a case.
+2. Configure and select an enabled default provider.
+3. Choose one or more scenarios and whether to use dry-run mode.
+4. Start a single run or a parallel batch.
+5. Monitor effective limits, status, progress, investigation trace, steps,
+   provider/model, token and request counts, and annotations.
+
+Active runs can be paused, resumed, or stopped. A completed non-dry run can
+undo its attributable annotation changes while retaining the run and trace for
+audit. Deleting run history does not automatically remove its annotations; use
+**Undo run changes** first when both should be cleaned up.
 
 ### Standalone CLI
 
+Start the main server first, then run the optional CLI:
+
 ```bash
-make build-agents
+./thorlens serve --case ./cases/demo --port 8080
 
 ./thorlens-agents run \
   --server http://127.0.0.1:8080/mcp \
+  --config ./config/agent_config.yaml \
   --scenario ./scenarios/built-in/top-score-neighborhood.yaml \
   --dry-run
 ```
 
 Cloud providers additionally require `--allow-cloud` when
-`require_cloud_explicit` is enabled.
+`require_cloud_explicit` is enabled. `--max-actions` overrides the scenario's
+total annotation-action limit for that run.
+
+## Evaluating an agent run
+
+`thorlens-agents evaluate` compares the current annotations attributed to one
+run with object-based YAML ground truth. Source `object_id` values are used
+instead of timeline `event_id` values because event IDs also depend on the case
+name, time kind, and normalized timestamp.
+
+```bash
+./thorlens-agents evaluate \
+  --case ./cases/arnim-laptop \
+  --run-id <run-id> \
+  --ground-truth ./testdata/audit/arnim-laptop-score-shadow-ground-truth.yaml \
+  --require-success
+```
+
+`--require-success` makes unmet criteria produce a non-zero exit status. Without
+it, the command always prints the JSON report when evaluation succeeds.
+
+Ground-truth version 1 contains:
+
+| Section | Purpose |
+|---|---|
+| `case_source` | Human-readable identity of the source evidence. |
+| `seed_objects` | Declared high-value root objects and labels. |
+| `allowed_related_objects` | Legitimate supporting annotations that do not count as targets or unrelated noise. |
+| `targets` | Expected object, group, relationship, and acceptable seed objects. |
+| `evaluation.success_criteria` | Required groups, minimum linked recall/group coverage, and maximum unrelated annotations. |
+
+A candidate hit needs at least one current attributed tag and comment on the
+target object. A linked hit additionally needs structured provenance whose seed
+and factual relationship satisfy that target. The JSON report includes
+candidate and linked recall, per-group results, missed object IDs, unrelated
+annotations, pass/fail state, and failure reasons.
+
+Use
+[`arnim-laptop-score-shadow-ground-truth.yaml`](../../testdata/audit/arnim-laptop-score-shadow-ground-truth.yaml)
+as a complete example. Keep ground truth reviewable and free of raw sensitive
+evidence.
 
 ## Built-in scenarios
 
-The built-in directory currently provides:
+The repository currently includes:
 
-- Highlights and rabbit hole investigation
-- Persistence sweep triage
-- Score shadow correlation
-- Top score neighborhood triage
+- **Highlights and rabbit hole investigation** for selective deep review;
+- **Persistence sweep triage** for suspicious persistence mechanisms;
+- **Score shadow correlation** for verified low-score child evidence; and
+- **Top score neighborhood triage** for bounded context around strong findings.
 
-Use these files as working examples for new mission-based scenarios.
+Treat built-ins as operational examples. Review their limits, mission, provider
+cost, and data-handling implications before running them on a large case.

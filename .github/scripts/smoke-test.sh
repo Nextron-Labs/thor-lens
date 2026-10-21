@@ -109,8 +109,11 @@ curl --fail --silent --show-error \
   >"${smoke_root}/api-activation.json"
 jq --exit-status '
   .mode == "ready" and
-  .active_case.name == "ci-smoke"
+  .active_case.name == "ci-smoke" and
+  (.mcp.case_activation_id | length) > 0
 ' "${smoke_root}/api-activation.json" >/dev/null
+case_activation_id="$(jq --exit-status --raw-output '.mcp.case_activation_id' \
+  "${smoke_root}/api-activation.json")"
 
 curl --fail --silent --show-error \
   "http://127.0.0.1:${smoke_port}/api/meta" \
@@ -140,6 +143,7 @@ jq --exit-status '
 curl --fail --silent --show-error \
   --request POST \
   --header 'X-THOR-Lens-Request: 1' \
+  --header "If-Match: \"${case_activation_id}\"" \
   "http://127.0.0.1:${smoke_port}/api/case/close" \
   >"${smoke_root}/api-close.json"
 jq --exit-status '
@@ -166,8 +170,11 @@ curl --fail --silent --show-error \
   >"${smoke_root}/api-reactivation.json"
 jq --exit-status '
   .mode == "ready" and
-  .active_case.name == "ci-smoke"
+  .active_case.name == "ci-smoke" and
+  (.mcp.case_activation_id | length) > 0
 ' "${smoke_root}/api-reactivation.json" >/dev/null
+case_activation_id="$(jq --exit-status --raw-output '.mcp.case_activation_id' \
+  "${smoke_root}/api-reactivation.json")"
 
 grep --quiet --fixed-strings '<div id="root"></div>' "${smoke_root}/index.html"
 
@@ -180,11 +187,12 @@ curl --fail --silent --show-error \
   "http://127.0.0.1:${smoke_port}${asset_path}" \
   >"${smoke_root}/frontend.js"
 test -s "${smoke_root}/frontend.js"
-grep --quiet --fixed-strings 'Import an audit trail' "${smoke_root}/frontend.js"
+grep --quiet --fixed-strings 'Import THOR evidence' "${smoke_root}/frontend.js"
 
 curl --fail --silent --show-error \
   --request POST \
   --header 'X-THOR-Lens-Request: 1' \
+  --header "If-Match: \"${case_activation_id}\"" \
   "http://127.0.0.1:${smoke_port}/api/case/close" \
   >"${smoke_root}/api-final-close.json"
 jq --exit-status '

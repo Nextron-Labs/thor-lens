@@ -9,10 +9,76 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
+
+func TestHandleMetaExposesSourceAndSemanticTimeCounts(t *testing.T) {
+	handler := &APIHandler{meta: &timeline.CaseMeta{
+		CaseName: "semantic-case", InputLines: 10, TimelineRows: 14, UntimedRows: 4,
+		SourceRecords: 10, TimelineTimedRows: 10, ObservationOnlyRows: 2, FullyUntimedRows: 2,
+		AssessmentSourceRecords: 8, TimedAssessmentRecords: 6, DetectionBearingSourceRecords: 4,
+		ObjectTypeCounts:       map[string]int64{"file": 12},
+		SourceObjectTypeCounts: map[string]int64{"file": 8},
+		TimeBasisCounts:        map[string]int64{"artifact": 10, "none": 4},
+		RecordKindCounts:       map[string]int64{"assessment": 12, "message": 2},
+	}}
+	recorder := httptest.NewRecorder()
+	handler.HandleMeta(recorder, httptest.NewRequest(http.MethodGet, "/api/meta", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		SourceRecords                 int64            `json:"source_records"`
+		ExpandedEventRows             int64            `json:"expanded_event_rows"`
+		TimelineTimedRows             int64            `json:"timeline_timed_rows"`
+		ObservationOnlyRows           int64            `json:"observation_only_rows"`
+		FullyUntimedRows              int64            `json:"fully_untimed_rows"`
+		AssessmentSourceRecords       int64            `json:"assessment_source_records"`
+		TimedAssessmentRecords        int64            `json:"timed_assessment_records"`
+		DetectionBearingSourceRecords int64            `json:"detection_bearing_source_records"`
+		SourceObjectTypeCounts        map[string]int64 `json:"source_object_type_counts"`
+		TimeBasisCounts               map[string]int64 `json:"time_basis_counts"`
+		RecordKindCounts              map[string]int64 `json:"record_kind_counts"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.SourceRecords != 10 || response.ExpandedEventRows != 14 || response.TimelineTimedRows != 10 ||
+		response.ObservationOnlyRows != 2 || response.FullyUntimedRows != 2 || response.SourceObjectTypeCounts["file"] != 8 ||
+		response.TimeBasisCounts["artifact"] != 10 || response.RecordKindCounts["message"] != 2 ||
+		response.AssessmentSourceRecords != 8 || response.TimedAssessmentRecords != 6 || response.DetectionBearingSourceRecords != 4 {
+		t.Fatalf("semantic meta response = %#v", response)
+	}
+}
+
+func TestHandleMetaDoesNotMislabelExpandedLegacyCountsAsSourceCounts(t *testing.T) {
+	handler := &APIHandler{meta: &timeline.CaseMeta{
+		CaseName: "legacy-case", InputLines: 2, TimelineRows: 5,
+		ObjectTypeCounts: map[string]int64{"file": 5},
+	}}
+	recorder := httptest.NewRecorder()
+	handler.HandleMeta(recorder, httptest.NewRequest(http.MethodGet, "/api/meta", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		ObjectTypeCounts       map[string]int64 `json:"object_type_counts"`
+		SourceObjectTypeCounts map[string]int64 `json:"source_object_type_counts"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.ObjectTypeCounts["file"] != 5 {
+		t.Fatalf("expanded counts = %#v, want preserved legacy count", response.ObjectTypeCounts)
+	}
+	if response.SourceObjectTypeCounts != nil {
+		t.Fatalf("source counts = %#v, want null/unavailable for legacy case", response.SourceObjectTypeCounts)
+	}
+}
 
 func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 	handler := newAPIContractHandler(t)
@@ -26,6 +92,10 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 		"bookmarked_by=robot",
 		"tagged_by=human,robot",
 		"object_type_mode=invalid",
+		"time_basis_mode=invalid",
+		"record_kind_mode=invalid",
+		"detection_bearing=yes",
+		"detection_bearing=true&has_reasons=true",
 		"sort_by=invalid",
 		"sort_direction=sideways",
 		"selected_event_id=not-an-event-id",
@@ -43,6 +113,188 @@ func TestHandleEventsRejectsInvalidFilters(t *testing.T) {
 				t.Fatalf("status = %d, want 400; body=%s", res.Code, res.Body.String())
 			}
 		})
+	}
+}
+
+func TestHandleEventsAcceptsObservationSort(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	recorder := httptest.NewRecorder()
+	handler.HandleEvents(recorder, httptest.NewRequest(
+		http.MethodGet,
+		"/api/events?sort_by=observation&sort_direction=desc&limit=3",
+		nil,
+	))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestEventAPIsApplyPluralSemanticAndSharedScopeFilters(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	for _, query := range []string{
+		"time_bases=does-not-exist", "record_kinds=does-not-exist",
+		"time_basis=does-not-exist", "record_kind=does-not-exist",
+	} {
+		recorder := httptest.NewRecorder()
+		handler.HandleEvents(recorder, httptest.NewRequest(http.MethodGet, "/api/events?"+query, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d: %s", query, recorder.Code, recorder.Body.String())
+		}
+		var response struct {
+			Total int64 `json:"total"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode %s response: %v", query, err)
+		}
+		if response.Total != 0 {
+			t.Fatalf("%s total = %d, want 0", query, response.Total)
+		}
+	}
+
+	events, err := handler.query.GetEvents(storage.EventsFilter{MinScore: 90, Limit: 10})
+	if err != nil || len(events.Events) != 1 {
+		t.Fatalf("load score-90 fixture event: result=%#v err=%v", events, err)
+	}
+	if err := handler.annotations.AddTag(events.Events[0].EventID, "scope-tag", storage.AnnotationCategoryHuman); err != nil {
+		t.Fatalf("AddTag() error = %v", err)
+	}
+	filterQuery := "object_types=file&q=file-2&min_score=90&tags=scope-tag"
+	countsRecorder := httptest.NewRecorder()
+	handler.HandleFilteredCounts(countsRecorder, httptest.NewRequest(http.MethodGet, "/api/filtered-counts?"+filterQuery, nil))
+	if countsRecorder.Code != http.StatusOK {
+		t.Fatalf("filtered counts status = %d: %s", countsRecorder.Code, countsRecorder.Body.String())
+	}
+	var counts storage.FilteredCountsResult
+	if err := json.Unmarshal(countsRecorder.Body.Bytes(), &counts); err != nil {
+		t.Fatalf("decode filtered counts: %v", err)
+	}
+	if counts.ObjectTypes["file"] != 1 {
+		t.Fatalf("filtered object counts = %#v, want one file", counts.ObjectTypes)
+	}
+
+	bucketRecorder := httptest.NewRecorder()
+	handler.HandleBuckets(bucketRecorder, httptest.NewRequest(http.MethodGet, "/api/buckets?bucket=hour&"+filterQuery, nil))
+	if bucketRecorder.Code != http.StatusOK {
+		t.Fatalf("buckets status = %d: %s", bucketRecorder.Code, bucketRecorder.Body.String())
+	}
+	var buckets []storage.Bucket
+	if err := json.Unmarshal(bucketRecorder.Body.Bytes(), &buckets); err != nil {
+		t.Fatalf("decode buckets: %v", err)
+	}
+	if len(buckets) != 1 || buckets[0].Count != 1 {
+		t.Fatalf("filtered buckets = %#v, want one event", buckets)
+	}
+}
+
+func TestHandleFilteredCountsKeepsAlternativesForSelectedFacet(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := storage.NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+	baseTime := time.Date(2026, 1, 8, 14, 5, 7, 0, time.UTC)
+	fixtures := []struct {
+		objectType string
+		hostname   string
+	}{
+		{objectType: "file", hostname: "host-a"},
+		{objectType: "registry key", hostname: "host-a"},
+		{objectType: "file", hostname: "host-b"},
+	}
+	for index, fixture := range fixtures {
+		eventID := fmt.Sprintf("facet-event-%d", index)
+		if err := writer.Write(timeline.Event{
+			EventID: eventID, ObjectID: eventID, Ts: baseTime.Add(time.Duration(index) * time.Second),
+			TsPrecision: "second", TimeKind: "MODIFIED", TimeBasis: timeline.TimeBasisArtifact,
+			ObjectType: fixture.objectType, Title: "facet-scope", Entity: "facet-scope", RawObject: `{}`,
+			RecordKind: "assessment", Score: 70, Hostname: fixture.hostname,
+		}); err != nil {
+			t.Fatalf("Write(%s) error = %v", eventID, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	query, err := storage.NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	t.Cleanup(func() { _ = query.Close() })
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+	handler := NewAPIHandler(query, annotations, caseDir, nil)
+
+	recorder := httptest.NewRecorder()
+	handler.HandleFilteredCounts(recorder, httptest.NewRequest(
+		http.MethodGet,
+		"/api/filtered-counts?object_types=file&time_kinds=MODIFIED&time_bases=artifact&record_kinds=assessment&q=facet-scope&min_score=50&hostnames=host-a",
+		nil,
+	))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	var counts storage.FilteredCountsResult
+	if err := json.Unmarshal(recorder.Body.Bytes(), &counts); err != nil {
+		t.Fatalf("decode filtered counts: %v", err)
+	}
+	if len(counts.ObjectTypes) != 2 || counts.ObjectTypes["file"] != 1 || counts.ObjectTypes["registry key"] != 1 {
+		t.Fatalf("object type counts = %#v, want selected value and alternative", counts.ObjectTypes)
+	}
+	if len(counts.Hostnames) != 2 || counts.Hostnames["host-a"] != 1 || counts.Hostnames["host-b"] != 1 {
+		t.Fatalf("hostname counts = %#v, want selected value and alternative", counts.Hostnames)
+	}
+}
+
+func TestEventAPIsFilterDetectionBearingReasons(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	for _, parameter := range []string{"detection_bearing", "has_reasons"} {
+		recorder := httptest.NewRecorder()
+		handler.HandleEvents(recorder, httptest.NewRequest(http.MethodGet, "/api/events?"+parameter+"=true&limit=10", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d: %s", parameter, recorder.Code, recorder.Body.String())
+		}
+		var response struct {
+			Total int64 `json:"total"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode %s response: %v", parameter, err)
+		}
+		if response.Total != 3 {
+			t.Fatalf("%s total = %d, want three detection-bearing events", parameter, response.Total)
+		}
+	}
+
+	countsRecorder := httptest.NewRecorder()
+	handler.HandleFilteredCounts(countsRecorder, httptest.NewRequest(
+		http.MethodGet, "/api/filtered-counts?detection_bearing=false", nil,
+	))
+	if countsRecorder.Code != http.StatusOK {
+		t.Fatalf("filtered counts status = %d: %s", countsRecorder.Code, countsRecorder.Body.String())
+	}
+	var counts storage.FilteredCountsResult
+	if err := json.Unmarshal(countsRecorder.Body.Bytes(), &counts); err != nil {
+		t.Fatalf("decode filtered counts: %v", err)
+	}
+	if len(counts.ObjectTypes) != 0 || len(counts.Hostnames) != 0 {
+		t.Fatalf("non-detection-bearing counts = %#v, want empty", counts)
+	}
+
+	bucketRecorder := httptest.NewRecorder()
+	handler.HandleBuckets(bucketRecorder, httptest.NewRequest(
+		http.MethodGet, "/api/buckets?bucket=hour&has_reasons=true", nil,
+	))
+	if bucketRecorder.Code != http.StatusOK {
+		t.Fatalf("buckets status = %d: %s", bucketRecorder.Code, bucketRecorder.Body.String())
+	}
+	var buckets []storage.Bucket
+	if err := json.Unmarshal(bucketRecorder.Body.Bytes(), &buckets); err != nil {
+		t.Fatalf("decode buckets: %v", err)
+	}
+	if len(buckets) != 1 || buckets[0].Count != 3 {
+		t.Fatalf("detection-bearing buckets = %#v, want three events", buckets)
 	}
 }
 
@@ -484,6 +736,61 @@ func TestAnnotationWritesValidateBodyAndEvent(t *testing.T) {
 	handler.HandleAddComment(res, request)
 	if res.Code != http.StatusBadRequest {
 		t.Fatalf("invalid event ID status = %d, want 400", res.Code)
+	}
+}
+
+func TestHandleEventDetailKeepsEffectiveAIAssessmentsAndCommentsSeparate(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 1})
+	if err != nil || len(result.Events) != 1 {
+		t.Fatalf("get fixture event: result=%#v err=%v", result, err)
+	}
+	eventID := result.Events[0].EventID
+	for _, assessment := range []storage.AIAssessment{
+		{
+			EventID: eventID, RunID: "run-benign", ScenarioID: "scenario-benign",
+			Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.9,
+			Summary: "Known Windows system process.", EvidenceEventIDs: []string{eventID},
+		},
+		{
+			EventID: eventID, RunID: "run-suspicious", ScenarioID: "scenario-suspicious",
+			Verdict: storage.AIAssessmentVerdictSuspicious, Confidence: 0.6,
+			Summary: "Low-confidence heuristic concern.", EvidenceEventIDs: []string{eventID},
+		},
+	} {
+		if _, err := handler.annotations.UpsertAIAssessment(assessment); err != nil {
+			t.Fatalf("UpsertAIAssessment() error = %v", err)
+		}
+	}
+	if err := handler.annotations.AddCommentWithCategory(
+		eventID,
+		"One supporting narrative for the malicious assessment.",
+		storage.AnnotationCategoryAgent,
+	); err != nil {
+		t.Fatalf("AddCommentWithCategory() error = %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/event/"+eventID, nil)
+	request.SetPathValue("id", eventID)
+	response := httptest.NewRecorder()
+	handler.HandleEventDetail(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	var detail storage.EventRow
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode event detail: %v", err)
+	}
+	if len(detail.AIAssessments) != 2 {
+		t.Fatalf("ai_assessments = %#v, want two effective assessments", detail.AIAssessments)
+	}
+	if len(detail.Comments) != 1 || detail.Comments[0].Category != storage.AnnotationCategoryAgent {
+		t.Fatalf("comments = %#v, want one separate agent comment", detail.Comments)
+	}
+	for _, assessment := range detail.AIAssessments {
+		if len(assessment.EvidenceEventIDs) != 1 || assessment.EvidenceEventIDs[0] != eventID {
+			t.Fatalf("assessment evidence = %#v, want %s", assessment.EvidenceEventIDs, eventID)
+		}
 	}
 }
 

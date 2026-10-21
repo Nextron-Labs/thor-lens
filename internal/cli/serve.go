@@ -3,8 +3,10 @@ package cli
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/server"
 	"github.com/rs/zerolog/log"
@@ -12,20 +14,27 @@ import (
 )
 
 var (
-	serveCase        string
-	serveCasesDir    string
-	servePort        int
-	serveWebDir      string
-	serveMCPStdio    bool
-	serveMCPPort     int
-	serveScenarioDir string
+	serveCase                 string
+	serveCasesDir             string
+	servePort                 int
+	serveMCPStdio             bool
+	serveMCPPort              int
+	serveScenarioDir          string
+	serveIngestListen         string
+	serveIngestSenderAddress  string
+	serveIngestCase           string
+	serveIngestTLSCert        string
+	serveIngestTLSKey         string
+	serveIngestAllowCIDRs     []string
+	serveIngestLogTimezone    string
+	serveIngestMaxConnections int
 )
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Start the web interface",
 	Long: `Serve starts a local web server. Without --case, the web interface
-lets you import an audit trail log or open an existing case. With --case, the
+lets you import one or more THOR logs or open an existing case. With --case, the
 specified case opens immediately for exploring and annotating timeline events.
 
 The server provides:
@@ -33,7 +42,7 @@ The server provides:
   - Paged event list with filtering
   - Event detail view with JSON tree
   - Annotation controls (tags, comments, bookmarks)
-  - MCP server for Claude Code integration (optional)
+  - MCP server for compatible AI clients (optional)
 
 MCP Server Modes:
   - --mcp-stdio: Enable MCP server over stdio (no HTTP server, MCP only)
@@ -46,7 +55,13 @@ When MCP is enabled, both HTTP transport (at /mcp) and SSE transport (at /mcp/ss
   thorlens serve --case ./cases/demo --port 9090
   thorlens serve --case ./cases/demo --mcp-stdio
   thorlens serve --case ./cases/demo --mcp-port 0
-  thorlens serve --case ./cases/demo --port 8080 --mcp-port 9091`,
+  thorlens serve --case ./cases/demo --port 8080 --mcp-port 9091
+  thorlens serve --ingest-listen 192.168.1.20:9443
+  thorlens serve --ingest-listen 127.0.0.1:9443
+  thorlens serve --ingest-listen 0.0.0.0:9443 \
+    --ingest-sender-address lens.example.org:9443 \
+    --ingest-tls-cert ./receiver.crt --ingest-tls-key ./receiver.key \
+    --ingest-allow-cidr 10.20.0.0/16`,
 	RunE: runServe,
 }
 
@@ -54,14 +69,27 @@ func init() {
 	serveCmd.Flags().StringVarP(&serveCase, "case", "c", "", "Path to a case directory to open immediately")
 	serveCmd.Flags().StringVar(&serveCasesDir, "cases-dir", defaultCasesDir, "Directory containing cases and receiving browser imports")
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
-	serveCmd.Flags().StringVar(&serveWebDir, "web-dir", "", "Path to web frontend directory (for development)")
-	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio (for Claude Code integration). When enabled, only MCP is available, no HTTP server.")
-	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP SSE port for HTTP integration (default=same as HTTP port, 0=disabled, N=specific port). Available at http://127.0.0.1:<port>/mcp/sse")
+	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio for compatible MCP clients. When enabled, only MCP is available, no HTTP server.")
+	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP HTTP port (default=same as the web UI, 0=disabled, N=separate loopback-only port). Preferred endpoint: http://127.0.0.1:<port>/mcp")
 	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: ./scenarios)")
+	serveCmd.Flags().StringVar(&serveIngestListen, "ingest-listen", "", "Listen address for receiving THOR Syslog JSON/SYSLOGJSON (accepts every reachable source over TCP without TLS encryption by default)")
+	serveCmd.Flags().StringVar(&serveIngestSenderAddress, "ingest-sender-address", "", "Address THOR senders should connect to when it differs from the listen address, for example with Docker, NAT, or port forwarding")
+	serveCmd.Flags().StringVar(&serveIngestCase, "ingest-case", "", "Case name for received logs (default: resume one unfinished automatic session or create live-thor-network-YYYY-MM-DD[-N])")
+	serveCmd.Flags().StringVar(&serveIngestTLSCert, "ingest-tls-cert", "", "TLS certificate for the network ingestion service")
+	serveCmd.Flags().StringVar(&serveIngestTLSKey, "ingest-tls-key", "", "TLS private key for the network ingestion service")
+	serveCmd.Flags().StringSliceVar(&serveIngestAllowCIDRs, "ingest-allow-cidr", nil, "Restrict network ingestion to this source CIDR instead of accepting every reachable source (repeatable)")
+	serveCmd.Flags().StringVar(&serveIngestLogTimezone, "ingest-log-timezone", server.DefaultIngestLogTimezone, "Timezone for zone-less timestamps extracted from received log lines (also accepts Local or an IANA name)")
+	serveCmd.Flags().IntVar(&serveIngestMaxConnections, "ingest-max-connections", 1024, "Maximum concurrent THOR sender connections (1-65536)")
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
-	if err := validateServeOptions(serveCase, serveMCPStdio); err != nil {
+	cfg := buildServerConfig()
+	var err error
+	cfg, err = server.ApplyReceiverDefaults(cfg)
+	if err != nil {
+		return err
+	}
+	if err := validateServeConfig(cfg); err != nil {
 		return err
 	}
 
@@ -74,7 +102,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	logEvent.Msg("Starting server")
 
-	cfg := buildServerConfig()
 	printServeBanner(cmd.OutOrStdout(), cmd.ErrOrStderr(), cfg)
 
 	return server.Run(cfg)
@@ -101,15 +128,29 @@ func validateServeOptions(caseDir string, mcpStdio bool) error {
 	return nil
 }
 
+func validateServeConfig(cfg server.Config) error {
+	if err := validateServeOptions(cfg.CaseDir, cfg.MCPStdio); err != nil {
+		return err
+	}
+	return server.ValidateConfig(cfg)
+}
+
 func buildServerConfig() server.Config {
 	return server.Config{
-		CaseDir:     serveCase,
-		CasesDir:    serveCasesDir,
-		Port:        servePort,
-		WebDir:      serveWebDir,
-		MCPStdio:    serveMCPStdio,
-		MCPPort:     serveMCPPort,
-		ScenarioDir: serveScenarioDir,
+		CaseDir:              serveCase,
+		CasesDir:             serveCasesDir,
+		Port:                 servePort,
+		MCPStdio:             serveMCPStdio,
+		MCPPort:              serveMCPPort,
+		ScenarioDir:          serveScenarioDir,
+		IngestListen:         serveIngestListen,
+		IngestSenderAddress:  serveIngestSenderAddress,
+		IngestCase:           serveIngestCase,
+		IngestTLSCert:        serveIngestTLSCert,
+		IngestTLSKey:         serveIngestTLSKey,
+		IngestAllowCIDRs:     append([]string(nil), serveIngestAllowCIDRs...),
+		IngestLogTimezone:    serveIngestLogTimezone,
+		IngestMaxConnections: serveIngestMaxConnections,
 	}
 }
 
@@ -127,21 +168,99 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 		fmt.Fprintf(stdout, "   Cases: %s\n", cfg.CasesDir)
 	}
 	fmt.Fprintf(stdout, "   URL:  http://127.0.0.1:%d\n", cfg.Port)
+	if cfg.IngestListen != "" {
+		scheme := "tcp"
+		transport := "TCP without TLS encryption"
+		if cfg.IngestTLSCert != "" {
+			scheme = "tls"
+			transport = "TLS"
+		}
+		fmt.Fprintf(stdout, "   Ingest: %s://%s (case %s)\n", scheme, cfg.IngestListen, cfg.IngestCase)
+		if cfg.IngestSenderAddress != "" && cfg.IngestSenderAddress != cfg.IngestListen {
+			fmt.Fprintf(stdout, "   Sender target: %s://%s\n", scheme, cfg.IngestSenderAddress)
+		}
+		fmt.Fprintf(stdout, "   Ingest transport: %s\n", transport)
+		fmt.Fprintf(stdout, "   Ingest log timezone: %s\n", cfg.IngestLogTimezone)
+		if receiverAcceptsAnyReachableSource(cfg.IngestListen, cfg.IngestAllowCIDRs) {
+			fmt.Fprintln(stdout, "   Allowed senders: any source reachable via the listener")
+			fmt.Fprintln(stdout, "   Restrict senders: --ingest-allow-cidr <CIDR> (repeatable)")
+		} else if len(cfg.IngestAllowCIDRs) > 0 {
+			fmt.Fprintf(stdout, "   Allowed senders: %s\n", strings.Join(cfg.IngestAllowCIDRs, ", "))
+		} else {
+			fmt.Fprintln(stdout, "   Allowed senders: loopback only")
+		}
+	}
 	if cfg.CaseDir == "" {
-		fmt.Fprintln(stdout, "   Open the URL to import an audit trail log or open an existing case.")
+		if strings.TrimSpace(cfg.IngestListen) != "" {
+			fmt.Fprintln(stdout, "   Open the URL to monitor Operations; the receiver case activates after its first queryable batch.")
+		} else {
+			fmt.Fprintln(stdout, "   Open the URL to import one or more THOR logs or open an existing case.")
+		}
 	}
 	if cfg.MCPPort != 0 {
 		suffix := ""
 		if cfg.CaseDir == "" {
-			suffix = " (available after a case is opened)"
+			if strings.TrimSpace(cfg.IngestListen) != "" {
+				suffix = " (available after the first receiver batch is queryable)"
+			} else {
+				suffix = " (available after a case is opened)"
+			}
 		}
-		if cfg.MCPPort < 0 {
-			// Default: same port as HTTP
-			fmt.Fprintf(stdout, "   MCP:  http://127.0.0.1:%d/mcp/sse%s\n", cfg.Port, suffix)
-		} else {
-			// Specific port
-			fmt.Fprintf(stdout, "   MCP:  http://127.0.0.1:%d/mcp/sse%s\n", cfg.MCPPort, suffix)
-		}
+		mcpPort, _ := configuredBannerMCPPort(cfg)
+		fmt.Fprintf(stdout, "   MCP:  http://127.0.0.1:%d/mcp%s\n", mcpPort, suffix)
 	}
 	fmt.Fprintln(stdout)
+}
+
+func configuredBannerMCPPort(cfg server.Config) (int, bool) {
+	if cfg.MCPPort == 0 {
+		return 0, false
+	}
+	if cfg.MCPPort > 0 {
+		return cfg.MCPPort, true
+	}
+	return cfg.Port, true
+}
+
+func receiverAcceptsAnyReachableSource(listen string, allowedCIDRs []string) bool {
+	if len(allowedCIDRs) == 0 {
+		return false
+	}
+	hasIPv4All := false
+	hasIPv6All := false
+	for _, allowed := range allowedCIDRs {
+		ip, network, err := net.ParseCIDR(strings.TrimSpace(allowed))
+		if err != nil {
+			continue
+		}
+		ones, bits := network.Mask.Size()
+		if ones != 0 {
+			continue
+		}
+		if bits == 32 && ip.To4() != nil {
+			hasIPv4All = true
+		}
+		if bits == 128 && ip.To4() == nil {
+			hasIPv6All = true
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil {
+		return false
+	}
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return hasIPv4All && hasIPv6All
+	}
+	if ip.To4() != nil {
+		if strings.Contains(host, ":") {
+			return hasIPv4All && hasIPv6All
+		}
+		return hasIPv4All
+	}
+	if ip.IsUnspecified() {
+		return hasIPv4All && hasIPv6All
+	}
+	return hasIPv6All
 }

@@ -23,7 +23,7 @@ import {
 } from '@tabler/icons-react';
 import * as api from '../api/client';
 import type { ReferenceTargetMatch } from '../api/types';
-import { getObjectTypeColor } from '../theme';
+import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
 import {
   getThorScoreBand,
@@ -490,8 +490,15 @@ export function OverviewDetails({
   objectType,
   time,
   timeKind,
+  timeBasis,
+  observedAt,
   hostname,
+  comparedHostnames,
   level,
+  module,
+  scanId,
+  recordKind,
+  source,
   entity,
   objectId,
 }: {
@@ -499,25 +506,37 @@ export function OverviewDetails({
   objectType: string;
   time: string;
   timeKind: string;
+  timeBasis?: string;
+  observedAt?: string;
   hostname?: string;
+  comparedHostnames: string[];
   level?: string;
+  module?: string;
+  scanId?: string;
+  recordKind?: string;
+  source?: string;
   entity: string;
   objectId: string;
 }) {
   const fields: Array<[string, StructuredScalar]> = [
     ['type', objectType],
-    ['time', time],
+    ['timeline_time', time],
     ['time_kind', timeKind],
   ];
-  if (hostname) fields.push(['hostname', hostname]);
+  if (timeBasis) fields.push(['time_basis', timeBasis]);
+  if (observedAt) fields.push(['observed_at', observedAt]);
+  if (recordKind) fields.push(['record_role', recordKind]);
   if (level) fields.push(['level', level]);
+  if (module) fields.push(['module', module]);
+  if (scanId) fields.push(['scan_id', scanId]);
+  if (source) fields.push(['source_record', source]);
   fields.push(['entity', entity], ['object_id', objectId]);
 
   return (
     <Stack gap="xs">
       <ViewHeading
         icon={<IconInfoCircle size={15} />}
-        title="Event overview"
+        title="Evidence overview"
       />
       {score > 0 ? (
         <Box
@@ -541,6 +560,16 @@ export function OverviewDetails({
             </Text>
           </Box>
         </Box>
+      ) : null}
+      {hostname ? (
+        <Group gap={6} wrap="nowrap">
+          <Box
+            aria-hidden="true"
+            style={{ width: 9, height: 9, borderRadius: 2, background: getComparisonHostnameColor(hostname, comparedHostnames), flexShrink: 0 }}
+          />
+          <Text size="xs" c="dimmed">Host</Text>
+          <Text size="xs" ff="monospace" fw={600}>{hostname}</Text>
+        </Group>
       ) : null}
       <FieldGrid entries={fields} />
     </Stack>

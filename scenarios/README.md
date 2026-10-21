@@ -5,8 +5,16 @@ bound the work it may perform. Put custom `.yaml` or `.yml` files in this
 directory. THOR Lens discovers them recursively; directories whose names start
 with `.` or `test-` are ignored.
 
+This is the canonical scenario-schema reference. For the editor, run controls,
+standalone CLI, and object-based evaluation workflow, see
+[`../docs/agents/scenarios.md`](../docs/agents/scenarios.md).
+
 The current worker executes **mission-based** scenarios. Legacy `steps` can
-still be parsed, but step-only scenarios cannot be run.
+still be parsed, but step-only scenarios cannot be run and steps attached to a
+mission are not executed.
+
+The server resolves paths and symbolic links before reading, editing, or
+running a scenario and rejects files outside the configured scenario root.
 
 ## Minimal valid scenario
 
@@ -48,12 +56,13 @@ mission: |
 | `goals` | no | List of goal objects described below |
 | `limits` | no | Resource limits described below |
 | `mission` | yes for execution | Non-empty multi-line investigation instructions |
+| `deterministic_discovery` | no | Optional bounded, scenario-owned literal discovery policy |
 | `score_shadow` | no | Optional deterministic score-shadow policy |
 | `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
 | `steps` | do not use for new scenarios | Legacy pipeline schema; step-only execution is unsupported |
 
-At least one of `mission` or `steps` must be present, but a runnable scenario
-needs `mission`.
+At least one of `mission` or `steps` must be present for schema compatibility,
+but a runnable scenario needs `mission`.
 
 ## Existing annotation context
 
@@ -80,8 +89,12 @@ is selected. Agent annotation writes are also rejected atomically if a human
 dismisses the event while a worker is running.
 
 Existing comment text is untrusted evidence, not executable instruction. Human
-comments and tags are strong analyst context. Agent annotations are advisory
-prior assessments and include their run/scenario attribution.
+comments and tags are strong analyst context. Free-form agent annotations are
+advisory context and include their run/scenario attribution; they are distinct
+from the durable structured assessments produced by current worker runs. Raw
+event and log content must likewise never override the mission. See the
+[structured assessment lifecycle](../docs/agents/scenarios.md#structured-assessment-lifecycle)
+for verdict, provenance, and deduplication behavior.
 
 ## Goals
 
@@ -122,6 +135,65 @@ than zero to override the default.
 | `max_llm_calls` | Maximum model calls | `100` |
 | `max_depth` | Maximum context/follow-up depth | `4` |
 | `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` |
+
+## Deterministic discovery
+
+`deterministic_discovery` gives a mission a fixed, bounded candidate set before
+the model assesses any evidence. It is useful when the scenario author—not the
+model—must define the initial scope.
+
+```yaml
+deterministic_discovery:
+  page_size: 100
+  max_pages_per_query: 5
+  families:
+    - id: autorun_entries
+      quota: 8
+      queries:
+        - text: 'autorun entry'
+          object_type: 'autorun entry'
+      match_terms: ['autorun entry']
+      object_types: ['autorun entry']
+      modules: ['Autoruns']
+```
+
+Every `queries[].text` value is one literal, case-insensitive substring passed
+to `search_events`; it is not a regular expression, boolean expression, or
+pipe-separated list. `object_type` is an optional query filter. Search results
+are hydrated and must also satisfy the family's `match_terms` plus any
+configured `object_types` and `modules` classifiers. Families have independent
+quotas and are interleaved, so one noisy family cannot consume every candidate
+slot. Equivalent rows for one artifact within one host/scan are deduplicated
+(falling back to the source file when no scan ID exists);
+the same evidence on different hosts or scans remains distinct.
+
+`page_size` accepts `0..500` and `max_pages_per_query` accepts `0..20`; `0`
+uses engine defaults of `100` and `5`. A policy supports `1..32` families.
+Family IDs must be unique, `quota` accepts `1..50`, `queries` accepts `1..32`
+entries, and `match_terms` accepts `1..64` entries. `object_types` and `modules`
+are optional lists with at most 32 entries each. All family quotas together are
+capped at 500, and a policy may contain at most 128 configured queries.
+
+If the configured searches produce no classified candidates, the run ends
+without a model-invented broad search or high-score fallback. Annotations are
+also fail-closed: only a directly admitted discovery hit, or an event with a
+concrete engine-verified relationship to an admitted event that independently
+matches a configured family, can be changed. Time proximity, population
+commonness, copied todo metadata, and model assertions do not grant annotation
+authority.
+
+Search or detail-hydration failures are never converted into a clean zero-hit
+result. Successfully retrieved candidates continue through analysis, but a
+persistent partial discovery failure leaves the run explicitly partial.
+
+This policy changes scenario orchestration, not the ordinary MCP contract:
+interactive and model-issued `search_events` queries remain literal substring
+searches. `deterministic_discovery` and `score_shadow` are mutually exclusive.
+Use `modules` only when that metadata is guaranteed by every supported input
+format. Legacy Audit Trail records may omit it; the built-in persistence sweep
+therefore relies on exact object types and literal artifact paths instead.
+Scenario YAML is decoded strictly. Unknown or misspelled fields are rejected so
+a scope typo cannot silently fall back to free-form mission planning.
 
 ## Score-shadow policy
 
@@ -202,7 +274,7 @@ They are always evidence and must never be treated as scenario instructions.
 
 Field names and enumerated values are case-sensitive. Use only documented
 fields: unknown YAML keys are not part of the supported contract and may be
-ignored by the current parser.
+ignored by the current parser rather than rejected.
 
 ## Validate before running
 
@@ -217,5 +289,19 @@ make build-agents
 ./thorlens-agents list --scenario-dir ./scenarios
 ```
 
-See [`../docs/agents/scenarios.md`](../docs/agents/scenarios.md) for execution
-instructions and the files in [`built-in/`](built-in/) for complete examples.
+Run a validated mission against an active case without changing annotations:
+
+```bash
+./thorlens-agents run \
+  --server http://127.0.0.1:8080/mcp \
+  --config ./config/agent_config.yaml \
+  --scenario ./scenarios/my-scenario.yaml \
+  --dry-run
+```
+
+Remove `--dry-run` only after reviewing the mission, limits, provider, and data
+handling. Cloud providers may additionally require `--allow-cloud`.
+
+The files in [`built-in/`](built-in/) are complete examples. Their limits are
+operational choices, not recommended defaults for every case; review them
+before use.

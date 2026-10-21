@@ -14,13 +14,37 @@ import type {
   CaseEventsResponse,
   ServerAppState,
   CaseSummary,
+  CaseSystemInfo,
   ImportJob,
   ImportDiagnosticsResponse,
+  NetworkIngestResponse,
+  OperationsResponse,
+  IngestFinalizeCleanupScan,
+  IngestScanRemovalPreview,
 } from './types';
 
 const API_BASE = '/api';
 const GET_NETWORK_RETRY_DELAY_MS = 150;
 const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
+const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
+
+let caseAPIBinding: { caseName: string; activationID: string } | null = null;
+
+export function bindCaseAPIToAppState(appState: ServerAppState): void {
+  const caseName = appState.active_case?.name?.trim() || '';
+  const activationID = appState.mcp?.case_activation_id?.trim() || '';
+  caseAPIBinding = appState.mode === 'ready' && caseName && activationID
+    ? { caseName, activationID }
+    : null;
+}
+
+export function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+  const headers = new Headers(options?.headers);
+  if (caseAPIBinding) {
+    headers.set(CASE_ACTIVATION_HEADER, caseAPIBinding.activationID);
+  }
+  return fetch(input, { ...options, headers });
+}
 
 async function apiResponseError(res: Response): Promise<Error> {
   let detail = `${res.status} ${res.statusText}`;
@@ -35,11 +59,19 @@ async function apiResponseError(res: Response): Promise<Error> {
   return new Error(`API error: ${detail}`);
 }
 
+async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+  const response = await fetchWithCaseBinding(input, options);
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+  return response;
+}
+
 async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const method = (options?.method || 'GET').toUpperCase();
   let res: Response;
   try {
-    res = await fetch(url, options);
+    res = await fetchWithCaseBinding(url, options);
   } catch (error) {
     const canRetry = method === 'GET'
       && error instanceof TypeError
@@ -49,7 +81,7 @@ async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
     // A filter change can briefly race a closing keep-alive connection. GETs
     // are safe to repeat, so absorb that one transport-level interruption.
     await new Promise((resolve) => window.setTimeout(resolve, GET_NETWORK_RETRY_DELAY_MS));
-    res = await fetch(url, options);
+    res = await fetchWithCaseBinding(url, options);
   }
   if (!res.ok) {
     throw await apiResponseError(res);
@@ -72,27 +104,95 @@ export async function getCases(signal?: AbortSignal): Promise<CaseSummary[]> {
   });
 }
 
+export async function getCaseSystemInfo(caseName: string, signal?: AbortSignal): Promise<CaseSystemInfo> {
+  return fetchJSON<CaseSystemInfo>(`${API_BASE}/cases/${encodeURIComponent(caseName)}/system-info`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getNetworkIngest(signal?: AbortSignal): Promise<NetworkIngestResponse> {
+  return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function finalizeNetworkIngest(
+  allowPartial: boolean,
+  cleanupScans: IngestFinalizeCleanupScan[] = [],
+): Promise<void> {
+  const response = await fetchWithCaseBinding(`${API_BASE}/ingest/finalize`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      [SETUP_REQUEST_HEADER]: '1',
+    },
+    body: JSON.stringify({
+      allow_partial: allowPartial,
+      ...(cleanupScans.length > 0 ? { cleanup_scans: cleanupScans } : {}),
+    }),
+  });
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+}
+
+export async function previewNetworkIngestScanRemoval(
+  scanRef: string,
+): Promise<IngestScanRemovalPreview> {
+  return fetchJSON<IngestScanRemovalPreview>(
+    `${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}/removal-preview`,
+    {
+      method: 'POST',
+      headers: { [SETUP_REQUEST_HEADER]: '1' },
+    },
+  );
+}
+
+export async function removeNetworkIngestScan(
+  scanRef: string,
+  removalToken: string,
+): Promise<void> {
+  const response = await fetchWithCaseBinding(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
+    method: 'DELETE',
+    headers: {
+      [SETUP_REQUEST_HEADER]: '1',
+      'If-Match': `"${removalToken}"`,
+    },
+  });
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+}
+
 export interface ImportUploadOptions {
-  file: File;
+  files: File[];
   caseName: string;
   logTimezone: string;
   onProgress?: (loaded: number, total: number) => void;
 }
 
 export function createImport({
-  file,
+  files,
   caseName,
   logTimezone,
   onProgress,
 }: ImportUploadOptions): Promise<ImportJob> {
   return new Promise((resolve, reject) => {
+    if (files.length === 0) {
+      reject(new Error('Choose at least one THOR log file.'));
+      return;
+    }
+
+    const evidenceBytes = files.reduce((total, file) => total + file.size, 0);
     const request = new XMLHttpRequest();
     request.open('POST', `${API_BASE}/imports`);
     request.setRequestHeader(SETUP_REQUEST_HEADER, '1');
     request.responseType = 'json';
 
     request.upload.addEventListener('progress', (event) => {
-      onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
+      onProgress?.(event.loaded, event.lengthComputable ? event.total : evidenceBytes);
     });
     request.addEventListener('load', () => {
       if (request.status >= 200 && request.status < 300) {
@@ -105,16 +205,16 @@ export function createImport({
       reject(new Error(`API error: ${detail}`));
     });
     request.addEventListener('error', () => {
-      reject(new Error('The upload could not reach the TorLens server.'));
+      reject(new Error('The upload could not reach the THOR Lens server.'));
     });
     request.addEventListener('abort', () => {
       reject(new DOMException('The upload was cancelled.', 'AbortError'));
     });
 
     const form = new FormData();
-    form.append('file', file, file.name);
     form.append('case_name', caseName);
     form.append('log_timezone', logTimezone);
+    files.forEach((file) => form.append('file', file, file.name));
     request.send(form);
   });
 }
@@ -139,20 +239,30 @@ export async function getImportDiagnostics(
 }
 
 export async function activateCase(caseName: string): Promise<ServerAppState> {
-  return fetchJSON<ServerAppState>(
+  const appState = await fetchJSON<ServerAppState>(
     `${API_BASE}/cases/${encodeURIComponent(caseName)}/activate`,
     {
       method: 'POST',
       headers: { [SETUP_REQUEST_HEADER]: '1' },
     },
   );
+  bindCaseAPIToAppState(appState);
+  return appState;
 }
 
-export async function closeCase(): Promise<ServerAppState> {
-  return fetchJSON<ServerAppState>(`${API_BASE}/case/close`, {
+export async function closeCase(caseActivationID: string): Promise<ServerAppState> {
+  if (!caseActivationID.trim()) {
+    throw new Error('The active service-case identity is unavailable. Refresh the service state and try again.');
+  }
+  const appState = await fetchJSON<ServerAppState>(`${API_BASE}/case/close`, {
     method: 'POST',
-    headers: { [SETUP_REQUEST_HEADER]: '1' },
+    headers: {
+      [SETUP_REQUEST_HEADER]: '1',
+      'If-Match': `"${caseActivationID}"`,
+    },
   });
+  bindCaseAPIToAppState(appState);
+  return appState;
 }
 
 export async function removeCase(
@@ -172,8 +282,15 @@ export async function removeCase(
 }
 
 // Metadata
-export async function getMeta(): Promise<CaseMeta> {
-  return fetchJSON<CaseMeta>(`${API_BASE}/meta`);
+export async function getMeta(signal?: AbortSignal): Promise<CaseMeta> {
+  return fetchJSON<CaseMeta>(`${API_BASE}/meta`, { cache: 'no-store', signal });
+}
+
+export async function getOperations(signal?: AbortSignal): Promise<OperationsResponse> {
+  return fetchJSON<OperationsResponse>(`${API_BASE}/operations`, {
+    cache: 'no-store',
+    signal,
+  });
 }
 
 // UI Config
@@ -182,67 +299,14 @@ export async function getConfig(): Promise<UIConfig> {
 }
 
 export async function saveConfig(config: UIConfig): Promise<void> {
-  await fetch(`${API_BASE}/config`, {
+  await fetchOK(`${API_BASE}/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),
   });
 }
 
-// Time buckets for histogram (count mode)
-export async function getBucketsByType(
-  from?: string,
-  to?: string,
-  bucket: string = 'day',
-  minDate?: string,
-  signal?: AbortSignal,
-): Promise<TimeBucket[]> {
-  const params = new URLSearchParams({ bucket });
-  if (from) params.set('from', from);
-  if (to) params.set('to', to);
-  if (minDate) params.set('min_date', minDate);
-  return fetchJSON<TimeBucket[]>(`${API_BASE}/buckets-by-type?${params}`, { signal });
-}
-
-// Score buckets for histogram (score mode)
-export async function getBucketsByScore(
-  from?: string,
-  to?: string,
-  bucket: string = 'day',
-  minDate?: string,
-  signal?: AbortSignal,
-): Promise<ScoreBucket[]> {
-  const params = new URLSearchParams({ bucket });
-  if (from) params.set('from', from);
-  if (to) params.set('to', to);
-  if (minDate) params.set('min_date', minDate);
-  return fetchJSON<ScoreBucket[]>(`${API_BASE}/buckets-by-score?${params}`, { signal });
-}
-
-// Filtered counts (for sidebar)
-export async function getFilteredCounts(
-	filter: EventsFilter,
-	signal?: AbortSignal,
-): Promise<FilteredCounts> {
-	const params = new URLSearchParams();
-	if (filter.from) params.set('from', filter.from);
-	if (filter.to) params.set('to', filter.to);
-	if (filter.minDate) params.set('min_date', filter.minDate);
-	if (filter.maxDate) params.set('max_date', filter.maxDate);
-	if (filter.includeUntimed) params.set('include_untimed', 'true');
-	if (filter.bookmarkedBy?.length) params.set('bookmarked_by', filter.bookmarkedBy.join(','));
-	if (filter.taggedBy?.length) params.set('tagged_by', filter.taggedBy.join(','));
-	if (filter.commentedBy?.length) params.set('commented_by', filter.commentedBy.join(','));
-	if (filter.timeKinds?.length) params.set('time_kinds', filter.timeKinds.join(','));
-	if (filter.timeKinds?.length && filter.timeKindMode) {
-		params.set('time_kind_mode', filter.timeKindMode);
-	}
-	return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`, { signal });
-}
-
-// Events list
-export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Promise<EventsResponse> {
-  const params = new URLSearchParams();
+function appendEventsFilterParams(params: URLSearchParams, filter: EventsFilter): void {
   if (filter.from) params.set('from', filter.from);
   if (filter.to) params.set('to', filter.to);
   if (filter.minDate) params.set('min_date', filter.minDate);
@@ -254,9 +318,17 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   } else if (filter.objectType) {
     params.set('object_type', filter.objectType);
   }
-  if (filter.timeKinds?.length) params.set('time_kinds', filter.timeKinds.join(','));
-  if (filter.timeKinds?.length && filter.timeKindMode) {
-    params.set('time_kind_mode', filter.timeKindMode);
+  if (filter.timeKinds?.length) {
+    params.set('time_kinds', filter.timeKinds.join(','));
+    params.set('time_kind_mode', filter.timeKindMode || 'include');
+  }
+  if (filter.timeBases?.length) {
+    params.set('time_bases', filter.timeBases.join(','));
+    params.set('time_basis_mode', filter.timeBasisMode || 'include');
+  }
+  if (filter.recordKinds?.length) params.set('record_kinds', filter.recordKinds.join(','));
+  if (filter.detectionBearing !== undefined) {
+    params.set('detection_bearing', String(filter.detectionBearing));
   }
   if (filter.search) params.set('q', filter.search);
   if (filter.tags?.length) {
@@ -269,6 +341,53 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   if (filter.minScore && filter.minScore > 0) params.set('min_score', String(filter.minScore));
   if (filter.hostname) params.set('hostname', filter.hostname);
   if (filter.hostnames?.length) params.set('hostnames', filter.hostnames.join(','));
+  if (filter.scanStates?.length) params.set('scan_states', filter.scanStates.join(','));
+}
+
+// Time buckets for histogram (count mode)
+export async function getBucketsByType(
+  filter: EventsFilter,
+  bucket: string = 'day',
+  minDate?: string,
+  signal?: AbortSignal,
+): Promise<TimeBucket[]> {
+  const params = new URLSearchParams({ bucket });
+  appendEventsFilterParams(params, filter);
+  if (minDate) params.set('min_date', minDate);
+  return fetchJSON<TimeBucket[]>(`${API_BASE}/buckets-by-type?${params}`, { signal });
+}
+
+// Score buckets for histogram (score mode)
+export async function getBucketsByScore(
+  filter: EventsFilter,
+  bucket: string = 'day',
+  minDate?: string,
+  signal?: AbortSignal,
+): Promise<ScoreBucket[]> {
+  const params = new URLSearchParams({ bucket });
+  appendEventsFilterParams(params, filter);
+  if (minDate) params.set('min_date', minDate);
+  return fetchJSON<ScoreBucket[]>(`${API_BASE}/buckets-by-score?${params}`, { signal });
+}
+
+export async function getHostnameCounts(signal?: AbortSignal): Promise<Record<string, number>> {
+  return fetchJSON<Record<string, number>>(`${API_BASE}/hostname-counts`, { signal });
+}
+
+// Filtered counts (for sidebar)
+export async function getFilteredCounts(
+	filter: EventsFilter,
+	signal?: AbortSignal,
+): Promise<FilteredCounts> {
+  const params = new URLSearchParams();
+  appendEventsFilterParams(params, filter);
+  return fetchJSON<FilteredCounts>(`${API_BASE}/filtered-counts?${params}`, { signal });
+}
+
+// Events list
+export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Promise<EventsResponse> {
+  const params = new URLSearchParams();
+  appendEventsFilterParams(params, filter);
   if (filter.selectedEventId) params.set('selected_event_id', filter.selectedEventId);
   if (filter.selectedEventTs) params.set('selected_event_ts', filter.selectedEventTs);
   if (filter.sortBy) params.set('sort_by', filter.sortBy);
@@ -280,7 +399,7 @@ export async function getEvents(filter: EventsFilter, signal?: AbortSignal): Pro
   return fetchJSON<EventsResponse>(`${API_BASE}/events?${params}`, { signal });
 }
 
-// Chronological case narrative (annotated events only)
+// Chronological case narrative, classified into assessment-aware lanes.
 export async function getCaseEvents(
   filter: CaseEventsFilter,
   signal?: AbortSignal,
@@ -288,7 +407,7 @@ export async function getCaseEvents(
   const params = new URLSearchParams();
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
-  if (filter.disposition) params.set('disposition', filter.disposition);
+  params.set('lane', filter.lane);
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
@@ -299,11 +418,34 @@ export function getCaseExportURL(
   format: 'csv' | 'html',
   filter: CaseEventsFilter,
 ): string {
-  const params = new URLSearchParams({ format, disposition: 'active' });
+  const params = new URLSearchParams({ format, lane: filter.lane });
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   return `${API_BASE}/case-events/export?${params}`;
+}
+
+export async function downloadCaseExport(
+  format: 'csv' | 'html',
+  filter: CaseEventsFilter,
+): Promise<void> {
+  const response = await fetchWithCaseBinding(getCaseExportURL(format, filter));
+  if (!response.ok) {
+    throw await apiResponseError(response);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const reportedName = /filename="([^"\\]+)"/i.exec(disposition)?.[1];
+  const filename = reportedName || `thor-lens-case.${format}`;
+  const objectURL = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectURL;
+    link.download = filename;
+    link.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectURL), 0);
+  }
 }
 
 export async function dismissCaseEvent(
@@ -311,7 +453,7 @@ export async function dismissCaseEvent(
   reason: CaseDispositionReason,
   note?: string,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
+  const res = await fetchWithCaseBinding(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ disposition: 'dismissed', reason, ...(note?.trim() ? { note: note.trim() } : {}) }),
@@ -322,7 +464,7 @@ export async function dismissCaseEvent(
 }
 
 export async function restoreCaseEvent(eventId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
+  const res = await fetchWithCaseBinding(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -354,13 +496,13 @@ export async function getAllTags(): Promise<Record<string, number>> {
 }
 
 export async function clearAllTags(): Promise<void> {
-  await fetch(`${API_BASE}/tags`, {
+  await fetchOK(`${API_BASE}/tags`, {
     method: 'DELETE',
   });
 }
 
 export async function addTag(eventId: string, tag: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/tags`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/tags`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ tag }),
@@ -368,14 +510,14 @@ export async function addTag(eventId: string, tag: string): Promise<void> {
 }
 
 export async function removeTag(eventId: string, tag: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/tags/${encodeURIComponent(tag)}`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/tags/${encodeURIComponent(tag)}`, {
     method: 'DELETE',
   });
 }
 
 // Bookmarks
 export async function setBookmark(eventId: string, label?: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/bookmark`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/bookmark`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label }),
@@ -383,14 +525,14 @@ export async function setBookmark(eventId: string, label?: string): Promise<void
 }
 
 export async function deleteBookmark(eventId: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/bookmark`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/bookmark`, {
     method: 'DELETE',
   });
 }
 
 // Comments
 export async function addComment(eventId: string, comment: string): Promise<void> {
-  await fetch(`${API_BASE}/event/${eventId}/comments`, {
+  await fetchOK(`${API_BASE}/event/${eventId}/comments`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ comment }),
@@ -403,7 +545,7 @@ export async function getExclusionFilters(): Promise<ExclusionFilter[]> {
 }
 
 export async function addExclusionFilter(pattern: string, filterType: 'entity' | 'path'): Promise<{ id: number }> {
-  const res = await fetch(`${API_BASE}/exclusion-filters`, {
+  const res = await fetchOK(`${API_BASE}/exclusion-filters`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pattern, filter_type: filterType }),
@@ -412,7 +554,7 @@ export async function addExclusionFilter(pattern: string, filterType: 'entity' |
 }
 
 export async function removeExclusionFilter(id: number): Promise<void> {
-  await fetch(`${API_BASE}/exclusion-filters/${id}`, {
+  await fetchOK(`${API_BASE}/exclusion-filters/${id}`, {
     method: 'DELETE',
   });
 }

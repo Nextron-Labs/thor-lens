@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/NextronSystems/thor-lens/internal/version"
@@ -12,35 +16,87 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
+const (
+	// ServerName is the stable MCP server identifier exposed to clients and the
+	// browser onboarding UI.
+	ServerName = "thor-lens"
+
+	// RegisteredToolCount and RegisteredResourceCount describe the static MCP
+	// catalogue. A contract test compares them with a fully registered handler so
+	// additions cannot silently make the setup metadata stale.
+	RegisteredToolCount     = 47
+	RegisteredResourceCount = 1
+
+	serverInstructions = `Start with get_case_info to understand the active case, its hosts, scans, time coverage, and completeness context.
+Evidence already observed in a receiving or partial scan is valid, but absence from a receiving, partial, or otherwise population-ineligible scan is not negative evidence.
+Use get_event_statistics, find_hosts, get_host, and list_scans for prevalence, commonness, distributions, and cross-host outliers. Use timeline, activity, and find_related_events tools for forensic relationships; shared characteristics across hosts are not automatically forensic relationships.
+When creating annotations, preserve human-versus-AI attribution and the available run, scenario, and evidence provenance; never present AI annotations as human conclusions.`
+)
+
 // Handler holds the MCP server and storage references
 type Handler struct {
-	server      *server.MCPServer
-	query       *storage.DuckDBEngine
-	annotations *storage.AnnotationsStore
-	meta        *timeline.CaseMeta
-	caseDir     string
+	server           *server.MCPServer
+	query            *storage.DuckDBEngine
+	annotations      *storage.AnnotationsStore
+	caseDir          string
+	caseActivationID string
+	toolCount        int
+	resourceCount    int
+
+	lifecycleMu        sync.Mutex
+	lifecycleCtx       context.Context
+	cancelLifecycle    context.CancelFunc
+	activeRequests     sync.WaitGroup
+	activeRequestCount atomic.Int64
+	closing            bool
+	beginCloseOnce     sync.Once
+	closeOnce          sync.Once
 }
 
 // NewHandler creates a new MCP handler with access to the storage layers
 func NewHandler(query *storage.DuckDBEngine, annotations *storage.AnnotationsStore, caseDir string) (*Handler, error) {
-	meta, err := timeline.LoadCaseMeta(caseDir)
+	caseActivationID, err := mcpprotocol.NewCaseActivationID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create MCP case activation ID: %w", err)
+	}
+	return NewHandlerWithCaseActivationID(query, annotations, caseDir, caseActivationID)
+}
+
+// NewHandlerWithCaseActivationID creates an MCP handler bound to the service
+// runtime identity already exposed by the setup API.
+func NewHandlerWithCaseActivationID(
+	query *storage.DuckDBEngine,
+	annotations *storage.AnnotationsStore,
+	caseDir string,
+	caseActivationID string,
+) (*Handler, error) {
+	_, err := timeline.LoadCaseMeta(caseDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load case metadata: %w", err)
 	}
+	if strings.TrimSpace(caseActivationID) == "" {
+		return nil, fmt.Errorf("case activation ID is required")
+	}
+	lifecycleCtx, cancelLifecycle := context.WithCancel(context.Background())
 
 	h := &Handler{
-		query:       query,
-		annotations: annotations,
-		meta:        meta,
-		caseDir:     caseDir,
+		query:            query,
+		annotations:      annotations,
+		caseDir:          caseDir,
+		caseActivationID: caseActivationID,
+		lifecycleCtx:     lifecycleCtx,
+		cancelLifecycle:  cancelLifecycle,
 	}
 
 	// Create MCP server
 	h.server = server.NewMCPServer(
-		"thor-lens",
+		ServerName,
 		version.Version,
 		server.WithToolCapabilities(true),
 		server.WithResourceCapabilities(true, false),
+		server.WithInstructions(serverInstructions),
+		server.WithToolHandlerMiddleware(h.withToolLifecycle),
+		server.WithResourceHandlerMiddleware(h.withResourceLifecycle),
 	)
 
 	// Register all tools and resources
@@ -60,6 +116,9 @@ func (h *Handler) registerTools() {
 
 	// Aggregation tools
 	h.registerAggregationTools()
+
+	// Multi-host population analysis tools
+	h.registerPopulationTools()
 
 	// Tag tools
 	h.registerTagTools()
@@ -88,14 +147,34 @@ func (h *Handler) registerResources() {
 	// Case info resource
 	h.server.AddResource(mcp.NewResource(
 		"case://info",
-		"Case metadata including name, source file, time range, and event counts",
+		"Case/population metadata including source files and format, hostnames, time range, event counts, and scan completeness context",
 		mcp.WithMIMEType("application/json"),
 	), h.handleCaseInfoResource)
+	h.resourceCount++
 }
+
+// ToolCount reports the number of tools registered by this handler.
+func (h *Handler) ToolCount() int { return h.toolCount }
+
+// ResourceCount reports the number of resources registered by this handler.
+func (h *Handler) ResourceCount() int { return h.resourceCount }
 
 // handleCaseInfoResource returns case metadata as a resource
 func (h *Handler) handleCaseInfoResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-	result := h.buildCaseInfo()
+	lease, err := h.query.AcquireQueryGeneration(0)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+	meta, err := timeline.LoadCaseMeta(h.caseDir)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &mcpQuerySnapshot{meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion), generation: lease.Generation(), lease: lease}
+	result, err := h.buildCaseInfo(context.WithValue(ctx, mcpSnapshotContextKey{}, snapshot))
+	if err != nil {
+		return nil, err
+	}
 	return []mcp.ResourceContents{
 		mcp.TextResourceContents{
 			URI:      request.Params.URI,
@@ -134,6 +213,7 @@ func RunStdio(query *storage.DuckDBEngine, annotations *storage.AnnotationsStore
 	if err != nil {
 		return err
 	}
+	defer handler.Close()
 
 	fmt.Fprintln(os.Stderr, "THOR Lens MCP server running on stdio...")
 	return handler.ServeStdio()

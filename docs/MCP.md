@@ -1,454 +1,584 @@
-# THOR Lens MCP Server
+# THOR Lens MCP server
 
-This document describes the Model Context Protocol (MCP) server implementation for THOR Lens, enabling LLM tools like Claude Code to query and analyze forensic timeline data.
+THOR Lens exposes the active forensic case through the Model Context Protocol
+(MCP). Clients can inspect normalized evidence, correlate events, and manage
+case annotations without using the web UI.
 
-## Overview
+## Start a case-enabled server
 
-The MCP server exposes THOR Lens functionality through a standardized protocol, allowing LLMs to:
-- Search and filter timeline events
-- Analyze detection scores and suspicious activity
-- Correlate events by time or entity
-- Manage annotations (tags, comments, bookmarks)
-- Build investigation workflows
-
-## Transport Options
-
-### HTTP (Recommended)
+Open a case directly:
 
 ```bash
 ./thorlens serve --case ./cases/mycase --port 8080
 ```
 
-THOR Lens exposes the standard, stateless Streamable HTTP transport at
-`http://localhost:8080/mcp`. Configure it in the project-level `.mcp.json`:
+Or start the case selector and activate a saved or newly imported case in the
+browser:
+
+```bash
+./thorlens serve
+```
+
+For a receiver-only service, no browser activation is required:
+
+```bash
+./thorlens serve --ingest-listen 192.168.178.36:9443
+```
+
+When no explicit `--case` is supplied, the receiver destination becomes the
+active service case as soon as its first non-empty batch is queryable. Before
+then, the Operations view reports that it is waiting for receiver data and the
+MCP route has no active case. Supplying an explicit `--case` keeps that case
+active instead. The receiver also never replaces a case opened in the UI before
+its first batch arrives.
+
+MCP routes return a no-active-case error while no service case is active.
+Navigating between Timeline and Operations does not change that binding.
+Explicitly deactivating the service case releases its MCP handler, interrupts
+in-flight requests, and cancels active built-in AI runs. For a receiver-managed
+service, this pauses automatic binding for the rest of the process: open a case
+manually to restore MCP access, or restart the service to restore automatic
+receiver binding. Opening another case makes the same configured route serve
+the new case, so clients should verify the case identity returned by THOR Lens
+rather than assuming a stable dataset from the URL alone.
+
+Every tool result includes an opaque activation identity in
+`_meta.thor_lens_case_activation_id`. It changes whenever a service case is
+deactivated and activated again, even if the same case is reopened. THOR Lens'
+built-in HTTP client pins the first identity it receives and sends it on later
+calls in the `Thor-Lens-Case-Activation-ID` header; the server rejects a stale
+identity before executing the tool. Other clients remain compatible when they
+omit this optional extension and can opt into the same protection by returning
+the identity in that header or in request `_meta`.
+
+## Transports
+
+### Streamable HTTP
+
+Streamable HTTP is the preferred transport. The default endpoint is:
+
+```text
+http://127.0.0.1:8080/mcp
+```
+
+Add it to Codex:
+
+```bash
+codex mcp add thor-lens --url http://127.0.0.1:8080/mcp
+```
+
+Or add it to the current Claude Code project:
+
+```bash
+claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp
+```
+
+Example project-level `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "thor-lens": {
       "type": "http",
-      "url": "http://localhost:8080/mcp"
+      "url": "http://127.0.0.1:8080/mcp"
     }
   }
 }
 ```
 
-Compatibility endpoints for clients that still use the older SSE transport are
-also available:
+A positive `--mcp-port <port>` that differs from the web port moves all MCP
+routes to a real, separate loopback-only HTTP listener on that port. The routes
+are no longer served by the web port in this mode. Supplying the web port keeps
+the shared listener; `--mcp-port 0` disables MCP while leaving the web
+application running.
 
-- `GET /mcp/sse` establishes the SSE connection.
-- `POST /mcp/message?sessionId=...` sends messages for that connection.
-- `POST /mcp/sse` is accepted as a compatibility alias for Streamable HTTP.
+### Remote access through SSH
 
-### STDIO
+The HTTP and MCP listeners are loopback-only by default. This prevents another
+host from connecting directly to port `8080`, but an AI client on another
+system can use an authenticated, encrypted SSH tunnel without changing the
+THOR Lens listener.
 
-For a client that requires a child process instead of HTTP, start the server
-with STDIO transport:
+Run the tunnel on the system where Codex, Claude Code, or the other MCP client
+will run:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:8080:127.0.0.1:8080 \
+  <SSH_USER>@<THOR_LENS_HOST>
+```
+
+The forwarding expression has the form:
+
+```text
+127.0.0.1:<CLIENT_PORT>:127.0.0.1:<THOR_LENS_MCP_PORT>
+```
+
+Keep the SSH process running. The AI client then connects to the client-side
+endpoint:
+
+```text
+http://127.0.0.1:8080/mcp
+```
+
+For example:
+
+```bash
+codex mcp add thor-lens --url http://127.0.0.1:8080/mcp
+claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp
+```
+
+Because MCP shares the web listener by default, the same tunnel also exposes
+the THOR Lens web interface locally on the AI-client system at
+`http://127.0.0.1:8080`.
+
+If local port `8080` is already occupied, change only the first port:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:18080:127.0.0.1:8080 \
+  <SSH_USER>@<THOR_LENS_HOST>
+
+codex mcp add thor-lens --url http://127.0.0.1:18080/mcp
+```
+
+When THOR Lens was started with a separate MCP listener such as
+`--mcp-port 9091`, forward that server-side port instead:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:9091:127.0.0.1:9091 \
+  <SSH_USER>@<THOR_LENS_HOST>
+```
+
+The reusable equivalent in `~/.ssh/config` is:
+
+```sshconfig
+Host thor-lens
+  HostName <THOR_LENS_HOST>
+  User <SSH_USER>
+  LocalForward 127.0.0.1:8080 127.0.0.1:8080
+  ExitOnForwardFailure yes
+  ServerAliveInterval 30
+```
+
+Start it with:
+
+```bash
+ssh -N thor-lens
+```
+
+The setup page's **Connect AI** tab generates the one-time command and SSH
+configuration from an operator-entered SSH user, hostname or IP, and local
+port. When the page itself was opened through a non-loopback hostname, that
+hostname is offered as a starting value. Lens deliberately does not enumerate
+interfaces and claim one address is reachable: VPNs, NAT, multiple interfaces,
+and containers make that inference unreliable. THOR Lens does not yet ship a
+Docker image or Compose configuration. A future container deployment must make
+the web/MCP port reachable on the Docker host first; use that host's reachable
+name or address rather than a container-internal IP.
+
+MCP currently has no application-level authentication. The SSH tunnel supplies
+transport encryption and SSH authentication while keeping the service bound to
+loopback; the MCP HTTP transport itself is not TLS-encrypted. The THOR Lens host
+must have a reachable SSH service and the selected account must be permitted to
+log in. Do not expose the MCP HTTP port directly to an untrusted network; MCP
+tools can read case evidence and create or modify analyst annotations.
+
+The MCP initialize response includes short analyst-workflow instructions. It
+directs clients to begin with `get_case_info`, preserve partial-scan semantics,
+keep population commonness distinct from forensic relationships, and retain
+annotation attribution and provenance.
+
+### SSE compatibility
+
+Older clients can use the compatibility transport:
+
+- `GET /mcp/sse` opens the event stream.
+- `POST /mcp/message?sessionId=...` sends messages for that stream.
+- `POST /mcp/sse` is accepted as a Streamable HTTP compatibility alias.
+
+Prefer `/mcp` for new client configurations.
+
+### Stdio
+
+Stdio mode requires an existing case and does not start the web server:
 
 ```bash
 ./thorlens serve --case ./cases/mycase --mcp-stdio
 ```
 
-```json
-{
-  "mcpServers": {
-    "thor-lens": {
-      "command": "/path/to/thorlens",
-      "args": ["serve", "--case", "/path/to/cases/mycase", "--mcp-stdio"]
-    }
-  }
-}
-```
-
-## Tool Reference
-
-### Query Tools
-
-#### `search_events`
-Search timeline events with comprehensive filtering.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `query` | string | No | Text search on object ID, title, entity, raw object data, and source/reference paths |
-| `from` | string | No | Start timestamp (ISO 8601) |
-| `to` | string | No | End timestamp (ISO 8601) |
-| `object_type` | string | No | Filter by object type |
-| `time_kinds` | string | No | Comma-separated time kinds |
-| `min_score` | number | No | Minimum detection score (0-100) |
-| `hostname` | string | No | Filter by hostname |
-| `limit` | number | No | Max results (default 100, max 500) |
-| `offset` | number | No | Pagination offset |
-
-#### `get_event`
-Get full details of a specific event.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | The event ID to retrieve |
-
-#### `get_events_by_ids`
-Get multiple events by their IDs (max 50).
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_ids` | array | Yes | Array of event IDs |
-
-#### `get_events_around_time`
-Get a bounded temporal neighborhood around an event or timestamp. The pivot
-event is always included when `event_id` is used. Under a dense result limit,
-the nearest events before and after the center are selected fairly, then
-returned in chronological order. The response includes `total` and `has_more`.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `timestamp` | string | One of `timestamp` or `event_id` | Center timestamp (ISO 8601). If supplied with `event_id`, it must match that event. |
-| `event_id` | string | One of `timestamp` or `event_id` | Event to use as the center and guaranteed pivot |
-| `window_minutes` | number | No | Window size in each direction (default 30) |
-| `limit` | number | No | Max results (default 50) |
-
-#### `get_hostname_counts`
-Get event counts grouped by hostname.
-
-No parameters required.
-
-#### `get_high_score_events`
-Get events with high detection scores.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `min_score` | number | No | Score threshold (default 50) |
-| `limit` | number | No | Max results (default 100) |
-| `offset` | number | No | Pagination offset (default 0) |
-
-The response includes `has_more` and, when another page exists,
-`next_offset`.
-
-### Case Information Tools
-
-#### `get_case_info`
-Get case metadata including name, source file, time range, and event counts.
-
-No parameters required.
-
-#### `get_object_type_counts`
-Get event counts grouped by object type.
-
-No parameters required.
-
-#### `get_time_kind_counts`
-Get event counts grouped by time kind.
-
-No parameters required.
-
-### Aggregation Tools
-
-#### `get_time_buckets`
-Get event counts bucketed by time.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `bucket` | string | No | Size: minute, hour, day, week, month |
-| `from` | string | No | Start timestamp |
-| `to` | string | No | End timestamp |
-| `object_type` | string | No | Filter by type |
-
-#### `get_buckets_by_type`
-Get time buckets with per-type breakdown.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `bucket` | string | No | Bucket size |
-| `from` | string | No | Start timestamp |
-| `to` | string | No | End timestamp |
-
-#### `get_buckets_by_score`
-Get time buckets with score aggregations.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `bucket` | string | No | Bucket size |
-| `from` | string | No | Start timestamp |
-| `to` | string | No | End timestamp |
-
-#### `get_filtered_counts`
-Get object type and time kind counts for a time range.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `from` | string | No | Start timestamp |
-| `to` | string | No | End timestamp |
-
-### Analysis Tools
-
-#### `get_schema`
-Get the normalized timeline-event schema exposed by THOR Lens.
-
-No parameters required.
-
-#### `get_top_entities`
-Get the most frequent non-empty entities.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `object_type` | string | No | Filter by object type |
-| `min_score` | number | No | Minimum detection score |
-| `limit` | number | No | Max results (default 25, max 200) |
-
-#### `find_related_events`
-Find events related by direct/reverse references, shared object IDs, shared
-reference targets, entity match, or temporal proximity. Reference correlation
-also works for untimed evidence. Results are returned in
-`reference_matches`, `entity_matches`, and `temporal_matches`; reference
-matches include `match_types` and a `direct` flag.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | Source event ID |
-| `time_window_minutes` | number | No | Window for temporal correlation (default 60) |
-| `limit` | number | No | Max results (default 50) |
-
-#### `summarize_time_range`
-Get a summary including counts, score stats, and notable events.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `from` | string | Yes | Start timestamp |
-| `to` | string | Yes | End timestamp |
-
-#### `get_file_activity`
-Search file events with optional text, time, and score filters.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `query` | string | No | Search title, entity, and raw object |
-| `from` | string | No | Start timestamp |
-| `to` | string | No | End timestamp |
-| `min_score` | number | No | Minimum detection score |
-| `limit` | number | No | Max results (default 100, max 500) |
-
-#### `get_process_activity`
-Search process and process-start events. Parameters are the same as
-`get_file_activity`.
-
-#### `get_registry_activity`
-Search registry-key and registry-value events. Parameters are the same as
-`get_file_activity`.
-
-### Tag Tools
-
-#### `list_tags`
-List all tags with usage counts.
-
-#### `get_event_tags`
-Get tags for a specific event.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | The event ID |
-
-#### `add_tag`
-Add a tag to an event.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | The event ID |
-| `tag` | string | Yes | Tag to add |
-
-#### `remove_tag`
-Remove a tag from an event.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | The event ID |
-| `tag` | string | Yes | Tag to remove |
-
-#### `get_events_by_tags`
-Get events matching specified tags.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `tags` | array | Yes | Tags to search for |
-| `logic` | string | No | 'or' (any) or 'and' (all) |
-| `limit` | number | No | Max results |
-
-#### `bulk_add_tag`
-Add a tag to multiple events (max 100).
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_ids` | array | Yes | Event IDs to tag |
-| `tag` | string | Yes | Tag to add |
-
-### Comment Tools
-
-#### `get_event_comments`
-Get all comments for an event.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | The event ID |
-
-#### `add_comment`
-Add a comment to an event.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | The event ID |
-| `comment` | string | Yes | Comment text |
-
-### Bookmark Tools
-
-#### `list_bookmarks`
-List all bookmarked event IDs.
-
-#### `get_bookmarked_events`
-Get full details of bookmarked events.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `limit` | number | No | Max results |
-
-#### `set_bookmark`
-Bookmark an event.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | Event ID to bookmark |
-| `label` | string | No | Optional label |
-
-#### `remove_bookmark`
-Remove a bookmark.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event_id` | string | Yes | Event ID to unbookmark |
-
-### Selection Tools
-
-Selections are named groups of events for organizing investigations.
-
-#### `list_selections`
-List all named selections.
-
-#### `create_selection`
-Create a new selection.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `name` | string | Yes | Unique selection name |
-
-#### `get_selection_events`
-Get event IDs in a selection.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `selection_id` | number | Yes | Selection ID |
-
-#### `add_to_selection`
-Add an event to a selection.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `selection_id` | number | Yes | Selection ID |
-| `event_id` | string | Yes | Event ID to add |
-
-#### `remove_from_selection`
-Remove an event from a selection.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `selection_id` | number | Yes | Selection ID |
-| `event_id` | string | Yes | Event ID to remove |
-
-#### `bulk_add_to_selection`
-Add multiple events to a selection (max 100).
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `selection_id` | number | Yes | Selection ID |
-| `event_ids` | array | Yes | Event IDs to add |
-
-### Exclusion Filter Tools
-
-Exclusion filters hide matching events from search results.
-
-#### `list_exclusion_filters`
-List all exclusion patterns.
-
-#### `add_exclusion_filter`
-Add an exclusion pattern.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `pattern` | string | Yes | Pattern to exclude |
-| `filter_type` | string | No | 'entity' or 'path' |
-
-#### `remove_exclusion_filter`
-Remove an exclusion filter.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `id` | number | Yes | Filter ID to remove |
-
-## Resources
-
-The MCP server also exposes resources that can be read directly:
-
-### `case://info`
-Returns case metadata as JSON. Equivalent to `get_case_info` tool.
-
-## Limits
-
-| Limit | Value |
-|-------|-------|
-| Default result limit | 100 |
-| Maximum result limit | 500 |
-| Max bulk items | 100 |
-| Max event IDs per batch | 50 |
-
-## Example: Client Integration
-
-1. Start THOR Lens with the case you want to investigate:
-
-```bash
-./thorlens serve --case ./cases/investigation --port 8080
-```
-
-2. Create `.mcp.json` in your project:
+Example client configuration:
 
 ```json
 {
   "mcpServers": {
     "thor-lens": {
-      "type": "http",
-      "url": "http://localhost:8080/mcp"
+      "command": "/absolute/path/to/thorlens",
+      "args": [
+        "serve",
+        "--case",
+        "/absolute/path/to/cases/mycase",
+        "--mcp-stdio"
+      ]
     }
   }
 }
 ```
 
-3. Restart or reconnect the MCP client.
+## Tool conventions
 
-4. The client can now query the timeline:
+- Timestamps use ISO 8601/RFC 3339. Returned timestamps are normalized to UTC.
+- Event IDs are 16-character lowercase hexadecimal strings. Always use an
+  exact ID returned by a query tool.
+- Score filters are inclusive and use the range `0..100`.
+- Query tools apply saved exclusion filters where noted by their contract.
+- List results normally default to 100 and are capped at 500.
+- `get_events_by_ids` accepts at most 50 IDs; bulk mutation tools accept at
+  most 100 IDs.
+- `search_events` and `get_high_score_events` expose `has_more` and
+  `next_offset` for pagination.
+- Untimed evidence uses `time_kind: UNTIMED` and `ts_precision: none`. Use
+  `include_untimed: true` when a range-filtered search must retain it.
+- Standard JSON log v3 keeps the THOR logging timestamp in `observed_at`; it is
+  not used as `ts`. `time_basis` distinguishes occurrence, artifact, scheduled,
+  and non-timeline records, while `record_kind` distinguishes assessments from
+  observation-only scan messages.
+- THOR v11 audit trails likewise retain `timestamps.OBSERVED` and audit-message
+  `time` as `observed_at`, without using scan time to position incident evidence.
+  An assessment can have `time_kind: UNTIMED` and a populated `observed_at`;
+  `fully_untimed_rows` counts assessments without timeline time, not necessarily
+  without any timestamp. Structured `Init` system and invocation information is
+  preserved, with hostname and scan ID applied to subsequent records in the
+  same finite input file. Audit Report counters do not establish complete
+  assessment coverage or population eligibility.
+- Network-received events become queryable after their durable live batch is
+  published; scan completion is not required. Event responses expose
+  `scan_state` (`receiving`, `complete`, `partial`, or `unknown`) separately from
+  completion evidence, count coverage, and population eligibility.
+- Positive evidence from a receiving scan is valid immediately. Absence from a
+  receiving or partial scan is not negative evidence. Aggregate tools therefore
+  return `population_context`, and row-count aggregations identify their
+  `count_basis` rather than presenting expanded timeline rows as host prevalence.
+- `source_file` and `source_line` identify the imported source record. One
+  source record may appear in several event rows when it has several relevant
+  timestamps.
 
-```
-"Show me all high-score events from yesterday"
-"Find events related to this suspicious process"
-"Tag all these events as 'lateral-movement'"
-```
+### Structured-assessment boundary
 
-## Error Handling
+Ordinary MCP annotation calls such as `add_tag`, `add_comment`, and
+`set_bookmark` do not create a structured AI assessment. An annotation-only AI
+finding therefore remains in **Needs review**; it cannot be moved into the
+**AI-cleared** Case lane by applying a `benign` or `false-positive` tag.
 
-All tools return JSON responses. Errors include:
+Structured assessments are currently produced by THOR Lens worker runs and are
+surfaced through the Case API and web interface. There is no public MCP tool for
+writing one directly. Each assessment uses the canonical verdict set
+`malicious`, `suspicious`, `benign`, or `unknown` and retains confidence,
+summary, engine-approved evidence references, and run/model/schema provenance.
+
+## Tool reference
+
+Parameters shown in braces are optional. Array parameters are written as
+`name[]`.
+
+### Case and schema
+
+| Tool | Parameters | Result |
+|---|---|---|
+| `get_case_info` | none | Case/population overview with the primary and complete source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, and population context including observed/tracked scans, live state, and denominator availability. |
+| `get_object_type_counts` | none | Event counts grouped by `object_type`. |
+| `get_time_kind_counts` | none | Event counts grouped by `time_kind`. |
+| `get_hostname_counts` | none | Event counts grouped by non-empty hostname. |
+| `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
+| `get_top_entities` | `{object_type, min_score, limit}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
+
+### Event queries
+
+| Tool | Parameters | Result |
+|---|---|---|
+| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
+| `get_event` | `event_id` | Full event detail, raw object/reason/reference/record JSON, attributed tags and comments, bookmarks, and current human case disposition. |
+| `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs plus a `not_found` list. |
+| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction; default limit: 50. |
+| `get_high_score_events` | `{min_score, limit, offset}` | Paginated events at or above the threshold. Default threshold: 50. |
+| `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
+| `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
+
+`search_events` returns `data_version` and `exclusion_version` with every page.
+Pass both first-page values back on every later page. Lens rejects the request
+if live evidence or the user's exclusion filters changed, allowing the caller
+to restart from offset zero instead of silently mixing result sets.
+
+The fixed `discovery` order is intended for bounded scenario sweeps. It treats
+hostnames case-insensitively and returns every host's best occurrence before a
+second occurrence from one host. Within each host, scored evidence and score
+come first; equal-score rows prefer creation/modification/write/change times,
+then other timed rows, access times, and finally untimed evidence. Recency uses
+the forensic timeline timestamp, never `observed_at`. `sort_descending` does not
+alter this fixed order.
+
+`max_score: 0` is useful for explicitly retrieving unscored evidence. When
+both `min_score` and `max_score` are supplied, the minimum must not exceed the
+maximum.
+
+### Aggregation
+
+| Tool | Parameters | Result |
+|---|---|---|
+| `get_time_buckets` | `{bucket, from, to, object_type}` | Event counts by time bucket. |
+| `get_buckets_by_type` | `{bucket, from, to}` | Time buckets broken down by object type. |
+| `get_buckets_by_score` | `{bucket, from, to}` | Count, sum, and maximum score by time bucket. |
+| `get_filtered_counts` | `{from, to}` | Object-type and time-kind counts for the range. |
+
+Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, and `month`;
+the default is `hour`.
+
+These aggregation results count normalized timeline rows. For network cases,
+their `population_context` reports complete/receiving/partial scan populations,
+the eligible denominator, and exclusions. It must be used before drawing a
+prevalence or absence conclusion; `hostname_counts` and bucket counts alone are
+not host-prevalence denominators.
+
+### Multi-host population analysis
+
+| Tool | Parameters | Result |
+|---|---|---|
+| `get_event_statistics` | Exactly one of `event_id` or `condition`; `{match_fields[], respect_exclusions, distribution_limit, sample_limit}` | Distinct timeline-row, source-record, composite-scan and host numerators; completed eligible prevalence; positive-evidence-only live/partial/ineligible cohorts; dominant and rare attribute values; bounded representative source records. |
+| `find_hosts` | Exactly one of `event_id` or `condition`; `{match_fields[], respect_exclusions, limit, offset}` | Paginated compact summaries of affected hosts, ordered by maximum score and matching source-record count. |
+| `get_host` | `hostname`, `{scan_id, min_score, finding_limit, respect_exclusions}` | Compact host- or host-and-scan summary with separate row/source-record counts, scan states, object-type/module/score-band distributions (maximum eight values per list), and bounded important findings. |
+| `list_scans` | `{hostname, scan_id, states[], population_eligible, limit, offset}` | Composite `(hostname, scan_id)` identities, defensible scan state and state basis, received versus queryable record counts, coverage and eligibility. |
+
+`get_event_statistics` and `find_hosts` share one selector contract:
+
+- With `event_id`, the default fingerprint is the pivot's exact normalized
+  `object_type` plus the stored normalized `entity` used by population queries.
+  This guarantees that the pivot itself is compared using the same
+  representation as all candidate rows. `match_fields` can override it with
+  one to four of `object_type`, `title`, `entity`, `module`, `level`,
+  `record_kind`, `object_id`, or a safe scalar subject path such as
+  `object.path` or `object.hashes.sha256`.
+- `condition` is an explicit JSON object. It accepts `query`, an `exact`
+  object containing up to four exact predicates, `min_score`, `max_score`, and
+  `detection_bearing`. It must contain `query` or at least one exact predicate;
+  score bounds alone are rejected.
+- Exact strings are compared case-insensitively after trimming. `query` is a
+  case-insensitive substring search. A text hit is never described as an
+  equivalent finding. JSON keys in an `object.<path>` field retain their
+  original spelling and are case-sensitive; predicate values remain
+  case-insensitive. Exact values are limited to 4,096 bytes.
+
+For example:
+
 ```json
 {
-  "error": "Error message",
-  "details": "Additional information",
-  "hint": "Suggested fix"
+  "condition": {
+    "query": "TeamViewer",
+    "exact": {
+      "object_type": "file",
+      "module": "Filescan"
+    },
+    "min_score": 40
+  },
+  "distribution_limit": 10,
+  "sample_limit": 5
 }
 ```
 
-## See Also
+Population responses keep these units separate:
 
-- [MCP Specification](https://modelcontextprotocol.io/)
-- [THOR Lens README](../README.md)
+- `timeline_rows`: normalized timestamp rows; one source record can produce
+  several rows;
+- `source_records`: distinct imported records;
+- `hosts`: distinct normalized non-empty hostnames;
+- `scans`: distinct composite `(hostname, scan_id)` identities. A scan ID is
+  never assumed to be globally unique.
+
+Only the `completed_eligible` cohort is a prevalence denominator. Its scan and
+host ratios are returned separately because one host can have repeated scans.
+For `receiving_observed_so_far`, `partial_observed_so_far`,
+`completed_ineligible`, and unknown/event-only scans, matches are valid positive
+evidence but non-matches are not negative evidence. Their ratios are labelled
+as observed-so-far or positive-evidence-only rather than prevalence.
+
+The population tools compare shared characteristics. They do not create a
+forensic relationship between events on different hosts. After an unusual host
+or value is identified, use `get_host`, ordinary event queries, and then the
+existing timeline/reference relationship tools inside the selected host.
+
+`list_scans` never invents scan progress or process state. `receiving` means
+Lens has an open ingestion lifecycle and has not observed a completion marker.
+An event-only scan identity without reliable lifecycle metadata remains
+`unknown`, with `population_eligible: null`. `received_records` can temporarily
+exceed `queryable_source_records` while a durable receiver checkpoint is being
+projected. While a network receiver reports global `materialized_records` below
+`records`, even an otherwise-complete scan is temporarily population-ineligible;
+its non-matches are not negative evidence until the queryable projection catches
+up.
+
+All four population tools advertise typed output schemas and return the same
+payload as both MCP `structuredContent` and a JSON text fallback. They are
+declared read-only, non-destructive, idempotent, and closed-world: they inspect
+only the active THOR Lens case and do not contact external systems. A response
+that would exceed the 256 KiB safety bound fails with a narrowing hint instead
+of flooding an autonomous client's context.
+
+Title, entity, path, and sample source-file strings in distributions and
+representative/sample records are individually capped at 512 bytes. Truncated values contain an
+explicit marker with the full value's SHA-256 and original byte length, and
+`output_bounds.truncated_values` plus a response warning make truncation visible.
+Use the sample's `event_id` with `get_event` when the full event value is needed.
+
+`population_context.scan_evidence_status` is `queryable` when Lens could join
+scan metadata with event-only scan identities. If that query fails, the context
+is explicitly marked `metadata_only_degraded`, the prevalence denominator is
+disabled, and the warning explains that absence conclusions are unavailable.
+
+### Investigation helpers
+
+| Tool | Parameters | Result |
+|---|---|---|
+| `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes; default limit: 50. |
+| `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
+| `summarize_time_range` | `from, to` | Counts, score statistics, and notable events in a time range. |
+| `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
+| `get_process_activity` | `{query, from, to, min_score, limit}` | Process and process-start search. |
+| `get_registry_activity` | `{query, from, to, min_score, limit}` | Registry-key and registry-value search. |
+
+`find_related_events` can correlate references for untimed evidence.
+`get_log_line_neighborhood` requires a `log line` event with a valid
+`object.line_index` and a source-origin reference; it is the preferred way to
+reconstruct neighboring source lines when timestamps are missing or unreliable.
+Matching origin paths are scoped to the same host and scan when both identities
+are available. Audit trails and rows with incomplete identities must share the
+same imported source file, and any known host or scan values must not conflict.
+Legacy rows without source-file provenance match only an identical available
+host/scan identity; rows lacking all provenance retain origin-only matching.
+The scope is applied before counting neighbors or applying the result limit.
+
+### Tags and comments
+
+| Tool | Parameters | Result or effect |
+|---|---|---|
+| `list_tags` | none | All tag names with usage counts. |
+| `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
+| `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
+| `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag. |
+| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events; invalid or missing IDs are reported. |
+| `get_event_comments` | `event_id` | Comments with category and provenance. |
+| `add_comment` | `event_id, comment` | Adds an agent comment. |
+
+`add_tag` accepts `category: human` for an explicitly human-authored caller;
+ordinary MCP and worker mutations should remain `agent` so the UI can preserve
+attribution. `bulk_add_tag` does not accept structured provenance and is not the
+right mutation path for score-shadow findings.
+
+### Bookmarks
+
+| Tool | Parameters | Result or effect |
+|---|---|---|
+| `list_bookmarks` | none | Bookmarked event IDs. |
+| `set_bookmark` | `event_id`, `{label}` | Adds or updates an agent bookmark. |
+| `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact. |
+
+### Selections
+
+| Tool | Parameters | Result or effect |
+|---|---|---|
+| `list_selections` | none | Named selections and their IDs. |
+| `create_selection` | `name` | Creates a uniquely named selection. |
+| `get_selection_events` | `selection_id` | Event IDs in a selection. |
+| `add_to_selection` | `selection_id, event_id` | Adds one event. |
+| `remove_from_selection` | `selection_id, event_id` | Removes one event. |
+| `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events. |
+
+### Exclusion filters
+
+| Tool | Parameters | Result or effect |
+|---|---|---|
+| `list_exclusion_filters` | none | Saved patterns and IDs. |
+| `add_exclusion_filter` | `pattern`, `{filter_type}` | Adds an `entity` filter (default) or `path` filter. |
+| `remove_exclusion_filter` | `id` | Removes a saved filter. |
+
+Exclusion filters hide matching evidence from ordinary searches. Treat them as
+case state, not as a harmless display-only preference.
+
+### Atomic agent annotation bundle
+
+`apply_agent_annotation_bundle` commits one or more agent tags, exactly one
+comment, an optional bookmark, and full provenance in a single transaction. It
+is the fail-closed mutation path for a verified score-shadow child.
+
+Required arguments:
+
+| Argument | Requirement |
+|---|---|
+| `event_id` | Child event being annotated. It must differ from the seed. |
+| `tags[]` | One or more agent tags. |
+| `comment` | Concise factual analyst-facing comment. |
+| `run_id`, `scenario_id` | Durable worker attribution. |
+| `seed_event_id`, `parent_event_id` | Root seed and immediate lineage parent. |
+| `relationship`, `relation_type` | Verified factual relationship and its machine-readable type. |
+| `evidence_event_ids[]` | Must include the child, seed, and parent IDs. |
+| `candidate_family` | Candidate-harvest family. |
+| `severity` | `medium`, `high`, or `critical`. |
+| `disposition` | `suspicious` or `malicious`. |
+| `gate_version` | `score-shadow-v1`. |
+| `reason` | Concise internal reason for the mutation. |
+
+Optional arguments are `bookmark` and `bookmark_label`. Mutation-safe relation
+types are `direct_reference`, `same_object`, `same_source_log`,
+`shared_artifact_path`, `same_entity`, and `tool_artifact`. Temporal-only,
+generic, or unverified relationships are rejected.
+
+## Annotation provenance
+
+`add_tag`, `add_comment`, and `set_bookmark` also accept these optional
+provenance fields:
+
+```text
+run_id, scenario_id, seed_event_id, parent_event_id, relationship,
+relation_type, evidence_event_ids, candidate_family, severity, disposition,
+gate_version, reason
+```
+
+If any provenance is supplied, both `run_id` and `scenario_id` are required.
+Individual mutations must not use `gate_version: score-shadow-v1`; that gate
+requires `apply_agent_annotation_bundle` so tag/comment/bookmark state cannot be
+partially written.
+
+## Resource
+
+`case://info` returns the active case metadata as `application/json`. It is the
+resource equivalent of `get_case_info`.
+
+## Errors
+
+Tool payloads are JSON. Failed tool results always include `error` and may add
+context such as `details`, `hint`, `event_id`, `invalid_ids`, or
+`not_found_ids`:
+
+```json
+{
+  "error": "Invalid event_id",
+  "event_id": "example",
+  "hint": "Use an exact event_id returned by a query tool."
+}
+```
+
+## Suggested investigation flow
+
+1. Call `get_case_info` and the count tools to establish scope.
+2. Use `get_high_score_events`, `search_events`, or an activity helper to find
+   bounded pivots.
+3. In a multi-host case, call `get_event_statistics` to measure a pivot's
+   commonness, inspect dominant/rare attributes, and use `find_hosts` for the
+   affected population.
+4. Pivot into an unusual endpoint with `get_host`, then read exact evidence
+   with `get_event` or `get_events_by_ids`.
+5. Correlate within the investigation using `find_related_events`,
+   `get_events_around_time`, or `get_log_line_neighborhood` as appropriate.
+6. Apply only evidence-backed annotations and preserve agent provenance.
+
+See the [main README](../README.md) for application setup and
+[`agents/scenarios.md`](agents/scenarios.md) for worker execution.

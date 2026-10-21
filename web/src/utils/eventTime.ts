@@ -1,6 +1,6 @@
 import type { EventSummary } from '../api/types';
 
-type EventTimeFields = Pick<EventSummary, 'ts' | 'ts_precision' | 'time_kind'>;
+type EventTimeFields = Pick<EventSummary, 'ts' | 'ts_precision' | 'time_kind' | 'observed_at'>;
 
 export type EventTimeState = 'timed' | 'untimed' | 'invalid';
 
@@ -44,7 +44,12 @@ export function getEventTimeState(event: EventTimeFields): EventTimeState {
 
 export function formatEventTime(event: EventTimeFields, compact = false): string {
   const state = getEventTimeState(event);
-  if (state === 'untimed') return 'Untimed';
+  if (state === 'untimed') {
+    const observedAt = event.observed_at ? parseAsUtc(event.observed_at) : null;
+    return observedAt && !Number.isNaN(observedAt.getTime()) && observedAt.getUTCFullYear() > LATEST_SENTINEL_YEAR
+      ? 'Observed only'
+      : 'No timeline time';
+  }
   if (state === 'invalid') return 'Invalid time';
 
   if (!compact) return parseAsUtc(event.ts).toISOString();

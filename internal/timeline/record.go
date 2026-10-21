@@ -2,9 +2,12 @@ package timeline
 
 import "encoding/json"
 
-// AuditRecord represents the stable envelope of a THOR audit trail record.
-// All 5 fields are present in 100% of records.
+// AuditRecord represents a THOR audit trail object envelope. Legacy records
+// omit Type and LogVersion; newer v3 files also contain THOR audit messages.
 type AuditRecord struct {
+	Type       string `json:"type"`
+	LogVersion string `json:"log_version"`
+
 	// ID is the unique identifier (UUID or type-prefixed path)
 	ID string `json:"id"`
 
@@ -36,4 +39,3 @@ func (r *AuditRecord) GetObjectType() (string, error) {
 	}
 	return header.Type, nil
 }
-

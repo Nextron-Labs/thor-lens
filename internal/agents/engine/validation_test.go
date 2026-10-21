@@ -62,6 +62,97 @@ func TestValidateMissionPlanDropsUnsupportedInitialFollowups(t *testing.T) {
 	}
 }
 
+func TestValidateMissionPlanRejectsExpressionLikeInitialSearches(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{name: "pipe alternatives", query: `search_events(query='Run|Startup|Schedule|Service')`},
+		{name: "boolean OR", query: `search_events(query='Run OR Startup')`},
+		{name: "boolean AND", query: `search_events(query='Run AND Startup')`},
+		{name: "wildcard", query: `search_events(query='Startup*')`},
+		{name: "regex anchors", query: `search_events(query='^RunOnce$')`},
+		{name: "regex character class", query: `search_events(query='service[0-9]')`},
+		{name: "regex literal character class", query: `search_events(query='service[abc]')`},
+		{name: "regex one or more", query: `search_events(query='service.+')`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := &llm.MissionPlan{InitialTodos: []llm.TodoData{{
+				Type:        "query",
+				Description: "Find persistence evidence",
+				Priority:    1,
+				Query:       tt.query,
+			}}}
+			err := validateMissionPlan(plan)
+			if err == nil {
+				t.Fatalf("validateMissionPlan() accepted expression-like query %q", tt.query)
+			}
+			message := err.Error()
+			for _, guidance := range []string{"exactly one literal substring", "separate search_events initial todo"} {
+				if !strings.Contains(message, guidance) {
+					t.Fatalf("error %q does not contain actionable guidance %q", message, guidance)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateMissionPlanRejectsMalformedInitialSearches(t *testing.T) {
+	for _, query := range []string{
+		`search_events()`,
+		`search_events(limit=500)`,
+		`search_events(query='')`,
+		`search_events(query='foo)`,
+		`search_events(query=123)`,
+		`search_events(query='foo') trailing`,
+		`search_events(query='foo', include_untimed=maybe)`,
+	} {
+		plan := &llm.MissionPlan{InitialTodos: []llm.TodoData{{
+			Type: "query", Description: "Find literal evidence", Priority: 1, Query: query,
+		}}}
+		if err := validateMissionPlan(plan); err == nil {
+			t.Fatalf("validateMissionPlan() accepted malformed query %q", query)
+		}
+	}
+}
+
+func TestValidateMissionPlanAllowsLiteralInitialSearches(t *testing.T) {
+	for _, query := range []string{
+		`search_events(query='CurrentVersion\\Run', object_type='registry_value')`,
+		`search_events(query='Program Files (x86)')`,
+		`search_events(query='named pipe')`,
+		`search_events(query='123')`,
+		`search_events(query='true')`,
+		`search_events(query='C:\')`,
+	} {
+		plan := &llm.MissionPlan{InitialTodos: []llm.TodoData{{
+			Type:        "query",
+			Description: "Find literal evidence",
+			Priority:    1,
+			Query:       query,
+		}}}
+		if err := validateMissionPlan(plan); err != nil {
+			t.Fatalf("validateMissionPlan() rejected literal query %q: %v", query, err)
+		}
+	}
+}
+
+func TestLiteralPipeRemainsValidOutsideInitialMissionValidation(t *testing.T) {
+	request, err := parseToolRequestString(`search_events(query='named|pipe', limit=10)`)
+	if err != nil {
+		t.Fatalf("parseToolRequestString() rejected literal pipe: %v", err)
+	}
+	request, err = normalizeToolRequest(request, nil)
+	if err != nil {
+		t.Fatalf("normalizeToolRequest() rejected literal pipe: %v", err)
+	}
+	if got := toolStringArgument(request, "query", ""); got != "named|pipe" {
+		t.Fatalf("literal query = %q, want %q", got, "named|pipe")
+	}
+}
+
 func TestNormalizeActionRestrictsMutationScope(t *testing.T) {
 	if _, err := normalizeAction(llm.Action{
 		Type:    "tag",
@@ -98,6 +189,33 @@ func TestFilterDuplicateAnnotationActionsUsesHumanAndAgentState(t *testing.T) {
 	}, event)
 	if skipped != 3 || len(actions) != 1 || actions[0].Value != "needs-review" {
 		t.Fatalf("filtered actions = %#v, skipped = %d", actions, skipped)
+	}
+}
+
+func TestFilterDuplicateAnnotationActionsDeduplicatesOneModelResponse(t *testing.T) {
+	actions, skipped := filterDuplicateAnnotationActions([]llm.Action{
+		{Type: "tag", Value: "needs-review"},
+		{Type: "tag", Value: " Needs-Review "},
+		{Type: "comment", Value: "same explanation"},
+		{Type: "comment", Value: "[AI agent]  Same   explanation"},
+		{Type: "bookmark", Value: true},
+		{Type: "bookmark", Value: true},
+	}, &mcpclient.Event{})
+	if skipped != 3 || len(actions) != 3 {
+		t.Fatalf("filtered actions = %#v, skipped = %d; want one of each action type", actions, skipped)
+	}
+}
+
+func TestLimitCommentActionsPreservesOtherActionsAndOrder(t *testing.T) {
+	actions, suppressed := limitCommentActions([]llm.Action{
+		{Type: "comment", Value: "first"},
+		{Type: "tag", Value: "one"},
+		{Type: "COMMENT", Value: "second"},
+		{Type: "bookmark", Value: true},
+	}, 1)
+	if suppressed != 1 || len(actions) != 3 || actions[0].Value != "first" ||
+		actions[1].Type != "tag" || actions[2].Type != "bookmark" {
+		t.Fatalf("limited actions = %#v, suppressed = %d", actions, suppressed)
 	}
 }
 

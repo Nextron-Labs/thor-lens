@@ -1,5 +1,5 @@
-import { useRef, useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Alert, Group, Button, Drawer } from '@mantine/core';
+import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 import { Header } from './components/Header';
@@ -17,16 +17,19 @@ import { CaseView } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { UndoToast } from './components/UndoToast';
+import { LiveCaseStatus } from './components/LiveCaseStatus';
+import { ServiceOperationsView } from './components/ServiceOperationsView';
 import * as api from './api/client';
-import type { EventDetail, EventSummary } from './api/types';
+import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 
-type ViewMode = 'timeline' | 'case' | 'agents';
+export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
 type TimelineSelectionSnapshot = {
   from: string | null;
   to: string | null;
+  includeOutliers: boolean;
 };
 
 type UndoNotice = {
@@ -40,31 +43,182 @@ type InspectorEntry = {
   referenceTarget?: string;
 };
 
-const EMPTY_TIMELINE_SELECTION: TimelineSelectionSnapshot = { from: null, to: null };
+const CONFIGURED_TIMELINE_SELECTION: TimelineSelectionSnapshot = {
+  from: null,
+  to: null,
+  includeOutliers: false,
+};
+const FULL_CASE_TIMELINE_SELECTION: TimelineSelectionSnapshot = {
+  from: null,
+  to: null,
+  includeOutliers: true,
+};
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
 const MAX_INSPECTOR_DEPTH = 25;
 const TAG_FACET_REFRESH_INTERVAL_MS = 5000;
+const MAX_COMPARED_HOSTS = 4;
+const HOST_COMPARISON_STORAGE_PREFIX = 'thor-lens:timeline-host-comparison:v1';
+
+function PendingDetailPane({
+  event,
+  error,
+  onRetry,
+  onClose,
+}: {
+  event: EventSummary;
+  error: string | null;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Box
+      h="100%"
+      aria-busy={!error}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        background: 'var(--mantine-color-dark-7)',
+      }}
+    >
+      <Group
+        justify="space-between"
+        gap="xs"
+        wrap="nowrap"
+        px="sm"
+        py="xs"
+        style={{ borderBottom: '1px solid var(--mantine-color-dark-5)' }}
+      >
+        <Box style={{ minWidth: 0 }}>
+          <Text size="xs" c="dimmed" tt="uppercase">
+            {event.object_type}{event.hostname ? ` · ${event.hostname}` : ''}
+          </Text>
+          <Text size="sm" fw={600} truncate>
+            {event.title || event.entity || 'Selected evidence'}
+          </Text>
+        </Box>
+        <CloseButton aria-label="Close evidence details" onClick={onClose} />
+      </Group>
+
+      <Stack flex={1} align="center" justify="center" gap="sm" px="lg" ta="center">
+        {error ? (
+          <Alert
+            color="forensicYellow"
+            variant="light"
+            icon={<IconAlertTriangle size={16} />}
+            title="Evidence details could not be loaded"
+            role="alert"
+          >
+            <Stack gap="xs">
+              <Text size="xs" c="dimmed">{error}</Text>
+              <Button size="compact-xs" variant="light" color="forensicYellow" onClick={onRetry}>
+                Retry
+              </Button>
+            </Stack>
+          </Alert>
+        ) : (
+          <>
+            <Loader size="sm" color="forensicBlue" />
+            <Box role="status" aria-live="polite">
+              <Text size="sm">Loading selected evidence…</Text>
+              <Text size="xs" c="dimmed" mt={4}>
+                The sidebar will follow the highlighted row.
+              </Text>
+            </Box>
+          </>
+        )}
+      </Stack>
+    </Box>
+  );
+}
+
+function hostComparisonStorageKey(caseName: string, importTime: string): string {
+  return [
+    HOST_COMPARISON_STORAGE_PREFIX,
+    encodeURIComponent(caseName),
+    encodeURIComponent(importTime),
+  ].join(':');
+}
+
+function validateComparedHostnames(
+  hostnames: string[],
+  availableHostnames: string[],
+): string[] {
+  if (availableHostnames.length <= 1) return [];
+  const available = new Set(availableHostnames);
+  return [...new Set(hostnames)]
+    .filter((hostname) => available.has(hostname))
+    .slice(0, MAX_COMPARED_HOSTS);
+}
+
+function comparedHostnamesEqual(left: string[], right: string[]): boolean {
+  return left.length === right.length
+    && left.every((hostname, index) => hostname === right[index]);
+}
+
+const NON_MEANINGFUL_FACET_VALUES = new Set([
+  '',
+  '(empty)',
+  '(unknown)',
+  'legacy',
+  'unknown',
+]);
+
+function hasMeaningfulFacetValue(
+  counts: Record<string, number> | undefined,
+  additionallyIgnoredValue?: string,
+): boolean {
+  return Object.entries(counts || {}).some(([value, count]) => {
+    const normalizedValue = value.trim().toLowerCase();
+    return count > 0
+      && !NON_MEANINGFUL_FACET_VALUES.has(normalizedValue)
+      && normalizedValue !== additionallyIgnoredValue;
+  });
+}
 
 function formatUtcFilterDateTime(d: Date): string {
   return d.toISOString().slice(0, 19);
 }
 
 interface AppProps {
-  onCloseCase: () => Promise<void>;
+  activeCaseName: string;
+  caseActivationID: string;
+  initialView?: Extract<ViewMode, 'timeline' | 'operations'>;
+  onCloseCase: (caseActivationID: string) => Promise<void>;
+  onServiceCaseChanged: (appState: ServerAppState) => void;
 }
 
-function App({ onCloseCase }: AppProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>('timeline');
+function App({
+  activeCaseName,
+  caseActivationID,
+  initialView = 'timeline',
+  onCloseCase,
+  onServiceCaseChanged,
+}: AppProps) {
+  const [viewMode, setViewMode] = useState<ViewMode>(initialView);
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
+  const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
+  const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
+  const serviceStateRequestIDRef = useRef(0);
+  const inspectorRequestIDRef = useRef(0);
+  const [comparedHostnames, setComparedHostnamesState] = useState<string[]>([]);
+  const hostComparisonCaseRef = useRef<{
+    key: string | null;
+    hydrated: boolean;
+    autoFollow: boolean;
+  }>({
+    key: null,
+    hydrated: false,
+    autoFollow: true,
+  });
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineSelectionSnapshot[];
     index: number;
   }>({
-    entries: [EMPTY_TIMELINE_SELECTION],
+    entries: [CONFIGURED_TIMELINE_SELECTION],
     index: 0,
   });
   const {
@@ -72,6 +226,8 @@ function App({ onCloseCase }: AppProps) {
     uiConfig,
     buckets,
     scoreBuckets,
+    baselineBuckets,
+    baselineScoreBuckets,
     bucketSize,
     bucketSizeOverride,
     bucketSizeAvailability,
@@ -83,43 +239,222 @@ function App({ onCloseCase }: AppProps) {
     totalEvents,
     selectedEvent,
     eventDetail,
+    eventDetailLoadError,
     objectTypeCounts,
     objectTypeCountsReady,
     allTags,
     allTimeKinds,
+    allTimeBases,
+    allRecordKinds,
+    hostnameCounts,
+    scanStateCounts,
     hiddenEventsCount,
     eventLoadError,
+    histogramLoadError,
+    histogramRangeReady,
+    caseRangeMinDate,
+    caseRangeMaxDate,
+    facetCountsLoadError,
     loading,
+    histogramLoading,
     loadingMore,
     hasMore,
     showSettings,
     setShowSettings,
     showDetailPanel,
-    setShowDetailPanel,
+    setShowDetailPanel: setDetailPanelVisible,
     filters,
     setFilters,
     sortMode,
     setSortMode,
+    observationTimeAvailable,
     brushSelection,
     setBrushSelection,
     exclusionFilters,
     addExclusionFilter,
     removeExclusionFilter,
-    selectEvent,
-    selectNext,
-    selectPrev,
+    selectEvent: selectTimelineEvent,
+    selectNext: selectNextTimelineEvent,
+    selectPrev: selectPrevTimelineEvent,
     loadEvents,
     refreshTags,
     refreshData,
+    retryHistogram,
+    retryFacetCounts,
     loadMoreEvents,
+    loadEventDetail,
     saveSettings,
     addTagToEvent,
     removeTagFromEvent,
     toggleBookmark,
     setHumanBookmark,
+    forceIncludeOutliers,
     setForceIncludeOutliers,
     clearAllTags,
   } = useAppState();
+
+  // Invalidate pending drill-downs at the start of a navigation action, even
+  // before React commits the new row or panel visibility.
+  const selectEvent = useCallback((event: EventSummary) => {
+    inspectorRequestIDRef.current += 1;
+    selectTimelineEvent(event);
+  }, [selectTimelineEvent]);
+
+  const selectNext = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
+    selectNextTimelineEvent();
+  }, [selectNextTimelineEvent]);
+
+  const selectPrev = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
+    selectPrevTimelineEvent();
+  }, [selectPrevTimelineEvent]);
+
+  const setShowDetailPanel = useCallback((visible: boolean) => {
+    if (!visible) inspectorRequestIDRef.current += 1;
+    setDetailPanelVisible(visible);
+  }, [setDetailPanelVisible]);
+
+  // Selection can also be cleared by a data refresh. Invalidate those changes
+  // before asynchronous work can attach to the newly committed inspector.
+  useLayoutEffect(() => {
+    inspectorRequestIDRef.current += 1;
+    return () => { inspectorRequestIDRef.current += 1; };
+  }, [selectedEvent?.event_id, showDetailPanel, viewMode]);
+
+  const refreshMCPInfo = useCallback(async (signal?: AbortSignal) => {
+    const requestID = serviceStateRequestIDRef.current + 1;
+    serviceStateRequestIDRef.current = requestID;
+    const appState = await api.getAppState(signal);
+    if (signal?.aborted || requestID !== serviceStateRequestIDRef.current) return;
+    if (appState.mode !== 'ready'
+      || appState.active_case?.name !== activeCaseName
+      || appState.mcp?.case_activation_id !== caseActivationID) {
+      onServiceCaseChanged(appState);
+      return;
+    }
+    setMCPInfo(appState.mcp);
+  }, [activeCaseName, caseActivationID, onServiceCaseChanged]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () => {
+      if (document.hidden) return;
+      void refreshMCPInfo(controller.signal)
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          console.warn('Could not load MCP connection details:', error);
+        });
+    };
+
+    refresh();
+    const interval = window.setInterval(refresh, 5000);
+    window.addEventListener('focus', refresh);
+
+    return () => {
+      serviceStateRequestIDRef.current += 1;
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [refreshMCPInfo, showSettings]);
+
+  const availableHostnames = useMemo(() => (
+    [...new Set([
+      ...(meta?.hostnames || []),
+      ...Object.keys(hostnameCounts),
+    ])]
+      .map((hostname) => hostname.trim())
+      .filter((hostname) => hostname && hostname.toLowerCase() !== '(unknown)')
+      .sort((left, right) => left.localeCompare(right))
+  ), [hostnameCounts, meta?.hostnames]);
+  const observedHostCount = useMemo(() => new Set(
+    availableHostnames.map((hostname) => hostname.toLowerCase()),
+  ).size, [availableHostnames]);
+  const comparisonStorageKey = meta?.case_name
+    ? hostComparisonStorageKey(meta.case_name, meta.import_time || '')
+    : null;
+
+  useEffect(() => {
+    const currentCase = hostComparisonCaseRef.current;
+    if (currentCase.key !== comparisonStorageKey) {
+      hostComparisonCaseRef.current = {
+        key: comparisonStorageKey,
+        hydrated: false,
+        autoFollow: true,
+      };
+      setComparedHostnamesState([]);
+    }
+
+    if (!comparisonStorageKey || availableHostnames.length === 0) return;
+
+    if (!hostComparisonCaseRef.current.hydrated) {
+      let storedSelection: string[] | null = null;
+      try {
+        const storedValue = window.localStorage.getItem(comparisonStorageKey);
+        if (storedValue !== null) {
+          const parsedValue: unknown = JSON.parse(storedValue);
+          if (Array.isArray(parsedValue) && parsedValue.every((value) => typeof value === 'string')) {
+            storedSelection = parsedValue;
+          }
+        }
+      } catch (storageError) {
+        console.warn('Could not restore the timeline host comparison:', storageError);
+      }
+
+      const initialSelection = validateComparedHostnames(
+        storedSelection ?? (
+          availableHostnames.length > 1 && availableHostnames.length <= MAX_COMPARED_HOSTS
+            ? availableHostnames
+            : []
+        ),
+        availableHostnames,
+      );
+      hostComparisonCaseRef.current = {
+        key: comparisonStorageKey,
+        hydrated: true,
+        autoFollow: storedSelection === null,
+      };
+      setComparedHostnamesState(initialSelection);
+      return;
+    }
+
+    // A live receiver case commonly starts with one host and discovers more
+    // while it is already open. Keep the default comparison in sync up to the
+    // four-host visual limit, but stop doing so as soon as the analyst makes an
+    // explicit selection (which is persisted below).
+    if (hostComparisonCaseRef.current.autoFollow) {
+      const automaticSelection = availableHostnames.length > 1
+        && availableHostnames.length <= MAX_COMPARED_HOSTS
+        ? availableHostnames
+        : [];
+      if (!comparedHostnamesEqual(automaticSelection, comparedHostnames)) {
+        setComparedHostnamesState(automaticSelection);
+      }
+      return;
+    }
+
+    const validatedSelection = validateComparedHostnames(comparedHostnames, availableHostnames);
+    if (comparedHostnamesEqual(validatedSelection, comparedHostnames)) return;
+    setComparedHostnamesState(validatedSelection);
+    try {
+      window.localStorage.setItem(comparisonStorageKey, JSON.stringify(validatedSelection));
+    } catch (storageError) {
+      console.warn('Could not save the timeline host comparison:', storageError);
+    }
+  }, [availableHostnames, comparedHostnames, comparisonStorageKey]);
+
+  const setComparedHostnames = useCallback((hostnames: string[]) => {
+    const validatedSelection = validateComparedHostnames(hostnames, availableHostnames);
+    hostComparisonCaseRef.current.autoFollow = false;
+    setComparedHostnamesState(validatedSelection);
+    if (!comparisonStorageKey) return;
+    try {
+      window.localStorage.setItem(comparisonStorageKey, JSON.stringify(validatedSelection));
+    } catch (storageError) {
+      console.warn('Could not save the timeline host comparison:', storageError);
+    }
+  }, [availableHostnames, comparisonStorageKey]);
 
   const searchInputRef = useRef<HTMLInputElement>(null!);
   const tagInputRef = useRef<HTMLInputElement>(null!);
@@ -129,7 +464,12 @@ function App({ onCloseCase }: AppProps) {
     y: number;
   } | null>(null);
   const [inspectorStack, setInspectorStack] = useState<InspectorEntry[]>([]);
-  const inspectedEntry = inspectorStack[inspectorStack.length - 1];
+  const inspectorMatchesSelection = Boolean(
+    selectedEvent && inspectorStack[0]?.event.event_id === selectedEvent.event_id,
+  );
+  const inspectedEntry = inspectorMatchesSelection
+    ? inspectorStack[inspectorStack.length - 1]
+    : undefined;
   const inspectedEvent = inspectedEntry?.event;
   const inspectorParent = inspectorStack.length > 1
     ? inspectorStack[inspectorStack.length - 2].event
@@ -159,8 +499,11 @@ function App({ onCloseCase }: AppProps) {
     event: EventSummary,
     referenceTarget?: string,
   ) => {
+    const requestID = ++inspectorRequestIDRef.current;
     const detail = await api.getEventDetail(event.event_id);
+    if (requestID !== inspectorRequestIDRef.current) return;
     setInspectorStack((current) => {
+      if (requestID !== inspectorRequestIDRef.current) return current;
       if (current[current.length - 1]?.event.event_id === detail.event_id) return current;
       const next = [...current, { event: detail, referenceTarget }];
       if (next.length <= MAX_INSPECTOR_DEPTH) return next;
@@ -170,6 +513,7 @@ function App({ onCloseCase }: AppProps) {
   }, [setShowDetailPanel]);
 
   const inspectPreviousEvent = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
     setInspectorStack((current) => current.length > 1 ? current.slice(0, -1) : current);
   }, []);
 
@@ -196,6 +540,10 @@ function App({ onCloseCase }: AppProps) {
       console.error('Failed to refresh Timeline data:', refreshError);
     });
   }, [refreshData]);
+
+  const navigateToOperations = useCallback(() => {
+    setViewMode('operations');
+  }, []);
 
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
@@ -234,7 +582,7 @@ function App({ onCloseCase }: AppProps) {
     setBrushSelection(null);
     setForceIncludeOutliers(true);
     setTimelineSelectionHistory({
-      entries: [EMPTY_TIMELINE_SELECTION],
+      entries: [FULL_CASE_TIMELINE_SELECTION],
       index: 0,
     });
     selectEvent(event);
@@ -347,14 +695,16 @@ function App({ onCloseCase }: AppProps) {
 
   const selectionsEqual = useCallback(
     (a: TimelineSelectionSnapshot, b: TimelineSelectionSnapshot) =>
-      a.from === b.from && a.to === b.to,
+      a.from === b.from
+      && a.to === b.to
+      && a.includeOutliers === b.includeOutliers,
     []
   );
 
   const pushTimelineSelectionHistory = useCallback(
     (selection: TimelineSelectionSnapshot) => {
       setTimelineSelectionHistory((previous) => {
-        const current = previous.entries[previous.index] || EMPTY_TIMELINE_SELECTION;
+        const current = previous.entries[previous.index] || CONFIGURED_TIMELINE_SELECTION;
         if (selectionsEqual(current, selection)) {
           return previous;
         }
@@ -380,11 +730,12 @@ function App({ onCloseCase }: AppProps) {
       } else {
         setBrushSelection(null);
       }
+      setForceIncludeOutliers(selection.includeOutliers);
       if (recordHistory) {
         pushTimelineSelectionHistory(selection);
       }
     },
-    [setFilters, setBrushSelection, pushTimelineSelectionHistory]
+    [setFilters, setBrushSelection, setForceIncludeOutliers, pushTimelineSelectionHistory]
   );
 
   const navigateTimelineSelectionHistory = useCallback(
@@ -406,7 +757,7 @@ function App({ onCloseCase }: AppProps) {
       if (!parentPath) return;
       resetFilters({ search: parentPath });
       setBrushSelection(null);
-      pushTimelineSelectionHistory(EMPTY_TIMELINE_SELECTION);
+      pushTimelineSelectionHistory(CONFIGURED_TIMELINE_SELECTION);
     },
     [resetFilters, setBrushSelection, pushTimelineSelectionHistory]
   );
@@ -424,7 +775,7 @@ function App({ onCloseCase }: AppProps) {
         from,
         to,
       });
-      pushTimelineSelectionHistory({ from, to });
+      pushTimelineSelectionHistory({ from, to, includeOutliers: true });
       setForceIncludeOutliers(true);
     },
     [resetFilters, setBrushSelection, pushTimelineSelectionHistory, setForceIncludeOutliers]
@@ -436,20 +787,18 @@ function App({ onCloseCase }: AppProps) {
       if (!searchValue) return;
       resetFilters({ search: searchValue });
       setBrushSelection(null);
-      pushTimelineSelectionHistory(EMPTY_TIMELINE_SELECTION);
+      pushTimelineSelectionHistory(CONFIGURED_TIMELINE_SELECTION);
     },
     [resetFilters, setBrushSelection, pushTimelineSelectionHistory]
   );
 
-  // Show hidden events by adjusting min date
-  const showHiddenEvents = useCallback(() => {
-    // Save current config with very old min date and large future days
-    saveSettings({
-      ...uiConfig,
-      timeline_min_date: '1970-01-01T00:00:00Z',
-      timeline_future_days: 3650, // ~10 years
-    });
-  }, [uiConfig, saveSettings]);
+  const showFullCaseRange = useCallback(() => {
+    applyTimelineSelection(FULL_CASE_TIMELINE_SELECTION);
+  }, [applyTimelineSelection]);
+
+  // Search results can reveal evidence outside the configured date window.
+  // Keep that expansion local to this view instead of rewriting user settings.
+  const showHiddenEvents = showFullCaseRange;
 
   // Add entity to exclusion filters
   const addEntityToExclusion = useCallback(() => {
@@ -487,7 +836,11 @@ function App({ onCloseCase }: AppProps) {
       onFocusTag: () => tagInputRef.current?.focus(),
       onOpenDetail: () => setShowDetailPanel(true),
       onCloseDetail: () => setShowDetailPanel(false),
-      onClearBrushSelection: () => setBrushSelection(null),
+      onClearBrushSelection: () => applyTimelineSelection(
+        forceIncludeOutliers
+          ? FULL_CASE_TIMELINE_SELECTION
+          : CONFIGURED_TIMELINE_SELECTION,
+      ),
       onAddEntityToExclusion: addEntityToExclusion,
       onAddPathToExclusion: addPathToExclusion,
       onClearSearch: clearSearch,
@@ -500,7 +853,8 @@ function App({ onCloseCase }: AppProps) {
       handleToggleBookmark,
       handleToggleInspectedBookmark,
       setShowDetailPanel,
-      setBrushSelection,
+      applyTimelineSelection,
+      forceIncludeOutliers,
       addEntityToExclusion,
       addPathToExclusion,
       clearSearch,
@@ -511,42 +865,151 @@ function App({ onCloseCase }: AppProps) {
 
   const handleDateRangeChange = useCallback(
     (from: string | null, to: string | null) => {
-      applyTimelineSelection({ from, to });
+      applyTimelineSelection({ from, to, includeOutliers: forceIncludeOutliers });
     },
-    [applyTimelineSelection]
+    [applyTimelineSelection, forceIncludeOutliers]
   );
 
   const handleBrushSelectionChange = useCallback(
     (selection: { from: string; to: string } | null) => {
       if (selection) {
-        applyTimelineSelection(selection);
+        applyTimelineSelection({ ...selection, includeOutliers: forceIncludeOutliers });
       } else {
-        applyTimelineSelection(EMPTY_TIMELINE_SELECTION);
+        applyTimelineSelection(
+          forceIncludeOutliers
+            ? FULL_CASE_TIMELINE_SELECTION
+            : CONFIGURED_TIMELINE_SELECTION,
+        );
       }
     },
-    [applyTimelineSelection]
+    [applyTimelineSelection, forceIncludeOutliers]
   );
+
+  const histogramBaselinePointCount = useMemo(() => {
+    if (histogramMode === 'count') {
+      const countBuckets = baselineBuckets.length > 0 ? baselineBuckets : buckets;
+      return countBuckets.reduce((total, bucket) => total + (bucket.total || 0), 0);
+    }
+    const countBuckets = baselineScoreBuckets.length > 0
+      ? baselineScoreBuckets
+      : scoreBuckets;
+    return countBuckets.reduce((total, bucket) => total + (bucket.count || 0), 0);
+  }, [baselineBuckets, baselineScoreBuckets, buckets, histogramMode, scoreBuckets]);
+
+  const fullCaseRange = forceIncludeOutliers && !filters.from && !filters.to;
+  const configuredRangeExcludedCount = useMemo(() => {
+    if (
+      !meta
+      // Metadata totals include excluded evidence, while histogram baselines
+      // do not. Their difference cannot measure date-window omissions.
+      || exclusionFilters.length > 0
+      || forceIncludeOutliers
+      || filters.from
+      || filters.to
+      || histogramLoading
+      || histogramLoadError
+      || !histogramRangeReady
+    ) {
+      return null;
+    }
+    const totalTimelinePoints = meta.timeline_timed_rows
+      ?? Math.max(0, meta.timeline_rows - (meta.untimed_rows || 0));
+    const metadataMinYear = new Date(meta.min_ts).getUTCFullYear();
+    if (
+      meta.timeline_timed_rows == null
+      && (!Number.isFinite(metadataMinYear) || metadataMinYear <= 1677)
+    ) {
+      return null;
+    }
+    if (histogramBaselinePointCount > totalTimelinePoints) return null;
+    return totalTimelinePoints - histogramBaselinePointCount;
+  }, [
+    exclusionFilters.length,
+    filters.from,
+    filters.to,
+    forceIncludeOutliers,
+    histogramBaselinePointCount,
+    histogramLoadError,
+    histogramLoading,
+    histogramRangeReady,
+    meta,
+  ]);
+
+  const recordRoleSemanticsAvailable = hasMeaningfulFacetValue(meta?.record_kind_counts)
+    || hasMeaningfulFacetValue(allRecordKinds);
+  // `none` only confirms that an event is untimed. Audit Trails already expose
+  // that through Time Kind, so it must not enable an otherwise empty semantic
+  // filter group or a mostly blank Time Basis column by itself.
+  const timeBasisSemanticsAvailable = hasMeaningfulFacetValue(meta?.time_basis_counts, 'none')
+    || hasMeaningfulFacetValue(allTimeBases, 'none');
+  const standardLog = meta?.source_format === 'thor_log' || meta?.source_format === 'mixed';
 
   const clearAllEvidenceFilters = useCallback(() => {
     resetFilters();
+    if (sortMode.startsWith('observed')) setSortMode('time-desc');
     setBrushSelection(null);
     setTimelineSelectionHistory({
-      entries: [EMPTY_TIMELINE_SELECTION],
+      entries: [CONFIGURED_TIMELINE_SELECTION],
       index: 0,
     });
-  }, [resetFilters, setBrushSelection]);
+  }, [resetFilters, setBrushSelection, setSortMode, sortMode]);
 
   const showUntimedEvidence = useCallback(() => {
     resetFilters({
       selectedTimeKinds: ['UNTIMED'],
       timeKindMode: 'include',
+      ...(recordRoleSemanticsAvailable
+        ? { selectedRecordKinds: ['assessment'] }
+        : {}),
     });
+    setSortMode(observationTimeAvailable ? 'observed-desc' : 'score-desc');
     setBrushSelection(null);
     setTimelineSelectionHistory({
-      entries: [EMPTY_TIMELINE_SELECTION],
+      entries: [CONFIGURED_TIMELINE_SELECTION],
       index: 0,
     });
-  }, [resetFilters, setBrushSelection]);
+  }, [
+    observationTimeAvailable,
+    recordRoleSemanticsAvailable,
+    resetFilters,
+    setBrushSelection,
+    setSortMode,
+  ]);
+
+  const showAssessmentEvidence = useCallback(() => {
+    resetFilters({ selectedRecordKinds: ['assessment'] });
+    setSortMode('time-desc');
+    setBrushSelection(null);
+    setTimelineSelectionHistory({
+      entries: [CONFIGURED_TIMELINE_SELECTION],
+      index: 0,
+    });
+  }, [resetFilters, setBrushSelection, setSortMode]);
+
+  const showDetectionBearingEvidence = useCallback(() => {
+    resetFilters({
+      selectedRecordKinds: ['assessment'],
+      detectionBearing: true,
+    });
+    setSortMode('score-desc');
+    setBrushSelection(null);
+    setTimelineSelectionHistory({
+      entries: [CONFIGURED_TIMELINE_SELECTION],
+      index: 0,
+    });
+  }, [resetFilters, setBrushSelection, setSortMode]);
+
+  const showScanActivity = useCallback(() => {
+    resetFilters({
+      selectedRecordKinds: ['message'],
+    });
+    setSortMode('observed-desc');
+    setBrushSelection(null);
+    setTimelineSelectionHistory({
+      entries: [CONFIGURED_TIMELINE_SELECTION],
+      index: 0,
+    });
+  }, [resetFilters, setBrushSelection, setSortMode]);
 
   const showUnparsedEvidence = useCallback(() => {
     resetFilters({
@@ -557,7 +1020,7 @@ function App({ onCloseCase }: AppProps) {
     });
     setBrushSelection(null);
     setTimelineSelectionHistory({
-      entries: [EMPTY_TIMELINE_SELECTION],
+      entries: [CONFIGURED_TIMELINE_SELECTION],
       index: 0,
     });
   }, [resetFilters, setBrushSelection]);
@@ -577,6 +1040,20 @@ function App({ onCloseCase }: AppProps) {
     meta.parse_errors > 0 &&
     importRecordsNeedingReview === 0,
   );
+  const networkIngestion = meta?.ingestion?.network_received ? meta.ingestion : null;
+  const networkIngestionHealth = networkIngestion?.ingestion_health ?? networkIngestion?.health;
+  const networkRejectedRecords = networkIngestion?.rejected_records
+    ?? networkIngestion?.rejected
+    ?? 0;
+  const networkIngestionNeedsReview = Boolean(
+    networkIngestion
+    && networkIngestion.lifecycle !== 'open'
+    && networkIngestion.lifecycle !== 'finalizing'
+    && (
+      (networkIngestionHealth !== undefined && networkIngestionHealth !== 'healthy')
+      || networkRejectedRecords > 0
+    ),
+  );
 
   // Left panel: Filters
   const leftPanel = (
@@ -584,14 +1061,23 @@ function App({ onCloseCase }: AppProps) {
       filters={filters}
       objectTypeCounts={objectTypeCounts}
       objectTypeCountsLoading={!objectTypeCountsReady}
+      facetCountsLoading={!objectTypeCountsReady}
+      facetCountsError={facetCountsLoadError}
       timeKindCounts={allTimeKinds}
+      timeBasisCounts={allTimeBases}
+      recordKindCounts={allRecordKinds}
+      assessmentRoleAvailable={(meta?.record_kind_counts?.assessment || 0) > 0}
       tagCounts={allTags}
       hostnames={meta?.hostnames || []}
+      hostnameCounts={hostnameCounts}
+      scanStateCounts={networkIngestion ? scanStateCounts : {}}
+      comparedHostnames={comparedHostnames}
       exclusionFilters={exclusionFilters}
       searchInputRef={searchInputRef}
       onFiltersChange={setFilters}
       onSearch={loadEvents}
       onRefresh={refreshData}
+      onRetryFacetCounts={() => void retryFacetCounts()}
       refreshing={loading}
       onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
     />
@@ -600,6 +1086,37 @@ function App({ onCloseCase }: AppProps) {
   // Center panel: Event list
   const centerPanel = (
     <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {networkIngestion && networkIngestionNeedsReview && !ingestionWarningDismissed ? (
+        <Alert
+          variant="light"
+          color="forensicYellow"
+          icon={<IconAlertTriangle size={16} />}
+          title="Network receiver diagnostics need review"
+          withCloseButton
+          closeButtonLabel="Dismiss network ingestion warning"
+          onClose={() => setIngestionWarningDismissed(true)}
+          m="xs"
+          py="xs"
+        >
+          <Stack gap={3}>
+            {networkIngestionHealth !== 'healthy' ? (
+              <Text size="sm">
+                {networkIngestionHealth === 'failed'
+                  ? 'THOR Lens recorded a receiver error while collecting this case.'
+                  : networkIngestionHealth === 'degraded'
+                    ? 'Some received records need attention.'
+                    : 'Receiver health could not be verified.'}
+              </Text>
+            ) : null}
+            {networkRejectedRecords > 0 ? (
+              <Text size="sm">
+                {networkRejectedRecords.toLocaleString()} received {networkRejectedRecords === 1 ? 'record needs' : 'records need'} review.
+              </Text>
+            ) : null}
+          </Stack>
+        </Alert>
+      ) : null}
+
       {meta && hasCurrentImportWarnings && !importWarningDismissed && (
         <Alert
           variant="light"
@@ -705,7 +1222,7 @@ function App({ onCloseCase }: AppProps) {
         >
           <Group justify="space-between">
             <span>
-              {hiddenEventsCount} event(s) match your search but are hidden due to time range
+              {hiddenEventsCount} evidence row(s) match your search but are hidden due to time range
               settings.
             </span>
             <Group gap="xs">
@@ -740,7 +1257,11 @@ function App({ onCloseCase }: AppProps) {
         hiddenEventsCount={hiddenEventsCount}
         compact={compactLayout}
         onClearAll={clearAllEvidenceFilters}
+        onShowAssessments={showAssessmentEvidence}
+        onShowDetections={showDetectionBearingEvidence}
         onShowUntimed={showUntimedEvidence}
+        onShowScanActivity={showScanActivity}
+        recordRoleSemanticsAvailable={recordRoleSemanticsAvailable}
         onOpenFilters={() => setFiltersDrawerOpen(true)}
       />
 
@@ -756,15 +1277,39 @@ function App({ onCloseCase }: AppProps) {
         onSelectEvent={selectEvent}
         onLoadMore={loadMoreEvents}
         onSortModeChange={setSortMode}
+        caseStorageKey={meta?.case_name || null}
+        multiHost={availableHostnames.length > 1}
+        comparedHostnames={comparedHostnames}
+        hostnameAvailable={availableHostnames.length > 0}
+        semanticTimeAvailable={timeBasisSemanticsAvailable}
+        recordRoleSemanticsAvailable={recordRoleSemanticsAvailable}
+        observationTimeAvailable={observationTimeAvailable}
+        observationFocused={
+          filters.selectedRecordKinds.includes('message')
+          || (
+            filters.timeKindMode === 'include'
+            && filters.selectedTimeKinds.includes('UNTIMED')
+          )
+        }
+        standardLog={standardLog}
         onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
       />
     </Box>
   );
 
   // Right panel: Detail pane (conditionally rendered)
-  const rightPanel = showDetailPanel && inspectedEvent ? (
+  const rightPanel = showDetailPanel && selectedEvent && !inspectorMatchesSelection ? (
+    <PendingDetailPane
+      event={selectedEvent}
+      error={eventDetailLoadError}
+      onRetry={() => void loadEventDetail(selectedEvent.event_id)}
+      onClose={closeDetailPanel}
+    />
+  ) : showDetailPanel && inspectedEvent ? (
     <DetailPane
       event={inspectedEvent}
+      showScanStatus={standardLog || Boolean(networkIngestion)}
+      comparedHostnames={comparedHostnames}
       tagInputRef={tagInputRef}
       onClose={closeDetailPanel}
       onAddTag={(tag) => void handleAddInspectedTag(tag)}
@@ -807,13 +1352,17 @@ function App({ onCloseCase }: AppProps) {
       <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
         <Header
           meta={meta}
+          mcpInfo={mcpInfo}
           onSettingsClick={() => setShowSettings(true)}
           onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
+          onNavigateOperations={navigateToOperations}
+          onRefreshServiceState={refreshMCPInfo}
           onCloseCase={onCloseCase}
           currentView="case"
         />
+        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
 
         {compactLayout ? (
           <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -830,7 +1379,7 @@ function App({ onCloseCase }: AppProps) {
         )}
 
         <CompactDetailDrawer
-          opened={compactLayout && Boolean(showDetailPanel && inspectedEvent)}
+          opened={compactLayout && Boolean(rightPanel)}
           onClose={closeDetailPanel}
         >
           {rightPanel}
@@ -840,6 +1389,8 @@ function App({ onCloseCase }: AppProps) {
           opened={showSettings}
           config={uiConfig}
           exclusionFilters={exclusionFilters}
+          mcpInfo={mcpInfo}
+          activeCaseName={meta?.case_name}
           onClose={() => setShowSettings(false)}
           onSave={saveSettings}
           onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
@@ -885,18 +1436,67 @@ function App({ onCloseCase }: AppProps) {
       <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
         <Header
           meta={meta}
+          mcpInfo={mcpInfo}
           onSettingsClick={() => setShowSettings(true)}
           onNavigateTimeline={navigateToTimeline}
           onNavigateCase={navigateToCase}
           onNavigateAgents={() => setViewMode('agents')}
+          onNavigateOperations={navigateToOperations}
+          onRefreshServiceState={refreshMCPInfo}
           onCloseCase={onCloseCase}
           currentView="agents"
         />
+        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
         <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
         <SettingsModal
           opened={showSettings}
           config={uiConfig}
           exclusionFilters={exclusionFilters}
+          mcpInfo={mcpInfo}
+          activeCaseName={meta?.case_name}
+          onClose={() => setShowSettings(false)}
+          onSave={saveSettings}
+          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
+          onClearAllTags={() => void handleClearAllTags()}
+        />
+        {undoNotice ? (
+          <UndoToast
+            {...undoNotice}
+            onDismiss={() => setUndoNotice(null)}
+          />
+        ) : null}
+      </Box>
+    );
+  }
+
+  if (viewMode === 'operations') {
+    return (
+      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+        <Header
+          meta={meta}
+          mcpInfo={mcpInfo}
+          onSettingsClick={() => setShowSettings(true)}
+          onNavigateTimeline={navigateToTimeline}
+          onNavigateCase={navigateToCase}
+          onNavigateAgents={() => setViewMode('agents')}
+          onNavigateOperations={navigateToOperations}
+          onRefreshServiceState={refreshMCPInfo}
+          onCloseCase={onCloseCase}
+          currentView="operations"
+        />
+        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
+        <ServiceOperationsView
+          meta={meta}
+          mcpInfo={mcpInfo}
+          observedHostCount={observedHostCount}
+          onRefreshServiceState={refreshMCPInfo}
+        />
+        <SettingsModal
+          opened={showSettings}
+          config={uiConfig}
+          exclusionFilters={exclusionFilters}
+          mcpInfo={mcpInfo}
+          activeCaseName={meta?.case_name}
           onClose={() => setShowSettings(false)}
           onSave={saveSettings}
           onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
@@ -917,18 +1517,24 @@ function App({ onCloseCase }: AppProps) {
       {/* Header */}
       <Header
         meta={meta}
+        mcpInfo={mcpInfo}
         onSettingsClick={() => setShowSettings(true)}
         onNavigateTimeline={navigateToTimeline}
         onNavigateCase={navigateToCase}
         onNavigateAgents={() => setViewMode('agents')}
+        onNavigateOperations={navigateToOperations}
+        onRefreshServiceState={refreshMCPInfo}
         onCloseCase={onCloseCase}
         currentView="timeline"
       />
+      <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
 
       {/* Timeline Histogram */}
       <TimelineHistogram
         buckets={buckets}
         scoreBuckets={scoreBuckets}
+        baselineBuckets={baselineBuckets}
+        baselineScoreBuckets={baselineScoreBuckets}
         bucketSize={bucketSize}
         bucketSizeOverride={bucketSizeOverride}
         bucketSizeAvailability={bucketSizeAvailability}
@@ -936,6 +1542,9 @@ function App({ onCloseCase }: AppProps) {
         onMaxBucketsChange={setHistogramMaxBuckets}
         histogramMode={histogramMode}
         onHistogramModeChange={setHistogramMode}
+        loading={histogramLoading}
+        error={histogramLoadError}
+        onRetry={() => void retryHistogram()}
         from={filters.from}
         to={filters.to}
         onDateRangeChange={handleDateRangeChange}
@@ -947,7 +1556,17 @@ function App({ onCloseCase }: AppProps) {
         }
         onNavigateSelectionBack={() => navigateTimelineSelectionHistory(-1)}
         onNavigateSelectionForward={() => navigateTimelineSelectionHistory(1)}
-        onReset={() => applyTimelineSelection(EMPTY_TIMELINE_SELECTION)}
+        caseMinDate={meta ? caseRangeMinDate : null}
+        caseMaxDate={caseRangeMaxDate || null}
+        fullCaseRange={fullCaseRange}
+        configuredRangeExcludedCount={configuredRangeExcludedCount}
+        configuredRangeCountLoading={
+          !histogramLoadError && (histogramLoading || !histogramRangeReady)
+        }
+        onReset={showFullCaseRange}
+        availableHostnames={availableHostnames}
+        comparedHostnames={comparedHostnames}
+        onComparedHostnamesChange={setComparedHostnames}
       />
 
       {/* Main content area with resizable panels */}
@@ -985,7 +1604,7 @@ function App({ onCloseCase }: AppProps) {
       </Drawer>
 
       <CompactDetailDrawer
-        opened={compactLayout && Boolean(showDetailPanel && inspectedEvent)}
+        opened={compactLayout && Boolean(rightPanel)}
         onClose={closeDetailPanel}
       >
         {rightPanel}
@@ -996,6 +1615,8 @@ function App({ onCloseCase }: AppProps) {
         opened={showSettings}
         config={uiConfig}
         exclusionFilters={exclusionFilters}
+        mcpInfo={mcpInfo}
+        activeCaseName={meta?.case_name}
         onClose={() => setShowSettings(false)}
         onSave={saveSettings}
         onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}

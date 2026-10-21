@@ -50,6 +50,86 @@ func TestInvestigationPromptsDescribeEngineSyntaxWithoutClaimingToolAccess(t *te
 	}
 }
 
+func TestInvestigationPromptsDescribeSearchEventsAsOneLiteralSubstring(t *testing.T) {
+	description := strings.Join(strings.Fields(strings.ToLower(EngineQuerySyntaxDescription)), " ")
+	for _, rule := range []string{
+		"exactly one literal substring",
+		"pipe character (|)",
+		"boolean operators such as or, and, and not",
+		"regular expressions",
+		"wildcard characters (* and ?)",
+		"separate search_events request",
+	} {
+		if !strings.Contains(description, rule) {
+			t.Fatalf("search_events guidance does not explain %q", rule)
+		}
+	}
+
+	planner := strings.Join(strings.Fields(strings.ToLower(ParseMissionSystemPrompt)), " ")
+	for _, rule := range []string{
+		"each search_events initial todo",
+		"exactly one literal query substring",
+		"separate initial todo",
+	} {
+		if !strings.Contains(planner, rule) {
+			t.Fatalf("mission planner guidance does not explain %q", rule)
+		}
+	}
+}
+
+func TestInvestigationPromptsExplainLiveEvidenceWithoutExpandingToolAllowList(t *testing.T) {
+	lower := strings.Join(strings.Fields(strings.ToLower(EngineQuerySyntaxDescription)), " ")
+	for _, rule := range []string{
+		"valid positive evidence",
+		"more records may arrive",
+		"does not prove that the thor process is still running",
+		"population-ineligible",
+		"absence of a finding",
+	} {
+		if !strings.Contains(lower, rule) {
+			t.Fatalf("engine query guidance does not explain live-data rule %q", rule)
+		}
+	}
+	for _, populationTool := range []string{"get_event_statistics(", "find_hosts(", "get_host(", "list_scans("} {
+		if strings.Contains(lower, populationTool) {
+			t.Fatalf("per-event prompt unexpectedly allow-lists population tool %q", populationTool)
+		}
+	}
+}
+
+func TestEventPromptsClassifyForensicEvidenceContainersByTheirOwnNature(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"analyze": AnalyzeEventSystemPrompt,
+		"decide":  DecideActionsSystemPrompt,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lower := strings.Join(strings.Fields(strings.ToLower(prompt)), " ")
+			for _, rule := range []string{
+				"classify the analyzed event or object itself",
+				"prior thor scan output",
+				"benign evidence containers",
+				".json/.jsonl/.jsonl.gz",
+				"zip/7z evidence bundle",
+				"thor .yms files",
+				"yara/yara-x .yar/.yara files",
+				"sigma yaml/yml rules",
+				"false positive for the artifact's threat verdict",
+				"use verdict \"benign\"",
+				"independent evidence concerns the artifact itself",
+				"weaponization",
+				"temporal proximity alone are insufficient",
+				"filename or extension alone does not prove legitimacy",
+				"use verdict \"unknown\"",
+				"may document a real compromise without becoming malicious itself",
+			} {
+				if !strings.Contains(lower, rule) {
+					t.Fatalf("%s prompt lost forensic evidence-container rule %q", name, rule)
+				}
+			}
+		})
+	}
+}
+
 func TestScoreShadowPromptsRequireVerifiedMediumSeverityBeforeMutation(t *testing.T) {
 	for name, prompt := range map[string]string{
 		"analyze": AnalyzeEventSystemPrompt,
@@ -79,7 +159,7 @@ func TestScoreShadowPromptsRequireStructuredClaimAndAtomicAnnotationPair(t *test
 	decide := strings.Join(strings.Fields(strings.ToLower(DecideActionsSystemPrompt)), " ")
 	for _, rule := range []string{
 		"at least one tag", "exactly one non-empty comment", "commits the pair atomically",
-		"malicious/suspicious disposition", "search/family match",
+		"malicious/suspicious verdict", "search/family match",
 	} {
 		if !strings.Contains(decide, rule) {
 			t.Fatalf("action prompt does not require atomic score-shadow rule %q", rule)

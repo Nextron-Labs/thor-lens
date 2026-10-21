@@ -1,6 +1,10 @@
 package mcpclient
 
-import "time"
+import (
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+)
 
 const AnnotationGateScoreShadowV1 = "score-shadow-v1"
 
@@ -24,33 +28,46 @@ type AnnotationProvenance struct {
 
 // Event represents a forensic event from the MCP server
 type Event struct {
-	EventID         string           `json:"event_id"`
-	Timestamp       time.Time        `json:"ts"`
-	TsPrecision     string           `json:"ts_precision"`
-	ObjectType      string           `json:"object_type"`
-	ObjectID        string           `json:"object_id"`
-	TimeKind        string           `json:"time_kind"`
-	Title           string           `json:"title"`
-	Entity          string           `json:"entity"`
-	Score           float64          `json:"score"`
-	Hostname        string           `json:"hostname,omitempty"`
-	Level           string           `json:"level,omitempty"`
-	Tags            []Tag            `json:"tags,omitempty"`
-	Bookmarked      bool             `json:"bookmarked,omitempty"`
-	Comments        []Comment        `json:"comments,omitempty"`
-	CaseDisposition *CaseDisposition `json:"case_disposition,omitempty"`
-	RawObject       string           `json:"raw_object,omitempty"`
-	RawReasons      string           `json:"raw_reasons,omitempty"`
-	RawReferences   string           `json:"raw_references,omitempty"`
-	RawRecord       string           `json:"raw_record,omitempty"`
-	MatchTypes      []string         `json:"match_types,omitempty"`
-	Direct          bool             `json:"direct,omitempty"`
-	LineIndex       int64            `json:"line_index,omitempty"`
-	Line            string           `json:"line,omitempty"`
-	LineOffset      int64            `json:"line_offset,omitempty"`
-	LineDistance    int64            `json:"line_distance,omitempty"`
-	Direction       string           `json:"direction,omitempty"`
-	SharedOriginIDs []string         `json:"shared_origin_ids,omitempty"`
+	EventID                string           `json:"event_id"`
+	Timestamp              time.Time        `json:"ts"`
+	TsPrecision            string           `json:"ts_precision"`
+	ObjectType             string           `json:"object_type"`
+	ObjectID               string           `json:"object_id"`
+	TimeKind               string           `json:"time_kind"`
+	ObservedAt             *time.Time       `json:"observed_at,omitempty"`
+	TimeBasis              string           `json:"time_basis,omitempty"`
+	Title                  string           `json:"title"`
+	Entity                 string           `json:"entity"`
+	Score                  float64          `json:"score"`
+	Hostname               string           `json:"hostname,omitempty"`
+	Level                  string           `json:"level,omitempty"`
+	Module                 string           `json:"module,omitempty"`
+	ScanID                 string           `json:"scan_id,omitempty"`
+	RecordKind             string           `json:"record_kind,omitempty"`
+	SourceFile             string           `json:"source_file,omitempty"`
+	SourceLine             int64            `json:"source_line,omitempty"`
+	ScanState              string           `json:"scan_state,omitempty"`
+	ScanCompletionEvidence string           `json:"scan_completion_evidence,omitempty"`
+	ScanCoverage           string           `json:"scan_coverage,omitempty"`
+	ScanPopulationEligible *bool            `json:"scan_population_eligible,omitempty"`
+	ScanFirstReceivedAt    *time.Time       `json:"scan_first_received_at,omitempty"`
+	ScanLastReceivedAt     *time.Time       `json:"scan_last_received_at,omitempty"`
+	Tags                   []Tag            `json:"tags,omitempty"`
+	Bookmarked             bool             `json:"bookmarked,omitempty"`
+	Comments               []Comment        `json:"comments,omitempty"`
+	CaseDisposition        *CaseDisposition `json:"case_disposition,omitempty"`
+	RawObject              string           `json:"raw_object,omitempty"`
+	RawReasons             string           `json:"raw_reasons,omitempty"`
+	RawReferences          string           `json:"raw_references,omitempty"`
+	RawRecord              string           `json:"raw_record,omitempty"`
+	MatchTypes             []string         `json:"match_types,omitempty"`
+	Direct                 bool             `json:"direct,omitempty"`
+	LineIndex              int64            `json:"line_index,omitempty"`
+	Line                   string           `json:"line,omitempty"`
+	LineOffset             int64            `json:"line_offset,omitempty"`
+	LineDistance           int64            `json:"line_distance,omitempty"`
+	Direction              string           `json:"direction,omitempty"`
+	SharedOriginIDs        []string         `json:"shared_origin_ids,omitempty"`
 }
 
 // Tag represents a tag with category
@@ -83,28 +100,66 @@ type CaseDisposition struct {
 
 // CaseInfo represents information about the current case
 type CaseInfo struct {
-	CaseName         string         `json:"case_name"`
-	SourceFile       string         `json:"source_file"`
-	ImportTime       time.Time      `json:"import_time"`
-	ToolVersion      string         `json:"tool_version"`
-	InputLines       int            `json:"input_lines"`
-	TimelineRows     int            `json:"timeline_rows"`
-	MinTimestamp     time.Time      `json:"min_ts"`
-	MaxTimestamp     time.Time      `json:"max_ts"`
-	ObjectTypeCounts map[string]int `json:"object_type_counts"`
+	CaseName                      string                  `json:"case_name"`
+	SourceFile                    string                  `json:"source_file"`
+	ImportTime                    time.Time               `json:"import_time"`
+	ToolVersion                   string                  `json:"tool_version"`
+	InputLines                    int64                   `json:"input_lines"`
+	TimelineRows                  int64                   `json:"timeline_rows"`
+	SourceRecords                 int64                   `json:"source_records"`
+	TimelineTimedRows             int64                   `json:"timeline_timed_rows"`
+	ObservationOnlyRows           int64                   `json:"observation_only_rows"`
+	FullyUntimedRows              int64                   `json:"fully_untimed_rows"`
+	AssessmentSourceRecords       int64                   `json:"assessment_source_records"`
+	TimedAssessmentRecords        int64                   `json:"timed_assessment_records"`
+	DetectionBearingSourceRecords int64                   `json:"detection_bearing_source_records"`
+	MinTimestamp                  time.Time               `json:"min_ts"`
+	MaxTimestamp                  time.Time               `json:"max_ts"`
+	ObjectTypeCounts              map[string]int64        `json:"object_type_counts"`
+	Ingestion                     *timeline.IngestionMeta `json:"ingestion,omitempty"`
+	DataVersion                   uint64                  `json:"data_version"`
+	PopulationContext             PopulationContext       `json:"population_context"`
+}
+
+// PopulationContext explains which scan populations can safely contribute
+// negative evidence. Receiving, partial, and coverage-ineligible scans remain
+// useful sources of positive findings, but do not belong in a completed-scan
+// absence denominator.
+type PopulationContext struct {
+	DataVersion               uint64         `json:"data_version"`
+	TrackedScans              int            `json:"tracked_scans"`
+	ScanStates                map[string]int `json:"scan_states"`
+	PopulationEligibleScans   int            `json:"population_eligible_scans"`
+	PopulationIneligibleScans int            `json:"population_ineligible_scans"`
+	DenominatorScope          string         `json:"denominator_scope"`
+	Warning                   string         `json:"warning"`
 }
 
 // SearchParams defines parameters for searching events
 type SearchParams struct {
-	Query          string `json:"query,omitempty"`
-	MinScore       int    `json:"min_score,omitempty"`
-	MaxScore       *int   `json:"max_score,omitempty"`
-	IncludeUntimed bool   `json:"include_untimed,omitempty"`
-	ObjectType     string `json:"object_type,omitempty"`
-	TimeFrom       string `json:"from,omitempty"`
-	TimeTo         string `json:"to,omitempty"`
-	Limit          int    `json:"limit,omitempty"`
-	Offset         int    `json:"offset,omitempty"`
+	Query            string `json:"query,omitempty"`
+	MinScore         int    `json:"min_score,omitempty"`
+	MaxScore         *int   `json:"max_score,omitempty"`
+	IncludeUntimed   bool   `json:"include_untimed,omitempty"`
+	ObjectType       string `json:"object_type,omitempty"`
+	TimeFrom         string `json:"from,omitempty"`
+	TimeTo           string `json:"to,omitempty"`
+	SortBy           string `json:"sort_by,omitempty"`
+	SortDescending   bool   `json:"sort_descending,omitempty"`
+	DataVersion      uint64 `json:"data_version,omitempty"`
+	ExclusionVersion string `json:"exclusion_version,omitempty"`
+	Limit            int    `json:"limit,omitempty"`
+	Offset           int    `json:"offset,omitempty"`
+}
+
+// SearchEventsPage carries the query generation required for stable offset
+// pagination while a live case may be publishing new data.
+type SearchEventsPage struct {
+	Events           []Event `json:"events"`
+	HasMore          bool    `json:"has_more"`
+	NextOffset       int     `json:"next_offset"`
+	DataVersion      uint64  `json:"data_version"`
+	ExclusionVersion string  `json:"exclusion_version"`
 }
 
 // HighScoreEventsResult is a bounded, score-ordered high-score query result.

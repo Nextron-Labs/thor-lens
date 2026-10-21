@@ -1,0 +1,31 @@
+// Package protocol contains THOR Lens MCP wire-level extensions shared by the
+// server and its built-in client.
+package protocol
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+)
+
+const (
+	// CaseActivationIDMetaField identifies the currently active case runtime in
+	// MCP result metadata. The value is opaque and changes whenever a case is
+	// closed and activated again, including when the same case is reopened.
+	CaseActivationIDMetaField = "thor_lens_case_activation_id"
+
+	// CaseActivationIDHeader lets a client pin subsequent HTTP tool calls to the
+	// case activation that produced its first result. It is optional so generic
+	// MCP clients remain fully compatible.
+	CaseActivationIDHeader = "Thor-Lens-Case-Activation-ID"
+)
+
+// NewCaseActivationID returns an opaque identity for one activation of a case.
+// It is shared by the setup API precondition and MCP result pinning so every
+// client can recognize the same service-case transition.
+func NewCaseActivationID() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(value[:]), nil
+}

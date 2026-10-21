@@ -39,7 +39,7 @@ import type {
   TagAnnotation,
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
-import { formatEventTime } from '../utils/eventTime';
+import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import {
   OverviewDetails,
@@ -48,10 +48,13 @@ import {
   SubjectDetails,
 } from './StructuredEventData';
 import { extractParentPath } from '../hooks/useKeyboard';
+import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 
 interface DetailPaneProps {
   event: EventDetail | null;
+  showScanStatus?: boolean;
+  comparedHostnames: string[];
   tagInputRef: React.RefObject<HTMLInputElement>;
   onClose: () => void;
   onAddTag: (tag: string) => void;
@@ -191,10 +194,75 @@ function hasReferences(rawReferences: string | undefined): boolean {
   }
 }
 
+function SourceScanStatus({ event }: { event: EventDetail }) {
+  if (!event.scan_state || event.scan_state === 'complete') return null;
+  const presentation = {
+    receiving: {
+      color: 'cyan',
+      label: 'Receiving',
+      description: 'This is valid evidence; additional findings may appear.',
+    },
+    partial: {
+      color: 'orange',
+      label: 'Partial',
+      description: 'Completion is not confirmed; missing findings are not negative evidence.',
+    },
+    unknown: {
+      color: 'gray',
+      label: 'Unknown',
+      description: 'Scan completion could not be determined; missing findings are not negative evidence.',
+    },
+  }[event.scan_state];
+
+  return (
+    <Box
+      px="xs"
+      py={6}
+      mb="xs"
+      style={{
+        borderLeft: `2px solid var(--mantine-color-${presentation.color}-6)`,
+        background: `color-mix(in srgb, var(--mantine-color-${presentation.color}-9) 14%, var(--mantine-color-dark-7))`,
+      }}
+    >
+      <Group align="center" gap="xs" wrap="nowrap">
+        <Badge size="xs" variant="light" color={presentation.color} style={{ flexShrink: 0 }}>
+          {presentation.label}
+        </Badge>
+        <Text size="xs" c="gray.2" lh={1.35}>
+          <Text component="span" inherit fw={600}>Source scan:</Text>{' '}
+          {presentation.description}
+        </Text>
+      </Group>
+    </Box>
+  );
+}
+
 function getDetailContent(event: EventDetail, tab: string): string {
   switch (tab) {
     case 'overview':
-      return `Type: ${event.object_type}\nTime: ${formatEventTime(event)}\nTime Kind: ${event.time_kind}\nEntity: ${event.entity}\nObject ID: ${event.object_id}`;
+      return [
+        `Type: ${event.object_type}`,
+        `Timeline time: ${formatEventTime(event)}`,
+        `Time kind: ${event.time_kind}`,
+        event.time_basis ? `Time basis: ${event.time_basis}` : '',
+        event.observed_at ? `Observed at: ${formatUtcDateTime(event.observed_at)}` : '',
+        event.record_kind ? `Record role: ${event.record_kind}` : '',
+        event.hostname ? `Hostname: ${event.hostname}` : '',
+        event.module ? `Module: ${event.module}` : '',
+        event.scan_id ? `Scan ID: ${event.scan_id}` : '',
+        event.scan_state ? `Source scan status: ${event.scan_state}` : '',
+        event.scan_first_received_at
+          ? `First record received: ${formatUtcDateTime(event.scan_first_received_at)}`
+          : '',
+        event.scan_last_received_at
+          ? `Last record received: ${formatUtcDateTime(event.scan_last_received_at)}`
+          : '',
+        event.source_file
+          ? `Source: ${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`
+          : '',
+        `Entity: ${event.entity}`,
+        `Object ID: ${event.object_id}`,
+      ].filter(Boolean).join('\n');
     case 'subject':
       return prettifyJSON(event.raw_object);
     case 'raw':
@@ -203,6 +271,31 @@ function getDetailContent(event: EventDetail, tab: string): string {
       return prettifyJSON(event.raw_reasons);
     case 'refs':
       return prettifyJSON(event.raw_references);
+    case 'assessments':
+      return (event.ai_assessments || []).map((assessment) => {
+        const confidence = assessment.confidence <= 1
+          ? assessment.confidence * 100
+          : assessment.confidence;
+        const assessedAt = assessment.assessed_at
+          || assessment.updated_at
+          || assessment.created_at;
+        return [
+          `Verdict: ${assessment.verdict}`,
+          `Confidence: ${Math.round(Math.max(0, Math.min(100, confidence)))}%`,
+          `Summary: ${assessment.summary}`,
+          assessment.scenario_id ? `Scenario: ${assessment.scenario_id}` : '',
+          assessment.scenario_version ? `Scenario version: ${assessment.scenario_version}` : '',
+          assessment.run_id ? `Run: ${assessment.run_id}` : '',
+          assessment.provider ? `Provider: ${assessment.provider}` : '',
+          assessment.model ? `Model: ${assessment.model}` : '',
+          assessment.worker_version ? `Worker version: ${assessment.worker_version}` : '',
+          assessment.schema_version ? `Schema version: ${assessment.schema_version}` : '',
+          assessedAt ? `Assessed at: ${formatUtcDateTime(assessedAt)}` : '',
+          assessment.evidence_event_ids?.length
+            ? `Evidence event IDs: ${assessment.evidence_event_ids.join(', ')}`
+            : '',
+        ].filter(Boolean).join('\n');
+      }).join('\n\n');
     default:
       return '';
   }
@@ -210,6 +303,8 @@ function getDetailContent(event: EventDetail, tab: string): string {
 
 export function DetailPane({
   event,
+  showScanStatus = false,
+  comparedHostnames,
   tagInputRef,
   onClose,
   onAddTag,
@@ -232,7 +327,12 @@ export function DetailPane({
   const eventKey = event?.event_id || '';
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
   const referencesAvailable = hasReferences(event?.raw_references);
-  const visibleActiveTab = activeTab === 'refs' && !referencesAvailable ? 'overview' : activeTab;
+  const assessments = event?.ai_assessments || [];
+  const assessmentsAvailable = assessments.length > 0;
+  const visibleActiveTab = (
+    (activeTab === 'refs' && !referencesAvailable)
+    || (activeTab === 'assessments' && !assessmentsAvailable)
+  ) ? 'overview' : activeTab;
 
   const handleActiveTabChange = useCallback((value: string | null) => {
     if (!eventKey) return;
@@ -306,7 +406,10 @@ export function DetailPane({
     : (event.tags || []).map((name) => ({ name, category: 'human' }));
   const parentPath = extractParentPath(event.entity);
   const hasDistinctParentPath = Boolean(parentPath && parentPath !== event.entity);
-  const hasTimestamp = Boolean(event.ts && !Number.isNaN(new Date(event.ts).getTime()));
+  const hasTimestamp = getEventTimeState(event) === 'timed';
+  const source = event.source_file
+    ? `${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`
+    : undefined;
 
   return (
     <Box
@@ -332,6 +435,11 @@ export function DetailPane({
                   style={{ fontWeight: 700 }}
                 >
                   {Math.round(event.score)}
+                </Badge>
+              )}
+              {event.record_kind === 'message' && (
+                <Badge size="sm" variant="light" color="gray" tt="none">
+                  Scan activity
                 </Badge>
               )}
               <Text size="sm" fw={600} lineClamp={2}>
@@ -484,6 +592,24 @@ export function DetailPane({
         <Group justify="space-between" gap={0} pr={4} wrap="nowrap">
           <Tabs.List>
             <Tabs.Tab value="overview">Overview</Tabs.Tab>
+            {assessmentsAvailable ? (
+              <Tabs.Tab
+                value="assessments"
+                leftSection={<IconRobot size={12} />}
+                rightSection={(
+                  <Badge
+                    size="xs"
+                    variant="filled"
+                    color="forensicBlue"
+                    style={{ minWidth: 18, height: 18, padding: 0 }}
+                  >
+                    {assessments.length}
+                  </Badge>
+                )}
+              >
+                Assessments
+              </Tabs.Tab>
+            ) : null}
             <Tabs.Tab 
               value="comments"
               leftSection={<IconMessageCircle size={12} />}
@@ -522,22 +648,67 @@ export function DetailPane({
 
         <Tabs.Panel value="overview">
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
+            {showScanStatus ? <SourceScanStatus event={event} /> : null}
             <OverviewDetails
               score={event.score}
               objectType={event.object_type}
               time={formatEventTime(event)}
               timeKind={event.time_kind}
+              timeBasis={event.time_basis}
+              observedAt={event.observed_at ? formatUtcDateTime(event.observed_at) : undefined}
               hostname={event.hostname}
+              comparedHostnames={comparedHostnames}
               level={event.level}
+              module={event.module}
+              scanId={event.scan_id}
+              recordKind={event.record_kind}
+              source={source}
               entity={event.entity}
               objectId={event.object_id}
             />
           </ScrollArea>
         </Tabs.Panel>
 
+        {assessmentsAvailable ? (
+          <Tabs.Panel value="assessments">
+            <ScrollArea h="100%" p="sm" scrollbarSize={6}>
+              <AIAssessmentCards
+                assessments={assessments}
+                currentEventId={event.event_id}
+                onSelectEvent={onSelectRelatedEvent}
+              />
+            </ScrollArea>
+          </Tabs.Panel>
+        ) : null}
+
         <Tabs.Panel value="comments">
           <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
             <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
+              {assessmentsAvailable ? (
+                <Alert
+                  color="forensicBlue"
+                  variant="light"
+                  icon={<IconRobot size={16} />}
+                  mb="sm"
+                  role="note"
+                >
+                  <Group justify="space-between" align="center" gap="xs" wrap="wrap">
+                    <Text size="xs">
+                      Comments are free-form notes. This event also has{' '}
+                      {assessments.length} structured AI assessment
+                      {assessments.length === 1 ? '' : 's'}.
+                    </Text>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="forensicBlue"
+                      onClick={() => handleActiveTabChange('assessments')}
+                    >
+                      View Assessments
+                    </Button>
+                  </Group>
+                </Alert>
+              ) : null}
               {event.comments && event.comments.length > 0 ? (
                 <Stack gap="md">
                   {event.comments.map((comment) => {
@@ -674,7 +845,7 @@ export function DetailPane({
                 >
                   <IconMessageCircle size={48} style={{ marginBottom: 16, opacity: 0.3 }} />
                   <Text size="sm" c="dimmed">
-                    No comments yet
+                    No free-form comments yet
                   </Text>
                 </Box>
               )}

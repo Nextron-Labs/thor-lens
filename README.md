@@ -1,35 +1,63 @@
 # THOR Lens
 
-THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports newline-delimited THOR evidence into Parquet, serves a fast web UI for timeline review, and keeps analyst annotations in SQLite.
+THOR Lens is a local forensic timeline viewer and investigation workspace for
+THOR audit logs. It imports or receives THOR evidence, serves a fast web UI for
+timeline and assessment-aware case review, and keeps analyst decisions and AI
+work separate from the immutable evidence.
 
 ## What It Does
 
 - Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
-- Supports single files, multiple files, directories, and `.gz` compressed logs.
+- Supports single files, multiple files, directories, and Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`) compressed logs.
+- Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
+  attempt independently through receiving, complete, partial, or unknown
+  states while retaining reported THOR errors separately.
+- Starts without an active case so audit trails can be imported and saved cases can be opened directly in the browser.
 - Expands one source record into multiple timeline events when several timestamps are present.
 - Stores immutable timeline evidence in partitioned Parquet queried through DuckDB.
-- Stores mutable analyst work, including tags, comments, bookmarks, selections, settings, exclusions, and agent annotation provenance, in SQLite.
+- Stores mutable analyst work, including tags, comments, bookmarks, selections,
+  settings, exclusions, and human case dispositions, in SQLite.
+- Persists structured AI assessments with one of four verdicts (`malicious`,
+  `suspicious`, `benign`, or `unknown`), confidence, evidence references, and
+  complete run/model/schema provenance.
 - Persists agent run history, investigation traces, and statistics in a per-case SQLite database.
-- Serves a local React UI with timeline filtering, a chronological Case view, event details, keyboard navigation, report exports, scenario editing, and agent run monitoring.
-- Exposes an MCP server so compatible LLM tools can query and annotate the active case.
+- Serves a local React UI with case setup, timeline filtering, explicit
+  untimed/outlier handling, reference drill-down, four assessment-aware Case
+  lanes, keyboard navigation, report exports, scenario editing, and agent run
+  monitoring.
+- Exposes a local MCP server so compatible AI clients can query and annotate the active case, with copy-ready local and SSH-tunnel setup guidance in the web UI.
+
+## Documentation
+
+- [`docs/README.md`](docs/README.md) indexes the focused documentation.
+- [`docs/product-vision.md`](docs/product-vision.md) explains the investigative
+  model and evidence-first design.
+- [`docs/timeline-ui.md`](docs/timeline-ui.md) explains setup, Timeline, Case,
+  Agent Management, and keyboard controls.
+- [`docs/network-ingestion.md`](docs/network-ingestion.md) covers direct THOR
+  reception, completeness, cleanup, and finalization.
+- [`docs/MCP.md`](docs/MCP.md) is the complete MCP transport, remote-access, and tool reference.
+- [`docs/agents/config.md`](docs/agents/config.md) covers model providers,
+  reliability, context limits, and data handling.
+- [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
+  reference; [`docs/agents/scenarios.md`](docs/agents/scenarios.md) covers
+  editing, execution, and evaluation.
+- [`docs/test-data.md`](docs/test-data.md) describes demo logs, fixtures, and
+  ground truth.
 
 ## Screenshots
 
 ### Timeline Explorer
 
-![THOR Lens timeline explorer](images/thor-lens-front-page.png)
+![THOR Lens timeline explorer](images/timeline-explorer.jpg)
 
-### Agent Management
+### Assessment-aware Case Review
 
-![THOR Lens agent management](images/llm-agents-1.png)
+![THOR Lens assessment-aware Case review](images/case-review.jpg)
 
-### Agent Configuration
+### Network Receiver
 
-![THOR Lens agent configuration](images/llm-agents-2.png)
-
-### Agent Run Details
-
-![THOR Lens agent run details](images/llm-agents-3.png)
+![THOR Lens network receiver](images/network-receiver.jpg)
 
 ## Prerequisites
 
@@ -37,7 +65,7 @@ THOR Lens is a local forensic timeline viewer for THOR audit logs. It imports ne
 |-------------|---------|-------|
 | Go | 1.25+ | Required by `go.mod` |
 | Node.js | `^20.19.0` or `>=22.12.0` | Required by Vite 8 and the React plugin |
-| npm | 9+ | Used by the frontend build |
+| npm | Version bundled with a compatible Node.js release | Used by the frontend build |
 | Make | any recent version | Optional, but all common workflows use `make` |
 
 ## Quick Start
@@ -53,11 +81,24 @@ make build
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
-Select an audit trail in the browser, review the suggested case name, and start
-the import. THOR Lens shows upload and import progress, preserves the case below
-`./cases/`, and opens the timeline when the import is complete. Use the case-name
-menu in the timeline header to close the active case and return to the selector;
-closing a case does not delete it.
+Select one or more THOR logs in the browser, review the suggested case name, and
+start the import. All selected files form one atomic case, so multi-host reports
+can be reviewed together. THOR Lens shows aggregate upload progress and the file
+currently being processed, preserves the case below `./cases/`, and opens the
+timeline only after every input has imported successfully. Use the case-name
+menu in the timeline header to deactivate the active case and return to the selector;
+deactivating a case does not delete it. From the selector, saved cases can be reopened
+or permanently removed after reviewing a detailed warning. See
+[Managing cases](#managing-cases) for the difference between deactivating and removing
+a case.
+
+In **Open an existing case**, cases with one known host have an expandable
+**System & scan details** row. It reads the latest recorded THOR `Init` startup
+information to show the operating system, hardware, network addresses, scanner
+versions, and scan settings. Details load when expanded and are available for
+existing imports without reimporting or activating the case. Cases with several
+hosts or an unknown host do not show this single-system summary; older logs
+without startup information show an empty-state explanation.
 
 The command-line import workflow remains available for scripts and batch work:
 
@@ -77,7 +118,35 @@ make build-agents
 The importer auto-detects supported newline-delimited formats:
 
 - THOR v11 audit trail JSONL: records with `id`, `object`, timestamps, reasons, and references.
-- Standard THOR JSON logs: v1/v2/v3 style records with time, hostname, level, module, and message fields.
+- Standard THOR JSON logs: v1/v2/v3 records with hostname, level, module, and message fields. For v3, `meta.time` is retained as observation time while schema-defined subject timestamps position evidence on the timeline.
+
+For standard JSON log v3, THOR Lens never treats `meta.time` as proof that the
+assessed object changed at scan time. It retains that value as `observed_at` and
+uses an explicit `subject.type` mapping for occurrence, artifact, and scheduled
+timestamps. A source record can therefore expand into several timeline points.
+Assessments without a suitable subject timestamp remain searchable as
+`UNTIMED`; `THOR message` records are kept separately as observation-only scan
+activity. Compiler-header, link-target, arbitrary payload dates, and known
+zero/sentinel values are not promoted to timeline time.
+
+Newer THOR v11 audit trails can mix `THOR audit message` startup/report entries
+with `THOR audit record` assessments. Their `log_version` field does not change
+the input format. Lens preserves the structured `Init` system and invocation
+information and uses its hostname and scan ID for subsequent records in that
+input file. Messages before that information arrives remain unattributed.
+The audit fallback timestamp `timestamps.OBSERVED` is retained as `observed_at`;
+it records when THOR assessed the object, not when the underlying activity
+occurred. Such assessments display as **Observed only** when no usable timeline
+timestamp exists. Legacy records without timestamps remain supported.
+Epoch and other zero/sentinel values in the new audit envelope are excluded
+from timeline placement while the original record is preserved. An epoch date
+can be stored deliberately in archive metadata; it does not by itself prove
+that a timestamp was missing.
+
+The existing API fields `untimed_rows` and `fully_untimed_rows` describe missing
+**timeline** time; assessments counted there may still have `observed_at`.
+Audit Report counts are preserved but cannot establish complete assessment
+coverage because the audit includes objects outside the standard finding counts.
 
 Examples:
 
@@ -88,11 +157,14 @@ Examples:
 # Multiple files in one cross-host case
 ./thorlens import --log ./host1.json --log ./host2.json --case campaign
 
-# All supported files in a directory
+# All supported files directly in a directory
 ./thorlens import --log-dir ./scan-outputs --case campaign
 
 # Gzipped input and more workers
 ./thorlens import --log ./audit.jsonl.gz --case investigation1 --workers 8
+
+# Import a Zstandard-compressed THOR v11 audit trail
+./thorlens import --log ./audit.jsonl.zst --case investigation1
 
 # Interpret zone-less log-line timestamps in the evidence host's timezone
 ./thorlens import --log ./audit.jsonl.gz --case investigation1 --log-timezone Europe/Berlin
@@ -101,7 +173,9 @@ Examples:
 ./thorlens import --log ./audit.jsonl --case investigation1 --replace
 ```
 
-For `import`, `--case` is a case name, not a path. The importer always creates the case below `./cases/`, so `--case investigation1` writes to `./cases/investigation1/`.
+For `import`, `--case` is a case name, not a path. The importer creates the case
+below `--cases-dir`, which defaults to `./cases/`, so `--case investigation1`
+writes to `./cases/investigation1/` unless a different case root is supplied.
 
 Import options:
 
@@ -115,7 +189,17 @@ Import options:
 | `--replace` | Replace an existing case after the staged import succeeds. |
 | `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |
 
-Imported cases are written below `./cases/<name>/`.
+Imported cases are written below `<cases-dir>/<name>/`.
+
+`--log-dir` scans the named directory non-recursively. It accepts `.jsonl`,
+`.json`, and `.log` files, including `.gz`, `.zst`, and `.zstd` copies. When an
+uncompressed file and compressed copies share the same path before the
+compression suffix, THOR Lens keeps the uncompressed path. If only compressed
+copies are present, it keeps the first selected copy and imports that source once.
+
+The browser importer also accepts multiple files in one case. Source filenames
+must be unique within that upload; plain, Gzip, and Zstandard copies with the
+same logical name are treated as the same source and must not be selected together.
 
 For audit-trail objects of type `log line`, the importer also recognizes a
 strict set of common timestamp prefixes and Apache/nginx access-log timestamps.
@@ -132,12 +216,20 @@ Start THOR Lens without a case to import an audit trail or select a saved case:
 ./thorlens serve
 ```
 
-The server listens on `127.0.0.1:8080` by default and stores browser imports
-below `./cases/`. Both locations can be changed explicitly:
+The server listens on the fixed loopback address `127.0.0.1` and HTTP port
+`8080` by default, and stores browser imports below `./cases/`. The port and
+cases directory can be changed explicitly; the HTTP bind address remains
+loopback-only:
 
 ```bash
 ./thorlens serve --port 9090 --cases-dir ./investigations
 ```
+
+The loopback binding is intentional: the web API and MCP tools can read case
+evidence and change analyst annotations. To use the web interface or MCP client
+from another system, keep Lens local and create an SSH tunnel as described in
+[Remote access through SSH](#remote-access-through-ssh). Network receiving is a
+separate listener and does not expose the web or MCP port.
 
 To bypass the start page and open one case immediately, use the existing form:
 
@@ -154,12 +246,198 @@ Serve options:
 | `--case, -c` | Optional path to an imported case directory to open immediately. |
 | `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `./cases`. |
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
-| `--web-dir` | Serve frontend assets from a specific directory, useful during development. |
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
-| `--mcp-stdio` | Run MCP over stdio only; no web server is started. |
-| `--mcp-port` | MCP HTTP/SSE port. Default: same as HTTP port; `0` disables MCP. |
+| `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
+| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
+| `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, its destination becomes the active service case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
+| `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
+| `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. |
+| `--ingest-tls-cert`, `--ingest-tls-key` | TLS certificate and key for the receiver. They must be supplied together. |
+| `--ingest-allow-cidr` | Restrict receiver connections to this source network. Repeat for additional networks. If omitted, any source that can reach the listener may connect. |
+| `--ingest-log-timezone` | Case-wide timezone for zone-less timestamps extracted from received log-line content. Accepts `Local`, `UTC`, or an IANA name. Receiver default: `UTC`. |
+| `--ingest-max-connections` | Maximum concurrent THOR sender connections. Default: `1024`; accepted range: `1`–`65536`. |
 
-MCP is enabled by default when serving over HTTP. The standard MCP HTTP endpoint is `http://127.0.0.1:<port>/mcp`; SSE compatibility endpoints are also available under `/mcp/sse` and `/mcp/message`.
+### Browser imports
+
+The start page accepts one or more THOR JSONL, JSON, LOG, Gzip, or Zstandard-compressed
+files. All selected files are imported atomically into one case, so reports from
+multiple hosts can be compared in the same timeline. The selection shows each
+file and its size, supports adding and removing files, and pre-fills an editable
+case name from the first file without overwriting later user edits. Matching
+plain, `.gz`, `.zst`, and `.zstd` copies cannot be selected together because they
+represent the same logical source. The advanced settings allow a log timezone to be chosen
+for timestamps without an explicit offset.
+
+During the import, the page shows aggregate upload and processing progress as
+well as the current file position. The completion report separates records
+imported normally, records imported with warnings, unparsed records, records
+lost, and the total requiring review, with an additional per-file breakdown.
+When diagnostics exist, their source file, line, error, and preserved raw preview
+can be inspected before opening the timeline. A case is published to
+`--cases-dir` only after the complete staged import succeeds.
+
+Use the command-line importer when importing an entire directory into one case.
+
+### Network ingestion
+
+The optional receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP
+or TLS listener while the browser UI remains available only on loopback. For a
+typical workstation on a private network, one option is enough:
+
+```bash
+./thorlens serve --ingest-listen 192.168.178.36:9443
+```
+
+If that address is assigned to a local interface, THOR Lens keeps the usual
+web port `8080` and cases directory `./cases`, derives the case name
+`live-thor-network-YYYY-MM-DD`, interprets zone-less embedded log-line times as
+UTC, receives TCP without TLS encryption when no TLS certificate and key are configured, and
+accepts connections from any source that can reach `192.168.178.36:9443`. A
+loopback-only test is just as short and remains reachable only from the local
+machine because of its bind address:
+
+```bash
+./thorlens serve --ingest-listen 127.0.0.1:9443
+```
+
+Case, timezone, source restrictions, and TLS settings can still be configured
+individually.
+For example:
+
+```bash
+./thorlens serve \
+  --ingest-listen 192.168.178.36:9443 \
+  --ingest-case incident-2026-08-23 \
+  --ingest-log-timezone Europe/Berlin
+```
+
+Wildcard binds, public or non-local addresses, hostnames, containers, VPNs, and
+NAT routes cannot reveal the endpoint that source systems can reach. Supply the
+sender-facing address explicitly when it differs from the bind address. Add one
+or more source CIDRs when the receiver should be restricted; without them, any
+source that can reach the listener may connect. Without a TLS certificate and
+key, Lens uses TCP without TLS encryption, which is the normal IR default on a
+trusted assessment network:
+
+```bash
+./thorlens serve \
+  --ingest-listen 0.0.0.0:9443 \
+  --ingest-sender-address 192.168.178.36:9443 \
+  --ingest-allow-cidr 192.168.178.0/24
+```
+
+Use TLS when the route crosses a network that is not fully trusted:
+
+```bash
+./thorlens serve \
+  --ingest-listen 0.0.0.0:9443 \
+  --ingest-sender-address lens.example.org:9443 \
+  --ingest-tls-cert ./receiver.crt \
+  --ingest-tls-key ./receiver.key \
+  --ingest-allow-cidr 10.20.0.0/16
+```
+
+`--ingest-listen` is the local bind address; `--ingest-sender-address` is the
+destination source hosts can actually reach. Lens does not guess that address,
+because LAN, VPN, NAT, and container routes can expose different endpoints. If
+the concrete listen address is already the correct sender destination, the
+sender-address option can be omitted.
+
+The CIDR restriction applies with both TCP and TCP-TLS and can be repeated to
+allow several source networks. When no `--ingest-allow-cidr` is supplied, the
+receiver is deliberately open to every source that can reach its bind address
+and port. This avoids source-network configuration delays during incident
+response, but the Syslog transport has no Lens client token or sender identity.
+Invalid traffic is not imported as evidence: rejected frames within the size
+limit are retained as diagnostics and make receiver health partial, while
+oversized frames are counted and discarded. A sender that constructs valid THOR
+JSON Log v3 records can still submit them, so restrict the listener with
+`--ingest-allow-cidr`, host firewall rules, or both when the network is not
+trusted.
+
+Point THOR at the local convenience receiver with
+`sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP`, or at the TLS
+example with
+`sudo ./thor-linux-64 --remote-log lens.example.org:9443:JSON:TCPTLS`. The
+aliases `-s` and `--syslog` are equivalent. UDP is intentionally unsupported
+because dropped datagrams cannot be detected or reconciled as complete scan
+evidence. See [Network ingestion](docs/network-ingestion.md) for framing,
+security, lifecycle, recovery, and finalization details.
+
+The receiver keeps transport state, ingestion health, THOR-reported completion,
+and report-count coverage separate. A closed or inactive connection therefore
+never proves that THOR finished. Durable records are normalized into immutable
+case batches as they arrive, so the case can be opened and queried from the UI
+and MCP before every scan finishes. An event already received is valid evidence;
+the still-changing scan population is what remains provisional.
+
+When the receiver is started without an explicit `--case`, Lens automatically
+activates its destination as the service case after the first non-empty batch
+has been published. MCP clients and built-in AI workers can then use the live
+case without a browser action. Until that first batch exists, the Operations UI
+reports that MCP is waiting for receiver data. The receiver never silently
+displaces another service case, whether it was selected with `--case` or opened
+in the UI before the first batch arrived. Operations shows both the receiver
+destination and the case MCP is actually serving.
+
+Finalization stops receipt, catches up any remaining committed records, and
+seals the existing case without re-importing it. Partial finalization must be
+requested explicitly. The pre-seal review groups attempts by host, identifies
+failed attempts that have a successful same-host retry, and can remove selected
+safe candidates atomically before sealing. A retained failed attempt is reported
+separately when that host also has a completed scan; only a host without any
+usable completed scan makes host coverage partial. Population analysis keeps
+complete and incomplete attempts separate because absence from an incomplete
+scan is not negative evidence.
+
+The destination case is selected when the service starts and is shown, but not
+changed, on the setup page. An unfinished automatically managed receive case is
+resumed across restarts, including after a date change. If the preferred daily
+name is already occupied by a sealed or unrelated case, Lens chooses the first
+free suffix such as `-2`; if more than one unfinished automatic session exists,
+it asks for an explicit `--ingest-case` instead of guessing. All accepted hosts
+and scan IDs belong to that one receive session. Starting `serve` without
+`--ingest-listen` leaves network receiving disabled while browser imports and
+existing cases remain available.
+
+`--ingest-log-timezone` applies case-wide only to zone-less timestamps parsed
+from embedded log-line text. It does not replace explicit offsets, THOR v3
+observation timestamps, or the schema-defined artifact and occurrence times.
+
+### Managing cases
+
+The start page lists the valid cases below `--cases-dir`. The list remains
+vertically scrollable as it grows, and long case names are shortened visually
+without changing the stored name.
+
+| Action | Where | Result |
+|--------|-------|--------|
+| Open | **Open** beside a saved case | Activates the case and opens its timeline. |
+| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The active case and current analysis state remain available. |
+| Deactivate | Case-name menu in the case header | Releases the active service case, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
+| Remove | Trash button beside a saved case | Opens a confirmation dialog and, after confirmation, permanently deletes that case folder. |
+
+Removal is deliberately separate from deactivation and cannot be undone. The warning
+identifies the exact case and explains that removal includes:
+
+- normalized timeline and event files;
+- import metadata and diagnostics;
+- tags, comments, bookmarks, selections, and exclusion filters;
+- structured AI assessments, evidence references, and human dispositions; and
+- case-bound agent run history, traces, logs, and status.
+
+An original audit log stored outside the case folder is not removed. Back up the
+case directory first if any of its generated data or analyst work must be kept.
+THOR Lens refuses removal while a case is active or an import is running, and it
+asks for a fresh confirmation if the listed case changed in the meantime. Deactivate
+the active case before removing it from the start page.
+
+MCP routes are exposed by default when serving over HTTP and become available
+after a case is active. The standard MCP HTTP endpoint is
+`http://127.0.0.1:<port>/mcp`; SSE compatibility endpoints are also available
+under `/mcp/sse` and `/mcp/message`. The **Connect AI** tab on the setup page
+shows the effective endpoint, client-specific configuration, and SSH-tunnel
+instructions for an AI client running on another system.
 
 ## Make Targets
 
@@ -217,7 +495,7 @@ cases/<name>/
 │   ├── date=2024-11-14/
 │   │   └── part-0000.parquet
 │   └── ...
-├── annotations.sqlite       # Analyst work and agent annotation provenance
+├── annotations.sqlite       # Analyst work, dispositions, and structured AI assessments
 ├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
 └── diagnostics/             # Import diagnostics when needed
 ```
@@ -226,21 +504,27 @@ cases/<name>/
 
 The web UI is organized around analyst review workflows:
 
-- Header with case metadata and navigation between Timeline, Case, and Agents.
-- Histogram with count and score modes, brush selection, bucket zooming, and date presets.
-- Filter panel for object types, time kinds, hostnames, search, scores, annotations, and exclusions.
-- Event table with resizable columns and infinite scrolling.
-- Detail pane with overview, raw JSON, reasons, references, comments, tags, and bookmark controls.
+- Start page for browser imports and opening or permanently removing saved cases.
+- Header with case metadata, a deactivate-case menu, and navigation between Timeline, Case, Agents, and Operations.
+- Histogram with count and score modes, a selected-versus-total baseline, stable host accents, active-filter parity, brush selection, bucket zooming, and date presets.
+- Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
+- Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
+- Detail inspector with timeline and observation-time semantics, source file/line provenance, normalized fields, structured AI assessments, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, reference drill-down, and annotation controls.
 - Context menu and text selection helpers for quick tagging, filtering, and selections.
-- Case view that presents annotated evidence chronologically, filters human and AI annotations, and exports CSV or printable HTML reports.
+- Explicit, separately counted handling for source records, expanded timeline points, untimed assessments, scan activity, and extreme timestamp outliers.
+- Case view with **Actionable**, **Needs review**, **AI-cleared**, and
+  **Dismissed** lanes; grouped AI-assessment consensus and provenance; human/AI
+  annotation filters; analyst dismissal/restore controls; and CSV or printable
+  HTML exports.
 - Agent management page for validated scenario editing, scenario execution, run monitoring, persistent investigation traces, and annotation rollback.
 
 Keyboard shortcuts:
 
 | Key | Action |
 |-----|--------|
-| `Up` / `Down` | Navigate events |
-| `Left` / `Right` | Hide/show detail pane |
+| `j` / `k` or `Down` / `Up` | Navigate events |
+| `Enter` / `Right` | Open or show event details |
+| `Left` / `Esc` | Go back in reference inspection or close details |
 | `b` | Toggle bookmark |
 | `t` | Focus tag input |
 | `/` | Focus search |
@@ -252,7 +536,11 @@ Keyboard shortcuts:
 
 ## Agentic Workflows
 
-THOR Lens includes an agent system that can run YAML investigation scenarios against the active case. Agents use the MCP server, an LLM provider, and case-specific scenarios to inspect events and optionally apply tags, comments, and bookmarks.
+THOR Lens includes an agent system that can run YAML investigation scenarios
+against the active case. Agents use the MCP server, an LLM provider, and
+case-specific scenarios to inspect events. Non-dry runs persist a structured
+assessment for every completed decision and may add tags, comments, or
+bookmarks only when the engine's mutation policy permits it.
 
 Agents support:
 
@@ -260,11 +548,22 @@ Agents support:
 - Built-in scenarios under `./scenarios/built-in/`.
 - Validated viewing and editing of existing scenario files in the Agent Management UI.
 - Deterministic score-shadow correlation for connecting high-score seeds with related low-score evidence.
+- Deterministic candidate discovery that bounds the initial evidence set before
+  a model is asked to assess it.
 - OpenAI, Anthropic, OpenRouter, and Ollama provider configuration.
 - Configurable LLM timeouts, transient retries, structured-output repair retries, and output limits.
 - Dry-run mode for read-only investigation.
 - Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, persistent investigation traces, steps, and stats.
 - Agent annotation provenance and safe rollback of changes made by a completed run.
+- Canonical `malicious`, `suspicious`, `benign`, and `unknown` verdicts with
+  confidence, summary, evidence references, provider/model/run/schema version,
+  and timestamp.
+- Cross-run suppression of equivalent narrative comments while preserving the
+  full structured assessment history and grouping corroborating assessments in
+  the Case view.
+- Subject-of-assessment guidance that treats prior THOR reports, rule
+  repositories, regression fixtures, and security-tool artifacts as evidence
+  containers unless independent evidence concerns the container itself.
 - CLI execution through the separate `thorlens-agents` binary.
 
 ### Choosing a Model
@@ -289,11 +588,21 @@ Run from the CLI:
 
 # Validate, list, and run scenarios
 ./thorlens-agents validate --scenario ./scenarios/built-in/top-score-neighborhood.yaml
-./thorlens-agents list
+./thorlens-agents list --scenario-dir ./scenarios
 ./thorlens-agents run \
   --server http://127.0.0.1:8080/mcp \
   --scenario ./scenarios/built-in/top-score-neighborhood.yaml \
   --dry-run
+```
+
+The standalone CLI can also evaluate one attributed run against reviewed,
+object-based ground truth:
+
+```bash
+./thorlens-agents evaluate \
+  --case ./cases/demo \
+  --run-id <run-id> \
+  --ground-truth ./testdata/audit/<ground-truth>.yaml
 ```
 
 By default, cloud LLM providers require explicit approval before case data is sent to them. When your agent config enables OpenAI, Anthropic, OpenRouter, or cloud Ollama, rerun with `--allow-cloud` after reviewing your data handling requirements.
@@ -315,6 +624,13 @@ Start the server:
 ./thorlens serve --case ./cases/demo --port 8080
 ```
 
+Connect Codex or Claude Code:
+
+```bash
+codex mcp add thor-lens --url http://127.0.0.1:8080/mcp
+claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp
+```
+
 Configure `.mcp.json`:
 
 ```json
@@ -322,11 +638,59 @@ Configure `.mcp.json`:
   "mcpServers": {
     "thor-lens": {
       "type": "http",
-      "url": "http://localhost:8080/mcp"
+      "url": "http://127.0.0.1:8080/mcp"
     }
   }
 }
 ```
+
+### Remote access through SSH
+
+The web server and MCP endpoint are intentionally bound to loopback. To connect
+an AI client running on another system, open an SSH tunnel from that client
+system to the machine running THOR Lens:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:8080:127.0.0.1:8080 \
+  <SSH_USER>@<THOR_LENS_HOST>
+```
+
+Keep that SSH session open. On the client system, configure MCP with the same
+local URL used above:
+
+```bash
+codex mcp add thor-lens --url http://127.0.0.1:8080/mcp
+```
+
+The same tunnel also makes the web interface available at
+`http://127.0.0.1:8080`. If port `8080` is already occupied on the client, use a
+different client-side port, for example
+`-L 127.0.0.1:18080:127.0.0.1:8080`, and then use
+`http://127.0.0.1:18080/mcp`.
+
+For a reusable SSH configuration, add:
+
+```sshconfig
+Host thor-lens
+  HostName <THOR_LENS_HOST>
+  User <SSH_USER>
+  LocalForward 127.0.0.1:8080 127.0.0.1:8080
+  ExitOnForwardFailure yes
+  ServerAliveInterval 30
+```
+
+Then start the tunnel with `ssh -N thor-lens`. The **Connect AI** page generates
+both forms and lets the operator enter the SSH user, host or IP, and local
+tunnel port. It does not guess a LAN address when the browser uses loopback;
+Docker, VPN, NAT, and multi-interface systems make such guesses unreliable.
+The repository does not yet ship a Docker image or Compose configuration. A
+future container deployment must publish the web port on the Docker host before
+this tunnel can target it; the SSH destination is then the Docker host, not a
+container-internal address.
+
+See [the complete MCP guide](docs/MCP.md#remote-access-through-ssh) for separate
+MCP-port examples and security notes.
 
 HTTP transport routes:
 
@@ -366,8 +730,16 @@ The MCP server exposes tools for:
 - Case information: metadata, object type counts, time kind counts.
 - Query and search: filtered event search, event detail, batches, temporal neighborhoods, high-score events.
 - Aggregation: time buckets, type buckets, score buckets, filtered counts.
-- Analysis: related events and time range summaries.
-- Tags, comments, bookmarks, selections, and exclusion filters.
+- Analysis: schema and top-entity inspection, object-specific activity,
+  related events, source-log line neighborhoods, and time range summaries.
+- Multi-host population analysis: event prevalence, affected-host discovery,
+  host summaries, scan identities, completion state, and denominator context.
+- Tags, comments, bookmarks, selections, exclusion filters, attributed agent
+  mutations, and the atomic score-shadow annotation bundle.
+
+Free-form MCP tags and comments do not create a structured assessment and
+therefore cannot move an event into **AI-cleared**. Structured assessments are
+currently written by THOR Lens worker runs.
 
 ## HTTP API
 
@@ -375,26 +747,40 @@ The web UI uses these local API groups:
 
 | Group | Routes |
 |-------|--------|
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Service operations | `GET /api/operations` |
+| Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `GET /api/imports/{id}/diagnostics` |
+| Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/case-events` |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
+| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
-| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, `GET /api/case-events/export` |
+| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, and `GET /api/case-events/export` with `csv`, `html`, or `pdf` format |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
+
+Deactivating a service case is guarded against stale clients. Read the current
+`mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
+close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
+returns `428 Precondition Required` when the header is missing and `412
+Precondition Failed` when another case activation has replaced it.
 
 ## Architecture
 
 ```text
 Import
-THOR JSONL/JSON(.gz) -> importer -> partitioned Parquet + meta.json
+THOR JSONL/JSON/LOG (plain, .gz, .zst, .zstd) -> importer -> partitioned Parquet + meta.json
+
+Receive
+THOR JSON Log v3 -> durable receive spools -> live Parquet generations
 
 Serve
 Parquet -> DuckDB -> HTTP API / MCP -> Web UI / LLM tools
-SQLite annotations --------------------------^
+SQLite annotations, dispositions, and AI assessments ---------^
 ```
 
 Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged.
@@ -423,6 +809,14 @@ Use a different port:
 ./thorlens serve --case ./cases/demo --port 9000
 ```
 
+### The browser still shows an older UI
+
+The production web interface is embedded in the `thorlens` executable. Replacing
+the executable with `make build` does not update a server process that is already
+running. Stop the existing process, start the newly built `./thorlens serve`
+again, and reload the browser tab. Use a hard refresh if the tab still displays
+the previous interface.
+
 ### Import rejects a JSON file
 
 THOR Lens expects newline-delimited JSON objects, not a single pretty-printed JSON object or JSON array.
@@ -439,7 +833,13 @@ Increase worker count:
 
 Check the configured endpoint:
 
-- HTTP transport should use `http://localhost:8080/mcp`.
+- HTTP transport should use `http://127.0.0.1:8080/mcp`.
+- A client on another system cannot connect directly to the loopback endpoint.
+  Open the **Connect AI** SSH guide or create the tunnel described under
+  [Remote access through SSH](#remote-access-through-ssh), then use the tunneled
+  local endpoint on the client system.
+- Keep the SSH session running and check that its local forwarding port is not
+  already occupied. `ExitOnForwardFailure=yes` makes a failed forward explicit.
 - SSE clients should connect to `GET /mcp/sse` and send to `POST /mcp/message?sessionId=...`.
 - Stdio mode requires a valid binary path and case path.
 

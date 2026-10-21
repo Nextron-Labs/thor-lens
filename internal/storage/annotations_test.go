@@ -451,6 +451,39 @@ func TestAgentAnnotationProvenancePersistsAcrossRuns(t *testing.T) {
 	}
 }
 
+func TestAgentCommentWithProvenanceIsIdempotentPerEventAndRun(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	provenance := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
+	if err := store.AddCommentWithProvenance("event-1", "first wording", provenance); err != nil {
+		t.Fatalf("AddCommentWithProvenance(first) error = %v", err)
+	}
+	if err := store.AddCommentWithProvenance("event-1", "retry wording", provenance); err != nil {
+		t.Fatalf("AddCommentWithProvenance(retry) error = %v", err)
+	}
+
+	comments, err := store.GetComments("event-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) != 1 || comments[0].Comment != "first wording" {
+		t.Fatalf("comments = %#v, want the first comment only", comments)
+	}
+	records, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{
+		EventID: "event-1", AnnotationType: "comment",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("comment provenance records = %#v, want one", records)
+	}
+}
+
 func TestRevertAgentAnnotationsPreservesSharedAndHumanAnnotations(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {
@@ -663,6 +696,16 @@ func TestApplyAgentAnnotationBundleIsAtomicAndRoundTripsStructuredProvenance(t *
 		provenance,
 	); err != nil {
 		t.Fatalf("ApplyAgentAnnotationBundle() error = %v", err)
+	}
+	if err := store.ApplyAgentAnnotationBundle(
+		"child-event",
+		[]string{"correlated", "new-on-retry"},
+		"different retry wording",
+		true,
+		"Changed retry label",
+		provenance,
+	); err != nil {
+		t.Fatalf("ApplyAgentAnnotationBundle(retry) error = %v", err)
 	}
 
 	tags, err := store.GetTags("child-event")

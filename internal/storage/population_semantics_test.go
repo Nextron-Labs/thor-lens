@@ -1,0 +1,201 @@
+package storage
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPopulationCohortsKeepCompletedAndReceivingPopulationsSeparate(t *testing.T) {
+	scans := make([]PopulationScanSummary, 0, 123)
+	matches := make([]populationScanMatch, 0, 73)
+
+	// Reusing the same scan ID across all hosts must not collapse identities.
+	for index := 0; index < 100; index++ {
+		hostname := fmt.Sprintf("COMPLETE-%03d", index)
+		scans = append(scans, PopulationScanSummary{
+			Hostname: hostname, ScanID: "shared-scan-id", ScanState: string(ScanStateComplete),
+			PopulationEligible: true,
+		})
+		if index < 70 {
+			matches = append(matches, populationSemanticMatch(hostname, "shared-scan-id"))
+		}
+	}
+	for index := 0; index < 20; index++ {
+		hostname := fmt.Sprintf("RECEIVING-%03d", index)
+		scans = append(scans, PopulationScanSummary{
+			Hostname: hostname, ScanID: "shared-scan-id", ScanState: string(ScanStateReceiving),
+		})
+		if index < 2 {
+			matches = append(matches, populationSemanticMatch(hostname, "shared-scan-id"))
+		}
+	}
+	for index := 0; index < 3; index++ {
+		hostname := fmt.Sprintf("INELIGIBLE-%03d", index)
+		scans = append(scans, PopulationScanSummary{
+			Hostname: hostname, ScanID: "shared-scan-id", ScanState: string(ScanStateComplete),
+			PopulationEligible: false,
+		})
+		if index == 0 {
+			matches = append(matches, populationSemanticMatch(hostname, "shared-scan-id"))
+		}
+	}
+
+	cohorts := buildPopulationCohorts(scans, matches)
+	completed := populationTestCohort(t, cohorts, populationCohortCompletedEligible)
+	if completed.TotalScans != 100 || completed.TotalHosts != 100 ||
+		completed.Matches.AffectedScans != 70 || completed.Matches.AffectedHosts != 70 ||
+		!completed.AbsenceIsNegativeEvidence {
+		t.Fatalf("completed cohort = %#v, want 70/100 prevalence", completed)
+	}
+	receiving := populationTestCohort(t, cohorts, populationCohortReceiving)
+	if receiving.TotalScans != 20 || receiving.TotalHosts != 20 ||
+		receiving.Matches.AffectedScans != 2 || receiving.Matches.AffectedHosts != 2 ||
+		receiving.AbsenceIsNegativeEvidence {
+		t.Fatalf("receiving cohort = %#v, want 2/20 observed so far without negative evidence", receiving)
+	}
+	ineligible := populationTestCohort(t, cohorts, populationCohortCompletedIneligible)
+	if ineligible.TotalScans != 3 || ineligible.Matches.AffectedScans != 1 ||
+		ineligible.AbsenceIsNegativeEvidence {
+		t.Fatalf("completed-ineligible cohort = %#v, want matches outside the prevalence denominator", ineligible)
+	}
+
+	noMatches := populationTestCohort(t, buildPopulationCohorts(scans, nil), populationCohortReceiving)
+	if noMatches.TotalScans != 20 || noMatches.Matches.AffectedScans != 0 || noMatches.AbsenceIsNegativeEvidence {
+		t.Fatalf("zero-match receiving cohort = %#v, want 0/20 observed so far without negative evidence", noMatches)
+	}
+}
+
+func TestPopulationCohortsReportRepeatedHostScansInBothUnits(t *testing.T) {
+	scans := []PopulationScanSummary{
+		{Hostname: "HOST-A", ScanID: "scan-old", ScanState: string(ScanStateComplete), PopulationEligible: true},
+		{Hostname: "HOST-A", ScanID: "scan-new", ScanState: string(ScanStateComplete), PopulationEligible: true},
+		{Hostname: "HOST-B", ScanID: "scan-old", ScanState: string(ScanStateComplete), PopulationEligible: true},
+	}
+	matches := []populationScanMatch{
+		populationSemanticMatch("HOST-A", "scan-old"),
+		populationSemanticMatch("HOST-B", "scan-old"),
+	}
+
+	completed := populationTestCohort(t, buildPopulationCohorts(scans, matches), populationCohortCompletedEligible)
+	if completed.TotalScans != 3 || completed.TotalHosts != 2 ||
+		completed.Matches.AffectedScans != 2 || completed.Matches.AffectedHosts != 2 {
+		t.Fatalf("repeated-host cohort = %#v, want 2/3 scans and 2/2 hosts", completed)
+	}
+}
+
+func TestAnalyzePopulationHostPagingHasStableTieBreaker(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 8, 23, 5, 0, 0, 0, time.UTC)
+	for index, hostname := range []string{"host-c", "HOST-A", " Host-B "} {
+		event := populationTestEvent(
+			fmt.Sprintf("event-%d", index), fmt.Sprintf("object-%d", index), base.Add(time.Duration(index)*time.Minute),
+			"MODIFIED", hostname, "same-scan-id", fmt.Sprintf("%d.jsonl", index), 1, 50, `[]`,
+			fmt.Sprintf(`{"type":"file","path":"C:\\same-%d"}`, index),
+		)
+		if err := writer.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	var got []string
+	for offset := 0; offset < 3; offset++ {
+		result, err := engine.AnalyzePopulationContext(context.Background(), PopulationQuery{
+			Filter: EventsFilter{IncludeUntimed: true},
+			Limits: PopulationLimits{
+				HostSummaries: 1, HostOffset: offset, DistributionValues: 1, RepresentativeSamples: 1,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Hosts) != 1 {
+			t.Fatalf("page %d hosts = %#v", offset, result.Hosts)
+		}
+		got = append(got, result.Hosts[0].Hostname)
+	}
+	if got[0] != "HOST-A" || got[1] != " Host-B " || got[2] != "host-c" {
+		t.Fatalf("tied population pages = %#v, want normalized hostname order", got)
+	}
+}
+
+func TestPopulationExactObjectPathsAreScalarAndInjectionSafe(t *testing.T) {
+	valid, err := normalizePopulationExactPredicates([]PopulationExactPredicate{
+		{Field: "object.FileInfo.Size", Value: "42"},
+		{Field: "object.FileInfo.Signed", Value: "true"},
+	})
+	if err != nil || len(valid) != 2 {
+		t.Fatalf("valid scalar paths = %#v, %v", valid, err)
+	}
+	for _, field := range []string{
+		"object.paths[0]", "object.$.path", "object.path-name", "object.a.b.c.d.e", "objectx.path",
+	} {
+		if _, err := normalizePopulationExactPredicates([]PopulationExactPredicate{{Field: field, Value: "x"}}); err == nil {
+			t.Errorf("unsafe or unsupported exact field %q was accepted", field)
+		}
+	}
+}
+
+func TestAnalyzePopulationExactObjectPathsMatchNumberAndBoolean(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := populationTestEvent(
+		"scalar", "scalar-object", time.Date(2026, 8, 23, 5, 30, 0, 0, time.UTC),
+		"MODIFIED", "HOST-A", "scan-a", "a.jsonl", 1, 50, `[]`,
+		`{"type":"file","FileInfo":{"Size":42,"Signed":true}}`,
+	)
+	if err := writer.Write(event); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	result, err := engine.AnalyzePopulationContext(context.Background(), PopulationQuery{
+		Filter: EventsFilter{IncludeUntimed: true},
+		ExactPredicates: []PopulationExactPredicate{
+			{Field: "object.FileInfo.Size", Value: "42"},
+			{Field: "object.FileInfo.Signed", Value: "TRUE"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Matches.SourceRecords != 1 {
+		t.Fatalf("numeric/boolean scalar match = %#v, want one source record", result.Matches)
+	}
+}
+
+func populationSemanticMatch(hostname, scanID string) populationScanMatch {
+	return populationScanMatch{
+		hostnameKey: strings.ToLower(strings.TrimSpace(hostname)),
+		hostname:    hostname,
+		scanID:      scanID,
+		counts: PopulationMatchCounts{
+			TimelineRows: 1, SourceRecords: 1, AffectedHosts: 1, AffectedScans: 1,
+		},
+	}
+}

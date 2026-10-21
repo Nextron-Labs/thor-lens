@@ -51,11 +51,14 @@ import {
 } from '@tabler/icons-react';
 import * as api from '../api/client';
 import type {
+  AIAssessment,
   AnnotationCategory,
   BookmarkAnnotation,
   CaseAnnotationType,
   CaseEvent,
   CaseDispositionReason,
+  CaseLane,
+  CaseLaneTotals,
   Comment,
   EventDetail,
   EventSummary,
@@ -63,13 +66,13 @@ import type {
 } from '../api/types';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
-import { formatEventTime, getEventTimeState } from '../utils/eventTime';
+import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
 
 type CaseTypeFilter = 'all' | CaseAnnotationType;
-type CaseDispositionView = 'active' | 'dismissed';
 type CaseSortDirection = 'asc' | 'desc';
 
 interface CaseViewProps {
@@ -82,8 +85,40 @@ interface CaseViewProps {
 
 const PAGE_SIZE = 50;
 const UNDO_DISMISSAL_DURATION_MS = 3000;
-const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['comment', 'tag', 'bookmark'];
+const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['assessment', 'comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
+const EMPTY_LANE_TOTALS: CaseLaneTotals = {
+  actionable: 0,
+  needs_review: 0,
+  ai_cleared: 0,
+  dismissed: 0,
+};
+const CASE_LANE_DETAILS: Record<CaseLane, {
+  label: string;
+  emptyTitle: string;
+  emptyDescription: string;
+}> = {
+  actionable: {
+    label: 'Actionable',
+    emptyTitle: 'No actionable findings',
+    emptyDescription: 'Malicious or suspicious AI assessments and analyst-marked findings appear here.',
+  },
+  needs_review: {
+    label: 'Needs review',
+    emptyTitle: 'Nothing needs review',
+    emptyDescription: 'Unknown, low-confidence, conflicting, and unclassified AI findings appear here.',
+  },
+  ai_cleared: {
+    label: 'AI-cleared',
+    emptyTitle: 'No AI-cleared findings',
+    emptyDescription: 'High-confidence findings assessed as benign by AI appear here.',
+  },
+  dismissed: {
+    label: 'Dismissed',
+    emptyTitle: 'No dismissed findings',
+    emptyDescription: 'Findings dismissed by an analyst appear here and can be restored.',
+  },
+};
 const DISPOSITION_REASONS: Array<{ value: CaseDispositionReason; label: string }> = [
   { value: 'not_relevant', label: 'Not relevant' },
   { value: 'incorrect_ai_interpretation', label: 'Incorrect AI interpretation' },
@@ -98,6 +133,27 @@ function dispositionReasonLabel(reason: CaseDispositionReason | undefined): stri
   return DISPOSITION_REASONS.find((item) => item.value === reason)?.label || 'Dismissed';
 }
 
+function responseLaneTotals(
+  laneTotals: CaseLaneTotals | undefined,
+  selectedLane: CaseLane,
+  selectedTotal: number,
+  dismissedTotal = 0,
+): CaseLaneTotals {
+  if (laneTotals) {
+    return {
+      actionable: laneTotals.actionable || 0,
+      needs_review: laneTotals.needs_review || 0,
+      ai_cleared: laneTotals.ai_cleared || 0,
+      dismissed: laneTotals.dismissed || 0,
+    };
+  }
+  return {
+    ...EMPTY_LANE_TOTALS,
+    [selectedLane]: selectedTotal,
+    dismissed: selectedLane === 'dismissed' ? selectedTotal : dismissedTotal,
+  };
+}
+
 function formatDayKey(event: CaseEvent): string {
   if (getEventTimeState(event) !== 'timed') return 'untimed';
   const date = new Date(event.ts);
@@ -105,7 +161,7 @@ function formatDayKey(event: CaseEvent): string {
 }
 
 function formatDayLabel(dayKey: string): string {
-  if (dayKey === 'untimed') return 'UNTIMED EVIDENCE';
+  if (dayKey === 'untimed') return 'NO TIMELINE TIME';
   if (dayKey === 'invalid') return 'INVALID TIMESTAMPS';
   const date = new Date(`${dayKey}T00:00:00Z`);
   return date.toLocaleDateString('en-GB', {
@@ -227,6 +283,34 @@ function visibleBookmarks(
     }));
 }
 
+function visibleAssessments(
+  event: CaseEvent,
+  typeFilter: CaseTypeFilter,
+  categories: AnnotationCategory[],
+): AIAssessment[] {
+  if (!categories.includes('agent')) return [];
+  if (typeFilter !== 'all' && typeFilter !== 'assessment') return [];
+  return event.ai_assessments || [];
+}
+
+function EarlierAINotes({ comments }: { comments: Comment[] }) {
+  if (comments.length === 0) return null;
+  return (
+    <details className="case-earlier-ai-notes">
+      <summary>
+        <IconChevronDown className="case-earlier-ai-notes-chevron" size={14} />
+        <IconRobot size={14} />
+        <span>Earlier AI notes ({comments.length})</span>
+      </summary>
+      <Stack gap="xs" mt="xs">
+        {comments.map((comment) => (
+          <CommentBlock key={comment.id} comment={comment} />
+        ))}
+      </Stack>
+    </details>
+  );
+}
+
 function CommentBlock({
   comment,
 }: {
@@ -270,30 +354,56 @@ function snapshotValue(value: string | undefined): string {
 function EventSnapshot({
   event,
   comments,
+  collapseAuditTrail,
   onSelectRelatedEvent,
 }: {
   event: CaseEvent;
   comments: Comment[];
+  collapseAuditTrail: boolean;
   onSelectRelatedEvent: (event: EventDetail) => void;
 }) {
   const objectTypeColor = getObjectTypeColor(event.object_type);
   const fields = [
     { label: 'Type', value: snapshotValue(event.object_type), color: objectTypeColor },
-    { label: 'Time', value: formatEventTime(event, true) },
+    { label: 'Timeline time', value: formatEventTime(event, true) },
     { label: 'Time kind', value: snapshotValue(event.time_kind) },
+    ...(event.time_basis
+      ? [{ label: 'Time basis', value: snapshotValue(event.time_basis) }]
+      : []),
+    ...(event.observed_at
+      ? [{ label: 'Observed at', value: formatUtcDateTime(event.observed_at) }]
+      : []),
+    ...(event.record_kind
+      ? [{ label: 'Record role', value: snapshotValue(event.record_kind) }]
+      : []),
+    ...(event.source_file
+      ? [{
+          label: 'Source',
+          value: `${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`,
+          wide: true,
+        }]
+      : []),
     { label: 'Entity', value: snapshotValue(event.entity) },
     { label: 'Object ID', value: snapshotValue(event.object_id), wide: true },
   ];
   const evidenceComments = comments.filter(
     (comment) => comment.category === 'agent' && comment.provenance,
   );
+  const evidenceDisclosures = evidenceComments.map((comment) => (
+    <EvidenceDisclosure
+      key={comment.id}
+      provenance={comment.provenance}
+      currentEventId={event.event_id}
+      onSelectEvent={onSelectRelatedEvent}
+    />
+  ));
 
   return (
     <Box className="case-event-snapshot">
       <Group gap={6} mb="xs">
         <IconInfoCircle size={14} color="var(--mantine-color-forensicBlue-4)" />
         <Text size="xs" fw={750} tt="uppercase" c="gray.3" style={{ letterSpacing: '0.06em' }}>
-          Event snapshot
+          Evidence snapshot
         </Text>
       </Group>
 
@@ -320,14 +430,17 @@ function EventSnapshot({
         ))}
       </Box>
 
-      {evidenceComments.map((comment) => (
-        <EvidenceDisclosure
-          key={comment.id}
-          provenance={comment.provenance}
-          currentEventId={event.event_id}
-          onSelectEvent={onSelectRelatedEvent}
-        />
-      ))}
+      {collapseAuditTrail && evidenceComments.length > 1 ? (
+        <details className="case-event-audit-trail">
+          <summary>
+            <IconChevronDown className="case-event-audit-trail-chevron" size={14} />
+            <span>Audit trail ({evidenceComments.length} worker runs)</span>
+          </summary>
+          <Stack gap={0} mt={4}>
+            {evidenceDisclosures}
+          </Stack>
+        </details>
+      ) : evidenceDisclosures}
     </Box>
   );
 }
@@ -360,11 +473,37 @@ function CaseEventCard({
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
   const comments = visibleComments(event, typeFilter, categories);
+  const assessments = visibleAssessments(event, typeFilter, categories);
+  const assessmentRunKeys = new Set((event.ai_assessments || [])
+    .filter((assessment) => Boolean(assessment.run_id))
+    .map((assessment) => `${assessment.event_id}\u0000${assessment.run_id}`));
+  const exposeAllComments = typeFilter === 'comment';
+  const hasStructuredAssessments = (event.ai_assessments || []).length > 0;
+  const humanComments = comments.filter((comment) => comment.category === 'human');
+  const agentComments = comments.filter((comment) => comment.category === 'agent');
+  const assessmentBackedComments = exposeAllComments ? [] : agentComments.filter((comment) => (
+    Boolean(comment.provenance?.run_id)
+      && assessmentRunKeys.has(`${comment.event_id}\u0000${comment.provenance?.run_id}`)
+  ));
+  const assessmentBackedCommentIDs = new Set(assessmentBackedComments.map((comment) => comment.id));
+  const unmatchedAgentComments = agentComments.filter((comment) => !assessmentBackedCommentIDs.has(comment.id));
+  const expandedComments = exposeAllComments
+    ? comments
+    : hasStructuredAssessments
+      ? humanComments
+      : comments;
+  const earlierAgentNotes = !exposeAllComments && hasStructuredAssessments
+    ? unmatchedAgentComments
+    : [];
   const tags = visibleTags(event, typeFilter, categories);
   const bookmarks = visibleBookmarks(event, typeFilter, categories);
   const objectTypeColor = getObjectTypeColor(event.object_type);
   const eventTitle = event.title || event.entity || 'Untitled event';
-  const isDismissed = event.case_disposition?.disposition === 'dismissed';
+  const isDismissed = event.case_lane === 'dismissed'
+    || event.case_disposition?.disposition === 'dismissed';
+  const hasNarrative = expandedComments.length > 0
+    || assessments.length > 0
+    || earlierAgentNotes.length > 0;
 
   return (
     <Box
@@ -501,17 +640,24 @@ function CaseEventCard({
         </Group>
       )}
 
-      {comments.length > 0 ? (
+      {hasNarrative ? (
         <Box className="case-event-content">
           <Stack className="case-event-narrative" gap="xs">
-            {comments.map((comment) => (
+            <AIAssessmentCards
+              assessments={assessments}
+              currentEventId={event.event_id}
+              onSelectEvent={onSelectRelatedEvent}
+            />
+            {expandedComments.map((comment) => (
               <CommentBlock key={comment.id} comment={comment} />
             ))}
+            <EarlierAINotes comments={earlierAgentNotes} />
           </Stack>
 
           <EventSnapshot
             event={event}
             comments={comments}
+            collapseAuditTrail={typeFilter !== 'comment' && hasStructuredAssessments}
             onSelectRelatedEvent={onSelectRelatedEvent}
           />
         </Box>
@@ -519,7 +665,7 @@ function CaseEventCard({
 
       {(tags.length > 0 || bookmarks.length > 0) && (
         <Stack
-          className={`case-event-annotations${comments.length === 0 ? ' case-event-annotations--compact' : ''}`}
+          className={`case-event-annotations${!hasNarrative ? ' case-event-annotations--compact' : ''}`}
           gap="xs"
         >
           {tags.length > 0 && (
@@ -561,22 +707,44 @@ export function CaseView({
   onOpenContextMenu,
 }: CaseViewProps) {
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
-  const [dispositionView, setDispositionView] = useState<CaseDispositionView>('active');
+  const [lane, setLane] = useState<CaseLane>('actionable');
   const [sortDirection, setSortDirection] = useState<CaseSortDirection>('desc');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);
   const [events, setEvents] = useState<CaseEvent[]>([]);
   const [total, setTotal] = useState(0);
-  const [dismissedTotal, setDismissedTotal] = useState(0);
+  const [laneTotals, setLaneTotals] = useState<CaseLaneTotals>(EMPTY_LANE_TOTALS);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'html' | null>(null);
   const [actionEventId, setActionEventId] = useState<string | null>(null);
   const [undoDismissal, setUndoDismissal] = useState<{ eventId: string; title: string } | null>(null);
   const [otherReasonEvent, setOtherReasonEvent] = useState<CaseEvent | null>(null);
   const [otherReasonNote, setOtherReasonNote] = useState('');
   const [retryVersion, setRetryVersion] = useState(0);
+
+  const exportCurrentView = async (format: 'csv' | 'html') => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    setExportError(null);
+    try {
+      await api.downloadCaseExport(format, {
+        types: queryTypes,
+        categories,
+        lane,
+        sortDirection,
+      });
+    } catch (exportFailure: unknown) {
+      setExportError(exportFailure instanceof Error
+        ? exportFailure.message
+        : 'The case export could not be downloaded.');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
   const viewportRef = useRef<HTMLDivElement>(null);
   const requestIdRef = useRef(0);
   const pageAbortRef = useRef<AbortController | null>(null);
@@ -588,7 +756,7 @@ export function CaseView({
     () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
     [typeFilter],
   );
-  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${dispositionView}|${sortDirection}`;
+  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${lane}|${sortDirection}`;
   const datasetKeyRef = useRef(datasetKey);
   datasetKeyRef.current = datasetKey;
   const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
@@ -611,7 +779,7 @@ export function CaseView({
       setEvents([]);
       setTotal(0);
       setHasMore(false);
-      setDismissedTotal(0);
+      setLaneTotals(EMPTY_LANE_TOTALS);
       setError(null);
       setLoading(false);
       displayedDatasetKeyRef.current = datasetKey;
@@ -625,7 +793,7 @@ export function CaseView({
     api.getCaseEvents({
       types: queryTypes,
       categories,
-      disposition: dispositionView,
+      lane,
       sortDirection,
       limit: PAGE_SIZE,
       offset: 0,
@@ -633,7 +801,12 @@ export function CaseView({
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
       setEvents(data.events || []);
       setTotal(data.total || 0);
-      setDismissedTotal(data.dismissed_total || 0);
+      setLaneTotals(responseLaneTotals(
+        data.lane_totals,
+        lane,
+        data.total || 0,
+        data.dismissed_total || 0,
+      ));
       setHasMore(data.has_more);
       displayedDatasetKeyRef.current = datasetKey;
     }).catch((loadError: unknown) => {
@@ -665,7 +838,7 @@ export function CaseView({
       const data = await api.getCaseEvents({
         types: queryTypes,
         categories,
-        disposition: dispositionView,
+        lane,
         sortDirection,
         limit: PAGE_SIZE,
         offset: events.length,
@@ -680,7 +853,12 @@ export function CaseView({
         return [...current, ...(data.events || []).filter((event) => !existingIDs.has(event.event_id))];
       });
       setTotal(data.total || 0);
-      setDismissedTotal(data.dismissed_total || 0);
+      setLaneTotals(responseLaneTotals(
+        data.lane_totals,
+        lane,
+        data.total || 0,
+        data.dismissed_total || 0,
+      ));
       setHasMore(data.has_more);
     } catch (loadError) {
       if (
@@ -696,7 +874,7 @@ export function CaseView({
         if (!controller.signal.aborted) setLoadingMore(false);
       }
     }
-  }, [categories, dispositionView, events.length, hasMore, loading, queryTypes, sortDirection]);
+  }, [categories, events.length, hasMore, lane, loading, queryTypes, sortDirection]);
 
   const beginAction = useCallback((eventId: string) => {
     if (actionEventIdRef.current !== null) return false;
@@ -757,7 +935,7 @@ export function CaseView({
   const restoreEvent = useCallback(async (eventId: string) => {
     if (!beginAction(eventId)) return false;
     const actionDatasetKey = datasetKeyRef.current;
-    const removeFromCurrentView = dispositionView === 'dismissed';
+    const removeFromCurrentView = lane === 'dismissed';
     try {
       await api.restoreCaseEvent(eventId);
       setUndoDismissal((current) => current?.eventId === eventId ? null : current);
@@ -774,7 +952,7 @@ export function CaseView({
     } finally {
       finishAction(eventId);
     }
-  }, [beginAction, dispositionView, finishAction, notifyAnnotationsChanged, refreshAfterAction]);
+  }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -858,6 +1036,7 @@ export function CaseView({
             onChange={(value) => setTypeFilter(value as CaseTypeFilter)}
             data={[
               { value: 'all', label: 'All' },
+              { value: 'assessment', label: 'Assessments' },
               { value: 'comment', label: 'Comments' },
               { value: 'tag', label: 'Tags' },
               { value: 'bookmark', label: 'Bookmarks' },
@@ -885,22 +1064,22 @@ export function CaseView({
           </Group>
           <SegmentedControl
             size="xs"
-            value={dispositionView}
+            value={lane}
             onChange={(value) => {
-              const nextView = value as CaseDispositionView;
-              if (nextView === dispositionView) return;
+              const nextLane = value as CaseLane;
+              if (nextLane === lane) return;
               pageAbortRef.current?.abort();
               setEvents([]);
               setTotal(0);
               setHasMore(false);
               setLoading(true);
-              setDispositionView(nextView);
+              setLane(nextLane);
             }}
-            data={[
-              { value: 'active', label: 'Case' },
-              { value: 'dismissed', label: `Dismissed (${dismissedTotal.toLocaleString()})` },
-            ]}
-            aria-label="Case disposition view"
+            data={(Object.keys(CASE_LANE_DETAILS) as CaseLane[]).map((caseLane) => ({
+              value: caseLane,
+              label: `${CASE_LANE_DETAILS[caseLane].label} (${laneTotals[caseLane].toLocaleString()})`,
+            }))}
+            aria-label="Case assessment lane"
           />
         </Group>
 
@@ -932,26 +1111,28 @@ export function CaseView({
                 size="compact-sm"
                 leftSection={<IconDownload size={14} />}
                 rightSection={<IconChevronDown size={12} />}
-                disabled={categories.length === 0 || dispositionView === 'dismissed'}
+                loading={exportingFormat !== null}
+                disabled={categories.length === 0 || exportingFormat !== null}
+                aria-busy={exportingFormat !== null}
               >
-                Export
+                {exportingFormat ? 'Exporting…' : 'Export'}
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Label>Current case view</Menu.Label>
               <Menu.Item
-                component="a"
-                href={api.getCaseExportURL('csv', { types: queryTypes, categories, sortDirection })}
                 leftSection={<IconFileTypeCsv size={16} />}
+                disabled={exportingFormat !== null}
+                onClick={() => void exportCurrentView('csv')}
               >
-                Export CSV
+                {exportingFormat === 'csv' ? 'Exporting CSV…' : 'Export CSV'}
               </Menu.Item>
               <Menu.Item
-                component="a"
-                href={api.getCaseExportURL('html', { types: queryTypes, categories, sortDirection })}
                 leftSection={<IconFileTypeHtml size={16} />}
+                disabled={exportingFormat !== null}
+                onClick={() => void exportCurrentView('html')}
               >
-                Export HTML Report
+                {exportingFormat === 'html' ? 'Exporting HTML report…' : 'Export HTML Report'}
               </Menu.Item>
             </Menu.Dropdown>
           </Menu>
@@ -968,6 +1149,12 @@ export function CaseView({
           </Tooltip>
         </Group>
       </Group>
+
+      {exportError ? (
+        <Alert color="red" variant="light" icon={<IconAlertCircle size={16} />} role="alert">
+          The current case view could not be exported. {exportError}
+        </Alert>
+      ) : null}
 
       {error && (
         <Alert
@@ -1001,7 +1188,7 @@ export function CaseView({
         </Alert>
       )}
 
-      {undoDismissal && dispositionView === 'active' && (
+      {undoDismissal && lane !== 'dismissed' && (
         <Alert
           mx="sm"
           mt="sm"
@@ -1103,16 +1290,12 @@ export function CaseView({
               <Text size="sm" fw={650}>
                 {categories.length === 0
                   ? 'No author selected'
-                  : dispositionView === 'dismissed'
-                    ? 'No dismissed case items'
-                    : 'No case items found'}
+                  : CASE_LANE_DETAILS[lane].emptyTitle}
               </Text>
               <Text size="xs" c="dimmed" maw={420}>
                 {categories.length === 0
                   ? 'Select Human, AI, or both to show their annotations.'
-                  : dispositionView === 'dismissed'
-                    ? 'Events removed by an analyst appear here and can be restored.'
-                    : 'Events appear here after they receive a comment, tag, or bookmark.'}
+                  : CASE_LANE_DETAILS[lane].emptyDescription}
               </Text>
             </Stack>
           </Center>
@@ -1238,8 +1421,8 @@ export function CaseView({
               <Center py="lg">
                 <Text size="xs" c="dimmed" ff="monospace">
                   {sortDirection === 'desc'
-                    ? `Beginning of ${dispositionView === 'dismissed' ? 'dismissed' : 'annotated'} case evidence`
-                    : `End of ${dispositionView === 'dismissed' ? 'dismissed' : 'annotated'} case evidence`}
+                    ? `Beginning of ${CASE_LANE_DETAILS[lane].label.toLowerCase()} case evidence`
+                    : `End of ${CASE_LANE_DETAILS[lane].label.toLowerCase()} case evidence`}
                 </Text>
               </Center>
             )}

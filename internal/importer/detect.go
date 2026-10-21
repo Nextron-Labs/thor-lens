@@ -2,7 +2,6 @@ package importer
 
 import (
 	"bufio"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -61,15 +60,11 @@ func DetectFormat(path string) (LogFormat, error) {
 	}
 	defer file.Close()
 
-	var reader io.Reader = file
-	if strings.HasSuffix(strings.ToLower(path), ".gz") {
-		gzReader, err := gzip.NewReader(file)
-		if err != nil {
-			return FormatUnknown, err
-		}
-		defer gzReader.Close()
-		reader = gzReader
+	reader, closeReader, err := decompressedLogReader(path, file)
+	if err != nil {
+		return FormatUnknown, err
 	}
+	defer closeReader()
 
 	lineReader := bufio.NewReaderSize(reader, 1024*1024)
 	firstNonEmpty := true
@@ -102,6 +97,12 @@ func DetectFormat(path string) (LogFormat, error) {
 				if err != nil {
 					continue
 				}
+			}
+
+			// New audit trails also have log_version and include startup messages
+			// before the object records. Their explicit envelope takes precedence.
+			if isAuditEnvelopeType(probe.Type) {
+				return FormatAuditTrail, nil
 			}
 
 			// Standard THOR log: has log_version or module field

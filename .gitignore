@@ -218,11 +218,17 @@ references/default-logs/
 /demo-logs/
 /testdata/audit/*.jsonl
 /testdata/audit/*.jsonl.gz
+/testdata/audit/*.jsonl.zst
+/testdata/audit/*.jsonl.zstd
+/testdata/standard-log/
 
 # THOR Lens Runtime
 cases/
 case-backups/
-config/
+cases-review/
+# Anchored: an unanchored `config/` would also ignore the Go packages
+# internal/config and internal/agents/config.
+/config/
 logs/
 /thorlens
 /thorlens-agents

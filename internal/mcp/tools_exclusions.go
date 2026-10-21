@@ -11,19 +11,19 @@ import (
 // registerExclusionTools registers exclusion filter management tools
 func (h *Handler) registerExclusionTools() {
 	// list_exclusion_filters - List all exclusion patterns
-	h.server.AddTool(mcp.NewTool("list_exclusion_filters",
+	h.addTool(mcp.NewTool("list_exclusion_filters",
 		mcp.WithDescription("List all exclusion filter patterns. These patterns hide matching events from search results."),
 	), h.handleListExclusionFilters)
 
 	// add_exclusion_filter - Add an exclusion pattern
-	h.server.AddTool(mcp.NewTool("add_exclusion_filter",
+	h.addTool(mcp.NewTool("add_exclusion_filter",
 		mcp.WithDescription("Add an exclusion filter pattern. Events matching this pattern will be hidden from search results."),
 		mcp.WithString("pattern", mcp.Required(), mcp.Description("The pattern to exclude (e.g., '*.tmp', 'System32')")),
 		mcp.WithString("filter_type", mcp.Description("Filter type: 'entity' (default) or 'path'")),
 	), h.handleAddExclusionFilter)
 
 	// remove_exclusion_filter - Remove an exclusion filter
-	h.server.AddTool(mcp.NewTool("remove_exclusion_filter",
+	h.addTool(mcp.NewTool("remove_exclusion_filter",
 		mcp.WithDescription("Remove an exclusion filter by ID."),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description("The exclusion filter ID to remove")),
 	), h.handleRemoveExclusionFilter)

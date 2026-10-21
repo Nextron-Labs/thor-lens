@@ -53,10 +53,146 @@ func TestBuildServerConfigIncludesCasesDir(t *testing.T) {
 	serveCase = "/tmp/cases/demo"
 	serveCasesDir = "/tmp/cases"
 	servePort = 9090
+	serveIngestListen = "127.0.0.1:9443"
+	serveIngestSenderAddress = "lens.example.org:9443"
+	serveIngestCase = "incoming"
+	serveIngestTLSCert = "receiver.crt"
+	serveIngestTLSKey = "receiver.key"
+	serveIngestAllowCIDRs = []string{"127.0.0.0/8"}
+	serveIngestLogTimezone = "Europe/Berlin"
+	serveIngestMaxConnections = 2048
 
 	cfg := buildServerConfig()
 	if cfg.CaseDir != serveCase || cfg.CasesDir != serveCasesDir || cfg.Port != servePort {
 		t.Fatalf("buildServerConfig() = %#v, want case, cases directory, and port forwarded", cfg)
+	}
+	if cfg.IngestListen != serveIngestListen || cfg.IngestSenderAddress != serveIngestSenderAddress ||
+		cfg.IngestCase != serveIngestCase ||
+		cfg.IngestTLSCert != serveIngestTLSCert || cfg.IngestTLSKey != serveIngestTLSKey ||
+		len(cfg.IngestAllowCIDRs) != 1 || cfg.IngestAllowCIDRs[0] != "127.0.0.0/8" ||
+		cfg.IngestLogTimezone != "Europe/Berlin" ||
+		cfg.IngestMaxConnections != 2048 {
+		t.Fatalf("buildServerConfig() ingestion fields = %#v", cfg)
+	}
+}
+
+func TestValidateServeConfigNetworkIngestionSafety(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     server.Config
+		wantErr string
+	}{
+		{name: "loopback TCP without TLS", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024}},
+		{name: "sender hostname", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: "lens.example.org:9443", IngestCase: "incoming", IngestMaxConnections: 1024}},
+		{name: "sender IPv6", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: "[2001:db8::10]:9443", IngestCase: "incoming", IngestMaxConnections: 1024}},
+		{name: "sender address requires listener", cfg: server.Config{IngestSenderAddress: "lens.example.org:9443"}, wantErr: "--ingest-listen"},
+		{name: "sender address rejects scheme", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: "tls://lens.example.org:9443", IngestCase: "incoming", IngestMaxConnections: 1024}, wantErr: "invalid --ingest-sender-address"},
+		{name: "sender address requires host", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: ":9443", IngestCase: "incoming", IngestMaxConnections: 1024}, wantErr: "host is required"},
+		{name: "sender address rejects zero port", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: "lens.example.org:0", IngestCase: "incoming", IngestMaxConnections: 1024}, wantErr: "invalid --ingest-sender-address port"},
+		{name: "sender address rejects excessive port", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: "lens.example.org:65536", IngestCase: "incoming", IngestMaxConnections: 1024}, wantErr: "invalid --ingest-sender-address port"},
+		{name: "sender address rejects IPv4 wildcard", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: "0.0.0.0:9443", IngestCase: "incoming", IngestMaxConnections: 1024}, wantErr: "wildcard hosts are not reachable"},
+		{name: "sender address rejects IPv6 wildcard", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestSenderAddress: "[::]:9443", IngestCase: "incoming", IngestMaxConnections: 1024}, wantErr: "wildcard hosts are not reachable"},
+		{name: "case required", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestMaxConnections: 1024}, wantErr: "--ingest-case"},
+		{name: "tls pair", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestTLSCert: "receiver.crt", IngestMaxConnections: 1024}, wantErr: "provided together"},
+		{name: "non-loopback uses open default", cfg: server.Config{IngestListen: "0.0.0.0:9443", IngestCase: "incoming", IngestTLSCert: "receiver.crt", IngestTLSKey: "receiver.key", IngestMaxConnections: 1024}},
+		{name: "non-loopback TCP without TLS", cfg: server.Config{IngestListen: "0.0.0.0:9443", IngestCase: "incoming", IngestAllowCIDRs: []string{"10.0.0.0/8"}, IngestMaxConnections: 1024}},
+		{name: "invalid cidr", cfg: server.Config{IngestListen: "0.0.0.0:9443", IngestCase: "incoming", IngestTLSCert: "receiver.crt", IngestTLSKey: "receiver.key", IngestAllowCIDRs: []string{"not-a-cidr"}, IngestMaxConnections: 1024}, wantErr: "invalid --ingest-allow-cidr"},
+		{name: "invalid log timezone", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestLogTimezone: "Mars/Olympus", IngestMaxConnections: 1024}, wantErr: "--ingest-log-timezone"},
+		{name: "invalid log timezone without receiver", cfg: server.Config{IngestLogTimezone: "Mars/Olympus"}, wantErr: "--ingest-log-timezone"},
+		{name: "zero max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming"}, wantErr: "--ingest-max-connections"},
+		{name: "excessive max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 65537}, wantErr: "--ingest-max-connections"},
+		{name: "secured non-loopback", cfg: server.Config{IngestListen: "0.0.0.0:9443", IngestCase: "incoming", IngestTLSCert: "receiver.crt", IngestTLSKey: "receiver.key", IngestAllowCIDRs: []string{"10.0.0.0/8"}, IngestMaxConnections: 65536}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateServeConfig(test.cfg)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateServeConfig() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("validateServeConfig() error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+	if err := server.ValidateConfig(server.Config{
+		CaseDir: "/case", MCPStdio: true,
+		IngestListen: "127.0.0.1:9443", IngestCase: "incoming",
+	}); err == nil || !strings.Contains(err.Error(), "cannot be used with --mcp-stdio") {
+		t.Fatalf("stdio ingestion validation error = %v", err)
+	}
+}
+
+func TestPrintServeBannerShowsSafeIngestionEndpoint(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	printServeBanner(&stdout, &stderr, server.Config{
+		CasesDir:            "/evidence/cases",
+		Port:                8080,
+		MCPPort:             0,
+		IngestListen:        "0.0.0.0:9443",
+		IngestSenderAddress: "lens.example.org:9443",
+		IngestCase:          "incoming",
+		IngestTLSCert:       "/secrets/receiver.crt",
+		IngestTLSKey:        "/secrets/receiver.key",
+		IngestAllowCIDRs:    []string{"10.20.0.0/16"},
+		IngestLogTimezone:   "UTC",
+	})
+	text := stdout.String()
+	if !strings.Contains(text, "Ingest: tls://0.0.0.0:9443 (case incoming)") {
+		t.Fatalf("banner does not show TLS ingestion endpoint:\n%s", text)
+	}
+	if !strings.Contains(text, "Sender target: tls://lens.example.org:9443") {
+		t.Fatalf("banner does not show the reachable TLS sender target:\n%s", text)
+	}
+	for _, want := range []string{
+		"Ingest transport: TLS",
+		"Ingest log timezone: UTC",
+		"Allowed senders: 10.20.0.0/16",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("banner does not show resolved receiver setting %q:\n%s", want, text)
+		}
+	}
+	for _, secret := range []string{"/secrets/receiver.crt", "/secrets/receiver.key"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("banner leaked %q:\n%s", secret, text)
+		}
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("banner unexpectedly wrote to stderr: %s", stderr.String())
+	}
+}
+
+func TestPrintServeBannerMakesUnencryptedDefaultVisible(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	printServeBanner(&stdout, &stderr, server.Config{
+		CasesDir:             "cases",
+		Port:                 8080,
+		MCPPort:              0,
+		IngestListen:         "192.168.178.36:9443",
+		IngestCase:           "live-thor-network-2026-08-23",
+		IngestAllowCIDRs:     []string{"0.0.0.0/0"},
+		IngestLogTimezone:    "UTC",
+		IngestMaxConnections: 1024,
+	})
+	text := stdout.String()
+	for _, want := range []string{
+		"Ingest: tcp://192.168.178.36:9443 (case live-thor-network-2026-08-23)",
+		"Ingest transport: TCP without TLS encryption",
+		"Ingest log timezone: UTC",
+		"Allowed senders: any source reachable via the listener",
+		"Restrict senders: --ingest-allow-cidr <CIDR> (repeatable)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("banner does not contain %q:\n%s", want, text)
+		}
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("banner unexpectedly wrote to stderr: %s", stderr.String())
 	}
 }
 
@@ -73,7 +209,7 @@ func TestPrintServeBannerWithoutCaseShowsBrowserWorkflow(t *testing.T) {
 	for _, want := range []string{
 		"URL:  http://127.0.0.1:8080",
 		"Cases: /evidence/cases",
-		"import an audit trail log or open an existing case",
+		"import one or more THOR logs or open an existing case",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("banner does not contain %q:\n%s", want, text)
@@ -87,10 +223,59 @@ func TestPrintServeBannerWithoutCaseShowsBrowserWorkflow(t *testing.T) {
 	}
 }
 
+func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  server.Config
+		want string
+	}{
+		{name: "same port", cfg: server.Config{Port: 8080, MCPPort: -1}, want: "MCP:  http://127.0.0.1:8080/mcp"},
+		{name: "separate port", cfg: server.Config{Port: 8080, MCPPort: 9091}, want: "MCP:  http://127.0.0.1:9091/mcp"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			var stderr bytes.Buffer
+			printServeBanner(&stdout, &stderr, test.cfg)
+			if !strings.Contains(stdout.String(), test.want) {
+				t.Fatalf("banner does not contain %q:\n%s", test.want, stdout.String())
+			}
+			if strings.Contains(stdout.String(), "/mcp/sse") {
+				t.Fatalf("banner still advertises the compatibility route:\n%s", stdout.String())
+			}
+		})
+	}
+}
+
+func TestPrintServeBannerExplainsReceiverCaseActivation(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	printServeBanner(&stdout, &stderr, server.Config{
+		Port:         8080,
+		MCPPort:      -1,
+		IngestListen: "127.0.0.1:9443",
+		IngestCase:   "live-receiver",
+	})
+
+	banner := stdout.String()
+	for _, want := range []string{
+		"monitor Operations",
+		"receiver case activates after its first queryable batch",
+		"MCP:  http://127.0.0.1:8080/mcp (available after the first receiver batch is queryable)",
+	} {
+		if !strings.Contains(banner, want) {
+			t.Fatalf("receiver banner does not contain %q:\n%s", want, banner)
+		}
+	}
+}
+
 func TestServeFlagDefaults(t *testing.T) {
 	for name, want := range map[string]string{
-		"port":      "8080",
-		"cases-dir": defaultCasesDir,
+		"port":                   "8080",
+		"cases-dir":              defaultCasesDir,
+		"ingest-sender-address":  "",
+		"ingest-log-timezone":    "UTC",
+		"ingest-max-connections": "1024",
 	} {
 		flag := serveCmd.Flags().Lookup(name)
 		if flag == nil {
@@ -98,6 +283,24 @@ func TestServeFlagDefaults(t *testing.T) {
 		}
 		if flag.DefValue != want {
 			t.Fatalf("serve --%s default = %q, want %q", name, flag.DefValue, want)
+		}
+	}
+	for _, name := range []string{"ingest-listen", "ingest-sender-address", "ingest-case", "ingest-tls-cert", "ingest-tls-key", "ingest-allow-cidr", "ingest-log-timezone", "ingest-max-connections"} {
+		if serveCmd.Flags().Lookup(name) == nil {
+			t.Fatalf("serve flag --%s is missing", name)
+		}
+	}
+	if usage := serveCmd.Flags().Lookup("mcp-port").Usage; !strings.Contains(usage, "separate loopback-only port") ||
+		!strings.Contains(usage, "/mcp") {
+		t.Fatalf("serve --mcp-port help does not explain the preferred endpoint and listener scope: %q", usage)
+	}
+	if usage := serveCmd.Flags().Lookup("ingest-allow-cidr").Usage; !strings.Contains(usage, "Restrict network ingestion") ||
+		!strings.Contains(usage, "every reachable source") {
+		t.Fatalf("serve --ingest-allow-cidr help does not explain the open default: %q", usage)
+	}
+	for _, name := range []string{"ingest-allow-insecure", "ingest-advertise-address", "ingest-stale-after", "web-dir"} {
+		if serveCmd.Flags().Lookup(name) != nil {
+			t.Fatalf("obsolete serve flag --%s is still exposed", name)
 		}
 	}
 
@@ -124,17 +327,31 @@ func captureServeFlags() func() {
 	oldCase := serveCase
 	oldCasesDir := serveCasesDir
 	oldPort := servePort
-	oldWebDir := serveWebDir
 	oldMCPStdio := serveMCPStdio
 	oldMCPPort := serveMCPPort
 	oldScenarioDir := serveScenarioDir
+	oldIngestListen := serveIngestListen
+	oldIngestSenderAddress := serveIngestSenderAddress
+	oldIngestCase := serveIngestCase
+	oldIngestTLSCert := serveIngestTLSCert
+	oldIngestTLSKey := serveIngestTLSKey
+	oldIngestAllowCIDRs := append([]string(nil), serveIngestAllowCIDRs...)
+	oldIngestLogTimezone := serveIngestLogTimezone
+	oldIngestMaxConnections := serveIngestMaxConnections
 	return func() {
 		serveCase = oldCase
 		serveCasesDir = oldCasesDir
 		servePort = oldPort
-		serveWebDir = oldWebDir
 		serveMCPStdio = oldMCPStdio
 		serveMCPPort = oldMCPPort
 		serveScenarioDir = oldScenarioDir
+		serveIngestListen = oldIngestListen
+		serveIngestSenderAddress = oldIngestSenderAddress
+		serveIngestCase = oldIngestCase
+		serveIngestTLSCert = oldIngestTLSCert
+		serveIngestTLSKey = oldIngestTLSKey
+		serveIngestAllowCIDRs = append([]string(nil), oldIngestAllowCIDRs...)
+		serveIngestLogTimezone = oldIngestLogTimezone
+		serveIngestMaxConnections = oldIngestMaxConnections
 	}
 }

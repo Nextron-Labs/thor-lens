@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Box, Button, Center, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconRefresh } from '@tabler/icons-react';
-import App from './App';
-import { SetupPage } from './components/SetupPage';
-import { closeCase, getAppState } from './api/client';
+import App, { type ViewMode } from './App';
+import { SetupPage, type SetupTab } from './components/SetupPage';
+import { bindCaseAPIToAppState, closeCase, getAppState } from './api/client';
 import type { ServerAppState } from './api/types';
 
 type BootstrapState =
   | { status: 'loading' }
   | { status: 'error'; title: string; message: string }
   | { status: 'setup'; appState: ServerAppState }
-  | { status: 'ready'; caseKey: string };
+  | {
+      status: 'ready';
+      caseKey: string;
+      appState: ServerAppState;
+      initialView: Extract<ViewMode, 'timeline' | 'operations'>;
+    };
 
 interface BootstrapError {
   title: string;
@@ -35,14 +40,63 @@ function bootstrapError(error: unknown): BootstrapError {
 export default function RootApp() {
   const [bootstrap, setBootstrap] = useState<BootstrapState>({ status: 'loading' });
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [setupInitialTab, setSetupInitialTab] = useState<SetupTab>('import');
 
-  const handleCloseCase = useCallback(async () => {
-    const appState = await closeCase();
+  const showAppState = useCallback((
+    appState: ServerAppState,
+    requestedView: Extract<ViewMode, 'timeline' | 'operations'> = 'timeline',
+    requestedSetupTab?: SetupTab,
+  ) => {
+    bindCaseAPIToAppState(appState);
+    const activeCaseName = appState.active_case?.name;
+    if (appState.mode === 'ready' && activeCaseName) {
+      setBootstrap({
+        status: 'ready',
+        caseKey: activeCaseName,
+        appState,
+        initialView: appState.mcp?.binding_mode === 'receiver' ? 'operations' : requestedView,
+      });
+      return;
+    }
+
+    setSetupInitialTab(
+      requestedSetupTab
+      ?? (appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'cases'),
+    );
+    setBootstrap({ status: 'setup', appState });
+  }, []);
+
+  const handleCloseCase = useCallback(async (
+    caseActivationID: string,
+    targetTab: SetupTab = 'cases',
+  ) => {
+    const appState = await closeCase(caseActivationID);
     if (appState.mode !== 'setup') {
       throw new Error('TorLens did not return to the start page.');
     }
+    setSetupInitialTab(targetTab);
     setBootstrap({ status: 'setup', appState });
   }, []);
+
+  const handleServiceCaseChanged = useCallback((appState: ServerAppState) => {
+    showAppState(appState, 'timeline', 'cases');
+  }, [showAppState]);
+
+  const handleOpenAnalysis = useCallback(async (
+    caseName: string,
+    initialView: Extract<ViewMode, 'timeline' | 'operations'> = 'timeline',
+  ) => {
+    try {
+      const appState = await getAppState();
+      if (appState.mode !== 'ready' || appState.active_case?.name !== caseName) {
+        showAppState(appState, initialView, 'cases');
+        return;
+      }
+      showAppState(appState, initialView);
+    } catch (error: unknown) {
+      setBootstrap({ status: 'error', ...bootstrapError(error) });
+    }
+  }, [showAppState]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -50,14 +104,11 @@ export default function RootApp() {
 
     void getAppState(controller.signal)
       .then((appState) => {
-        if (appState.mode === 'ready') {
-          setBootstrap({
-            status: 'ready',
-            caseKey: appState.active_case?.name || 'active-case',
-          });
-          return;
-        }
-        setBootstrap({ status: 'setup', appState });
+        showAppState(
+          appState,
+          'timeline',
+          appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'import',
+        );
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -65,17 +116,30 @@ export default function RootApp() {
       });
 
     return () => controller.abort();
-  }, [reloadVersion]);
+  }, [reloadVersion, showAppState]);
 
   if (bootstrap.status === 'ready') {
-    return <App key={bootstrap.caseKey} onCloseCase={handleCloseCase} />;
+    return (
+      <App
+        key={`${bootstrap.caseKey}:${bootstrap.appState.mcp?.case_activation_id || 'unbound'}`}
+        activeCaseName={bootstrap.appState.active_case?.name || bootstrap.caseKey}
+        caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
+        initialView={bootstrap.initialView}
+        onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, 'cases')}
+        onServiceCaseChanged={handleServiceCaseChanged}
+      />
+    );
   }
 
   if (bootstrap.status === 'setup') {
     return (
       <SetupPage
         initialImport={bootstrap.appState.active_import}
-        onReady={(caseName) => setBootstrap({ status: 'ready', caseKey: caseName })}
+        initialIngestion={bootstrap.appState.ingestion}
+        initialMCP={bootstrap.appState.mcp}
+        initialActiveCase={bootstrap.appState.active_case}
+        initialTab={setupInitialTab}
+        onReady={handleOpenAnalysis}
       />
     );
   }

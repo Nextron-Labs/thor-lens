@@ -16,10 +16,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 const setupTestAuditTrailLine = `{"id":"file:C:\\Temp\\evil.exe","object":{"type":"file","path":"C:\\Temp\\evil.exe"},"timestamps":{"MODIFIED":"2026-01-08T14:05:07.123456789Z"},"reasons":[{"signature":{"score":80}}],"references":null}`
+
+func TestSetupImportContractsExposeAssessmentCoverage(t *testing.T) {
+	result := &importer.Result{
+		InputLines: 5, SourceRecords: 5,
+		AssessmentSourceRecords: 4, TimedAssessmentRecords: 3, DetectionBearingSourceRecords: 2,
+		FileResults: []importer.FileResult{{
+			Path: "host.jsonl", InputLines: 5, SourceRecords: 5,
+			AssessmentSourceRecords: 4, TimedAssessmentRecords: 3, DetectionBearingSourceRecords: 2,
+		}},
+	}
+	webResult := buildImportResult(result, time.Second)
+	if webResult.AssessmentSourceRecords != 4 || webResult.TimedAssessmentRecords != 3 ||
+		webResult.DetectionBearingSourceRecords != 2 || len(webResult.FileResults) != 1 ||
+		webResult.FileResults[0].AssessmentSourceRecords != 4 || webResult.FileResults[0].TimedAssessmentRecords != 3 ||
+		webResult.FileResults[0].DetectionBearingSourceRecords != 2 {
+		t.Fatalf("setup import result = %#v, want assessment coverage 4/3/2", webResult)
+	}
+
+	summary := summaryFromMeta("case", &timeline.CaseMeta{
+		AssessmentSourceRecords: 4, TimedAssessmentRecords: 3, DetectionBearingSourceRecords: 2,
+	})
+	if summary.AssessmentSourceRecords != 4 || summary.TimedAssessmentRecords != 3 || summary.DetectionBearingSourceRecords != 2 {
+		t.Fatalf("case summary = %#v, want assessment coverage 4/3/2", summary)
+	}
+}
 
 func TestCaseHostStartsInSetupModeWithoutCase(t *testing.T) {
 	_, handler := newSetupTestHost(t)
@@ -50,7 +76,7 @@ func TestEmbeddedUIContainsCaseImporter(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if bytes.Contains(data, []byte("Import an audit trail")) && bytes.Contains(data, []byte("/imports")) {
+		if bytes.Contains(data, []byte("Import THOR evidence")) && bytes.Contains(data, []byte("/imports")) {
 			found = true
 		}
 		return nil
@@ -674,6 +700,225 @@ func TestCaseHostImportsAndActivatesCase(t *testing.T) {
 	}
 }
 
+func TestCaseHostImportsMultipleFilesAsOneAtomicCase(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	const caseName = "browser-multi-import"
+	const hostALine = `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:41:33Z","hostname":"HOST-A","level":"Notice","module":"FileScan","scan_id":"scan-a"},"message":"File assessment A","score":25,"subject":{"type":"file","path":"C:\\Temp\\a.exe","file_times":{"modified":"2020-01-02T03:04:05Z"}},"reasons":[]}`
+	const hostBLine = `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:42:33Z","hostname":"HOST-B","level":"Notice","module":"FileScan","scan_id":"scan-b"},"message":"File assessment B","score":25,"subject":{"type":"file","path":"C:\\Temp\\b.exe","file_times":{"modified":"2020-01-02T03:04:05Z"}},"reasons":[]}`
+	files := []setupUpload{
+		{name: "host-a.jsonl", content: hostALine + "\n"},
+		{name: "host-b.jsonl", content: hostBLine + "\n"},
+	}
+
+	response := serveSetupRequest(handler, newMultipartImportRequestWithFiles(t, caseName, files, true))
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202; body=%s", response.Code, response.Body.String())
+	}
+	var accepted importJobDTO
+	decodeSetupResponse(t, response, &accepted)
+	if accepted.FileName != "host-a.jsonl" || accepted.FileCount != 2 ||
+		strings.Join(accepted.FileNames, ",") != "host-a.jsonl,host-b.jsonl" {
+		t.Fatalf("accepted file contract = %#v, want first filename plus both source files", accepted)
+	}
+	wantBytes := int64(len(files[0].content) + len(files[1].content))
+	if accepted.TotalBytes != wantBytes {
+		t.Fatalf("accepted total bytes = %d, want %d", accepted.TotalBytes, wantBytes)
+	}
+
+	completed := waitForSetupImport(t, handler, accepted.ID)
+	if completed.Status != "completed" || completed.Result == nil {
+		t.Fatalf("terminal import = %#v, want completed result", completed)
+	}
+	if completed.Result.InputLines != 2 || completed.Result.TimelineRows != 2 ||
+		len(completed.Result.FileResults) != 2 {
+		t.Fatalf("multi-file result = %#v, want two imported source records", completed.Result)
+	}
+	if completed.Result.FileResults[0].FileName != "host-a.jsonl" ||
+		completed.Result.FileResults[1].FileName != "host-b.jsonl" {
+		t.Fatalf("file results = %#v, want stable uploaded basenames", completed.Result.FileResults)
+	}
+
+	caseDir := filepath.Join(host.casesDir, caseName)
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatalf("LoadCaseMeta(%q) error = %v", caseDir, err)
+	}
+	if strings.Join(meta.SourceFiles, ",") != "host-a.jsonl,host-b.jsonl" {
+		t.Fatalf("metadata source files = %#v, want stable uploaded basenames", meta.SourceFiles)
+	}
+	if strings.Join(meta.Hostnames, ",") != "HOST-A,HOST-B" {
+		t.Fatalf("metadata hostnames = %#v, want both imported hosts", meta.Hostnames)
+	}
+
+	eventsResponse := serveSetupRequest(handler, httptest.NewRequest(http.MethodGet, "/api/events?limit=10", nil))
+	if eventsResponse.Code != http.StatusOK {
+		t.Fatalf("events status = %d, want 200; body=%s", eventsResponse.Code, eventsResponse.Body.String())
+	}
+	var eventsPage struct {
+		Events []struct {
+			EventID    string `json:"event_id"`
+			Hostname   string `json:"hostname"`
+			SourceFile string `json:"source_file"`
+		} `json:"events"`
+	}
+	decodeSetupResponse(t, eventsResponse, &eventsPage)
+	if len(eventsPage.Events) != 2 {
+		t.Fatalf("events = %#v, want one event from each source", eventsPage.Events)
+	}
+	eventIDs := make(map[string]struct{}, len(eventsPage.Events))
+	sourceByHost := make(map[string]string, len(eventsPage.Events))
+	for _, event := range eventsPage.Events {
+		eventIDs[event.EventID] = struct{}{}
+		sourceByHost[event.Hostname] = event.SourceFile
+	}
+	if len(eventIDs) != 2 || sourceByHost["HOST-A"] != "host-a.jsonl" || sourceByHost["HOST-B"] != "host-b.jsonl" {
+		t.Fatalf("event provenance = %#v ids=%#v, want distinct stable host/source identities", sourceByHost, eventIDs)
+	}
+	waitForUploadStagingCleanup(t, host.casesDir)
+}
+
+func TestPublicImportErrorHidesCasePublicationStagingPath(t *testing.T) {
+	caseRoot := t.TempDir()
+	job := &importJobState{
+		job:     importJobDTO{CaseName: "browser-case"},
+		caseDir: filepath.Join(caseRoot, "browser-case"),
+	}
+	privateStage := filepath.Join(caseRoot, ".browser-case.import-123456789", "events", "part.parquet")
+	message := publicImportError(fmt.Errorf("write %s: permission denied", privateStage), job)
+	if strings.Contains(message, caseRoot) || strings.Contains(message, ".browser-case.import-123456789") {
+		t.Fatalf("public error exposed private case staging path: %q", message)
+	}
+}
+
+func TestImportJobProgressUsesUploadedNames(t *testing.T) {
+	job := &importJobState{
+		job:         importJobDTO{FileNames: []string{"host-a.jsonl", "host-b.jsonl"}, FileCount: 2},
+		sourceNames: []string{"host-a.jsonl", "host-b.jsonl"},
+	}
+	job.applyProgress(importer.Progress{
+		Phase:       importer.ProgressPhaseProcessing,
+		CurrentFile: "/private/tmp/upload-secret/host-b.jsonl",
+		FileIndex:   2,
+		FileCount:   2,
+	})
+	snapshot := job.snapshot()
+	if snapshot.CurrentFile != "host-b.jsonl" || snapshot.CurrentFileIndex != 2 {
+		t.Fatalf("progress = %#v, want sanitized second uploaded filename", snapshot)
+	}
+	if strings.Contains(snapshot.CurrentFile, "upload-secret") {
+		t.Fatalf("progress exposed upload staging path %q", snapshot.CurrentFile)
+	}
+
+	job.applyProgress(importer.Progress{Phase: importer.ProgressPhaseFinalizing, FileCount: 2})
+	snapshot = job.snapshot()
+	if snapshot.CurrentFile != "" || snapshot.CurrentFileIndex != 0 {
+		t.Fatalf("case-wide progress retained current file: %#v", snapshot)
+	}
+}
+
+func TestCaseHostRejectsAmbiguousMultiFileSourceNames(t *testing.T) {
+	tests := []struct {
+		name  string
+		files []setupUpload
+	}{
+		{
+			name: "duplicate basenames",
+			files: []setupUpload{
+				{name: "host.jsonl", content: setupTestAuditTrailLine + "\n"},
+				{name: "host.jsonl", content: setupTestAuditTrailLine + "\n"},
+			},
+		},
+		{
+			name: "plain and gzip pair",
+			files: []setupUpload{
+				{name: "host.jsonl", content: setupTestAuditTrailLine + "\n"},
+				{name: "host.jsonl.gz", content: "compressed placeholder"},
+			},
+		},
+		{
+			name: "case-only difference",
+			files: []setupUpload{
+				{name: "HOST.jsonl", content: setupTestAuditTrailLine + "\n"},
+				{name: "host.JSONL", content: setupTestAuditTrailLine + "\n"},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			host, handler := newSetupTestHost(t)
+			response := serveSetupRequest(handler, newMultipartImportRequestWithFiles(t, "ambiguous", test.files, true))
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "same logical source") {
+				t.Fatalf("status = %d body=%q, want 400 logical-source collision", response.Code, response.Body.String())
+			}
+			if host.hasActiveImport() {
+				t.Fatal("rejected upload created an import job")
+			}
+			waitForUploadStagingCleanup(t, host.casesDir)
+		})
+	}
+}
+
+func TestCaseHostRejectsEmptyMemberOfMultiFileImport(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	response := serveSetupRequest(handler, newMultipartImportRequestWithFiles(t, "empty-member", []setupUpload{
+		{name: "host-a.jsonl", content: setupTestAuditTrailLine + "\n"},
+		{name: "host-b.jsonl", content: ""},
+	}, true))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "host-b.jsonl") ||
+		!strings.Contains(response.Body.String(), "empty") {
+		t.Fatalf("status = %d body=%q, want named empty-source error", response.Code, response.Body.String())
+	}
+	if host.hasActiveImport() {
+		t.Fatal("empty source member created an import job")
+	}
+	waitForUploadStagingCleanup(t, host.casesDir)
+}
+
+func TestCaseHostBoundsMultiFileImportCount(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	files := make([]setupUpload, maxSetupImportFiles+1)
+	for index := range files {
+		files[index] = setupUpload{name: fmt.Sprintf("host-%03d.jsonl", index), content: "{}\n"}
+	}
+	response := serveSetupRequest(handler, newMultipartImportRequestWithFiles(t, "too-many", files, true))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), fmt.Sprintf("at most %d", maxSetupImportFiles)) {
+		t.Fatalf("status = %d body=%q, want bounded-file-count error", response.Code, response.Body.String())
+	}
+	if host.hasActiveImport() {
+		t.Fatal("over-limit upload created an import job")
+	}
+	waitForUploadStagingCleanup(t, host.casesDir)
+}
+
+func TestCaseHostMultiFileFailureIsAtomicAndHidesUploadPath(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	const caseName = "broken-multi-upload"
+	response := serveSetupRequest(handler, newMultipartImportRequestWithFiles(t, caseName, []setupUpload{
+		{name: "host-a.jsonl", content: setupTestAuditTrailLine + "\n"},
+		{name: "host-b.jsonl.gz", content: "not gzip data"},
+	}, true))
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202; body=%s", response.Code, response.Body.String())
+	}
+	var accepted importJobDTO
+	decodeSetupResponse(t, response, &accepted)
+	failed := waitForSetupImport(t, handler, accepted.ID)
+	if failed.Status != "failed" || failed.Error == "" {
+		t.Fatalf("terminal import = %#v, want failed status", failed)
+	}
+	if strings.Contains(failed.Error, ".uploads") || strings.Contains(failed.Error, host.casesDir) {
+		t.Fatalf("public import error exposed staging path: %q", failed.Error)
+	}
+	if !strings.Contains(failed.Error, "host-b.jsonl.gz") {
+		t.Fatalf("public import error = %q, want uploaded filename", failed.Error)
+	}
+	if _, err := os.Lstat(filepath.Join(host.casesDir, caseName)); !os.IsNotExist(err) {
+		t.Fatalf("failed multi-file import published partial case: err=%v", err)
+	}
+	waitForUploadStagingCleanup(t, host.casesDir)
+}
+
 func TestCaseHostCloseCaseTransitionsToSetupAndPreservesCase(t *testing.T) {
 	host, handler := newSetupTestHost(t)
 	const caseName = "case-to-close"
@@ -709,6 +954,7 @@ func TestCaseHostCloseCaseTransitionsToSetupAndPreservesCase(t *testing.T) {
 
 	closeRequest := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
 	closeRequest.Header.Set(setupRequestHeader, "1")
+	closeRequest.Header.Set("If-Match", fmt.Sprintf("%q", readyState.MCP.CaseActivationID))
 	closedResponse := serveSetupRequest(handler, closeRequest)
 	if closedResponse.Code != http.StatusOK {
 		t.Fatalf("close status = %d, want 200; body=%s", closedResponse.Code, closedResponse.Body.String())
@@ -718,7 +964,7 @@ func TestCaseHostCloseCaseTransitionsToSetupAndPreservesCase(t *testing.T) {
 	if closedState.Mode != "setup" || closedState.ActiveCase != nil || closedState.ActiveImport != nil {
 		t.Fatalf("close response = %#v, want clean setup state", closedState)
 	}
-	if strings.TrimSpace(closedResponse.Body.String()) != `{"mode":"setup"}` {
+	if strings.TrimSpace(closedResponse.Body.String()) != `{"mode":"setup","ingestion":{"enabled":false,"accepting":false},"mcp":{"enabled":false,"available":false,"endpoint":"","transport":"streamable_http","local_only":true,"authentication":"none","server_name":"thor-lens","version":"0.7","tool_count":47,"resource_count":1,"active_case":"","binding_mode":"manual","status_reason":"deactivated","active_requests":0,"active_agent_runs":0}}` {
 		t.Fatalf("close response body = %q, want exact setup contract", closedResponse.Body.String())
 	}
 
@@ -771,6 +1017,75 @@ func TestCaseHostCloseCaseIsIdempotentWithoutActiveCase(t *testing.T) {
 	}
 	if state.ActiveImport == nil || state.ActiveImport.ID != jobID || state.ActiveImport.Status != "importing" {
 		t.Fatalf("active import = %#v, want in-progress import preserved", state.ActiveImport)
+	}
+}
+
+func TestCaseHostCloseCaseRejectsStaleActivationWithoutChangingCurrentCase(t *testing.T) {
+	runtime := &caseRuntime{
+		caseDir:      "/cases/replacement-case",
+		meta:         &timeline.CaseMeta{CaseName: "replacement-case"},
+		activationID: "current-activation",
+	}
+	host := &caseHost{
+		cfg:     Config{Port: 8080, MCPPort: -1, IngestListen: "127.0.0.1:9443"},
+		runtime: runtime,
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
+	request.Header.Set(setupRequestHeader, "1")
+	request.Header.Set("If-Match", `"stale-activation"`)
+	response := httptest.NewRecorder()
+	host.handleCloseCase(response, request)
+
+	if response.Code != http.StatusPreconditionFailed {
+		t.Fatalf("status = %d, want 412; body=%s", response.Code, response.Body.String())
+	}
+	host.runtimeMu.RLock()
+	stillActive := host.runtime
+	host.runtimeMu.RUnlock()
+	if stillActive != runtime {
+		t.Fatalf("stale close changed active runtime: got %#v, want %#v", stillActive, runtime)
+	}
+	if host.receiverBindingIsSuppressed() {
+		t.Fatal("stale close suppressed receiver auto-activation")
+	}
+}
+
+func TestCaseHostCloseCaseRequiresCurrentActivationIdentity(t *testing.T) {
+	runtime := &caseRuntime{
+		caseDir:      "/cases/current-case",
+		meta:         &timeline.CaseMeta{CaseName: "current-case"},
+		activationID: "current-activation",
+	}
+	host := &caseHost{cfg: Config{Port: 8080, MCPPort: -1}, runtime: runtime}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
+	request.Header.Set(setupRequestHeader, "1")
+	response := httptest.NewRecorder()
+	host.handleCloseCase(response, request)
+
+	if response.Code != http.StatusPreconditionRequired {
+		t.Fatalf("status = %d, want 428; body=%s", response.Code, response.Body.String())
+	}
+	if host.runtime != runtime {
+		t.Fatal("close without activation identity changed the active runtime")
+	}
+}
+
+func TestCaseHostEmptyCloseDoesNotSuppressFutureReceiverActivation(t *testing.T) {
+	host := &caseHost{
+		cfg: Config{Port: 8080, MCPPort: -1, IngestListen: "127.0.0.1:9443"},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
+	request.Header.Set(setupRequestHeader, "1")
+	response := httptest.NewRecorder()
+	host.handleCloseCase(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", response.Code, response.Body.String())
+	}
+	if host.receiverBindingIsSuppressed() {
+		t.Fatal("idempotent close without an active case suppressed receiver auto-activation")
 	}
 }
 
@@ -934,6 +1249,24 @@ func newMultipartImportRequest(
 	withSetupHeader bool,
 ) *http.Request {
 	t.Helper()
+	return newMultipartImportRequestWithFiles(t, caseName, []setupUpload{{
+		name:    fileName,
+		content: content,
+	}}, withSetupHeader)
+}
+
+type setupUpload struct {
+	name    string
+	content string
+}
+
+func newMultipartImportRequestWithFiles(
+	t *testing.T,
+	caseName string,
+	files []setupUpload,
+	withSetupHeader bool,
+) *http.Request {
+	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	if err := writer.WriteField("case_name", caseName); err != nil {
@@ -942,12 +1275,14 @@ func newMultipartImportRequest(
 	if err := writer.WriteField("log_timezone", "UTC"); err != nil {
 		t.Fatalf("write log_timezone field: %v", err)
 	}
-	file, err := writer.CreateFormFile("file", fileName)
-	if err != nil {
-		t.Fatalf("create file field: %v", err)
-	}
-	if _, err := file.Write([]byte(content)); err != nil {
-		t.Fatalf("write file field: %v", err)
+	for _, upload := range files {
+		file, err := writer.CreateFormFile("file", upload.name)
+		if err != nil {
+			t.Fatalf("create file field %q: %v", upload.name, err)
+		}
+		if _, err := file.Write([]byte(upload.content)); err != nil {
+			t.Fatalf("write file field %q: %v", upload.name, err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close multipart writer: %v", err)
@@ -978,6 +1313,24 @@ func newRemoveCaseRequest(t *testing.T, host *caseHost, caseName string, withSet
 		}
 	}
 	return request
+}
+
+func waitForUploadStagingCleanup(t *testing.T, casesDir string) {
+	t.Helper()
+	uploadRoot := filepath.Join(casesDir, ".uploads")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir(uploadRoot)
+		if os.IsNotExist(err) || (err == nil && len(entries) == 0) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("read upload staging directory: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	entries, err := os.ReadDir(uploadRoot)
+	t.Fatalf("upload staging was not cleaned: entries=%v err=%v", entries, err)
 }
 
 func waitForSetupImport(t *testing.T, handler http.Handler, jobID string) importJobDTO {

@@ -1,32 +1,14 @@
-# Demo and Test Logs
+# Demo, reference, and test data
 
-## Release demo logs
+Forensic logs can contain credentials, internal paths, identities, network
+addresses, and customer data. Raw evidence is local by default; do not add it to
+Git merely because it is useful during development.
 
-`demo-logs/` is reserved for a curated, realistic audit-trail report that can be
-distributed with THOR Lens.
+## Local audit logs
 
-The previous constructed sample reports have been removed while a more
-representative demo report is prepared. The directory remains ignored until
-that replacement has been reviewed and approved for redistribution.
-
-Before adding a release demo log:
-
-1. Confirm that redistribution is permitted.
-2. Review paths, hostnames, usernames, email addresses, IP addresses, SIDs,
-   credentials, tokens, and command lines for sensitive data.
-3. Prefer a gzip-compressed `.jsonl.gz` file.
-4. Document its origin, checksum, expected import counts, and intended use.
-5. Remove or narrow the `demo-logs/` ignore rule so only the approved fixture is
-   tracked.
-
-## Local audit fixtures
-
-Developers can place local `.jsonl` and `.jsonl.gz` files under
-`testdata/audit/`. These files are ignored and must not be treated as shared
-fixtures.
-
-Do not make automated tests depend on a local-only log. Shared tests must use an
-approved committed fixture or generate their own data.
+Place local audit-trail inputs under `testdata/audit/` or
+`references/logs/`. The repository ignores JSON/JSONL audit logs in those
+locations, including Gzip (`.gz`) and Zstandard (`.zst`, `.zstd`) compressed copies.
 
 Import a local fixture with:
 
@@ -34,14 +16,56 @@ Import a local fixture with:
 make build
 
 ./thorlens import \
-  --log ./testdata/audit/<report>.jsonl.gz \
+  --log ./testdata/audit/<report>.jsonl.zst \
   --case audit-fixture
 ```
 
-## Raw JSON and existing cases
+Do not make a shared automated test depend on an ignored file. Unit and
+integration tests should generate minimal evidence at runtime or use an
+explicitly reviewed, committed fixture such as `testdata/synthetic_agent_live.jsonl`.
 
-THOR Lens v0.3 preserves the complete input record as `raw_record`, which powers
-the **Raw JSON** detail tab.
+## Ground truth
 
-Cases imported by older versions do not contain this field. Re-import the
-original audit log with v0.3 or newer to make complete Raw JSON available.
+Small YAML files may be committed when they contain reviewable object-based
+expectations but no raw evidence. For example,
+[`../testdata/audit/arnim-laptop-score-shadow-ground-truth.yaml`](../testdata/audit/arnim-laptop-score-shadow-ground-truth.yaml)
+describes seed objects, allowed supporting objects, target groups, and success
+criteria for the optional agent-run evaluator. The corresponding raw audit log
+remains local.
+
+See [Agent scenarios](agents/scenarios.md#evaluating-an-agent-run) for the
+evaluation command and ground-truth contract.
+
+## Reference library
+
+`references/reference-library/` contains committed aggregate statistics,
+schema observations, and redacted samples generated from a local audit trail.
+The source log under `references/logs/` is ignored. Regeneration and redaction
+details are documented in
+[`../references/reference-library/README.md`](../references/reference-library/README.md).
+
+Generated samples are development aids, not a substitute for a disclosure and
+redistribution review. Recheck them before publishing because pattern-based
+redaction cannot guarantee that every sensitive value was recognized.
+
+## Release demo logs
+
+`demo-logs/` is reserved for a curated report that is safe and permitted to
+redistribute. No release demo is currently tracked.
+
+Before adding one:
+
+1. Confirm redistribution rights and the intended audience.
+2. Review paths, hostnames, usernames, email addresses, IP addresses, SIDs,
+   credentials, tokens, URLs, and command lines.
+3. Prefer a Zstandard-compressed JSONL file; Gzip is also supported.
+4. Record its origin, checksum, expected import counts, and intended use.
+5. Narrow the `/demo-logs/` ignore rule to the exact approved artifact.
+
+## Raw-record compatibility
+
+Current imports preserve the complete source line as `raw_record`, which powers
+the **Raw JSON** event-detail tab. Older cases without that Parquet column still
+open, but complete Raw JSON cannot be reconstructed from the normalized fields.
+Re-import the original source log with the current version when that view is
+required.

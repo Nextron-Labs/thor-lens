@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
@@ -18,7 +19,11 @@ const (
 	agentCommentPrefix      = "[AI agent] "
 )
 
-var validAgentTag = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
+var (
+	validAgentTag               = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
+	initialSearchBooleanSyntax  = regexp.MustCompile(`(?i)(^|[[:space:]])(?:OR|AND|NOT)([[:space:]]|$)`)
+	initialSearchRegexCharacter = regexp.MustCompile(`\\[dDsSwWbBAZz]|\[[^]\r\n]+\]|\.(?:\+|\*)`)
+)
 
 func validateMissionPlan(plan *llm.MissionPlan) error {
 	if plan == nil {
@@ -55,6 +60,12 @@ func validateMissionPlan(plan *llm.MissionPlan) error {
 			rejections = append(rejections, fmt.Sprintf("todo %d uses an unsupported query %q", i+1, todo.Query))
 			continue
 		}
+		if err := validateInitialToolRequest(todo.Query); err != nil {
+			return fmt.Errorf("todo %d has an invalid initial tool request: %w", i+1, err)
+		}
+		if reason, ok := initialSearchExpressionReason(todo.Query); ok {
+			return fmt.Errorf("todo %d search_events query uses %s; search_events.query accepts exactly one literal substring, so create a separate search_events initial todo for each term (do not use |, Boolean operators, regular expressions, or wildcards)", i+1, reason)
+		}
 		if todo.Priority < 1 {
 			rejections = append(rejections, fmt.Sprintf("todo %d priority must be at least 1", i+1))
 			continue
@@ -71,6 +82,76 @@ func validateMissionPlan(plan *llm.MissionPlan) error {
 	return nil
 }
 
+func validateInitialToolRequest(query string) error {
+	request, err := parseToolRequestString(query)
+	if err != nil {
+		return err
+	}
+	request, err = normalizeToolRequest(request, nil)
+	if err != nil {
+		return err
+	}
+	if request.Tool == "search_events" {
+		value, exists := request.Arguments["query"]
+		literal, isString := value.(string)
+		if !exists || !isString || strings.TrimSpace(literal) == "" {
+			return fmt.Errorf("search_events.query must contain exactly one non-empty literal substring")
+		}
+	}
+	for name, value := range request.Arguments {
+		switch name {
+		case "query", "object_type", "from", "to", "sort_by":
+			text, ok := value.(string)
+			if !ok || strings.TrimSpace(text) == "" {
+				return fmt.Errorf("%s.%s must be a non-empty string", request.Tool, name)
+			}
+			if name == "sort_by" {
+				sortBy := strings.ToLower(strings.TrimSpace(text))
+				if sortBy != "timestamp" && sortBy != "score" && sortBy != "observation" {
+					return fmt.Errorf("search_events.sort_by must be timestamp, score, or observation")
+				}
+			}
+		case "min_score", "max_score", "limit":
+			if _, ok := value.(int); !ok {
+				return fmt.Errorf("%s.%s must be an integer", request.Tool, name)
+			}
+		case "include_untimed", "sort_descending":
+			if _, ok := value.(bool); !ok {
+				return fmt.Errorf("%s.%s must be true or false", request.Tool, name)
+			}
+		}
+	}
+	return nil
+}
+
+// initialSearchExpressionReason rejects expression-like syntax only at the
+// LLM mission-plan boundary. The search_events backend remains a literal
+// substring search and may still be called directly with any literal value,
+// including a pipe character.
+func initialSearchExpressionReason(query string) (string, bool) {
+	request, err := parseToolRequestString(query)
+	if err != nil || request.Tool != "search_events" {
+		return "", false
+	}
+	value, ok := request.Arguments["query"].(string)
+	if !ok {
+		return "", false
+	}
+	value = strings.TrimSpace(value)
+	switch {
+	case strings.Contains(value, "|"):
+		return "the pipe character as an apparent OR operator", true
+	case initialSearchBooleanSyntax.MatchString(value):
+		return "Boolean operator syntax", true
+	case strings.ContainsAny(value, "*?"):
+		return "wildcard or regular-expression syntax", true
+	case strings.HasPrefix(value, "^") || strings.HasSuffix(value, "$") || initialSearchRegexCharacter.MatchString(value):
+		return "regular-expression syntax", true
+	default:
+		return "", false
+	}
+}
+
 func isSupportedInitialQuery(query string) bool {
 	return strings.HasPrefix(query, "get_high_score_events(") ||
 		strings.HasPrefix(query, "search_events(")
@@ -83,15 +164,13 @@ func validateAnalysis(analysis *llm.Analysis) error {
 	if strings.TrimSpace(analysis.Summary) == "" {
 		return fmt.Errorf("summary is required")
 	}
-	if analysis.Confidence < 0 || analysis.Confidence > 1 {
+	if math.IsNaN(analysis.Confidence) || math.IsInf(analysis.Confidence, 0) || analysis.Confidence < 0 || analysis.Confidence > 1 {
 		return fmt.Errorf("confidence %.3f is outside 0..1", analysis.Confidence)
 	}
-	if disposition := strings.ToLower(strings.TrimSpace(analysis.Disposition)); disposition != "" {
-		switch disposition {
-		case "malicious", "suspicious", "unknown", "benign", "routine", "false_positive":
-		default:
-			return fmt.Errorf("unsupported disposition %q", analysis.Disposition)
-		}
+	switch analysis.Disposition {
+	case "malicious", "suspicious", "benign", "unknown":
+	default:
+		return fmt.Errorf("unsupported verdict %q", analysis.Disposition)
 	}
 	switch strings.ToLower(analysis.Severity) {
 	case "critical", "high", "medium", "low", "info":
@@ -99,6 +178,50 @@ func validateAnalysis(analysis *llm.Analysis) error {
 	default:
 		return fmt.Errorf("unsupported severity %q", analysis.Severity)
 	}
+}
+
+// normalizeAnalysisVerdict provides one transitional boundary for older model
+// responses. The persisted and user-visible vocabulary is always the four
+// value verdict model; legacy routine/false-positive conclusions collapse to
+// benign, and a missing value fails safe as unknown.
+func normalizeAnalysisVerdict(analysis *llm.Analysis) error {
+	if analysis == nil {
+		return fmt.Errorf("analysis is empty")
+	}
+	value := strings.ToLower(strings.TrimSpace(analysis.Disposition))
+	switch value {
+	case "malicious", "suspicious", "benign", "unknown":
+		analysis.Disposition = value
+	case "":
+		analysis.Disposition = "unknown"
+	case "routine", "false_positive", "false-positive", "false positive":
+		analysis.Disposition = "benign"
+	default:
+		return fmt.Errorf("unsupported verdict %q", analysis.Disposition)
+	}
+	return nil
+}
+
+func analysisMutationAllowed(analysis *llm.Analysis) (bool, string) {
+	if analysis == nil {
+		return false, "analysis is empty"
+	}
+	if analysis.Confidence < minimumActionConfidence {
+		return false, fmt.Sprintf(
+			"Analysis confidence %.2f is below the %.2f mutation threshold",
+			analysis.Confidence,
+			minimumActionConfidence,
+		)
+	}
+	switch strings.ToLower(strings.TrimSpace(analysis.Severity)) {
+	case "medium", "high", "critical":
+	default:
+		return false, fmt.Sprintf("Analysis severity %q is below the required medium level", analysis.Severity)
+	}
+	if analysis.Disposition != "malicious" && analysis.Disposition != "suspicious" {
+		return false, fmt.Sprintf("Analysis verdict %q does not permit annotations", analysis.Disposition)
+	}
+	return true, ""
 }
 
 func normalizeAction(action llm.Action, analyzedEventID string) (llm.Action, error) {
@@ -160,30 +283,75 @@ func filterDuplicateAnnotationActions(actions []llm.Action, event *mcpclient.Eve
 			comments[value] = struct{}{}
 		}
 	}
+	bookmarked := event.Bookmarked
 
 	result := make([]llm.Action, 0, len(actions))
 	skipped := 0
 	for _, action := range actions {
 		duplicate := false
+		var normalizedValue string
 		switch strings.ToLower(strings.TrimSpace(action.Type)) {
 		case "tag":
 			if value, ok := action.Value.(string); ok {
-				_, duplicate = tags[strings.ToLower(strings.TrimSpace(value))]
+				normalizedValue = strings.ToLower(strings.TrimSpace(value))
+				_, duplicate = tags[normalizedValue]
 			}
 		case "comment":
 			if value, ok := action.Value.(string); ok {
-				_, duplicate = comments[comparableComment(value)]
+				normalizedValue = comparableComment(value)
+				_, duplicate = comments[normalizedValue]
 			}
 		case "bookmark":
-			duplicate = event.Bookmarked
+			duplicate = bookmarked
 		}
 		if duplicate {
 			skipped++
 			continue
 		}
 		result = append(result, action)
+		// Accepted actions become part of the comparison set immediately so a
+		// single model response cannot repeat the same mutation more than once.
+		switch strings.ToLower(strings.TrimSpace(action.Type)) {
+		case "tag":
+			if normalizedValue != "" {
+				tags[normalizedValue] = struct{}{}
+			}
+		case "comment":
+			if normalizedValue != "" {
+				comments[normalizedValue] = struct{}{}
+			}
+		case "bookmark":
+			bookmarked = true
+		}
 	}
 	return result, skipped
+}
+
+// limitCommentActions retains every non-comment action and at most maxComments
+// comment actions, preserving their original order. Structured assessments are
+// the canonical narrative, so ordinary workers never need to append several
+// free-form descriptions of the same conclusion.
+func limitCommentActions(actions []llm.Action, maxComments int) ([]llm.Action, int) {
+	if len(actions) == 0 {
+		return actions, 0
+	}
+	if maxComments < 0 {
+		maxComments = 0
+	}
+	result := make([]llm.Action, 0, len(actions))
+	commentsKept := 0
+	suppressed := 0
+	for _, action := range actions {
+		if strings.EqualFold(strings.TrimSpace(action.Type), "comment") {
+			if commentsKept >= maxComments {
+				suppressed++
+				continue
+			}
+			commentsKept++
+		}
+		result = append(result, action)
+	}
+	return result, suppressed
 }
 
 func comparableComment(value string) string {

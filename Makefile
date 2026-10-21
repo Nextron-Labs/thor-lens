@@ -2,7 +2,8 @@
 # ==================
 # Build and development automation
 
-.PHONY: all build build-frontend build-backend build-agents install clean dev serve test help
+.PHONY: all build build-frontend build-backend build-agents build-release install clean clean-all \
+	dev dev-frontend rebuild import serve test lint help
 
 # Default target
 all: build

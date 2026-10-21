@@ -3,10 +3,15 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 )
 
 func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
@@ -18,20 +23,24 @@ func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 			t.Fatalf("tool name = %q, want search_events", req.Params.Name)
 		}
 		receivedArgs = req.Params.Arguments
-		return `{"events":[]}`
+		return `{"events":[],"has_more":true,"next_offset":25,"data_version":42,"exclusion_version":"filters-7"}`
 	})
 	defer server.Close()
 
 	client := NewClient(server.URL + "/sse")
-	_, err := client.SearchEvents(context.Background(), SearchParams{
-		Query:          "evil.exe",
-		MinScore:       70,
-		MaxScore:       &maxScore,
-		IncludeUntimed: true,
-		ObjectType:     "file",
-		TimeFrom:       "2026-01-08T14:00:00Z",
-		TimeTo:         "2026-01-08T15:00:00Z",
-		Limit:          25,
+	page, err := client.SearchEventsPage(context.Background(), SearchParams{
+		Query:            "evil.exe",
+		MinScore:         70,
+		MaxScore:         &maxScore,
+		IncludeUntimed:   true,
+		ObjectType:       "file",
+		TimeFrom:         "2026-01-08T14:00:00Z",
+		TimeTo:           "2026-01-08T15:00:00Z",
+		SortBy:           "score",
+		SortDescending:   true,
+		DataVersion:      42,
+		ExclusionVersion: "filters-7",
+		Limit:            25,
 	})
 	if err != nil {
 		t.Fatalf("SearchEvents() error = %v", err)
@@ -54,6 +63,18 @@ func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
 	}
 	if receivedArgs["include_untimed"] != true {
 		t.Fatalf("include_untimed arg = %#v, want true", receivedArgs["include_untimed"])
+	}
+	if receivedArgs["sort_by"] != "score" || receivedArgs["sort_descending"] != true {
+		t.Fatalf("sort args = (%#v, %#v), want score descending", receivedArgs["sort_by"], receivedArgs["sort_descending"])
+	}
+	if receivedArgs["data_version"] != "42" {
+		t.Fatalf("data_version arg = %#v, want string 42", receivedArgs["data_version"])
+	}
+	if receivedArgs["exclusion_version"] != "filters-7" {
+		t.Fatalf("exclusion_version arg = %#v, want filters-7", receivedArgs["exclusion_version"])
+	}
+	if page.DataVersion != 42 || page.ExclusionVersion != "filters-7" || !page.HasMore || page.NextOffset != 25 {
+		t.Fatalf("search page metadata = %#v", page)
 	}
 }
 
@@ -102,6 +123,10 @@ func TestGetEventPreservesAnnotationAttributionAndDisposition(t *testing.T) {
 		}
 		return `{
 			"event_id":"event-1",
+			"hostname":"HOST-A","scan_id":"scan-a","scan_state":"receiving",
+			"scan_completion_evidence":"completion_not_observed","scan_coverage":"unknown",
+			"scan_population_eligible":false,
+			"scan_first_received_at":"2026-08-21T07:59:00Z","scan_last_received_at":"2026-08-21T08:03:00Z",
 			"tags":[
 				{"name":"analyst-reviewed","category":"human"},
 				{"name":"agent-reviewed","category":"agent","provenance":{"run_id":"run-1","scenario_id":"scenario-1"}}
@@ -127,6 +152,48 @@ func TestGetEventPreservesAnnotationAttributionAndDisposition(t *testing.T) {
 	}
 	if event.CaseDisposition == nil || event.CaseDisposition.Disposition != "dismissed" || event.CaseDisposition.Reason != "false_positive" {
 		t.Fatalf("case disposition = %#v", event.CaseDisposition)
+	}
+	if event.ScanID != "scan-a" || event.ScanState != "receiving" ||
+		event.ScanCompletionEvidence != "completion_not_observed" || event.ScanCoverage != "unknown" ||
+		event.ScanPopulationEligible == nil || *event.ScanPopulationEligible ||
+		event.ScanFirstReceivedAt == nil || event.ScanLastReceivedAt == nil {
+		t.Fatalf("live scan provenance = %#v", event)
+	}
+	if got := event.ScanLastReceivedAt.UTC().Format(time.RFC3339); got != "2026-08-21T08:03:00Z" {
+		t.Fatalf("scan last received = %q", got)
+	}
+}
+
+func TestGetCaseInfoPreservesIngestionAndPopulationContext(t *testing.T) {
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		if req.Params.Name != "get_case_info" {
+			t.Fatalf("tool name = %q, want get_case_info", req.Params.Name)
+		}
+		return `{
+			"case_name":"live-case","data_version":7,
+			"ingestion":{"network_received":true,"lifecycle":"open","identified_scans":1,
+				"scans":[{"hostname":"HOST-A","scan_id":"scan-a","records":12,"finish_observed":false,"coverage":"unknown","population_eligible":false}],
+				"finalization":{"status":"open","finalized_at":"0001-01-01T00:00:00Z","allow_partial":false}},
+			"population_context":{"data_version":7,"tracked_scans":1,
+				"scan_states":{"receiving":1,"complete":0,"partial":0,"unknown":0},
+				"population_eligible_scans":0,"population_ineligible_scans":1,
+				"denominator_scope":"population_eligible_scans_only",
+				"warning":"Receiving scans are not negative evidence."}
+		}`
+	})
+	defer server.Close()
+
+	info, err := NewClient(server.URL).GetCaseInfo(context.Background())
+	if err != nil {
+		t.Fatalf("GetCaseInfo() error = %v", err)
+	}
+	if info.DataVersion != 7 || info.Ingestion == nil || info.Ingestion.Lifecycle != "open" ||
+		len(info.Ingestion.Scans) != 1 || info.Ingestion.Scans[0].ScanID != "scan-a" {
+		t.Fatalf("ingestion metadata = %#v", info)
+	}
+	if info.PopulationContext.TrackedScans != 1 || info.PopulationContext.PopulationEligibleScans != 0 ||
+		info.PopulationContext.ScanStates["receiving"] != 1 || info.PopulationContext.Warning == "" {
+		t.Fatalf("population context = %#v", info.PopulationContext)
 	}
 }
 
@@ -282,6 +349,124 @@ func TestCallToolRejectsLegacyErrorPayload(t *testing.T) {
 	client := NewClient(server.URL)
 	if _, err := client.CallTool(context.Background(), "get_event", nil); err == nil {
 		t.Fatal("CallTool() accepted a legacy error payload")
+	}
+}
+
+func TestCallToolPinsCaseActivationAndRejectsChangedServer(t *testing.T) {
+	const firstActivation = "11111111111111111111111111111111"
+	const replacementActivation = "22222222222222222222222222222222"
+	call := 0
+	server := newMCPResultTestServer(t, func(req toolCallRequest) ToolCallResult {
+		call++
+		if call == 1 {
+			if got := req.Header.Get(mcpprotocol.CaseActivationIDHeader); got != "" {
+				t.Fatalf("initial activation header = %q, want empty", got)
+			}
+			return ToolCallResult{
+				Content: []ContentItem{{Type: "text", Text: `{}`}},
+				Meta:    map[string]any{mcpprotocol.CaseActivationIDMetaField: firstActivation},
+			}
+		}
+		if got := req.Header.Get(mcpprotocol.CaseActivationIDHeader); got != firstActivation {
+			t.Fatalf("bound activation header = %q, want %q", got, firstActivation)
+		}
+		activation := firstActivation
+		isError := false
+		if call == 3 {
+			activation = replacementActivation
+			isError = true
+		}
+		return ToolCallResult{
+			Content: []ContentItem{{Type: "text", Text: `{}`}},
+			IsError: isError,
+			Meta:    map[string]any{mcpprotocol.CaseActivationIDMetaField: activation},
+		}
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	if _, err := client.CallTool(context.Background(), "get_case_info", nil); err != nil {
+		t.Fatalf("initial CallTool() error = %v", err)
+	}
+	if _, err := client.CallTool(context.Background(), "get_case_info", nil); err != nil {
+		t.Fatalf("bound CallTool() error = %v", err)
+	}
+	if _, err := client.CallTool(context.Background(), "get_case_info", nil); err == nil || !strings.Contains(err.Error(), "active case changed") {
+		t.Fatalf("replacement CallTool() error = %v, want active-case change", err)
+	}
+}
+
+func TestCallToolSerializesConcurrentInitialCaseBinding(t *testing.T) {
+	const activationID = "11111111111111111111111111111111"
+	firstArrived := make(chan struct{})
+	allowFirstResponse := make(chan struct{})
+	secondHeader := make(chan string, 1)
+	var callMu sync.Mutex
+	callCount := 0
+	server := newMCPResultTestServer(t, func(req toolCallRequest) ToolCallResult {
+		callMu.Lock()
+		callCount++
+		call := callCount
+		callMu.Unlock()
+		switch call {
+		case 1:
+			close(firstArrived)
+			<-allowFirstResponse
+		case 2:
+			secondHeader <- req.Header.Get(mcpprotocol.CaseActivationIDHeader)
+		}
+		return ToolCallResult{
+			Content: []ContentItem{{Type: "text", Text: `{}`}},
+			Meta:    map[string]any{mcpprotocol.CaseActivationIDMetaField: activationID},
+		}
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := client.CallTool(context.Background(), "get_case_info", nil)
+		firstDone <- err
+	}()
+	select {
+	case <-firstArrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first MCP call did not reach the server")
+	}
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.CallTool(cancelledCtx, "get_case_info", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled binding wait error = %v, want context.Canceled", err)
+	}
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := client.CallTool(context.Background(), "add_tag", map[string]interface{}{"event_id": "event-1", "tag": "reviewed"})
+		secondDone <- err
+	}()
+	prematureSecondCall := false
+	select {
+	case <-secondHeader:
+		prematureSecondCall = true
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(allowFirstResponse)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first CallTool() error = %v", err)
+	}
+	if prematureSecondCall {
+		t.Fatal("second initial MCP call reached the server before case binding completed")
+	}
+	select {
+	case got := <-secondHeader:
+		if got != activationID {
+			t.Fatalf("second activation header = %q, want %q", got, activationID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second MCP call did not reach the server")
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second CallTool() error = %v", err)
 	}
 }
 
@@ -486,8 +671,9 @@ func TestConcurrentCallToolUsesUniqueRequestIDs(t *testing.T) {
 }
 
 type toolCallRequest struct {
-	ID     uint64 `json:"id"`
-	Method string `json:"method"`
+	ID     uint64      `json:"id"`
+	Method string      `json:"method"`
+	Header http.Header `json:"-"`
 	Params struct {
 		Name      string                 `json:"name"`
 		Arguments map[string]interface{} `json:"arguments"`
@@ -511,6 +697,7 @@ func newMCPResultTestServer(t *testing.T, handle func(req toolCallRequest) ToolC
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatalf("decode request: %v", err)
 		}
+		req.Header = r.Header.Clone()
 		if req.Method != "tools/call" {
 			t.Fatalf("method = %q, want tools/call", req.Method)
 		}

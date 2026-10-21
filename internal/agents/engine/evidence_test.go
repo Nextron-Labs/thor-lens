@@ -45,6 +45,27 @@ func TestBuildLLMEvidencePreservesUntimedEvidenceAndCapsContext(t *testing.T) {
 	}
 }
 
+func TestPrepareEventDataPreservesLiveSourceScanSemantics(t *testing.T) {
+	engine := &Engine{config: &agentconfig.Config{}}
+	first := time.Date(2026, 8, 23, 8, 0, 0, 0, time.UTC)
+	last := first.Add(90 * time.Second)
+	eligible := false
+	event := &mcpclient.Event{
+		EventID: "live-event", Hostname: "HOST-A", Module: "Filescan", ScanID: "scan-a",
+		RecordKind: "assessment", ScanState: "receiving",
+		ScanCompletionEvidence: "completion_not_observed", ScanCoverage: "unknown",
+		ScanPopulationEligible: &eligible, ScanFirstReceivedAt: &first, ScanLastReceivedAt: &last,
+	}
+
+	data := engine.prepareEventData(event)
+	if data.ScanID != "scan-a" || data.ScanState != "receiving" || data.Module != "Filescan" ||
+		data.RecordKind != "assessment" || data.ScanCompletionEvidence != "completion_not_observed" ||
+		data.ScanCoverage != "unknown" || data.ScanPopulationEligible == nil || *data.ScanPopulationEligible ||
+		data.ScanFirstReceivedAt != first.Format(time.RFC3339Nano) || data.ScanLastReceivedAt != last.Format(time.RFC3339Nano) {
+		t.Fatalf("live scan evidence = %#v", data)
+	}
+}
+
 func TestRedactEventDataAppliesConfiguredFields(t *testing.T) {
 	engine := &Engine{config: &agentconfig.Config{}}
 	engine.config.Safety.Redaction = agentconfig.RedactionConfig{

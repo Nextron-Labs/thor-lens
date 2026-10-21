@@ -1,0 +1,50 @@
+//go:build !windows && !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris
+
+package ingest
+
+import (
+	"os"
+	"time"
+)
+
+// Platforms without flock use an exclusive owner file. It is intentionally
+// never stolen automatically: operators must establish that an owner is stale
+// before removing it, avoiding concurrent forensic writers.
+type sessionLock struct {
+	file *os.File
+	path string
+}
+
+func acquireSessionLock(path string) (*sessionLock, error) {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if os.IsExist(err) {
+		return nil, ErrSessionLocked
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.WriteString(quoteOwner(os.Getpid(), time.Now())); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return &sessionLock{file: file, path: path}, nil
+}
+
+func (l *sessionLock) Close() error {
+	if l == nil || l.file == nil {
+		return nil
+	}
+	closeErr := l.file.Close()
+	l.file = nil
+	removeErr := os.Remove(l.path)
+	if closeErr != nil {
+		return closeErr
+	}
+	return removeErr
+}

@@ -34,7 +34,7 @@ Supports two formats (auto-detected):
   - Standard THOR JSON logs (v1/v2/v3 with time, hostname, level, module)
 
 Multiple files can be imported into a single case, enabling cross-host analysis.
-Supports both uncompressed (.jsonl, .json) and gzipped (.gz) files.
+Supports uncompressed (.jsonl, .json, .log), Gzip (.gz), and Zstandard (.zst, .zstd) files.
 
 Imports are staged and published only after all evidence and diagnostics are
 written successfully. Existing cases are rejected unless --replace is used.`,
@@ -43,6 +43,7 @@ written successfully. Existing cases are rejected unless --replace is used.`,
   thorlens import --log ./host1.json --log ./host2.json --case multi-host
   thorlens import --log-dir ./scan-outputs/ --case campaign
   thorlens import --log ./audit.log.gz --case demo --workers 8
+  thorlens import --log ./audit.jsonl.zst --case demo
   thorlens import --log ./audit.jsonl --case demo --replace`,
 	RunE: runImport,
 }
@@ -76,10 +77,9 @@ func collectLogPaths() ([]string, error) {
 			if entry.IsDir() {
 				continue
 			}
-			name := strings.ToLower(entry.Name())
+			name := strings.ToLower(importer.StripCompressionSuffix(entry.Name()))
 			if strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".json") ||
-				strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".jsonl.gz") ||
-				strings.HasSuffix(name, ".json.gz") || strings.HasSuffix(name, ".log.gz") {
+				strings.HasSuffix(name, ".log") {
 				paths = append(paths, filepath.Join(importLogDir, entry.Name()))
 			}
 		}
@@ -98,16 +98,16 @@ func dedupeCompressedLogPairs(paths []string) []string {
 	result := make([]string, 0, len(paths))
 	for _, path := range paths {
 		cleanPath := filepath.Clean(path)
-		if _, ok := seen[cleanPath]; ok {
+		logicalPath := importer.StripCompressionSuffix(cleanPath)
+		if _, ok := seen[logicalPath]; ok {
 			continue
 		}
-		if strings.HasSuffix(strings.ToLower(cleanPath), ".gz") {
-			uncompressedPath := strings.TrimSuffix(cleanPath, ".gz")
-			if _, ok := present[uncompressedPath]; ok {
+		if logicalPath != cleanPath {
+			if _, ok := present[logicalPath]; ok {
 				continue
 			}
 		}
-		seen[cleanPath] = struct{}{}
+		seen[logicalPath] = struct{}{}
 		result = append(result, path)
 	}
 
@@ -173,6 +173,12 @@ func runImport(cmd *cobra.Command, args []string) error {
 		Int64("normalized_lines", result.NormalizedLines).
 		Int64("fallback_lines", result.FallbackLines).
 		Int64("timeline_rows", result.TimelineRows).
+		Int64("timeline_timed_rows", result.TimelineTimedRows).
+		Int64("observation_only_rows", result.ObservationOnlyRows).
+		Int64("fully_untimed_rows", result.FullyUntimedRows).
+		Int64("assessment_source_records", result.AssessmentSourceRecords).
+		Int64("timed_assessment_records", result.TimedAssessmentRecords).
+		Int64("detection_bearing_source_records", result.DetectionBearingSourceRecords).
 		Int64("untimed_rows", result.UntimedRows).
 		Int64("parse_errors", result.ParseErrors).
 		Dur("duration", duration).
@@ -206,6 +212,16 @@ func printImportSummary(
 	result *importer.Result,
 ) {
 	counts := calculateImportOutcomeCounts(result)
+	sourceRecords := result.SourceRecords
+	if sourceRecords == 0 && result.InputLines > 0 {
+		sourceRecords = result.InputLines
+	}
+	timelineTimedRows := result.TimelineTimedRows
+	fullyUntimedRows := result.FullyUntimedRows
+	if timelineTimedRows == 0 && result.ObservationOnlyRows == 0 && fullyUntimedRows == 0 && result.TimelineRows > 0 {
+		timelineTimedRows = result.TimelineRows - result.UntimedRows
+		fullyUntimedRows = result.UntimedRows
+	}
 	heading := "IMPORT COMPLETED SUCCESSFULLY"
 	if counts.NeedsReview > 0 || counts.Unparsed > 0 || counts.Lost > 0 {
 		heading = "IMPORT COMPLETED WITH WARNINGS"
@@ -216,8 +232,17 @@ func printImportSummary(
 	fmt.Fprintf(w, "  Files processed:                %d\n", len(paths))
 	for _, fr := range result.FileResults {
 		var suffixes []string
-		if fr.UntimedRows > 0 {
-			suffixes = append(suffixes, fmt.Sprintf("%d untimed", fr.UntimedRows))
+		if fr.TimelineTimedRows > 0 {
+			suffixes = append(suffixes, fmt.Sprintf("%d timeline points", fr.TimelineTimedRows))
+		}
+		if fr.ObservationOnlyRows > 0 {
+			suffixes = append(suffixes, fmt.Sprintf("%d observation-only", fr.ObservationOnlyRows))
+		}
+		if fr.FullyUntimedRows > 0 {
+			suffixes = append(suffixes, fmt.Sprintf("%d without timeline time", fr.FullyUntimedRows))
+		} else if fr.UntimedRows > 0 && fr.ObservationOnlyRows == 0 {
+			// Compatibility for callers constructing pre-semantic FileResults.
+			suffixes = append(suffixes, fmt.Sprintf("%d without timeline time", fr.UntimedRows))
 		}
 		if fr.FallbackLines > 0 {
 			suffixes = append(suffixes, fmt.Sprintf("%d unparsed", fr.FallbackLines))
@@ -226,11 +251,11 @@ func printImportSummary(
 		if len(suffixes) > 0 {
 			suffix = " (" + strings.Join(suffixes, ", ") + ")"
 		}
-		fmt.Fprintf(w, "    %-40s  %s  %d records -> %d events%s\n",
+		fmt.Fprintf(w, "    %-40s  %s  %d source records -> %d stored rows%s\n",
 			filepath.Base(fr.Path), fr.Format.String(), fr.InputLines, fr.TimelineRows, suffix)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "  Source records read:             %d\n", result.InputLines)
+	fmt.Fprintf(w, "  Source records read:             %d\n", sourceRecords)
 	fmt.Fprintf(w, "  Records imported normally:       %d\n", counts.ImportedNormally)
 	fmt.Fprintf(w, "  Records imported with warnings:  %d\n", counts.ImportedWithWarnings)
 	fmt.Fprintf(w, "  Records that could not be parsed: %d\n", counts.Unparsed)
@@ -239,9 +264,18 @@ func printImportSummary(
 	}
 	fmt.Fprintf(w, "  Records lost:                     %d\n", counts.Lost)
 	fmt.Fprintf(w, "  Total records needing review:     %d\n", counts.NeedsReview)
-	fmt.Fprintf(w, "  Timeline events created:          %d\n", result.TimelineRows)
-	if result.UntimedRows > 0 {
-		fmt.Fprintf(w, "  Untimed events:                   %d\n", result.UntimedRows)
+	fmt.Fprintf(w, "  Persisted event rows:             %d\n", result.TimelineRows)
+	fmt.Fprintf(w, "  Timeline points:                  %d\n", timelineTimedRows)
+	if result.ObservationOnlyRows > 0 {
+		fmt.Fprintf(w, "  Observation-only scan rows:       %d\n", result.ObservationOnlyRows)
+	}
+	if fullyUntimedRows > 0 {
+		fmt.Fprintf(w, "  Evidence without timeline time:   %d\n", fullyUntimedRows)
+	}
+	if result.AssessmentSourceRecords > 0 {
+		fmt.Fprintf(w, "  Assessment source records:        %d\n", result.AssessmentSourceRecords)
+		fmt.Fprintf(w, "  Assessments with timeline time:   %d\n", result.TimedAssessmentRecords)
+		fmt.Fprintf(w, "  Assessments with detections:      %d\n", result.DetectionBearingSourceRecords)
 	}
 	if result.ExtractedLogTimes > 0 {
 		fmt.Fprintf(w, "  Extracted log times:              %d\n", result.ExtractedLogTimes)

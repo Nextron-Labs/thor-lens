@@ -13,23 +13,294 @@ export interface CaseMeta {
   parse_error_report?: string;
   timeline_rows: number;
   untimed_rows?: number;
+  source_records?: number;
+  timeline_timed_rows?: number;
+  observation_only_rows?: number;
+  fully_untimed_rows?: number;
+  assessment_source_records?: number;
+  timed_assessment_records?: number;
+  detection_bearing_source_records?: number;
   min_ts: string;
   max_ts: string;
   object_type_counts: Record<string, number>;
+  source_object_type_counts?: Record<string, number>;
+  record_kind_counts?: Record<string, number>;
+  time_basis_counts?: Record<string, number>;
   source_files?: string[];
   source_format?: string;
   hostnames?: string[];
   skipped_files?: string[];
+  ingestion?: CaseIngestionMeta;
+  data_version?: number;
+}
+
+export type IngestTransportState =
+  | 'open'
+  | 'finalizing'
+  | 'published'
+  | 'finalization_failed';
+
+export type ScanState = 'receiving' | 'complete' | 'partial' | 'unknown';
+
+export type IngestCompletionEvidence = 'partial_unknown' | 'reported_complete';
+export type IngestCoverageStatus = 'unknown' | 'count_consistent' | 'count_mismatch';
+export type IngestHealth = 'healthy' | 'degraded' | 'failed';
+
+export interface IngestScanRemovalState {
+  allowed?: boolean;
+  reason?: string;
+  reason_code?: string;
+  annotation_count?: number;
+}
+
+export interface IngestScanSummary {
+  scan_ref?: string;
+  hostname?: string;
+  scan_id?: string;
+  state?: ScanState;
+  scan_state?: ScanState;
+  connected?: boolean;
+  active_connections?: number;
+  startup_observed_at?: string;
+  startup_time_basis?: string;
+  start_time_basis?: string;
+  first_received_at?: string;
+  last_received_at?: string;
+  last_error_message?: string;
+  last_error_at?: string;
+  last_error_time_basis?: string;
+  completion_evidence?: IngestCompletionEvidence | 'completion_not_observed';
+  source_status?: IngestCompletionEvidence | 'completion_not_observed';
+  source_reason?: string;
+  coverage_status?: IngestCoverageStatus;
+  coverage?: IngestCoverageStatus;
+  coverage_reason?: string;
+  records?: number;
+  received_records?: number;
+  assessments?: number | Record<string, number>;
+  assessment_records?: number;
+  messages?: number | Record<string, number>;
+  message_records?: number;
+  reported_assessments?: number | Record<string, number>;
+  reported_messages?: number | Record<string, number>;
+  finish_observed?: boolean;
+  finish_observed_at?: string;
+  finish_end_time?: string;
+  completion_marker_count?: number;
+  post_finish_records?: number;
+  post_completion_records?: number;
+  conflicting_finish?: boolean;
+  population_eligible?: boolean;
+  annotation_count?: number;
+  removal_allowed?: boolean;
+  removal_blocked_reason?: string;
+  removal?: IngestScanRemovalState;
+}
+
+export interface IngestScanRemovalPreview {
+  scan: IngestScanSummary;
+  removable: boolean;
+  blocking_reason?: string;
+  annotation_references?: number;
+  affected_events?: number;
+  confirmation_token?: string;
+  expires_at?: string;
+}
+
+export interface IngestFinalizeCleanupScan {
+  scan_ref: string;
+  confirmation_token: string;
+}
+
+export interface IngestSourceSummary {
+  name?: string;
+  hostname?: string;
+  scan_id?: string;
+  records?: number;
+  bytes?: number;
+  diagnostics?: number;
+  fallback?: boolean;
+}
+
+export interface CaseIngestionMeta {
+  network_received?: boolean;
+  transport?: string;
+  session_id?: string;
+  sessions?: number;
+  connections_accepted?: number;
+  denied_connections?: number;
+  transport_errors?: number;
+  session_count?: number;
+  lifecycle?: IngestTransportState;
+  data_revision?: number;
+  materialized_records?: number;
+  health?: IngestHealth;
+  completeness?: IngestCompletionEvidence;
+  coverage?: IngestCoverageStatus;
+  records?: number;
+  bytes?: number;
+  rejected?: number;
+  diagnostics?: number;
+  identified_scans?: number;
+  reported_complete_scans?: number;
+  population_eligible_scans?: number;
+  unidentified_records?: number;
+  first_received_at?: string;
+  last_received_at?: string;
+  finalization?: {
+    status?: string;
+    finalized_at?: string;
+    allow_partial?: boolean;
+  };
+  sources?: IngestSourceSummary[];
+  source_status?: IngestCompletionEvidence;
+  coverage_status?: IngestCoverageStatus;
+  ingestion_health?: IngestHealth;
+  finalized_at?: string;
+  allow_partial?: boolean;
+  received_records?: number;
+  accepted_records?: number;
+  rejected_records?: number;
+  malformed_records?: number;
+  scans?: IngestScanSummary[];
+}
+
+export interface NetworkIngestSnapshot {
+  id?: string;
+  session_id?: string;
+  case_name?: string;
+  sessions?: number;
+  connections_accepted?: number;
+  transport_state?: IngestTransportState;
+  // Core snapshots use the shorter aliases. Keep both while the browser API
+  // contract remains additive.
+  lifecycle?: IngestTransportState;
+  data_revision?: number;
+  materialized_records?: number;
+  transport?: 'receiving' | 'idle' | 'closed';
+  completion_evidence?: IngestCompletionEvidence;
+  completeness?: IngestCompletionEvidence;
+  coverage_status?: IngestCoverageStatus;
+  coverage?: IngestCoverageStatus;
+  ingest_health?: IngestHealth;
+  health?: IngestHealth;
+  active_connections?: number;
+  denied_connections?: number;
+  transport_errors?: number;
+  records_received?: number;
+  records_accepted?: number;
+  records_rejected?: number;
+  records?: number;
+  rejected?: number;
+  diagnostic_count?: number;
+  diagnostics?: number;
+  bytes_received?: number;
+  bytes?: number;
+  hostnames?: string[];
+  observed_scan_count?: number;
+  reported_complete_scan_count?: number;
+  identified_scans?: number;
+  reported_complete_scans?: number;
+  population_eligible_scans?: number;
+  unidentified_records?: number;
+  source_count?: number;
+  first_received_at?: string;
+  last_received_at?: string;
+  finalized_at?: string;
+  allow_partial?: boolean;
+  published_at?: string;
+  finalization_error?: string;
+  error?: string;
+  published_case_name?: string;
+  listen_address?: string;
+  sources?: IngestSourceSummary[];
+  scans?: IngestScanSummary[];
+}
+
+export interface NetworkIngestResponse {
+  enabled: boolean;
+  accepting?: boolean;
+  case_automatic?: boolean;
+  session_resumed?: boolean;
+  display_address?: string;
+  listen_address?: string;
+  sender_address?: string;
+  transport?: string;
+  case_name?: string;
+  allowed_sender_cidrs?: string[];
+  log_timezone?: string;
+  max_connections?: number;
+  session?: NetworkIngestSnapshot;
+  snapshot?: NetworkIngestSnapshot;
+}
+
+export interface OperationsStorageVolume {
+  total_bytes: number;
+  free_bytes: number;
+  available_bytes: number;
+}
+
+export interface OperationsResponse {
+  case_name: string;
+  case_storage_bytes: number;
+  input_bytes: number;
+  measured_at: string;
+  observed_host_count?: number;
+  host_count_basis?: 'metadata' | 'audit_environment';
+  storage_volume?: OperationsStorageVolume;
 }
 
 // Server startup and browser-based import
 export interface CaseSummary {
   name: string;
+  hostnames?: string[];
   import_time?: string;
   input_lines?: number;
   timeline_rows?: number;
+  source_records?: number;
+  timeline_timed_rows?: number;
+  observation_only_rows?: number;
+  fully_untimed_rows?: number;
+  assessment_source_records?: number;
+  timed_assessment_records?: number;
+  detection_bearing_source_records?: number;
   source_files?: string[];
   removal_token?: string;
+  ingestion?: CaseIngestionMeta;
+}
+
+export interface CaseSystemInfo {
+  hostname: string;
+  observed_at?: string;
+  system?: {
+    hostname?: string;
+    domain?: string;
+    platform?: Record<string, string>;
+    system_type?: string;
+    cpu_count?: number;
+    memory?: number;
+    uptime?: number;
+    timezone?: string;
+    language?: string;
+    interfaces?: {
+      name?: string;
+      ip_address?: string;
+      ipv6_address?: string;
+      mac_address?: string;
+    }[];
+  };
+  scan?: {
+    scan_id?: string;
+    versions?: Record<string, string>;
+    user?: string;
+    elevated?: boolean;
+    active_modules?: string[];
+    active_features?: string[];
+    threads?: number;
+    cpu_limit?: number;
+    file_size_limit?: number;
+    timeout?: number;
+  };
 }
 
 export type ImportStatus = 'queued' | 'importing' | 'activating' | 'completed' | 'failed';
@@ -38,18 +309,32 @@ export interface ImportFileResult {
   file_name: string;
   format: string;
   input_lines: number;
+  source_records?: number;
   timeline_rows: number;
+  timeline_timed_rows?: number;
+  observation_only_rows?: number;
+  fully_untimed_rows?: number;
+  assessment_source_records?: number;
+  timed_assessment_records?: number;
+  detection_bearing_source_records?: number;
   untimed_rows: number;
   unparsed: number;
 }
 
 export interface ImportResult {
   input_lines: number;
+  source_records?: number;
   imported_normally: number;
   imported_with_warnings: number;
   unparsed: number;
   lost: number;
   timeline_rows: number;
+  timeline_timed_rows?: number;
+  observation_only_rows?: number;
+  fully_untimed_rows?: number;
+  assessment_source_records?: number;
+  timed_assessment_records?: number;
+  detection_bearing_source_records?: number;
   untimed_rows: number;
   diagnostics: number;
   duration_ms: number;
@@ -62,10 +347,24 @@ export interface ImportJob {
   phase: string;
   case_name: string;
   file_name: string;
+  // Optional on newer servers. Keep file_name as the single-file fallback.
+  file_names?: string[];
+  current_file?: string;
+  current_file_index?: number;
+  // Accepted for compatibility with early multi-file progress builds.
+  file_index?: number;
+  file_count?: number;
   total_bytes: number;
   processed_bytes: number;
   input_lines: number;
+  source_records?: number;
   timeline_rows: number;
+  timeline_timed_rows?: number;
+  observation_only_rows?: number;
+  fully_untimed_rows?: number;
+  assessment_source_records?: number;
+  timed_assessment_records?: number;
+  detection_bearing_source_records?: number;
   diagnostics: number;
   error?: string;
   result?: ImportResult;
@@ -90,10 +389,43 @@ export interface ImportDiagnosticsResponse {
   total: number;
 }
 
+export interface MCPInfo {
+  enabled: boolean;
+  available: boolean;
+  endpoint: string;
+  transport: string;
+  local_only: boolean;
+  authentication: string;
+  server_name: string;
+  version: string;
+  tool_count: number;
+  resource_count: number;
+  active_case: string;
+  // Optional on newer servers. The UI keeps the legacy active-case fallback
+  // so it can still connect to older THOR Lens versions.
+  binding_mode?: 'receiver' | 'manual';
+  status_reason?:
+    | 'waiting_for_first_batch'
+    | 'waiting_for_service_case'
+    | 'ready'
+    | 'blocked_by_active_case'
+    | 'blocked_by_active_import'
+    | 'blocked_by_service_operation'
+    | 'activation_failed'
+    | 'deactivated';
+  active_requests?: number;
+  active_agent_runs?: number;
+  // Opaque identity for the currently installed service-case runtime. It is
+  // used as an If-Match precondition for safe deactivation across browser tabs.
+  case_activation_id?: string;
+}
+
 export interface ServerAppState {
   mode: 'setup' | 'ready';
   active_case?: CaseSummary;
   active_import?: ImportJob;
+  ingestion?: NetworkIngestResponse;
+  mcp?: MCPInfo;
 }
 
 // UI configuration
@@ -116,6 +448,16 @@ export interface EventSummary {
   score: number;
   hostname?: string;
   level?: string;
+  observed_at?: string;
+  time_basis?: string;
+  module?: string;
+  scan_id?: string;
+  scan_state?: ScanState;
+  scan_first_received_at?: string;
+  scan_last_received_at?: string;
+  record_kind?: string;
+  source_file?: string;
+  source_line?: number;
   tags?: string[];
   bookmarked?: boolean;
   bookmark_categories?: AnnotationCategory[];
@@ -132,6 +474,7 @@ export interface EventDetail extends EventSummary {
   tag_details?: TagAnnotation[];
   bookmarks?: BookmarkAnnotation[];
   comments?: Comment[];
+  ai_assessments?: AIAssessment[];
 }
 
 export interface TagAnnotation {
@@ -179,6 +522,7 @@ export interface TimeBucket {
   bucket: string;
   total: number;
   type_counts: Record<string, number>;
+  hostname_counts?: Record<string, number>;
   max_score: number;
 }
 
@@ -188,6 +532,7 @@ export interface ScoreBucket {
   max_score: number;
   sum_score: number;
   count: number;
+  hostname_counts?: Record<string, number>;
 }
 
 // Events response with pagination info
@@ -211,7 +556,33 @@ export interface ReferenceTargetResponse {
   has_more: boolean;
 }
 
-export type CaseAnnotationType = 'comment' | 'tag' | 'bookmark';
+export type CaseAnnotationType = 'assessment' | 'comment' | 'tag' | 'bookmark';
+
+export type ThreatVerdict = 'malicious' | 'suspicious' | 'benign' | 'unknown';
+
+export type CaseLane = 'actionable' | 'needs_review' | 'ai_cleared' | 'dismissed';
+
+export type CaseLaneTotals = Record<CaseLane, number>;
+
+export interface AIAssessment {
+  id?: number;
+  event_id: string;
+  run_id?: string;
+  scenario_id?: string;
+  scenario_version?: string;
+  verdict: ThreatVerdict;
+  confidence: number;
+  summary: string;
+  evidence_event_ids?: string[];
+  provider?: string;
+  model?: string;
+  worker_version?: string;
+  schema_version?: number;
+  dry_run?: boolean;
+  assessed_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
 
 export type CaseDispositionReason =
   | 'not_relevant'
@@ -235,6 +606,8 @@ export interface CaseEvent extends EventSummary {
   tag_details?: TagAnnotation[];
   bookmarks?: BookmarkAnnotation[];
   comments?: Comment[];
+  case_lane?: CaseLane;
+  ai_assessments?: AIAssessment[];
   case_disposition?: CaseDisposition;
 }
 
@@ -243,13 +616,15 @@ export interface CaseEventsResponse {
   total: number;
   has_more: boolean;
   offset: number;
+  lane_totals?: CaseLaneTotals;
+  // Compatibility with servers predating lane totals.
   dismissed_total?: number;
 }
 
 export interface CaseEventsFilter {
   types?: CaseAnnotationType[];
   categories?: AnnotationCategory[];
-  disposition?: 'active' | 'dismissed';
+  lane: CaseLane;
   sortDirection?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
@@ -259,6 +634,10 @@ export interface CaseEventsFilter {
 export interface FilteredCounts {
   object_types: Record<string, number>;
   time_kinds: Record<string, number>;
+  time_bases?: Record<string, number>;
+  record_kinds?: Record<string, number>;
+  hostnames?: Record<string, number>;
+  scan_states?: Record<string, number>;
 }
 
 // Filter parameters for events query
@@ -273,6 +652,10 @@ export interface EventsFilter {
   objectTypeMode?: 'include' | 'exclude';
   timeKinds?: string[];
   timeKindMode?: 'include' | 'exclude';
+  timeBases?: string[];
+  timeBasisMode?: 'include' | 'exclude';
+  recordKinds?: string[];
+  detectionBearing?: boolean;
   search?: string;
   tags?: string[];
   tagLogic?: 'or' | 'and';
@@ -283,9 +666,10 @@ export interface EventsFilter {
   exclusionPatterns?: string[];
   hostname?: string;
   hostnames?: string[];
+  scanStates?: ScanState[];
   selectedEventId?: string;
   selectedEventTs?: string;
-  sortBy?: 'timestamp' | 'score';
+  sortBy?: 'timestamp' | 'observation' | 'score';
   sortDescending?: boolean;
   limit?: number;
   offset?: number;

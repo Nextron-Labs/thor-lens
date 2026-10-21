@@ -30,6 +30,32 @@ function annotationOriginLabel(origin: string): string {
   return origin === 'agent' ? 'AI' : 'Human';
 }
 
+function timeBasisLabel(value: string): string {
+  return {
+    occurrence: 'Occurred activity',
+    artifact: 'Artifact timestamp',
+    scheduled: 'Scheduled activity',
+    none: 'No timeline time',
+  }[value] || value;
+}
+
+function recordKindLabel(value: string): string {
+  return {
+    assessment: 'Assessment evidence',
+    message: 'Scan activity',
+    diagnostic: 'Import diagnostic',
+  }[value] || value;
+}
+
+function scanStateLabel(value: string): string {
+  return {
+    receiving: 'Receiving',
+    complete: 'Complete',
+    partial: 'Partial',
+    unknown: 'Unknown',
+  }[value] || value;
+}
+
 export function getActiveFilters(
   filters: Filters,
   exclusionFilters: ExclusionFilter[],
@@ -89,7 +115,27 @@ export function getActiveFilters(
     filters.timeKindMode === 'exclude' ? 'Time kinds excluded' : 'Time kinds',
     filters.selectedTimeKinds,
   );
+  addValueList(
+    'time-bases',
+    filters.timeBasisMode === 'exclude' ? 'Time bases excluded' : 'Time bases',
+    filters.selectedTimeBases.map(timeBasisLabel),
+  );
+  addValueList('record-kinds', 'Record role', filters.selectedRecordKinds.map(recordKindLabel));
+  if (filters.detectionBearing) {
+    items.push({
+      key: 'detection-bearing',
+      label: 'Evidence',
+      value: 'Detection-bearing assessments',
+      fullValue: 'Assessment records with one or more THOR detection reasons',
+      color: 'forensicYellow',
+    });
+  }
   addValueList('hostnames', 'Hosts', filters.selectedHostnames);
+  addValueList(
+    'scan-states',
+    'Source scan status',
+    filters.selectedScanStates.map(scanStateLabel),
+  );
 
   if (filters.minScore > 0) {
     items.push({

@@ -7,20 +7,27 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/rs/zerolog/log"
 )
 
 // Client is an MCP client that communicates with THOR Lens MCP server
 type Client struct {
-	baseURL        string
-	httpClient     *http.Client
-	requestCounter atomic.Uint64
-	annotationMu   sync.RWMutex
-	annotation     AnnotationProvenance
+	baseURL          string
+	httpClient       *http.Client
+	requestCounter   atomic.Uint64
+	annotationMu     sync.RWMutex
+	annotation       AnnotationProvenance
+	caseActivationMu sync.RWMutex
+	caseActivationID string
+	initialBinding   chan struct{}
+	initialBindOnce  sync.Once
 }
 
 // NewClient creates a new MCP client
@@ -122,8 +129,9 @@ type jsonRPCError struct {
 
 // MCP tool result format (inside jsonRPCResponse.Result)
 type ToolCallResult struct {
-	Content []ContentItem `json:"content"`
-	IsError bool          `json:"isError,omitempty"`
+	Content []ContentItem  `json:"content"`
+	IsError bool           `json:"isError,omitempty"`
+	Meta    map[string]any `json:"_meta,omitempty"`
 }
 
 type ContentItem struct {
@@ -133,6 +141,16 @@ type ContentItem struct {
 
 // CallTool calls an MCP tool and returns the response using JSON-RPC 2.0
 func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]interface{}) (json.RawMessage, error) {
+	// Only the first call is allowed to establish the case binding. Concurrent
+	// first calls would otherwise all leave without an activation header and a
+	// later one could mutate a replacement case before its response reveals the
+	// switch. Once bound, calls remain fully concurrent.
+	releaseInitialBinding, err := c.acquireInitialCaseBinding(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseInitialBinding()
+
 	// Build JSON-RPC 2.0 request
 	req := jsonRPCRequest{
 		JSONRPC: "2.0",
@@ -163,6 +181,9 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
+	if activationID := c.boundCaseActivationID(); activationID != "" {
+		httpReq.Header.Set(mcpprotocol.CaseActivationIDHeader, activationID)
+	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -203,6 +224,9 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		log.Debug().RawJSON("result", rpcResp.Result).Msg("Could not parse as ToolCallResult, returning raw")
 		return rpcResp.Result, nil
 	}
+	if err := c.bindOrValidateCaseActivation(toolResult.Meta); err != nil {
+		return nil, err
+	}
 
 	if toolResult.IsError {
 		if len(toolResult.Content) > 0 {
@@ -231,8 +255,70 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 	return rpcResp.Result, nil
 }
 
+func (c *Client) acquireInitialCaseBinding(ctx context.Context) (func(), error) {
+	if c.boundCaseActivationID() != "" {
+		return func() {}, nil
+	}
+	c.initialBindOnce.Do(func() {
+		c.initialBinding = make(chan struct{}, 1)
+		c.initialBinding <- struct{}{}
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.initialBinding:
+	}
+	if c.boundCaseActivationID() != "" {
+		c.initialBinding <- struct{}{}
+		return func() {}, nil
+	}
+	return func() { c.initialBinding <- struct{}{} }, nil
+}
+
+func (c *Client) boundCaseActivationID() string {
+	c.caseActivationMu.RLock()
+	defer c.caseActivationMu.RUnlock()
+	return c.caseActivationID
+}
+
+func (c *Client) bindOrValidateCaseActivation(meta map[string]any) error {
+	raw, present := meta[mcpprotocol.CaseActivationIDMetaField]
+	if !present {
+		if c.boundCaseActivationID() != "" {
+			return fmt.Errorf("MCP response omitted the bound case activation ID; reconnect before retrying")
+		}
+		return nil
+	}
+	activationID, ok := raw.(string)
+	activationID = strings.TrimSpace(activationID)
+	if !ok || activationID == "" {
+		return fmt.Errorf("MCP response contained an invalid case activation ID")
+	}
+
+	c.caseActivationMu.Lock()
+	defer c.caseActivationMu.Unlock()
+	if c.caseActivationID == "" {
+		c.caseActivationID = activationID
+		return nil
+	}
+	if c.caseActivationID != activationID {
+		return fmt.Errorf("MCP active case changed; reconnect before retrying")
+	}
+	return nil
+}
+
 // SearchEvents searches for events matching the given criteria
 func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event, error) {
+	page, err := c.SearchEventsPage(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	return page.Events, nil
+}
+
+// SearchEventsPage returns pagination metadata and a data version that can be
+// supplied on subsequent pages to reject a mixed live-data snapshot.
+func (c *Client) SearchEventsPage(ctx context.Context, params SearchParams) (*SearchEventsPage, error) {
 	args := make(map[string]interface{})
 
 	if params.Query != "" {
@@ -256,6 +342,18 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 	if params.TimeTo != "" {
 		args["to"] = params.TimeTo
 	}
+	if params.SortBy != "" {
+		args["sort_by"] = params.SortBy
+	}
+	if params.SortDescending {
+		args["sort_descending"] = true
+	}
+	if params.DataVersion > 0 {
+		args["data_version"] = strconv.FormatUint(params.DataVersion, 10)
+	}
+	if params.ExclusionVersion != "" {
+		args["exclusion_version"] = params.ExclusionVersion
+	}
 	if params.Limit > 0 {
 		args["limit"] = params.Limit
 	}
@@ -268,19 +366,17 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]Event
 		return nil, err
 	}
 
-	var response struct {
-		Events []Event `json:"events"`
-	}
+	var response SearchEventsPage
 	if err := json.Unmarshal(result, &response); err != nil {
 		// Try as direct array
 		var events []Event
 		if err2 := json.Unmarshal(result, &events); err2 != nil {
 			return nil, fmt.Errorf("failed to parse events: %w", err)
 		}
-		return events, nil
+		return &SearchEventsPage{Events: events}, nil
 	}
 
-	return response.Events, nil
+	return &response, nil
 }
 
 // GetHighScoreEvents gets events with score above threshold

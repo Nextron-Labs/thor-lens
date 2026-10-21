@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,95 @@ func TestScoreShadowLineageHardeningFamilyMarkerIsNotProof(t *testing.T) {
 	if proof.RelationType != scoreShadowRelationTemporal || !proof.TemporalOnly {
 		t.Fatalf("family marker plus time proof = %#v, want temporal-only", proof)
 	}
+}
+
+func TestScoreShadowInferredProofRequiresSameCompositeScan(t *testing.T) {
+	timestamp := time.Date(2026, 8, 23, 8, 30, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		seed      mcpclient.Event
+		candidate mcpclient.Event
+	}{
+		{
+			name:      "same object",
+			seed:      mcpclient.Event{ObjectID: "shared-object"},
+			candidate: mcpclient.Event{ObjectID: "shared-object"},
+		},
+		{
+			name:      "same entity",
+			seed:      mcpclient.Event{ObjectID: "seed-object", Entity: `C:\\Program Files\\TeamViewer\\TeamViewer.exe`},
+			candidate: mcpclient.Event{ObjectID: "candidate-object", Entity: `C:\\Program Files\\TeamViewer\\TeamViewer.exe`},
+		},
+		{
+			name:      "shared artifact path",
+			seed:      mcpclient.Event{ObjectID: "seed-object", ObjectType: "process", RawObject: `{"command_line":"type C:\\Users\\Public\\tool.conf"}`},
+			candidate: mcpclient.Event{ObjectID: "candidate-object", ObjectType: "file", RawObject: `{"path":"C:\\Users\\Public\\tool.conf"}`},
+		},
+		{
+			name:      "structured tool artifact",
+			seed:      mcpclient.Event{ObjectID: "seed-object", ObjectType: "process", Timestamp: timestamp, TimeKind: "STARTED", TsPrecision: "second", RawObject: `{"deployment_id":"f47ac10b-58cc-4372-a567-0e02b2c3d479"}`},
+			candidate: mcpclient.Event{ObjectID: "candidate-object", ObjectType: "registry value", Timestamp: timestamp.Add(time.Second), TimeKind: "MODIFIED", TsPrecision: "second", RawObject: `{"deployment_id":"f47ac10b-58cc-4372-a567-0e02b2c3d479"}`},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name+" across hosts", func(t *testing.T) {
+			seed := test.seed
+			candidate := test.candidate
+			seed.EventID, seed.Hostname, seed.ScanID = "seed", "HOST-A", "scan-a"
+			candidate.EventID, candidate.Hostname, candidate.ScanID = "candidate", "HOST-B", "scan-b"
+			proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, scenario.ScoreShadowCandidateFamily{ID: "teamviewer"})
+			if proof.Verified || isVerifiedScoreShadowRelation(proof.RelationType) {
+				t.Fatalf("cross-host characteristic became verified lineage: %#v", proof)
+			}
+			if !strings.Contains(strings.ToLower(proof.Relationship), "population commonness") {
+				t.Fatalf("cross-host weak relationship = %q", proof.Relationship)
+			}
+		})
+
+		t.Run(test.name+" across scans on one host", func(t *testing.T) {
+			seed := test.seed
+			candidate := test.candidate
+			seed.EventID, seed.Hostname, seed.ScanID = "seed", "HOST-A", "scan-old"
+			candidate.EventID, candidate.Hostname, candidate.ScanID = "candidate", "host-a", "scan-new"
+			proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, scenario.ScoreShadowCandidateFamily{ID: "teamviewer"})
+			if proof.Verified || isVerifiedScoreShadowRelation(proof.RelationType) {
+				t.Fatalf("cross-scan characteristic became verified lineage: %#v", proof)
+			}
+		})
+	}
+}
+
+func TestScoreShadowCompositeScopePreservesSameScanLegacyAndExplicitReferences(t *testing.T) {
+	t.Run("same composite scan", func(t *testing.T) {
+		seed := mcpclient.Event{EventID: "seed", ObjectID: "seed-object", Entity: `C:\\Tools\\specific.exe`, Hostname: "HOST-A", ScanID: "scan-a"}
+		candidate := mcpclient.Event{EventID: "candidate", ObjectID: "candidate-object", Entity: seed.Entity, Hostname: "host-a", ScanID: "scan-a"}
+		proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, scenario.ScoreShadowCandidateFamily{ID: "tool"})
+		if !proof.Verified || !isVerifiedScoreShadowRelation(proof.RelationType) {
+			t.Fatalf("same-scan entity proof = %#v", proof)
+		}
+	})
+
+	t.Run("legacy event without composite identity", func(t *testing.T) {
+		seed := mcpclient.Event{EventID: "seed", ObjectID: "shared-object"}
+		candidate := mcpclient.Event{EventID: "candidate", ObjectID: "shared-object", Hostname: "HOST-B", ScanID: "scan-b"}
+		proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, scenario.ScoreShadowCandidateFamily{ID: "legacy"})
+		if !proof.Verified || proof.RelationType != scoreShadowRelationSameObject {
+			t.Fatalf("legacy same-object proof = %#v", proof)
+		}
+	})
+
+	t.Run("explicit reverse reference crosses scans", func(t *testing.T) {
+		seed := mcpclient.Event{EventID: "seed", ObjectID: "seed-object", Hostname: "HOST-A", ScanID: "scan-a"}
+		candidate := mcpclient.Event{
+			EventID: "candidate", ObjectID: "candidate-object", Hostname: "HOST-B", ScanID: "scan-b",
+			RawReferences: `[{"target_id":"seed-object"}]`,
+		}
+		proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, scenario.ScoreShadowCandidateFamily{ID: "explicit"})
+		if !proof.Verified || proof.RelationType != scoreShadowRelationDirectReference {
+			t.Fatalf("cross-scan explicit-reference proof = %#v", proof)
+		}
+	})
 }
 
 func TestScoreShadowLineageHardeningStructuredToolArtifact(t *testing.T) {

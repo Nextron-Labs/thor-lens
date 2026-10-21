@@ -1,0 +1,285 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
+	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+)
+
+const mcpDataVersionField = "thor_lens_data_version"
+
+type mcpSnapshotContextKey struct{}
+
+type mcpQuerySnapshot struct {
+	meta       *timeline.CaseMeta
+	scanStates *storage.ScanStateResolver
+	generation uint64
+	lease      *storage.QueryGenerationLease
+}
+
+type populationContext struct {
+	DataVersion               uint64         `json:"data_version"`
+	ScanEvidenceStatus        string         `json:"scan_evidence_status"`
+	ObservedHosts             int            `json:"observed_hosts"`
+	ObservedScans             int            `json:"observed_scans"`
+	TrackedScans              int            `json:"tracked_scans"`
+	UntrackedScans            int            `json:"untracked_scans"`
+	ScanStates                map[string]int `json:"scan_states"`
+	PopulationEligibleScans   int            `json:"population_eligible_scans"`
+	PopulationIneligibleScans int            `json:"population_ineligible_scans"`
+	HostsWithMultipleScans    int            `json:"hosts_with_multiple_scans"`
+	IngestionLifecycle        string         `json:"ingestion_lifecycle,omitempty"`
+	DatasetChanging           bool           `json:"dataset_changing"`
+	LastDataReceivedAt        *time.Time     `json:"last_data_received_at,omitempty"`
+	DenominatorScope          string         `json:"denominator_scope"`
+	DenominatorUnit           string         `json:"denominator_unit"`
+	Warning                   string         `json:"warning"`
+}
+
+func (h *Handler) populationContext(ctx context.Context) populationContext {
+	result := populationContext{
+		ScanEvidenceStatus: "unavailable",
+		ScanStates: map[string]int{
+			string(storage.ScanStateReceiving): 0,
+			string(storage.ScanStateComplete):  0,
+			string(storage.ScanStatePartial):   0,
+			string(storage.ScanStateUnknown):   0,
+		},
+		DenominatorScope: "completed_population_eligible_scans_only",
+		DenominatorUnit:  "scan",
+		Warning:          "Receiving and partial scans are incomplete populations; absence of a finding in them is not negative evidence. Aggregate counts are timeline-row counts unless stated otherwise.",
+	}
+	snapshot, err := h.querySnapshot(ctx)
+	if err != nil || snapshot.meta == nil {
+		return result
+	}
+	var list *storage.PopulationScanList
+	if snapshot.lease != nil {
+		list, err = h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
+	} else {
+		list, err = h.query.ListPopulationScansContext(ctx, snapshot.meta.Ingestion, snapshot.generation)
+	}
+	if err != nil || list == nil {
+		list = &storage.PopulationScanList{DataVersion: snapshot.generation, Scans: storage.ListPopulationScans(snapshot.meta.Ingestion)}
+		result = populationContextFromScanList(snapshot, list)
+		result.ScanEvidenceStatus = "metadata_only_degraded"
+		result.DenominatorScope = "not_available_due_to_scan_evidence_query_failure"
+		result.Warning = "Queryable scan evidence could not be loaded. Counts in this population context are metadata-only and must not be used for prevalence or absence conclusions."
+		return result
+	}
+	return populationContextFromScanList(snapshot, list)
+}
+
+func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.PopulationScanList) populationContext {
+	result := populationContext{
+		ScanEvidenceStatus: "unavailable",
+		ScanStates: map[string]int{
+			string(storage.ScanStateReceiving): 0,
+			string(storage.ScanStateComplete):  0,
+			string(storage.ScanStatePartial):   0,
+			string(storage.ScanStateUnknown):   0,
+		},
+		DenominatorScope: "completed_population_eligible_scans_only",
+		DenominatorUnit:  "scan",
+		Warning:          "Receiving, partial, complete-ineligible, and unknown scans are positive-evidence-only populations. Their non-matches are not negative evidence. Timeline-row and source-record counts are different units.",
+	}
+	if snapshot == nil || snapshot.meta == nil {
+		result.DenominatorScope = "not_available"
+		return result
+	}
+	if list != nil {
+		result.ScanEvidenceStatus = "queryable"
+	}
+	result.DataVersion = snapshot.generation
+	if list != nil && list.DataVersion != 0 {
+		result.DataVersion = list.DataVersion
+	}
+	hostScans := make(map[string]map[string]struct{})
+	for _, hostname := range snapshot.meta.Hostnames {
+		key := strings.ToLower(strings.TrimSpace(hostname))
+		if key != "" {
+			if hostScans[key] == nil {
+				hostScans[key] = make(map[string]struct{})
+			}
+		}
+	}
+	if list != nil {
+		result.ObservedScans = len(list.Scans)
+		for _, scan := range list.Scans {
+			state := scan.ScanState
+			if !storage.ValidScanState(state) {
+				state = string(storage.ScanStateUnknown)
+			}
+			result.ScanStates[state]++
+			hostKey := strings.ToLower(strings.TrimSpace(scan.Hostname))
+			if hostKey != "" {
+				if hostScans[hostKey] == nil {
+					hostScans[hostKey] = make(map[string]struct{})
+				}
+				hostScans[hostKey][strings.TrimSpace(scan.ScanID)] = struct{}{}
+			}
+			if scan.Tracked {
+				result.TrackedScans++
+				if scan.ScanState == string(storage.ScanStateComplete) && scan.PopulationEligible {
+					result.PopulationEligibleScans++
+				} else {
+					result.PopulationIneligibleScans++
+				}
+			} else {
+				result.UntrackedScans++
+			}
+		}
+	}
+	result.ObservedHosts = len(hostScans)
+	for _, scans := range hostScans {
+		if len(scans) > 1 {
+			result.HostsWithMultipleScans++
+		}
+	}
+	if snapshot.meta.Ingestion != nil {
+		meta := snapshot.meta.Ingestion
+		result.IngestionLifecycle = strings.TrimSpace(meta.Lifecycle)
+		result.DatasetChanging = strings.EqualFold(result.IngestionLifecycle, "open") || strings.EqualFold(result.IngestionLifecycle, "finalizing")
+		result.LastDataReceivedAt = meta.LastReceivedAt
+	}
+	if snapshot.meta.Ingestion == nil || result.TrackedScans == 0 {
+		result.DenominatorScope = "not_available"
+		return result
+	}
+	return result
+}
+
+// addTool rejects calls pinned to another case activation, then pins each
+// accepted invocation (rather than each SQL statement) to one data generation.
+func (h *Handler) addTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
+	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		expectedActivationID, err := requestedMCPCaseActivationID(request)
+		if err != nil {
+			return h.withMCPResultMetadata(toolError(err.Error()), h.query.CurrentQueryGeneration()), nil
+		}
+		if expectedActivationID != "" && expectedActivationID != h.caseActivationID {
+			return h.withMCPResultMetadata(toolError("active case changed; reconnect before retrying"), h.query.CurrentQueryGeneration()), nil
+		}
+
+		expected, err := requestedMCPDataVersion(request)
+		if err != nil {
+			return h.withMCPResultMetadata(toolError(err.Error()), h.query.CurrentQueryGeneration()), nil
+		}
+		lease, err := h.query.AcquireQueryGeneration(expected)
+		if err != nil {
+			if errors.Is(err, storage.ErrQueryGenerationChanged) {
+				return h.withMCPResultMetadata(toolError("case data changed; refresh and retry", map[string]interface{}{
+					mcpDataVersionField: h.query.CurrentQueryGeneration(),
+				}), h.query.CurrentQueryGeneration()), nil
+			}
+			return h.withMCPResultMetadata(toolError("case data is unavailable"), h.query.CurrentQueryGeneration()), nil
+		}
+		defer lease.Release()
+
+		meta, err := timeline.LoadCaseMeta(h.caseDir)
+		if err != nil {
+			return h.withMCPResultMetadata(toolError("case metadata is unavailable"), lease.Generation()), nil
+		}
+		snapshot := &mcpQuerySnapshot{
+			meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion), generation: lease.Generation(), lease: lease,
+		}
+		result, err := handler(context.WithValue(ctx, mcpSnapshotContextKey{}, snapshot), request)
+		return h.withMCPResultMetadata(result, snapshot.generation), err
+	})
+	h.toolCount++
+}
+
+func (h *Handler) withMCPResultMetadata(result *mcpgo.CallToolResult, generation uint64) *mcpgo.CallToolResult {
+	if result == nil {
+		return nil
+	}
+	if result.Meta == nil {
+		result.Meta = &mcpgo.Meta{}
+	}
+	if result.Meta.AdditionalFields == nil {
+		result.Meta.AdditionalFields = make(map[string]any)
+	}
+	result.Meta.AdditionalFields[mcpDataVersionField] = generation
+	result.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField] = h.caseActivationID
+	return result
+}
+
+func requestedMCPCaseActivationID(request mcpgo.CallToolRequest) (string, error) {
+	headerValue := strings.TrimSpace(request.Header.Get(mcpprotocol.CaseActivationIDHeader))
+	metaValue := ""
+	if request.Params.Meta != nil && request.Params.Meta.AdditionalFields != nil {
+		if raw, present := request.Params.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField]; present {
+			value, ok := raw.(string)
+			if !ok || strings.TrimSpace(value) == "" {
+				return "", fmt.Errorf("%s must be a non-empty string", mcpprotocol.CaseActivationIDMetaField)
+			}
+			metaValue = strings.TrimSpace(value)
+		}
+	}
+	if headerValue != "" && metaValue != "" && headerValue != metaValue {
+		return "", fmt.Errorf("conflicting MCP case activation IDs")
+	}
+	if headerValue != "" {
+		return headerValue, nil
+	}
+	return metaValue, nil
+}
+
+func requestedMCPDataVersion(request mcpgo.CallToolRequest) (uint64, error) {
+	if request.Params.Meta == nil || request.Params.Meta.AdditionalFields == nil {
+		return 0, nil
+	}
+	raw, ok := request.Params.Meta.AdditionalFields[mcpDataVersionField]
+	if !ok || raw == nil {
+		return 0, nil
+	}
+	var text string
+	switch value := raw.(type) {
+	case string:
+		text = value
+	case json.Number:
+		text = value.String()
+	case float64:
+		if value <= 0 || value != float64(uint64(value)) {
+			return 0, fmt.Errorf("%s must be a positive integer", mcpDataVersionField)
+		}
+		text = strconv.FormatUint(uint64(value), 10)
+	case int:
+		text = strconv.Itoa(value)
+	case int64:
+		text = strconv.FormatInt(value, 10)
+	case uint64:
+		text = strconv.FormatUint(value, 10)
+	default:
+		return 0, fmt.Errorf("%s must be a positive integer", mcpDataVersionField)
+	}
+	version, err := strconv.ParseUint(strings.TrimSpace(text), 10, 64)
+	if err != nil || version == 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", mcpDataVersionField)
+	}
+	return version, nil
+}
+
+func (h *Handler) querySnapshot(ctx context.Context) (*mcpQuerySnapshot, error) {
+	if snapshot, ok := ctx.Value(mcpSnapshotContextKey{}).(*mcpQuerySnapshot); ok && snapshot != nil {
+		return snapshot, nil
+	}
+	meta, err := timeline.LoadCaseMeta(h.caseDir)
+	if err != nil {
+		return nil, err
+	}
+	return &mcpQuerySnapshot{
+		meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion),
+		generation: h.query.CurrentQueryGeneration(),
+	}, nil
+}

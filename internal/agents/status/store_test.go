@@ -9,6 +9,33 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
+func TestReferencedEventIDsIncludesDistinctInvestigationTraceEvents(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.CreateRun("run-references", "scenario", "scenario.yaml", true); err != nil {
+		t.Fatal(err)
+	}
+	for sequence, eventID := range []string{"event-b", "event-a", "event-b", ""} {
+		_, err := store.AppendInvestigationTrace("run-references", InvestigationTraceEntry{
+			Sequence: int64(sequence + 1), Timestamp: time.Now().UTC(), Phase: "test",
+			Summary: "reference", EventID: eventID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.ReferencedEventIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "event-a" || got[1] != "event-b" {
+		t.Fatalf("ReferencedEventIDs() = %#v", got)
+	}
+}
+
 func TestStatusStorePersistsPartialRunAndFailedTodos(t *testing.T) {
 	store, err := NewStatusStore(t.TempDir())
 	if err != nil {
@@ -59,6 +86,53 @@ func TestStatusStorePersistsPartialRunAndFailedTodos(t *testing.T) {
 	}
 	if len(runs) != 1 || runs[0].RunID != runID || runs[0].Stats == nil || runs[0].Stats.TodosFailed != 2 {
 		t.Fatalf("partial runs = %#v", runs)
+	}
+}
+
+func TestStatusStoreDoesNotOverwriteTerminalRunOrStep(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const runID = "run-terminal"
+	if err := store.CreateRun(runID, "Terminal run", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddStep(runID, 0, "Dynamic Investigation", "mission"); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := store.FinishActiveRun(runID, "completed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settled {
+		t.Fatal("FinishActiveRun() did not settle an active run")
+	}
+	if err := store.UpdateStepStatus(runID, 0, "cancelled", "late stop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus(runID, "cancelled", "late stop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddStep(runID, 1, "Late step", "mission"); err == nil {
+		t.Fatal("AddStep() added work to a terminal run")
+	}
+
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "completed" || run.ErrorMessage != "" {
+		t.Fatalf("terminal run was overwritten: %#v", run)
+	}
+	steps, err := store.GetRunSteps(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0].Status != "completed" || steps[0].ErrorMessage != "" {
+		t.Fatalf("terminal step was overwritten: %#v", steps)
 	}
 }
 

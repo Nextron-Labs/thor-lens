@@ -32,6 +32,65 @@ func TestAgentWorkerStopBeforeEngineSkipsEngineCreation(t *testing.T) {
 	}
 }
 
+func TestAgentWorkerStopCancelsRunContext(t *testing.T) {
+	worker := NewAgentWorker("run-cancel-context", &scenario.Scenario{}, "scenario.yaml", nil, nil, false, 0)
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	worker.SetRunCancel(cancelRun)
+
+	worker.Stop()
+	if runCtx.Err() != context.Canceled {
+		t.Fatalf("run context error = %v, want context.Canceled", runCtx.Err())
+	}
+}
+
+func TestAgentWorkerStopWithReasonPreservesServiceCaseClosureReason(t *testing.T) {
+	worker := NewAgentWorker("run-service-case-close", &scenario.Scenario{}, "scenario.yaml", nil, nil, false, 0)
+	eng, err := engine.NewEngine(engine.EngineConfig{
+		MCPServerURL: "http://127.0.0.1:8080/mcp",
+		LLMProvider:  llm.ProviderOllama,
+		LLMConfig: llm.ProviderConfig{
+			BaseURL: "http://127.0.0.1:11434",
+			Model:   "test",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine() error = %v", err)
+	}
+	if !worker.publishEngine(eng) {
+		t.Fatal("engine was not published before stop")
+	}
+
+	worker.StopWithReason(shutdownInterruptionMessage)
+	gotStatus, gotMessage, runErr := worker.runWithEngine(context.Background())
+	if runErr != nil {
+		t.Fatalf("runWithEngine() error = %v", runErr)
+	}
+	if gotStatus != "cancelled" || gotMessage != shutdownInterruptionMessage {
+		t.Fatalf("runWithEngine() = %q, %q; want service-case closure reason", gotStatus, gotMessage)
+	}
+}
+
+func TestAgentWorkerEngineRunErrorUsesServiceCaseClosureReason(t *testing.T) {
+	worker := NewAgentWorker("run-step-cancel", &scenario.Scenario{}, "scenario.yaml", nil, nil, false, 0)
+	worker.StopWithReason(shutdownInterruptionMessage)
+
+	gotStatus, gotMessage := worker.engineRunErrorState(context.Background(), context.Canceled)
+	if gotStatus != "cancelled" || gotMessage != shutdownInterruptionMessage {
+		t.Fatalf("engine run error state = %q, %q; want service-case cancellation", gotStatus, gotMessage)
+	}
+}
+
+func TestAgentWorkerLateStopOverridesSuccessfulClassification(t *testing.T) {
+	worker := NewAgentWorker("run-late-stop", &scenario.Scenario{}, "scenario.yaml", nil, nil, false, 0)
+	worker.StopWithReason(shutdownInterruptionMessage)
+
+	gotStatus, gotMessage := worker.applyRequestedStop("completed", "")
+	if gotStatus != "cancelled" || gotMessage != shutdownInterruptionMessage {
+		t.Fatalf("terminal state = %q, %q; want service-case cancellation", gotStatus, gotMessage)
+	}
+}
+
 func TestAgentWorkerStopIsSafeWhenRepeatedConcurrently(t *testing.T) {
 	worker := NewAgentWorker("run-stop-repeat", &scenario.Scenario{}, "scenario.yaml", nil, nil, false, 0)
 

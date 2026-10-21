@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -69,6 +70,108 @@ func TestAgentServiceStopRunCancelsMissingWorkerRecord(t *testing.T) {
 	}
 	if run.Status != "cancelled" || run.CompletedAt == nil || run.ErrorMessage != orphanedWorkerMessage {
 		t.Fatalf("orphaned run = %#v", run)
+	}
+}
+
+func TestAgentServiceStopRunRetainsWorkerUntilExecutionReturns(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	const runID = "run-stopping"
+	if err := store.CreateRun(runID, "Stopping", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus(runID, "running", ""); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewAgentWorker(runID, nil, "scenario.yaml", nil, store, false, 0)
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	worker.SetRunCancel(cancelRun)
+	service := &AgentService{statusStore: store, workers: map[string]*AgentWorker{runID: worker}}
+
+	if err := service.StopRun(runID); err != nil {
+		t.Fatalf("StopRun() error = %v", err)
+	}
+	if runCtx.Err() != context.Canceled {
+		t.Fatalf("run context error = %v, want context.Canceled", runCtx.Err())
+	}
+	if got := service.ActiveRunCount(); got != 1 {
+		t.Fatalf("active run count while worker is stopping = %d, want 1", got)
+	}
+}
+
+func TestAgentServiceStopRunDoesNotOverwriteCompletedWorker(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	const runID = "run-completed-before-stop"
+	if err := store.CreateRun(runID, "Already complete", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateRunStatus(runID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewAgentWorker(runID, nil, "scenario.yaml", nil, store, false, 0)
+	service := &AgentService{statusStore: store, workers: map[string]*AgentWorker{runID: worker}}
+
+	if err := service.StopRun(runID); err != nil {
+		t.Fatalf("StopRun() error = %v", err)
+	}
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "completed" || run.ErrorMessage != "" {
+		t.Fatalf("completed run was overwritten by late stop: %#v", run)
+	}
+}
+
+func TestAgentServiceDeleteRunWaitsForExecutionReturn(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	const runID = "run-delete-waits"
+	if err := store.CreateRun(runID, "Delete waits", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewAgentWorker(runID, nil, "scenario.yaml", nil, store, false, 0)
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	worker.SetRunCancel(cancelRun)
+	service := &AgentService{statusStore: store, workers: map[string]*AgentWorker{runID: worker}}
+
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- service.DeleteRun(runID) }()
+	select {
+	case <-runCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeleteRun did not cancel the worker")
+	}
+	select {
+	case err := <-deleteDone:
+		t.Fatalf("DeleteRun returned before worker execution ended: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	service.mu.Lock()
+	delete(service.workers, runID)
+	service.mu.Unlock()
+	worker.markDone()
+	select {
+	case err := <-deleteDone:
+		if err != nil {
+			t.Fatalf("DeleteRun() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeleteRun did not return after worker execution ended")
+	}
+	if _, err := store.GetRun(runID); err == nil {
+		t.Fatal("DeleteRun retained the completed run record")
 	}
 }
 

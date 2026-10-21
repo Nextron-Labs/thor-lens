@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/apache/arrow/go/v15/arrow"
@@ -18,6 +19,17 @@ import (
 
 const (
 	batchSize = 10000
+	// InvalidOutOfRangeTimeKind marks timestamps that cannot be represented by
+	// the signed 64-bit nanosecond storage type.
+	InvalidOutOfRangeTimeKind = "INVALID_OUT_OF_RANGE"
+)
+
+var (
+	// Nanosecond timestamps use a signed 64-bit Unix-nanosecond value. Map
+	// legacy invalid/out-of-range values to a stable, representable sentinel so
+	// they cannot wrap into an apparently valid date.
+	parquetNanosecondSentinel = time.Date(1677, 9, 22, 0, 0, 0, 0, time.UTC)
+	parquetNanosecondMax      = time.Date(2262, 4, 11, 23, 47, 16, 0, time.UTC)
 )
 
 // ParquetWriter writes timeline events to partitioned Parquet files
@@ -43,10 +55,15 @@ type parquetPartitionOutput struct {
 
 // NewParquetWriter creates a new Parquet writer
 func NewParquetWriter(eventsDir string) (*ParquetWriter, error) {
+	// Arrow Go v15 marks both an empty timezone and "UTC" as adjusted-to-UTC in
+	// Parquet. DuckDB maps that logical type to its microsecond-only TIMESTAMPTZ.
+	// Etc/UTC is the same instant semantics while keeping the Parquet timestamp
+	// unadjusted, which DuckDB can expose as TIMESTAMP_NS without truncation.
+	timestampNS := &arrow.TimestampType{Unit: arrow.Nanosecond, TimeZone: "Etc/UTC"}
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "event_id", Type: arrow.BinaryTypes.String, Nullable: false},
 		{Name: "object_id", Type: arrow.BinaryTypes.String, Nullable: false},
-		{Name: "ts", Type: arrow.FixedWidthTypes.Timestamp_us, Nullable: false},
+		{Name: "ts", Type: timestampNS, Nullable: false},
 		{Name: "ts_precision", Type: arrow.BinaryTypes.String, Nullable: false},
 		{Name: "time_kind", Type: arrow.BinaryTypes.String, Nullable: false},
 		{Name: "object_type", Type: arrow.BinaryTypes.String, Nullable: false},
@@ -59,6 +76,13 @@ func NewParquetWriter(eventsDir string) (*ParquetWriter, error) {
 		{Name: "hostname", Type: arrow.BinaryTypes.String, Nullable: true},
 		{Name: "level", Type: arrow.BinaryTypes.String, Nullable: true},
 		{Name: "raw_record", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "observed_at", Type: timestampNS, Nullable: true},
+		{Name: "time_basis", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "module", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "scan_id", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "record_kind", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "source_file", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "source_line", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
 	}, nil)
 
 	return &ParquetWriter{
@@ -74,6 +98,7 @@ func NewParquetWriter(eventsDir string) (*ParquetWriter, error) {
 func (w *ParquetWriter) Write(evt timeline.Event) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	NormalizeEventTimestamps(&evt)
 
 	// Month partitions avoid creating thousands of tiny files for noisy
 	// filesystem timestamps while retaining useful time-range pruning.
@@ -86,6 +111,50 @@ func (w *ParquetWriter) Write(evt timeline.Event) error {
 	}
 
 	return nil
+}
+
+func normalizeParquetTimestamp(value time.Time) (time.Time, bool) {
+	value = value.UTC()
+	if value.Before(parquetNanosecondSentinel) || value.After(parquetNanosecondMax) {
+		return parquetNanosecondSentinel, true
+	}
+	return value, false
+}
+
+// NormalizeEventTimestamps applies the timestamp representation constraints
+// used by Parquet before callers derive IDs, counters, ranges, or metadata.
+// The raw record remains untouched, retaining the source value for review.
+func NormalizeEventTimestamps(evt *timeline.Event) bool {
+	if evt == nil {
+		return false
+	}
+
+	changed := false
+	normalizedTs, outOfRange := normalizeParquetTimestamp(evt.Ts)
+	evt.Ts = normalizedTs
+	if outOfRange {
+		evt.TsPrecision = timeline.UntimedTsPrecision
+		evt.TimeKind = InvalidOutOfRangeTimeKind
+		evt.TimeBasis = timeline.TimeBasisNone
+		changed = true
+	}
+
+	if evt.ObservedAt != nil {
+		if evt.ObservedAt.IsZero() {
+			evt.ObservedAt = nil
+			changed = true
+		} else {
+			normalizedObservedAt, observedAtOutOfRange := normalizeParquetTimestamp(*evt.ObservedAt)
+			if observedAtOutOfRange {
+				evt.ObservedAt = nil
+				changed = true
+			} else {
+				evt.ObservedAt = &normalizedObservedAt
+			}
+		}
+	}
+
+	return changed
 }
 
 // Flush writes all buffered events to disk
@@ -164,6 +233,10 @@ func (w *ParquetWriter) partitionOutput(month string) (*parquetPartitionOutput, 
 
 	writerProps := parquet.NewWriterProperties(
 		parquet.WithCompression(compress.Codecs.Snappy),
+		// Parquet 2.6 is required for the native nanosecond timestamp logical
+		// type. Older Parquet versions silently coerce Arrow nanoseconds to
+		// microseconds.
+		parquet.WithVersion(parquet.V2_6),
 	)
 	arrowProps := pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema())
 	writer, err := pqarrow.NewFileWriter(w.schema, file, writerProps, arrowProps)
@@ -227,11 +300,18 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 	hostnames := b.Field(12).(*array.StringBuilder)
 	levels := b.Field(13).(*array.StringBuilder)
 	rawRecords := b.Field(14).(*array.StringBuilder)
+	observedAt := b.Field(15).(*array.TimestampBuilder)
+	timeBases := b.Field(16).(*array.StringBuilder)
+	modules := b.Field(17).(*array.StringBuilder)
+	scanIDs := b.Field(18).(*array.StringBuilder)
+	recordKinds := b.Field(19).(*array.StringBuilder)
+	sourceFiles := b.Field(20).(*array.StringBuilder)
+	sourceLines := b.Field(21).(*array.Int64Builder)
 
 	for _, evt := range events {
 		eventIDs.Append(evt.EventID)
 		objectIDs.Append(evt.ObjectID)
-		timestamps.Append(arrow.Timestamp(evt.Ts.UnixMicro()))
+		timestamps.Append(arrow.Timestamp(evt.Ts.UnixNano()))
 		tsPrecisions.Append(evt.TsPrecision)
 		timeKinds.Append(evt.TimeKind)
 		objectTypes.Append(evt.ObjectType)
@@ -270,9 +350,34 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 		} else {
 			rawRecords.Append(evt.RawRecord)
 		}
+
+		if evt.ObservedAt == nil || evt.ObservedAt.IsZero() {
+			observedAt.AppendNull()
+		} else {
+			observedAt.Append(arrow.Timestamp(evt.ObservedAt.UTC().UnixNano()))
+		}
+
+		appendNullableString(timeBases, evt.TimeBasis)
+		appendNullableString(modules, evt.Module)
+		appendNullableString(scanIDs, evt.ScanID)
+		appendNullableString(recordKinds, evt.RecordKind)
+		appendNullableString(sourceFiles, evt.SourceFile)
+		if evt.SourceLine <= 0 {
+			sourceLines.AppendNull()
+		} else {
+			sourceLines.Append(evt.SourceLine)
+		}
 	}
 
 	return b.NewRecord(), nil
+}
+
+func appendNullableString(builder *array.StringBuilder, value string) {
+	if value == "" {
+		builder.AppendNull()
+		return
+	}
+	builder.Append(value)
 }
 
 // Close flushes and closes the writer

@@ -20,12 +20,15 @@ THOR audit data. It is designed to:
 
 - Import THOR v11 audit trail JSONL and standard THOR JSON logs, including data
   from multiple files or hosts in one case.
-- Preserve the imported source evidence while turning each useful timestamp into
-  a normalized timeline event.
+- Preserve each imported source record with its normalized events while turning
+  each useful timestamp into a timeline row. The original external log remains
+  authoritative and is not copied into the case as a standalone source file.
 - Make very large cases explorable through time ranges, histograms, scores,
-  object types, hosts, searches, and relationships.
+  object types, hosts, searches, relationships, and explicit untimed-evidence
+  handling.
 - Keep analyst work such as tags, comments, bookmarks, selections, and
-  exclusions separate from the immutable timeline evidence.
+  exclusions and case dispositions separate from the immutable timeline
+  evidence.
 - Give AI workers controlled access to case evidence so they can perform
   repeatable investigation missions and record their results for human review.
 
@@ -63,10 +66,12 @@ Putting that evidence on a timeline is especially valuable because it:
   their reasons, references, source fields, and raw imported record, allowing an
   analyst to check the interpretation against the underlying evidence.
 
-Here, “complete” means the complete THOR audit trail supplied to and imported by
-THOR Lens. It does not mean that THOR observed every operating-system event, nor
-that the audit trail replaces memory, disk, network, EDR, or other forensic data
-sources. THOR Lens makes the available THOR evidence more complete as an
+Here, “complete” means the complete THOR audit trail supplied by file import or
+accepted through live network reception. It does not mean that THOR observed
+every operating-system event, nor that the audit trail replaces memory, disk,
+network, EDR, or other forensic data sources. A receiving or incomplete scan can
+provide valid positive evidence, but absence from that scan is never negative
+evidence. THOR Lens makes the available THOR evidence more complete as an
 investigation experience; it does not invent evidence that was never collected.
 
 ## Why scores make the timeline more useful
@@ -114,8 +119,10 @@ A bounded AI worker can help by:
 - Deduplicating related events and identifying distinct findings.
 - Summarizing why a finding fired without forcing the analyst to read every raw
   record first.
-- Assessing whether the available context is malicious, suspicious, benign,
-  expected, or still ambiguous.
+- Assessing the available context with one of four verdicts: `malicious`,
+  `suspicious`, `benign`, or `unknown`. Expected, routine, authorized, and
+  false-positive context is rationale for a benign verdict rather than another
+  classification dimension.
 - Selecting the most useful files, processes, users, paths, hashes, services,
   tasks, references, and time windows as investigation pivots.
 - Adding concise tags, comments, or bookmarks to the few events that best
@@ -186,6 +193,13 @@ Context can weaken a finding as easily as it can strengthen one. Surrounding
 evidence may show that a high-score artifact belongs to an approved tool,
 administrator activity, software deployment, or a recurring known pattern.
 Stopping those branches is a valuable result because it protects analyst time.
+A decisive highest-confidence benign assessment moves an unannotated item into
+the reversible **AI-cleared** lane instead of leaving it in the default
+actionable queue. Unknown or low-confidence leading results and equally
+confident benign-versus-harmful ties remain visible in **Needs review**;
+lower-confidence dissent remains visible but does not overrule the leading
+assessment. A human dismissal is a separate authoritative decision and always
+takes precedence over AI review.
 
 ### It supports attack-chain reconstruction
 
@@ -202,17 +216,19 @@ can make the next investigation better.
 
 ### It separates evidence from interpretation
 
-The timeline evidence remains immutable while analyst and agent annotations stay
-mutable. Investigators can revise conclusions without rewriting the imported
-evidence, compare interpretations, and return to the raw record when an
-assessment is challenged.
+The timeline evidence remains immutable while analyst annotations, human
+dispositions, and structured AI assessments stay mutable and attributable.
+Investigators can revise conclusions without rewriting imported or received
+evidence, compare interpretations, and return to the raw record and supporting
+event references when an assessment is challenged.
 
 ### It creates institutional memory
 
-Tags, comments, bookmarks, selections, worker runs, and concise evidence-backed
-explanations preserve more than the final verdict. They preserve why an event
-mattered and how it related to the case, making handoffs, peer review, training,
-and later re-investigation much easier.
+Tags, comments, bookmarks, selections, case dispositions, structured verdicts,
+worker runs, and concise evidence-backed explanations preserve more than the
+final conclusion. They preserve why an event mattered, which evidence supported
+it, and how it related to the case, making handoffs, peer review, training, and
+later re-investigation much easier.
 
 ### It scales scarce human expertise
 
@@ -223,10 +239,11 @@ search, grouping, and documentation work.
 
 ### It is local and evidence-centered
 
-THOR Lens can keep the case and investigation interface local. When an external
-model is used, sending case data requires an explicit choice. This makes the
-data-handling boundary visible rather than treating sensitive forensic evidence
-like ordinary application telemetry.
+THOR Lens can keep the case and investigation interface local. Choosing an
+external model creates a separate data-processing boundary that must be
+configured deliberately; the standalone CLI can additionally require an
+explicit cloud-approval flag. This makes the boundary visible rather than
+treating sensitive forensic evidence like ordinary application telemetry.
 
 ### It makes investigations repeatable
 
