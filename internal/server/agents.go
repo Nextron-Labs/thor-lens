@@ -187,19 +187,23 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	s.mu.Unlock()
 
 	// Start execution in goroutine
-	go func() {
-		defer s.workerWG.Done()
-		defer worker.markDone()
-		defer func() {
-			s.mu.Lock()
-			delete(s.workers, runID)
-			s.mu.Unlock()
-		}()
-		defer cancelRun()
-		worker.Run(runCtx)
-	}()
+	go s.runWorker(runCtx, cancelRun, worker, worker.Run)
 
 	return runID, nil
+}
+
+// runWorker is the body of a worker goroutine. Whatever happens in run, the
+// worker is deregistered and its waiters are released afterwards.
+func (s *AgentService) runWorker(ctx context.Context, cancelRun context.CancelFunc, worker *AgentWorker, run func(context.Context)) {
+	defer s.workerWG.Done()
+	defer worker.markDone()
+	defer func() {
+		s.mu.Lock()
+		delete(s.workers, worker.runID)
+		s.mu.Unlock()
+	}()
+	defer cancelRun()
+	worker.runGuarded(ctx, run)
 }
 
 func (s *AgentService) resolveScenarioPath(scenarioPath string) (string, error) {

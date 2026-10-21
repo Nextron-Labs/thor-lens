@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,23 @@ func (w *AgentWorker) SetRunCancel(cancel context.CancelFunc) {
 	w.lifecycleMu.Lock()
 	w.runCancel = cancel
 	w.lifecycleMu.Unlock()
+}
+
+// runGuarded runs the worker body and turns a panic into a failed run. The
+// worker goroutine has no net/http recovery above it, so an unrecovered panic
+// in the engine or in LLM response handling would end the whole process.
+func (w *AgentWorker) runGuarded(ctx context.Context, run func(context.Context)) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error().
+				Str("run_id", w.runID).
+				Str("panic", fmt.Sprint(r)).
+				Bytes("stack", debug.Stack()).
+				Msg("Agent worker panicked")
+			w.settleRun("failed", fmt.Sprintf("internal error: %v", r))
+		}
+	}()
+	run(ctx)
 }
 
 // Run executes the scenario
