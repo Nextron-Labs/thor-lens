@@ -596,6 +596,15 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		}
 		r.state.Scans[key] = scan
 	}
+	// An empty count map is omitted from the manifest (omitempty), so a scan that
+	// was loaded from it or copied by cloneManifest can have nil maps, which
+	// appendCount would silently skip.
+	if scan.Assessments == nil {
+		scan.Assessments = make(map[string]int64)
+	}
+	if scan.Messages == nil {
+		scan.Messages = make(map[string]int64)
+	}
 	if scan.FirstReceivedAt == nil || receivedAt.Before(*scan.FirstReceivedAt) {
 		scan.FirstReceivedAt = timePointer(receivedAt)
 	}
