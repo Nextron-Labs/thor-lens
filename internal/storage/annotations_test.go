@@ -3,7 +3,9 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -699,6 +701,128 @@ func TestLegacyCategoryBackfillRunsOnlyWhenUpgrading(t *testing.T) {
 				t.Fatalf("legacy agent comment category after reopen = %s", got)
 			}
 		})
+	}
+}
+
+func TestSQLiteDSNKeepsPlainPathsUnlessTheyContainQuestionMark(t *testing.T) {
+	const params = "_journal_mode=WAL&_busy_timeout=5000"
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"plain path", "/cases/a b/annotations.sqlite", "/cases/a b/annotations.sqlite?" + params},
+		{"windows path", `C:\Cases\50%off #1\annotations.sqlite`, `C:\Cases\50%off #1\annotations.sqlite?` + params},
+		{"question mark", "/cases/what?/annotations.sqlite", "file:/cases/what%3F/annotations.sqlite?" + params},
+		{"question mark and other URI characters", "/cases/q?a=b #1/annotations.sqlite", "file:/cases/q%3Fa=b%20%231/annotations.sqlite?" + params},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sqliteDSN(test.path, params); got != test.want {
+				t.Fatalf("sqliteDSN(%q) = %q, want %q", test.path, got, test.want)
+			}
+		})
+	}
+}
+
+// go-sqlite3 splits its DSN at the first '?', so a '?' inside the case folder
+// path used to open a different file next to the case folder.
+func TestAnnotationsStoreOpensCaseFolderWithQuestionMark(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("'?' is not a valid character in Windows file names")
+	}
+	// Each name also carries a character that is special in URIs, because paths
+	// containing '?' are opened as escaped file: URIs.
+	for _, name := range []string{"what?", "?lead", "a??b", "q?a=b", "a#b?c", "50%off?", "x&y=z?", "sp ace?", "quo'te?", "ünï?"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			caseDir := filepath.Join(root, name)
+			if err := os.MkdirAll(caseDir, 0o755); err != nil {
+				t.Fatalf("create case folder: %v", err)
+			}
+			store, err := NewAnnotationsStore(caseDir)
+			if err != nil {
+				t.Fatalf("NewAnnotationsStore() error = %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			if err := store.AddComment("event-1", "note"); err != nil {
+				t.Fatalf("AddComment() error = %v", err)
+			}
+
+			if _, err := os.Stat(filepath.Join(caseDir, "annotations.sqlite")); err != nil {
+				t.Fatalf("annotations.sqlite was not created inside the case folder: %v", err)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatalf("read cases root: %v", err)
+			}
+			if len(entries) != 1 || entries[0].Name() != name {
+				names := make([]string, len(entries))
+				for i, entry := range entries {
+					names[i] = entry.Name()
+				}
+				t.Fatalf("entries next to the case folder = %q, want only %q", names, name)
+			}
+
+			var journalMode string
+			if err := store.db.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil || journalMode != "wal" {
+				t.Fatalf("journal_mode = %q, err = %v; connection parameters were not applied", journalMode, err)
+			}
+			var foreignKeys int
+			if err := store.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+				t.Fatalf("foreign_keys = %d, err = %v; connection parameters were not applied", foreignKeys, err)
+			}
+		})
+	}
+}
+
+func TestAnnotationsStoresForQuestionMarkCaseFoldersDoNotShareState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("'?' is not a valid character in Windows file names")
+	}
+	root := t.TempDir()
+	open := func(name string) *AnnotationsStore {
+		t.Helper()
+		caseDir := filepath.Join(root, name)
+		if err := os.MkdirAll(caseDir, 0o755); err != nil {
+			t.Fatalf("create case folder: %v", err)
+		}
+		store, err := NewAnnotationsStore(caseDir)
+		if err != nil {
+			t.Fatalf("NewAnnotationsStore(%s) error = %v", name, err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+	commentsOf := func(store *AnnotationsStore) []string {
+		t.Helper()
+		comments, err := store.GetComments("event-1")
+		if err != nil {
+			t.Fatalf("GetComments() error = %v", err)
+		}
+		texts := make([]string, len(comments))
+		for i, comment := range comments {
+			texts[i] = comment.Comment
+		}
+		return texts
+	}
+
+	first := open("q?a")
+	if err := first.AddComment("event-1", "first case note"); err != nil {
+		t.Fatalf("AddComment(first) error = %v", err)
+	}
+	second := open("q?b")
+	if got := commentsOf(second); len(got) != 0 {
+		t.Fatalf("second case sees the first case's comments: %q", got)
+	}
+	if err := second.AddComment("event-1", "second case note"); err != nil {
+		t.Fatalf("AddComment(second) error = %v", err)
+	}
+	if got := commentsOf(first); len(got) != 1 || got[0] != "first case note" {
+		t.Fatalf("first case comments = %q, want only its own note", got)
+	}
+	if got := commentsOf(second); len(got) != 1 || got[0] != "second case note" {
+		t.Fatalf("second case comments = %q, want only its own note", got)
 	}
 }
 

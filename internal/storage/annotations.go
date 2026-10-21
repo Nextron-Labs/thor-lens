@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -142,6 +143,19 @@ type AnnotationsStore struct {
 	db *sql.DB
 }
 
+// sqliteDSN returns the go-sqlite3 DSN that opens the database file dbPath with
+// the given connection parameters. go-sqlite3 splits the DSN at the first '?',
+// so a '?' inside the path (a case folder named "q?a") would cut the file name
+// short and open a different, shared file. Only such paths are passed as a
+// file: URI with an escaped path; every other path keeps the plain form.
+// internal/agents/status/store.go carries an identical copy.
+func sqliteDSN(dbPath, params string) string {
+	if !strings.Contains(dbPath, "?") {
+		return dbPath + "?" + params
+	}
+	return "file:" + (&url.URL{Path: filepath.ToSlash(dbPath)}).EscapedPath() + "?" + params
+}
+
 // NewAnnotationsStore opens or creates the annotations SQLite database
 func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 	dbPath := filepath.Join(caseDir, "annotations.sqlite")
@@ -149,7 +163,7 @@ func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 	// decision, mirror tag, and audit comment. IMMEDIATE transactions acquire
 	// the write reservation up front, preventing WAL read snapshots from later
 	// failing to upgrade with SQLITE_BUSY_SNAPSHOT under concurrent writers.
-	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_txlock=immediate")
+	db, err := sql.Open("sqlite3", sqliteDSN(dbPath, "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_txlock=immediate"))
 	if err != nil {
 		return nil, err
 	}
