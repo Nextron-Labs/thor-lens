@@ -84,40 +84,12 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 		return nil, err
 	}
 
-	progress.report(Progress{
-		Phase:                         ProgressPhasePublishing,
-		FileCount:                     len(cfg.LogPaths),
-		ProcessedBytes:                result.InputBytes,
-		InputLines:                    result.InputLines,
-		TimelineRows:                  result.TimelineRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		Diagnostics:                   result.Diagnostics,
-	}, true)
+	progress.report(result.progress(ProgressPhasePublishing, len(cfg.LogPaths)), true)
 	if err := publishStagedCase(stageDir, caseDir, caseExists); err != nil {
 		return nil, err
 	}
 	published = true
-	progress.report(Progress{
-		Phase:                         ProgressPhaseCompleted,
-		FileCount:                     len(cfg.LogPaths),
-		ProcessedBytes:                result.InputBytes,
-		InputLines:                    result.InputLines,
-		TimelineRows:                  result.TimelineRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		Diagnostics:                   result.Diagnostics,
-	}, true)
+	progress.report(result.progress(ProgressPhaseCompleted, len(cfg.LogPaths)), true)
 	return result, nil
 }
 

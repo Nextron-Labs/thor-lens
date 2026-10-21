@@ -67,21 +67,25 @@ func TestCollectLogPathsDedupesCompressedPairs(t *testing.T) {
 
 func TestPrintImportSummaryExplainsWarningsAndPreservation(t *testing.T) {
 	result := &importer.Result{
-		InputLines:       3,
-		NormalizedLines:  2,
-		FallbackLines:    1,
-		TimelineRows:     3,
-		UntimedRows:      2,
-		Diagnostics:      2,
+		Counters: importer.Counters{
+			InputLines:      3,
+			NormalizedLines: 2,
+			FallbackLines:   1,
+			TimelineRows:    3,
+			UntimedRows:     2,
+			Diagnostics:     2,
+		},
 		ParseErrorReport: "import_diagnostics.jsonl",
 		FileResults: []importer.FileResult{{
-			Path:             "/evidence/audit.jsonl",
-			Format:           importer.FormatAuditTrail,
-			InputLines:       3,
-			FallbackLines:    1,
-			TimelineRows:     3,
-			UntimedRows:      2,
-			Diagnostics:      2,
+			Path:   "/evidence/audit.jsonl",
+			Format: importer.FormatAuditTrail,
+			Counters: importer.Counters{
+				InputLines:    3,
+				FallbackLines: 1,
+				TimelineRows:  3,
+				UntimedRows:   2,
+				Diagnostics:   2,
+			},
 			ParseErrorReport: "import_diagnostics.jsonl",
 		}},
 	}
@@ -123,12 +127,12 @@ func TestPrintImportSummaryExplainsWarningsAndPreservation(t *testing.T) {
 }
 
 func TestCalculateImportOutcomeCountsDoesNotDoubleCountDiagnostics(t *testing.T) {
-	counts := calculateImportOutcomeCounts(&importer.Result{
+	counts := calculateImportOutcomeCounts(&importer.Result{Counters: importer.Counters{
 		InputLines:      3,
 		NormalizedLines: 2,
 		FallbackLines:   1,
 		Diagnostics:     2,
-	})
+	}})
 
 	want := importOutcomeCounts{
 		ImportedNormally:     1,
@@ -164,7 +168,7 @@ func TestPrintImportSummaryUsesSuccessHeadingForCleanImport(t *testing.T) {
 		[]string{"clean.jsonl"},
 		"UTC",
 		time.Second,
-		&importer.Result{InputLines: 4, NormalizedLines: 4, TimelineRows: 5},
+		&importer.Result{Counters: importer.Counters{InputLines: 4, NormalizedLines: 4, TimelineRows: 5}},
 	)
 
 	if !strings.Contains(output.String(), "IMPORT COMPLETED SUCCESSFULLY") {
