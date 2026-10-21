@@ -66,6 +66,15 @@ export function extractParentPath(path: string): string {
   return result;
 }
 
+// Text entry and modal content keep every key.
+const TEXT_ENTRY_OR_MODAL_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], .mantine-Modal-root';
+
+// A focused widget owns Enter, Escape and the arrow keys: they activate,
+// dismiss or resize it, so the shortcuts below must not act on them.
+const WIDGET_SELECTOR =
+  'button, a[href], summary, [role="tab"], [role="menuitem"], [role="slider"], [role="separator"]';
+
 export function useKeyboard(
   handlers: KeyboardHandlers,
   enabled: boolean = true
@@ -80,9 +89,18 @@ export function useKeyboard(
         return;
       }
 
-      // Don't handle if we're in an input
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+      // A widget (menu, tabs, resize separator) already handled this key, or
+      // an input method is composing text.
+      if (e.defaultPrevented || e.isComposing) {
+        return;
+      }
+
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest(TEXT_ENTRY_OR_MODAL_SELECTOR)) {
+        return;
+      }
+      const widgetKey = e.key === 'Enter' || e.key === 'Escape' || e.key.startsWith('Arrow');
+      if (widgetKey && target?.closest(WIDGET_SELECTOR)) {
         return;
       }
 
