@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
 // eventFilterEndpoints are the read endpoints that share the event filter.
@@ -304,26 +306,23 @@ func TestEventRowsCarryAnnotationSummaryAndScanState(t *testing.T) {
 }
 
 // Closing the annotation store makes every annotation lookup fail, which is how
-// the failure messages of the filter pipeline are reached.
+// the failure messages of the filter pipeline are reached. All endpoints share
+// one pipeline, so they share the messages.
 func TestEventFilterEndpointsReportAnnotationStoreFailures(t *testing.T) {
 	handler, _ := newParityHandler(t)
 	if err := handler.annotations.Close(); err != nil {
 		t.Fatalf("close annotations: %v", err)
 	}
-	for _, test := range []struct{ name, query, list, histogram string }{
-		{"tags", "tags=alpha", "Failed to apply tag filter", "failed to apply tag filter"},
-		{"bookmarks", "bookmarked=true", "Failed to apply bookmark filter", "failed to apply annotation filter"},
-		{"any tag", "tagged=true", "Failed to apply tagged filter", "failed to apply annotation filter"},
-		{"comments", "commented_by=agent", "Failed to apply commented filter", "failed to apply annotation filter"},
-		{"exclusion filters", "min_score=1", "Failed to apply exclusion filters", "failed to apply exclusion filters"},
+	for _, test := range []struct{ name, query, message string }{
+		{"tags", "tags=alpha", "Failed to apply tag filter"},
+		{"bookmarks", "bookmarked=true", "Failed to apply bookmark filter"},
+		{"any tag", "tagged=true", "Failed to apply tagged filter"},
+		{"comments", "commented_by=agent", "Failed to apply commented filter"},
+		{"exclusion filters", "min_score=1", "Failed to apply exclusion filters"},
 	} {
-		for index, endpoint := range eventFilterEndpoints(handler) {
-			want := test.histogram
-			if index == 0 {
-				want = test.list
-			}
+		for _, endpoint := range eventFilterEndpoints(handler) {
 			t.Run(endpoint.name+"/"+test.name, func(t *testing.T) {
-				requireAPIError(t, endpoint.serve, endpoint.path+"?"+test.query, http.StatusInternalServerError, want)
+				requireAPIError(t, endpoint.serve, endpoint.path+"?"+test.query, http.StatusInternalServerError, test.message)
 			})
 		}
 	}
@@ -355,6 +354,77 @@ func webClientEventsQuery() url.Values {
 		"min_score":         {"90"},
 		"hostnames":         {"host-b,host-c"},
 		"scan_states":       {"receiving"},
+	}
+}
+
+// The parsers see the web client's query exactly as the handlers do: every
+// parameter lands in its filter field, and include_untimed is left to the two
+// handlers that read it.
+func TestParseEventFilterMapsTheWebClientQuery(t *testing.T) {
+	handler, ids := newParityHandler(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/events?"+webClientEventsQuery().Encode(), nil)
+	got, empty, apiErr := handler.parseEventFilter(request)
+	if apiErr != nil || empty {
+		t.Fatalf("parseEventFilter() empty = %t, error = %v", empty, apiErr)
+	}
+	scan := got.Scan
+	got.Scan = nil
+	detectionBearing := true
+	want := storage.EventsFilter{
+		From:             "2026-01-08T00:00:00.000Z",
+		To:               "2026-01-08T23:59:59.999Z",
+		MinDate:          "2026-01-01T00:00:00.000Z",
+		ObjectTypes:      []string{"process", "service"},
+		ObjectTypeMode:   "include",
+		TimeKinds:        []string{"CREATED"},
+		TimeKindMode:     "include",
+		TimeBases:        []string{"occurrence"},
+		TimeBasisMode:    "include",
+		RecordKinds:      []string{"assessment"},
+		RecordKindMode:   "include",
+		Search:           "dropper",
+		Hostnames:        []string{"host-b", "host-c"},
+		MinScore:         90,
+		DetectionBearing: &detectionBearing,
+		EventIDs:         []string{ids[5]},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("filter = %#v\nwant     %#v", got, want)
+	}
+	if scan == nil || !scan.Active || scan.Exclude || scan.IncludeUnknown ||
+		!reflect.DeepEqual(scan.Included, []storage.ScanIdentity{{Hostname: "host-b", ScanID: "scan-b"}}) {
+		t.Errorf("scan filter = %#v, want an include of host-b/scan-b", scan)
+	}
+}
+
+func TestParseEventPageMapsTheWebClientQuery(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		query url.Values
+		want  eventPage
+	}{
+		{"defaults", url.Values{}, eventPage{limit: 100, sortBy: "timestamp"}},
+		{"every field", url.Values{
+			"selected_event_id": {"0000000000000006"},
+			"selected_event_ts": {"2026-01-08T13:00:00.000Z"},
+			"sort_by":           {"score"},
+			"sort_direction":    {"desc"},
+			"limit":             {"50"},
+			"offset":            {"100"},
+		}, eventPage{
+			limit: 50, offset: 100, sortBy: "score", sortDescending: true,
+			selectedEventID: "0000000000000006", selectedEventTS: "2026-01-08T13:00:00.000Z",
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, apiErr := parseEventPage(httptest.NewRequest(http.MethodGet, "/api/events?"+test.query.Encode(), nil))
+			if apiErr != nil {
+				t.Fatalf("parseEventPage() error = %v", apiErr)
+			}
+			if got != test.want {
+				t.Errorf("page = %#v, want %#v", got, test.want)
+			}
+		})
 	}
 }
 

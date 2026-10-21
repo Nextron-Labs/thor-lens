@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -80,6 +81,26 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+// apiError is a failed request as the client sees it: a status and the message
+// written into the error body. Request parsing returns it instead of writing
+// the response itself, so the caller decides when to stop.
+type apiError struct {
+	status int
+	msg    string
+}
+
+func badRequest(msg string) *apiError {
+	return &apiError{status: http.StatusBadRequest, msg: msg}
+}
+
+func internalError(msg string) *apiError {
+	return &apiError{status: http.StatusInternalServerError, msg: msg}
+}
+
+func (e *apiError) write(w http.ResponseWriter) {
+	writeError(w, e.status, e.msg)
 }
 
 // HandleMeta returns case metadata
@@ -171,9 +192,9 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	filter, empty, status, err := h.histogramEventsFilter(r)
-	if err != nil {
-		writeError(w, status, err.Error())
+	filter, empty, apiErr := h.parseEventFilter(r)
+	if apiErr != nil {
+		apiErr.write(w)
 		return
 	}
 	if empty {
@@ -199,166 +220,6 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 	writeJSON(w, result)
 }
 
-// histogramEventsFilter resolves the non-temporal filters used by the event
-// list into one storage filter. Annotation filters are converted to event IDs
-// here so DuckDB can apply the exact same scope to every histogram variant.
-func (h *APIHandler) histogramEventsFilter(r *http.Request) (storage.EventsFilter, bool, int, error) {
-	queryValues := r.URL.Query()
-	filter := storage.EventsFilter{
-		From:           queryValues.Get("from"),
-		To:             queryValues.Get("to"),
-		MinDate:        queryValues.Get("min_date"),
-		MaxDate:        queryValues.Get("max_date"),
-		ObjectType:     queryValues.Get("object_type"),
-		ObjectTypes:    splitTrimmed(queryValues.Get("object_types"), ","),
-		ObjectTypeMode: queryValues.Get("object_type_mode"),
-		TimeKinds:      splitTrimmed(queryValues.Get("time_kinds"), ","),
-		TimeKindMode:   queryValues.Get("time_kind_mode"),
-		TimeBases:      splitQueryList(r, "time_bases", "time_basis"),
-		TimeBasisMode:  queryValues.Get("time_basis_mode"),
-		RecordKinds:    splitQueryList(r, "record_kinds", "record_kind"),
-		RecordKindMode: queryValues.Get("record_kind_mode"),
-		Search:         queryValues.Get("q"),
-		Hostname:       queryValues.Get("hostname"),
-		Hostnames:      splitTrimmed(queryValues.Get("hostnames"), ","),
-	}
-	if filter.ObjectType != "" && len(filter.ObjectTypes) > 0 {
-		return filter, false, http.StatusBadRequest, errors.New("object_type and object_types cannot be combined")
-	}
-	if filter.Hostname != "" && len(filter.Hostnames) > 0 {
-		return filter, false, http.StatusBadRequest, errors.New("hostname and hostnames cannot be combined")
-	}
-	if err := validateRangeQuery("from", filter.From, "to", filter.To); err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	if err := validateRangeQuery("min_date", filter.MinDate, "max_date", filter.MaxDate); err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	for _, mode := range []struct {
-		value *string
-		name  string
-	}{
-		{&filter.ObjectTypeMode, "object_type_mode"},
-		{&filter.TimeKindMode, "time_kind_mode"},
-		{&filter.TimeBasisMode, "time_basis_mode"},
-		{&filter.RecordKindMode, "record_kind_mode"},
-	} {
-		if *mode.value == "" {
-			*mode.value = "include"
-		}
-		if err := validateEnum(*mode.value, mode.name, "include", "exclude"); err != nil {
-			return filter, false, http.StatusBadRequest, err
-		}
-	}
-
-	minScore, err := parseScoreQuery(r, "min_score", 0)
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	filter.MinScore = minScore
-	if queryValues.Has("max_score") {
-		maxScore, err := parseScoreQuery(r, "max_score", 0)
-		if err != nil {
-			return filter, false, http.StatusBadRequest, err
-		}
-		filter.MaxScore = &maxScore
-	}
-	detectionBearing, err := parseAliasedOptionalBoolQuery(r, "detection_bearing", "has_reasons")
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	filter.DetectionBearing = detectionBearing
-
-	tags := splitTrimmed(queryValues.Get("tags"), ",")
-	tagLogic := queryValues.Get("tag_logic")
-	if tagLogic == "" {
-		tagLogic = "or"
-	}
-	if err := validateEnum(tagLogic, "tag_logic", "and", "or"); err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	bookmarkedOnly, err := parseBoolQuery(r, "bookmarked")
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	taggedOnly, err := parseBoolQuery(r, "tagged")
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	commentedOnly, err := parseBoolQuery(r, "commented")
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	bookmarkedBy, err := parseAnnotationCategoriesQuery(r, "bookmarked_by")
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	taggedBy, err := parseAnnotationCategoriesQuery(r, "tagged_by")
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	commentedBy, err := parseAnnotationCategoriesQuery(r, "commented_by")
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-
-	var eventIDs []string
-	hasEventIDFilter := false
-	mergeIDs := func(ids []string) {
-		if hasEventIDFilter {
-			eventIDs = intersectSlices(eventIDs, ids)
-		} else {
-			eventIDs = ids
-			hasEventIDFilter = true
-		}
-	}
-	if len(tags) > 0 {
-		ids, err := h.annotations.GetEventIDsByTags(tags, tagLogic)
-		if err != nil {
-			return filter, false, http.StatusInternalServerError, errors.New("failed to apply tag filter")
-		}
-		mergeIDs(ids)
-	}
-	for _, annotationFilter := range []struct {
-		active     bool
-		categories []string
-		all        func() ([]string, error)
-		byCategory func([]string) ([]string, error)
-	}{
-		{bookmarkedOnly, bookmarkedBy, h.annotations.GetBookmarkedEventIDs, h.annotations.GetBookmarkedEventIDsByCategories},
-		{taggedOnly && len(tags) == 0, taggedBy, h.annotations.GetTaggedEventIDs, h.annotations.GetTaggedEventIDsByCategories},
-		{commentedOnly, commentedBy, h.annotations.GetCommentedEventIDs, h.annotations.GetCommentedEventIDsByCategories},
-	} {
-		if !annotationFilter.active && len(annotationFilter.categories) == 0 {
-			continue
-		}
-		var ids []string
-		var err error
-		if len(annotationFilter.categories) > 0 {
-			ids, err = annotationFilter.byCategory(annotationFilter.categories)
-		} else {
-			ids, err = annotationFilter.all()
-		}
-		if err != nil {
-			return filter, false, http.StatusInternalServerError, errors.New("failed to apply annotation filter")
-		}
-		mergeIDs(ids)
-	}
-	if hasEventIDFilter && len(eventIDs) == 0 {
-		return filter, true, http.StatusOK, nil
-	}
-	filter.EventIDs = eventIDs
-	filter.ExclusionPatterns, err = h.annotations.GetExclusionPatterns()
-	if err != nil {
-		return filter, false, http.StatusInternalServerError, errors.New("failed to apply exclusion filters")
-	}
-	filter.Scan, err = h.resolveScanFilter(r)
-	if err != nil {
-		return filter, false, http.StatusBadRequest, err
-	}
-	return filter, false, http.StatusOK, nil
-}
-
 // HandleBuckets returns time-bucketed event counts
 func (h *APIHandler) HandleBuckets(w http.ResponseWriter, r *http.Request) {
 	bucket, err := parseBucketQuery(r)
@@ -366,9 +227,9 @@ func (h *APIHandler) HandleBuckets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	filter, empty, status, err := h.histogramEventsFilter(r)
-	if err != nil {
-		writeError(w, status, err.Error())
+	filter, empty, apiErr := h.parseEventFilter(r)
+	if apiErr != nil {
+		apiErr.write(w)
 		return
 	}
 	if empty {
@@ -395,9 +256,9 @@ func (h *APIHandler) HandleBucketsByType(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	filter, empty, status, err := h.histogramEventsFilter(r)
-	if err != nil {
-		writeError(w, status, err.Error())
+	filter, empty, apiErr := h.parseEventFilter(r)
+	if apiErr != nil {
+		apiErr.write(w)
 		return
 	}
 	if empty {
@@ -424,9 +285,9 @@ func (h *APIHandler) HandleBucketsByScore(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	filter, empty, status, err := h.histogramEventsFilter(r)
-	if err != nil {
-		writeError(w, status, err.Error())
+	filter, empty, apiErr := h.parseEventFilter(r)
+	if apiErr != nil {
+		apiErr.write(w)
 		return
 	}
 	if empty {
@@ -448,377 +309,42 @@ func (h *APIHandler) HandleBucketsByScore(w http.ResponseWriter, r *http.Request
 
 // HandleEvents returns paged events
 func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
-	from := r.URL.Query().Get("from")
-	to := r.URL.Query().Get("to")
-	selectedEventID := r.URL.Query().Get("selected_event_id")
-	selectedEventTs := r.URL.Query().Get("selected_event_ts")
-	objectType := r.URL.Query().Get("object_type")
-	objectTypesStr := r.URL.Query().Get("object_types")
-	objectTypeMode := r.URL.Query().Get("object_type_mode")
-	query := r.URL.Query().Get("q")
-	minDate := r.URL.Query().Get("min_date")
-	maxDate := r.URL.Query().Get("max_date")
-	timeKindsStr := r.URL.Query().Get("time_kinds")
-	timeKindMode := r.URL.Query().Get("time_kind_mode")
-	timeBases := splitQueryList(r, "time_bases", "time_basis")
-	timeBasisMode := r.URL.Query().Get("time_basis_mode")
-	recordKinds := splitQueryList(r, "record_kinds", "record_kind")
-	recordKindMode := r.URL.Query().Get("record_kind_mode")
-	tagsStr := r.URL.Query().Get("tags")
-	tagLogic := r.URL.Query().Get("tag_logic")
-	hostname := r.URL.Query().Get("hostname")
-	hostnamesStr := r.URL.Query().Get("hostnames")
-	sortBy := r.URL.Query().Get("sort_by")
-	sortDirection := r.URL.Query().Get("sort_direction")
 	includeUntimed, err := parseBoolQuery(r, "include_untimed")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	detectionBearing, err := parseAliasedOptionalBoolQuery(r, "detection_bearing", "has_reasons")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	page, apiErr := parseEventPage(r)
+	if apiErr != nil {
+		apiErr.write(w)
 		return
 	}
+	filter, empty, apiErr := h.parseEventFilter(r)
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	if empty {
+		writeEventsResponse(w, &storage.EventsResult{Events: []storage.EventRow{}}, page.selectedEventID, false)
+		return
+	}
+	filter.IncludeUntimed = includeUntimed
+	filter.SortBy = page.sortBy
+	filter.SortDescending = page.sortDescending
+	filter.Limit = page.limit
+	filter.Offset = page.offset
 
-	if objectType != "" && objectTypesStr != "" {
-		writeError(w, http.StatusBadRequest, "object_type and object_types cannot be combined")
-		return
-	}
-	if hostname != "" && hostnamesStr != "" {
-		writeError(w, http.StatusBadRequest, "hostname and hostnames cannot be combined")
-		return
-	}
-	if selectedEventID != "" && !apiEventIDPattern.MatchString(selectedEventID) {
-		writeError(w, http.StatusBadRequest, "invalid selected event ID")
-		return
-	}
-	if selectedEventTs != "" {
-		if selectedEventID == "" {
-			writeError(w, http.StatusBadRequest, "selected_event_ts requires selected_event_id")
+	selectedEventMatches, err := h.anchorSelectedEvent(r.Context(), &filter, page)
+	if err != nil {
+		if r.Context().Err() != nil {
 			return
 		}
-		if _, err := validateTimestampQuery("selected_event_ts", selectedEventTs); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if err := validateRangeQuery("from", from, "to", to); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := validateRangeQuery("min_date", minDate, "max_date", maxDate); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if sortBy == "" {
-		sortBy = "timestamp"
-	}
-	if err := validateEnum(sortBy, "sort_by", "timestamp", "score", "observation"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if sortDirection == "" {
-		sortDirection = "asc"
-	}
-	if err := validateEnum(sortDirection, "sort_direction", "asc", "desc"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		log.Error().Err(err).Msg("Selected event filter check failed")
+		writeError(w, http.StatusInternalServerError, "Selected event filter check failed")
 		return
 	}
 
-	var timeKinds []string
-	if timeKindsStr != "" {
-		for _, tk := range splitTrimmed(timeKindsStr, ",") {
-			if tk != "" {
-				timeKinds = append(timeKinds, tk)
-			}
-		}
-	}
-
-	if timeKindMode == "" {
-		timeKindMode = "include"
-	}
-	if err := validateEnum(timeKindMode, "time_kind_mode", "include", "exclude"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if timeBasisMode == "" {
-		timeBasisMode = "include"
-	}
-	if err := validateEnum(timeBasisMode, "time_basis_mode", "include", "exclude"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if recordKindMode == "" {
-		recordKindMode = "include"
-	}
-	if err := validateEnum(recordKindMode, "record_kind_mode", "include", "exclude"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	var objectTypes []string
-	if objectTypesStr != "" {
-		for _, ot := range splitTrimmed(objectTypesStr, ",") {
-			if ot != "" {
-				objectTypes = append(objectTypes, ot)
-			}
-		}
-	}
-	var hostnames []string
-	if hostnamesStr != "" {
-		for _, h := range splitTrimmed(hostnamesStr, ",") {
-			if h != "" {
-				hostnames = append(hostnames, h)
-			}
-		}
-	}
-
-	if objectTypeMode == "" {
-		objectTypeMode = "include"
-	}
-	if err := validateEnum(objectTypeMode, "object_type_mode", "include", "exclude"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Parse tags filter
-	var tags []string
-	if tagsStr != "" {
-		for _, tag := range splitTrimmed(tagsStr, ",") {
-			if tag != "" {
-				tags = append(tags, tag)
-			}
-		}
-	}
-	if tagLogic == "" {
-		tagLogic = "or"
-	}
-	if err := validateEnum(tagLogic, "tag_logic", "and", "or"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	limit, err := parseIntQuery(r, "limit", 100, 1, 2000)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	offset, err := parseIntQuery(r, "offset", 0, 0, 10_000_000)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	minScore, err := parseScoreQuery(r, "min_score", 0)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	var maxScore *float64
-	if r.URL.Query().Has("max_score") {
-		value, err := parseScoreQuery(r, "max_score", 0)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		maxScore = &value
-	}
-	bookmarkedOnly, err := parseBoolQuery(r, "bookmarked")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	taggedOnly, err := parseBoolQuery(r, "tagged")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	commentedOnly, err := parseBoolQuery(r, "commented")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	bookmarkedBy, err := parseAnnotationCategoriesQuery(r, "bookmarked_by")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	taggedBy, err := parseAnnotationCategoriesQuery(r, "tagged_by")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	commentedBy, err := parseAnnotationCategoriesQuery(r, "commented_by")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Build list of event IDs to filter by (from tags/bookmarks)
-	var eventIDFilter []string
-	needsEventIDFilter := false
-
-	// Filter by tags
-	if len(tags) > 0 {
-		taggedIDs, err := h.annotations.GetEventIDsByTags(tags, tagLogic)
-		if err != nil {
-			log.Error().Err(err).Msg("Failed to get event IDs by tags")
-			writeError(w, http.StatusInternalServerError, "Failed to apply tag filter")
-			return
-		}
-		eventIDFilter = taggedIDs
-		needsEventIDFilter = true
-	}
-
-	// Filter by bookmarked
-	if bookmarkedOnly || len(bookmarkedBy) > 0 {
-		var bookmarkedIDs []string
-		if len(bookmarkedBy) > 0 {
-			bookmarkedIDs, err = h.annotations.GetBookmarkedEventIDsByCategories(bookmarkedBy)
-		} else {
-			bookmarkedIDs, err = h.annotations.GetBookmarkedEventIDs()
-		}
-		if err != nil {
-			log.Error().Err(err).Msg("Failed to get bookmarked event IDs")
-			writeError(w, http.StatusInternalServerError, "Failed to apply bookmark filter")
-			return
-		}
-		if needsEventIDFilter {
-			eventIDFilter = intersectSlices(eventIDFilter, bookmarkedIDs)
-		} else {
-			eventIDFilter = bookmarkedIDs
-			needsEventIDFilter = true
-		}
-	}
-
-	// Filter by tagged (any tag)
-	if (taggedOnly && len(tags) == 0) || len(taggedBy) > 0 {
-		var taggedIDs []string
-		if len(taggedBy) > 0 {
-			taggedIDs, err = h.annotations.GetTaggedEventIDsByCategories(taggedBy)
-		} else {
-			taggedIDs, err = h.annotations.GetTaggedEventIDs()
-		}
-		if err != nil {
-			log.Error().Err(err).Msg("Failed to get tagged event IDs")
-			writeError(w, http.StatusInternalServerError, "Failed to apply tagged filter")
-			return
-		}
-		if needsEventIDFilter {
-			eventIDFilter = intersectSlices(eventIDFilter, taggedIDs)
-		} else {
-			eventIDFilter = taggedIDs
-			needsEventIDFilter = true
-		}
-	}
-
-	// Filter by commented
-	if commentedOnly || len(commentedBy) > 0 {
-		var commentedIDs []string
-		if len(commentedBy) > 0 {
-			commentedIDs, err = h.annotations.GetCommentedEventIDsByCategories(commentedBy)
-		} else {
-			commentedIDs, err = h.annotations.GetCommentedEventIDs()
-		}
-		if err != nil {
-			log.Error().Err(err).Msg("Failed to get commented event IDs")
-			writeError(w, http.StatusInternalServerError, "Failed to apply commented filter")
-			return
-		}
-		if needsEventIDFilter {
-			eventIDFilter = intersectSlices(eventIDFilter, commentedIDs)
-		} else {
-			eventIDFilter = commentedIDs
-			needsEventIDFilter = true
-		}
-	}
-
-	// If we need to filter by event IDs but have none, return empty result
-	if needsEventIDFilter && len(eventIDFilter) == 0 {
-		result := &storage.EventsResult{
-			Events:            []storage.EventRow{},
-			HiddenByTimeRange: 0,
-		}
-		writeEventsResponse(w, result, selectedEventID, false)
-		return
-	}
-
-	// Get exclusion patterns from annotations
-	exclusionPatterns, err := h.annotations.GetExclusionPatterns()
-	if err != nil {
-		log.Error().Err(err).Msg("Failed to get exclusion patterns")
-		writeError(w, http.StatusInternalServerError, "Failed to apply exclusion filters")
-		return
-	}
-
-	eventsFilter := storage.EventsFilter{
-		From:              from,
-		To:                to,
-		MinDate:           minDate,
-		MaxDate:           maxDate,
-		IncludeUntimed:    includeUntimed,
-		ObjectType:        objectType,
-		ObjectTypes:       objectTypes,
-		ObjectTypeMode:    objectTypeMode,
-		TimeKinds:         timeKinds,
-		TimeKindMode:      timeKindMode,
-		TimeBases:         timeBases,
-		TimeBasisMode:     timeBasisMode,
-		RecordKinds:       recordKinds,
-		RecordKindMode:    recordKindMode,
-		Search:            query,
-		EventIDs:          eventIDFilter,
-		MinScore:          minScore,
-		MaxScore:          maxScore,
-		DetectionBearing:  detectionBearing,
-		ExclusionPatterns: exclusionPatterns,
-		Hostname:          hostname,
-		Hostnames:         hostnames,
-		SortBy:            sortBy,
-		SortDescending:    sortDirection == "desc",
-		Limit:             limit,
-		Offset:            offset,
-	}
-	eventsFilter.Scan, err = h.resolveScanFilter(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	selectedEventMatches := false
-	if selectedEventID != "" {
-		selectedFilter := eventsFilter
-		selectedFilter.EventIDs = []string{selectedEventID}
-		if needsEventIDFilter {
-			selectedFilter.EventIDs = intersectSlices(eventIDFilter, selectedFilter.EventIDs)
-		}
-		selectedFilter.Limit = 1
-		selectedFilter.Offset = 0
-		selectedFilter.PartitionMonth = selectedEventTs
-
-		if len(selectedFilter.EventIDs) > 0 {
-			selectedResult, err := h.query.GetEventsContext(r.Context(), selectedFilter)
-			if err != nil {
-				if r.Context().Err() != nil {
-					return
-				}
-				log.Error().Err(err).Msg("Selected event filter check failed")
-				writeError(w, http.StatusInternalServerError, "Selected event filter check failed")
-				return
-			}
-			if len(selectedResult.Events) == 1 {
-				selectedEventMatches = true
-				selectedEvent := selectedResult.Events[0]
-				eventsFilter.AnchorEventID = selectedEvent.EventID
-				eventsFilter.AnchorTimestamp = selectedEvent.Ts
-				eventsFilter.AnchorUntimed =
-					selectedEvent.TimeKind == timeline.UntimedTimeKind ||
-						selectedEvent.TsPrecision == timeline.UntimedTsPrecision
-			}
-		}
-	}
-
-	result, err := h.query.GetEventsContext(r.Context(), eventsFilter)
+	result, err := h.query.GetEventsContext(r.Context(), filter)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -827,32 +353,57 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Event search failed")
 		return
 	}
-
-	eventIDs := make([]string, len(result.Events))
-	for i := range result.Events {
-		eventIDs[i] = result.Events[i].EventID
-	}
-	annotationsByEvent, err := h.annotations.GetEventAnnotationsBatch(eventIDs)
-	if err != nil {
+	if err := h.decorateEvents(r.Context(), result.Events); err != nil {
 		log.Error().Err(err).Msg("Failed to load event annotations")
 		writeError(w, http.StatusInternalServerError, "Failed to load event annotations")
 		return
 	}
-	for i := range result.Events {
-		annotations := annotationsByEvent[result.Events[i].EventID]
-		// Convert []Tag to []string for backward compatibility
-		tagNames := make([]string, len(annotations.Tags))
-		for j, tag := range annotations.Tags {
-			tagNames[j] = tag.Name
-		}
-		result.Events[i].Tags = tagNames
-		result.Events[i].Bookmarked = annotations.Bookmarked
-		result.Events[i].BookmarkCategories = annotations.BookmarkCategories
-		result.Events[i].CommentCount = annotations.CommentCount
-	}
-	h.enrichScanEvents(r.Context(), result.Events)
 
-	writeEventsResponse(w, result, selectedEventID, selectedEventMatches)
+	writeEventsResponse(w, result, page.selectedEventID, selectedEventMatches)
+}
+
+// anchorSelectedEvent reports whether the selected event passes the active
+// filters and, when it does, anchors the result page on it.
+func (h *APIHandler) anchorSelectedEvent(ctx context.Context, filter *storage.EventsFilter, page eventPage) (bool, error) {
+	if page.selectedEventID == "" {
+		return false, nil
+	}
+	selectedFilter := *filter
+	selectedFilter.EventIDs = []string{page.selectedEventID}
+	if len(filter.EventIDs) > 0 {
+		selectedFilter.EventIDs = intersectSlices(filter.EventIDs, selectedFilter.EventIDs)
+	}
+	selectedFilter.Limit = 1
+	selectedFilter.Offset = 0
+	selectedFilter.PartitionMonth = page.selectedEventTS
+	if len(selectedFilter.EventIDs) == 0 {
+		return false, nil
+	}
+
+	selectedResult, err := h.query.GetEventsContext(ctx, selectedFilter)
+	if err != nil {
+		return false, err
+	}
+	if len(selectedResult.Events) != 1 {
+		return false, nil
+	}
+	selectedEvent := selectedResult.Events[0]
+	filter.AnchorEventID = selectedEvent.EventID
+	filter.AnchorTimestamp = selectedEvent.Ts
+	filter.AnchorUntimed =
+		selectedEvent.TimeKind == timeline.UntimedTimeKind ||
+			selectedEvent.TsPrecision == timeline.UntimedTsPrecision
+	return true, nil
+}
+
+// decorateEvents adds what every event list response carries besides the stored
+// columns: the annotation summary and the state of the source scan.
+func (h *APIHandler) decorateEvents(ctx context.Context, events []storage.EventRow) error {
+	if err := h.mergeEventSummaryAnnotations(events); err != nil {
+		return err
+	}
+	h.enrichScanEvents(ctx, events)
+	return nil
 }
 
 // HandleCaseEvents returns the annotated evidence used by the case narrative.
