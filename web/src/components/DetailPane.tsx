@@ -40,7 +40,7 @@ import type {
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
-import { formatJSON, prettifyJSON } from '../utils/rawJson';
+import { prettifyJSON } from '../utils/rawJson';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import {
   OverviewDetails,
@@ -51,6 +51,7 @@ import {
 import { extractParentPath } from '../hooks/useKeyboard';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
+import { RawRecordView } from './RawRecordView';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -881,11 +882,8 @@ export function DetailPane({
         <Tabs.Panel value="raw">
           <ScrollArea h="100%" p="sm" scrollbarSize={6}>
             {event.raw_record ? (
-              <Box
-                ff="monospace"
-                style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-                dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_record) }}
-              />
+              // Inactive panels stay mounted, so only build the highlighted record while shown.
+              visibleActiveTab === 'raw' && <RawRecordView raw={event.raw_record} />
             ) : (
               <Alert color="gray" variant="light">
                 Raw JSON is not available for this legacy case. Re-import the original log to preserve complete records.
