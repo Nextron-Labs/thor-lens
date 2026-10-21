@@ -40,7 +40,6 @@ const (
 // Common errors
 var (
 	ErrStopped      = errors.New("engine stopped")
-	ErrPaused       = errors.New("engine paused")
 	ErrLimitReached = errors.New("limit reached")
 	errTodoSkipped  = errors.New("todo skipped")
 )
@@ -160,9 +159,9 @@ type Engine struct {
 	// Control
 	control struct {
 		state    ControlState
-		pauseCh  chan struct{}
-		resumeCh chan struct{}
+		resumed  chan struct{} // closed by Resume to release a paused engine; replaced by every Pause
 		stopCh   chan struct{}
+		stopOnce sync.Once // Run resets the state, so the state alone cannot guard closing stopCh
 		mu       sync.RWMutex
 	}
 
@@ -180,7 +179,7 @@ type Engine struct {
 	limitReached     bool
 	stepsTaken       int
 
-	// Callbacks for status updates
+	// Callbacks for status updates (onStateChange is guarded by control.mu)
 	onStateChange func(state ControlState)
 	onProgress    func(progress TodoProgress)
 }
@@ -255,8 +254,6 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 
 	e.control.state = StateIdle
-	e.control.pauseCh = make(chan struct{})
-	e.control.resumeCh = make(chan struct{})
 	e.control.stopCh = make(chan struct{})
 
 	e.limits.maxRuntime = cfg.MaxRuntime
@@ -301,12 +298,19 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 			SuccessCriteria: g.SuccessCriteria,
 		})
 	}
+	// HTTP handlers poll the accessors below while Run starts, so publish the
+	// state under the control lock. The engine goroutine is the only writer and
+	// reads e.state directly; every other goroutine goes through GetState.
+	e.control.mu.Lock()
 	e.state = NewInvestigationState(runID, sc.ID, sc.Mission, goals)
+	e.control.mu.Unlock()
 
 	// Set control state
 	e.setControlState(StateRunning)
 	defer func() {
-		if e.getControlState() == StateRunning {
+		// A context that ends while the engine is paused leaves it paused.
+		switch e.getControlState() {
+		case StateRunning, StatePaused:
 			e.setControlState(StateComplete)
 		}
 	}()
@@ -2950,35 +2954,39 @@ func (e *Engine) generateSummary() {
 
 // checkControlPoint checks for pause/stop signals
 func (e *Engine) checkControlPoint(ctx context.Context) error {
-	e.control.mu.RLock()
-	state := e.control.state
-	e.control.mu.RUnlock()
+	for {
+		// The state and the channel that ends the current pause are read
+		// together: a Resume that lands before the select below has already
+		// closed that channel, so it cannot be missed.
+		e.control.mu.RLock()
+		state, resumed := e.control.state, e.control.resumed
+		e.control.mu.RUnlock()
 
-	switch state {
-	case StatePaused:
-		e.thinkingLog.Add(PhasePaused, "Agent paused", "Waiting for resume...")
+		switch state {
+		case StatePaused:
+			e.thinkingLog.Add(PhasePaused, "Agent paused", "Waiting for resume...")
+			select {
+			case <-resumed:
+				e.thinkingLog.Add(PhaseResumed, "Agent resumed", "Continuing investigation...")
+				continue // Resume has moved the state on; evaluate it again
+			case <-e.control.stopCh:
+				return ErrStopped
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case StateStopping, StateStopped:
+			return ErrStopped
+		}
+
+		// Also check for stop signal without blocking
 		select {
-		case <-e.control.resumeCh:
-			e.thinkingLog.Add(PhaseResumed, "Agent resumed", "Continuing investigation...")
-			e.setControlState(StateRunning)
-			return nil
 		case <-e.control.stopCh:
 			return ErrStopped
 		case <-ctx.Done():
 			return ctx.Err()
+		default:
+			return nil
 		}
-	case StateStopping, StateStopped:
-		return ErrStopped
-	}
-
-	// Also check for stop signal without blocking
-	select {
-	case <-e.control.stopCh:
-		return ErrStopped
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-		return nil
 	}
 }
 
@@ -3085,44 +3093,47 @@ func (e *Engine) releaseScoreShadowChild(seedEventID, eventID string) {
 // Pause pauses the engine after the current step
 func (e *Engine) Pause() error {
 	e.control.mu.Lock()
-	defer e.control.mu.Unlock()
-
-	if e.control.state != StateRunning {
-		return fmt.Errorf("cannot pause: engine is %s", e.control.state)
+	if state := e.control.state; state != StateRunning {
+		e.control.mu.Unlock()
+		return fmt.Errorf("cannot pause: engine is %s", state)
 	}
-
 	e.control.state = StatePaused
+	e.control.resumed = make(chan struct{})
+	e.control.mu.Unlock()
+
+	e.notifyStateChange(StatePaused)
 	return nil
 }
 
-// Resume resumes a paused engine
+// Resume resumes a paused engine. The state changes immediately: an engine
+// that has not reached its control point yet never pauses, and one that is
+// parked there is released.
 func (e *Engine) Resume() error {
 	e.control.mu.Lock()
-	defer e.control.mu.Unlock()
-
-	if e.control.state != StatePaused {
-		return fmt.Errorf("cannot resume: engine is %s", e.control.state)
+	if state := e.control.state; state != StatePaused {
+		e.control.mu.Unlock()
+		return fmt.Errorf("cannot resume: engine is %s", state)
 	}
+	e.control.state = StateRunning
+	close(e.control.resumed)
+	e.control.mu.Unlock()
 
-	select {
-	case e.control.resumeCh <- struct{}{}:
-	default:
-	}
-
+	e.notifyStateChange(StateRunning)
 	return nil
 }
 
 // Stop stops the engine gracefully
 func (e *Engine) Stop() error {
 	e.control.mu.Lock()
-	defer e.control.mu.Unlock()
-
-	if e.control.state == StateStopping || e.control.state == StateStopped || e.control.state == StateComplete {
+	if state := e.control.state; state == StateStopping || state == StateStopped || state == StateComplete {
+		e.control.mu.Unlock()
 		return nil
 	}
-
 	e.control.state = StateStopping
-	close(e.control.stopCh)
+	e.control.stopOnce.Do(func() { close(e.control.stopCh) })
+	e.control.mu.Unlock()
+
+	e.notifyStateChange(StateStopping)
 	return nil
 }
 
@@ -3142,13 +3153,27 @@ func (e *Engine) setControlState(state ControlState) {
 	e.control.state = state
 	e.control.mu.Unlock()
 
-	if e.onStateChange != nil {
-		e.onStateChange(state)
+	e.notifyStateChange(state)
+}
+
+// notifyStateChange reports a state change to the registered callback. It runs
+// on the goroutine that made the change (the engine's for Run, the caller's for
+// Pause, Resume and Stop) and must not be called with the control lock held.
+func (e *Engine) notifyStateChange(state ControlState) {
+	e.control.mu.RLock()
+	onStateChange := e.onStateChange
+	e.control.mu.RUnlock()
+
+	if onStateChange != nil {
+		onStateChange(state)
 	}
 }
 
-// GetState returns the current investigation state
+// GetState returns the current investigation state, or nil before Run has
+// created it. It is safe to call from any goroutine.
 func (e *Engine) GetState() *InvestigationState {
+	e.control.mu.RLock()
+	defer e.control.mu.RUnlock()
 	return e.state
 }
 
@@ -3166,10 +3191,11 @@ func (e *Engine) GetThinkingLog() *ThinkingLog {
 
 // GetProgress returns the current todo progress
 func (e *Engine) GetProgress() TodoProgress {
-	if e.state == nil {
+	state := e.GetState()
+	if state == nil {
 		return TodoProgress{}
 	}
-	return e.state.GetProgress()
+	return state.GetProgress()
 }
 
 // CompletionReason explains why a successful Run stopped early. An empty
@@ -3187,12 +3213,15 @@ func (e *Engine) LimitReached() bool {
 // retries for one or more todos. Callers can use this after Run returns nil to
 // distinguish a fully completed investigation from a partial result.
 func (e *Engine) HasIncompleteWork() bool {
-	return e.state != nil && e.state.HasIncompleteWork()
+	state := e.GetState()
+	return state != nil && state.HasIncompleteWork()
 }
 
 // SetOnStateChange sets the state change callback
 func (e *Engine) SetOnStateChange(fn func(ControlState)) {
+	e.control.mu.Lock()
 	e.onStateChange = fn
+	e.control.mu.Unlock()
 }
 
 // SetOnProgress sets the progress callback
