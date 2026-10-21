@@ -222,64 +222,28 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 
 // HandleBuckets returns time-bucketed event counts
 func (h *APIHandler) HandleBuckets(w http.ResponseWriter, r *http.Request) {
-	bucket, err := parseBucketQuery(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	filter, empty, apiErr := h.parseEventFilter(r)
-	if apiErr != nil {
-		apiErr.write(w)
-		return
-	}
-	if empty {
-		writeJSON(w, []storage.Bucket{})
-		return
-	}
-
-	buckets, err := h.query.GetBucketsWithFilterContext(r.Context(), bucket, filter)
-	if err != nil {
-		if r.Context().Err() != nil {
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	writeJSON(w, buckets)
+	serveHistogram(h, w, r, h.query.GetBucketsWithFilterContext)
 }
 
 // HandleBucketsByType returns time-bucketed event counts grouped by object type (for stacked histogram)
 func (h *APIHandler) HandleBucketsByType(w http.ResponseWriter, r *http.Request) {
-	bucket, err := parseBucketQuery(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	filter, empty, apiErr := h.parseEventFilter(r)
-	if apiErr != nil {
-		apiErr.write(w)
-		return
-	}
-	if empty {
-		writeJSON(w, []storage.BucketByType{})
-		return
-	}
-
-	buckets, err := h.query.GetBucketsByTypeWithFilterContext(r.Context(), bucket, filter)
-	if err != nil {
-		if r.Context().Err() != nil {
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	writeJSON(w, buckets)
+	serveHistogram(h, w, r, h.query.GetBucketsByTypeWithFilterContext)
 }
 
 // HandleBucketsByScore returns time-bucketed score aggregations for score-based histogram
 func (h *APIHandler) HandleBucketsByScore(w http.ResponseWriter, r *http.Request) {
+	serveHistogram(h, w, r, h.query.GetBucketsByScoreWithFilterContext)
+}
+
+// serveHistogram answers one of the histogram endpoints: it validates the
+// bucket size, applies the shared event filter and writes what query returns
+// for the filtered events.
+func serveHistogram[T any](
+	h *APIHandler,
+	w http.ResponseWriter,
+	r *http.Request,
+	query func(ctx context.Context, bucket string, filter storage.EventsFilter) ([]T, error),
+) {
 	bucket, err := parseBucketQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -291,11 +255,11 @@ func (h *APIHandler) HandleBucketsByScore(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if empty {
-		writeJSON(w, []storage.ScoreBucket{})
+		writeJSON(w, []T{})
 		return
 	}
 
-	buckets, err := h.query.GetBucketsByScoreWithFilterContext(r.Context(), bucket, filter)
+	buckets, err := query(r.Context(), bucket, filter)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
