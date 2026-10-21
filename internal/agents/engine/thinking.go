@@ -117,21 +117,16 @@ func (tl *ThinkingLog) addEntry(entry ThinkingEntry) {
 		tl.entries = tl.entries[len(tl.entries)-tl.maxEntries:]
 	}
 
-	// Get listeners snapshot
-	listeners := make([]chan ThinkingEntry, 0, len(tl.listeners))
+	// Notify listeners (non-blocking). The sends stay under the lock so that
+	// Unsubscribe cannot close a channel between the lookup and the send.
 	for _, ch := range tl.listeners {
-		listeners = append(listeners, ch)
-	}
-	tl.mu.Unlock()
-
-	// Notify listeners (non-blocking)
-	for _, ch := range listeners {
 		select {
 		case ch <- entry:
 		default:
 			// Channel full, skip
 		}
 	}
+	tl.mu.Unlock()
 }
 
 // Subscribe creates a channel that receives new thinking entries
