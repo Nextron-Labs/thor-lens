@@ -12,10 +12,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/rs/zerolog/log"
 )
+
+// maxLoggedBodyBytes caps request and response bodies in trace logs so a single
+// tool call cannot flood a terminal even at the most verbose level.
+const maxLoggedBodyBytes = 1024
 
 // Client is an MCP client that communicates with THOR Lens MCP server
 type Client struct {
@@ -167,11 +172,10 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	log.Debug().
+	log.Trace().
 		Str("url", c.baseURL).
 		Str("tool", toolName).
-		Interface("args", args).
-		RawJSON("request", body).
+		Str("request", snippet(body, maxLoggedBodyBytes)).
 		Msg("MCP CallTool request")
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL, bytes.NewReader(body))
@@ -197,9 +201,9 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
-	log.Debug().
+	log.Trace().
 		Int("status", resp.StatusCode).
-		RawJSON("response", respBody).
+		Str("response", snippet(respBody, maxLoggedBodyBytes)).
 		Msg("MCP CallTool response")
 
 	if resp.StatusCode != http.StatusOK {
@@ -221,7 +225,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 	var toolResult ToolCallResult
 	if err := json.Unmarshal(rpcResp.Result, &toolResult); err != nil {
 		// Maybe Result is directly the data we want
-		log.Debug().RawJSON("result", rpcResp.Result).Msg("Could not parse as ToolCallResult, returning raw")
+		log.Trace().Str("result", snippet(rpcResp.Result, maxLoggedBodyBytes)).Msg("Could not parse as ToolCallResult, returning raw")
 		return rpcResp.Result, nil
 	}
 	if err := c.bindOrValidateCaseActivation(toolResult.Meta); err != nil {
@@ -253,6 +257,19 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 
 	// Return raw result if we can't parse it
 	return rpcResp.Result, nil
+}
+
+// snippet shortens body to at most limit bytes, cut at a character boundary,
+// and records the original size, e.g. "<!doctype html>…(973 bytes)".
+func snippet(body []byte, limit int) string {
+	if len(body) <= limit {
+		return string(body)
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(body[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s…(%d bytes)", body[:cut], len(body))
 }
 
 func (c *Client) acquireInitialCaseBinding(ctx context.Context) (func(), error) {

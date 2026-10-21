@@ -1,7 +1,11 @@
 package cli
 
 import (
+	"io"
+
 	"github.com/NextronSystems/thor-lens/internal/version"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
 
@@ -16,10 +20,30 @@ Workflow:
   1. Start THOR Lens server: thorlens serve --case ./cases/<name> --port 8080
   2. Run scenario: thorlens-agents run --server http://127.0.0.1:8080/sse --scenario ./scenarios/high-score.yaml
   3. View results in web UI`,
+	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		// run defines its own --debug (verbose output plus a debug log file).
+		// Honor it, or the --debug of any command added later, for the log
+		// level too; commands without the flag log warnings and errors only.
+		debug, _ := cmd.Flags().GetBool("debug")
+		configureLogging(cmd.ErrOrStderr(), debug)
+	},
 }
 
 func Execute() error {
 	return rootCmd.Execute()
+}
+
+// configureLogging sets zerolog's process-wide level and output. Left alone,
+// zerolog logs everything down to trace level as JSON, which put the request
+// and response of every MCP tool call on the terminal.
+func configureLogging(out io.Writer, debug bool) {
+	level := zerolog.WarnLevel
+	if debug {
+		level = zerolog.DebugLevel
+	}
+	zerolog.SetGlobalLevel(level)
+	log.Logger = log.Output(zerolog.ConsoleWriter{Out: out})
+	log.Debug().Msg("Debug logging enabled")
 }
 
 func init() {

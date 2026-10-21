@@ -1,6 +1,7 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 func TestSearchEventsUsesCurrentToolParameterNames(t *testing.T) {
@@ -716,4 +719,86 @@ func newMCPResultTestServer(t *testing.T, handle func(req toolCallRequest) ToolC
 			t.Fatalf("encode response: %v", err)
 		}
 	}))
+}
+
+// Tool responses can be hundreds of kilobytes. They are trace output only, and
+// even there capped, so one call cannot flood a terminal.
+func TestCallToolLogsBodiesOnlyAtTraceLevelAndCapped(t *testing.T) {
+	filler := strings.Repeat("x", 5000)
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		return `{"filler":"` + filler + `"}`
+	})
+	defer server.Close()
+	client := NewClient(server.URL)
+
+	tests := []struct {
+		name       string
+		level      zerolog.Level
+		wantBodies bool
+	}{
+		{name: "debug", level: zerolog.DebugLevel},
+		{name: "trace", level: zerolog.TraceLevel, wantBodies: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logged := captureLogs(t, tt.level)
+			if _, err := client.CallTool(context.Background(), "get_case_info", nil); err != nil {
+				t.Fatalf("CallTool() error = %v", err)
+			}
+
+			output := logged.String()
+			if got := strings.Contains(output, "xxxxxxxxxx"); got != tt.wantBodies {
+				t.Fatalf("response body logged = %t, want %t; log:\n%s", got, tt.wantBodies, output)
+			}
+			if !tt.wantBodies {
+				return
+			}
+			if !strings.Contains(output, "bytes)") {
+				t.Fatalf("truncated body has no size marker; log:\n%s", output)
+			}
+			for _, line := range strings.Split(output, "\n") {
+				if len(line) > 2048 {
+					t.Fatalf("log line of %d bytes; bodies must be capped at about 1 KiB", len(line))
+				}
+			}
+		})
+	}
+}
+
+func TestSnippet(t *testing.T) {
+	tests := []struct {
+		name  string
+		body  string
+		limit int
+		want  string
+	}{
+		{name: "shorter than the limit", body: "short", limit: 10, want: "short"},
+		{name: "exactly the limit", body: "0123456789", limit: 10, want: "0123456789"},
+		{name: "longer than the limit", body: "0123456789abc", limit: 10, want: "0123456789…(13 bytes)"},
+		{name: "empty", body: "", limit: 10, want: ""},
+		// "é" is two bytes: cutting at byte 3 would split the second one.
+		{name: "never splits a character", body: "abéé", limit: 3, want: "ab…(6 bytes)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := snippet([]byte(tt.body), tt.limit); got != tt.want {
+				t.Fatalf("snippet(%q, %d) = %q, want %q", tt.body, tt.limit, got, tt.want)
+			}
+		})
+	}
+}
+
+// captureLogs routes zerolog's global logger into a buffer at the given level
+// for the duration of the test.
+func captureLogs(t *testing.T, level zerolog.Level) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	origLogger, origLevel := log.Logger, zerolog.GlobalLevel()
+	t.Cleanup(func() {
+		log.Logger = origLogger
+		zerolog.SetGlobalLevel(origLevel)
+	})
+	log.Logger = zerolog.New(&buf)
+	zerolog.SetGlobalLevel(level)
+	return &buf
 }
