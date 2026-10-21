@@ -410,7 +410,9 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 
 // entitiesMatchSpecifically rejects the EventLog fallback where entity is only
 // the computer name. A shared host is useful temporal context, but it is not a
-// factual process, user, path, or attack-chain relationship.
+// factual process, user, path, or attack-chain relationship. A ubiquitous system
+// binary such as cmd.exe is shared by unrelated activity however far apart, so
+// it is not a specific entity either.
 func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 	if primary == nil || candidate == nil {
 		return false
@@ -427,7 +429,7 @@ func entitiesMatchSpecifically(primary, candidate *mcpclient.Event) bool {
 			return false
 		}
 	}
-	return true
+	return !isGenericArtifactBasename(scoreShadowArtifactLeaf(entity))
 }
 
 // sameCompositeEvidenceScope keeps inferred forensic relationships inside one

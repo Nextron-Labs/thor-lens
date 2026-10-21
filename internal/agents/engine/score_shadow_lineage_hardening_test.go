@@ -260,6 +260,61 @@ func TestScoreShadowLineageHardeningRejectsGenericPaths(t *testing.T) {
 	}
 }
 
+func TestScoreShadowLineageHardeningRejectsGenericEntities(t *testing.T) {
+	// A ubiquitous binary is the shared entity of unrelated rows on one host,
+	// however far apart they are, so it must not verify a relationship.
+	timestamp := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name            string
+		entity          string
+		candidateEntity string // defaults to entity
+		wantSpecific    bool
+	}{
+		{name: "windows system binary", entity: `C:\Windows\System32\cmd.exe`},
+		{name: "system binary spelled differently", entity: `C:\Windows\System32\cmd.exe`, candidateEntity: `c:/WINDOWS/system32/CMD.EXE`},
+		{name: "bare binary name", entity: "powershell.exe"},
+		{name: "unix interpreter", entity: "/usr/bin/python3"},
+		{name: "unique dropped file", entity: `C:\Users\Public\evilkit\payload-7f3a.exe`, wantSpecific: true},
+		{name: "unique unix path", entity: "/mnt/xampp/htdocs/wp-content/plugins/wp2shell_316380ef/test.exe", wantSpecific: true},
+		{name: "service account", entity: "svc-wp2shell-backup", wantSpecific: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			seed := mcpclient.Event{
+				EventID: "seed", ObjectID: "evtx:1", ObjectType: "eventlog entry", Entity: test.entity, Hostname: "h", ScanID: "s",
+				Score: 80, Timestamp: timestamp, TimeKind: "EVENT_TIME", TsPrecision: "second",
+				RawObject: `{"entry":{"CommandLine":"cmd /c whoami /all"}}`,
+			}
+			candidate := mcpclient.Event{
+				EventID: "candidate", ObjectID: "evtx:99999", ObjectType: "eventlog entry", Entity: test.entity, Hostname: "h", ScanID: "s",
+				Timestamp: timestamp.Add(9 * time.Hour), TimeKind: "EVENT_TIME", TsPrecision: "second",
+				RawObject: `{"entry":{"CommandLine":"cmd /c dir C:\\inetpub"}}`,
+			}
+			if test.candidateEntity != "" {
+				candidate.Entity = test.candidateEntity
+			}
+
+			if got := entitiesMatchSpecifically(&seed, &candidate); got != test.wantSpecific {
+				t.Errorf("entitiesMatchSpecifically() = %v, want %v", got, test.wantSpecific)
+			}
+			proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, scenario.ScoreShadowCandidateFamily{ID: "family"})
+			if proof.Verified != test.wantSpecific {
+				t.Errorf("proof = {type %s, verified %v, strength %d, relationship %q}, want verified = %v",
+					proof.RelationType, proof.Verified, proof.Strength, proof.Relationship, test.wantSpecific)
+			}
+			if !test.wantSpecific && proof.RelationType != scoreShadowRelationFamilyMatch {
+				t.Errorf("proof relation type = %q, want %q", proof.RelationType, scoreShadowRelationFamilyMatch)
+			}
+			if strength := contextLinkStrength(&seed, &candidate); (strength >= 3) != test.wantSpecific {
+				t.Errorf("context link strength = %d, want same-entity strength (3) only for a specific entity", strength)
+			}
+			if described := describeContextRelationship(&seed, &candidate); strings.Contains(described, "same entity") != test.wantSpecific {
+				t.Errorf("relationship description = %q, want a same-entity claim only for a specific entity", described)
+			}
+		})
+	}
+}
+
 func TestScoreShadowLineageHardeningAllowsSpecificArtifactPath(t *testing.T) {
 	const artifactPath = `C:\\Users\\wpadmin\\AppData\\Roaming\\AnyDesk\\system.conf`
 	seed := mcpclient.Event{
