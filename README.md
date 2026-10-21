@@ -605,7 +605,7 @@ object-based ground truth:
   --ground-truth ./testdata/audit/<ground-truth>.yaml
 ```
 
-By default, cloud LLM providers require explicit approval before case data is sent to them. When your agent config enables OpenAI, Anthropic, OpenRouter, or cloud Ollama, rerun with `--allow-cloud` after reviewing your data handling requirements.
+Starting a run sends the evidence it uses to the configured model provider, local or cloud. Enabling and selecting a cloud provider (OpenAI, Anthropic, OpenRouter, or cloud Ollama) is the operator's decision, so review the provider's retention terms and your data handling requirements first, and use the redaction settings to mask hostnames, user names, paths, and IP addresses. The former `--allow-cloud` flag is still accepted and ignored.
 
 Detailed agent docs:
 
