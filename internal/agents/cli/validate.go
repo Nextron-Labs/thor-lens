@@ -42,7 +42,7 @@ func runValidate(cmd *cobra.Command, args []string) error {
 
 	if validateScenarioDir != "" {
 		validFiles, errors := scenario.ValidateScenarioDir(validateScenarioDir)
-		
+
 		if len(errors) > 0 {
 			fmt.Fprintf(os.Stderr, "\n❌ Validation errors:\n")
 			for _, err := range errors {

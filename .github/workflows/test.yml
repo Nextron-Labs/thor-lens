@@ -28,8 +28,20 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Run Go tests
-        run: go test ./...
+      - name: Check Go formatting
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "${unformatted}" ]; then
+            echo "::error::These files are not gofmt-formatted (run gofmt -w):"
+            echo "${unformatted}"
+            exit 1
+          fi
+
+      - name: Vet Go packages
+        run: go vet ./...
+
+      - name: Run Go tests with the race detector
+        run: go test -race ./...
 
   frontend-lint:
     name: Frontend lint
