@@ -54,6 +54,7 @@ type TodoItem struct {
 	CreatedAt        time.Time              `json:"created_at"`
 	Attempts         int                    `json:"attempts,omitempty"` // Failed processing attempts
 	index            int                    // Used by heap
+	seq              uint64                 // Discovery order, set on first push; breaks priority ties
 }
 
 // PromoteQueuedEvent raises an already queued investigation to a more urgent
@@ -493,9 +494,14 @@ func (tq *TodoQueue) Len() int {
 	return len(tq.items)
 }
 
-// Less compares priority (lower number = higher priority, like P1 > P2 > P3)
+// Less compares priority (lower number = higher priority, like P1 > P2 > P3).
+// container/heap is not stable, so equal priorities fall back to discovery order.
 func (tq *TodoQueue) Less(i, j int) bool {
-	return tq.items[i].Priority < tq.items[j].Priority
+	a, b := tq.items[i], tq.items[j]
+	if a.Priority != b.Priority {
+		return a.Priority < b.Priority
+	}
+	return a.seq < b.seq
 }
 
 // Swap swaps two items
@@ -522,6 +528,8 @@ func (tq *TodoQueue) push(item *TodoItem, countDiscovery bool) {
 	tq.items = append(tq.items, item)
 	if countDiscovery {
 		tq.totalAdd++
+		// Only the first push assigns the position, so a requeued item keeps its place.
+		item.seq = uint64(tq.totalAdd)
 	}
 	heap.Fix(tq, item.index)
 }
