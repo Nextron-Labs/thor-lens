@@ -385,6 +385,10 @@ func (s *AnnotationsStore) GetCaseDispositionsBatch(eventIDs []string) (map[stri
 			}
 			result[disposition.EventID] = disposition
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
 		if err := rows.Close(); err != nil {
 			return nil, err
 		}

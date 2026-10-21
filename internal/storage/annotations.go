@@ -1080,9 +1080,11 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 	return tx.Commit()
 }
 
-// GetAllTagsWithCounts returns all unique tags with their usage counts
+// GetAllTagsWithCounts returns all unique tags with the number of events that
+// carry each one. A tag applied by both a human and an agent to the same event
+// counts once, matching the events GetEventIDsByTags returns for it.
 func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
-	rows, err := s.db.Query("SELECT tag, COUNT(*) as count FROM tags GROUP BY tag ORDER BY count DESC")
+	rows, err := s.db.Query("SELECT tag, COUNT(DISTINCT event_id) FROM tags GROUP BY tag")
 	if err != nil {
 		return nil, err
 	}
@@ -1543,6 +1545,10 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 			}
 			result[eventID].Tags = append(result[eventID].Tags, tag)
 		}
+		if err := tagRows.Err(); err != nil {
+			tagRows.Close()
+			return nil, err
+		}
 		if err := tagRows.Close(); err != nil {
 			return nil, err
 		}
@@ -1561,6 +1567,10 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 			result[eventID].Bookmarked = true
 			result[eventID].BookmarkCategories = append(result[eventID].BookmarkCategories, category)
 		}
+		if err := bookmarkRows.Err(); err != nil {
+			bookmarkRows.Close()
+			return nil, err
+		}
 		if err := bookmarkRows.Close(); err != nil {
 			return nil, err
 		}
@@ -1577,6 +1587,10 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 				return nil, err
 			}
 			result[eventID].CommentCount = count
+		}
+		if err := commentRows.Err(); err != nil {
+			commentRows.Close()
+			return nil, err
 		}
 		if err := commentRows.Close(); err != nil {
 			return nil, err
@@ -1635,6 +1649,10 @@ func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[
 				bookmark,
 			)
 		}
+		if err := bookmarkRows.Err(); err != nil {
+			bookmarkRows.Close()
+			return nil, err
+		}
 		if err := bookmarkRows.Close(); err != nil {
 			return nil, err
 		}
@@ -1686,6 +1704,10 @@ func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[
 				result[comment.EventID].Comments,
 				comment,
 			)
+		}
+		if err := commentRows.Err(); err != nil {
+			commentRows.Close()
+			return nil, err
 		}
 		if err := commentRows.Close(); err != nil {
 			return nil, err
@@ -1778,7 +1800,9 @@ func (s *AnnotationsStore) RemoveFromSelection(selectionID int64, eventID string
 
 // GetEventIDsByTags returns event IDs that have the specified tags
 // tagLogic can be "or" (any of the tags) or "and" (all of the tags)
+// Blank and repeated tags are ignored.
 func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]string, error) {
+	tags = distinctNonBlankTags(tags)
 	if len(tags) == 0 {
 		return nil, nil
 	}
@@ -1838,6 +1862,27 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 		eventIDs = append(eventIDs, eventID)
 	}
 	return eventIDs, rows.Err()
+}
+
+// distinctNonBlankTags drops blank and repeated entries from a tag filter.
+// Without this the AND query, which requires COUNT(DISTINCT tag) to equal the
+// number of tags, can never match a filter that repeats a tag or carries a
+// blank entry. Tags are compared exactly, as stored, so a tag saved with
+// surrounding spaces stays findable.
+func distinctNonBlankTags(tags []string) []string {
+	distinct := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		if strings.TrimSpace(tag) == "" {
+			continue
+		}
+		if _, duplicate := seen[tag]; duplicate {
+			continue
+		}
+		seen[tag] = struct{}{}
+		distinct = append(distinct, tag)
+	}
+	return distinct
 }
 
 func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categories []string) ([]string, error) {
@@ -1947,6 +1992,10 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		}
 		tagKeys = append(tagKeys, key)
 	}
+	if err := tagRows.Err(); err != nil {
+		tagRows.Close()
+		return result, err
+	}
 	if err := tagRows.Close(); err != nil {
 		return result, err
 	}
@@ -2014,6 +2063,10 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		}
 		commentIDs = append(commentIDs, commentID)
 	}
+	if err := commentRows.Err(); err != nil {
+		commentRows.Close()
+		return result, err
+	}
 	if err := commentRows.Close(); err != nil {
 		return result, err
 	}
@@ -2048,6 +2101,10 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 			return result, err
 		}
 		bookmarkKeys = append(bookmarkKeys, key)
+	}
+	if err := bookmarkRows.Err(); err != nil {
+		bookmarkRows.Close()
+		return result, err
 	}
 	if err := bookmarkRows.Close(); err != nil {
 		return result, err
@@ -2327,16 +2384,32 @@ func (s *AnnotationsStore) GetExclusionFilters() ([]ExclusionFilter, error) {
 	return filters, rows.Err()
 }
 
-// AddExclusionFilter adds a new exclusion filter pattern
+// AddExclusionFilter adds a new exclusion filter pattern and returns its ID. A
+// pattern that is already saved is left unchanged and its existing ID returned.
 func (s *AnnotationsStore) AddExclusionFilter(pattern, filterType string) (int64, error) {
-	result, err := s.db.Exec(
-		"INSERT OR IGNORE INTO exclusion_filters (pattern, filter_type) VALUES (?, ?)",
-		pattern, filterType,
-	)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	return result.LastInsertId()
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		"INSERT OR IGNORE INTO exclusion_filters (pattern, filter_type) VALUES (?, ?)",
+		pattern, filterType,
+	); err != nil {
+		return 0, err
+	}
+	// An ignored insert reports the connection's previous insert as its row ID,
+	// so look the saved filter up by its unique pattern instead.
+	var id int64
+	if err := tx.QueryRow(
+		"SELECT id FROM exclusion_filters WHERE pattern = ?", pattern,
+	).Scan(&id); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // RemoveExclusionFilter removes an exclusion filter by ID
