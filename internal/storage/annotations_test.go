@@ -95,6 +95,69 @@ func TestGetEventAnnotationsFullBatchIncludesActiveCommentProvenance(t *testing.
 	}
 }
 
+// The comment readers resolve the active provenance of every comment with a
+// correlated subquery. Without an index on the annotation row id each lookup
+// scans the whole provenance table (about 1 s for a 200-event page at 80k
+// provenance rows), so the plan is pinned here. The statements mirror
+// GetComments and GetEventAnnotationsFullBatch; keep them in sync.
+func TestCommentProvenanceLookupsUseRowIndex(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const commentsWithProvenance = `
+		SELECT c.id, c.event_id, c.comment, c.category, c.created_at,
+		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
+		FROM comments c
+		LEFT JOIN annotation_provenance p ON p.id = (
+			SELECT latest.id
+			FROM annotation_provenance latest
+			WHERE latest.annotation_type = 'comment'
+			  AND latest.annotation_row_id = c.id
+			  AND latest.reverted_at IS NULL
+			ORDER BY latest.id DESC
+			LIMIT 1
+		)
+		WHERE `
+	tests := []struct {
+		name  string
+		where string
+		args  []any
+	}{
+		{"GetComments", "c.event_id = ? ORDER BY c.created_at, c.id", []any{"event-1"}},
+		{"GetEventAnnotationsFullBatch", "c.event_id IN (?, ?) ORDER BY c.created_at, c.id", []any{"event-1", "event-2"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rows, err := store.db.Query("EXPLAIN QUERY PLAN "+commentsWithProvenance+test.where, test.args...)
+			if err != nil {
+				t.Fatalf("EXPLAIN QUERY PLAN error = %v", err)
+			}
+			defer rows.Close()
+			var details, lookups []string
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatalf("scan plan row: %v", err)
+				}
+				details = append(details, detail)
+				if strings.Contains(detail, "latest") {
+					lookups = append(lookups, detail)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read plan: %v", err)
+			}
+			if len(lookups) != 1 || !strings.Contains(lookups[0], "idx_annotation_provenance_row") {
+				t.Fatalf("provenance lookup plan = %q, want one search on idx_annotation_provenance_row (full plan %q)", lookups, details)
+			}
+		})
+	}
+}
+
 func TestGetCommentedEventIDs(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {

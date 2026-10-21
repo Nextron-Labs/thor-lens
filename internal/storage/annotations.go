@@ -248,6 +248,11 @@ func (s *AnnotationsStore) migrate() error {
 			ON annotation_provenance(scenario_id, id);
 		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_seed
 			ON annotation_provenance(seed_event_id, id);
+		-- Resolves the active provenance of one comment. annotation_row_id leads on
+		-- purpose: with annotation_type first, SQLite (which has no statistics here)
+		-- would also choose this index for the run-scoped revert queries.
+		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_row
+			ON annotation_provenance(annotation_row_id, annotation_type, id);
 	`
 
 	_, err := s.db.Exec(schema)
