@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,5 +117,86 @@ func TestRunDoesNotDumpMCPPayloadsToStderr(t *testing.T) {
 				t.Fatalf("debug banner on stderr = %t, want %t; stderr:\n%s", got, tt.wantBanner, stderr)
 			}
 		})
+	}
+}
+
+// writeMissionScenario writes a minimal mission scenario that needs a model on
+// its first step.
+func writeMissionScenario(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "scenario.yaml")
+	scenario := "version: 1\nid: cli-test\nname: CLI test scenario\ndescription: Hermetic scenario for CLI tests\nmission: |\n  Look at the highest scoring events and report anything suspicious.\n"
+	if err := os.WriteFile(path, []byte(scenario), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// newFailingLLM answers every model request with HTTP 500 and a body that
+// carries marker, so the engine fails on its first step.
+func newFailingLLM(t *testing.T, marker string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, marker, http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// The run header names the endpoint the client really talks to, not the legacy
+// spelling the user typed.
+func TestRunHeaderShowsTheNormalizedServerURL(t *testing.T) {
+	llm := newFailingLLM(t, "llm-unavailable")
+
+	stdout, _, exitCode := runCLI(t, "run", "--server", "http://127.0.0.1:1/sse/", "--config", writeAgentConfig(t, llm.URL), "--scenario", writeMissionScenario(t), "--dry-run")
+
+	if exitCode != 1 {
+		t.Fatalf("exit code = %d, want 1 (the model is unavailable)", exitCode)
+	}
+	if want := "MCP Server: http://127.0.0.1:1/mcp\n"; !strings.Contains(stdout, want) {
+		t.Fatalf("stdout does not show the normalized endpoint %q:\n%s", want, stdout)
+	}
+}
+
+func TestRunRejectsServerURLsThatAreNotHTTP(t *testing.T) {
+	scenario := filepath.Join(t.TempDir(), "nope.yaml")
+	for _, server := range []string{"ftp://127.0.0.1:8080/mcp", "127.0.0.1:8080", ""} {
+		t.Run(server, func(t *testing.T) {
+			stdout, stderr, exitCode := runCLI(t, "run", "--server", server, "--scenario", scenario)
+
+			if exitCode != 1 {
+				t.Fatalf("exit code = %d, want 1", exitCode)
+			}
+			for _, want := range []string{"invalid --server", "http://"} {
+				if !strings.Contains(stderr, want) {
+					t.Fatalf("stderr does not contain %q:\n%s", want, stderr)
+				}
+			}
+			if strings.Contains(stdout, "Scenario Execution") {
+				t.Fatalf("the run started although --server is invalid:\n%s", stdout)
+			}
+		})
+	}
+}
+
+// Help examples are the first thing a user copies: they have to name files that
+// exist and the MCP endpoint itself (the old text pointed at /sse and at
+// scenarios that were never shipped).
+func TestHelpExamplesAreCurrent(t *testing.T) {
+	scenarioRef := regexp.MustCompile(`\./scenarios/\S+\.yaml`)
+	serverRef := regexp.MustCompile(`--server (\S+)`)
+	repoRoot := filepath.Join("..", "..", "..")
+
+	for name, help := range map[string]string{"root": rootCmd.Long, "run": runCmd.Long, "validate": validateCmd.Long, "list": listCmd.Long} {
+		for _, ref := range scenarioRef.FindAllString(help, -1) {
+			if _, err := os.Stat(filepath.Join(repoRoot, ref)); err != nil {
+				t.Errorf("%s help names %s: %v", name, ref, err)
+			}
+		}
+		for _, match := range serverRef.FindAllStringSubmatch(help, -1) {
+			if !strings.HasSuffix(match[1], "/mcp") {
+				t.Errorf("%s help shows --server %s, want the /mcp endpoint", name, match[1])
+			}
+		}
 	}
 }

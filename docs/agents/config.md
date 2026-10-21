@@ -224,13 +224,13 @@ Useful run flags:
 
 | Flag | Meaning |
 |---|---|
-| `--server` | Active THOR Lens MCP URL; default `http://127.0.0.1:8080/mcp`. |
+| `--server` | Active THOR Lens MCP URL; default `http://127.0.0.1:8080/mcp`. A bare host and the legacy `/sse` and `/mcp/sse` paths are mapped to `/mcp`; only `http` and `https` URLs are accepted. |
 | `--config` | Configuration file; default `./config/agent_config.yaml`. |
 | `--scenario` | Mission YAML to run; required. |
 | `--dry-run` | Perform retrieval and model analysis without changing annotations. |
 | `--allow-cloud` | Approve cloud evidence transfer when required by the safety setting. |
 | `--max-actions` | Override the scenario annotation-action limit. |
-| `--debug` | Print verbose operational details. |
+| `--debug` | Print verbose operational details and enable debug-level logging on stderr. Without it only warnings and errors are logged. |
 
 Build this binary on the operating system where it will run. A binary compiled
 for another platform is not portable.

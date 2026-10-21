@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -760,6 +761,180 @@ func TestCallToolLogsBodiesOnlyAtTraceLevelAndCapped(t *testing.T) {
 				if len(line) > 2048 {
 					t.Fatalf("log line of %d bytes; bodies must be capped at about 1 KiB", len(line))
 				}
+			}
+		})
+	}
+}
+
+// newLensLikeServer answers the MCP endpoint (POST /mcp) like THOR Lens and
+// every other path like its web UI: a catch-all that serves the HTML shell with
+// status 200. The returned function lists the request paths seen so far.
+func newLensLikeServer(t *testing.T) (*httptest.Server, func() []string) {
+	t.Helper()
+
+	var mu sync.Mutex
+	var paths []string
+	mcp := newMCPTestServer(t, func(req toolCallRequest) string {
+		return `{"case_name":"lens-case"}`
+	})
+	t.Cleanup(mcp.Close)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/mcp" {
+			mcp.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><title>THOR Lens</title></head><body><div id="root"></div></body></html>`))
+	}))
+	t.Cleanup(server.Close)
+
+	return server, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), paths...)
+	}
+}
+
+// The standalone CLI help used to tell users to pass .../sse, which NewClient
+// trimmed to the server root, where the web UI answers 200 with index.html.
+func TestNewClientReachesTheMCPEndpointFromEveryDocumentedURLForm(t *testing.T) {
+	tests := []struct {
+		name   string
+		suffix string
+	}{
+		{name: "bare host", suffix: ""},
+		{name: "root slash", suffix: "/"},
+		{name: "legacy sse", suffix: "/sse"},
+		{name: "legacy mcp sse", suffix: "/mcp/sse"},
+		{name: "trailing slash", suffix: "/mcp/"},
+		{name: "explicit endpoint", suffix: "/mcp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, requestPaths := newLensLikeServer(t)
+
+			info, err := NewClient(server.URL + tt.suffix).GetCaseInfo(context.Background())
+			if err != nil {
+				t.Fatalf("GetCaseInfo() error = %v", err)
+			}
+			if info.CaseName != "lens-case" {
+				t.Fatalf("case name = %q, want lens-case", info.CaseName)
+			}
+			if got := requestPaths(); len(got) != 1 || got[0] != "/mcp" {
+				t.Fatalf("request paths = %v, want [/mcp]", got)
+			}
+		})
+	}
+}
+
+func TestNormalizeURL(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "bare host", in: "http://127.0.0.1:8080", want: "http://127.0.0.1:8080/mcp"},
+		{name: "bare host with slash", in: "http://127.0.0.1:8080/", want: "http://127.0.0.1:8080/mcp"},
+		{name: "explicit endpoint", in: "http://127.0.0.1:8080/mcp", want: "http://127.0.0.1:8080/mcp"},
+		{name: "endpoint with trailing slash", in: "http://127.0.0.1:8080/mcp/", want: "http://127.0.0.1:8080/mcp"},
+		{name: "legacy sse", in: "http://127.0.0.1:8080/sse", want: "http://127.0.0.1:8080/mcp"},
+		{name: "legacy sse with slash", in: "http://127.0.0.1:8080/sse/", want: "http://127.0.0.1:8080/mcp"},
+		{name: "legacy mcp sse", in: "http://127.0.0.1:8080/mcp/sse", want: "http://127.0.0.1:8080/mcp"},
+		{name: "legacy mcp sse with slash", in: "http://127.0.0.1:8080/mcp/sse/", want: "http://127.0.0.1:8080/mcp"},
+		{name: "https without port", in: "https://lens.example.com", want: "https://lens.example.com/mcp"},
+		{name: "ipv6 host", in: "http://[::1]:8080", want: "http://[::1]:8080/mcp"},
+		{name: "ipv6 host with legacy sse", in: "http://[::1]:8080/sse", want: "http://[::1]:8080/mcp"},
+		{name: "reverse proxy prefix is kept", in: "https://lens.example.com/tools/lens/mcp", want: "https://lens.example.com/tools/lens/mcp"},
+		{name: "query is kept", in: "http://127.0.0.1:8080?token=abc", want: "http://127.0.0.1:8080/mcp?token=abc"},
+		{name: "surrounding whitespace", in: " http://127.0.0.1:8080/sse\n", want: "http://127.0.0.1:8080/mcp"},
+		{name: "uppercase scheme", in: "HTTP://127.0.0.1:8080", want: "http://127.0.0.1:8080/mcp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeURL(tt.in)
+			if err != nil {
+				t.Fatalf("NormalizeURL(%q) error = %v", tt.in, err)
+			}
+			if got != tt.want {
+				t.Fatalf("NormalizeURL(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeURLRejectsEverythingButHTTP(t *testing.T) {
+	for _, in := range []string{
+		"",
+		"   ",
+		"127.0.0.1:8080",
+		"localhost:8080/mcp",
+		"ftp://127.0.0.1/mcp",
+		"file:///etc/hosts",
+		"http://",
+		"http:///mcp",
+		"://missing-scheme",
+		"http://[::1",
+	} {
+		t.Run(in, func(t *testing.T) {
+			got, err := NormalizeURL(in)
+			if err == nil {
+				t.Fatalf("NormalizeURL(%q) = %q, want an error", in, got)
+			}
+			for _, want := range []string{fmt.Sprintf("%q", in), "http://127.0.0.1:8080/mcp"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("NormalizeURL(%q) error = %q, want it to contain %s", in, err, want)
+				}
+			}
+		})
+	}
+}
+
+// Error text ends up in the CLI output and in run records; a wrong URL must not
+// paste a whole HTML page (or any other large body) into it.
+func TestCallToolErrorsTruncateEmbeddedBodies(t *testing.T) {
+	page := "<!doctype html><html>" + strings.Repeat("<p>filler</p>", 2000) + "</html>"
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		wantPrefix string
+		wantFull   bool
+	}{
+		{name: "HTML page with status 200", status: http.StatusOK, body: page, wantPrefix: "failed to parse JSON-RPC response"},
+		{name: "HTML page with error status", status: http.StatusBadGateway, body: page, wantPrefix: "MCP error (status 502)"},
+		{name: "short error body stays whole", status: http.StatusServiceUnavailable, body: `{"error":"no case is active"}`, wantPrefix: "MCP error (status 503)", wantFull: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			_, err := NewClient(server.URL).CallTool(context.Background(), "get_case_info", nil)
+			if err == nil {
+				t.Fatal("CallTool() succeeded, want an error")
+			}
+			message := err.Error()
+			if !strings.HasPrefix(message, tt.wantPrefix) {
+				t.Fatalf("error = %q, want prefix %q", message, tt.wantPrefix)
+			}
+			if tt.wantFull {
+				if !strings.Contains(message, tt.body) {
+					t.Fatalf("error = %q, want the whole body %q", message, tt.body)
+				}
+				return
+			}
+			if len(message) > 512 {
+				t.Fatalf("error has %d bytes, want the embedded body capped at 256", len(message))
+			}
+			if want := fmt.Sprintf("…(%d bytes)", len(tt.body)); !strings.Contains(message, want) {
+				t.Fatalf("error = %q, want size marker %q", message, want)
 			}
 		})
 	}

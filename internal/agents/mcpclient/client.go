@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,9 +19,14 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// maxLoggedBodyBytes caps request and response bodies in trace logs so a single
-// tool call cannot flood a terminal even at the most verbose level.
-const maxLoggedBodyBytes = 1024
+const (
+	// maxLoggedBodyBytes caps request and response bodies in trace logs so a
+	// single tool call cannot flood a terminal even at the most verbose level.
+	maxLoggedBodyBytes = 1024
+	// maxErrorBodyBytes caps response bodies embedded in returned errors, which
+	// end up in CLI output and run records.
+	maxErrorBodyBytes = 256
+)
 
 // Client is an MCP client that communicates with THOR Lens MCP server
 type Client struct {
@@ -35,12 +41,14 @@ type Client struct {
 	initialBindOnce  sync.Once
 }
 
-// NewClient creates a new MCP client
+// NewClient creates a new MCP client for the server at serverURL, normalized as
+// described at NormalizeURL.
 func NewClient(serverURL string) *Client {
-	// Normalize URL - remove /sse suffix if present since we use HTTP transport
-	baseURL := serverURL
-	if len(baseURL) > 4 && baseURL[len(baseURL)-4:] == "/sse" {
-		baseURL = baseURL[:len(baseURL)-4]
+	baseURL, err := NormalizeURL(serverURL)
+	if err != nil {
+		// Keep an unusable value as given so the first request reports it.
+		// Callers that want to fail early validate with NormalizeURL first.
+		baseURL = serverURL
 	}
 
 	return &Client{
@@ -49,6 +57,28 @@ func NewClient(serverURL string) *Client {
 			Timeout: 60 * time.Second,
 		},
 	}
+}
+
+// NormalizeURL returns the MCP endpoint URL for serverURL. The Streamable HTTP
+// endpoint is /mcp, so a bare host, a trailing slash and the legacy SSE paths
+// (/sse and /mcp/sse) all resolve to it: any other path on the web server's
+// port is answered by the web UI with a 200 HTML page, which only surfaces
+// later as an unreadable JSON-RPC response. Other explicit paths are kept, so
+// an endpoint behind a reverse-proxy prefix still works. Scheme, host and port
+// are kept; anything but http and https is rejected.
+func NormalizeURL(serverURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(serverURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("MCP server URL %q must be an http:// or https:// URL such as http://127.0.0.1:8080/mcp", serverURL)
+	}
+
+	switch path := strings.TrimRight(u.Path, "/"); path {
+	case "", "/sse", "/mcp/sse":
+		u.Path = "/mcp"
+	default:
+		u.Path = path
+	}
+	return u.String(), nil
 }
 
 // SetAnnotationProvenance sets the context automatically attached to future
@@ -207,13 +237,13 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		Msg("MCP CallTool response")
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("MCP error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("MCP error (status %d): %s", resp.StatusCode, snippet(respBody, maxErrorBodyBytes))
 	}
 
 	// Parse JSON-RPC response
 	var rpcResp jsonRPCResponse
 	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON-RPC response: %w (body: %s)", err, string(respBody))
+		return nil, fmt.Errorf("failed to parse JSON-RPC response: %w (body: %s)", err, snippet(respBody, maxErrorBodyBytes))
 	}
 
 	// Check for JSON-RPC error

@@ -14,7 +14,7 @@ var validateCmd = &cobra.Command{
 	Long: `Validate a scenario YAML file for syntax and schema correctness.
 
 Examples:
-  thorlens-agents validate --scenario ./scenarios/high-score.yaml
+  thorlens-agents validate --scenario ./scenarios/built-in/top-score-neighborhood.yaml
   thorlens-agents validate --scenario-dir ./scenarios/`,
 	RunE: runValidate,
 }

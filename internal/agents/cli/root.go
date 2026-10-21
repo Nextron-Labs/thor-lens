@@ -18,7 +18,7 @@ Scenarios can query events, analyze them with LLMs, and apply tags/comments/book
 
 Workflow:
   1. Start THOR Lens server: thorlens serve --case ./cases/<name> --port 8080
-  2. Run scenario: thorlens-agents run --server http://127.0.0.1:8080/sse --scenario ./scenarios/high-score.yaml
+  2. Run scenario: thorlens-agents run --server http://127.0.0.1:8080/mcp --scenario ./scenarios/built-in/top-score-neighborhood.yaml
   3. View results in web UI`,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		// run defines its own --debug (verbose output plus a debug log file).
