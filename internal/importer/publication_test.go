@@ -122,6 +122,45 @@ func TestRunRecordsExtractedLogTimestampsAndTimezone(t *testing.T) {
 	}
 }
 
+// The configured log timezone has to reach every input's parser. Whatever the
+// machine's local zone is, at most one of the two zones equals it.
+func TestRunAppliesConfiguredLogTimezoneToEveryInput(t *testing.T) {
+	line := `{"id":"cbs-line","object":{"type":"log line","line_index":1,"line":"2026-07-20 11:41:18, Info CBS Starting TrustedInstaller initialization."},"timestamps":{},"reasons":null,"references":[{"target_id":"File:/mnt/Windows/Logs/CBS/CBS.log","relation_name":"origin"}]}`
+	for _, test := range []struct{ zone, want string }{
+		{"Asia/Tokyo", "2026-07-20T02:41:18Z"},
+		{"America/Los_Angeles", "2026-07-20T18:41:18Z"},
+	} {
+		t.Run(test.zone, func(t *testing.T) {
+			dir := t.TempDir()
+			var inputs []string
+			for _, name := range []string{"first.jsonl", "second.jsonl"} {
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, []byte(line+"\n"), 0644); err != nil {
+					t.Fatalf("write fixture: %v", err)
+				}
+				inputs = append(inputs, path)
+			}
+			writer := &stubEventWriter{}
+			caseDir := filepath.Join(dir, "case")
+			_, err := runWithWriterFactory(Config{
+				LogPaths: inputs, CaseName: "log-timezone", CaseDir: caseDir,
+				EventsDir: filepath.Join(caseDir, "events"), Workers: 1, LogTimezone: test.zone,
+			}, func(string) (eventWriter, error) { return writer, nil })
+			if err != nil {
+				t.Fatalf("runWithWriterFactory() error = %v", err)
+			}
+			if len(writer.events) != len(inputs) {
+				t.Fatalf("events = %d, want %d", len(writer.events), len(inputs))
+			}
+			for index, event := range writer.events {
+				if event.TimeKind != timeline.ExtractedLogTimeKind || event.Ts.UTC().Format(time.RFC3339) != test.want {
+					t.Errorf("input %d event time kind=%q timestamp=%s, want %s", index, event.TimeKind, event.Ts.UTC().Format(time.RFC3339), test.want)
+				}
+			}
+		})
+	}
+}
+
 func TestRunPersistsImmutableNetworkIngestionMetadata(t *testing.T) {
 	dir := t.TempDir()
 	caseDir := filepath.Join(dir, "case")

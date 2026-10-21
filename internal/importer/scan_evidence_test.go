@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,6 +94,49 @@ func TestRunExcludesCompletedFileScanWhenV3RecordsAreUnattributed(t *testing.T) 
 		meta.Ingestion.UnidentifiedRecords != 1 || meta.Ingestion.PopulationEligibleScans != 0 ||
 		len(meta.Ingestion.Scans) != 1 || meta.Ingestion.Scans[0].PopulationEligible {
 		t.Fatalf("unattributed v3 evidence did not fail the population denominator closed: %#v", meta.Ingestion)
+	}
+}
+
+// Scan evidence is tracked per input position: two audit trails imported
+// together must each keep the host and scan they announce in their own Init
+// messages, even though their line numbers coincide.
+func TestRunKeepsScanEvidenceOfEachAuditInputSeparate(t *testing.T) {
+	second := strings.NewReplacer("HOST-A", "HOST-B", "scan-a", "scan-b")
+	first := []string{auditV3Startup, auditV3System, auditV3Invocation, auditV3Observed, auditV3File}
+	var other []string
+	for _, line := range first {
+		other = append(other, second.Replace(line))
+	}
+	root := t.TempDir()
+	var inputs []string
+	for index, lines := range [][]string{first, other} {
+		path := filepath.Join(root, fmt.Sprintf("input-%d.jsonl", index))
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		inputs = append(inputs, path)
+	}
+	caseDir := filepath.Join(root, "case")
+	if _, err := Run(Config{
+		LogPaths: inputs, CaseName: "two-audit-inputs", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingestion := meta.Ingestion
+	if ingestion == nil || ingestion.IdentifiedScans != 2 || ingestion.UnidentifiedRecords != 0 ||
+		ingestion.Health != fileScanHealthHealthy || len(ingestion.Scans) != 2 {
+		t.Fatalf("two-input audit evidence = %#v", ingestion)
+	}
+	for index, want := range []struct{ hostname, scanID string }{{"HOST-A", "scan-a"}, {"HOST-B", "scan-b"}} {
+		scan := ingestion.Scans[index]
+		if scan.Hostname != want.hostname || scan.ScanID != want.scanID || scan.Records != 3 {
+			t.Errorf("scan %d = %#v, want %s/%s with 3 records", index, scan, want.hostname, want.scanID)
+		}
 	}
 }
 
