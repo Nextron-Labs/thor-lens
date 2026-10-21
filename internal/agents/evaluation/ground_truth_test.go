@@ -1,7 +1,10 @@
 package evaluation
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -246,6 +249,158 @@ func TestEvaluateCollapsesObjectRowsAndSeparatesLinkedHits(t *testing.T) {
 	}
 	if report.Passed {
 		t.Fatal("report unexpectedly passed with one unrelated annotation and default maximum zero")
+	}
+}
+
+const minimalGroundTruthYAML = `
+version: 1
+case_source: case.jsonl.gz
+seed_objects:
+  - object_id: seed
+    label: seed
+targets:
+  - object_id: target
+    group: chain
+    label: target
+    expected_relation: same process chain
+    acceptable_seed_object_ids: [seed]
+evaluation:
+  success_criteria:
+    minimum_target_recall: 0.5
+`
+
+func writeGroundTruthFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ground-truth.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadGroundTruthRejectsUnknownKeys(t *testing.T) {
+	if _, err := LoadGroundTruth(writeGroundTruthFile(t, minimalGroundTruthYAML)); err != nil {
+		t.Fatalf("LoadGroundTruth() rejected the valid baseline: %v", err)
+	}
+	tests := []struct {
+		name string
+		old  string
+		new  string
+		key  string // the misspelled key that the error must name
+	}{
+		{name: "misspelled success criterion", old: "minimum_target_recall", new: "minimum_target_recal", key: "minimum_target_recal"},
+		{name: "unknown evaluation key", old: "evaluation:\n", new: "evaluation:\n  report_groups_seperately: true\n", key: "report_groups_seperately"},
+		{name: "unknown target key", old: "    group: chain\n", new: "    group: chain\n    expected_realtion: x\n", key: "expected_realtion"},
+		{name: "unknown top-level key", old: "version: 1\n", new: "version: 1\ndescripton: typo\n", key: "descripton"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			content := strings.Replace(minimalGroundTruthYAML, test.old, test.new, 1)
+			if content == minimalGroundTruthYAML {
+				t.Fatalf("test bug: %q not found in the baseline", test.old)
+			}
+			_, err := LoadGroundTruth(writeGroundTruthFile(t, content))
+			if err == nil || !strings.Contains(err.Error(), test.key) {
+				t.Fatalf("LoadGroundTruth() error = %v, want an error naming %q", err, test.key)
+			}
+		})
+	}
+}
+
+// The committed example sets keys that Evaluate accepts but does not act on.
+// Strict decoding must keep loading them, or ground-truth files written from
+// the example would stop working.
+func TestLoadGroundTruthStrictDecodingAcceptsCommittedFixture(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "testdata", "audit", "arnim-laptop-score-shadow-ground-truth.yaml")
+	truth, err := LoadGroundTruth(path)
+	if err != nil {
+		t.Fatalf("LoadGroundTruth() error = %v", err)
+	}
+	spec := truth.Evaluation
+	if len(spec.EventHitRequires) != 2 || !spec.CollapseDuplicateTimeKinds || !spec.ReportGroupsSeparately {
+		t.Fatalf("evaluation keys were not decoded: %#v", spec)
+	}
+}
+
+func TestLoadGroundTruthEmptyFileIsRejectedByValidation(t *testing.T) {
+	_, err := LoadGroundTruth(writeGroundTruthFile(t, ""))
+	if err == nil || !strings.Contains(err.Error(), "unsupported ground-truth version") {
+		t.Fatalf("LoadGroundTruth() error = %v, want an unsupported-version error", err)
+	}
+}
+
+func TestEvaluateReportSerializesEmptyListsAsArrays(t *testing.T) {
+	truth := &GroundTruth{
+		Version:     1,
+		CaseSource:  "case.jsonl.gz",
+		SeedObjects: []SeedObject{{ObjectID: "seed", Label: "seed", Score: 60}},
+		Targets: []Target{{
+			ObjectID: "target", Group: "chain", Label: "target",
+			ExpectedRelation: "same process chain", AcceptableSeedObjectIDs: []string{"seed"},
+		}},
+	}
+	report, err := Evaluate(truth, []Observation{{
+		ObjectID: "target", Tags: []string{"correlated"}, Comments: []string{"factual comment"},
+		Links: []LinkEvidence{{SeedObjectID: "seed", Relationship: "same process chain", Reason: "process child"}},
+	}})
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+	if report.LinkedHits != 1 {
+		t.Fatalf("linked hits = %d, want 1 so that nothing is missed or unlinked", report.LinkedHits)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	for _, key := range []string{"missed_object_ids", "unlinked_object_ids"} {
+		if got := string(fields[key]); got != "[]" {
+			t.Errorf("%s = %q, want []; report JSON: %s", key, got, encoded)
+		}
+	}
+}
+
+func TestEvaluateListsCandidateHitsWithoutExpectedLink(t *testing.T) {
+	target := func(objectID string) Target {
+		return Target{
+			ObjectID: objectID, Group: "chain", Label: objectID + " process child",
+			ExpectedRelation: "same process chain", AcceptableSeedObjectIDs: []string{"seed"},
+		}
+	}
+	truth := &GroundTruth{
+		Version:     1,
+		CaseSource:  "case.jsonl.gz",
+		SeedObjects: []SeedObject{{ObjectID: "seed", Label: "seed", Score: 60}},
+		Targets:     []Target{target("linked"), target("nearby-b"), target("wrong-seed"), target("nearby-a"), target("unseen")},
+	}
+	report, err := Evaluate(truth, []Observation{
+		{ObjectID: "linked", Tags: []string{"correlated"}, Comments: []string{"Same chain"}, Links: []LinkEvidence{{
+			SeedObjectID: "seed", Relationship: "same process chain", Reason: "process child",
+		}}},
+		// Candidate hits: tagged and commented, but without a satisfied link.
+		{ObjectID: "nearby-b", Tags: []string{"needs-review"}, Comments: []string{"Nearby only"}},
+		{ObjectID: "nearby-a", Tags: []string{"needs-review"}, Comments: []string{"Nearby only"}},
+		{ObjectID: "wrong-seed", Tags: []string{"correlated"}, Comments: []string{"Same chain"}, Links: []LinkEvidence{{
+			SeedObjectID: "other-seed", Relationship: "same process chain", Reason: "process child",
+		}}},
+		// Not a candidate: a tag alone does not make a hit.
+		{ObjectID: "unseen", Tags: []string{"needs-review"}},
+	})
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+	if report.CandidateHits != 4 || report.LinkedHits != 1 {
+		t.Fatalf("hits = candidate %d linked %d, want 4 and 1", report.CandidateHits, report.LinkedHits)
+	}
+	if want := []string{"nearby-a", "nearby-b", "wrong-seed"}; !slices.Equal(report.UnlinkedObjectIDs, want) {
+		t.Fatalf("unlinked object IDs = %v, want %v", report.UnlinkedObjectIDs, want)
+	}
+	if want := []string{"unseen"}; !slices.Equal(report.MissedObjectIDs, want) {
+		t.Fatalf("missed object IDs = %v, want %v", report.MissedObjectIDs, want)
 	}
 }
 
