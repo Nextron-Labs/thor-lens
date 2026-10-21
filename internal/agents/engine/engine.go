@@ -159,11 +159,10 @@ type Engine struct {
 
 	// Control
 	control struct {
-		state    ControlState
-		pauseCh  chan struct{}
-		resumeCh chan struct{}
-		stopCh   chan struct{}
-		mu       sync.RWMutex
+		state   ControlState
+		resumed chan struct{} // closed by Resume to release a paused engine; replaced by every Pause
+		stopCh  chan struct{}
+		mu      sync.RWMutex
 	}
 
 	// Limits
@@ -255,8 +254,6 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 
 	e.control.state = StateIdle
-	e.control.pauseCh = make(chan struct{})
-	e.control.resumeCh = make(chan struct{})
 	e.control.stopCh = make(chan struct{})
 
 	e.limits.maxRuntime = cfg.MaxRuntime
@@ -2950,35 +2947,39 @@ func (e *Engine) generateSummary() {
 
 // checkControlPoint checks for pause/stop signals
 func (e *Engine) checkControlPoint(ctx context.Context) error {
-	e.control.mu.RLock()
-	state := e.control.state
-	e.control.mu.RUnlock()
+	for {
+		// The state and the channel that ends the current pause are read
+		// together: a Resume that lands before the select below has already
+		// closed that channel, so it cannot be missed.
+		e.control.mu.RLock()
+		state, resumed := e.control.state, e.control.resumed
+		e.control.mu.RUnlock()
 
-	switch state {
-	case StatePaused:
-		e.thinkingLog.Add(PhasePaused, "Agent paused", "Waiting for resume...")
+		switch state {
+		case StatePaused:
+			e.thinkingLog.Add(PhasePaused, "Agent paused", "Waiting for resume...")
+			select {
+			case <-resumed:
+				e.thinkingLog.Add(PhaseResumed, "Agent resumed", "Continuing investigation...")
+				continue // Resume has moved the state on; evaluate it again
+			case <-e.control.stopCh:
+				return ErrStopped
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case StateStopping, StateStopped:
+			return ErrStopped
+		}
+
+		// Also check for stop signal without blocking
 		select {
-		case <-e.control.resumeCh:
-			e.thinkingLog.Add(PhaseResumed, "Agent resumed", "Continuing investigation...")
-			e.setControlState(StateRunning)
-			return nil
 		case <-e.control.stopCh:
 			return ErrStopped
 		case <-ctx.Done():
 			return ctx.Err()
+		default:
+			return nil
 		}
-	case StateStopping, StateStopped:
-		return ErrStopped
-	}
-
-	// Also check for stop signal without blocking
-	select {
-	case <-e.control.stopCh:
-		return ErrStopped
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-		return nil
 	}
 }
 
@@ -3092,10 +3093,13 @@ func (e *Engine) Pause() error {
 	}
 
 	e.control.state = StatePaused
+	e.control.resumed = make(chan struct{})
 	return nil
 }
 
-// Resume resumes a paused engine
+// Resume resumes a paused engine. The state changes immediately: an engine
+// that has not reached its control point yet never pauses, and one that is
+// parked there is released.
 func (e *Engine) Resume() error {
 	e.control.mu.Lock()
 	defer e.control.mu.Unlock()
@@ -3104,11 +3108,8 @@ func (e *Engine) Resume() error {
 		return fmt.Errorf("cannot resume: engine is %s", e.control.state)
 	}
 
-	select {
-	case e.control.resumeCh <- struct{}{}:
-	default:
-	}
-
+	e.control.state = StateRunning
+	close(e.control.resumed)
 	return nil
 }
 

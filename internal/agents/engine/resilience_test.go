@@ -248,8 +248,6 @@ func newLoopTestEngine(state *InvestigationState) *Engine {
 		patternTracker: NewPatternTracker(5),
 	}
 	engine.control.state = StateRunning
-	engine.control.pauseCh = make(chan struct{})
-	engine.control.resumeCh = make(chan struct{})
 	engine.control.stopCh = make(chan struct{})
 	engine.limits.maxLLMCalls = 100
 	engine.limits.maxActions = 100
