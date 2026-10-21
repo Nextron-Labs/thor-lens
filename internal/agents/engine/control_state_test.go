@@ -223,3 +223,44 @@ func TestProgressPollDuringRunStartIsRaceFree(t *testing.T) {
 		t.Fatalf("GetState() = %#v, want the state of run-poll", state)
 	}
 }
+
+func TestSecondStopAfterRunStartDoesNotPanic(t *testing.T) {
+	// Run resets the control state to running even when a Stop arrived before it
+	// started, so a later Stop no longer sees a state that says "stopping".
+	e := newLoopTestEngine(NewInvestigationState("run", "scenario", "mission", nil))
+	e.control.state = StateIdle
+	if err := e.Stop(); err != nil {
+		t.Fatalf("first Stop() error = %v", err)
+	}
+	e.setControlState(StateRunning) // what Run does first
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("second Stop() panicked: %v", r)
+		}
+	}()
+	if err := e.Stop(); err != nil {
+		t.Fatalf("second Stop() error = %v", err)
+	}
+	if got := e.GetControlState(); got != StateStopping {
+		t.Fatalf("control state after the second Stop() = %s, want %s", got, StateStopping)
+	}
+}
+
+func TestStopBeforeRunEndsTheRunAsStopped(t *testing.T) {
+	e, sc := newOfflineRunEngine()
+	e.control.state = StateIdle
+	if err := e.Stop(); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+
+	if err := e.Run(context.Background(), sc, "run-stopped"); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if got := e.GetControlState(); got != StateStopped {
+		t.Fatalf("control state after a Stop before Run = %s, want %s", got, StateStopped)
+	}
+	if err := e.Stop(); err != nil {
+		t.Fatalf("Stop() after the run error = %v", err)
+	}
+}

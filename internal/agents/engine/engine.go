@@ -159,10 +159,11 @@ type Engine struct {
 
 	// Control
 	control struct {
-		state   ControlState
-		resumed chan struct{} // closed by Resume to release a paused engine; replaced by every Pause
-		stopCh  chan struct{}
-		mu      sync.RWMutex
+		state    ControlState
+		resumed  chan struct{} // closed by Resume to release a paused engine; replaced by every Pause
+		stopCh   chan struct{}
+		stopOnce sync.Once // Run resets the state, so the state alone cannot guard closing stopCh
+		mu       sync.RWMutex
 	}
 
 	// Limits
@@ -3128,7 +3129,7 @@ func (e *Engine) Stop() error {
 	}
 
 	e.control.state = StateStopping
-	close(e.control.stopCh)
+	e.control.stopOnce.Do(func() { close(e.control.stopCh) })
 	return nil
 }
 
