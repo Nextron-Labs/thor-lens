@@ -300,7 +300,7 @@ Run a validated mission against an active case without changing annotations:
 ```
 
 Remove `--dry-run` only after reviewing the mission, limits, provider, and data
-handling. Cloud providers may additionally require `--allow-cloud`.
+handling.
 
 The files in [`built-in/`](built-in/) are complete examples. Their limits are
 operational choices, not recommended defaults for every case; review them

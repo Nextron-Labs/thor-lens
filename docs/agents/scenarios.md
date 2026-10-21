@@ -278,9 +278,8 @@ Start the main server first, then run the optional CLI:
   --dry-run
 ```
 
-Cloud providers additionally require `--allow-cloud` when
-`require_cloud_explicit` is enabled. `--max-actions` overrides the scenario's
-total annotation-action limit for that run.
+`--max-actions` overrides the scenario's total annotation-action limit for that
+run.
 
 ## Evaluating an agent run
 

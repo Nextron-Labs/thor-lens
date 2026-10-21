@@ -241,9 +241,10 @@ search, grouping, and documentation work.
 
 THOR Lens can keep the case and investigation interface local. Choosing an
 external model creates a separate data-processing boundary that must be
-configured deliberately; the standalone CLI can additionally require an
-explicit cloud-approval flag. This makes the boundary visible rather than
-treating sensitive forensic evidence like ordinary application telemetry.
+configured deliberately: a cloud provider is used only after an operator enables
+and selects it, and the redaction settings can mask hostnames, user names, paths,
+and IP addresses before evidence is sent. This makes the boundary visible rather
+than treating sensitive forensic evidence like ordinary application telemetry.
 
 ### It makes investigations repeatable
 

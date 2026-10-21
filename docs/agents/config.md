@@ -104,7 +104,6 @@ default_limits:
   max_context_tokens: 8000
 
 safety:
-  require_cloud_explicit: true
   redaction:
     strip_hostnames: false
     strip_usernames: false
@@ -214,15 +213,16 @@ Masking can remove context useful for analysis. Pattern-based redaction reduces 
 a guarantee that arbitrary sensitive content in commands or raw data will be
 removed.
 
-`require_cloud_explicit: true` makes the standalone CLI require
-`--allow-cloud` for OpenAI, Anthropic, OpenRouter, and Ollama Cloud. Review the
-provider, model, retention terms, and case-handling policy before granting that
-approval. In the web workflow, enabling and selecting a cloud provider is the
-operator's configuration decision; there is no separate `--allow-cloud` flag on
-an in-process job. The browser dialog does not expose this CLI-only setting and
-preserves its saved value when other settings change. It is not an option for
-`thorlens serve`. Starting a run sends evidence to the configured model; saving
-configuration alone does not start a run or send case evidence.
+Cloud providers (OpenAI, Anthropic, OpenRouter, and Ollama Cloud) need no
+separate approval step, in the web workflow or in the standalone CLI: enabling
+and selecting one is the operator's configuration decision. Review the provider,
+model, retention terms, and case-handling policy before you do. Starting a run
+sends evidence to the configured model; saving configuration alone does not
+start a run or send case evidence.
+
+The former `safety.require_cloud_explicit` setting and the CLI flag
+`--allow-cloud` are deprecated and ignored. Files and scripts that still contain
+them keep working, and saving the configuration drops the key.
 
 Local Ollama avoids a cloud transfer only when its configured base URL actually
 points to a local service.
@@ -250,7 +250,6 @@ Useful run flags:
 | `--config` | Configuration file; default `./config/agent_config.yaml`. |
 | `--scenario` | Mission YAML to run; required. |
 | `--dry-run` | Perform retrieval and model analysis without changing annotations. |
-| `--allow-cloud` | Approve cloud evidence transfer when required by the safety setting. |
 | `--max-actions` | Override the scenario annotation-action limit. |
 | `--debug` | Print verbose operational details and enable debug-level logging on stderr. Without it only warnings and errors are logged. |
 
