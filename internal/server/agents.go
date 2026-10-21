@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -521,15 +523,38 @@ func getConfigPath() string {
 	return filepath.Join("config", "agent_config.yaml")
 }
 
-// GetConfig returns current agent configuration
+// GetConfig returns the current agent configuration as workers use it:
+// ${NAME} references in string values are replaced by the environment's values.
 func (s *AgentService) GetConfig() (*config.Config, error) {
+	return loadAgentConfig(config.LoadConfig, config.LoadDefaultConfig)
+}
+
+// GetConfigRaw returns the current agent configuration with ${NAME} references
+// as written. The settings API reads and rewrites this form, so saving never
+// replaces a reference with the secret it stands for.
+func (s *AgentService) GetConfigRaw() (*config.Config, error) {
+	return loadAgentConfig(config.LoadConfigRaw, config.LoadDefaultConfigRaw)
+}
+
+// loadAgentConfig loads the global configuration with one pair of loaders
+// (expanding or raw). It falls back to the home-directory file and then to the
+// defaults, and never fails.
+func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func() (*config.Config, error)) (*config.Config, error) {
 	// Load from global config location
 	configPath := getConfigPath()
-	cfg, err := config.LoadConfig(configPath)
+	cfg, err := load(configPath)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			// A missing file is the normal first-run state. A file that exists
+			// but cannot be loaded is not: the settings shown, and the next
+			// save, are built from the fallback below.
+			log.Warn().Err(err).Str("path", configPath).
+				Msg("Agent configuration could not be loaded; using the home-directory configuration or defaults")
+		}
 		// Fall back to default config
-		cfg, err = config.LoadDefaultConfig()
+		cfg, err = loadDefault()
 		if err != nil {
+			log.Warn().Err(err).Msg("Home-directory agent configuration could not be loaded; using defaults")
 			// If even default fails, return a minimal config with defaults applied
 			cfg = &config.Config{}
 			config.ApplyDefaults(cfg)
@@ -561,8 +586,14 @@ func (s *AgentService) SaveConfig(cfg *config.Config) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
+	// An existing file that cannot be loaded is about to be replaced by settings
+	// built from defaults, so keep what is there.
+	if err := backupUnreadableConfig(configPath); err != nil {
+		return fmt.Errorf("failed to back up the unreadable config file: %w", err)
+	}
+
 	// Write to file with restricted permissions (contains API keys)
-	if err := os.WriteFile(configPath, data, 0600); err != nil {
+	if err := writeFileAtomic(configPath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 

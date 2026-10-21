@@ -16,16 +16,26 @@ When the application runs from the repository root:
 
 - The server first reads `./config/agent_config.yaml`.
 - If that file cannot be loaded, it falls back to
-  `~/.thorlens-agents/config.yaml`, then to built-in defaults.
-- Saving from Agent Management writes `./config/agent_config.yaml` with mode
-  `0600` when the file is created.
+  `~/.thorlens-agents/config.yaml`, then to built-in defaults. A missing file
+  falls back silently; a file that exists but fails to load (invalid YAML, a
+  value out of range, a disabled default provider, no read permission) is
+  reported as a warning in the server log with its path and the reason.
+- Saving from Agent Management writes `./config/agent_config.yaml` atomically
+  (a temporary file in the same directory is flushed and renamed over it), with
+  mode `0600` when the file is created. An existing file keeps its permissions.
+- Agent Management shows the fallback settings for a file it cannot load, so
+  saving from there would replace that file. Before it does, the unreadable
+  file is copied to `./config/agent_config.yaml.bak`. The copy is made once: an
+  existing `.bak` is never overwritten, so remove it to keep a newer backup. If
+  the copy cannot be written, the save is refused.
 - `thorlens-agents run` reads `./config/agent_config.yaml` by default and accepts
   another file with `--config`.
 
 The `config/` directory is ignored by Git because it may contain API keys. Do
 not commit, paste, or log a populated configuration. The configuration API
 returns blank API-key fields; saving a blank field preserves the already stored
-key rather than erasing it.
+key (including a `${VAR}` reference, see [Example](#example)) rather than
+erasing it.
 
 ## Configure in the web UI
 
@@ -102,9 +112,21 @@ safety:
     strip_ips: false
 ```
 
-`${VAR_NAME}` values are expanded from the environment when YAML is loaded.
-If the named variable is absent, the value becomes empty and an enabled cloud
-provider will fail when it needs that credential.
+`${VAR_NAME}` references in string values are expanded from the environment
+after the YAML has been parsed, so the content of a variable can never change
+the structure of the file. If the named variable is absent, the value becomes
+empty and an enabled cloud provider will fail when it needs that credential.
+
+Only the braced form with a plain name (letters, digits, and underscores, not
+starting with a digit) is a reference. A `$` anywhere else, including `$NAME`
+and `$$`, is kept as written, so a key or token that contains `$` works
+unchanged. Shell-style defaults such as `${VAR:-value}` are not supported.
+
+Agent Management keeps references when it saves. The configuration API returns
+`model`, `base_url`, and the other settings as they are written in the file,
+with the API key blank, so a save from the UI never replaces
+`${OPENAI_API_KEY}` with the key's value. Workers and the CLI use the expanded
+values.
 
 ## Provider fields
 
