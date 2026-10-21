@@ -803,7 +803,11 @@ sudo apt install golang-go nodejs npm build-essential
 
 ### Port already in use
 
-Use a different port:
+`thorlens serve` binds its web port, and a separate `--mcp-port`, before it opens a
+case or starts the receiver. A busy port therefore ends the start with an error that
+names the address, for example `web interface address 127.0.0.1:8080 is already in use`,
+and nothing has been opened or changed. Stop the process that holds the port, or use a
+different one:
 
 ```bash
 ./thorlens serve --case ./cases/demo --port 9000

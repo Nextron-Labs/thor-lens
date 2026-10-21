@@ -357,6 +357,18 @@ func TestNetworkIngestionBoundCaseCannotBeRemoved(t *testing.T) {
 	}
 }
 
+// newBoundTestServer pairs a server for handler with a bound loopback listener,
+// the form superviseServers takes.
+func newBoundTestServer(t *testing.T, handler http.Handler) boundHTTPServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	return boundHTTPServer{server: &http.Server{Handler: handler}, listener: listener}
+}
+
 func TestSuperviseServersKeepsWebAvailableAfterExpectedReceiverFinalization(t *testing.T) {
 	receiver := &supervisedIngestionReceiver{
 		snapshot: ingest.Snapshot{
@@ -368,10 +380,11 @@ func TestSuperviseServersKeepsWebAvailableAfterExpectedReceiverFinalization(t *t
 		inspected:    make(chan struct{}),
 	}
 	service := &ingestionService{receiver: receiver, listenAddress: "127.0.0.1:0", transport: "tcp"}
+	web := newBoundTestServer(t, http.NewServeMux())
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
-		result <- superviseServers(ctx, &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}, service, nil)
+		result <- superviseServers(ctx, web, service, nil, nil)
 	}()
 
 	<-receiver.serveStarted
@@ -407,7 +420,7 @@ func TestSuperviseServersDoesNotServeRecoveredPublishedSession(t *testing.T) {
 	service := &ingestionService{receiver: receiver, listenAddress: "127.0.0.1:0", transport: "tcp"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := superviseServers(ctx, &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}, service, nil); err != nil {
+	if err := superviseServers(ctx, newBoundTestServer(t, http.NewServeMux()), service, nil, nil); err != nil {
 		t.Fatalf("superviseServers() recovered-published error = %v", err)
 	}
 	receiver.mu.Lock()
@@ -436,28 +449,15 @@ func TestSuperviseServersCancelsCaseRuntimeBeforeHTTPShutdown(t *testing.T) {
 	t.Cleanup(host.Close)
 	mux := http.NewServeMux()
 	host.registerMCPRoutes(mux)
-	listenerAddress := make(chan string, 1)
-	httpServer := &http.Server{
-		Addr:    "127.0.0.1:0",
-		Handler: mux,
-		BaseContext: func(listener net.Listener) context.Context {
-			listenerAddress <- listener.Addr().String()
-			return context.Background()
-		},
-	}
+	web := newBoundTestServer(t, mux)
+	address := web.listener.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	supervisorDone := make(chan error, 1)
 	go func() {
-		supervisorDone <- superviseServers(ctx, httpServer, nil, host)
+		supervisorDone <- superviseServers(ctx, web, nil, host, nil)
 	}()
 
-	var address string
-	select {
-	case address = <-listenerAddress:
-	case <-time.After(2 * time.Second):
-		t.Fatal("HTTP server did not start")
-	}
 	requestResult := make(chan error, 1)
 	go func() {
 		response, err := (&http.Client{Timeout: 3 * time.Second}).Get("http://" + address + "/mcp/sse")
