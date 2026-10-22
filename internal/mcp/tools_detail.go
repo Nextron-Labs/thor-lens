@@ -130,7 +130,7 @@ func (h *Handler) handleGetCaseInfo(ctx context.Context, request mcp.CallToolReq
 
 // handleGetObjectTypeCounts handles the get_object_type_counts tool
 func (h *Handler) handleGetObjectTypeCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	counts, err := h.query.GetObjectTypeCounts()
+	counts, err := h.query.GetObjectTypeCountsContext(ctx)
 	if err != nil {
 		return toolError("Failed to get object type counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -165,7 +165,7 @@ func (h *Handler) handleGetObjectTypeCounts(ctx context.Context, request mcp.Cal
 
 // handleGetTimeKindCounts handles the get_time_kind_counts tool
 func (h *Handler) handleGetTimeKindCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	counts, err := h.query.GetTimeKindCounts()
+	counts, err := h.query.GetTimeKindCountsContext(ctx)
 	if err != nil {
 		return toolError("Failed to get time kind counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -240,7 +240,9 @@ func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallTool
 	to := mcp.ParseString(request, "to", "")
 	objectType := mcp.ParseString(request, "object_type", "")
 
-	buckets, err := h.query.GetBuckets(from, to, bucket, objectType, "")
+	buckets, err := h.query.GetBucketsWithFilterContext(ctx, bucket, storage.EventsFilter{
+		From: from, To: to, ObjectType: objectType,
+	})
 	if err != nil {
 		return toolError("Failed to get time buckets", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -260,7 +262,7 @@ func (h *Handler) handleGetBucketsByType(ctx context.Context, request mcp.CallTo
 	from := mcp.ParseString(request, "from", "")
 	to := mcp.ParseString(request, "to", "")
 
-	buckets, err := h.query.GetBucketsByType(from, to, bucket, "")
+	buckets, err := h.query.GetBucketsByTypeContext(ctx, from, to, bucket, "")
 	if err != nil {
 		return toolError("Failed to get buckets by type", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -280,7 +282,7 @@ func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallT
 	from := mcp.ParseString(request, "from", "")
 	to := mcp.ParseString(request, "to", "")
 
-	buckets, err := h.query.GetBucketsByScore(from, to, bucket, "")
+	buckets, err := h.query.GetBucketsByScoreContext(ctx, from, to, bucket, "")
 	if err != nil {
 		return toolError("Failed to get buckets by score", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -299,7 +301,7 @@ func (h *Handler) handleGetFilteredCounts(ctx context.Context, request mcp.CallT
 	from := mcp.ParseString(request, "from", "")
 	to := mcp.ParseString(request, "to", "")
 
-	result, err := h.query.GetFilteredCounts(from, to, "", "")
+	result, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to})
 	if err != nil {
 		return toolError("Failed to get filtered counts", map[string]interface{}{"details": err.Error()}), nil
 	}

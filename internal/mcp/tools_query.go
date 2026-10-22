@@ -217,7 +217,7 @@ func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolReques
 		return toolError("event_id is required"), nil
 	}
 
-	event, err := h.query.GetEventDetail(eventID)
+	event, err := h.query.GetEventDetailContext(ctx, eventID)
 	if err != nil {
 		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
 	}
@@ -245,8 +245,12 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 	notFound := make([]string, 0)
 
 	for _, id := range eventIDs {
-		event, err := h.query.GetEventDetail(id)
+		event, err := h.query.GetEventDetailContext(ctx, id)
 		if err != nil {
+			if ctx.Err() != nil {
+				// An interrupted lookup is not evidence that the event is missing.
+				return toolError("Failed to load event", map[string]interface{}{"event_id": id, "details": err.Error()}), nil
+			}
 			notFound = append(notFound, id)
 			continue
 		}
@@ -280,7 +284,7 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 
 	var pivotTimestamp time.Time
 	if eventID != "" {
-		event, err := h.query.GetEventDetail(eventID)
+		event, err := h.query.GetEventDetailContext(ctx, eventID)
 		if err != nil {
 			return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
 		}
@@ -316,7 +320,7 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	from := ts.Add(-time.Duration(windowMinutes) * time.Minute)
 	to := ts.Add(time.Duration(windowMinutes) * time.Minute)
 
-	result, err := h.query.GetEventsAroundTime(ts, from, to, eventID, limit)
+	result, err := h.query.GetEventsAroundTimeContext(ctx, ts, from, to, eventID, limit)
 	if err != nil {
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -359,7 +363,7 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 		Offset:         offset,
 	}
 
-	result, err := h.query.GetEvents(filter)
+	result, err := h.query.GetEventsContext(ctx, filter)
 	if err != nil {
 		return toolError("Failed to get high score events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -392,7 +396,7 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 
 // handleGetHostnameCounts handles the get_hostname_counts tool
 func (h *Handler) handleGetHostnameCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	counts, err := h.query.GetHostnameCounts()
+	counts, err := h.query.GetHostnameCountsContext(ctx)
 	if err != nil {
 		return toolError("Failed to get hostname counts", map[string]interface{}{"details": err.Error()}), nil
 	}

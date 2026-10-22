@@ -51,6 +51,15 @@ identity before executing the tool. Other clients remain compatible when they
 omit this optional extension and can opt into the same protection by returning
 the identity in that header or in request `_meta`.
 
+Each tool call is limited to 120 seconds. A call that fails because the limit
+interrupted its query returns the tool error `tool call exceeded 120s; narrow
+the query (time range, min_score, object_type, smaller limit)`; a call that
+completes is returned as is, because write tools may already have committed.
+Deactivating the service case, and on Streamable HTTP a client that
+disconnects, stops the DuckDB query a running call waits for, and the call
+returns an error instead of its data. A panic inside a tool or resource handler
+is returned to the client as a JSON-RPC error and does not stop the service.
+
 ## Transports
 
 ### Streamable HTTP

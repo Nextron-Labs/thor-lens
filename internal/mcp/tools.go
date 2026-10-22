@@ -91,14 +91,14 @@ func clampLimit(limit, maxLimit int) int {
 
 // validateEventID checks that the event_id looks valid and exists in the Parquet data.
 // Returns nil on success, or a *mcp.CallToolResult error to return directly.
-func (h *Handler) validateEventID(eventID string) *mcp.CallToolResult {
+func (h *Handler) validateEventID(ctx context.Context, eventID string) *mcp.CallToolResult {
 	if !validEventIDPattern.MatchString(eventID) {
 		return toolError(
 			fmt.Sprintf("Invalid event_id '%s'. Event IDs are 16-character lowercase hex strings (e.g., 'a1b2c3d4e5f67890'). Use the exact event_id value returned by search_events, get_high_score_events, or other query tools.", eventID),
 			map[string]interface{}{"event_id": eventID},
 		)
 	}
-	exists, err := h.query.EventExists(eventID)
+	exists, err := h.query.EventExistsContext(ctx, eventID)
 	if err != nil {
 		return toolError("Failed to verify event_id", map[string]interface{}{"details": err.Error()})
 	}

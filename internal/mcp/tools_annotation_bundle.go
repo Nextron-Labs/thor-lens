@@ -28,7 +28,7 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 	if eventID == "" {
 		return toolError("event_id is required"), nil
 	}
-	if errResult := h.validateEventID(eventID); errResult != nil {
+	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
 		return errResult, nil
 	}
 
@@ -48,7 +48,7 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 		return toolError("complete score-shadow-v1 provenance is required"), nil
 	}
 	for _, evidenceEventID := range provenance.EvidenceEventIDs {
-		if errResult := h.validateEventID(evidenceEventID); errResult != nil {
+		if errResult := h.validateEventID(ctx, evidenceEventID); errResult != nil {
 			return errResult, nil
 		}
 	}
