@@ -169,9 +169,10 @@ func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.Pop
 	return result
 }
 
-// addTool rejects calls pinned to another case activation, then pins each
-// accepted invocation (rather than each SQL statement) to one data generation
-// and bounds its run time with toolCallTimeout.
+// addTool rejects calls pinned to another case activation and calls whose
+// arguments do not match the tool's input schema, then pins each accepted
+// invocation (rather than each SQL statement) to one data generation and
+// bounds its run time with toolCallTimeout.
 func (h *Handler) addTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
 	h.registerTool(tool, handler, true)
 }
@@ -196,6 +197,7 @@ func (h *Handler) addAnnotationTool(tool mcpgo.Tool, handler mcpserver.ToolHandl
 
 // registerTool is the shared implementation of addTool and addAnnotationTool.
 func (h *Handler) registerTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc, pinGeneration bool) {
+	arguments := compileToolArguments(tool.InputSchema)
 	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		timeout := h.toolCallTimeout()
 		ctx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
@@ -216,6 +218,11 @@ func (h *Handler) registerTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFun
 		if expectedActivationID != "" && expectedActivationID != h.caseActivationID {
 			return h.withMCPResultMetadata(toolError("active case changed; reconnect before retrying"), currentGeneration()), nil
 		}
+		decoded, invalid := arguments.decode(request.Params.Arguments)
+		if invalid != nil {
+			return h.withMCPResultMetadata(invalid, currentGeneration()), nil
+		}
+		request.Params.Arguments = decoded
 		if !pinGeneration {
 			result, err := handler(ctx, request)
 			result, err = toolTimeoutResult(ctx, timeout, result, err)

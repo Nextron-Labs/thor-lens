@@ -24,18 +24,18 @@ func (h *Handler) registerQueryTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601 format)")),
 		mcp.WithString("object_type", mcp.Description("Filter by object type (e.g., File, Process, WinEventLog)")),
 		mcp.WithString("time_kinds", mcp.Description("Comma-separated time_kind filter (e.g., CREATED,MODIFIED)")),
-		mcp.WithNumber("min_score", mcp.Description("Minimum detection score (0-100)")),
-		mcp.WithNumber("max_score", mcp.Description("Optional inclusive maximum detection score (0-100); use 0 to retrieve unscored evidence")),
+		mcp.WithNumber("min_score", mcp.Description("Minimum detection score (0-100)"), mcp.Min(0), mcp.Max(100)),
+		mcp.WithNumber("max_score", mcp.Description("Optional inclusive maximum detection score (0-100); use 0 to retrieve unscored evidence"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithBoolean("include_untimed", mcp.Description("Include untimed evidence even when from/to filters are present (default false)")),
 		mcp.WithString("hostname", mcp.Description("Filter by hostname (for multi-host cases)")),
 		mcp.WithString("scan_states", mcp.Description("Comma-separated scan lifecycle filter: receiving, complete, partial, unknown")),
-		mcp.WithString("scan_state_mode", mcp.Description("Scan-state filter mode: include (default) or exclude")),
-		mcp.WithString("sort_by", mcp.Description("Result order: timestamp (default), score, observation, or discovery (fixed host-diverse forensic relevance order)")),
+		mcp.WithString("scan_state_mode", mcp.Description("Scan-state filter mode: include (default) or exclude"), mcp.Enum("include", "exclude")),
+		mcp.WithString("sort_by", mcp.Description("Result order: timestamp (default), score, observation, or discovery (fixed host-diverse forensic relevance order)"), mcp.Enum("timestamp", "score", "observation", "discovery")),
 		mcp.WithBoolean("sort_descending", mcp.Description("Sort timestamp, score, or observation highest/newest first (default false); the fixed discovery order ignores this option")),
 		mcp.WithString("data_version", mcp.Description("Optional data version returned by the first page; rejects pagination across a changed live-case snapshot")),
 		mcp.WithString("exclusion_version", mcp.Description("Optional exclusion-filter version returned by the first page; rejects pagination after filters change")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results to return (default 100, max 500)")),
-		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results to return (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 	), h.handleSearchEvents)
 
 	// get_event - Get full event detail by ID
@@ -47,7 +47,7 @@ func (h *Handler) registerQueryTools() {
 	// get_events_by_ids - Get multiple events by their IDs
 	h.addTool(mcp.NewTool("get_events_by_ids",
 		mcp.WithDescription("Get multiple events by their IDs. Max 50 events per request."),
-		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to retrieve")),
+		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to retrieve"), mcp.WithStringItems()),
 	), h.handleGetEventsByIDs)
 
 	// get_events_around_time - Get events within a time window
@@ -55,8 +55,8 @@ func (h *Handler) registerQueryTools() {
 		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation."),
 		mcp.WithString("timestamp", mcp.Description("Center timestamp (ISO 8601 format)")),
 		mcp.WithString("event_id", mcp.Description("Event ID to use as the center timestamp")),
-		mcp.WithNumber("window_minutes", mcp.Description("Time window in minutes (default 30, each direction)")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
+		mcp.WithNumber("window_minutes", mcp.Description("Time window in minutes in each direction (default 30, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 	), h.handleGetEventsAroundTime)
 
 	// get_hostname_counts - Get event counts by hostname
@@ -67,9 +67,9 @@ func (h *Handler) registerQueryTools() {
 	// get_high_score_events - Get events with high detection scores
 	h.addTool(mcp.NewTool("get_high_score_events",
 		mcp.WithDescription("Get events with high detection scores. Useful for finding suspicious activity."),
-		mcp.WithNumber("min_score", mcp.Description("Minimum score threshold (default 50)")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
-		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)")),
+		mcp.WithNumber("min_score", mcp.Description("Minimum score threshold (default 50)"), mcp.Min(0), mcp.Max(100)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 	), h.handleGetHighScoreEvents)
 }
 
@@ -143,7 +143,7 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 	if rawStates := mcp.ParseString(request, "scan_states", ""); rawStates != "" {
 		states := strings.Split(rawStates, ",")
 		for index := range states {
-			states[index] = strings.TrimSpace(states[index])
+			states[index] = strings.ToLower(strings.TrimSpace(states[index]))
 			if !storage.ValidScanState(states[index]) {
 				return toolError("scan_states must contain only receiving, complete, partial, or unknown"), nil
 			}

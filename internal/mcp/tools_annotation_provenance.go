@@ -49,7 +49,7 @@ func annotationProvenanceToolOptions() []mcp.ToolOption {
 		mcp.WithString("parent_event_id", mcp.Description("Immediate parent event that led to this annotation")),
 		mcp.WithString("relationship", mcp.Description("Factual relationship between this event and the seed")),
 		mcp.WithString("relation_type", mcp.Description("Machine-readable verified relationship type")),
-		mcp.WithArray("evidence_event_ids", mcp.Description("Exact event IDs supporting the relationship")),
+		mcp.WithArray("evidence_event_ids", mcp.Description("Exact event IDs supporting the relationship"), mcp.WithStringItems()),
 		mcp.WithString("candidate_family", mcp.Description("Candidate family used to discover the event")),
 		mcp.WithString("severity", mcp.Description("Agent-assessed severity")),
 		mcp.WithString("disposition", mcp.Description("Agent disposition such as suspicious or malicious")),

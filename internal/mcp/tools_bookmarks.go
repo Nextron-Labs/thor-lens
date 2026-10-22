@@ -18,7 +18,7 @@ func (h *Handler) registerBookmarkTools() {
 	// get_bookmarked_events - Get full details of bookmarked events
 	h.addTool(mcp.NewTool("get_bookmarked_events",
 		mcp.WithDescription("Get full details of all bookmarked events."),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 	), h.handleGetBookmarkedEvents)
 
 	// set_bookmark - Bookmark an event

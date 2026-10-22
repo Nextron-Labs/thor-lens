@@ -246,7 +246,8 @@ Example client configuration:
   exact ID returned by a query tool.
 - Score filters are inclusive and use the range `0..100`.
 - Query tools apply saved exclusion filters where noted by their contract.
-- List results normally default to 100 and are capped at 500.
+- List results normally default to 100; the maximum is 500. A larger `limit`
+  is rejected, not reduced (see [Tool arguments](#tool-arguments)).
 - `get_events_by_ids` accepts at most 50 IDs; bulk mutation tools accept at
   most 100 IDs.
 - `search_events` and `get_high_score_events` expose `has_more` and
@@ -276,6 +277,39 @@ Example client configuration:
 - `source_file` and `source_line` identify the imported source record. One
   source record may appear in several event rows when it has several relevant
   timestamps.
+
+### Tool arguments
+
+Every tool checks its arguments against the input schema it publishes in
+`tools/list` before it runs, so a mistake fails the call instead of silently
+changing the result:
+
+- `arguments` must be a JSON object or omitted.
+- An argument the tool does not declare is rejected. The error lists it in
+  `unknown_arguments` and the tool's arguments in `allowed_arguments`, so a
+  misspelled filter such as `min_scor` cannot widen a query unnoticed.
+- `null`, an empty string, and a string of only whitespace mean "not given": the
+  tool applies its default exactly as if the argument were omitted. This is what
+  clients built on OpenAI strict mode or optional pydantic fields send for unset
+  optional arguments; `respect_exclusions: null`, for example, keeps the saved
+  exclusion filters applied.
+- A value of the wrong type, outside the published `minimum`/`maximum`, or not
+  one of the published `enum` values is rejected, and the error names the
+  `argument`. Integer arguments (limits, offsets, windows, `radius`,
+  `selection_id`, `id`) reject fractions.
+- Enumerated values match case-insensitively and run as their documented
+  spelling: `sort_by`, `scan_state_mode`, `logic`, `category`, `filter_type`,
+  `bucket`, and the values of `scan_states` and `states`.
+- Conversions that lose nothing are accepted: a numeric string such as `"50"`
+  for a number, `"true"` or `"false"` for a boolean, and a number for a string
+  argument (for example `data_version`, which results report as a number).
+  Array elements must have the declared type.
+- `limit` uses the tool's default when omitted; a value below 1 or above the
+  tool's maximum is rejected. `offset` must be 0 or greater. `window_minutes`
+  and `time_window_minutes` accept 1 to 5,256,000 (ten years in each
+  direction).
+- Request `_meta` (the case activation identity and data version) is not an
+  argument; a `_meta` member inside `arguments` is ignored.
 
 ### Structured-assessment boundary
 
@@ -313,7 +347,7 @@ Parameters shown in braces are optional. Array parameters are written as
 | `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
 | `get_event` | `event_id` | Full event detail, raw object/reason/reference/record JSON, attributed tags and comments, bookmarks, and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs plus a `not_found` list. |
-| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction; default limit: 50. |
+| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_high_score_events` | `{min_score, limit, offset}` | Paginated events at or above the threshold. Default threshold: 50. |
 | `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
 | `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
@@ -344,8 +378,9 @@ maximum.
 | `get_buckets_by_score` | `{bucket, from, to}` | Count, sum, and maximum score by time bucket. |
 | `get_filtered_counts` | `{from, to}` | Object-type and time-kind counts for the range. |
 
-Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, and `month`;
-the default is `hour`.
+Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, `month`, and
+`year`, the same as the web API; the default is `hour`. Other values are
+rejected.
 
 These aggregation results count normalized timeline rows. For network cases,
 their `population_context` reports complete/receiving/partial scan populations,
@@ -451,7 +486,7 @@ disabled, and the warning explains that absence conclusions are unavailable.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes; default limit: 50. |
+| `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
 | `summarize_time_range` | `from, to` | Counts, score statistics, and notable events in a time range. |
 | `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
@@ -576,6 +611,18 @@ context such as `details`, `hint`, `event_id`, `invalid_ids`, or
   "error": "Invalid event_id",
   "event_id": "example",
   "hint": "Use an exact event_id returned by a query tool."
+}
+```
+
+A rejected argument adds `argument` and, where they apply, `minimum`,
+`maximum`, `allowed_values`, or `unknown_arguments` with `allowed_arguments`:
+
+```json
+{
+  "error": "limit must be between 1 and 500",
+  "argument": "limit",
+  "minimum": 1,
+  "maximum": 500
 }
 ```
 

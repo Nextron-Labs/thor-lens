@@ -14,7 +14,7 @@ func (h *Handler) registerAnnotationBundleTools() {
 	options := []mcp.ToolOption{
 		mcp.WithDescription("Atomically apply a score-shadow agent tag/comment pair and optional bookmark with complete structured provenance."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("Exact child event ID to annotate")),
-		mcp.WithArray("tags", mcp.Required(), mcp.Description("One or more agent tags")),
+		mcp.WithArray("tags", mcp.Required(), mcp.Description("One or more agent tags"), mcp.WithStringItems()),
 		mcp.WithString("comment", mcp.Required(), mcp.Description("Factual comment linking the child to its evidence")),
 		mcp.WithBoolean("bookmark", mcp.Description("Also bookmark the event (default false)")),
 		mcp.WithString("bookmark_label", mcp.Description("Optional bookmark label")),
