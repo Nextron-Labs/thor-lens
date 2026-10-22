@@ -244,7 +244,8 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 		s.setProjectionFailure()
 		return err
 	}
-	if s.live.Snapshot().Lifecycle == string(ingest.LifecyclePublished) {
+	projected := s.live.Snapshot()
+	if projected.Lifecycle == string(ingest.LifecyclePublished) {
 		return nil
 	}
 	s.statusMu.RLock()
@@ -255,6 +256,9 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 	}
 
 	liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
+	if projectionHoldsRemovedSource(projected, checkpoint) {
+		return s.finishInterruptedScanRemovalLocked(ctx, liveCheckpoint, checkpointID)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -281,6 +285,50 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// projectionHoldsRemovedSource reports whether the projection still holds a
+// source that the receiver checkpoint no longer lists. Only a scan removal
+// takes a source out of the checkpoint, and Apply can never catch up with
+// such a checkpoint.
+func projectionHoldsRemovedSource(projected importer.LiveSnapshot, checkpoint ingest.Checkpoint) bool {
+	committed := make(map[string]struct{}, len(checkpoint.Sources))
+	for _, source := range checkpoint.Sources {
+		committed[source.Name] = struct{}{}
+	}
+	for _, source := range projected.Sources {
+		if _, ok := committed[source.Name]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// finishInterruptedScanRemovalLocked rebuilds the projection from a checkpoint
+// that omits a projected source. A scan removal makes its receiver tombstone
+// durable before it publishes the rebuilt projection; this state remains when
+// the process stopped in between, or when the rebuild failed and the receiver
+// refused the rollback. Call only under projectionMu.
+func (s *ingestionService) finishInterruptedScanRemovalLocked(
+	ctx context.Context, checkpoint importer.LiveCheckpoint, checkpointID string,
+) error {
+	var next importer.LiveSnapshot
+	if err := s.publishRecovering(func() error {
+		var rebuildErr error
+		next, rebuildErr = s.live.Rebuild(ctx, checkpoint)
+		return rebuildErr
+	}); err != nil {
+		return err
+	}
+	s.statusMu.Lock()
+	s.liveSnapshot = next
+	s.checkpointID = checkpointID
+	s.projectionStatus = "current"
+	s.projectionError = ""
+	s.statusMu.Unlock()
+	log.Info().Str("case", s.caseName).Int64("records", next.ProjectedRecords).
+		Msg("Live case rebuilt to finish an interrupted scan removal")
+	return nil
 }
 
 func (s *ingestionService) hasLiveProjection(sessionID, caseName string) bool {
