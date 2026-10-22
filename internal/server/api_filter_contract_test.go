@@ -75,6 +75,7 @@ func TestEventFilterEndpointsRejectInvalidParametersWithTheSameMessage(t *testin
 		{"has_reasons=maybe", "has_reasons must be true or false"},
 		{"detection_bearing=true&has_reasons=true", "detection_bearing and has_reasons cannot be combined"},
 		{"tag_logic=xor", "tag_logic must be one of: and, or"},
+		{"tag=alpha&tags=beta", "tag and tags cannot be combined"},
 		{"bookmarked=yes", "bookmarked must be true or false"},
 		{"tagged=yes", "tagged must be true or false"},
 		{"commented=yes", "commented must be true or false"},
