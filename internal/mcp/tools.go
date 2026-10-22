@@ -214,9 +214,9 @@ func toEventDetailResponse(row *storage.EventRow) EventDetailResponse {
 	}
 }
 
-// enrichWithAnnotations adds the source-scan state and annotation summary to a
-// list row. Like enrichEventDetail it fails instead of returning a row that
-// silently lacks analyst work.
+// enrichWithAnnotations adds the source-scan state, annotation summary and
+// current human case disposition to a list row. Like enrichEventDetail it
+// fails instead of returning a row that silently lacks analyst work.
 func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.EventRow) error {
 	snapshot, err := h.querySnapshot(ctx)
 	if err != nil {
@@ -228,6 +228,12 @@ func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.Even
 		return err
 	}
 	applyEventAnnotations(event, annotations)
+
+	disposition, err := h.annotations.GetCaseDisposition(event.EventID)
+	if err != nil {
+		return err
+	}
+	event.CaseDisposition = disposition
 	return nil
 }
 
@@ -251,29 +257,16 @@ func applyEventAnnotations(event *storage.EventRow, annotations *storage.EventAn
 }
 
 // enrichEventDetail loads the complete, attributable annotation state needed
-// by agent workers. Detail reads fail instead of silently hiding analyst work.
+// by agent workers: the list-row state plus every comment. Detail reads fail
+// instead of silently hiding analyst work.
 func (h *Handler) enrichEventDetail(ctx context.Context, event *storage.EventRow) error {
-	snapshot, err := h.querySnapshot(ctx)
-	if err != nil {
+	if err := h.enrichWithAnnotations(ctx, event); err != nil {
 		return err
 	}
-	snapshot.scanStates.EnrichEvent(event)
-	annotations, err := h.annotations.GetEventAnnotations(event.EventID)
-	if err != nil {
-		return err
-	}
-	applyEventAnnotations(event, annotations)
-
 	comments, err := h.annotations.GetComments(event.EventID)
 	if err != nil {
 		return err
 	}
 	event.Comments = comments
-
-	disposition, err := h.annotations.GetCaseDisposition(event.EventID)
-	if err != nil {
-		return err
-	}
-	event.CaseDisposition = disposition
 	return nil
 }

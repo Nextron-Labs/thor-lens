@@ -352,6 +352,11 @@ Parameters shown in braces are optional. Array parameters are written as
 | `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
 | `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
 
+Every event row these tools return carries the event's tags, bookmark state,
+comment count and, when an analyst has recorded one, the same
+`case_disposition` that `get_event` returns. A dismissed event is still
+listed; check `case_disposition` before analyzing it.
+
 `search_events` returns `data_version` and `exclusion_version` with every page.
 Pass both first-page values back on every later page. Lens rejects the request
 if live evidence or the user's exclusion filters changed, allowing the caller
