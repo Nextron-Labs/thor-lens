@@ -21,6 +21,7 @@ import {
   listScenarios,
   startAgentRun,
   startMultipleAgentRuns,
+  type BatchRunFailure,
 } from '../api/agents';
 import type { AgentConfig, ScenarioInfo } from '../api/types';
 
@@ -45,6 +46,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
+  const [partialStart, setPartialStart] = useState<{ started: number; failed: BatchRunFailure[] } | null>(null);
   const [starting, setStarting] = useState(false);
   const [mode, setMode] = useState<ExecutionMode>('single');
   const [selectedScenario, setSelectedScenario] = useState<string>('');
@@ -57,6 +59,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
     setLoading(true);
     setError(null);
     setValidationErrors([]);
+    setPartialStart(null);
     try {
       const [data, config] = await Promise.all([
         listScenarios(),
@@ -105,6 +108,8 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
 
   const handleStart = async () => {
     setStarting(true);
+    setError(null);
+    setPartialStart(null);
     try {
       if (mode === 'single') {
         if (!selectedScenario) {
@@ -121,11 +126,20 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
           setError('Select at least one scenario before starting agents.');
           return;
         }
-        await startMultipleAgentRuns({
+        const result = await startMultipleAgentRuns({
           scenario_paths: selectedScenarios,
           dry_run: dryRun,
           max_actions: typeof maxActions === 'number' ? maxActions : undefined,
         });
+        const failed = result.failed ?? [];
+        if (failed.length > 0) {
+          // Some runs started: refresh the list, but keep the dialog open and
+          // narrow the selection so starting again does not repeat them.
+          setPartialStart({ started: result.run_ids.length, failed });
+          setSelectedScenarios(failed.map((failure) => failure.scenario_path));
+          onStart();
+          return;
+        }
       }
       onStart();
       onClose();
@@ -178,6 +192,25 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
         {error && (
           <Alert icon={<IconInfoCircle size={16} />} color="red" variant="light">
             {error}
+          </Alert>
+        )}
+        {partialStart && (
+          <Alert
+            icon={<IconInfoCircle size={16} />}
+            color="red"
+            variant="light"
+            title={`${partialStart.started} agent${partialStart.started === 1 ? '' : 's'} started; ${partialStart.failed.length} scenario${partialStart.failed.length === 1 ? '' : 's'} did not start`}
+          >
+            <Stack gap="xs">
+              {partialStart.failed.map((failure) => (
+                <Text key={failure.scenario_path} size="xs" ff="monospace">
+                  • {scenarios.find((s) => s.path === failure.scenario_path)?.name || failure.scenario_path}: {failure.error}
+                </Text>
+              ))}
+            </Stack>
+            <Text size="xs" mt="xs" c="dimmed">
+              The selection now holds only these scenarios. Fix them and start again, or close this dialog.
+            </Text>
           </Alert>
         )}
         {!loading && !error && scenarios.length === 0 && (

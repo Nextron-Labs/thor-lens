@@ -336,10 +336,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
       <AgentTaskModal
         opened={taskModalOpen}
         onClose={() => setTaskModalOpen(false)}
-        onStart={async () => {
-          setTaskModalOpen(false);
-          await loadRuns();
-        }}
+        onStart={loadRuns}
       />
     </Box>
   );

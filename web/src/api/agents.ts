@@ -83,14 +83,27 @@ export async function startAllScenarios(request: {
   });
 }
 
-// Start multiple agent runs in parallel
+// A scenario of a batch request that did not start.
+export interface BatchRunFailure {
+  scenario_path: string;
+  error: string;
+}
+
+export interface BatchRunsResult {
+  run_ids: string[];
+  // Absent from servers that predate per-scenario failure reporting.
+  failed?: BatchRunFailure[];
+}
+
+// Start multiple agent runs in parallel. The request succeeds when at least
+// one run started; `failed` names the scenarios that did not.
 export async function startMultipleAgentRuns(request: {
   scenario_paths: string[];
   dry_run?: boolean;
   max_actions?: number;
   config?: AgentConfig;
-}): Promise<{ run_ids: string[] }> {
-  return fetchJSON<{ run_ids: string[] }>(`${API_BASE}/agents/runs/batch`, {
+}): Promise<BatchRunsResult> {
+  return fetchJSON<BatchRunsResult>(`${API_BASE}/agents/runs/batch`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),

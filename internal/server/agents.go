@@ -405,25 +405,35 @@ func (s *AgentService) GetRunProgress(runID string) (map[string]interface{}, err
 	}, nil
 }
 
-// StartBatchRuns starts multiple agent executions in parallel
-func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []string, agentConfig *config.Config, dryRun bool, maxActions int) ([]string, error) {
+// BatchRunFailure names a scenario of a batch request that did not start.
+type BatchRunFailure struct {
+	ScenarioPath string `json:"scenario_path"`
+	Error        string `json:"error"`
+}
+
+// StartBatchRuns starts multiple agent executions in parallel. It returns the
+// IDs of the runs that started and the scenarios that did not; the error is
+// set only when no run started.
+func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []string, agentConfig *config.Config, dryRun bool, maxActions int) ([]string, []BatchRunFailure, error) {
 	var runIDs []string
 	var errors []error
+	failed := []BatchRunFailure{}
 
 	for _, scenarioPath := range scenarioPaths {
 		runID, err := s.StartRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
 		if err != nil {
 			errors = append(errors, fmt.Errorf("%s: %w", scenarioPath, err))
+			failed = append(failed, BatchRunFailure{ScenarioPath: scenarioPath, Error: err.Error()})
 			continue
 		}
 		runIDs = append(runIDs, runID)
 	}
 
 	if len(errors) > 0 && len(runIDs) == 0 {
-		return nil, fmt.Errorf("failed to start any runs: %v", errors)
+		return nil, failed, fmt.Errorf("failed to start any runs: %v", errors)
 	}
 
-	return runIDs, nil
+	return runIDs, failed, nil
 }
 
 // StopRun cancels a running agent execution
