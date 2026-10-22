@@ -249,6 +249,13 @@ function formatUtcFilterDateTime(d: Date): string {
   return d.toISOString().slice(0, 19);
 }
 
+// Range ends are inclusive and the server compares them at nanosecond
+// precision. THOR timestamps carry fractional seconds, so a range that ends in
+// a given second must reach that second's last nanosecond.
+function formatUtcInclusiveRangeEnd(lastSecond: Date): string {
+  return `${formatUtcFilterDateTime(lastSecond)}.999999999`;
+}
+
 function normalizeTimelineDateTime(value: string): string {
   const trimmed = value.trim().replace(' ', 'T');
   return trimmed.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').slice(0, 19);
@@ -652,7 +659,7 @@ export function TimelineHistogram({
     const start = new Date(end);
     start.setUTCDate(start.getUTCDate() - (days - 1));
     start.setUTCHours(0, 0, 0, 0);
-    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcFilterDateTime(end));
+    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcInclusiveRangeEnd(end));
   };
 
   const setLast3Months = () => {
@@ -667,7 +674,7 @@ export function TimelineHistogram({
     const start = new Date(end);
     start.setUTCMonth(start.getUTCMonth() - 3);
     start.setUTCHours(0, 0, 0, 0);
-    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcFilterDateTime(end));
+    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcInclusiveRangeEnd(end));
   };
 
   // Calculate bar width based on bucket count and container width
@@ -690,7 +697,7 @@ export function TimelineHistogram({
 
   // Get bucket end time based on bucket size
   const getBucketEndTime = useCallback((bucketTime: string): string => {
-    return formatUtcFilterDateTime(getBucketRangeEnd(bucketTime, bucketSize));
+    return formatUtcInclusiveRangeEnd(getBucketRangeEnd(bucketTime, bucketSize));
   }, [bucketSize]);
 
   // Calculate bucket index from mouse X position, accounting for centered bars
