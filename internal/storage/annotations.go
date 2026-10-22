@@ -33,6 +33,8 @@ type AnnotationProvenance struct {
 
 // AnnotationProvenanceRecord is an append-only attribution record for an
 // agent-created annotation. Value is the tag, comment, or bookmark label.
+// RevertedAt is set when the run's changes were undone or when the tag or
+// bookmark was removed directly; the run no longer claims the annotation then.
 type AnnotationProvenanceRecord struct {
 	ID              int64                `json:"id"`
 	AnnotationType  string               `json:"annotation_type"`
@@ -331,7 +333,83 @@ func (s *AnnotationsStore) migrate() error {
 	if err := s.migrateCaseDispositions(); err != nil {
 		return err
 	}
-	return s.migrateAIAssessments()
+	if err := s.migrateAIAssessments(); err != nil {
+		return err
+	}
+	return s.closeStaleAgentProvenance()
+}
+
+// removedAnnotationProvenance matches the open provenance records of agent tags
+// and bookmarks that no longer exist. A bookmark record stays open while the
+// bookmark exists, even after a later run relabelled it: reverting that later
+// run falls back to the earlier label.
+const removedAnnotationProvenance = `reverted_at IS NULL AND (
+	(annotation_type = 'tag' AND NOT EXISTS (
+		SELECT 1 FROM tags t
+		WHERE t.event_id = annotation_provenance.event_id
+		  AND t.tag = annotation_provenance.value
+		  AND t.category = annotation_provenance.category
+	)) OR
+	(annotation_type = 'bookmark' AND NOT EXISTS (
+		SELECT 1 FROM bookmarks b
+		WHERE b.event_id = annotation_provenance.event_id
+		  AND b.category = annotation_provenance.category
+	))
+)`
+
+// recreatedAnnotationProvenance matches open tag and bookmark records followed
+// by a record that created the annotation again. The tag or bookmark did not
+// exist at that point, so the older record belongs to one removed in between.
+const recreatedAnnotationProvenance = `reverted_at IS NULL AND annotation_type IN ('tag', 'bookmark') AND EXISTS (
+	SELECT 1 FROM annotation_provenance later
+	WHERE later.annotation_type = annotation_provenance.annotation_type
+	  AND later.event_id = annotation_provenance.event_id
+	  AND later.category = annotation_provenance.category
+	  AND (later.annotation_type = 'bookmark' OR later.value = annotation_provenance.value)
+	  AND later.id > annotation_provenance.id
+	  AND later.mutation_recorded = 1 AND later.mutation_created = 1
+)`
+
+// closeRemovedAnnotationProvenanceTx ends the provenance of agent annotations
+// of one type that were just removed, limited to one event unless eventID is
+// empty. Removing a tag or bookmark ends every run's claim on it; an open
+// record would make a later revert keep the tag for that run or restore the
+// removed bookmark label.
+func closeRemovedAnnotationProvenanceTx(tx *sql.Tx, annotationType, eventID string) error {
+	query := "UPDATE annotation_provenance SET reverted_at = ? WHERE annotation_type = ? AND " + removedAnnotationProvenance
+	args := []any{time.Now().UTC().Format(time.RFC3339), annotationType}
+	if eventID != "" {
+		query += " AND event_id = ?"
+		args = append(args, eventID)
+	}
+	if _, err := tx.Exec(query, args...); err != nil {
+		return fmt.Errorf("close removed annotation provenance: %w", err)
+	}
+	return nil
+}
+
+// closeStaleAgentProvenance ends the provenance records that older versions
+// left open when an agent tag or bookmark was removed directly. Removals now
+// close them in the same transaction, so after the first opening of such a
+// database this only reads.
+func (s *AnnotationsStore) closeStaleAgentProvenance() error {
+	stale := "(" + removedAnnotationProvenance + ") OR (" + recreatedAnnotationProvenance + ")"
+	var found bool
+	if err := s.db.QueryRow(
+		"SELECT EXISTS(SELECT 1 FROM annotation_provenance WHERE " + stale + ")",
+	).Scan(&found); err != nil {
+		return fmt.Errorf("find stale annotation provenance: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if _, err := s.db.Exec(
+		"UPDATE annotation_provenance SET reverted_at = ? WHERE "+stale,
+		time.Now().UTC().Format(time.RFC3339),
+	); err != nil {
+		return fmt.Errorf("close stale annotation provenance: %w", err)
+	}
+	return nil
 }
 
 // annotationCategoriesMissing reports whether any annotation table still lacks
@@ -1084,6 +1162,11 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 	if err != nil {
 		return err
 	}
+	if category == AnnotationCategoryAgent {
+		if err := closeRemovedAnnotationProvenanceTx(tx, "tag", eventID); err != nil {
+			return err
+		}
+	}
 	if reserved && rowsAffected == 0 {
 		var dismissed bool
 		if err := tx.QueryRow(`
@@ -1128,7 +1211,12 @@ func (s *AnnotationsStore) DeleteAllTagsWithCategory(category string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
 		DELETE FROM tags
 		WHERE category = ?
 		  AND (
@@ -1141,8 +1229,15 @@ func (s *AnnotationsStore) DeleteAllTagsWithCategory(category string) error {
 		category,
 		ReservedCaseDispositionTag,
 		CaseDispositionDismissed,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	if category == AnnotationCategoryAgent {
+		if err := closeRemovedAnnotationProvenanceTx(tx, "tag", ""); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Comment operations
@@ -1459,8 +1554,20 @@ func (s *AnnotationsStore) DeleteBookmarkWithCategory(eventID, category string) 
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec("DELETE FROM bookmarks WHERE event_id = ? AND category = ?", eventID, category)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM bookmarks WHERE event_id = ? AND category = ?", eventID, category); err != nil {
+		return err
+	}
+	if category == AnnotationCategoryAgent {
+		if err := closeRemovedAnnotationProvenanceTx(tx, "bookmark", eventID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // GetEventAnnotations returns merged annotation data for an event
@@ -1951,7 +2058,8 @@ func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string)
 // RevertAgentAnnotations removes the current case annotations attributable to
 // one run and marks that run's assessments reverted while retaining audit
 // history. Tags shared with another active run remain visible, and bookmarks
-// fall back to the latest non-reverted agent value.
+// fall back to the latest non-reverted agent value. Removing an agent tag or
+// bookmark directly ends every run's claim on it, so no revert restores it.
 func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotationRevertResult, error) {
 	runID = strings.TrimSpace(runID)
 	result := AgentAnnotationRevertResult{RunID: runID}
@@ -2156,6 +2264,9 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 			return result, fallbackErr
 		}
 
+		// The baseline is the state before the first recorded change since a
+		// record last created the bookmark. Older records describe a bookmark
+		// that was removed before it was created again.
 		var previousExists bool
 		var previousValue sql.NullString
 		baselineErr := tx.QueryRow(`
@@ -2163,7 +2274,12 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 			FROM annotation_provenance
 			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
 			  AND mutation_recorded = 1
-			ORDER BY id ASC LIMIT 1`, key.eventID, key.category,
+			  AND id >= COALESCE((
+				SELECT MAX(id) FROM annotation_provenance
+				WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+				  AND mutation_recorded = 1 AND mutation_created = 1
+			  ), 0)
+			ORDER BY id ASC LIMIT 1`, key.eventID, key.category, key.eventID, key.category,
 		).Scan(&previousExists, &previousValue)
 		if baselineErr == sql.ErrNoRows {
 			result.BookmarksPreserved++
