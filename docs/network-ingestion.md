@@ -330,6 +330,9 @@ On confirmation, Lens rebuilds the queryable case atomically from the remaining
 receive spools. Other scans can continue to receive records during that work.
 The removed scan is tombstoned before its projection is rebuilt, so replaying
 or reconnecting with the same hostname and scan ID cannot silently restore it.
+If Lens stops before the rebuilt case is published, or the rebuild fails after
+the removal can no longer be rolled back, the next live projection update
+finishes the rebuild.
 Its protected receive spool is discarded only after the new case generation is
 published successfully.
 
