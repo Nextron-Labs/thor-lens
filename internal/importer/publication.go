@@ -85,21 +85,7 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 		return nil, err
 	}
 
-	progress.report(Progress{
-		Phase:                         ProgressPhasePublishing,
-		FileCount:                     len(cfg.LogPaths),
-		ProcessedBytes:                result.InputBytes,
-		InputLines:                    result.InputLines,
-		TimelineRows:                  result.TimelineRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		Diagnostics:                   result.Diagnostics,
-	}, true)
+	progress.report(result.progress(ProgressPhasePublishing, len(cfg.LogPaths)), true)
 	keptDir, err := publishStagedCase(stageDir, caseDir, caseExists, cfg.DiscardPrevious)
 	if err != nil {
 		return nil, err
@@ -111,21 +97,7 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 		}
 	}
 	published = true
-	progress.report(Progress{
-		Phase:                         ProgressPhaseCompleted,
-		FileCount:                     len(cfg.LogPaths),
-		ProcessedBytes:                result.InputBytes,
-		InputLines:                    result.InputLines,
-		TimelineRows:                  result.TimelineRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		Diagnostics:                   result.Diagnostics,
-	}, true)
+	progress.report(result.progress(ProgressPhaseCompleted, len(cfg.LogPaths)), true)
 	return result, nil
 }
 
@@ -150,6 +122,14 @@ func validateConfig(cfg Config) error {
 	}
 	if _, _, err := resolveLogTimezone(cfg.LogTimezone); err != nil {
 		return err
+	}
+	for _, path := range cfg.LogPaths {
+		// Format detection and the import each open the input, and detection
+		// buffers up to 1 MiB, so a stream that cannot be read twice loses the
+		// part detection consumed. A missing file is reported by that open.
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file (pipes and devices are not supported)", path)
+		}
 	}
 	return nil
 }

@@ -409,8 +409,8 @@ func summarizeMultiline(value string, maxParts, maxLength int) string {
 	}
 
 	summary := strings.Join(parts, "; ")
-	if maxLength > 3 && len(summary) > maxLength {
-		return summary[:maxLength-3] + "..."
+	if maxLength > 3 {
+		return truncateEntityText(summary, maxLength)
 	}
 	return summary
 }
@@ -426,47 +426,6 @@ func formatEndpoint(host, port string) string {
 		host = "[" + host + "]"
 	}
 	return host + ":" + port
-}
-
-// getNestedTimestamps extracts timestamps from nested object fields
-func getNestedTimestamps(obj json.RawMessage, path string) []timeline.TimestampCandidate {
-	var m map[string]interface{}
-	if err := json.Unmarshal(obj, &m); err != nil {
-		return nil
-	}
-
-	// Navigate to the nested object
-	parts := strings.Split(path, ".")
-	current := interface{}(m)
-
-	for _, part := range parts {
-		if cm, ok := current.(map[string]interface{}); ok {
-			current = cm[part]
-		} else {
-			return nil
-		}
-	}
-
-	// Extract timestamps from the nested object
-	if tsMap, ok := current.(map[string]interface{}); ok {
-		var candidates []timeline.TimestampCandidate
-		for kind, value := range tsMap {
-			if s, ok := value.(string); ok {
-				if t, ok := parseTimestamp(s); ok {
-					// Prefix with path for clarity
-					prefix := strings.ToUpper(strings.ReplaceAll(path, ".", "_"))
-					candidates = append(candidates, timeline.TimestampCandidate{
-						TimeKind: prefix + "_" + strings.ToUpper(kind),
-						Value:    t,
-						Source:   path,
-					})
-				}
-			}
-		}
-		return candidates
-	}
-
-	return nil
 }
 
 // DefaultHandler is the fallback handler for unknown types

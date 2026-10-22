@@ -250,7 +250,7 @@ func populationSelectorToolOptions() []mcp.ToolOption {
 }
 
 func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	selector, resultErr := h.parsePopulationSelector(request)
+	selector, resultErr := h.parsePopulationSelector(ctx, request)
 	if resultErr != nil {
 		return resultErr, nil
 	}
@@ -282,7 +282,7 @@ func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.Call
 }
 
 func (h *Handler) handleFindHosts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	selector, resultErr := h.parsePopulationSelector(request)
+	selector, resultErr := h.parsePopulationSelector(ctx, request)
 	if resultErr != nil {
 		return resultErr, nil
 	}
@@ -547,7 +547,7 @@ func populationOutputWarnings(warnings []string, bounds populationOutputBounds) 
 	return result
 }
 
-func (h *Handler) parsePopulationSelector(request mcp.CallToolRequest) (*populationToolSelector, *mcp.CallToolResult) {
+func (h *Handler) parsePopulationSelector(ctx context.Context, request mcp.CallToolRequest) (*populationToolSelector, *mcp.CallToolResult) {
 	eventID := strings.TrimSpace(mcp.ParseString(request, "event_id", ""))
 	rawCondition := mcp.ParseArgument(request, "condition", nil)
 	if (eventID == "") == (rawCondition == nil) {
@@ -557,10 +557,10 @@ func (h *Handler) parsePopulationSelector(request mcp.CallToolRequest) (*populat
 	}
 	selector := &populationToolSelector{filter: storage.EventsFilter{IncludeUntimed: true}}
 	if eventID != "" {
-		if invalid := h.validateEventID(eventID); invalid != nil {
+		if invalid := h.validateEventID(ctx, eventID); invalid != nil {
 			return nil, invalid
 		}
-		event, err := h.query.GetEventDetail(eventID)
+		event, err := h.query.GetEventDetailContext(ctx, eventID)
 		if err != nil {
 			return nil, toolError("Event not found", map[string]interface{}{"event_id": eventID})
 		}

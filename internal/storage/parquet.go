@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/apache/arrow/go/v15/arrow"
@@ -154,6 +156,33 @@ func NormalizeEventTimestamps(evt *timeline.Event) bool {
 		}
 	}
 
+	return changed
+}
+
+// NormalizeEventStrings replaces invalid UTF-8 in every string column of an
+// event with U+FFFD and reports whether anything changed. Parquet strings must
+// be UTF-8 and DuckDB refuses to read a file that holds anything else, so one
+// stray byte in one input line would make the whole case unreadable. Raw
+// records are copied from the input verbatim, which is why they need this.
+// Importers derive event IDs from the original bytes before events reach the
+// writer, so repairing the stored text never changes an ID.
+func NormalizeEventStrings(evt *timeline.Event) bool {
+	if evt == nil {
+		return false
+	}
+
+	changed := false
+	for _, field := range []*string{
+		&evt.EventID, &evt.ObjectID, &evt.TsPrecision, &evt.TimeKind, &evt.TimeBasis,
+		&evt.ObjectType, &evt.Title, &evt.Entity,
+		&evt.RawObject, &evt.RawReasons, &evt.RawReferences, &evt.RawRecord,
+		&evt.Hostname, &evt.Level, &evt.Module, &evt.ScanID, &evt.RecordKind, &evt.SourceFile,
+	} {
+		if !utf8.ValidString(*field) {
+			*field = strings.ToValidUTF8(*field, string(utf8.RuneError))
+			changed = true
+		}
+	}
 	return changed
 }
 
@@ -309,6 +338,10 @@ func (w *ParquetWriter) buildRecord(events []timeline.Event) (arrow.Record, erro
 	sourceLines := b.Field(21).(*array.Int64Builder)
 
 	for _, evt := range events {
+		// Both the batch writer and the live segment writer build their columns
+		// here, so this is the one place every string reaches Parquet. evt is a
+		// copy; the caller's events keep their original text.
+		NormalizeEventStrings(&evt)
 		eventIDs.Append(evt.EventID)
 		objectIDs.Append(evt.ObjectID)
 		timestamps.Append(arrow.Timestamp(evt.Ts.UnixNano()))

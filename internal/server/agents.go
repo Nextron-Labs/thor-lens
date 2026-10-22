@@ -25,7 +25,6 @@ type AgentService struct {
 	caseDir      string
 	scenarioDir  string
 	mcpServerURL string
-	debugMode    bool
 	annotations  *storage.AnnotationsStore
 	workers      map[string]*AgentWorker
 	workerWG     sync.WaitGroup
@@ -167,7 +166,6 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	// Create and start worker
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(s.mcpServerURL)
-	worker.SetDebugMode(s.debugMode)
 	worker.SetAssessmentStore(s.annotations)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	worker.SetRunCancel(cancelRun)
@@ -274,13 +272,6 @@ func (s *AgentService) SetAssessmentStore(annotations *storage.AnnotationsStore)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.annotations = annotations
-}
-
-// SetDebugMode sets the debug mode for workers
-func (s *AgentService) SetDebugMode(enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.debugMode = enabled
 }
 
 // PauseRun pauses a running agent
@@ -433,11 +424,6 @@ func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []strin
 	}
 
 	return runIDs, nil
-}
-
-// StartAllScenarios starts a single agent that processes all scenarios sequentially
-func (s *AgentService) StartAllScenarios(ctx context.Context, scenarioDir string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
-	return "", fmt.Errorf("all-scenarios mode is not implemented; use the batch-run endpoint")
 }
 
 // StopRun cancels a running agent execution
@@ -599,11 +585,6 @@ func (s *AgentService) SaveConfig(cfg *config.Config) error {
 
 	log.Info().Str("path", configPath).Msg("Agent configuration saved")
 	return nil
-}
-
-// GetScenarioDir returns the scenario directory path
-func (s *AgentService) GetScenarioDir() string {
-	return s.scenarioDir
 }
 
 // ScenarioListResult holds the result of listing scenarios, including validation errors

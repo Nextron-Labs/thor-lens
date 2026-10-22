@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Box, Button, Group, Text } from '@mantine/core';
+import { useEffect, useRef } from 'react';
+import { Box, Button, CloseButton, Group, Text } from '@mantine/core';
 
 interface UndoToastProps {
   id: number;
@@ -9,10 +9,17 @@ interface UndoToastProps {
 }
 
 export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
+  // Callers pass a new onDismiss on every render, and App re-renders at least
+  // every 5 s, so the timer must not depend on it or it restarts before it fires.
+  const dismissRef = useRef(onDismiss);
   useEffect(() => {
-    const timeout = window.setTimeout(onDismiss, 6000);
+    dismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => dismissRef.current(), 6000);
     return () => window.clearTimeout(timeout);
-  }, [id, onDismiss]);
+  }, [id]);
 
   return (
     <Box
@@ -45,6 +52,7 @@ export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
         >
           Undo
         </Button>
+        <CloseButton size="sm" aria-label="Dismiss notification" onClick={onDismiss} />
       </Group>
     </Box>
   );

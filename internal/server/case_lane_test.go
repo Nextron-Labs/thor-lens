@@ -313,8 +313,8 @@ func firstCaseLaneFixtureEventID(t *testing.T, handler *APIHandler) string {
 
 func upsertCaseLaneAssessment(t *testing.T, handler *APIHandler, assessment storage.AIAssessment) {
 	t.Helper()
-	if _, err := handler.annotations.UpsertAIAssessment(assessment); err != nil {
-		t.Fatalf("UpsertAIAssessment(%s/%s) error = %v", assessment.EventID, assessment.RunID, err)
+	if _, _, err := handler.annotations.UpsertAIAssessmentWithOutcome(assessment); err != nil {
+		t.Fatalf("UpsertAIAssessmentWithOutcome(%s/%s) error = %v", assessment.EventID, assessment.RunID, err)
 	}
 }
 

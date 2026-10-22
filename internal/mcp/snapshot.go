@@ -18,6 +18,16 @@ import (
 
 const mcpDataVersionField = "thor_lens_data_version"
 
+// defaultToolTimeout bounds one tool call. A call holds a query-generation
+// lease until it returns, and a waiting live publication blocks every later
+// lease behind it, so a query that never finishes would otherwise stall
+// ingestion, the web UI and every other tool call.
+const defaultToolTimeout = 120 * time.Second
+
+// errToolTimeout is the cancellation cause of a call's own deadline, which
+// distinguishes it from a caller deadline or a case deactivation.
+var errToolTimeout = errors.New("tool call timed out")
+
 type mcpSnapshotContextKey struct{}
 
 type mcpQuerySnapshot struct {
@@ -160,15 +170,56 @@ func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.Pop
 }
 
 // addTool rejects calls pinned to another case activation, then pins each
-// accepted invocation (rather than each SQL statement) to one data generation.
+// accepted invocation (rather than each SQL statement) to one data generation
+// and bounds its run time with toolCallTimeout.
 func (h *Handler) addTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
+	h.registerTool(tool, handler, true)
+}
+
+// addAnnotationTool registers a tool that only reads or deletes rows of the
+// SQLite annotation sidecar. It keeps the case-activation pin, the request
+// lifecycle (a middleware, so Close still drains the call before the store
+// closes) and the run-time bound of addTool, but takes no query-generation
+// lease. The evidence view is never read, so there is no generation to pin, and
+// a lease would only queue the call behind a pending live publication: a
+// sync.RWMutex admits no new reader once a writer waits, and that writer waits
+// for the slowest running query.
+//
+// Its handler may use only h.annotations; a test enforces that. A tool that
+// validates event IDs against DuckDB or records a new event reference must use
+// addTool instead: a scan removal inspects the saved references while it holds
+// the exclusive lease, and the lease is what keeps such writers from adding one
+// between that check and the removal.
+func (h *Handler) addAnnotationTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
+	h.registerTool(tool, handler, false)
+}
+
+// registerTool is the shared implementation of addTool and addAnnotationTool.
+func (h *Handler) registerTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc, pinGeneration bool) {
 	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		timeout := h.toolCallTimeout()
+		ctx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
+		defer cancel()
+
+		// Reading the current generation takes the gate's read lock, so a call
+		// that is not pinned to evidence must not do it even to report a rejection.
+		currentGeneration := func() uint64 {
+			if !pinGeneration {
+				return 0
+			}
+			return h.query.CurrentQueryGeneration()
+		}
 		expectedActivationID, err := requestedMCPCaseActivationID(request)
 		if err != nil {
-			return h.withMCPResultMetadata(toolError(err.Error()), h.query.CurrentQueryGeneration()), nil
+			return h.withMCPResultMetadata(toolError(err.Error()), currentGeneration()), nil
 		}
 		if expectedActivationID != "" && expectedActivationID != h.caseActivationID {
-			return h.withMCPResultMetadata(toolError("active case changed; reconnect before retrying"), h.query.CurrentQueryGeneration()), nil
+			return h.withMCPResultMetadata(toolError("active case changed; reconnect before retrying"), currentGeneration()), nil
+		}
+		if !pinGeneration {
+			result, err := handler(ctx, request)
+			result, err = toolTimeoutResult(ctx, timeout, result, err)
+			return h.withMCPResultMetadata(result, 0), err
 		}
 
 		expected, err := requestedMCPDataVersion(request)
@@ -194,11 +245,36 @@ func (h *Handler) addTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) {
 			meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion), generation: lease.Generation(), lease: lease,
 		}
 		result, err := handler(context.WithValue(ctx, mcpSnapshotContextKey{}, snapshot), request)
+		result, err = toolTimeoutResult(ctx, timeout, result, err)
 		return h.withMCPResultMetadata(result, snapshot.generation), err
 	})
 	h.toolCount++
 }
 
+func (h *Handler) toolCallTimeout() time.Duration {
+	if h.toolTimeout > 0 {
+		return h.toolTimeout
+	}
+	return defaultToolTimeout
+}
+
+// toolTimeoutResult replaces a failed outcome with a narrowing hint when the
+// call's own deadline expired, because the handler only reports the interrupted
+// query as a storage failure. A result that did finish is returned unchanged:
+// write tools may already have committed, and the caller must learn that.
+func toolTimeoutResult(ctx context.Context, timeout time.Duration, result *mcpgo.CallToolResult, err error) (*mcpgo.CallToolResult, error) {
+	if !errors.Is(context.Cause(ctx), errToolTimeout) || (err == nil && result != nil && !result.IsError) {
+		return result, err
+	}
+	limit := timeout.String()
+	if timeout%time.Second == 0 {
+		limit = fmt.Sprintf("%ds", int64(timeout/time.Second))
+	}
+	return toolError(fmt.Sprintf("tool call exceeded %s; narrow the query (time range, min_score, object_type, smaller limit)", limit)), nil
+}
+
+// withMCPResultMetadata adds the case activation identity and, unless the call
+// was not pinned to a generation (zero), the data version to a result.
 func (h *Handler) withMCPResultMetadata(result *mcpgo.CallToolResult, generation uint64) *mcpgo.CallToolResult {
 	if result == nil {
 		return nil
@@ -209,7 +285,9 @@ func (h *Handler) withMCPResultMetadata(result *mcpgo.CallToolResult, generation
 	if result.Meta.AdditionalFields == nil {
 		result.Meta.AdditionalFields = make(map[string]any)
 	}
-	result.Meta.AdditionalFields[mcpDataVersionField] = generation
+	if generation != 0 {
+		result.Meta.AdditionalFields[mcpDataVersionField] = generation
+	}
 	result.Meta.AdditionalFields[mcpprotocol.CaseActivationIDMetaField] = h.caseActivationID
 	return result
 }

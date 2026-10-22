@@ -190,6 +190,7 @@ export function EventTable({
   const [visibleColumnIds, setVisibleColumnIds] = useLocalStorage<ColumnId[]>({
     key: `thor-lens:table-columns:v3:${storageScope}`,
     defaultValue: defaultVisibleColumnIds(multiHost),
+    getInitialValueInEffect: false,
   });
   const availableColumns = useMemo(() => new Set<ColumnId>(
     ALL_COLUMNS
@@ -234,17 +235,28 @@ export function EventTable({
     defaultValue: multiHost
       ? { ...DEFAULT_COLUMN_WIDTHS, score: MULTI_HOST_SCORE_WIDTH }
       : DEFAULT_COLUMN_WIDTHS,
+    getInitialValueInEffect: false,
   });
   const [initializedColumnGroups, setInitializedColumnGroups] = useLocalStorage<
     RecommendedColumnGroup[]
   >({
     key: `thor-lens:table-recommended-columns:v2:${storageScope}`,
     defaultValue: [],
+    getInitialValueInEffect: false,
   });
   const [resizingColumn, setResizingColumn] = useState<ColumnId | null>(null);
 
+  // The case name is only known after the first render, and useLocalStorage
+  // keeps serving the previous key's values for one render after its key
+  // changes. Wait until the hooks have caught up before migrating, or the
+  // stale state would re-add recommended columns the analyst already hid.
+  const [settledScope, setSettledScope] = useState(storageScope);
   useEffect(() => {
-    if (!caseStorageKey) return;
+    setSettledScope(storageScope);
+  }, [storageScope]);
+
+  useEffect(() => {
+    if (!caseStorageKey || settledScope !== storageScope) return;
 
     const initializedGroups = new Set(
       Array.isArray(initializedColumnGroups) ? initializedColumnGroups : [],
@@ -314,7 +326,9 @@ export function EventTable({
     observationFocused,
     recordRoleSemanticsAvailable,
     semanticTimeAvailable,
+    settledScope,
     standardLog,
+    storageScope,
     setColumnWidths,
     setInitializedColumnGroups,
     setVisibleColumnIds,
@@ -844,15 +858,14 @@ function TableHeader({
                 onClick={() => onToggleColumn(col.id)}
                 closeMenuOnClick={false}
               >
+                {/* Display only: the item's onClick is the single toggle. */}
                 <Checkbox
                   checked={visibleColumns.has(col.id)}
-                  onChange={(e) => {
-                    e.stopPropagation();
-                    onToggleColumn(col.id);
-                  }}
+                  readOnly
+                  tabIndex={-1}
+                  style={{ pointerEvents: 'none' }}
                   label={col.label}
                   size="xs"
-                  styles={{ input: { cursor: 'pointer' }, label: { cursor: 'pointer' } }}
                 />
               </Menu.Item>
             ))}

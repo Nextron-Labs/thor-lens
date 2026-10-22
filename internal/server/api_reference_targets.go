@@ -51,42 +51,15 @@ func (h *APIHandler) HandleReferenceTargets(w http.ResponseWriter, r *http.Reque
 	if hasMore {
 		events = events[:limit]
 	}
-	if err := h.mergeEventSummaryAnnotations(events); err != nil {
+	if err := h.decorateEvents(r.Context(), events); err != nil {
 		log.Error().Err(err).Str("target_id", targetID).Msg("Failed to load reference target annotations")
 		writeError(w, http.StatusInternalServerError, "Failed to load event annotations")
 		return
 	}
-	h.enrichScanEvents(r.Context(), events)
 
 	writeJSON(w, &referenceTargetResponse{
 		TargetID: targetID,
 		Events:   events,
 		HasMore:  hasMore,
 	})
-}
-
-func (h *APIHandler) mergeEventSummaryAnnotations(events []storage.EventRow) error {
-	eventIDs := make([]string, len(events))
-	for i := range events {
-		eventIDs[i] = events[i].EventID
-	}
-	annotationsByEvent, err := h.annotations.GetEventAnnotationsBatch(eventIDs)
-	if err != nil {
-		return err
-	}
-	for i := range events {
-		annotations := annotationsByEvent[events[i].EventID]
-		if annotations == nil {
-			continue
-		}
-		tagNames := make([]string, len(annotations.Tags))
-		for j, tag := range annotations.Tags {
-			tagNames[j] = tag.Name
-		}
-		events[i].Tags = tagNames
-		events[i].Bookmarked = annotations.Bookmarked
-		events[i].BookmarkCategories = annotations.BookmarkCategories
-		events[i].CommentCount = annotations.CommentCount
-	}
-	return nil
 }

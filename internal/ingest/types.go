@@ -60,7 +60,6 @@ type Config struct {
 	MaxInFlightFrames int
 	HandshakeTimeout  time.Duration
 	FrameTimeout      time.Duration
-	ReadTimeout       time.Duration
 	Finalize          FinalizeFunc
 }
 
@@ -183,7 +182,6 @@ type ScanRemoval struct {
 	restoreKey        string
 	restoreScan       manifestScan
 	restoreSource     manifestSource
-	ignoredAtRemoval  int64
 }
 
 // Summary is the immutable ingestion summary supplied to FinalizeFunc.

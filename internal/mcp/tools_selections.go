@@ -11,18 +11,18 @@ import (
 // registerSelectionTools registers selection management tools
 func (h *Handler) registerSelectionTools() {
 	// list_selections - List all named selections
-	h.addTool(mcp.NewTool("list_selections",
+	h.addAnnotationTool(mcp.NewTool("list_selections",
 		mcp.WithDescription("List all named event selections. Selections group related events together."),
 	), h.handleListSelections)
 
 	// create_selection - Create a new selection
-	h.addTool(mcp.NewTool("create_selection",
+	h.addAnnotationTool(mcp.NewTool("create_selection",
 		mcp.WithDescription("Create a new named selection for grouping events."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Name for the selection (must be unique)")),
 	), h.handleCreateSelection)
 
 	// get_selection_events - Get event IDs in a selection
-	h.addTool(mcp.NewTool("get_selection_events",
+	h.addAnnotationTool(mcp.NewTool("get_selection_events",
 		mcp.WithDescription("Get all event IDs in a named selection."),
 		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID")),
 	), h.handleGetSelectionEvents)
@@ -35,7 +35,7 @@ func (h *Handler) registerSelectionTools() {
 	), h.handleAddToSelection)
 
 	// remove_from_selection - Remove an event from a selection
-	h.addTool(mcp.NewTool("remove_from_selection",
+	h.addAnnotationTool(mcp.NewTool("remove_from_selection",
 		mcp.WithDescription("Remove an event from a selection."),
 		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID")),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to remove")),

@@ -22,7 +22,6 @@ type AgentRun struct {
 	AnnotationRevertStatus string          `json:"annotation_revert_status,omitempty"`
 	Limits                 *AgentRunLimits `json:"limits,omitempty"`
 	Stats                  *AgentStats     `json:"stats,omitempty"` // Statistics for terminal or active runs
-	Steps                  []AgentStep     `json:"steps,omitempty"` // Steps for step-based scenarios
 }
 
 // AgentRunLimits is the effective execution budget captured when a run starts.
@@ -69,16 +68,6 @@ type AgentStats struct {
 	StepsTaken      int       `json:"steps_taken"`
 	MaxDepthReached int       `json:"max_depth_reached"`
 	UpdatedAt       time.Time `json:"updated_at"`
-}
-
-// AgentLog represents a log entry for debugging
-type AgentLog struct {
-	ID        int64     `json:"id"`
-	RunID     string    `json:"run_id"`
-	StepIndex *int      `json:"step_index,omitempty"`
-	Level     string    `json:"level"` // info, warn, error
-	Message   string    `json:"message"`
-	CreatedAt time.Time `json:"created_at"`
 }
 
 // InvestigationTraceEntry is a durable, structured record of an agent's

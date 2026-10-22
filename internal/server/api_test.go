@@ -16,8 +16,18 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
+// newMetaTestHandler returns a handler for a case directory that holds only meta.json.
+func newMetaTestHandler(t *testing.T, meta *timeline.CaseMeta) *APIHandler {
+	t.Helper()
+	caseDir := t.TempDir()
+	if err := meta.Save(caseDir); err != nil {
+		t.Fatalf("save case metadata: %v", err)
+	}
+	return &APIHandler{caseDir: caseDir}
+}
+
 func TestHandleMetaExposesSourceAndSemanticTimeCounts(t *testing.T) {
-	handler := &APIHandler{meta: &timeline.CaseMeta{
+	handler := newMetaTestHandler(t, &timeline.CaseMeta{
 		CaseName: "semantic-case", InputLines: 10, TimelineRows: 14, UntimedRows: 4,
 		SourceRecords: 10, TimelineTimedRows: 10, ObservationOnlyRows: 2, FullyUntimedRows: 2,
 		AssessmentSourceRecords: 8, TimedAssessmentRecords: 6, DetectionBearingSourceRecords: 4,
@@ -25,7 +35,7 @@ func TestHandleMetaExposesSourceAndSemanticTimeCounts(t *testing.T) {
 		SourceObjectTypeCounts: map[string]int64{"file": 8},
 		TimeBasisCounts:        map[string]int64{"artifact": 10, "none": 4},
 		RecordKindCounts:       map[string]int64{"assessment": 12, "message": 2},
-	}}
+	})
 	recorder := httptest.NewRecorder()
 	handler.HandleMeta(recorder, httptest.NewRequest(http.MethodGet, "/api/meta", nil))
 	if recorder.Code != http.StatusOK {
@@ -56,10 +66,10 @@ func TestHandleMetaExposesSourceAndSemanticTimeCounts(t *testing.T) {
 }
 
 func TestHandleMetaDoesNotMislabelExpandedLegacyCountsAsSourceCounts(t *testing.T) {
-	handler := &APIHandler{meta: &timeline.CaseMeta{
+	handler := newMetaTestHandler(t, &timeline.CaseMeta{
 		CaseName: "legacy-case", InputLines: 2, TimelineRows: 5,
 		ObjectTypeCounts: map[string]int64{"file": 5},
-	}}
+	})
 	recorder := httptest.NewRecorder()
 	handler.HandleMeta(recorder, httptest.NewRequest(http.MethodGet, "/api/meta", nil))
 	if recorder.Code != http.StatusOK {
@@ -758,8 +768,8 @@ func TestHandleEventDetailKeepsEffectiveAIAssessmentsAndCommentsSeparate(t *test
 			Summary: "Low-confidence heuristic concern.", EvidenceEventIDs: []string{eventID},
 		},
 	} {
-		if _, err := handler.annotations.UpsertAIAssessment(assessment); err != nil {
-			t.Fatalf("UpsertAIAssessment() error = %v", err)
+		if _, _, err := handler.annotations.UpsertAIAssessmentWithOutcome(assessment); err != nil {
+			t.Fatalf("UpsertAIAssessmentWithOutcome() error = %v", err)
 		}
 	}
 	if err := handler.annotations.AddCommentWithCategory(

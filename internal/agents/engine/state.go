@@ -15,7 +15,6 @@ type InvestigationState struct {
 	Mission         string
 	Goals           []Goal
 	todoQueue       *TodoQueue
-	SeenPatterns    map[string]int  // Pattern key -> occurrence count
 	ProcessedEvents map[string]bool // Event IDs already handled
 	QueuedEvents    map[string]bool // Event IDs already waiting for investigation
 	failedEvents    map[string]bool // Event IDs whose todos exhausted their retries
@@ -27,11 +26,9 @@ type InvestigationState struct {
 
 // Goal represents a specific objective to achieve
 type Goal struct {
-	ID              string     `json:"id" yaml:"id"`
-	Description     string     `json:"description" yaml:"description"`
-	SuccessCriteria string     `json:"success_criteria" yaml:"success_criteria"`
-	Achieved        bool       `json:"achieved"`
-	AchievedAt      *time.Time `json:"achieved_at,omitempty"`
+	ID              string `json:"id" yaml:"id"`
+	Description     string `json:"description" yaml:"description"`
+	SuccessCriteria string `json:"success_criteria" yaml:"success_criteria"`
 }
 
 // TodoItem represents an item in the investigation queue
@@ -61,13 +58,7 @@ type TodoItem struct {
 // priority. This lets an event first seen as a deferred duplicate become a real
 // pivot when later context or an LLM next step identifies that exact event.
 func (s *InvestigationState) PromoteQueuedEvent(eventID string, priority, depth int, source string) bool {
-	return s.PromoteQueuedEventWithLineage(eventID, priority, depth, source, "", "", "")
-}
-
-// PromoteQueuedEventWithLineage raises an existing event todo while preserving
-// the seed branch and relationship that made it relevant.
-func (s *InvestigationState) PromoteQueuedEventWithLineage(eventID string, priority, depth int, source, seedEventID, parentEventID, relationship string) bool {
-	return s.PromoteQueuedEventWithProof(eventID, priority, depth, source, seedEventID, parentEventID, relationship, "", "", nil)
+	return s.PromoteQueuedEventWithProof(eventID, priority, depth, source, "", "", "", "", "", nil)
 }
 
 // PromoteQueuedEventWithProof promotes an existing event while replacing its
@@ -159,7 +150,6 @@ type ExecutionStats struct {
 	TodosFailed     int `json:"todos_failed"`
 	StepsTaken      int `json:"steps_taken"`
 	MaxDepthReached int `json:"max_depth_reached"`
-	PatternsFound   int `json:"patterns_found"`
 }
 
 // TodoProgress represents the current state of the todo queue
@@ -180,7 +170,6 @@ func NewInvestigationState(runID, scenarioID, mission string, goals []Goal) *Inv
 		Mission:         mission,
 		Goals:           goals,
 		todoQueue:       NewTodoQueue(),
-		SeenPatterns:    make(map[string]int),
 		ProcessedEvents: make(map[string]bool),
 		QueuedEvents:    make(map[string]bool),
 		failedEvents:    make(map[string]bool),
@@ -216,11 +205,6 @@ func (s *InvestigationState) IsScoreShadowRootSeedRegistered(eventID string) boo
 	defer s.mu.RUnlock()
 	_, registered := s.rootSeedEvents[eventID]
 	return registered
-}
-
-// AddTodo adds an item to the investigation queue.
-func (s *InvestigationState) AddTodo(item TodoItem) bool {
-	return s.AddTodoWithLimit(item, 0)
 }
 
 // AddTodoWithLimit adds an item unless it is a duplicate or the discovery cap is reached.
@@ -288,14 +272,6 @@ func (s *InvestigationState) PopTodo() *TodoItem {
 		delete(s.QueuedEvents, todo.EventID)
 	}
 	return todo
-}
-
-// PeekTodo returns the highest priority todo without removing it
-func (s *InvestigationState) PeekTodo() *TodoItem {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	return s.todoQueue.Peek()
 }
 
 // HasPendingTodos returns true if there are todos remaining
@@ -370,31 +346,6 @@ func (s *InvestigationState) markTodoFailed(todo *TodoItem) {
 	}
 }
 
-// isEventTerminallyFailed reports whether an event exhausted its todo retries.
-func (s *InvestigationState) isEventTerminallyFailed(eventID string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	return s.failedEvents[eventID]
-}
-
-// RecordPattern records a pattern occurrence and returns the count
-func (s *InvestigationState) RecordPattern(patternKey string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.SeenPatterns[patternKey]++
-	return s.SeenPatterns[patternKey]
-}
-
-// GetPatternCount returns how many times a pattern has been seen
-func (s *InvestigationState) GetPatternCount(patternKey string) int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	return s.SeenPatterns[patternKey]
-}
-
 // IncrementStat increments a statistic counter
 func (s *InvestigationState) IncrementStat(stat string) {
 	s.mu.Lock()
@@ -417,8 +368,6 @@ func (s *InvestigationState) IncrementStat(stat string) {
 		s.Stats.TodosProcessed++
 	case "todos_skipped":
 		s.Stats.TodosSkipped++
-	case "patterns_found":
-		s.Stats.PatternsFound++
 	}
 }
 
@@ -443,41 +392,12 @@ func (s *InvestigationState) GetStats() ExecutionStats {
 	return s.Stats
 }
 
-// MarkGoalAchieved marks a goal as achieved
-func (s *InvestigationState) MarkGoalAchieved(goalID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := time.Now()
-	for i := range s.Goals {
-		if s.Goals[i].ID == goalID {
-			s.Goals[i].Achieved = true
-			s.Goals[i].AchievedAt = &now
-			break
-		}
-	}
-}
-
-// AllGoalsAchieved returns true if all goals are achieved
-func (s *InvestigationState) AllGoalsAchieved() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	for _, goal := range s.Goals {
-		if !goal.Achieved {
-			return false
-		}
-	}
-	return len(s.Goals) > 0
-}
-
 // --- TodoQueue (priority queue implementation) ---
 
 // TodoQueue is a priority queue for TodoItems
 type TodoQueue struct {
 	items    []*TodoItem
 	totalAdd int
-	mu       sync.RWMutex
 }
 
 // NewTodoQueue creates a new todo queue

@@ -1,7 +1,6 @@
 package importer
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -138,23 +137,7 @@ func mergeLiveDelta(state *liveProjectionState, delta liveDelta) {
 }
 
 func addLiveResult(target *Result, delta Result) {
-	target.InputLines += delta.InputLines
-	target.InputBytes += delta.InputBytes
-	target.NormalizedLines += delta.NormalizedLines
-	target.FallbackLines += delta.FallbackLines
-	target.TimelineRows += delta.TimelineRows
-	target.UntimedRows += delta.UntimedRows
-	target.SourceRecords += delta.SourceRecords
-	target.TimelineTimedRows += delta.TimelineTimedRows
-	target.ObservationOnlyRows += delta.ObservationOnlyRows
-	target.FullyUntimedRows += delta.FullyUntimedRows
-	target.AssessmentSourceRecords += delta.AssessmentSourceRecords
-	target.TimedAssessmentRecords += delta.TimedAssessmentRecords
-	target.DetectionBearingSourceRecords += delta.DetectionBearingSourceRecords
-	target.ExtractedLogTimes += delta.ExtractedLogTimes
-	target.ParseErrors += delta.ParseErrors
-	target.TimestampErrors += delta.TimestampErrors
-	target.Diagnostics += delta.Diagnostics
+	target.Counters.Add(delta.Counters)
 	addLiveCounts(target.SourceObjectTypeCounts, delta.SourceObjectTypeCounts)
 	addLiveCounts(target.TimeBasisCounts, delta.TimeBasisCounts)
 	addLiveCounts(target.RecordKindCounts, delta.RecordKindCounts)
@@ -386,17 +369,7 @@ func liveMetaFromState(state liveProjectionState) *timeline.CaseMeta {
 	meta := &timeline.CaseMeta{
 		CaseName: state.CaseName, SourceFile: strings.Join(sources, ", "),
 		ImportTime: state.ImportTime, ToolVersion: version.Version,
-		InputLines: state.Result.InputLines, InputBytes: state.Result.InputBytes,
-		NormalizedLines: state.Result.NormalizedLines, FallbackLines: state.Result.FallbackLines,
-		ParseErrors: state.Result.ParseErrors, TimestampErrors: state.Result.TimestampErrors,
-		ImportDiagnostics: state.Result.Diagnostics, ParseErrorReport: state.Result.ParseErrorReport,
-		TimelineRows: state.Result.TimelineRows, UntimedRows: state.Result.UntimedRows,
-		SourceRecords: state.Result.SourceRecords, TimelineTimedRows: state.Result.TimelineTimedRows,
-		ObservationOnlyRows: state.Result.ObservationOnlyRows, FullyUntimedRows: state.Result.FullyUntimedRows,
-		AssessmentSourceRecords:       state.Result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        state.Result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: state.Result.DetectionBearingSourceRecords,
-		ExtractedLogTimes:             state.Result.ExtractedLogTimes, LogTimezone: state.LogTimezone,
+		ParseErrorReport: state.Result.ParseErrorReport, LogTimezone: state.LogTimezone,
 		ObjectTypeCounts:       cloneLiveCounts(state.ObjectTypeCounts),
 		SourceObjectTypeCounts: cloneLiveCounts(state.Result.SourceObjectTypeCounts),
 		TimeBasisCounts:        cloneLiveCounts(state.Result.TimeBasisCounts),
@@ -404,6 +377,7 @@ func liveMetaFromState(state liveProjectionState) *timeline.CaseMeta {
 		SourceFiles:            sources, SourceFormat: sourceFormat, Hostnames: hostnames,
 		Ingestion: ingestion,
 	}
+	state.Result.fillMeta(meta)
 	if state.MinTs != nil {
 		value := state.MinTs.UTC()
 		meta.MinTs = &value
@@ -460,14 +434,4 @@ func writeAtomicJSON(path string, value any, mode os.FileMode) error {
 	}
 	removeTemp = false
 	return syncLiveImportDirectory(directory)
-}
-
-func liveProjectionStateEqual(left, right liveProjectionState) bool {
-	left.Ingestion = nil
-	right.Ingestion = nil
-	left.Lifecycle = ""
-	right.Lifecycle = ""
-	leftJSON, _ := json.Marshal(left)
-	rightJSON, _ := json.Marshal(right)
-	return bytes.Equal(leftJSON, rightJSON)
 }

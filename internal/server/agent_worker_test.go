@@ -285,13 +285,6 @@ func TestClassifyEngineTerminalState(t *testing.T) {
 	}
 }
 
-func TestScenarioTraversalLimitsAreForwarded(t *testing.T) {
-	steps, depth := scenarioTraversalLimits(&scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxSteps: 40, MaxDepth: 3}})
-	if steps != 40 || depth != 3 {
-		t.Fatalf("scenario traversal limits = (%d, %d), want (40, 3)", steps, depth)
-	}
-}
-
 func TestEffectiveRunLimitsCaptureScenarioAndRequestOverrides(t *testing.T) {
 	sc := &scenario.Scenario{Limits: &scenario.ScenarioLimits{
 		MaxRuntime:      "60m",

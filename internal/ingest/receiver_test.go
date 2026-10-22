@@ -558,9 +558,6 @@ func TestActiveButQuietConnectionRemainsReceivingWithoutInferredScanState(t *tes
 		CasesDir: t.TempDir(), CaseName: "quiet", ListenAddress: "127.0.0.1:0",
 	})
 	defer func() { cancel(); receiver.Close(); <-serveDone }()
-	if receiver.cfg.ReadTimeout != 0 {
-		t.Fatalf("default ReadTimeout = %v, want disabled", receiver.cfg.ReadTimeout)
-	}
 	connection := dialReceiver(t, receiver)
 	first := v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "first", `{}`)
 	fmt.Fprintf(connection, "%s\n", first)

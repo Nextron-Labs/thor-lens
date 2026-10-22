@@ -90,7 +90,6 @@ func (r *Receiver) RemoveScan(scanRef string) (ScanRemoval, error) {
 	removal.restoreKey = key
 	removal.restoreScan = cloneManifestScan(scan)
 	removal.restoreSource = *source
-	removal.ignoredAtRemoval = 0
 	r.state = next
 	return removal, nil
 }
@@ -182,7 +181,6 @@ func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval
 		current[index].restoreKey = key
 		current[index].restoreScan = cloneManifestScan(scan)
 		current[index].restoreSource = *source
-		current[index].ignoredAtRemoval = 0
 	}
 	if err := saveManifest(r.sessionDir, next); err != nil {
 		return nil, fmt.Errorf("persist received scan cleanup: %w", err)
@@ -210,7 +208,7 @@ func (r *Receiver) RestoreScan(removal ScanRemoval) error {
 	}
 	tombstone := r.state.RemovedScans[key]
 	if tombstone == nil || tombstone.ScanRef != removal.ScanRef || tombstone.SourceDiscarded ||
-		tombstone.IgnoredRecords != removal.ignoredAtRemoval {
+		tombstone.IgnoredRecords != 0 {
 		return ErrScanRemovalConflict
 	}
 	if r.state.Scans[key] != nil || r.state.Sources[key] != nil {
@@ -277,7 +275,7 @@ func (r *Receiver) RestoreScans(removals []ScanRemoval) error {
 		seen[key] = struct{}{}
 		tombstone := r.state.RemovedScans[key]
 		if tombstone == nil || tombstone.ScanRef != removal.ScanRef || tombstone.SourceDiscarded ||
-			tombstone.IgnoredRecords != removal.ignoredAtRemoval || r.state.Scans[key] != nil || r.state.Sources[key] != nil {
+			tombstone.IgnoredRecords != 0 || r.state.Scans[key] != nil || r.state.Sources[key] != nil {
 			return ErrScanRemovalConflict
 		}
 		path, err := r.sourcePath(removal.restoreSource.RelativePath)

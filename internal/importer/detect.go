@@ -13,6 +13,11 @@ import (
 // document or array instead of newline-delimited JSON objects.
 var ErrUnsupportedJSONDocument = errors.New("unsupported JSON document format: expected newline-delimited JSON objects")
 
+// ErrUnsupportedUTF16 is returned when the input starts with a UTF-16 byte
+// order mark. Without the check every line of such a file would import as a
+// NUL-filled "unparsed record".
+var ErrUnsupportedUTF16 = errors.New("UTF-16 input is not supported; convert to UTF-8")
+
 // LogFormat represents the detected format of a THOR log file
 type LogFormat int
 
@@ -53,6 +58,7 @@ type formatProbe struct {
 }
 
 // DetectFormat reads the first valid JSON line of a file and determines the format.
+// Input that starts with a UTF-16 byte order mark fails with ErrUnsupportedUTF16.
 func DetectFormat(path string) (LogFormat, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -67,6 +73,13 @@ func DetectFormat(path string) (LogFormat, error) {
 	defer closeReader()
 
 	lineReader := bufio.NewReaderSize(reader, 1024*1024)
+	head, err := lineReader.Peek(2)
+	if err != nil && err != io.EOF {
+		return FormatUnknown, err
+	}
+	if hasUTF16ByteOrderMark(head) {
+		return FormatUnknown, ErrUnsupportedUTF16
+	}
 	firstNonEmpty := true
 	for {
 		line, err := lineReader.ReadString('\n')
@@ -126,6 +139,13 @@ func DetectFormat(path string) (LogFormat, error) {
 	}
 
 	return FormatUnknown, nil
+}
+
+// hasUTF16ByteOrderMark reports whether head starts with the UTF-16 little
+// endian (FF FE) or big endian (FE FF) byte order mark. The UTF-32 little
+// endian mark begins with FF FE too and is rejected along with it.
+func hasUTF16ByteOrderMark(head []byte) bool {
+	return len(head) >= 2 && (head[0] == 0xFF && head[1] == 0xFE || head[0] == 0xFE && head[1] == 0xFF)
 }
 
 func isV3ThorLog(probe formatProbe) bool {

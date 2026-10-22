@@ -45,6 +45,20 @@ func parseIntQuery(r *http.Request, name string, fallback, minValue, maxValue in
 	return value, nil
 }
 
+// parseBucketQuery reads the histogram bucket size, defaulting to hour. The
+// allowed values are the ones the web UI offers: anything else would reach
+// DuckDB's date_trunc, which also accepts units such as microseconds.
+func parseBucketQuery(r *http.Request) (string, error) {
+	bucket := r.URL.Query().Get("bucket")
+	if bucket == "" {
+		return "hour", nil
+	}
+	if err := validateEnum(bucket, "bucket", "minute", "hour", "day", "week", "month", "year"); err != nil {
+		return "", err
+	}
+	return bucket, nil
+}
+
 func parseScoreQuery(r *http.Request, name string, fallback float64) (float64, error) {
 	raw := r.URL.Query().Get(name)
 	if raw == "" {

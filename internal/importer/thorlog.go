@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/NextronSystems/thor-lens/internal/types"
@@ -42,12 +43,6 @@ type thorLogMeta struct {
 	Module   string `json:"module"`
 	ScanID   string `json:"scan_id"`
 	Hostname string `json:"hostname"`
-}
-
-// processThorLogLine parses a standard THOR JSON log line into a timeline event
-func processThorLogLine(caseName, line string) ([]timeline.Event, error) {
-	events, _, err := processThorLogLineDetailed(caseName, line, types.NewRegistry())
-	return events, err
 }
 
 func processThorLogLineDetailed(caseName, line string, registry *types.Registry) ([]timeline.Event, *lineDiagnostic, error) {
@@ -158,9 +153,10 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		}
 	}
 
-	// Truncate title if too long
-	if len(title) > 200 {
-		title = title[:197] + "..."
+	// Truncate title if too long. The limit counts characters: cutting at a byte
+	// offset can split a multi-byte rune, and Parquet rejects invalid UTF-8.
+	if len(title) > 200 && utf8.RuneCountInString(title) > 200 {
+		title = string([]rune(title)[:197]) + "..."
 	}
 
 	// Generate a deterministic object ID

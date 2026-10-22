@@ -35,12 +35,11 @@ type caseEventsSelection struct {
 }
 
 type caseEventsMembership struct {
-	EventIDs              []string
-	DismissedCandidateIDs []string
-	Dispositions          map[string]*storage.CaseDisposition
-	Assessments           map[string][]storage.AIAssessment
-	Lanes                 map[string]string
-	LaneCandidateIDs      map[string][]string
+	EventIDs         []string
+	Dispositions     map[string]*storage.CaseDisposition
+	Assessments      map[string][]storage.AIAssessment
+	Lanes            map[string]string
+	LaneCandidateIDs map[string][]string
 }
 
 type caseExportAnnotations struct {
@@ -226,15 +225,7 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	if err != nil {
 		return nil, err
 	}
-	agentEventIDs, err := h.caseAnnotationEventIDs(
-		[]string{"comment", "tag", "bookmark"},
-		[]string{storage.AnnotationCategoryAgent},
-	)
-	if err != nil {
-		return nil, err
-	}
 	humanEventIDSet := stringSet(humanEventIDs)
-	agentEventIDSet := stringSet(agentEventIDs)
 
 	candidateIDs := make([]string, 0, len(eventIDSet))
 	for eventID := range eventIDSet {
@@ -250,7 +241,6 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	}
 
 	eventIDs := make([]string, 0, len(eventIDSet))
-	dismissedCandidateIDs := make([]string, 0, len(dispositions))
 	lanes := make(map[string]string, len(eventIDSet))
 	laneCandidateIDs := map[string][]string{
 		caseLaneActionable:  {},
@@ -263,26 +253,21 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 		lane := classifyCaseLane(
 			dispositions[eventID],
 			hasStringSetValue(humanEventIDSet, eventID),
-			hasStringSetValue(agentEventIDSet, eventID),
 			assessments[eventID],
 		)
 		lanes[eventID] = lane
 		laneCandidateIDs[lane] = append(laneCandidateIDs[lane], eventID)
-		if lane == caseLaneDismissed {
-			dismissedCandidateIDs = append(dismissedCandidateIDs, eventID)
-		}
 		if lane == selectedLane || (selectedLane == caseLaneOpen &&
 			(lane == caseLaneActionable || lane == caseLaneNeedsReview)) {
 			eventIDs = append(eventIDs, eventID)
 		}
 	}
 	return &caseEventsMembership{
-		EventIDs:              eventIDs,
-		DismissedCandidateIDs: dismissedCandidateIDs,
-		Dispositions:          dispositions,
-		Assessments:           assessments,
-		Lanes:                 lanes,
-		LaneCandidateIDs:      laneCandidateIDs,
+		EventIDs:         eventIDs,
+		Dispositions:     dispositions,
+		Assessments:      assessments,
+		Lanes:            lanes,
+		LaneCandidateIDs: laneCandidateIDs,
 	}, nil
 }
 
@@ -333,7 +318,6 @@ func hasStringSetValue(values map[string]struct{}, value string) bool {
 func classifyCaseLane(
 	disposition *storage.CaseDisposition,
 	hasHumanAnnotation bool,
-	hasAgentAnnotation bool,
 	assessments []storage.AIAssessment,
 ) string {
 	if disposition != nil && disposition.Status == storage.CaseDispositionDismissed {
@@ -343,9 +327,6 @@ func classifyCaseLane(
 		return caseLaneActionable
 	}
 	if len(assessments) == 0 {
-		if hasAgentAnnotation {
-			return caseLaneNeedsReview
-		}
 		return caseLaneNeedsReview
 	}
 
@@ -377,8 +358,6 @@ func classifyCaseLane(
 			hasHarmful = true
 		case storage.AIAssessmentVerdictBenign:
 			hasBenign = true
-		case storage.AIAssessmentVerdictUnknown:
-			return caseLaneNeedsReview
 		default:
 			return caseLaneNeedsReview
 		}

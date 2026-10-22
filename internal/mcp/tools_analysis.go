@@ -126,7 +126,7 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
 	includePivot := mcp.ParseBoolean(request, "include_pivot", false)
 
-	result, err := h.query.GetLogLineNeighborhood(eventID, radius, limit, includePivot)
+	result, err := h.query.GetLogLineNeighborhoodContext(ctx, eventID, radius, limit, includePivot)
 	if err != nil {
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -205,7 +205,7 @@ func logLineMatchTypes(isPivot bool) []string {
 }
 
 func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	columns, err := h.query.GetSchema()
+	columns, err := h.query.GetSchemaContext(ctx)
 	if err != nil {
 		return toolError("Failed to get schema", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -229,7 +229,7 @@ func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallTool
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
 	limit := mcp.ParseInt(request, "limit", 25)
 
-	entities, err := h.query.GetTopEntities(objectType, minScore, limit)
+	entities, err := h.query.GetTopEntitiesContext(ctx, objectType, minScore, limit)
 	if err != nil {
 		return toolError("Failed to get top entities", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -270,7 +270,7 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 		Limit:          limit + 1,
 	}
 
-	result, err := h.query.GetEvents(filter)
+	result, err := h.query.GetEventsContext(ctx, filter)
 	if err != nil {
 		return toolError("Failed to get activity", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -349,7 +349,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
 
 	// Get the source event
-	sourceEvent, err := h.query.GetEventDetail(eventID)
+	sourceEvent, err := h.query.GetEventDetailContext(ctx, eventID)
 	if err != nil {
 		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
 	}
@@ -360,7 +360,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	// Reference matches are the strongest correlations. Fetch each reference
 	// direction independently so a noisy shared target cannot hide a direct
 	// source or reverse reference.
-	referenceCandidates, err := h.findReferenceRelatedEvents(sourceEvent, limit)
+	referenceCandidates, err := h.findReferenceRelatedEvents(ctx, sourceEvent, limit)
 	if err != nil {
 		return toolError("Failed to find reference-related events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -382,7 +382,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		if scanFilter != nil {
 			entityFilter.Scan = scanFilter
 		}
-		entityResult, err := h.query.GetEvents(entityFilter)
+		entityResult, err := h.query.GetEventsContext(ctx, entityFilter)
 		if err != nil {
 			return toolError("Failed to find entity-related events", map[string]interface{}{"details": err.Error()}), nil
 		}
@@ -411,7 +411,8 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 				storage.ScanIdentity{Hostname: sourceEvent.Hostname, ScanID: sourceEvent.ScanID},
 			)
 		} else {
-			timeResult, err = h.query.GetEventsAroundTime(
+			timeResult, err = h.query.GetEventsAroundTimeContext(
+				ctx,
 				sourceEvent.Ts,
 				from,
 				to,
@@ -537,7 +538,7 @@ func relatedEventScope(source *storage.EventRow) (*storage.ScanFilter, relatedEv
 	}
 }
 
-func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int) ([]referenceRelatedCandidate, error) {
+func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storage.EventRow, limit int) ([]referenceRelatedCandidate, error) {
 	targetIDs := parseReferenceTargetIDs(source.RawReferences)
 	targetSet := makeStringSet(targetIDs)
 	candidates := make(map[string]*referenceRelatedCandidate)
@@ -562,7 +563,7 @@ func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int
 	}
 
 	if len(targetIDs) > 0 {
-		outgoing, err := h.query.GetEventsMatchingReferenceIDsForCorrelation(targetIDs, limit+1)
+		outgoing, err := h.query.GetEventsMatchingReferenceIDsForCorrelationContext(ctx, targetIDs, limit+1)
 		if err != nil {
 			return nil, err
 		}
@@ -575,7 +576,7 @@ func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int
 
 	sourceObjectID := normalizeRelatedID(source.ObjectID)
 	if sourceObjectID != "" {
-		sharedObject, err := h.query.GetEventsMatchingReferenceIDsForCorrelation([]string{source.ObjectID}, limit+1)
+		sharedObject, err := h.query.GetEventsMatchingReferenceIDsForCorrelationContext(ctx, []string{source.ObjectID}, limit+1)
 		if err != nil {
 			return nil, err
 		}
@@ -585,14 +586,14 @@ func (h *Handler) findReferenceRelatedEvents(source *storage.EventRow, limit int
 	}
 
 	reverseIDs := []string{source.ObjectID, source.EventID}
-	reverse, err := h.query.GetEventsReferencingIDsForCorrelation(reverseIDs, limit+1)
+	reverse, err := h.query.GetEventsReferencingIDsForCorrelationContext(ctx, reverseIDs, limit+1)
 	if err != nil {
 		return nil, err
 	}
 	add(reverse, referenceReverse, func(storage.EventRow) bool { return true })
 
 	if len(targetIDs) > 0 {
-		sharedTarget, err := h.query.GetEventsReferencingIDsForCorrelation(targetIDs, limit+1)
+		sharedTarget, err := h.query.GetEventsReferencingIDsForCorrelationContext(ctx, targetIDs, limit+1)
 		if err != nil {
 			return nil, err
 		}
@@ -858,7 +859,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	}
 
 	// Get filtered counts for the time range
-	counts, err := h.query.GetFilteredCounts(from, to, "", "")
+	counts, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to})
 	if err != nil {
 		return toolError("Failed to get summary", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -872,7 +873,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 		SortDescending: true,
 		Limit:          10,
 	}
-	highScoreResult, err := h.query.GetEvents(highScoreFilter)
+	highScoreResult, err := h.query.GetEventsContext(ctx, highScoreFilter)
 	if err != nil {
 		return toolError("Failed to get high-score events for summary", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -895,7 +896,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	}
 
 	// Get score buckets to find peak activity
-	scoreBuckets, err := h.query.GetBucketsByScore(from, to, "hour", "")
+	scoreBuckets, err := h.query.GetBucketsByScoreContext(ctx, from, to, "hour", "")
 	if err != nil {
 		return toolError("Failed to get score buckets for summary", map[string]interface{}{"details": err.Error()}), nil
 	}

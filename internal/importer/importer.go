@@ -52,55 +52,24 @@ type Config struct {
 	progressReporter *progressReporter
 }
 
-// Result holds import statistics
+// Result holds import statistics. Its JSON encoding is written by MarshalJSON
+// (see counters.go), which keeps the key order stable.
 type Result struct {
-	InputLines                    int64
-	InputBytes                    int64
-	NormalizedLines               int64
-	FallbackLines                 int64
-	TimelineRows                  int64
-	UntimedRows                   int64
-	SourceRecords                 int64
-	TimelineTimedRows             int64
-	ObservationOnlyRows           int64
-	FullyUntimedRows              int64
-	AssessmentSourceRecords       int64
-	TimedAssessmentRecords        int64
-	DetectionBearingSourceRecords int64
-	SourceObjectTypeCounts        map[string]int64
-	TimeBasisCounts               map[string]int64
-	RecordKindCounts              map[string]int64
-	ExtractedLogTimes             int64
-	ParseErrors                   int64
-	TimestampErrors               int64
-	Diagnostics                   int64
-	ParseErrorReport              string
-	SkippedFiles                  []string
-	FileResults                   []FileResult
+	Counters
+	SourceObjectTypeCounts map[string]int64
+	TimeBasisCounts        map[string]int64
+	RecordKindCounts       map[string]int64
+	ParseErrorReport       string
+	SkippedFiles           []string
+	FileResults            []FileResult
 }
 
 // FileResult holds per-file import statistics
 type FileResult struct {
-	Path                          string
-	Format                        LogFormat
-	InputLines                    int64
-	InputBytes                    int64
-	NormalizedLines               int64
-	FallbackLines                 int64
-	TimelineRows                  int64
-	UntimedRows                   int64
-	SourceRecords                 int64
-	TimelineTimedRows             int64
-	ObservationOnlyRows           int64
-	FullyUntimedRows              int64
-	AssessmentSourceRecords       int64
-	TimedAssessmentRecords        int64
-	DetectionBearingSourceRecords int64
-	ExtractedLogTimes             int64
-	ParseErrors                   int64
-	TimestampErrors               int64
-	Diagnostics                   int64
-	ParseErrorReport              string
+	Path   string
+	Format LogFormat
+	Counters
+	ParseErrorReport string
 }
 
 // ImportDiagnosticRecord records every input issue and whether the raw record
@@ -117,10 +86,6 @@ type ImportDiagnosticRecord struct {
 	RawSHA256  string `json:"raw_sha256"`
 	RawLine    string `json:"raw_line"`
 }
-
-// ParseErrorRecord is retained as an alias for compatibility with callers
-// that consumed the original diagnostic record type.
-type ParseErrorRecord = ImportDiagnosticRecord
 
 type eventWriter interface {
 	Write(timeline.Event) error
@@ -166,12 +131,6 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 
 	// Aggregated statistics
 	result := &Result{}
-	var minTs, maxTs time.Time
-	objectTypeCounts := make(map[string]int64)
-	sourceObjectTypeCounts := make(map[string]int64)
-	timeBasisCounts := make(map[string]int64)
-	recordKindCounts := make(map[string]int64)
-	hostnameSet := make(map[string]struct{})
 	var sourceFiles []string
 	var sourceFormat string
 	var scanEvidence *fileScanEvidenceTracker
@@ -186,25 +145,23 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 			_ = parseReporter.Close()
 		}
 	}()
+	run := &importRun{
+		cfg:                    cfg,
+		writer:                 writer,
+		registry:               registry,
+		parseReporter:          parseReporter,
+		scanEvidence:           scanEvidence,
+		progress:               progress,
+		totals:                 result,
+		objectTypeCounts:       make(map[string]int64),
+		sourceObjectTypeCounts: make(map[string]int64),
+		timeBasisCounts:        make(map[string]int64),
+		recordKindCounts:       make(map[string]int64),
+		hostnameSet:            make(map[string]struct{}),
+	}
 
 	for fileIndex, logPath := range cfg.LogPaths {
-		progress.report(Progress{
-			Phase:                         ProgressPhaseDetecting,
-			CurrentFile:                   logPath,
-			FileIndex:                     fileIndex + 1,
-			FileCount:                     fileCount,
-			ProcessedBytes:                result.InputBytes,
-			InputLines:                    result.InputLines,
-			TimelineRows:                  result.TimelineRows,
-			SourceRecords:                 result.SourceRecords,
-			TimelineTimedRows:             result.TimelineTimedRows,
-			ObservationOnlyRows:           result.ObservationOnlyRows,
-			FullyUntimedRows:              result.FullyUntimedRows,
-			AssessmentSourceRecords:       result.AssessmentSourceRecords,
-			TimedAssessmentRecords:        result.TimedAssessmentRecords,
-			DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-			Diagnostics:                   result.Diagnostics,
-		}, true)
+		progress.report(result.fileProgress(ProgressPhaseDetecting, fileCount, fileIndex, logPath), true)
 		log.Info().Str("file", logPath).Msg("Detecting format")
 
 		format, err := DetectFormat(logPath)
@@ -216,23 +173,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		}
 
 		log.Info().Str("file", logPath).Str("format", format.String()).Msg("Importing file")
-		progress.report(Progress{
-			Phase:                         ProgressPhaseProcessing,
-			CurrentFile:                   logPath,
-			FileIndex:                     fileIndex + 1,
-			FileCount:                     fileCount,
-			ProcessedBytes:                result.InputBytes,
-			InputLines:                    result.InputLines,
-			TimelineRows:                  result.TimelineRows,
-			SourceRecords:                 result.SourceRecords,
-			TimelineTimedRows:             result.TimelineTimedRows,
-			ObservationOnlyRows:           result.ObservationOnlyRows,
-			FullyUntimedRows:              result.FullyUntimedRows,
-			AssessmentSourceRecords:       result.AssessmentSourceRecords,
-			TimedAssessmentRecords:        result.TimedAssessmentRecords,
-			DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-			Diagnostics:                   result.Diagnostics,
-		}, true)
+		progress.report(result.fileProgress(ProgressPhaseProcessing, fileCount, fileIndex, logPath), true)
 
 		// Track source format
 		if sourceFormat == "" {
@@ -242,81 +183,19 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		}
 		sourceFiles = append(sourceFiles, sourceDescriptors[fileIndex].provenance)
 
-		fr, err := processFile(
-			cfg,
-			fileIndex,
-			logPath,
-			sourceDescriptors[fileIndex],
-			format,
-			writer,
-			registry,
-			objectTypeCounts,
-			sourceObjectTypeCounts,
-			timeBasisCounts,
-			recordKindCounts,
-			hostnameSet,
-			&minTs,
-			&maxTs,
-			parseReporter,
-			scanEvidence,
-			progress,
-			Progress{
-				Phase:                         ProgressPhaseProcessing,
-				CurrentFile:                   logPath,
-				FileIndex:                     fileIndex + 1,
-				FileCount:                     fileCount,
-				ProcessedBytes:                result.InputBytes,
-				InputLines:                    result.InputLines,
-				TimelineRows:                  result.TimelineRows,
-				SourceRecords:                 result.SourceRecords,
-				TimelineTimedRows:             result.TimelineTimedRows,
-				ObservationOnlyRows:           result.ObservationOnlyRows,
-				FullyUntimedRows:              result.FullyUntimedRows,
-				AssessmentSourceRecords:       result.AssessmentSourceRecords,
-				TimedAssessmentRecords:        result.TimedAssessmentRecords,
-				DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-				Diagnostics:                   result.Diagnostics,
-			},
-		)
+		fr, err := run.importFile(inputFile{
+			index:  fileIndex,
+			path:   logPath,
+			source: sourceDescriptors[fileIndex],
+			format: format,
+		})
 		if err != nil {
 			return nil, err
 		}
 
-		result.InputLines += fr.InputLines
-		result.InputBytes += fr.InputBytes
-		result.NormalizedLines += fr.NormalizedLines
-		result.FallbackLines += fr.FallbackLines
-		result.TimelineRows += fr.TimelineRows
-		result.UntimedRows += fr.UntimedRows
-		result.SourceRecords += fr.SourceRecords
-		result.TimelineTimedRows += fr.TimelineTimedRows
-		result.ObservationOnlyRows += fr.ObservationOnlyRows
-		result.FullyUntimedRows += fr.FullyUntimedRows
-		result.AssessmentSourceRecords += fr.AssessmentSourceRecords
-		result.TimedAssessmentRecords += fr.TimedAssessmentRecords
-		result.DetectionBearingSourceRecords += fr.DetectionBearingSourceRecords
-		result.ExtractedLogTimes += fr.ExtractedLogTimes
-		result.ParseErrors += fr.ParseErrors
-		result.TimestampErrors += fr.TimestampErrors
-		result.Diagnostics += fr.Diagnostics
+		result.Counters.Add(fr.Counters)
 		result.FileResults = append(result.FileResults, *fr)
-		progress.report(Progress{
-			Phase:                         ProgressPhaseProcessing,
-			CurrentFile:                   logPath,
-			FileIndex:                     fileIndex + 1,
-			FileCount:                     fileCount,
-			ProcessedBytes:                result.InputBytes,
-			InputLines:                    result.InputLines,
-			TimelineRows:                  result.TimelineRows,
-			SourceRecords:                 result.SourceRecords,
-			TimelineTimedRows:             result.TimelineTimedRows,
-			ObservationOnlyRows:           result.ObservationOnlyRows,
-			FullyUntimedRows:              result.FullyUntimedRows,
-			AssessmentSourceRecords:       result.AssessmentSourceRecords,
-			TimedAssessmentRecords:        result.TimedAssessmentRecords,
-			DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-			Diagnostics:                   result.Diagnostics,
-		}, true)
+		progress.report(result.fileProgress(ProgressPhaseProcessing, fileCount, fileIndex, logPath), true)
 	}
 
 	if len(result.FileResults) == 0 || result.InputLines == 0 {
@@ -334,21 +213,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 	if result.Diagnostics > 0 {
 		result.ParseErrorReport = importDiagnosticReportName
 	}
-	progress.report(Progress{
-		Phase:                         ProgressPhaseFinalizing,
-		FileCount:                     fileCount,
-		ProcessedBytes:                result.InputBytes,
-		InputLines:                    result.InputLines,
-		TimelineRows:                  result.TimelineRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		Diagnostics:                   result.Diagnostics,
-	}, true)
+	progress.report(result.progress(ProgressPhaseFinalizing, fileCount), true)
 
 	if err := writer.Close(); err != nil {
 		writerClosed = true
@@ -364,15 +229,15 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 
 	// Collect hostnames
 	var hostnames []string
-	for h := range hostnameSet {
+	for h := range run.hostnameSet {
 		if h != "" {
 			hostnames = append(hostnames, h)
 		}
 	}
 	sort.Strings(hostnames)
-	result.SourceObjectTypeCounts = sourceObjectTypeCounts
-	result.TimeBasisCounts = timeBasisCounts
-	result.RecordKindCounts = recordKindCounts
+	result.SourceObjectTypeCounts = run.sourceObjectTypeCounts
+	result.TimeBasisCounts = run.timeBasisCounts
+	result.RecordKindCounts = run.recordKindCounts
 
 	// Save metadata. Finite standard-v3 files still need explicit scan
 	// completion evidence for population denominators; EOF alone is never
@@ -383,61 +248,31 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		ingestionMeta = scanEvidence.Build(result, importTime)
 	}
 	meta := &timeline.CaseMeta{
-		CaseName:                      cfg.CaseName,
-		SourceFile:                    strings.Join(sourceFiles, ", "),
-		ImportTime:                    importTime,
-		ToolVersion:                   version.Version,
-		InputLines:                    result.InputLines,
-		InputBytes:                    result.InputBytes,
-		NormalizedLines:               result.NormalizedLines,
-		FallbackLines:                 result.FallbackLines,
-		ParseErrors:                   result.ParseErrors,
-		TimestampErrors:               result.TimestampErrors,
-		ImportDiagnostics:             result.Diagnostics,
-		ParseErrorReport:              result.ParseErrorReport,
-		TimelineRows:                  result.TimelineRows,
-		UntimedRows:                   result.UntimedRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		ExtractedLogTimes:             result.ExtractedLogTimes,
-		LogTimezone:                   effectiveLogTimezone,
-		ObjectTypeCounts:              objectTypeCounts,
-		SourceObjectTypeCounts:        sourceObjectTypeCounts,
-		TimeBasisCounts:               timeBasisCounts,
-		RecordKindCounts:              recordKindCounts,
-		SourceFiles:                   sourceFiles,
-		SourceFormat:                  sourceFormat,
-		Hostnames:                     hostnames,
-		SkippedFiles:                  result.SkippedFiles,
-		Ingestion:                     ingestionMeta,
+		CaseName:               cfg.CaseName,
+		SourceFile:             strings.Join(sourceFiles, ", "),
+		ImportTime:             importTime,
+		ToolVersion:            version.Version,
+		ParseErrorReport:       result.ParseErrorReport,
+		LogTimezone:            effectiveLogTimezone,
+		ObjectTypeCounts:       run.objectTypeCounts,
+		SourceObjectTypeCounts: run.sourceObjectTypeCounts,
+		TimeBasisCounts:        run.timeBasisCounts,
+		RecordKindCounts:       run.recordKindCounts,
+		SourceFiles:            sourceFiles,
+		SourceFormat:           sourceFormat,
+		Hostnames:              hostnames,
+		SkippedFiles:           result.SkippedFiles,
+		Ingestion:              ingestionMeta,
 	}
-	if !minTs.IsZero() {
-		meta.MinTs = &minTs
+	result.fillMeta(meta)
+	if !run.minTs.IsZero() {
+		meta.MinTs = &run.minTs
 	}
-	if !maxTs.IsZero() {
-		meta.MaxTs = &maxTs
+	if !run.maxTs.IsZero() {
+		meta.MaxTs = &run.maxTs
 	}
 
-	progress.report(Progress{
-		Phase:                         ProgressPhasePersisting,
-		FileCount:                     fileCount,
-		ProcessedBytes:                result.InputBytes,
-		InputLines:                    result.InputLines,
-		TimelineRows:                  result.TimelineRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		Diagnostics:                   result.Diagnostics,
-	}, true)
+	progress.report(result.progress(ProgressPhasePersisting, fileCount), true)
 	if err := meta.Save(cfg.CaseDir); err != nil {
 		return nil, err
 	}
@@ -445,66 +280,83 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 	return result, nil
 }
 
-// processFile imports a single file
-func processFile(
-	cfg Config,
-	fileOrder int,
-	logPath string,
-	source sourceDescriptor,
-	format LogFormat,
-	writer eventWriter,
-	registry *types.Registry,
-	objectTypeCounts map[string]int64,
-	sourceObjectTypeCounts map[string]int64,
-	timeBasisCounts map[string]int64,
-	recordKindCounts map[string]int64,
-	hostnameSet map[string]struct{},
-	minTs, maxTs *time.Time,
-	parseReporter *parseErrorReporter,
-	scanEvidence *fileScanEvidenceTracker,
-	progress *progressReporter,
-	progressBase Progress,
-) (*FileResult, error) {
-	sourceLabel := source.provenance
+// inputFile is one input of an import: its position in Config.LogPaths, its
+// path, how its records are named and the format detected for it.
+type inputFile struct {
+	index  int
+	path   string
+	source sourceDescriptor
+	format LogFormat
+}
+
+// importRun is the state shared by the input files of one import: the
+// configuration and collaborators every file is imported with, the counters
+// of the files imported so far, and the aggregates every file adds to.
+type importRun struct {
+	cfg           Config
+	writer        eventWriter
+	registry      *types.Registry
+	parseReporter *parseErrorReporter
+	scanEvidence  *fileScanEvidenceTracker
+	progress      *progressReporter
+
+	// totals accumulates the per-file results; importFile only reads it, to
+	// start its progress snapshots from the counters of the files before it.
+	totals *Result
+
+	objectTypeCounts       map[string]int64
+	sourceObjectTypeCounts map[string]int64
+	timeBasisCounts        map[string]int64
+	recordKindCounts       map[string]int64
+	hostnameSet            map[string]struct{}
+	minTs, maxTs           time.Time
+}
+
+// importFile imports a single file into the run's writer and aggregates and
+// returns its per-file result.
+func (run *importRun) importFile(file inputFile) (*FileResult, error) {
+	sourceLabel := file.source.provenance
 	if sourceLabel == "" {
-		sourceLabel = filepath.Base(logPath)
+		sourceLabel = filepath.Base(file.path)
 	}
-	file, err := os.Open(logPath)
+	logFile, err := os.Open(file.path)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer logFile.Close()
 
-	stat, err := file.Stat()
+	stat, err := logFile.Stat()
 	if err != nil {
 		return nil, err
 	}
 
-	physicalReader := &countingReader{reader: file}
-	reader, closeReader, err := decompressedLogReader(logPath, physicalReader)
+	physicalReader := &countingReader{reader: logFile}
+	reader, closeReader, err := decompressedLogReader(file.path, physicalReader)
 	if err != nil {
 		return nil, err
 	}
 	defer closeReader()
 
-	// Statistics
-	var inputLines, timelineRows, untimedRows, extractedLogTimes int64
-	var sourceRecords, timelineTimedRows, observationOnlyRows, fullyUntimedRows int64
-	var assessmentSourceRecords, timedAssessmentRecords, detectionBearingSourceRecords int64
-	var normalizedLines, fallbackLines, parseErrors, timestampErrors, diagnostics int64
+	// Statistics. The reading loop counts inputLines; counts belongs to the
+	// collector goroutine and is read elsewhere only after it has finished.
+	// Progress snapshots start from baseCounters, the counters of the files
+	// imported before this one.
+	var inputLines int64
+	var counts Counters
+	baseCounters := run.totals.Counters
 
 	// Worker pool
-	lineChan := make(chan lineWork, cfg.Workers*100)
-	resultChan := make(chan parsedLine, cfg.Workers*100)
+	lineChan := make(chan lineWork, run.cfg.Workers*100)
+	resultChan := make(chan parsedLine, run.cfg.Workers*100)
 	var wg sync.WaitGroup
 
 	// Start workers
-	for i := 0; i < cfg.Workers; i++ {
+	for i := 0; i < run.cfg.Workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for work := range lineChan {
-				resultChan <- parseInputLine(cfg.CaseName, format, work, registry)
+				resultChan <- parseInputLine(run.cfg.CaseName, file.format, work, run.registry)
 			}
 		}()
 	}
@@ -520,7 +372,7 @@ func processFile(
 			for i := range parsed.events {
 				storage.NormalizeEventTimestamps(&parsed.events[i])
 			}
-			assignSourceEventIDs(cfg.CaseName, parsed.work, parsed.events)
+			assignSourceEventIDs(run.cfg.CaseName, parsed.work, parsed.events)
 
 			if parsed.diagnostic != nil && collectorErr == nil {
 				eventID := ""
@@ -529,7 +381,7 @@ func processFile(
 				}
 				record := ImportDiagnosticRecord{
 					SourceFile: sourceLabel,
-					Format:     format.String(),
+					Format:     file.format.String(),
 					Line:       parsed.work.lineNum,
 					Kind:       parsed.diagnostic.kind,
 					Error:      parsed.diagnostic.message,
@@ -539,7 +391,7 @@ func processFile(
 					RawSHA256:  sha256Hex(parsed.work.line),
 					RawLine:    parsed.work.line,
 				}
-				if err := parseReporter.Record(record); err != nil {
+				if err := run.parseReporter.Record(record); err != nil {
 					collectorErr = fmt.Errorf(
 						"record import diagnostic for %s line %d: %w",
 						sourceLabel,
@@ -555,7 +407,7 @@ func processFile(
 					lineWritten = false
 					continue
 				}
-				if err := writer.Write(evt); err != nil {
+				if err := run.writer.Write(evt); err != nil {
 					collectorErr = fmt.Errorf(
 						"write event for %s line %d: %w",
 						sourceLabel,
@@ -566,45 +418,45 @@ func processFile(
 					continue
 				}
 
-				objectTypeCounts[evt.ObjectType]++
+				run.objectTypeCounts[evt.ObjectType]++
 				if evt.TimeBasis != "" {
-					timeBasisCounts[evt.TimeBasis]++
+					run.timeBasisCounts[evt.TimeBasis]++
 				}
 				if evt.RecordKind != "" {
-					recordKindCounts[evt.RecordKind]++
+					run.recordKindCounts[evt.RecordKind]++
 				}
 				if evt.Hostname != "" {
-					hostnameSet[evt.Hostname] = struct{}{}
+					run.hostnameSet[evt.Hostname] = struct{}{}
 				}
 				if timeline.IsUntimedEvent(evt) {
-					untimedRows++
+					counts.UntimedRows++
 					if strings.EqualFold(evt.RecordKind, "message") && evt.ObservedAt != nil {
-						observationOnlyRows++
+						counts.ObservationOnlyRows++
 					} else {
-						fullyUntimedRows++
+						counts.FullyUntimedRows++
 					}
 				} else {
-					timelineTimedRows++
+					counts.TimelineTimedRows++
 					if evt.TimeKind == timeline.ExtractedLogTimeKind {
-						extractedLogTimes++
+						counts.ExtractedLogTimes++
 					}
-					if minTs.IsZero() || evt.Ts.Before(*minTs) {
-						*minTs = evt.Ts
+					if run.minTs.IsZero() || evt.Ts.Before(run.minTs) {
+						run.minTs = evt.Ts
 					}
-					if maxTs.IsZero() || evt.Ts.After(*maxTs) {
-						*maxTs = evt.Ts
+					if run.maxTs.IsZero() || evt.Ts.After(run.maxTs) {
+						run.maxTs = evt.Ts
 					}
 				}
-				timelineRows++
+				counts.TimelineRows++
 			}
 
 			if !lineWritten {
 				continue
 			}
-			scanEvidence.Record(format, fileOrder, parsed.work.lineNum, parsed.work.line)
-			sourceRecords++
+			run.scanEvidence.Record(file.format, file.index, parsed.work.lineNum, parsed.work.line)
+			counts.SourceRecords++
 			if len(parsed.events) > 0 {
-				sourceObjectTypeCounts[parsed.events[0].ObjectType]++
+				run.sourceObjectTypeCounts[parsed.events[0].ObjectType]++
 			}
 			assessmentRecord := false
 			timedAssessmentRecord := false
@@ -622,41 +474,36 @@ func processFile(
 				}
 			}
 			if assessmentRecord {
-				assessmentSourceRecords++
+				counts.AssessmentSourceRecords++
 				if timedAssessmentRecord {
-					timedAssessmentRecords++
+					counts.TimedAssessmentRecords++
 				}
 				if detectionBearingRecord {
-					detectionBearingSourceRecords++
+					counts.DetectionBearingSourceRecords++
 				}
 			}
 			if parsed.fallback {
-				fallbackLines++
-				parseErrors++
+				counts.FallbackLines++
+				counts.ParseErrors++
 			} else {
-				normalizedLines++
+				counts.NormalizedLines++
 			}
 			if parsed.diagnostic != nil {
-				diagnostics++
+				counts.Diagnostics++
 				if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
-					timestampErrors++
+					counts.TimestampErrors++
 				}
 			}
 
 			if processedLines%1000 == 0 {
-				snapshot := progressBase
-				snapshot.ProcessedBytes += physicalReader.Count()
-				snapshot.InputLines += processedLines
-				snapshot.TimelineRows += timelineRows
-				snapshot.SourceRecords += sourceRecords
-				snapshot.TimelineTimedRows += timelineTimedRows
-				snapshot.ObservationOnlyRows += observationOnlyRows
-				snapshot.FullyUntimedRows += fullyUntimedRows
-				snapshot.AssessmentSourceRecords += assessmentSourceRecords
-				snapshot.TimedAssessmentRecords += timedAssessmentRecords
-				snapshot.DetectionBearingSourceRecords += detectionBearingSourceRecords
-				snapshot.Diagnostics += diagnostics
-				progress.report(snapshot, false)
+				// Cumulative snapshot: the inputs imported before this file plus
+				// what this file has produced so far.
+				fileSoFar := counts
+				fileSoFar.InputLines = processedLines
+				fileSoFar.InputBytes = physicalReader.Count()
+				snapshot := baseCounters
+				snapshot.Add(fileSoFar)
+				run.progress.report(snapshot.fileProgress(ProgressPhaseProcessing, len(run.cfg.LogPaths), file.index, file.path), false)
 			}
 		}
 	}()
@@ -674,17 +521,17 @@ func processFile(
 			lineNum++
 			line = strings.TrimRight(line, "\r\n")
 			inputLines++
-			if format == FormatAuditTrail {
+			if file.format == FormatAuditTrail {
 				auditIdentity.Observe(line)
 			}
 
 			if lineNum%50000 == 0 {
-				log.Info().Int64("lines", lineNum).Str("file", filepath.Base(logPath)).Msg("Progress")
+				log.Info().Int64("lines", lineNum).Str("file", filepath.Base(file.path)).Msg("Progress")
 			}
 
 			lineChan <- lineWork{
-				lineNum: lineNum, line: line, sourceFile: logPath,
-				sourceIdentity: source.identity, sourceProvenance: source.provenance,
+				lineNum: lineNum, line: line, sourceFile: file.path,
+				sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
 				auditIdentity: auditIdentity,
 			}
 		}
@@ -709,41 +556,27 @@ func processFile(
 		return nil, collectorErr
 	}
 
+	counts.InputLines = inputLines
+	counts.InputBytes = stat.Size()
 	fr := &FileResult{
-		Path:                          logPath,
-		Format:                        format,
-		InputLines:                    inputLines,
-		InputBytes:                    stat.Size(),
-		NormalizedLines:               normalizedLines,
-		FallbackLines:                 fallbackLines,
-		TimelineRows:                  timelineRows,
-		UntimedRows:                   untimedRows,
-		SourceRecords:                 sourceRecords,
-		TimelineTimedRows:             timelineTimedRows,
-		ObservationOnlyRows:           observationOnlyRows,
-		FullyUntimedRows:              fullyUntimedRows,
-		AssessmentSourceRecords:       assessmentSourceRecords,
-		TimedAssessmentRecords:        timedAssessmentRecords,
-		DetectionBearingSourceRecords: detectionBearingSourceRecords,
-		ExtractedLogTimes:             extractedLogTimes,
-		ParseErrors:                   parseErrors,
-		TimestampErrors:               timestampErrors,
-		Diagnostics:                   diagnostics,
+		Path:     file.path,
+		Format:   file.format,
+		Counters: counts,
 	}
-	if diagnostics > 0 {
+	if counts.Diagnostics > 0 {
 		fr.ParseErrorReport = importDiagnosticReportName
 	}
 
 	log.Info().
-		Str("file", filepath.Base(logPath)).
-		Str("format", format.String()).
+		Str("file", filepath.Base(file.path)).
+		Str("format", file.format.String()).
 		Int64("lines", inputLines).
-		Int64("normalized", normalizedLines).
-		Int64("fallback", fallbackLines).
-		Int64("events", timelineRows).
-		Int64("untimed", untimedRows).
-		Int64("extracted_log_times", extractedLogTimes).
-		Int64("diagnostics", diagnostics).
+		Int64("normalized", counts.NormalizedLines).
+		Int64("fallback", counts.FallbackLines).
+		Int64("events", counts.TimelineRows).
+		Int64("untimed", counts.UntimedRows).
+		Int64("extracted_log_times", counts.ExtractedLogTimes).
+		Int64("diagnostics", counts.Diagnostics).
 		Msg("File imported")
 
 	return fr, nil
@@ -760,7 +593,7 @@ func newParseErrorReporter(path string) *parseErrorReporter {
 	return &parseErrorReporter{path: path}
 }
 
-func (r *parseErrorReporter) Record(record ParseErrorRecord) error {
+func (r *parseErrorReporter) Record(record ImportDiagnosticRecord) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -878,8 +711,6 @@ func classifyDiagnostic(err error) string {
 	switch {
 	case errors.As(err, &syntaxErr), errors.As(err, &typeErr):
 		return diagnosticMalformedJSON
-	case errors.Is(err, errUnsupportedRecordSchema):
-		return diagnosticUnsupportedSchema
 	default:
 		return diagnosticUnsupportedSchema
 	}
@@ -1006,12 +837,6 @@ func sourceProvenanceForWork(work lineWork) string {
 		return work.sourceProvenance
 	}
 	return filepath.Base(work.sourceFile)
-}
-
-// processLine parses a single audit trail JSONL line and extracts timeline events
-func processLine(caseName, line string, registry *types.Registry) ([]timeline.Event, error) {
-	events, _, err := processAuditTrailLine(caseName, line, registry)
-	return events, err
 }
 
 func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]timeline.Event, *lineDiagnostic, error) {

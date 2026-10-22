@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -62,12 +63,13 @@ type logLineReference struct {
 	RelationNames []string `json:"relation_names"`
 }
 
-// GetLogLineNeighborhood returns timed and untimed log-line rows with the same
-// origin reference, source scope and a nearby object.line_index. Host and scan
-// identify a source scope when both are available; imported source provenance
-// supplies the fallback for audit trails and incomplete identities. Event IDs
-// are read directly from storage and are never regenerated or changed.
-func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int, includePivot bool) (*LogLineNeighborhood, error) {
+// GetLogLineNeighborhoodContext returns timed and untimed log-line rows with
+// the same origin reference, source scope and a nearby object.line_index. Host
+// and scan identify a source scope when both are available; imported source
+// provenance supplies the fallback for audit trails and incomplete identities.
+// Event IDs are read directly from storage and are never regenerated or
+// changed. The queries stop when the request context is cancelled.
+func (e *DuckDBEngine) GetLogLineNeighborhoodContext(ctx context.Context, eventID string, radius, limit int, includePivot bool) (*LogLineNeighborhood, error) {
 	if radius < 0 {
 		return nil, fmt.Errorf("radius must be zero or greater")
 	}
@@ -75,7 +77,7 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 		return nil, fmt.Errorf("limit must be greater than zero")
 	}
 
-	pivot, err := e.GetEventDetail(eventID)
+	pivot, err := e.GetEventDetailContext(ctx, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +174,7 @@ func (e *DuckDBEngine) GetLogLineNeighborhood(eventID string, radius, limit int,
 		  AND (` + strings.Join(targetConditions, " OR ") + `)` + sourceScope + `
 		ORDER BY ABS(line_index - $` + fmt.Sprintf("%d", pivotIndexArg) + `),
 		         line_index, event_id`
-	rows, err := e.db.Query(query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
