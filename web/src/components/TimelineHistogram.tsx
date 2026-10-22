@@ -854,11 +854,12 @@ export function TimelineHistogram({
 
   const selectionRange = getSelectionRange();
 
-  // Format duration for display
+  // Format duration for display. The end is inclusive through its last second,
+  // so the span runs to the start of the next one: one day bar reads "1 day".
   const formatDuration = useCallback((fromStr: string, toStr: string): string => {
     const fromDate = parseUtcTimelineDateTime(fromStr);
     const toDate = parseUtcTimelineDateTime(toStr);
-    const diffMs = toDate.getTime() - fromDate.getTime();
+    const diffMs = toDate.getTime() + 1000 - fromDate.getTime();
     
     const minutes = Math.floor(diffMs / 60000);
     const hours = Math.floor(minutes / 60);
