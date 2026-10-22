@@ -40,6 +40,7 @@ import type {
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
+import { prettifyJSON } from '../utils/rawJson';
 import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
 import {
   OverviewDetails,
@@ -50,6 +51,8 @@ import {
 import { extractParentPath } from '../hooks/useKeyboard';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
+import { GuardedTabPanel } from './PanelBoundary';
+import { RawRecordView } from './RawRecordView';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -142,38 +145,6 @@ const SCORE_BAND_COLORS = {
 
 function getScoreColor(score: number): string {
   return SCORE_BAND_COLORS[getThorScoreBand(score)];
-}
-
-function syntaxHighlight(json: string): string {
-  json = json.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return json.replace(
-    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
-    (match) => {
-      let cls = 'json-number';
-      if (/^"/.test(match)) {
-        cls = /:$/.test(match) ? 'json-key' : 'json-string';
-      } else if (/true|false/.test(match)) {
-        cls = 'json-boolean';
-      } else if (/null/.test(match)) {
-        cls = 'json-null';
-      }
-      return `<span class="${cls}">${match}</span>`;
-    }
-  );
-}
-
-function prettifyJSON(jsonStr: string | undefined): string {
-  if (!jsonStr) return '';
-  try {
-    return JSON.stringify(JSON.parse(jsonStr), null, 2);
-  } catch {
-    return jsonStr;
-  }
-}
-
-function formatJSON(jsonStr: string | undefined): string {
-  if (!jsonStr) return '<span class="json-null">null</span>';
-  return syntaxHighlight(prettifyJSON(jsonStr));
 }
 
 function hasReferences(rawReferences: string | undefined): boolean {
@@ -680,7 +651,7 @@ export function DetailPane({
           </CopyButton>
         </Group>
 
-        <Tabs.Panel value="overview">
+        <GuardedTabPanel value="overview" resetKey={eventKey} plainText={() => getDetailContent(event, 'overview')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
             {showScanStatus ? <SourceScanStatus event={event} /> : null}
             <OverviewDetails
@@ -701,10 +672,10 @@ export function DetailPane({
               objectId={event.object_id}
             />
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
         {assessmentsAvailable ? (
-          <Tabs.Panel value="assessments">
+          <GuardedTabPanel value="assessments" resetKey={eventKey} plainText={() => getDetailContent(event, 'assessments')}>
             <ScrollArea h="100%" p="sm" scrollbarSize={6}>
               <AIAssessmentCards
                 assessments={assessments}
@@ -712,10 +683,10 @@ export function DetailPane({
                 onSelectEvent={onSelectRelatedEvent}
               />
             </ScrollArea>
-          </Tabs.Panel>
+          </GuardedTabPanel>
         ) : null}
 
-        <Tabs.Panel value="comments">
+        <GuardedTabPanel value="comments" resetKey={eventKey}>
           <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
             <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
               {assessmentsAvailable ? (
@@ -926,46 +897,43 @@ export function DetailPane({
               </Stack>
             </Box>
           </Box>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
-        <Tabs.Panel value="subject">
+        <GuardedTabPanel value="subject" resetKey={eventKey} plainText={() => getDetailContent(event, 'subject')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
             <SubjectDetails raw={event.raw_object} />
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
-        <Tabs.Panel value="reasons">
+        <GuardedTabPanel value="reasons" resetKey={eventKey} plainText={() => getDetailContent(event, 'reasons')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
             <ReasonsDetails raw={event.raw_reasons} />
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
 
         {referencesAvailable && (
-          <Tabs.Panel value="refs">
+          <GuardedTabPanel value="refs" resetKey={eventKey} plainText={() => getDetailContent(event, 'refs')}>
             <ScrollArea h="100%" p="xs" scrollbarSize={6}>
               <ReferencesDetails
                 raw={event.raw_references}
                 onSelectEvent={onSelectRelatedEvent}
               />
             </ScrollArea>
-          </Tabs.Panel>
+          </GuardedTabPanel>
         )}
 
-        <Tabs.Panel value="raw">
+        <GuardedTabPanel value="raw" resetKey={eventKey} plainText={() => getDetailContent(event, 'raw')}>
           <ScrollArea h="100%" p="sm" scrollbarSize={6}>
             {event.raw_record ? (
-              <Box
-                ff="monospace"
-                style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-                dangerouslySetInnerHTML={{ __html: formatJSON(event.raw_record) }}
-              />
+              // Inactive panels stay mounted, so only build the highlighted record while shown.
+              visibleActiveTab === 'raw' && <RawRecordView raw={event.raw_record} />
             ) : (
               <Alert color="gray" variant="light">
                 Raw JSON is not available for this legacy case. Re-import the original log to preserve complete records.
               </Alert>
             )}
           </ScrollArea>
-        </Tabs.Panel>
+        </GuardedTabPanel>
       </Tabs>
 
       {/* Annotation controls */}
