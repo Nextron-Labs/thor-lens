@@ -1580,9 +1580,6 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		return err
 	}
 
-	// Convert, redact, deduplicate, and bound evidence before sending it to the LLM.
-	eventData, contextData := e.buildLLMEvidence(event, contextEvents)
-
 	goalData := make([]llm.GoalData, 0, len(e.state.Goals))
 	for _, g := range e.state.Goals {
 		goalData = append(goalData, llm.GoalData{
@@ -1595,7 +1592,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	if seedEventID == "" {
 		seedEventID = event.EventID
 	}
-	eventData.Investigation = &llm.InvestigationContext{
+	investigation := &llm.InvestigationContext{
 		Mission:           e.state.Mission,
 		Goals:             goalData,
 		AnnotationContext: e.annotationContextMode(),
@@ -1609,22 +1606,25 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		EvidenceGaps:      contextGaps,
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
-		eventData.Investigation.DeterministicDiscovery = true
+		investigation.DeterministicDiscovery = true
 		if admission, eligible, _ := e.discoveryAnnotationAllowed(event); eligible {
-			eventData.Investigation.AnnotationEligible = true
-			eventData.Investigation.SeedEventID = admission.SeedEventID
-			eventData.Investigation.ParentEventID = admission.ParentEventID
-			eventData.Investigation.Relationship = admission.Relationship
-			eventData.Investigation.DiscoveryFamily = admission.Family
-			eventData.Investigation.RelationType = admission.RelationType
-			eventData.Investigation.EvidenceEventIDs = append([]string(nil), admission.EvidenceEventIDs...)
+			investigation.AnnotationEligible = true
+			investigation.SeedEventID = admission.SeedEventID
+			investigation.ParentEventID = admission.ParentEventID
+			investigation.Relationship = admission.Relationship
+			investigation.DiscoveryFamily = admission.Family
+			investigation.RelationType = admission.RelationType
+			investigation.EvidenceEventIDs = append([]string(nil), admission.EvidenceEventIDs...)
 		}
 	}
 	if policy := e.scoreShadowPolicy(); policy != nil {
-		eventData.Investigation.ScoreShadow = true
-		eventData.Investigation.SeedMinScore = float64(policy.SeedMinScore)
-		eventData.Investigation.ChildMaxScore = float64(policy.ChildMaxScore)
+		investigation.ScoreShadow = true
+		investigation.SeedMinScore = float64(policy.SeedMinScore)
+		investigation.ChildMaxScore = float64(policy.ChildMaxScore)
 	}
+	// Convert, redact, deduplicate, and bound evidence before sending it to the
+	// LLM. The investigation context is part of the bounded model input.
+	eventData, contextData := e.buildLLMEvidence(event, contextEvents, investigation)
 	contextData = e.ensureLineageEvidence(eventData, contextData, todo)
 	e.redactLLMRequest(&eventData, contextData)
 

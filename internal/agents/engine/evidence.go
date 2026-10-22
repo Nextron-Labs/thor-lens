@@ -35,8 +35,12 @@ var (
 	unixPathPattern    = regexp.MustCompile(`(^|[\s("'=])(/[^\s"'<>]+)`)
 )
 
-func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpclient.Event) (llm.EventData, []llm.EventData) {
+// buildLLMEvidence bounds the model input to the evidence limits. Sizes are the
+// compact JSON encodings the model clients send; the investigation context is
+// attached first because it travels with the primary event.
+func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpclient.Event, investigation *llm.InvestigationContext) (llm.EventData, []llm.EventData) {
 	primary := e.prepareEventData(event)
+	primary.Investigation = investigation
 	maxEvents, maxBytes := e.evidenceLimits()
 	used := encodedSize(primary)
 	if used > maxBytes {

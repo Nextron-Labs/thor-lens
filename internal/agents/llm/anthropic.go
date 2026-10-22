@@ -182,8 +182,9 @@ func (c *AnthropicClient) ParseMission(ctx context.Context, mission string) (*Mi
 
 // AnalyzeEvent analyzes an event with its surrounding context.
 func (c *AnthropicClient) AnalyzeEvent(ctx context.Context, event EventData, context []EventData) (*Analysis, error) {
-	eventJSON, _ := json.MarshalIndent(event, "", "  ")
-	contextJSON, _ := json.MarshalIndent(context, "", "  ")
+	// Compact JSON is the encoding the engine measures against the evidence budget.
+	eventJSON, _ := json.Marshal(event)
+	contextJSON, _ := json.Marshal(context)
 
 	userMessage := fmt.Sprintf("Event to analyze:\n%s\n\nSurrounding context (%d events):\n%s",
 		string(eventJSON), len(context), string(contextJSON))
@@ -199,7 +200,7 @@ func (c *AnthropicClient) AnalyzeEvent(ctx context.Context, event EventData, con
 
 // DecideActions determines what actions to take based on analysis.
 func (c *AnthropicClient) DecideActions(ctx context.Context, event EventData, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
-	eventJSON, _ := json.MarshalIndent(event, "", "  ")
+	eventJSON, _ := json.Marshal(event)
 	analysisJSON, _ := json.MarshalIndent(analysis, "", "  ")
 	goalsJSON, _ := json.MarshalIndent(goals, "", "  ")
 

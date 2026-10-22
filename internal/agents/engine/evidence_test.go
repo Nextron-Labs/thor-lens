@@ -34,7 +34,7 @@ func TestBuildLLMEvidencePreservesUntimedEvidenceAndCapsContext(t *testing.T) {
 		{EventID: "event-3", Timestamp: time.Now(), TsPrecision: "second", TimeKind: "OBSERVED", Title: "context 2"},
 	}
 
-	data, contextData := engine.buildLLMEvidence(primary, context)
+	data, contextData := engine.buildLLMEvidence(primary, context, nil)
 	if data.Timestamp != "" {
 		t.Fatalf("untimed timestamp = %q, want empty", data.Timestamp)
 	}
@@ -180,7 +180,7 @@ func TestBuildLLMEvidenceBalancesSidesAndKeepsHighSignalAfterPivot(t *testing.T)
 		{EventID: "dbservice", Timestamp: pivotTime.Add(4 * time.Minute), TsPrecision: "second", TimeKind: "CREATED", ObjectType: "file", ObjectID: "dbservice", Title: "DBService", Score: 76},
 	}
 
-	_, evidence := engine.buildLLMEvidence(primary, context)
+	_, evidence := engine.buildLLMEvidence(primary, context, nil)
 	if len(evidence) != 4 {
 		t.Fatalf("evidence count = %d, want 4", len(evidence))
 	}
