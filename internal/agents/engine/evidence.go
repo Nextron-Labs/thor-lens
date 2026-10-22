@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
@@ -809,10 +810,21 @@ func existingAnnotationProvenance(provenance *mcpclient.AnnotationProvenance) *l
 }
 
 func truncateAnnotationText(value string) string {
-	if len(value) <= maxAnnotationText {
+	return truncateText(value, maxAnnotationText)
+}
+
+// truncateText cuts value to at most limit bytes plus a [TRUNCATED] marker.
+// The cut moves back to a rune boundary so a multibyte character is never
+// split into invalid UTF-8.
+func truncateText(value string, limit int) string {
+	if len(value) <= limit {
 		return value
 	}
-	return value[:maxAnnotationText] + "[TRUNCATED]"
+	cut := limit
+	for back := 0; back < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(value[cut]); back++ {
+		cut--
+	}
+	return value[:cut] + "[TRUNCATED]"
 }
 
 func (e *Engine) annotationRevision(event *mcpclient.Event) string {
@@ -843,10 +855,7 @@ func humanDispositionBlocksAgent(event *mcpclient.Event) bool {
 }
 
 func truncateEvidenceText(value string) string {
-	if len(value) <= maxEvidenceString {
-		return value
-	}
-	return value[:maxEvidenceString] + "[TRUNCATED]"
+	return truncateText(value, maxEvidenceString)
 }
 
 func parseRawJSON(raw string) interface{} {
@@ -882,10 +891,7 @@ func limitEvidenceValue(value interface{}, depth int) interface{} {
 	}
 	switch typed := value.(type) {
 	case string:
-		if len(typed) > maxEvidenceString {
-			return typed[:maxEvidenceString] + "[TRUNCATED]"
-		}
-		return typed
+		return truncateEvidenceText(typed)
 	case []interface{}:
 		limit := min(len(typed), maxEvidenceArray)
 		result := make([]interface{}, 0, limit+1)
