@@ -388,6 +388,28 @@ the eligible denominator, and exclusions. It must be used before drawing a
 prevalence or absence conclusion; `hostname_counts` and bucket counts alone are
 not host-prevalence denominators.
 
+### Rows outside the time buckets
+
+`get_time_buckets`, `get_buckets_by_type`, and `get_buckets_by_score` place
+only timed rows dated on or after `2000-01-01T00:00:00Z`. Each result counts
+what it leaves out in `excluded`:
+
+```json
+"excluded": {"untimed_rows": 12815, "before_min_date_rows": 237857, "min_date": "2000-01-01T00:00:00Z"}
+```
+
+- `untimed_rows`: rows without timeline time (`time_kind: UNTIMED` or
+  `ts_precision: none`). A `from` or `to` already limits the scope to timed
+  rows, so the count is 0 then.
+- `before_min_date_rows`: timed rows dated before `min_date`. Besides epoch
+  and other sentinel stamps, these include genuinely old or timestomped files;
+  `search_events` with a range before `min_date` lists them.
+- `min_date`: the lower bound of the buckets.
+
+The bucket rows plus both counts equal the rows `get_filtered_counts` counts
+for the same `from` and `to`; for `get_time_buckets` with `object_type`, they
+equal that type's entry.
+
 ### Multi-host population analysis
 
 | Tool | Parameters | Result |
