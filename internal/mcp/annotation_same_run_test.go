@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
@@ -140,5 +142,44 @@ func TestAddCommentToolReportsSameRunRetryAndConflict(t *testing.T) {
 	}
 	if strings.Join(texts, "|") != "First note.|Unattributed note.|Unattributed note." {
 		t.Fatalf("comments = %q, want the first run comment and both unattributed ones", texts)
+	}
+}
+
+// The agent worker reaches the server through mcpclient and counts what it
+// annotated from the client's answer. A comment or bundle that the server did
+// not add must not come back from the client as a plain success.
+func TestBuiltInMCPClientReportsCommentsTheServerDidNotAdd(t *testing.T) {
+	f := newSameRunFixture(t)
+	endpoint := httptest.NewServer(f.handler.ServeHTTP())
+	defer endpoint.Close()
+	client := mcpclient.NewClient(endpoint.URL)
+	ctx := t.Context()
+
+	client.SetAnnotationProvenance(mcpclient.AnnotationProvenance{RunID: "run-1", ScenarioID: "case-review"})
+	if err := client.AddComment(ctx, f.seedA, "First note."); err != nil {
+		t.Fatalf("AddComment(first) error = %v", err)
+	}
+	for _, comment := range []string{"First note.", "A second, different note."} {
+		if err := client.AddComment(ctx, f.seedA, comment); err == nil {
+			t.Errorf("AddComment(%q) again from the same run = nil, want an error saying nothing was added", comment)
+		}
+	}
+
+	apply := func(seed, comment string) error {
+		return client.ApplyAgentAnnotationBundle(ctx, f.child, []string{"correlated"}, comment, false, "", mcpclient.AnnotationProvenance{
+			RunID: "run-2", ScenarioID: "score-shadow-correlation", SeedEventID: seed, ParentEventID: seed,
+			Relationship: "same source log", RelationType: "same_source_log", EvidenceEventIDs: []string{f.child, seed},
+			CandidateFamily: "apache-webshell", Severity: "high", Disposition: "suspicious",
+			GateVersion: storage.AnnotationGateScoreShadowV1, Reason: "Verified correlated activity",
+		})
+	}
+	if err := apply(f.seedA, "Reached from seed A."); err != nil {
+		t.Fatalf("ApplyAgentAnnotationBundle(first) error = %v", err)
+	}
+	if err := apply(f.seedA, "Reached from seed A."); err == nil {
+		t.Error("ApplyAgentAnnotationBundle(identical retry) = nil, want an error saying nothing was added")
+	}
+	if err := apply(f.seedB, "Reached from seed B."); err == nil {
+		t.Error("ApplyAgentAnnotationBundle(second seed) = nil, want an error saying nothing was added")
 	}
 }
