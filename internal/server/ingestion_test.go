@@ -1146,9 +1146,9 @@ func TestFinalizeReceivedCasePublishesWithoutActivationAndPropagatesMetadata(t *
 			},
 			Scans: []ingest.ScanSummary{
 				{Hostname: "HOST-A", ScanID: "scan-a", Records: 1, FinishObserved: true, CompletionMarkerCount: 1,
-					Coverage: ingest.CoverageConsistent, Assessments: map[string]int64{"infos": 1}},
+					Coverage: ingest.CoverageConsistent, PopulationEligible: true, Assessments: map[string]int64{"infos": 1}},
 				{Hostname: "HOST-B", ScanID: "scan-b", Records: 1, FinishObserved: true, CompletionMarkerCount: 1,
-					Coverage: ingest.CoverageConsistent, Assessments: map[string]int64{"notices": 1}},
+					Coverage: ingest.CoverageConsistent, PopulationEligible: true, Assessments: map[string]int64{"notices": 1}},
 			},
 		},
 	}
@@ -1199,16 +1199,56 @@ func TestFinalizeReceivedCasePublishesWithoutActivationAndPropagatesMetadata(t *
 	}
 }
 
-func TestIngestionMetaDerivesConservativePopulationEligibility(t *testing.T) {
-	meta := ingestionMetaFromSummary(ingest.Summary{
-		Health:                  ingest.HealthDegraded,
-		PopulationEligibleScans: 99,
-		Scans: []ingest.ScanSummary{{
-			Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true,
-			CompletionMarkerCount: 1, Coverage: ingest.CoverageConsistent,
-		}},
-	}, false)
-	if meta.PopulationEligibleScans != 0 || len(meta.Scans) != 1 || meta.Scans[0].PopulationEligible {
-		t.Fatalf("degraded population eligibility = %#v", meta)
+// The receiver decides eligibility once, with the session health in hand. The
+// case metadata carries that verdict and counts it; it neither re-derives it
+// from the scan's other fields nor trusts the summary's aggregate counter.
+func TestIngestionMetaCarriesTheReceiversPopulationVerdicts(t *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		summary ingest.Summary
+		want    []bool
+	}{
+		{
+			name: "verdicts are copied and counted",
+			summary: ingest.Summary{
+				Health: ingest.HealthHealthy, PopulationEligibleScans: 99,
+				Scans: []ingest.ScanSummary{
+					{Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true, Coverage: ingest.CoverageConsistent, PopulationEligible: true},
+					// Finished and consistent, but the receiver did not clear it.
+					{Hostname: "HOST-B", ScanID: "scan-b", FinishObserved: true, Coverage: ingest.CoverageConsistent},
+				},
+			},
+			want: []bool{true, false},
+		},
+		{
+			name: "a scan without a verdict is not eligible",
+			summary: ingest.Summary{
+				Health: ingest.HealthDegraded, PopulationEligibleScans: 99,
+				Scans: []ingest.ScanSummary{{
+					Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true,
+					CompletionMarkerCount: 1, Coverage: ingest.CoverageConsistent,
+				}},
+			},
+			want: []bool{false},
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			meta := ingestionMetaFromSummary(scenario.summary, false)
+			wantCount := 0
+			if len(meta.Scans) != len(scenario.want) {
+				t.Fatalf("scans = %#v, want %d", meta.Scans, len(scenario.want))
+			}
+			for index, want := range scenario.want {
+				if meta.Scans[index].PopulationEligible != want {
+					t.Errorf("scan %s: PopulationEligible = %v, want %v", meta.Scans[index].ScanID, meta.Scans[index].PopulationEligible, want)
+				}
+				if want {
+					wantCount++
+				}
+			}
+			if meta.PopulationEligibleScans != wantCount {
+				t.Errorf("PopulationEligibleScans = %d, want %d", meta.PopulationEligibleScans, wantCount)
+			}
+		})
 	}
 }

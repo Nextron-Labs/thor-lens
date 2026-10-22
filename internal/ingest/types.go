@@ -154,6 +154,12 @@ type ScanSummary struct {
 	PostFinishRecords     int64            `json:"post_finish_records,omitempty"`
 	ConflictingFinish     bool             `json:"conflicting_finish,omitempty"`
 	Coverage              CoverageState    `json:"coverage"`
+	// PopulationEligible is the receiver's verdict on whether this scan may be
+	// a denominator element in population statistics. It already folds in the
+	// session health, so it cannot be rebuilt from this scan's other fields;
+	// see ScanPopulationEligible. It is always encoded, so a client can tell
+	// "not eligible" from a payload that predates the field.
+	PopulationEligible bool `json:"population_eligible"`
 }
 
 const (

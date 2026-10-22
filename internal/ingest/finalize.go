@@ -58,7 +58,6 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 
 	scans := make([]ScanSummary, 0, len(state.Scans))
 	reportedComplete := 0
-	populationEligible := 0
 	aggregateCoverage := CoverageUnknown
 	hasConsistent := false
 	hasMismatch := false
@@ -74,9 +73,6 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 		}
 		if scan.FinishObserved {
 			reportedComplete++
-		}
-		if scan.FinishObserved && coverage == CoverageConsistent && !scan.ConflictingFinish && scan.PostFinishRecords == 0 {
-			populationEligible++
 		}
 		if !scan.FinishObserved || scan.ConflictingFinish || scan.PostFinishRecords > 0 {
 			completeness = CompletenessPartialUnknown
@@ -120,8 +116,17 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 	if aggregateCoverage == CoverageMismatch {
 		health = maxHealth(health, HealthDegraded)
 	}
-	if health != HealthHealthy {
-		populationEligible = 0
+	// Eligibility depends on the final session health, so it is decided only
+	// after the aggregate coverage above could have degraded it.
+	populationEligible := 0
+	for index := range scans {
+		scan := &scans[index]
+		scan.PopulationEligible = ScanPopulationEligible(
+			health, scan.Coverage, scan.FinishObserved, scan.PostFinishRecords, scan.ConflictingFinish,
+		)
+		if scan.PopulationEligible {
+			populationEligible++
+		}
 	}
 	return Summary{
 		SessionID: state.SessionID, CaseName: state.CaseName, Sessions: 1,
@@ -152,6 +157,27 @@ func scanCoverage(scan *manifestScan) CoverageState {
 		return CoverageConsistent
 	}
 	return CoverageMismatch
+}
+
+// ScanPopulationEligible reports whether a scan may serve as an element of a
+// population denominator, that is, whether not finding something in it is
+// evidence of absence on its host. All of these must hold:
+//
+//   - the session health is clean. Pass the final health, after a count
+//     mismatch in any scan has degraded it: a frame the receiver rejected or
+//     could not attribute means evidence may be missing from any scan, not
+//     only from the one it was meant for;
+//   - THOR's exact finish marker was observed;
+//   - THOR's Report totals match the records received (count-consistent); and
+//   - no record followed the marker and the markers do not conflict.
+//
+// The receiver applies this to every scan it reports, and the file importer to
+// the scans of finite inputs, so both mean the same thing.
+func ScanPopulationEligible(
+	health HealthState, coverage CoverageState, finishObserved bool, postFinishRecords int64, conflictingFinish bool,
+) bool {
+	return health == HealthHealthy && finishObserved && coverage == CoverageConsistent &&
+		postFinishRecords == 0 && !conflictingFinish
 }
 
 func copyCounts(input map[string]int64) map[string]int64 {
