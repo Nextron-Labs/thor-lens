@@ -23,6 +23,7 @@ import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
+import { shallowEqual } from './utils/shallowEqual';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -333,7 +334,9 @@ function App({
       onServiceCaseChanged(appState);
       return;
     }
-    setMCPInfo(appState.mcp);
+    // Polled every 5 s: keep the previous object when nothing changed so an
+    // idle Timeline does not re-render.
+    setMCPInfo((previous) => (shallowEqual(previous, appState.mcp) ? previous : appState.mcp));
   }, [activeCaseName, caseActivationID, onServiceCaseChanged]);
 
   useEffect(() => {
