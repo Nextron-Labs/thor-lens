@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Box, Menu, Text } from '@mantine/core';
 import { IconCopy, IconFilter, IconFolderOff, IconSearch } from '@tabler/icons-react';
 import { extractParentPath } from '../hooks/useKeyboard';
@@ -17,6 +17,9 @@ interface SelectionState {
 export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelectionMenuProps) {
   const [selection, setSelection] = useState<SelectionState | null>(null);
   const [menuOpened, setMenuOpened] = useState(false);
+  // The selection whose copy failed; a new selection object hides the message again.
+  const [copyFailedFor, setCopyFailedFor] = useState<SelectionState | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
   const handleSelectionChange = useCallback((e?: MouseEvent) => {
     // Don't show menu if clicking on input/textarea elements
@@ -72,6 +75,8 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
     // The selectionchange event fires continuously during drag selection, which can interrupt it
     const handleMouseUp = (e: MouseEvent) => {
       if (e.button !== 0) return; // Ignore right-click; let the native context menu handle it
+      // A click on one of this menu's items is not a new selection.
+      if (dropdownRef.current?.contains(e.target as Node)) return;
       // Small delay to ensure selection is complete
       setTimeout(() => handleSelectionChange(e), 10);
     };
@@ -132,13 +137,20 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
     }
   }, [selection, onSearchFor]);
 
-  const handleCopy = useCallback(() => {
-    if (selection) {
-      navigator.clipboard.writeText(selection.text);
-      window.getSelection()?.removeAllRanges();
-      setSelection(null);
-      setMenuOpened(false);
+  // The write can be rejected (no permission, document not focused), and navigator.clipboard is
+  // undefined outside a secure context (plain HTTP on a non-loopback host). On failure the menu
+  // stays open with a message and the text stays selected, so the keyboard shortcut still works.
+  const handleCopy = useCallback(async () => {
+    if (!selection) return;
+    try {
+      await navigator.clipboard.writeText(selection.text);
+    } catch {
+      setCopyFailedFor(selection);
+      return;
     }
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+    setMenuOpened(false);
   }, [selection]);
 
   if (!selection) {
@@ -149,6 +161,7 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
   const isPath = selection.text.includes('/') || selection.text.includes('\\');
   const parentPath = isPath ? extractParentPath(selection.text) : null;
   const canExtractPath = parentPath && parentPath !== selection.text;
+  const copyFailed = copyFailedFor === selection;
 
   return (
     <Box
@@ -184,7 +197,7 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
         <Menu.Target>
           <Box />
         </Menu.Target>
-        <Menu.Dropdown>
+        <Menu.Dropdown ref={dropdownRef}>
           <Menu.Label>
             <Text size="xs" lineClamp={1} maw={200} title={selection.text}>
               "{selection.text}"
@@ -213,10 +226,16 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
           </Menu.Item>
           <Menu.Item
             leftSection={<IconCopy size={14} />}
-            onClick={handleCopy}
+            onClick={() => void handleCopy()}
+            closeMenuOnClick={false}
           >
             Copy string
           </Menu.Item>
+          {copyFailed && (
+            <Text size="xs" c="red" role="alert" px="sm" py={4} maw={240}>
+              Could not copy automatically. The text is still selected: press Ctrl+C (Cmd+C on macOS).
+            </Text>
+          )}
         </Menu.Dropdown>
       </Menu>
     </Box>
