@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -72,25 +73,49 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 	if provenanceError != "" {
 		return toolError(provenanceError), nil
 	}
+	created := true
 	var err error
 	if hasProvenance {
-		err = h.annotations.AddCommentWithProvenance(eventID, comment, provenance)
+		created, err = h.annotations.AddCommentWithProvenanceIfMissing(eventID, comment, provenance)
 	} else {
 		err = h.annotations.AddCommentWithCategory(eventID, comment, storage.AnnotationCategoryAgent)
+	}
+	if errors.Is(err, storage.ErrAgentAnnotationConflict) {
+		return sameRunCommentConflict(eventID, provenance.RunID, err), nil
 	}
 	if err != nil {
 		return toolError("Failed to add comment", map[string]interface{}{"details": err.Error()}), nil
 	}
 
+	status, message := "applied", fmt.Sprintf("Comment added to event %s", eventID)
+	if !created {
+		status, message = "already_applied", fmt.Sprintf("Run %s already added this comment to event %s; nothing changed", provenance.RunID, eventID)
+	}
 	return toolResult(map[string]interface{}{
-		"success":  true,
-		"event_id": eventID,
+		"success":       true,
+		"event_id":      eventID,
+		"comment_added": created,
+		"status":        status,
 		"provenance": func() interface{} {
 			if hasProvenance {
 				return provenance
 			}
 			return nil
 		}(),
-		"message": fmt.Sprintf("Comment added to event %s", eventID),
+		"message": message,
 	}), nil
+}
+
+// sameRunCommentConflict is the tool error for a comment or annotation bundle
+// that a run sent for an event it had already commented on with something
+// else. The run's earlier comment stands and nothing was written.
+func sameRunCommentConflict(eventID, runID string, err error) *mcp.CallToolResult {
+	return toolError("This run already commented on the event; nothing was written", map[string]interface{}{
+		"status":        "conflict",
+		"event_id":      eventID,
+		"run_id":        runID,
+		"comment_added": false,
+		"details":       err.Error(),
+		"hint":          "A run adds at most one comment or annotation bundle per event. Its earlier comment was kept and nothing was written; repeating that earlier call unchanged is safe.",
+	})
 }

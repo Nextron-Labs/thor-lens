@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -53,24 +55,33 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 		}
 	}
 
-	if err := h.annotations.ApplyAgentAnnotationBundle(
+	created, err := h.annotations.ApplyAgentAnnotationBundleIfMissing(
 		eventID,
 		tags,
 		comment,
 		bookmark,
 		bookmarkLabel,
 		provenance,
-	); err != nil {
+	)
+	if errors.Is(err, storage.ErrAgentAnnotationConflict) {
+		return sameRunCommentConflict(eventID, provenance.RunID, err), nil
+	}
+	if err != nil {
 		return toolError("Failed to apply agent annotation bundle", map[string]interface{}{"details": err.Error()}), nil
 	}
 
+	status, message := "applied", fmt.Sprintf("Agent annotation bundle applied to event %s", eventID)
+	if !created {
+		status, message = "already_applied", fmt.Sprintf("Run %s already applied this bundle to event %s; nothing changed", provenance.RunID, eventID)
+	}
 	return toolResult(map[string]interface{}{
 		"success":       true,
 		"event_id":      eventID,
 		"tags":          tags,
-		"comment_added": true,
+		"comment_added": created,
 		"bookmarked":    bookmark,
+		"status":        status,
 		"provenance":    provenance,
-		"message":       fmt.Sprintf("Agent annotation bundle applied to event %s", eventID),
+		"message":       message,
 	}), nil
 }

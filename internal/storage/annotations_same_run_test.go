@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -28,8 +29,8 @@ func TestAgentAnnotationBundleFromSecondSeedIsNotDroppedSilently(t *testing.T) {
 	err = store.ApplyAgentAnnotationBundle(
 		"child-event", []string{"second-tag"}, "[AI agent] Reached from seed B.", true, "Seed B", viaSeedB,
 	)
-	if err == nil {
-		t.Fatal("ApplyAgentAnnotationBundle(seed B) = nil, but the run already commented on the event and the bundle was not written")
+	if !errors.Is(err, ErrAgentAnnotationConflict) {
+		t.Fatalf("ApplyAgentAnnotationBundle(seed B) error = %v, want ErrAgentAnnotationConflict", err)
 	}
 
 	tags, err := store.GetTags("child-event")
@@ -58,20 +59,20 @@ func TestAgentAnnotationBundleIdenticalRetryWritesNothing(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	provenance := validScoreShadowBundleProvenance("child-event", "seed-event", "seed-event")
-	if err := store.ApplyAgentAnnotationBundle(
+	if created, err := store.ApplyAgentAnnotationBundleIfMissing(
 		"child-event", []string{"needs-review", " correlated ", "needs-review"},
 		" [AI agent] Same source log. ", true, " Score shadow ", provenance,
-	); err != nil {
-		t.Fatalf("ApplyAgentAnnotationBundle() error = %v", err)
+	); err != nil || !created {
+		t.Fatalf("ApplyAgentAnnotationBundleIfMissing() = %v, %v; want true, nil", created, err)
 	}
 	// Tag order, duplicate tags and surrounding blanks do not make a payload
 	// different.
 	for attempt := 1; attempt <= 2; attempt++ {
-		if err := store.ApplyAgentAnnotationBundle(
+		if created, err := store.ApplyAgentAnnotationBundleIfMissing(
 			"child-event", []string{"correlated", "needs-review"},
 			"[AI agent] Same source log.", true, "Score shadow", provenance,
-		); err != nil {
-			t.Fatalf("ApplyAgentAnnotationBundle(identical retry %d) error = %v", attempt, err)
+		); err != nil || created {
+			t.Fatalf("ApplyAgentAnnotationBundleIfMissing(identical retry %d) = %v, %v; want false, nil", attempt, created, err)
 		}
 	}
 
@@ -111,14 +112,14 @@ func TestAgentCommentFromSameRunWithOtherContentIsNotDroppedSilently(t *testing.
 			t.Cleanup(func() { _ = store.Close() })
 
 			first := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1", SeedEventID: "seed-a"}
-			if err := store.AddCommentWithProvenance("event-1", "[AI agent] First observation.", first); err != nil {
-				t.Fatalf("AddCommentWithProvenance(first) error = %v", err)
+			if created, err := store.AddCommentWithProvenanceIfMissing("event-1", "[AI agent] First observation.", first); err != nil || !created {
+				t.Fatalf("AddCommentWithProvenanceIfMissing(first) = %v, %v; want true, nil", created, err)
 			}
-			if err := store.AddCommentWithProvenance("event-1", "[AI agent] First observation.", first); err != nil {
-				t.Fatalf("AddCommentWithProvenance(identical retry) error = %v", err)
+			if created, err := store.AddCommentWithProvenanceIfMissing("event-1", "[AI agent] First observation.", first); err != nil || created {
+				t.Fatalf("AddCommentWithProvenanceIfMissing(identical retry) = %v, %v; want false, nil", created, err)
 			}
-			if err := store.AddCommentWithProvenance("event-1", test.comment, test.provenance); err == nil {
-				t.Fatal("AddCommentWithProvenance(other content) = nil, but the run already commented on the event and the comment was not written")
+			if err := store.AddCommentWithProvenance("event-1", test.comment, test.provenance); !errors.Is(err, ErrAgentAnnotationConflict) {
+				t.Fatalf("AddCommentWithProvenance(other content) error = %v, want ErrAgentAnnotationConflict", err)
 			}
 
 			comments, err := store.GetComments("event-1")
@@ -126,5 +127,68 @@ func TestAgentCommentFromSameRunWithOtherContentIsNotDroppedSilently(t *testing.
 				t.Fatalf("comments = %#v, err = %v; want the first comment only", comments, err)
 			}
 		})
+	}
+}
+
+// The digest is stored with each agent comment and compared with later
+// deliveries, possibly by a newer version: a changed encoding would turn a
+// repeated delivery into a conflict.
+func TestAgentCommentPayloadDigestEncodingIsStable(t *testing.T) {
+	provenance := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1", SeedEventID: "seed", ParentEventID: "parent"}
+	for _, test := range []struct {
+		name string
+		got  string
+		want string
+	}{
+		{
+			name: "comment",
+			got:  agentCommentPayloadDigest("[AI agent] Note.", nil, false, "", provenance),
+			// sha256 of {"comment":"[AI agent] Note.","tags":[],"bookmark":false,"bookmark_label":"","seed_event_id":"seed","parent_event_id":"parent"}
+			want: "0347a8306e8e3ffaa2cfa188558a1f342ee03f081a516d888d8deccc815893fc",
+		},
+		{
+			name: "bundle",
+			got:  agentCommentPayloadDigest("[AI agent] Note.", []string{"b", "a"}, true, "Label", provenance),
+			// sha256 of {"comment":"[AI agent] Note.","tags":["a","b"],"bookmark":true,"bookmark_label":"Label","seed_event_id":"seed","parent_event_id":"parent"}
+			want: "37e0283646eef625aa8a03c4bcc2f5b7497ee732d3b64d36d53fca497119410a",
+		},
+	} {
+		if test.got != test.want {
+			t.Errorf("%s digest = %s, want %s", test.name, test.got, test.want)
+		}
+	}
+}
+
+// Comments written before payload digests were recorded match no payload, so
+// the run that wrote one cannot add another comment to that event, not even an
+// identical one; it is not reported as applied either.
+func TestAgentCommentWithoutPayloadDigestConflicts(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	provenance := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
+	if err := store.AddCommentWithProvenance("event-1", "[AI agent] Earlier note.", provenance); err != nil {
+		t.Fatalf("AddCommentWithProvenance() error = %v", err)
+	}
+	// Turn the database into one written by an earlier version, then open it
+	// again so the column is added back without a digest for the comment.
+	if _, err := store.db.Exec("ALTER TABLE annotation_provenance DROP COLUMN payload_digest"); err != nil {
+		t.Fatalf("drop payload_digest: %v", err)
+	}
+	store = reopenAnnotationsStore(t, store, dir)
+	if _, err := store.db.Exec("SELECT payload_digest FROM annotation_provenance"); err != nil {
+		t.Fatalf("reopened store has no payload_digest column: %v", err)
+	}
+
+	created, err := store.AddCommentWithProvenanceIfMissing("event-1", "[AI agent] Earlier note.", provenance)
+	if !errors.Is(err, ErrAgentAnnotationConflict) || created {
+		t.Fatalf("AddCommentWithProvenanceIfMissing(same text) = %v, %v; want false, ErrAgentAnnotationConflict", created, err)
+	}
+	other := AnnotationProvenance{RunID: "run-2", ScenarioID: "scenario-1"}
+	if created, err := store.AddCommentWithProvenanceIfMissing("event-1", "[AI agent] Later note.", other); err != nil || !created {
+		t.Fatalf("AddCommentWithProvenanceIfMissing(another run) = %v, %v; want true, nil", created, err)
 	}
 }

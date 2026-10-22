@@ -1,11 +1,15 @@
 package storage
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -67,7 +71,16 @@ type annotationMutation struct {
 	created        bool
 	previousExists bool
 	previousValue  *string
+	// payloadDigest identifies the comment or bundle that wrote an agent
+	// comment (agentCommentPayloadDigest); it is empty for other records.
+	payloadDigest string
 }
+
+// ErrAgentAnnotationConflict is returned when a run that already has an active
+// comment on an event sends a different comment or annotation bundle for it.
+// A run comments on an event at most once: its earlier comment stands and
+// nothing is written.
+var ErrAgentAnnotationConflict = errors.New("this run already commented on the event with a different comment or bundle")
 
 // AnnotationProvenanceFilter limits attribution queries. Empty fields match
 // all values; Limit defaults to 1000 and is capped at 10,000.
@@ -245,6 +258,7 @@ func (s *AnnotationsStore) migrate() error {
 			previous_exists BOOLEAN NOT NULL DEFAULT 0,
 			previous_value TEXT,
 			reverted_at TEXT,
+			payload_digest TEXT,
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP
 		);
 		CREATE INDEX IF NOT EXISTS idx_annotation_provenance_event
@@ -284,6 +298,7 @@ func (s *AnnotationsStore) migrate() error {
 	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN previous_exists BOOLEAN NOT NULL DEFAULT 0")
 	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN previous_value TEXT")
 	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN reverted_at TEXT")
+	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN payload_digest TEXT")
 
 	if legacyCategories {
 		_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
@@ -754,17 +769,23 @@ func insertAnnotationProvenance(
 	if err != nil {
 		return err
 	}
+	var payloadDigest *string
+	if mutation.payloadDigest != "" {
+		payloadDigest = &mutation.payloadDigest
+	}
 	_, err = tx.Exec(`
 		INSERT INTO annotation_provenance (
 			annotation_type, annotation_row_id, event_id, value, category,
 			run_id, scenario_id, seed_event_id, relationship, reason, metadata_json,
-			mutation_recorded, mutation_created, previous_exists, previous_value
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			mutation_recorded, mutation_created, previous_exists, previous_value,
+			payload_digest
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		annotationType, annotationRowID, eventID, value, category,
 		strings.TrimSpace(provenance.RunID), strings.TrimSpace(provenance.ScenarioID),
 		strings.TrimSpace(provenance.SeedEventID), strings.TrimSpace(provenance.Relationship),
 		strings.TrimSpace(provenance.Reason), metadataJSON, mutation.recorded,
 		mutation.created, mutation.previousExists, mutation.previousValue,
+		payloadDigest,
 	)
 	if err != nil {
 		return fmt.Errorf("record annotation provenance: %w", err)
@@ -996,10 +1017,8 @@ func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance 
 	return tx.Commit()
 }
 
-// ApplyAgentAnnotationBundle records a score-shadow tag/comment pair and an
-// optional bookmark in one transaction. It is deliberately stricter than the
-// legacy single-annotation methods: every bundle must carry complete
-// score-shadow-v1 provenance, and no partial annotation survives a failure.
+// ApplyAgentAnnotationBundle applies a bundle like
+// ApplyAgentAnnotationBundleIfMissing without reporting whether it did.
 func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 	eventID string,
 	tags []string,
@@ -1008,40 +1027,60 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 	bookmarkLabel string,
 	provenance AnnotationProvenance,
 ) error {
+	_, err := s.ApplyAgentAnnotationBundleIfMissing(eventID, tags, comment, bookmark, bookmarkLabel, provenance)
+	return err
+}
+
+// ApplyAgentAnnotationBundleIfMissing records a score-shadow tag/comment pair
+// and an optional bookmark in one transaction. It is deliberately stricter
+// than the legacy single-annotation methods: every bundle must carry complete
+// score-shadow-v1 provenance, and no partial annotation survives a failure.
+//
+// A run comments on an event at most once. When the run already applied the
+// same bundle to the event (a repeated delivery), nothing changes and the
+// result is false. When the run already commented on the event with anything
+// else, nothing is written and the error is ErrAgentAnnotationConflict.
+func (s *AnnotationsStore) ApplyAgentAnnotationBundleIfMissing(
+	eventID string,
+	tags []string,
+	comment string,
+	bookmark bool,
+	bookmarkLabel string,
+	provenance AnnotationProvenance,
+) (bool, error) {
 	normalizedTags, err := normalizeAgentAnnotationBundleTags(tags)
 	if err != nil {
-		return err
+		return false, err
 	}
 	comment = strings.TrimSpace(comment)
 	if comment == "" {
-		return fmt.Errorf("agent annotation bundle requires a non-empty comment")
+		return false, fmt.Errorf("agent annotation bundle requires a non-empty comment")
 	}
+	bookmarkLabel = strings.TrimSpace(bookmarkLabel)
 	evidenceEventIDs, err := normalizeProvenanceEventIDs(provenance.EvidenceEventIDs)
 	if err != nil {
-		return fmt.Errorf("agent annotation bundle: %w", err)
+		return false, fmt.Errorf("agent annotation bundle: %w", err)
 	}
 	provenance.EvidenceEventIDs = evidenceEventIDs
 	if err := validateScoreShadowProvenance(eventID, provenance); err != nil {
-		return err
+		return false, err
 	}
+	payloadDigest := agentCommentPayloadDigest(comment, normalizedTags, bookmark, bookmarkLabel, provenance)
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
-		return err
+		return false, err
 	}
-	alreadyApplied, err := activeAgentCommentForRunTx(tx, eventID, provenance.RunID)
-	if err != nil {
-		return err
-	}
-	if alreadyApplied {
-		// Bundle application is atomic. An active comment from this run proves
-		// the complete bundle committed on an earlier delivery, so a retry is a
-		// successful no-op rather than another comment/provenance record.
-		return tx.Commit()
+	// Bundle application is atomic. A comment from this run with the same
+	// payload digest proves the complete bundle committed on an earlier
+	// delivery, so a retry is a no-op rather than another comment.
+	alreadyApplied, err := activeAgentCommentForRunTx(tx, eventID, provenance.RunID, payloadDigest)
+	if err != nil || alreadyApplied {
+		return false, err
 	}
 
 	for _, tag := range normalizedTags {
@@ -1051,17 +1090,17 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 			eventID, tag, AnnotationCategoryAgent,
 		)
 		if err != nil {
-			return err
+			return false, err
 		}
 		rowsAffected, err := result.RowsAffected()
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := insertAnnotationProvenance(
 			tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
 			annotationMutation{recorded: true, created: rowsAffected > 0},
 		); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -1070,31 +1109,30 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 		eventID, comment, AnnotationCategoryAgent,
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 	commentID, err := result.LastInsertId()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := insertAnnotationProvenance(
 		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
-		annotationMutation{recorded: true, created: true},
+		annotationMutation{recorded: true, created: true, payloadDigest: payloadDigest},
 	); err != nil {
-		return err
+		return false, err
 	}
 
 	if bookmark {
-		bookmarkLabel = strings.TrimSpace(bookmarkLabel)
 		previousLabel, previousExists, err := bookmarkStateTx(tx, eventID, AnnotationCategoryAgent)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
 			 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
 			eventID, bookmarkLabel, AnnotationCategoryAgent,
 		); err != nil {
-			return err
+			return false, err
 		}
 		if err := insertAnnotationProvenance(
 			tx, "bookmark", nil, eventID, bookmarkLabel, AnnotationCategoryAgent, provenance,
@@ -1105,11 +1143,14 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundle(
 				previousValue:  previousLabel,
 			},
 		); err != nil {
-			return err
+			return false, err
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func normalizeAgentAnnotationBundleTags(tags []string) ([]string, error) {
@@ -1347,29 +1388,38 @@ func (s *AnnotationsStore) AddCommentWithCategory(eventID, comment, category str
 	return tx.Commit()
 }
 
-// AddCommentWithProvenance adds an agent comment and records its run,
-// scenario, seed, and relationship attribution atomically.
+// AddCommentWithProvenance adds an agent comment like
+// AddCommentWithProvenanceIfMissing without reporting whether it did.
 func (s *AnnotationsStore) AddCommentWithProvenance(eventID, comment string, provenance AnnotationProvenance) error {
+	_, err := s.AddCommentWithProvenanceIfMissing(eventID, comment, provenance)
+	return err
+}
+
+// AddCommentWithProvenanceIfMissing adds an agent comment and records its run,
+// scenario, seed, and relationship attribution atomically. A run comments on
+// an event at most once: it returns false when the run already added the same
+// comment with the same seed and parent (a repeated delivery), and
+// ErrAgentAnnotationConflict without writing anything when the run already
+// commented on the event with anything else.
+func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment string, provenance AnnotationProvenance) (bool, error) {
 	if err := validateAgentProvenance(provenance); err != nil {
-		return err
+		return false, err
 	}
 	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
-		return err
+		return false, err
 	}
+	payloadDigest := agentCommentPayloadDigest(comment, nil, false, "", provenance)
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
-		return err
+		return false, err
 	}
-	alreadyApplied, err := activeAgentCommentForRunTx(tx, eventID, provenance.RunID)
-	if err != nil {
-		return err
-	}
-	if alreadyApplied {
-		return tx.Commit()
+	alreadyApplied, err := activeAgentCommentForRunTx(tx, eventID, provenance.RunID, payloadDigest)
+	if err != nil || alreadyApplied {
+		return false, err
 	}
 
 	result, err := tx.Exec(
@@ -1377,39 +1427,91 @@ func (s *AnnotationsStore) AddCommentWithProvenance(eventID, comment string, pro
 		eventID, comment, AnnotationCategoryAgent,
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 	commentID, err := result.LastInsertId()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := insertAnnotationProvenance(
 		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
-		annotationMutation{recorded: true, created: true},
+		annotationMutation{recorded: true, created: true, payloadDigest: payloadDigest},
 	); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-func activeAgentCommentForRunTx(tx *sql.Tx, eventID, runID string) (bool, error) {
-	var exists bool
+// activeAgentCommentForRunTx checks the run's active agent comments on the
+// event before the run comments on it. It returns true when one of them was
+// written by the payload with this digest, and ErrAgentAnnotationConflict when
+// the run commented with anything else. Comments recorded before payload
+// digests existed match no payload.
+func activeAgentCommentForRunTx(tx *sql.Tx, eventID, runID, payloadDigest string) (bool, error) {
+	var comments, samePayload int
 	err := tx.QueryRow(`
-		SELECT EXISTS(
-			SELECT 1
-			FROM annotation_provenance p
-			JOIN comments c ON c.id = p.annotation_row_id
-			WHERE p.annotation_type = 'comment'
-			  AND p.event_id = ?
-			  AND p.run_id = ?
-			  AND p.reverted_at IS NULL
-			  AND c.category = ?
-		)`, eventID, strings.TrimSpace(runID), AnnotationCategoryAgent,
-	).Scan(&exists)
+		SELECT COUNT(*), COUNT(CASE WHEN p.payload_digest = ? THEN 1 END)
+		FROM annotation_provenance p
+		JOIN comments c ON c.id = p.annotation_row_id
+		WHERE p.annotation_type = 'comment'
+		  AND p.event_id = ?
+		  AND p.run_id = ?
+		  AND p.reverted_at IS NULL
+		  AND c.category = ?`,
+		payloadDigest, eventID, strings.TrimSpace(runID), AnnotationCategoryAgent,
+	).Scan(&comments, &samePayload)
 	if err != nil {
 		return false, fmt.Errorf("check existing agent comment: %w", err)
 	}
-	return exists, nil
+	if samePayload > 0 {
+		return true, nil
+	}
+	if comments > 0 {
+		return false, fmt.Errorf("%w (run %q, event %q)", ErrAgentAnnotationConflict, strings.TrimSpace(runID), eventID)
+	}
+	return false, nil
+}
+
+// agentCommentPayloadDigest identifies what an agent comment or annotation
+// bundle asks for: its comment, tags, bookmark, and seed and parent events.
+// Blanks around values, tag order, and duplicate tags do not change it. The
+// digest is stored with the comment's provenance and compared with later
+// deliveries, so its encoding must stay stable across versions.
+func agentCommentPayloadDigest(comment string, tags []string, bookmark bool, bookmarkLabel string, provenance AnnotationProvenance) string {
+	sortedTags := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if _, duplicate := seen[tag]; !duplicate {
+			seen[tag] = struct{}{}
+			sortedTags = append(sortedTags, tag)
+		}
+	}
+	sort.Strings(sortedTags)
+	if !bookmark {
+		bookmarkLabel = ""
+	}
+	// Marshalling strings and a boolean cannot fail.
+	encoded, _ := json.Marshal(struct {
+		Comment       string   `json:"comment"`
+		Tags          []string `json:"tags"`
+		Bookmark      bool     `json:"bookmark"`
+		BookmarkLabel string   `json:"bookmark_label"`
+		SeedEventID   string   `json:"seed_event_id"`
+		ParentEventID string   `json:"parent_event_id"`
+	}{
+		Comment:       strings.TrimSpace(comment),
+		Tags:          sortedTags,
+		Bookmark:      bookmark,
+		BookmarkLabel: strings.TrimSpace(bookmarkLabel),
+		SeedEventID:   strings.TrimSpace(provenance.SeedEventID),
+		ParentEventID: strings.TrimSpace(provenance.ParentEventID),
+	})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 // Bookmark operations
