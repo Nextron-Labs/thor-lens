@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -101,4 +102,29 @@ func eventIDCondition(args []interface{}, argNum int, ids []string) (string, []i
 		return terms[0], args, argNum
 	}
 	return "(" + strings.Join(terms, " OR ") + ")", args, argNum
+}
+
+// ExistingEventIDsContext returns the event_id of every stored event row whose
+// ID is in eventIDs. IDs that are not stored are absent from the result, and an
+// ID that is stored twice is reported twice. An empty list returns nothing.
+func (e *DuckDBEngine) ExistingEventIDsContext(ctx context.Context, eventIDs []string) ([]string, error) {
+	if len(eventIDs) == 0 {
+		return nil, nil
+	}
+	query, args, _ := appendEventIDFilter("SELECT event_id FROM events WHERE 1=1", nil, 1, eventIDs)
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	existing := make([]string, 0, len(eventIDs))
+	for rows.Next() {
+		var eventID string
+		if err := rows.Scan(&eventID); err != nil {
+			return nil, err
+		}
+		existing = append(existing, eventID)
+	}
+	return existing, rows.Err()
 }

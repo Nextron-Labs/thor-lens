@@ -158,6 +158,10 @@ func TestEventIDFilterBindsFewParametersWhateverTheListLength(t *testing.T) {
 			_, err := engine.GetBucketsByScoreWithFilterContext(ctx, "day", filter)
 			return err
 		},
+		"existence check": func() error {
+			_, err := engine.ExistingEventIDsContext(ctx, filter.EventIDs)
+			return err
+		},
 		"population analysis": func() error {
 			_, err := engine.AnalyzePopulationContext(ctx, PopulationQuery{
 				Filter: filter,

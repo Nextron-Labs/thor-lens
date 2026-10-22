@@ -1,13 +1,18 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 func fakeEventIDs(count int) []string {
@@ -215,5 +220,83 @@ func TestAppendEventIDFilterAddsNoRestrictionForEmptyList(t *testing.T) {
 	query, args, next := appendEventIDFilter("SELECT 1 WHERE 1=1", nil, 1, []string{"0123456789abcdef"})
 	if query != "SELECT 1 WHERE 1=1 AND event_id IN ($1)" || len(args) != 1 || next != 2 {
 		t.Fatalf("one ID: %q, %d args, next = %d", query, len(args), next)
+	}
+}
+
+func TestExistingEventIDsContext(t *testing.T) {
+	engine, events := writeParityCase(t, 3000)
+	stored := parityIDs(events)
+	unknown := []string{"ffffffffffffffff", "feedfeedfeedfeed", "not-an-event-id", "x' OR '1'='1"}
+
+	for name, test := range map[string]struct{ ids, want []string }{
+		"nothing asked":         {nil, nil},
+		"empty list":            {[]string{}, nil},
+		"one stored":            {stored[:1], stored[:1]},
+		"unknown ignored":       {append(slices.Clone(stored[:3]), unknown...), stored[:3]},
+		"only unknown":          {unknown, nil},
+		"long list":             {append(slices.Clone(stored[:2000]), unknown...), stored[:2000]},
+		"every id listed twice": {append(slices.Clone(stored[:900]), stored[:900]...), stored[:900]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := engine.ExistingEventIDsContext(context.Background(), test.ids)
+			if err != nil {
+				t.Fatalf("ExistingEventIDsContext() error = %v", err)
+			}
+			slices.Sort(got)
+			want := slices.Clone(test.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("got %d IDs, want %d", len(got), len(want))
+			}
+		})
+	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := engine.ExistingEventIDsContext(ctx, stored[:1000]); err == nil {
+			t.Fatal("ExistingEventIDsContext() with a canceled context returned no error")
+		}
+	})
+}
+
+// An ID that is stored in two rows counts twice: the Case View lane totals
+// count events the way the event list does, row by row.
+func TestExistingEventIDsContextReportsEveryStoredRow(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+	base := time.Date(2026, 1, 8, 14, 0, 0, 0, time.UTC)
+	for i, id := range []string{"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "bbbbbbbbbbbbbbbb"} {
+		if err := writer.Write(timeline.Event{
+			EventID: id, ObjectID: fmt.Sprintf("object-%d", i), Ts: base.Add(time.Duration(i) * time.Minute),
+			TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", Title: "t", Entity: "e",
+		}); err != nil {
+			t.Fatalf("write event %d: %v", i, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("flush events: %v", err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+
+	for _, ids := range [][]string{
+		{"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"},
+		append(fakeEventIDs(packedEventIDMin), "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"),
+	} {
+		got, err := engine.ExistingEventIDsContext(context.Background(), ids)
+		if err != nil {
+			t.Fatalf("ExistingEventIDsContext(%d ids) error = %v", len(ids), err)
+		}
+		slices.Sort(got)
+		if want := []string{"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "bbbbbbbbbbbbbbbb"}; !slices.Equal(got, want) {
+			t.Fatalf("ExistingEventIDsContext(%d ids) = %v, want %v", len(ids), got, want)
+		}
 	}
 }
