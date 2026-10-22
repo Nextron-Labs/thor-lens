@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/rs/zerolog/log"
@@ -52,6 +53,7 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 			return nil, fmt.Errorf("create cases directory: %w", err)
 		}
 	}
+	sweepStaleStaging(casesDir, time.Now())
 	host := &caseHost{
 		cfg:           cfg,
 		casesDir:      casesDir,

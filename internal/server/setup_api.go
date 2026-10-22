@@ -425,7 +425,7 @@ func quarantineCaseForRemoval(root *os.Root, name string, expectedInfo os.FileIn
 	if err != nil {
 		return "", false, fmt.Errorf("generate removal identifier: %w", err)
 	}
-	tombstone = ".thorlens-removing-" + removalID
+	tombstone = removalTombstonePrefix + removalID
 	if err := root.Rename(name, tombstone); err != nil {
 		if os.IsNotExist(err) {
 			return "", true, nil
@@ -792,13 +792,13 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if uploadDir == "" {
-				uploadRoot := filepath.Join(h.casesDir, ".uploads")
+				uploadRoot := filepath.Join(h.casesDir, uploadStagingDir)
 				if err := os.MkdirAll(uploadRoot, 0o700); err != nil {
 					_ = part.Close()
 					writeError(w, http.StatusInternalServerError, "could not create upload directory")
 					return
 				}
-				uploadDir, err = os.MkdirTemp(uploadRoot, "upload-*")
+				uploadDir, err = os.MkdirTemp(uploadRoot, uploadStagingPattern)
 				if err != nil {
 					_ = part.Close()
 					writeError(w, http.StatusInternalServerError, "could not create upload staging directory")
