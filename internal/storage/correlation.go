@@ -60,46 +60,50 @@ func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelationContext(ctx context.
 	}
 
 	args := make([]interface{}, 0, len(ids)+1)
-	for _, id := range ids {
+	placeholders := make([]string, 0, len(ids))
+	for i, id := range ids {
+		placeholders = append(placeholders, fmt.Sprintf("$%d", i+1))
 		args = append(args, id)
 	}
 	args = append(args, limit)
 
-	validReferences := `CASE
-		WHEN json_valid(COALESCE(e.raw_references, '')) THEN LOWER(e.raw_references)
-		ELSE '[]'
-	END`
-	conditions := make([]string, 0, len(ids))
-	for i := range ids {
-		// THOR normally stores an array of objects. The scalar and string-array
-		// alternatives support legacy importers without accepting matches from
-		// unrelated fields such as relation_name.
-		conditions = append(conditions, fmt.Sprintf(`(
-			LOWER(TRIM(json_extract_string(%s, '$.target_id'))) = $%d
-			OR list_contains(
-				list_transform(
-					json_extract_string(%s, '$[*].target_id'),
-					target -> LOWER(TRIM(target))
-				),
-				$%d
-			)
-			OR list_contains(
-				list_transform(
-					json_extract_string(%s, '$[*]'),
-					target -> LOWER(TRIM(target))
-				),
-				$%d
-			)
-		)`, validReferences, i+1, validReferences, i+1, validReferences, i+1))
-	}
+	// Each row's references are lowered and parsed once into one list of
+	// candidate targets, which is probed for all IDs at once. Repeating the
+	// extraction per ID grew DuckDB's time and memory with the number of IDs.
+	//
+	// THOR normally stores an array of objects. The scalar and string-array
+	// alternatives support legacy importers without accepting matches from
+	// unrelated fields such as relation_name. Lowering the whole document also
+	// matches keys case-insensitively; each value is lowered again after
+	// decoding because JSON escapes such as \u0041 survive the first LOWER.
 	query := `
 		SELECT e.event_id, e.object_id, e.ts, e.ts_precision, e.time_kind,
 		       e.object_type, e.title, e.entity, e.score, e.hostname, e.level,
 		       e.observed_at, e.time_basis, e.module, e.scan_id, e.record_kind,
 		       e.source_file, e.source_line,
 		       COALESCE(e.raw_object, ''), COALESCE(e.raw_reasons, ''), COALESCE(e.raw_references, '')
-		FROM events AS e
-		WHERE ` + strings.Join(conditions, " OR ") + `
+		FROM (
+			SELECT *,
+			       CASE
+			           WHEN json_valid(raw_references) THEN LOWER(raw_references)
+			           ELSE '[]'
+			       END AS reference_json
+			FROM events
+			WHERE raw_references <> ''
+		) AS e
+		WHERE list_has_any(
+			list_transform(
+				list_concat(
+					list_concat(
+						[json_extract_string(e.reference_json, '$.target_id')],
+						json_extract_string(e.reference_json, '$[*].target_id')
+					),
+					json_extract_string(e.reference_json, '$[*]')
+				),
+				target -> LOWER(TRIM(target))
+			),
+			[` + strings.Join(placeholders, ", ") + `]
+		)
 		ORDER BY CASE WHEN ` + timedEventsPredicate + ` THEN 0 ELSE 1 END,
 		         e.ts, e.event_id
 		LIMIT $` + fmt.Sprintf("%d", len(ids)+1)
