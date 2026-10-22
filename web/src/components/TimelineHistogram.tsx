@@ -745,11 +745,24 @@ export function TimelineHistogram({
       return null;
     }
 
-    const fromTime = normalizeTimelineDateTime(startBucket.bucket);
-    const toTime = getBucketEndTime(endBucket.bucket);
+    // The first and last bars can reach past the active range while counting
+    // only the events inside it, so keep the selection to that range: a
+    // selection never widens the view. The range bound wins a tie at second
+    // precision because bucket starts are whole seconds and bucket ends reach
+    // the last nanosecond of their second.
+    const bucketFrom = normalizeTimelineDateTime(startBucket.bucket);
+    const bucketTo = getBucketEndTime(endBucket.bucket);
+    const fromTime = from
+      && parseUtcTimelineDateTime(from).getTime() >= parseUtcTimelineDateTime(bucketFrom).getTime()
+      ? from
+      : bucketFrom;
+    const toTime = to
+      && parseUtcTimelineDateTime(to).getTime() <= parseUtcTimelineDateTime(bucketTo).getTime()
+      ? to
+      : bucketTo;
 
     return { from: fromTime, to: toTime };
-  }, [currentBuckets, getBucketEndTime]);
+  }, [currentBuckets, from, getBucketEndTime, to]);
 
   const handleBucketKeyDown = useCallback((
     event: React.KeyboardEvent<HTMLDivElement>,
