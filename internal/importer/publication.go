@@ -143,6 +143,14 @@ func validateConfig(cfg Config) error {
 	if _, _, err := resolveLogTimezone(cfg.LogTimezone); err != nil {
 		return err
 	}
+	for _, path := range cfg.LogPaths {
+		// Format detection and the import each open the input, and detection
+		// buffers up to 1 MiB, so a stream that cannot be read twice loses the
+		// part detection consumed. A missing file is reported by that open.
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file (pipes and devices are not supported)", path)
+		}
+	}
 	return nil
 }
 

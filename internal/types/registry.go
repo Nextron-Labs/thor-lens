@@ -409,8 +409,8 @@ func summarizeMultiline(value string, maxParts, maxLength int) string {
 	}
 
 	summary := strings.Join(parts, "; ")
-	if maxLength > 3 && len(summary) > maxLength {
-		return summary[:maxLength-3] + "..."
+	if maxLength > 3 {
+		return truncateEntityText(summary, maxLength)
 	}
 	return summary
 }

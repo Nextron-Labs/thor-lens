@@ -197,6 +197,18 @@ uncompressed file and compressed copies share the same path before the
 compression suffix, THOR Lens keeps the uncompressed path. If only compressed
 copies are present, it keeps the first selected copy and imports that source once.
 
+Input is read as UTF-8. A file that starts with a UTF-16 byte order mark, such as
+the output of a Windows PowerShell `>` redirect, is rejected; convert it first.
+Other bytes that are not valid UTF-8 are stored as the Unicode replacement
+character (U+FFFD) in every text column, including `raw_record`, so a stray byte
+cannot make a case unreadable. `source_file` and `source_line` still identify the
+original record.
+
+Each input must be a regular file or a symbolic link to one. Named pipes,
+`/dev/stdin`, process substitution such as `<(...)`, and devices are rejected,
+because the importer opens every input twice: once to detect its format and once
+to import it.
+
 The browser importer also accepts multiple files in one case. Source filenames
 must be unique within that upload; plain, Gzip, and Zstandard copies with the
 same logical name are treated as the same source and must not be selected together.
@@ -820,6 +832,20 @@ the previous interface.
 ### Import rejects a JSON file
 
 THOR Lens expects newline-delimited JSON objects, not a single pretty-printed JSON object or JSON array.
+
+### Import rejects a UTF-16 file
+
+THOR Lens reads UTF-8 only. A file that starts with a UTF-16 byte order mark is
+rejected with `UTF-16 input is not supported; convert to UTF-8`. Windows
+PowerShell writes such files when it redirects output with `>`. Convert the file
+first, for example with `iconv -f UTF-16 -t UTF-8 in.jsonl > out.jsonl`.
+
+### Import rejects a pipe or device
+
+`import --log` fails with `<path> is not a regular file (pipes and devices are not supported)`
+for a named pipe, `/dev/stdin`, `<(...)`, a device, or a directory. Write the
+data to a file first, for example `some-command > audit.jsonl`, and import that
+file.
 
 ### Import is slow
 

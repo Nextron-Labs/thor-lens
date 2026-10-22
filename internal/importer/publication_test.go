@@ -72,6 +72,63 @@ func TestRunRejectsInvalidLogTimezone(t *testing.T) {
 	}
 }
 
+func TestRunRejectsInputThatIsNotARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	caseDir := filepath.Join(dir, "cases", "directory-input")
+	valid := writeLogFile(t, "valid.jsonl", auditTrailLine+"\n")
+	inputDir := filepath.Join(dir, "logs.jsonl")
+	if err := os.Mkdir(inputDir, 0o755); err != nil {
+		t.Fatalf("create input directory: %v", err)
+	}
+
+	_, err := Run(Config{
+		LogPaths: []string{valid, inputDir}, CaseName: "directory-input", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1,
+	})
+	want := inputDir + " is not a regular file (pipes and devices are not supported)"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Run() error = %v, want %q", err, want)
+	}
+	if _, statErr := os.Stat(caseDir); !os.IsNotExist(statErr) {
+		t.Fatalf("rejected import published a case: %v", statErr)
+	}
+}
+
+func TestRunKeepsReportingMissingInputFromTheOpen(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.jsonl")
+	caseDir := filepath.Join(dir, "case")
+
+	_, err := Run(Config{
+		LogPaths: []string{missing}, CaseName: "missing", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1,
+	})
+	if !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("Run() error = %v, want the open error for a missing file", err)
+	}
+}
+
+func TestRunAcceptsSymlinkToRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	caseDir := filepath.Join(dir, "case")
+	target := writeLogFile(t, "target.jsonl", auditTrailLine+"\n")
+	link := filepath.Join(dir, "link.jsonl")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symbolic links are unavailable: %v", err)
+	}
+
+	result, err := Run(Config{
+		LogPaths: []string{link}, CaseName: "symlink", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.InputLines != 1 || result.TimelineRows != 1 {
+		t.Fatalf("result lines=%d rows=%d, want 1 and 1", result.InputLines, result.TimelineRows)
+	}
+}
+
 func TestRunRecordsExtractedLogTimestampsAndTimezone(t *testing.T) {
 	dir := t.TempDir()
 	caseDir := filepath.Join(dir, "case")
