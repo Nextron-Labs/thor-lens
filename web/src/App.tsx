@@ -524,6 +524,14 @@ function App({
     setContextMenuState({ event, x, y });
   }, []);
 
+  // Stable, so the memoized table rows do not re-render on every App render.
+  const openTableContextMenu = useCallback((
+    event: EventSummary,
+    position: { x: number; y: number },
+  ) => {
+    openContextMenu(event, position.x, position.y);
+  }, [openContextMenu]);
+
   const closeContextMenu = useCallback(() => {
     setContextMenuState(null);
   }, []);
@@ -1295,7 +1303,7 @@ function App({
           )
         }
         standardLog={standardLog}
-        onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
+        onOpenContextMenu={openTableContextMenu}
       />
     </Box>
   );
