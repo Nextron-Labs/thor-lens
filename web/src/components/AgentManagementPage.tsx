@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
+  Alert,
   Box,
   Group,
   Button,
@@ -10,7 +11,7 @@ import {
   ScrollArea,
   Stack,
 } from '@mantine/core';
-import { IconPlayerPlay, IconSettings, IconRefresh, IconRobot } from '@tabler/icons-react';
+import { IconAlertCircle, IconPlayerPlay, IconSettings, IconRefresh, IconRobot } from '@tabler/icons-react';
 import { AgentRunCard } from './AgentRunCard';
 import { AgentConfigModal } from './AgentConfigModal';
 import { AgentTaskModal } from './AgentTaskModal';
@@ -22,13 +23,18 @@ function EmptyRuns({
   title,
   description,
   loading,
+  unavailable,
   onStart,
 }: {
   title: string;
   description: string;
   loading: boolean;
+  unavailable: boolean;
   onStart: () => void;
 }) {
+  // The load-error alert explains an empty list that never loaded; claiming
+  // "no runs" here would read as an empty history.
+  if (unavailable && !loading) return null;
   return (
     <Stack
       p="xl"
@@ -66,6 +72,7 @@ interface AgentManagementPageProps {
 export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPageProps) {
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [configModalOpen, setConfigModalOpen] = useState(false);
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const annotationSnapshotRef = useRef<string | null>(null);
@@ -101,6 +108,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
         && annotationSnapshotRef.current !== annotationSnapshot;
       annotationSnapshotRef.current = annotationSnapshot;
       setRuns(enriched);
+      setLoadError(null);
       if (annotationsChanged) {
         void Promise.resolve(onAnnotationsChanged?.()).catch((notificationError: unknown) => {
           console.error('Failed to refresh annotations after agent update:', notificationError);
@@ -108,10 +116,17 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
       }
     } catch (err) {
       console.error('Failed to load agent runs:', err);
+      // Keep the last loaded list; polling continues and clears the error.
+      setLoadError(err instanceof Error ? err.message : 'Failed to load agent runs');
     } finally {
       setLoading(false);
     }
   }, [onAnnotationsChanged]);
+
+  const retryLoadRuns = () => {
+    setLoading(true);
+    void loadRuns();
+  };
 
   const handleAnnotationsReverted = useCallback(async () => {
     await Promise.all([
@@ -136,6 +151,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
     return () => clearInterval(interval);
   }, [runs, loadRuns]);
 
+  const historyUnavailable = loadError !== null && runs.length === 0;
   const activeRuns = runs.filter((r) => r.status === 'running' || r.status === 'pending');
   const finishedRuns = runs.filter((r) =>
     r.status === 'completed' || r.status === 'partial' || r.status === 'failed' || r.status === 'cancelled'
@@ -221,6 +237,27 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
         </Group>
       </Box>
 
+      {loadError && (
+        <Alert
+          mx="md"
+          mt="md"
+          color="forensicRed"
+          variant="light"
+          icon={<IconAlertCircle size={16} />}
+          title="Agent runs could not be loaded"
+        >
+          <Group justify="space-between" gap="sm">
+            <Text size="xs">
+              {loadError}
+              {runs.length > 0 ? ' The list shows the runs from the last successful load.' : ''}
+            </Text>
+            <Button size="compact-xs" color="forensicRed" onClick={retryLoadRuns} loading={loading}>
+              Retry
+            </Button>
+          </Group>
+        </Alert>
+      )}
+
       {/* Main content */}
       <Box style={{ flex: 1, overflow: 'hidden' }}>
         <Tabs
@@ -254,6 +291,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
                   title="No agents are running"
                   description="Choose a scenario to start a bounded investigation and annotate the case."
                   loading={loading}
+                  unavailable={historyUnavailable}
                   onStart={() => setTaskModalOpen(true)}
                 />
               ) : (
@@ -279,6 +317,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
                   title="No finished runs yet"
                   description="Completed, partial, cancelled, and failed investigations will appear here."
                   loading={loading}
+                  unavailable={historyUnavailable}
                   onStart={() => setTaskModalOpen(true)}
                 />
               ) : (
@@ -303,6 +342,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
                   title="No agent history"
                   description="Start an agent to investigate and annotate case evidence."
                   loading={loading}
+                  unavailable={historyUnavailable}
                   onStart={() => setTaskModalOpen(true)}
                 />
               ) : (
