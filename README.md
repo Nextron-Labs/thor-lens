@@ -222,8 +222,9 @@ For audit-trail objects of type `log line`, the importer also recognizes a
 strict set of common timestamp prefixes and Apache/nginx access-log timestamps.
 These rows use the distinct time kind `LOG_TIME_EXTRACTED`; timestamps supplied
 by THOR or structured object fields always take precedence. Explicit UTC offsets
-are honored, known UTC log formats are handled as UTC, and other zone-less
-prefixes use `--log-timezone` before being normalized to UTC.
+are honored, also after one space (`2026-07-20 11:41:18 +0200`), known UTC log
+formats are handled as UTC, and other zone-less prefixes use `--log-timezone`
+before being normalized to UTC.
 
 ### Replacing a case
 

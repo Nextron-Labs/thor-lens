@@ -972,7 +972,14 @@ var (
 	// A large family of application and operating-system logs starts with an
 	// unambiguous year-month-day timestamp. The surrounding boundary prevents a
 	// date embedded later in an arbitrary message from becoming event time.
-	genericYMDLogTimestamp = regexp.MustCompile(`^\s*\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)\]?(?:\s|[:,;]|$)`)
+	// An offset may follow the seconds directly or after one space, as in
+	// `date "+%F %T %z"`. The hour-only ISO 8601 form (`+02`) is read only when
+	// attached; after a space, a signed two-digit number stays message text.
+	genericYMDLogTimestamp = regexp.MustCompile(`^\s*\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}(?::?\d{2})?| [+-]\d{2}:?\d{2})?)\]?(?:\s|[:,;]|$)`)
+	// ymdLogTimestampSpelling joins an offset written after a space to the
+	// seconds and turns a comma fraction into a dot. A matched date and time
+	// contain neither " +" nor " -", so only the offset separator is removed.
+	ymdLogTimestampSpelling = strings.NewReplacer(",", ".", " +", "+", " -", "-")
 )
 
 func (h *LogLineHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
@@ -1058,12 +1065,14 @@ func (h *LogLineHandler) logTimestampLocation(source string) *time.Location {
 }
 
 func parseYMDLogTimestamp(value string, location *time.Location) (time.Time, bool, error) {
-	value = strings.Replace(value, ",", ".", 1)
+	value = ymdLogTimestampSpelling.Replace(value)
 	zonedLayouts := []string{
 		"2006-01-02T15:04:05Z07:00",
 		"2006-01-02T15:04:05Z0700",
+		"2006-01-02T15:04:05Z07",
 		"2006-01-02 15:04:05Z07:00",
 		"2006-01-02 15:04:05Z0700",
+		"2006-01-02 15:04:05Z07",
 	}
 	for _, layout := range zonedLayouts {
 		if parsed, err := time.Parse(layout, value); err == nil {
