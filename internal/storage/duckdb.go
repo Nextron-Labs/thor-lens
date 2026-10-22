@@ -1015,18 +1015,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	query = appendDetectionBearingFilter(query, f.DetectionBearing)
 
 	// Filter by specific event IDs (used for tag/bookmark filtering)
-	if len(f.EventIDs) > 0 {
-		placeholders := ""
-		for i, eventID := range f.EventIDs {
-			if i > 0 {
-				placeholders += ", "
-			}
-			placeholders += fmt.Sprintf("$%d", argNum)
-			args = append(args, eventID)
-			argNum++
-		}
-		query += fmt.Sprintf(" AND event_id IN (%s)", placeholders)
-	}
+	query, args, argNum = appendEventIDFilter(query, args, argNum, f.EventIDs)
 
 	// Apply exclusion patterns - exclude events matching any pattern
 	for _, pattern := range f.ExclusionPatterns {
@@ -1256,7 +1245,7 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 	minDate := pageKeys[0].ts.UTC().Format("2006-01-02")
 	maxDate := minDate
 	args := []interface{}{minDate, minDate}
-	placeholders := make([]string, 0, len(pageKeys))
+	eventIDs := make([]string, 0, len(pageKeys))
 	for _, key := range pageKeys {
 		eventDate := key.ts.UTC().Format("2006-01-02")
 		if eventDate < minDate {
@@ -1267,8 +1256,7 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 			maxDate = eventDate
 			args[1] = maxDate
 		}
-		placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)+1))
-		args = append(args, key.eventID)
+		eventIDs = append(eventIDs, key.eventID)
 	}
 
 	query := `
@@ -1278,8 +1266,8 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 		FROM events
 		WHERE event_month >= CAST(date_trunc('month', CAST($1 AS TIMESTAMP)) AS DATE)
 		  AND event_month <= CAST(date_trunc('month', CAST($2 AS TIMESTAMP)) AS DATE)
-		  AND event_id IN (` + strings.Join(placeholders, ", ") + `)
 	`
+	query, args, _ = appendEventIDFilter(query, args, len(args)+1, eventIDs)
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1578,18 +1566,7 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 	}
 	query = appendDetectionBearingFilter(query, f.DetectionBearing)
 
-	if len(f.EventIDs) > 0 {
-		placeholders := ""
-		for i, eventID := range f.EventIDs {
-			if i > 0 {
-				placeholders += ", "
-			}
-			placeholders += fmt.Sprintf("$%d", argNum)
-			args = append(args, eventID)
-			argNum++
-		}
-		query += fmt.Sprintf(" AND event_id IN (%s)", placeholders)
-	}
+	query, args, argNum = appendEventIDFilter(query, args, argNum, f.EventIDs)
 
 	for _, pattern := range f.ExclusionPatterns {
 		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
@@ -1693,7 +1670,7 @@ func appendNonTemporalEventFilters(query string, args []interface{}, argNum int,
 	}
 	query = appendDetectionBearingFilter(query, f.DetectionBearing)
 
-	query, args, argNum = appendListFilter(query, args, argNum, "event_id", f.EventIDs, "include", false)
+	query, args, argNum = appendEventIDFilter(query, args, argNum, f.EventIDs)
 	for _, pattern := range f.ExclusionPatterns {
 		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
 		searchPattern := containsLikePattern(pattern)
