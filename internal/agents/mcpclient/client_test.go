@@ -558,6 +558,55 @@ func TestAnnotationCallsIncludeConfiguredProvenance(t *testing.T) {
 	}
 }
 
+// The server rejects arguments a tool does not declare and limits below one, so
+// the client sends neither: set_bookmark has no "bookmarked" argument, and a
+// non-positive limit means "use the server default".
+func TestToolCallsSendOnlyDeclaredArguments(t *testing.T) {
+	var calls []toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		calls = append(calls, req)
+		return `{"events":[]}`
+	})
+	defer server.Close()
+	client := NewClient(server.URL)
+	ctx := context.Background()
+
+	if err := client.SetBookmark(ctx, "event-1", true); err != nil {
+		t.Fatalf("SetBookmark(true) error = %v", err)
+	}
+	if err := client.SetBookmark(ctx, "event-1", false); err != nil {
+		t.Fatalf("SetBookmark(false) error = %v", err)
+	}
+	if _, err := client.GetHighScoreEvents(ctx, 50, 0); err != nil {
+		t.Fatalf("GetHighScoreEvents() error = %v", err)
+	}
+	if _, err := client.FindRelatedEventsWithWindow(ctx, "event-1", 0, 0); err != nil {
+		t.Fatalf("FindRelatedEventsWithWindow() error = %v", err)
+	}
+	if _, err := client.GetLogLineNeighborhood(ctx, "event-1", 5, 0); err != nil {
+		t.Fatalf("GetLogLineNeighborhood() error = %v", err)
+	}
+
+	want := []struct {
+		tool string
+		args map[string]interface{}
+	}{
+		{"set_bookmark", map[string]interface{}{"event_id": "event-1"}},
+		{"remove_bookmark", map[string]interface{}{"event_id": "event-1"}},
+		{"get_high_score_events", map[string]interface{}{"min_score": 50.0, "offset": 0.0}},
+		{"find_related_events", map[string]interface{}{"event_id": "event-1"}},
+		{"get_log_line_neighborhood", map[string]interface{}{"event_id": "event-1", "radius": 5.0, "include_pivot": false}},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %#v, want %d", calls, len(want))
+	}
+	for index, call := range calls {
+		if call.Params.Name != want[index].tool || fmt.Sprint(call.Params.Arguments) != fmt.Sprint(want[index].args) {
+			t.Errorf("call %d = %s %v, want %s %v", index, call.Params.Name, call.Params.Arguments, want[index].tool, want[index].args)
+		}
+	}
+}
+
 func TestApplyAgentAnnotationBundleUsesExplicitProvenance(t *testing.T) {
 	var call toolCallRequest
 	server := newMCPTestServer(t, func(req toolCallRequest) string {

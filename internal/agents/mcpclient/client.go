@@ -444,8 +444,10 @@ type highScoreEventsPage struct {
 func (c *Client) getHighScoreEventsPage(ctx context.Context, minScore, limit, offset int) (*highScoreEventsPage, error) {
 	args := map[string]interface{}{
 		"min_score": minScore,
-		"limit":     limit,
 		"offset":    offset,
+	}
+	if limit > 0 {
+		args["limit"] = limit
 	}
 
 	result, err := c.CallTool(ctx, "get_high_score_events", args)
@@ -659,11 +661,15 @@ func (c *Client) AddComment(ctx context.Context, eventID, comment string) error 
 	return err
 }
 
-// SetBookmark sets a bookmark on an event
+// SetBookmark sets the agent bookmark on an event, or removes it when
+// bookmarked is false.
 func (c *Client) SetBookmark(ctx context.Context, eventID string, bookmarked bool) error {
 	args := map[string]interface{}{
-		"event_id":   eventID,
-		"bookmarked": bookmarked,
+		"event_id": eventID,
+	}
+	if !bookmarked {
+		_, err := c.CallTool(ctx, "remove_bookmark", args)
+		return err
 	}
 	c.applyAnnotationProvenance(args)
 
@@ -724,11 +730,13 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 
 // FindRelatedEventsWithWindow finds reference, entity, and temporal matches
 // while preserving the exact temporal window requested by the caller. A zero
-// window omits the argument and retains the MCP server's default behavior.
+// window or limit omits the argument and retains the MCP server's default.
 func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string, timeWindowMinutes, limit int) ([]Event, error) {
 	args := map[string]interface{}{
 		"event_id": eventID,
-		"limit":    limit,
+	}
+	if limit > 0 {
+		args["limit"] = limit
 	}
 	if timeWindowMinutes > 0 {
 		args["time_window_minutes"] = timeWindowMinutes
@@ -792,13 +800,15 @@ func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string
 
 // GetLogLineNeighborhood returns timed and untimed log-line events from the
 // same origin file near the pivot's object.line_index. The pivot itself is
-// excluded.
+// excluded. A zero limit retains the MCP server's default.
 func (c *Client) GetLogLineNeighborhood(ctx context.Context, eventID string, radius, limit int) (*LogLineNeighborhoodResult, error) {
 	args := map[string]interface{}{
 		"event_id":      eventID,
 		"radius":        radius,
-		"limit":         limit,
 		"include_pivot": false,
+	}
+	if limit > 0 {
+		args["limit"] = limit
 	}
 
 	result, err := c.CallTool(ctx, "get_log_line_neighborhood", args)
