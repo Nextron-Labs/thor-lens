@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"regexp"
 	"sort"
@@ -44,9 +45,7 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 	maxEvents, maxBytes := e.evidenceLimits()
 	used := encodedSize(primary)
 	if used > maxBytes {
-		primary.Details = nil
-		primary.Reasons = nil
-		primary.References = nil
+		omitEventDetails(&primary)
 		used = encodedSize(primary)
 	}
 
@@ -142,9 +141,7 @@ func (e *Engine) ensureLineageEvidence(primary llm.EventData, context []llm.Even
 		if used+size > maxBytes && candidate.required {
 			// Preserve the identifying lineage fields when one unusually rich
 			// event would otherwise displace the lineage entirely.
-			data.Details = nil
-			data.Reasons = nil
-			data.References = nil
+			omitEventDetails(&data)
 			size = encodedSize(data)
 		}
 		if used+size > maxBytes {
@@ -154,6 +151,61 @@ func (e *Engine) ensureLineageEvidence(primary llm.EventData, context []llm.Even
 		used += size
 	}
 	return result
+}
+
+// omitEventDetails drops the raw fields of an event that does not fit the
+// evidence budget on its own, and tells the model so.
+func omitEventDetails(data *llm.EventData) {
+	var omitted []string
+	if data.Details != nil {
+		omitted = append(omitted, "details")
+	}
+	if data.Reasons != nil {
+		omitted = append(omitted, "reasons")
+	}
+	if data.References != nil {
+		omitted = append(omitted, "references")
+	}
+	data.Details, data.Reasons, data.References = nil, nil, nil
+	if len(omitted) > 0 {
+		note := strings.Join(omitted, ", ") + " omitted: this event alone exceeds the evidence budget"
+		data.EvidenceNotes = append(data.EvidenceNotes[:len(data.EvidenceNotes):len(data.EvidenceNotes)], note)
+	}
+}
+
+// noteOmittedContext tells the model how many collected context events the
+// evidence limits left out. The note counts against the same budget: when it
+// does not fit, the last (lowest-ranked) admitted event makes room for it.
+func (e *Engine) noteOmittedContext(primary *llm.EventData, candidates []mcpclient.Event, context []llm.EventData) []llm.EventData {
+	admitted := make(map[string]struct{}, len(context))
+	contextSize := 0
+	for _, data := range context {
+		admitted[data.EventID] = struct{}{}
+		contextSize += encodedSize(data)
+	}
+	omitted := 0
+	for _, candidate := range candidates {
+		if _, ok := admitted[candidate.EventID]; !ok {
+			omitted++
+		}
+	}
+	if omitted == 0 {
+		return context
+	}
+
+	_, maxBytes := e.evidenceLimits()
+	notes := primary.EvidenceNotes[:len(primary.EvidenceNotes):len(primary.EvidenceNotes)]
+	for {
+		primary.EvidenceNotes = append(notes, fmt.Sprintf(
+			"surrounding context shows %d of %d collected events; %d lower-ranked or oversized events were omitted to fit the evidence limits",
+			len(context), len(context)+omitted, omitted))
+		if len(context) == 0 || encodedSize(*primary)+contextSize <= maxBytes {
+			return context
+		}
+		contextSize -= encodedSize(context[len(context)-1])
+		context = context[:len(context)-1]
+		omitted++
+	}
 }
 
 // stratifyScoreShadowContext reserves a bounded portion of the existing event
@@ -631,14 +683,15 @@ func (e *Engine) prepareExistingAnnotations(event *mcpclient.Event) *llm.Existin
 		if !e.annotationCategoryVisible(tag.Category) || strings.TrimSpace(tag.Name) == "" {
 			continue
 		}
+		if len(annotations.Tags) == maxAnnotationTags {
+			annotations.OmittedTagCount++
+			continue
+		}
 		annotations.Tags = append(annotations.Tags, llm.ExistingTag{
 			Name:       truncateAnnotationText(tag.Name),
 			Category:   normalizedAnnotationCategory(tag.Category),
 			Provenance: existingAnnotationProvenance(tag.Provenance),
 		})
-		if len(annotations.Tags) == maxAnnotationTags {
-			break
-		}
 	}
 
 	comments := e.visibleComments(event.Comments)

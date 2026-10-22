@@ -312,3 +312,24 @@ func TestEnsureLineageEvidenceDoesNotChangeNonShadowContext(t *testing.T) {
 		t.Fatalf("non-score-shadow context changed: %#v", result)
 	}
 }
+
+func TestOmittedContextNoteMakesRoomWithinTheBudget(t *testing.T) {
+	engine := &Engine{config: &agentconfig.Config{}}
+	candidates := budgetContextEvents(4)
+	primary := engine.prepareEventData(&mcpclient.Event{EventID: "finding", Title: "Suspicious service binary"})
+	context := []llm.EventData{engine.prepareEventData(&candidates[0]), engine.prepareEventData(&candidates[1])}
+	full := encodedSize(primary) + encodedSize(context[0]) + encodedSize(context[1])
+	// The admitted evidence fills the budget, so the note has no room left.
+	engine.config.DefaultLimits.MaxContextTokens = (full + charsPerTokenEstimate - 1) / charsPerTokenEstimate
+
+	context = engine.noteOmittedContext(&primary, candidates, context)
+	if len(context) != 1 || context[0].EventID != candidates[0].EventID {
+		t.Fatalf("context = %#v, want the lowest-ranked event dropped for the note", context)
+	}
+	if !hasNote(primary.EvidenceNotes, "1 of 4", "3 lower-ranked") {
+		t.Fatalf("evidence_notes = %#v, want 1 of 4 shown", primary.EvidenceNotes)
+	}
+	if _, maxBytes := engine.evidenceLimits(); encodedSize(primary)+encodedSize(context[0]) > maxBytes {
+		t.Fatalf("evidence with note = %d bytes, budget %d", encodedSize(primary)+encodedSize(context[0]), maxBytes)
+	}
+}

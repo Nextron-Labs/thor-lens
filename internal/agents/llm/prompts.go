@@ -101,6 +101,9 @@ const IncompleteEvidenceGuidance = `
 INCOMPLETE EVIDENCE:
 - investigation_context.evidence_gaps lists context queries that failed for this event. The
   evidence they would have returned is missing, not absent.
+- evidence_notes on an event, existing_annotations.omitted_tag_count, and
+  existing_annotations.omitted_comment_count report evidence the engine left out to fit the
+  input limits. That evidence exists but was not shown to you.
 - When evidence is missing, say which evidence in the reasoning, lower the confidence
   accordingly, and never conclude that related activity does not exist because the supplied
   context does not show it.

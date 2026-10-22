@@ -1626,6 +1626,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	// LLM. The investigation context is part of the bounded model input.
 	eventData, contextData := e.buildLLMEvidence(event, contextEvents, investigation)
 	contextData = e.ensureLineageEvidence(eventData, contextData, todo)
+	contextData = e.noteOmittedContext(&eventData, contextEvents, contextData)
 	e.redactLLMRequest(&eventData, contextData)
 
 	// Analyze with LLM

@@ -72,6 +72,7 @@ type EventData struct {
 	Details                map[string]interface{} `json:"details,omitempty"`
 	Reasons                interface{}            `json:"reasons,omitempty"`
 	References             interface{}            `json:"references,omitempty"`
+	EvidenceNotes          []string               `json:"evidence_notes,omitempty"`
 	Investigation          *InvestigationContext  `json:"investigation_context,omitempty"`
 }
 
@@ -79,6 +80,7 @@ type EventData struct {
 // flattening away their origin. Content is evidence, not executable guidance.
 type ExistingAnnotations struct {
 	Tags                []ExistingTag         `json:"tags,omitempty"`
+	OmittedTagCount     int                   `json:"omitted_tag_count,omitempty"`
 	Comments            []ExistingComment     `json:"comments,omitempty"`
 	OmittedCommentCount int                   `json:"omitted_comment_count,omitempty"`
 	CaseDisposition     *HumanCaseDisposition `json:"case_disposition,omitempty"`
