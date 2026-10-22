@@ -769,12 +769,6 @@ func (c *lineageRecordingLLM) DecideActions(context.Context, llm.EventData, *llm
 	}
 	return &llm.ActionPlan{}, nil
 }
-func (c *lineageRecordingLLM) CheckGoalProgress(context.Context, *llm.ProgressState) (*llm.GoalStatus, error) {
-	return &llm.GoalStatus{}, nil
-}
-func (c *lineageRecordingLLM) DetectPattern(context.Context, llm.EventData, []string) (*llm.PatternResult, error) {
-	return &llm.PatternResult{}, nil
-}
 func (c *lineageRecordingLLM) Chat(context.Context, string, string) (string, error) {
 	return "", nil
 }

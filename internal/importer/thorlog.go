@@ -45,12 +45,6 @@ type thorLogMeta struct {
 	Hostname string `json:"hostname"`
 }
 
-// processThorLogLine parses a standard THOR JSON log line into a timeline event
-func processThorLogLine(caseName, line string) ([]timeline.Event, error) {
-	events, _, err := processThorLogLineDetailed(caseName, line, types.NewRegistry())
-	return events, err
-}
-
 func processThorLogLineDetailed(caseName, line string, registry *types.Registry) ([]timeline.Event, *lineDiagnostic, error) {
 	var tl thorLogLine
 	if err := json.Unmarshal([]byte(line), &tl); err != nil {

@@ -17,7 +17,6 @@ type redactionRecordingModel struct {
 	context        []llm.EventData
 	decided        llm.EventData
 	goals          []llm.GoalData
-	progress       *llm.ProgressState
 	mission        string
 	claimTransform func(*llm.CorrelationAssessment)
 }
@@ -47,11 +46,6 @@ func (m *redactionRecordingModel) AnalyzeEvent(ctx context.Context, event llm.Ev
 func (m *redactionRecordingModel) DecideActions(ctx context.Context, event llm.EventData, analysis *llm.Analysis, goals []llm.GoalData) (*llm.ActionPlan, error) {
 	m.decided, m.goals = event, goals
 	return m.assessmentVerdictModel.DecideActions(ctx, event, analysis, goals)
-}
-
-func (m *redactionRecordingModel) CheckGoalProgress(_ context.Context, progress *llm.ProgressState) (*llm.GoalStatus, error) {
-	m.progress = progress
-	return &llm.GoalStatus{}, nil
 }
 
 func TestInvestigationRedactsCompleteModelRequestWithoutChangingEvidence(t *testing.T) {
@@ -91,14 +85,10 @@ func TestInvestigationRedactsCompleteModelRequestWithoutChangingEvidence(t *test
 			if err := engine.investigateEvent(context.Background(), todo); err != nil {
 				t.Fatal(err)
 			}
-			engine.thinkingLog.Add(PhaseAnalyzing, relationship, "")
-			if err := engine.checkGoalProgress(context.Background()); err != nil {
-				t.Fatal(err)
-			}
 			if err := engine.parseMission(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			payload, err := json.Marshal([]interface{}{model.analyzed, model.context, model.decided, model.goals, model.progress, model.mission})
+			payload, err := json.Marshal([]interface{}{model.analyzed, model.context, model.decided, model.goals, model.mission})
 			if err != nil {
 				t.Fatal(err)
 			}

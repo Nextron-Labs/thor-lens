@@ -26,7 +26,6 @@ type AgentWorker struct {
 	statusStore      *status.StatusStore
 	dryRun           bool
 	limits           status.AgentRunLimits
-	debugMode        bool
 	mcpServerURL     string
 	assessmentStore  *storage.AnnotationsStore
 	lifecycleMu      sync.RWMutex
@@ -61,11 +60,6 @@ func NewAgentWorker(runID string, sc *scenario.Scenario, scenarioPath string, ag
 // SetMCPServerURL sets the MCP server URL for the worker
 func (w *AgentWorker) SetMCPServerURL(url string) {
 	w.mcpServerURL = url
-}
-
-// SetDebugMode enables or disables debug mode
-func (w *AgentWorker) SetDebugMode(enabled bool) {
-	w.debugMode = enabled
 }
 
 // SetAssessmentStore configures the case-local, trusted persistence target for
@@ -226,7 +220,6 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		LLMProvider:        provider,
 		LLMConfig:          providerConfig,
 		AgentConfig:        w.config,
-		DebugMode:          w.debugMode,
 		MaxRuntime:         time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
 		MaxLLMCalls:        w.limits.MaxLLMCalls,
 		MaxActions:         w.limits.MaxActions,
@@ -531,13 +524,6 @@ func classifyEngineTerminalState(controlState engine.ControlState, todosFailed, 
 		details = append(details, "investigation work remains incomplete")
 	}
 	return "partial", "Investigation completed with incomplete work: " + strings.Join(details, "; ")
-}
-
-func scenarioTraversalLimits(sc *scenario.Scenario) (maxSteps, maxDepth int) {
-	if sc == nil || sc.Limits == nil {
-		return 0, 0
-	}
-	return sc.Limits.MaxSteps, sc.Limits.MaxDepth
 }
 
 func effectiveRunLimits(sc *scenario.Scenario, requestedMaxActions int) status.AgentRunLimits {

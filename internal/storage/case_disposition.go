@@ -346,56 +346,6 @@ func (s *AnnotationsStore) GetCaseDisposition(eventID string) (*CaseDisposition,
 	return disposition, err
 }
 
-// GetCaseDispositionsBatch returns current decisions for the requested events.
-func (s *AnnotationsStore) GetCaseDispositionsBatch(eventIDs []string) (map[string]*CaseDisposition, error) {
-	result := make(map[string]*CaseDisposition)
-	unique := make([]string, 0, len(eventIDs))
-	seen := make(map[string]struct{}, len(eventIDs))
-	for _, eventID := range eventIDs {
-		eventID = strings.TrimSpace(eventID)
-		if eventID == "" {
-			continue
-		}
-		if _, exists := seen[eventID]; exists {
-			continue
-		}
-		seen[eventID] = struct{}{}
-		unique = append(unique, eventID)
-	}
-	const chunkSize = 500
-	for start := 0; start < len(unique); start += chunkSize {
-		end := min(start+chunkSize, len(unique))
-		chunk := unique[start:end]
-		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, len(chunk))
-		for i := range chunk {
-			args[i] = chunk[i]
-		}
-		rows, err := s.db.Query(`
-			SELECT event_id, status, reason, note, category, created_at, updated_at, preserve_tag_on_restore
-			FROM case_dispositions WHERE event_id IN (`+placeholders+`)`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			disposition, err := scanCaseDisposition(rows)
-			if err != nil {
-				rows.Close()
-				return nil, err
-			}
-			result[disposition.EventID] = disposition
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
-	}
-	return result, nil
-}
-
 // GetDismissedCaseDispositions returns one consistent snapshot of every event
 // currently excluded from the active Case View. Callers can use the same map
 // for membership decisions and response metadata.
@@ -418,32 +368,4 @@ func (s *AnnotationsStore) GetDismissedCaseDispositions() (map[string]*CaseDispo
 		dispositions[disposition.EventID] = disposition
 	}
 	return dispositions, rows.Err()
-}
-
-// GetCaseDispositionHistory returns the immutable decision log for an event.
-func (s *AnnotationsStore) GetCaseDispositionHistory(eventID string) ([]CaseDispositionHistory, error) {
-	rows, err := s.db.Query(`
-		SELECT id, event_id, status, reason, note, category, created_at
-		FROM case_disposition_history WHERE event_id = ? ORDER BY id`, eventID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var history []CaseDispositionHistory
-	for rows.Next() {
-		var entry CaseDispositionHistory
-		var createdAt string
-		if err := rows.Scan(
-			&entry.ID, &entry.EventID, &entry.Status, &entry.Reason,
-			&entry.Note, &entry.Category, &createdAt,
-		); err != nil {
-			return nil, err
-		}
-		entry.CreatedAt, err = parseSQLiteTimestamp(createdAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse case disposition history timestamp: %w", err)
-		}
-		history = append(history, entry)
-	}
-	return history, rows.Err()
 }

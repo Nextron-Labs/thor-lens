@@ -258,20 +258,3 @@ Output JSON:
   "next_steps": ["optional short analyst note"],
   "follow_up_requests": [{"tool": "find_related_events", "arguments": {"limit": 50}, "rationale": "why", "relationship": "what link is expected"}]
 }`
-
-// CheckGoalProgressSystemPrompt is the system prompt for checking goal progress
-const CheckGoalProgressSystemPrompt = `You are evaluating investigation progress against goals.
-Determine:
-- Which goals are achieved
-- Overall progress (0.0-1.0)
-- Whether to continue, conclude, or expand scope
-
-Output JSON:
-{
-  "all_goals_achieved": false,
-  "progress": 0.6,
-  "achieved_goals": ["goal-1"],
-  "remaining_goals": ["goal-2"],
-  "recommendation": "continue",
-  "reasoning": "why this recommendation"
-}`

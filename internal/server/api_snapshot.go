@@ -78,10 +78,7 @@ func (h *APIHandler) querySnapshot(ctx context.Context) (*apiQuerySnapshot, erro
 	// metadata. Runtime traffic always uses WithQuerySnapshot.
 	meta, err := timeline.LoadCaseMeta(h.caseDir)
 	if err != nil {
-		if h.meta == nil {
-			return nil, err
-		}
-		meta = h.meta
+		return nil, err
 	}
 	generation := uint64(1)
 	if h.query != nil {

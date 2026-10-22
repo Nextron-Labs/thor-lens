@@ -42,8 +42,7 @@ type APIHandler struct {
 	query        *storage.DuckDBEngine
 	annotations  *storage.AnnotationsStore
 	caseDir      string
-	meta         *timeline.CaseMeta // legacy test/embedder field; runtime reads fresh metadata per request
-	agentService *AgentService      // May be nil if agents not available
+	agentService *AgentService // May be nil if agents not available
 
 	operationsMu     sync.Mutex
 	operationsCache  operationsMeasurement

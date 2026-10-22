@@ -167,13 +167,12 @@ type Engine struct {
 
 	// Limits
 	limits struct {
-		maxRuntime       time.Duration
-		maxLLMCalls      int
-		maxActions       int
-		maxTodos         int
-		maxSteps         int
-		maxDepth         int
-		patternThreshold int
+		maxRuntime  time.Duration
+		maxLLMCalls int
+		maxActions  int
+		maxTodos    int
+		maxSteps    int
+		maxDepth    int
 	}
 	completionReason string
 	limitReached     bool
@@ -262,7 +261,6 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	e.limits.maxTodos = cfg.MaxTodos
 	e.limits.maxSteps = cfg.MaxSteps
 	e.limits.maxDepth = cfg.MaxDepth
-	e.limits.patternThreshold = cfg.PatternThreshold
 
 	return e, nil
 }
@@ -598,24 +596,8 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 					fmt.Sprintf("No pending work remains, but %d todos failed after retries", failed))
 				return nil
 			}
-			// No more todos - check if goals are achieved
-			if e.state.AllGoalsAchieved() || !e.state.HasPendingTodos() {
-				e.debugLog("All tasks processed, investigation complete")
-				e.thinkingLog.Add(PhaseComplete, "Investigation complete", "All tasks processed")
-				return nil
-			}
-			// Check goal progress with LLM
-			e.debugLog("Checking goal progress with LLM...")
-			if err := e.checkGoalProgress(ctx); err != nil {
-				e.debugLog("Failed to check goal progress: %v", err)
-				log.Warn().Err(err).Msg("Failed to check goal progress")
-			}
-			if e.state.AllGoalsAchieved() {
-				e.debugLog("All goals achieved")
-				return nil
-			}
-			// No more work to do
-			e.debugLog("No more work, ending investigation")
+			e.debugLog("All tasks processed, investigation complete")
+			e.thinkingLog.Add(PhaseComplete, "Investigation complete", "All tasks processed")
 			return nil
 		}
 
@@ -2890,58 +2872,6 @@ func (e *Engine) executeAction(ctx context.Context, action llm.Action, defaultEv
 	}
 
 	return err
-}
-
-// checkGoalProgress checks if goals are achieved
-func (e *Engine) checkGoalProgress(ctx context.Context) error {
-	e.thinkingLog.Add(PhaseChecking, "Checking goal progress", "Evaluating if investigation goals are met...")
-
-	// Build progress state
-	stats := e.state.GetStats()
-	keyFindings := make([]string, 0)
-	for _, entry := range e.thinkingLog.GetRecent(10) {
-		if entry.Phase == PhaseAnalyzing && entry.Summary != "" {
-			keyFindings = append(keyFindings, e.redactLLMText(entry.Summary))
-		}
-	}
-
-	goalData := make([]llm.GoalData, 0, len(e.state.Goals))
-	for _, g := range e.state.Goals {
-		goalData = append(goalData, llm.GoalData{
-			ID:              g.ID,
-			Description:     e.redactLLMText(g.Description),
-			SuccessCriteria: e.redactLLMText(g.SuccessCriteria),
-		})
-	}
-
-	progressState := &llm.ProgressState{
-		Mission:         e.redactLLMText(e.state.Mission),
-		Goals:           goalData,
-		TodosProcessed:  stats.TodosProcessed,
-		TodosPending:    e.state.GetProgress().Pending,
-		EventsAnalyzed:  stats.EventsAnalyzed,
-		ActionsApplied:  stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet,
-		PatternsSkipped: stats.TodosSkipped,
-		KeyFindings:     keyFindings,
-	}
-
-	if err := e.beginLLMCall(); err != nil {
-		return err
-	}
-	status, err := e.llmClient.CheckGoalProgress(ctx, progressState)
-	if err != nil {
-		return err
-	}
-	e.thinkingLog.Add(PhaseChecking,
-		fmt.Sprintf("Progress: %.0f%% - %s", status.Progress*100, status.Recommendation),
-		status.Reasoning)
-
-	// Mark achieved goals
-	for _, goalID := range status.AchievedGoals {
-		e.state.MarkGoalAchieved(goalID)
-	}
-
-	return nil
 }
 
 // generateSummary generates a final summary

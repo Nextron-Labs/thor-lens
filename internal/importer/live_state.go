@@ -1,7 +1,6 @@
 package importer
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -460,14 +459,4 @@ func writeAtomicJSON(path string, value any, mode os.FileMode) error {
 	}
 	removeTemp = false
 	return syncLiveImportDirectory(directory)
-}
-
-func liveProjectionStateEqual(left, right liveProjectionState) bool {
-	left.Ingestion = nil
-	right.Ingestion = nil
-	left.Lifecycle = ""
-	right.Lifecycle = ""
-	leftJSON, _ := json.Marshal(left)
-	rightJSON, _ := json.Marshal(right)
-	return bytes.Equal(leftJSON, rightJSON)
 }

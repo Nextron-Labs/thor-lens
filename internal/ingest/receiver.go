@@ -64,7 +64,7 @@ type connectionState struct {
 // exclusive process lock for the configured case session, and opens the TCP or
 // TLS listener. It does not start accepting connections until Serve is called.
 func Open(cfg Config) (*Receiver, error) {
-	normalized, prefixes, loopback, err := validateConfig(cfg)
+	normalized, prefixes, err := validateConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,6 @@ func Open(cfg Config) (*Receiver, error) {
 		}
 		receiver.listener = listener
 		receiver.listenAddress = listener.Addr().String()
-		_ = loopback
 	}
 	receiver.resumed = !created && receiver.state.AutoManaged && receiver.state.Lifecycle == LifecycleOpen
 	go receiver.flushLoop()
@@ -220,7 +219,7 @@ func inspectPublishedCaseSession(casesDir, caseName string) (caseSessionInspecti
 	}, nil
 }
 
-func validateConfig(cfg Config) (Config, []netip.Prefix, bool, error) {
+func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 	cfg.ListenAddress = strings.TrimSpace(cfg.ListenAddress)
 	if cfg.ListenAddress == "" {
 		cfg.ListenAddress = "127.0.0.1:8090"
@@ -230,24 +229,24 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, bool, error) {
 	}
 	absCasesDir, err := filepath.Abs(cfg.CasesDir)
 	if err != nil {
-		return Config{}, nil, false, fmt.Errorf("resolve cases directory: %w", err)
+		return Config{}, nil, fmt.Errorf("resolve cases directory: %w", err)
 	}
 	cfg.CasesDir = absCasesDir
 	if err := validateCaseName(cfg.CaseName); err != nil {
-		return Config{}, nil, false, err
+		return Config{}, nil, err
 	}
 	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
-		return Config{}, nil, false, fmt.Errorf("TLS certificate and key must be configured together")
+		return Config{}, nil, fmt.Errorf("TLS certificate and key must be configured together")
 	}
 	if cfg.MaxRecordBytes == 0 {
 		cfg.MaxRecordBytes = defaultMaxRecordBytes
 	} else if cfg.MaxRecordBytes < minimumRecordBytes || cfg.MaxRecordBytes > maximumRecordBytes {
-		return Config{}, nil, false, fmt.Errorf("maximum record size must be between %d and %d bytes", minimumRecordBytes, maximumRecordBytes)
+		return Config{}, nil, fmt.Errorf("maximum record size must be between %d and %d bytes", minimumRecordBytes, maximumRecordBytes)
 	}
 	if cfg.MaxConnections == 0 {
 		cfg.MaxConnections = defaultMaxConnections
 	} else if cfg.MaxConnections < 1 || cfg.MaxConnections > maximumConnections {
-		return Config{}, nil, false, fmt.Errorf("maximum connections must be between 1 and %d", maximumConnections)
+		return Config{}, nil, fmt.Errorf("maximum connections must be between 1 and %d", maximumConnections)
 	}
 	if cfg.MaxInFlightFrames == 0 {
 		cfg.MaxInFlightFrames = defaultMaxInFlightFrames
@@ -258,42 +257,35 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, bool, error) {
 			cfg.MaxInFlightFrames = budgetLimit
 		}
 	} else if budgetLimit := max(1, defaultInFlightByteBudget/cfg.MaxRecordBytes); cfg.MaxInFlightFrames < 1 || cfg.MaxInFlightFrames > cfg.MaxConnections || cfg.MaxInFlightFrames > budgetLimit {
-		return Config{}, nil, false, fmt.Errorf("maximum in-flight frames exceeds the connection or %d-byte frame budget", defaultInFlightByteBudget)
+		return Config{}, nil, fmt.Errorf("maximum in-flight frames exceeds the connection or %d-byte frame budget", defaultInFlightByteBudget)
 	}
 	if cfg.HandshakeTimeout == 0 {
 		cfg.HandshakeTimeout = defaultHandshakeTimeout
 	} else if cfg.HandshakeTimeout < 0 {
-		return Config{}, nil, false, fmt.Errorf("TLS handshake timeout must not be negative")
+		return Config{}, nil, fmt.Errorf("TLS handshake timeout must not be negative")
 	}
 	if cfg.FrameTimeout == 0 {
 		cfg.FrameTimeout = defaultFrameTimeout
 	} else if cfg.FrameTimeout < 0 {
-		return Config{}, nil, false, fmt.Errorf("frame completion timeout must not be negative")
-	}
-	if cfg.ReadTimeout == 0 {
-		// A quiet THOR module is not transport failure. Keep connections open by
-		// default; operators may configure an independent read timeout.
-		cfg.ReadTimeout = 0
-	} else if cfg.ReadTimeout < 0 {
-		return Config{}, nil, false, fmt.Errorf("connection read timeout must not be negative")
+		return Config{}, nil, fmt.Errorf("frame completion timeout must not be negative")
 	}
 	host, _, err := net.SplitHostPort(cfg.ListenAddress)
 	if err != nil {
-		return Config{}, nil, false, fmt.Errorf("invalid listen address: %w", err)
+		return Config{}, nil, fmt.Errorf("invalid listen address: %w", err)
 	}
 	loopback := isLoopbackHost(host)
 	prefixes := make([]netip.Prefix, 0, len(cfg.AllowedCIDRs))
 	for _, value := range cfg.AllowedCIDRs {
 		prefix, parseErr := netip.ParsePrefix(strings.TrimSpace(value))
 		if parseErr != nil {
-			return Config{}, nil, false, fmt.Errorf("invalid allowed CIDR %q", value)
+			return Config{}, nil, fmt.Errorf("invalid allowed CIDR %q", value)
 		}
 		prefixes = append(prefixes, prefix.Masked())
 	}
 	if !loopback && len(prefixes) == 0 {
-		return Config{}, nil, false, fmt.Errorf("a non-loopback listener requires at least one allowed CIDR")
+		return Config{}, nil, fmt.Errorf("a non-loopback listener requires at least one allowed CIDR")
 	}
-	return cfg, prefixes, loopback, nil
+	return cfg, prefixes, nil
 }
 
 func validateCaseName(name string) error {
@@ -439,11 +431,9 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 	}
 	reader := bufio.NewReaderSize(connection, 4<<10)
 	for {
-		if r.cfg.ReadTimeout > 0 {
-			_ = connection.SetReadDeadline(time.Now().Add(r.cfg.ReadTimeout))
-		} else {
-			_ = connection.SetReadDeadline(time.Time{})
-		}
+		// A quiet THOR module is not transport failure: wait for the next frame
+		// without a deadline.
+		_ = connection.SetReadDeadline(time.Time{})
 		if _, err := reader.Peek(1); err != nil {
 			if !errors.Is(err, io.EOF) {
 				r.recordTransportError()
@@ -485,10 +475,6 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 		r.processMu.RUnlock()
 		<-r.framePermits
 	}
-}
-
-func (r *Receiver) processFrame(frame []byte) {
-	r.processFrameFrom(nil, frame)
 }
 
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {

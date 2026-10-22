@@ -468,7 +468,7 @@ func TestRunRecordsParseErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read parse error report: %v", err)
 	}
-	var record ParseErrorRecord
+	var record ImportDiagnosticRecord
 	if err := json.Unmarshal(data, &record); err != nil {
 		t.Fatalf("decode parse error report: %v", err)
 	}

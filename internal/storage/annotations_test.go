@@ -331,10 +331,6 @@ func TestIdenticalHumanAndAgentTagsCoexistAndDeleteIndependently(t *testing.T) {
 	if provenance := byCategory[AnnotationCategoryAgent].Provenance; provenance == nil || provenance.RunID != "run-1" {
 		t.Fatalf("agent tag provenance = %#v, want run-1", provenance)
 	}
-	names, err := store.GetTagNames(eventID)
-	if err != nil || len(names) != 1 || names[0] != tagName {
-		t.Fatalf("legacy tag names = %#v, err = %v; want one deduplicated name", names, err)
-	}
 
 	if err := store.DeleteTagWithCategory(eventID, tagName, AnnotationCategoryAgent); err != nil {
 		t.Fatalf("DeleteTagWithCategory(agent) error = %v", err)
