@@ -30,7 +30,8 @@ type caseRuntime struct {
 	mcpHandler   *mcp.Handler
 	activationID string
 	// lock keeps other THOR Lens processes out of the case. Close releases it
-	// after the stores are closed. Runtimes built without activateCase have none.
+	// after the stores are closed. It is nil for runtimes built without
+	// activateCase and when the lock could not be taken, see lockCase.
 	lock *filelock.Lock
 
 	lifecycleMu       sync.Mutex

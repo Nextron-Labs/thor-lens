@@ -504,7 +504,9 @@ cases/<name>/
 A case is open in one THOR Lens service at a time. The service holds an advisory lock
 on `.thorlens.lock` from activation until it deactivates the case or exits; the
 operating system releases the lock even if the process is killed, so the file is never
-stale. Do not delete it while a service is running.
+stale. Do not delete it while a service is running. File systems that cannot take the
+lock are covered under
+[Troubleshooting](#case-is-already-open-by-another-thor-lens-process).
 
 ## Web UI
 
@@ -830,6 +832,12 @@ Lens process`. Nothing has been opened or changed. Deactivate the case in the ot
 service, or stop that process, and open it again. Choosing another `--port` does not
 help, because the case is what is held. A crash or `kill -9` leaves nothing to clean
 up: the operating system releases the lock with the process.
+
+The lock is a safeguard, not a condition for opening a case. If the case directory is on
+a file system that cannot take it (for example a FAT or exFAT volume on Linux that rejects
+`chmod`, or a network share without a lock manager), THOR Lens logs `Could not take the
+case lock` and opens the case without the protection; a second THOR Lens process that
+opens the same case is then not detected.
 
 `--mcp-stdio` does not take the lock. It opens the case for MCP queries and annotations
 only and never reconciles agent runs, so an MCP client can use it beside a service

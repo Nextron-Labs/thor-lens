@@ -130,7 +130,8 @@ func (h *caseHost) activateCase(caseDir string) error {
 	}
 	// One process per case. newCaseRuntime reconciles the case's pending and
 	// running agent runs as interrupted by a previous process, so the lock comes
-	// first and stays with the runtime until it is closed.
+	// first and stays with the runtime until it is closed. The lock is nil when
+	// it could not be taken (see lockCase) and the case opens without it.
 	lock, err := lockCase(absCaseDir)
 	if err != nil {
 		return err
