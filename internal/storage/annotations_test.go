@@ -348,6 +348,37 @@ func TestIdenticalHumanAndAgentTagsCoexistAndDeleteIndependently(t *testing.T) {
 	}
 }
 
+func TestAddTagIfMissingReportsWhetherItAddedTheTag(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	for _, step := range []struct {
+		tag, category string
+		want          bool
+	}{
+		{"reviewed", AnnotationCategoryHuman, true},
+		{"reviewed", AnnotationCategoryHuman, false},
+		{"reviewed", AnnotationCategoryAgent, true},
+		{"reviewed", AnnotationCategoryAgent, false},
+		{"other", AnnotationCategoryHuman, true},
+	} {
+		created, err := store.AddTagIfMissing("event-1", step.tag, step.category)
+		if err != nil || created != step.want {
+			t.Fatalf("AddTagIfMissing(%s, %s) = %v, %v; want %v", step.tag, step.category, created, err, step.want)
+		}
+	}
+	if _, err := store.AddTagIfMissing("event-1", ReservedCaseDispositionTag, AnnotationCategoryHuman); err != ErrReservedCaseDispositionTag {
+		t.Fatalf("AddTagIfMissing(reserved) error = %v, want %v", err, ErrReservedCaseDispositionTag)
+	}
+	tags, err := store.GetTags("event-1")
+	if err != nil || len(tags) != 3 {
+		t.Fatalf("tags = %#v, err = %v; want reviewed twice (human, agent) and other", tags, err)
+	}
+}
+
 func TestAnnotationCategoryMigrationPreservesLegacyData(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite3", filepath.Join(dir, "annotations.sqlite"))
@@ -585,7 +616,7 @@ func TestReopenLeavesCurrentSchemaDatabaseUnchanged(t *testing.T) {
 	selectionID, err := store.CreateSelection("case set")
 	must("CreateSelection", err)
 	must("AddToSelection", store.AddToSelection(selectionID, "event-1"))
-	_, err = store.AddExclusionFilter("noise", "entity")
+	_, _, err = store.AddExclusionFilter("noise", "entity")
 	must("AddExclusionFilter", err)
 	_, err = store.DismissCaseEvent("event-3", CaseDispositionReasonFalsePositive, "reviewed")
 	must("DismissCaseEvent", err)

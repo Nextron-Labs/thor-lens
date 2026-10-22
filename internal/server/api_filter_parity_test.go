@@ -371,7 +371,7 @@ func TestEventListAppliesMaxScoreLikeTheOtherEndpoints(t *testing.T) {
 func TestEventFilterParityHonorsExclusionFilters(t *testing.T) {
 	handler, _ := newParityHandler(t)
 	// "dropper" removes events 2, 5 and 8 from every view.
-	if _, err := handler.annotations.AddExclusionFilter("dropper", "entity"); err != nil {
+	if _, _, err := handler.annotations.AddExclusionFilter("dropper", "entity"); err != nil {
 		t.Fatalf("AddExclusionFilter() error = %v", err)
 	}
 	for _, test := range []struct {

@@ -61,20 +61,25 @@ func (h *Handler) handleAddExclusionFilter(ctx context.Context, request mcp.Call
 		filterType = "entity"
 	}
 
-	id, err := h.annotations.AddExclusionFilter(pattern, filterType)
+	id, created, err := h.annotations.AddExclusionFilter(pattern, filterType)
 	if err != nil {
 		return toolError("Failed to add exclusion filter", map[string]interface{}{
 			"details": err.Error(),
 			"hint":    "Pattern may already exist",
 		}), nil
 	}
+	message := fmt.Sprintf("Exclusion filter '%s' added with ID %d", pattern, id)
+	if !created {
+		message = fmt.Sprintf("Exclusion filter '%s' already exists with ID %d and was left unchanged", pattern, id)
+	}
 
 	return toolResult(map[string]interface{}{
 		"success":     true,
 		"id":          id,
+		"created":     created,
 		"pattern":     pattern,
 		"filter_type": filterType,
-		"message":     fmt.Sprintf("Exclusion filter '%s' added with ID %d", pattern, id),
+		"message":     message,
 	}), nil
 }
 

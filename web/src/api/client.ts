@@ -501,12 +501,15 @@ export async function clearAllTags(): Promise<void> {
   });
 }
 
-export async function addTag(eventId: string, tag: string): Promise<void> {
-  await fetchOK(`${API_BASE}/event/${eventId}/tags`, {
+// Resolves to whether the tag was added: false when the event already had it.
+export async function addTag(eventId: string, tag: string): Promise<boolean> {
+  const res = await fetchOK(`${API_BASE}/event/${eventId}/tags`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ tag }),
   });
+  const body: { created?: boolean } = await res.json();
+  return body.created === true;
 }
 
 export async function removeTag(eventId: string, tag: string): Promise<void> {
@@ -544,7 +547,11 @@ export async function getExclusionFilters(): Promise<ExclusionFilter[]> {
   return fetchJSON<ExclusionFilter[]>(`${API_BASE}/exclusion-filters`);
 }
 
-export async function addExclusionFilter(pattern: string, filterType: 'entity' | 'path'): Promise<{ id: number }> {
+// created is false when the pattern was already saved; id is then the existing filter's.
+export async function addExclusionFilter(
+  pattern: string,
+  filterType: 'entity' | 'path',
+): Promise<{ id: number; created: boolean }> {
   const res = await fetchOK(`${API_BASE}/exclusion-filters`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

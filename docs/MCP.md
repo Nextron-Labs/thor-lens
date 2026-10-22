@@ -511,7 +511,7 @@ The scope is applied before counting neighbors or applying the result limit.
 | `list_tags` | none | All tag names, each with the number of events that carry it. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
-| `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag. |
+| `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it. |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events; invalid or missing IDs are reported. |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
 | `add_comment` | `event_id, comment` | Adds an agent comment. |
@@ -527,7 +527,7 @@ right mutation path for score-shadow findings.
 |---|---|---|
 | `list_bookmarks` | none | Bookmarked event IDs. |
 | `set_bookmark` | `event_id`, `{label}` | Adds or updates an agent bookmark. |
-| `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact. |
+| `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it. |
 
 ### Selections
 
@@ -545,7 +545,7 @@ right mutation path for score-shadow findings.
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_exclusion_filters` | none | Saved patterns and IDs. |
-| `add_exclusion_filter` | `pattern`, `{filter_type}` | Adds an `entity` filter (default) or `path` filter. |
+| `add_exclusion_filter` | `pattern`, `{filter_type}` | Adds an `entity` filter (default) or `path` filter. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
 | `remove_exclusion_filter` | `id` | Removes a saved filter. |
 
 Exclusion filters hide matching evidence from ordinary searches. Treat them as

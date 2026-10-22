@@ -614,9 +614,12 @@ function App({
     const eventId = inspectedEvent?.event_id;
     const normalizedTag = tag.trim();
     if (!eventId || !normalizedTag) return;
-    await addTagToEvent(eventId, normalizedTag);
+    const created = await addTagToEvent(eventId, normalizedTag);
     await refreshInspectedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
+    // Re-adding a tag the event already has changes nothing; undoing it would
+    // remove the existing tag.
+    if (!created) return;
     showUndo(`Tag “${normalizedTag}” added`, async () => {
       await removeTagFromEvent(eventId, normalizedTag);
       await refreshInspectedEvent(eventId);
@@ -673,6 +676,7 @@ function App({
     filterType: 'entity' | 'path' = 'entity',
   ) => {
     const created = await addExclusionFilter(pattern, filterType);
+    // undefined when the pattern was already saved: there is nothing to undo.
     if (!created) return;
     showUndo(
       filterType === 'path' ? 'Path exclusion added' : 'Entity exclusion added',

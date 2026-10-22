@@ -98,7 +98,7 @@ func TestSearchEventsRejectsPaginationAfterExclusionFiltersChange(t *testing.T) 
 	if first.ExclusionVersion == "" {
 		t.Fatal("first search page omitted exclusion-filter version")
 	}
-	if _, err := handler.annotations.AddExclusionFilter("new-between-pages", "entity"); err != nil {
+	if _, _, err := handler.annotations.AddExclusionFilter("new-between-pages", "entity"); err != nil {
 		t.Fatalf("AddExclusionFilter() error = %v", err)
 	}
 
