@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
 // eventLookupTools are the tools that resolve caller-supplied event IDs
@@ -74,5 +76,69 @@ func assertLookupFailure(t *testing.T, call string, result rpcResult, cause stri
 	}
 	if !strings.Contains(result.Text, cause) {
 		t.Errorf("%s: error does not name the failure %q: %s", call, cause, result.Text)
+	}
+}
+
+// TestListToolsFailWhenAnnotationsCannotBeLoaded pins that list rows never
+// silently lose their tags, bookmarks or comment counts. get_event already
+// fails when the annotation store cannot answer; the list tools must do the
+// same instead of returning rows that look unannotated.
+func TestListToolsFailWhenAnnotationsCannotBeLoaded(t *testing.T) {
+	origin := `[{"target_id":"File:C:\\logs\\app.log","relation_name":"origin"}]`
+	auditLines := []string{
+		contractAuditTrailLine,
+		`{"id":"line-1","object":{"type":"log line","line_index":1,"line":"first"},"timestamps":{},"reasons":null,"references":` + origin + `}`,
+		`{"id":"line-2","object":{"type":"log line","line_index":2,"line":"second"},"timestamps":{},"reasons":null,"references":` + origin + `}`,
+	}
+	handler := newContractHandlerFromContent(t, strings.Join(auditLines, "\n")+"\n", contractThorLogLine+"\n")
+	fileID := eventIDForObject(t, handler, `file:C:\Temp\evil.exe`)
+	lineID := eventIDForObject(t, handler, "line-1")
+
+	// Every row a tool returns shows this tag while the store works.
+	const probe = "enrichment-probe"
+	all, err := handler.query.GetEvents(storage.EventsFilter{IncludeUntimed: true, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range all.Events {
+		if err := handler.annotations.AddTag(event.EventID, probe, storage.AnnotationCategoryHuman); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := handler.annotations.SetBookmarkWithCategory(fileID, "", storage.AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"search_events", map[string]any{}},
+		{"get_high_score_events", map[string]any{"min_score": 1}},
+		{"get_events_around_time", map[string]any{"timestamp": "2026-01-08T14:05:07Z"}},
+		{"get_events_by_tags", map[string]any{"tags": []any{probe}}},
+		{"get_bookmarked_events", map[string]any{}},
+		{"get_file_activity", map[string]any{}},
+		{"find_related_events", map[string]any{"event_id": fileID}},
+		{"get_log_line_neighborhood", map[string]any{"event_id": lineID}},
+	}
+	for _, test := range tests {
+		if live := dispatchTool(t, handler, test.tool, test.args); live.IsError || !strings.Contains(live.Text, `"name": "`+probe+`"`) {
+			t.Fatalf("%s %v with a working store: want rows carrying the %q tag, got %#v", test.tool, test.args, probe, live)
+		}
+	}
+
+	if err := handler.annotations.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range tests {
+		result := dispatchTool(t, handler, test.tool, test.args)
+		if !result.IsError {
+			t.Errorf("%s %v returned rows without their annotations: %s", test.tool, test.args, result.Text)
+			continue
+		}
+		if !strings.Contains(result.Text, "database is closed") {
+			t.Errorf("%s %v: error does not name the failure: %s", test.tool, test.args, result.Text)
+		}
 	}
 }
