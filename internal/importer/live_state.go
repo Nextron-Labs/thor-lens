@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -231,6 +232,7 @@ func (l *LiveCase) recoverExistingState() (bool, error) {
 	if err := materializeLiveProjection(l.cfg.CaseDir, l.state, batches); err != nil {
 		return false, err
 	}
+	l.reportBytes = liveDiagnosticsReportSize(l.cfg.CaseDir)
 	if rebuildPending {
 		if err := finishLiveRebuild(l.cfg.CaseDir); err != nil {
 			return false, err
@@ -271,10 +273,112 @@ func materializeLiveProjection(caseDir string, state liveProjectionState, batche
 	} else if err := removeLiveDiagnostics(caseDir); err != nil {
 		return err
 	}
+	return writeLiveProjectionState(caseDir, state)
+}
+
+func writeLiveProjectionState(caseDir string, state liveProjectionState) error {
 	if err := writeAtomicJSON(filepath.Join(caseDir, ".live", liveStateFileName), state, 0o600); err != nil {
 		return err
 	}
 	return writeAtomicJSON(filepath.Join(caseDir, "meta.json"), liveMetaFromState(state), 0o644)
+}
+
+// liveIngestionEqual reports whether two ingestion snapshots persist
+// identically, in which case persisting the newer one changes nothing.
+func liveIngestionEqual(left, right *timeline.IngestionMeta) bool {
+	leftJSON, leftErr := json.Marshal(left)
+	rightJSON, rightErr := json.Marshal(right)
+	return leftErr == nil && rightErr == nil && bytes.Equal(leftJSON, rightJSON)
+}
+
+// appendLiveDiagnostics adds the diagnostics of one newly committed batch to
+// import_diagnostics.jsonl instead of copying those of every earlier batch
+// again. Every writer of the report leaves it holding the diagnostics of all
+// committed batches in revision order, so appending keeps it complete. A
+// report that changed size since this process last wrote it (removed,
+// truncated, or left torn by a failed append) is regenerated from the
+// verified committed batches instead.
+func (l *LiveCase) appendLiveDiagnostics(batch storage.LiveBatch) error {
+	var diagnostics []storage.LiveArtifact
+	for _, artifact := range batch.Artifacts {
+		if filepath.Base(filepath.FromSlash(artifact.RelativePath)) == "diagnostics.jsonl" {
+			diagnostics = append(diagnostics, artifact)
+		}
+	}
+	if len(diagnostics) == 0 {
+		return nil
+	}
+	path := filepath.Join(l.cfg.CaseDir, importDiagnosticReportName)
+	before, err := os.Lstat(path)
+	exists := err == nil
+	current := int64(0)
+	if exists {
+		current = before.Size()
+	}
+	if (err != nil && !os.IsNotExist(err)) || (exists && !before.Mode().IsRegular()) || current != l.reportBytes {
+		return l.rematerializeLiveDiagnostics()
+	}
+	flags := os.O_WRONLY | os.O_APPEND
+	if !exists {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	file, err := os.OpenFile(path, flags, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	// Append only to the regular file checked above, never through a link
+	// swapped in since.
+	if exists {
+		if opened, err := file.Stat(); err != nil || !os.SameFile(before, opened) {
+			return ErrLiveStateCorrupt
+		}
+	}
+	size := l.reportBytes
+	for _, artifact := range diagnostics {
+		if err := storage.CopyLiveArtifact(file, filepath.Join(l.cfg.CaseDir, "events"), artifact); err != nil {
+			return err
+		}
+		size += artifact.Bytes
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if !exists {
+		if err := syncLiveImportDirectory(l.cfg.CaseDir); err != nil {
+			return err
+		}
+	}
+	l.reportBytes = size
+	return nil
+}
+
+func (l *LiveCase) rematerializeLiveDiagnostics() error {
+	batches, err := storage.ListLiveBatches(filepath.Join(l.cfg.CaseDir, "events"))
+	if err != nil {
+		return err
+	}
+	if err := materializeLiveDiagnostics(l.cfg.CaseDir, batches); err != nil {
+		return err
+	}
+	l.reportBytes = liveDiagnosticsReportSize(l.cfg.CaseDir)
+	return nil
+}
+
+// liveDiagnosticsReportSize returns the size of import_diagnostics.jsonl, 0
+// when there is none, and -1 when the path holds anything but a regular file.
+func liveDiagnosticsReportSize(caseDir string) int64 {
+	info, err := os.Lstat(filepath.Join(caseDir, importDiagnosticReportName))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return -1
+	}
+	return info.Size()
 }
 
 func removeLiveDiagnostics(caseDir string) error {

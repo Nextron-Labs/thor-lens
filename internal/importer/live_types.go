@@ -76,6 +76,11 @@ type LiveCase struct {
 	location *time.Location
 	failed   bool
 	caughtUp bool
+	// reportBytes is the size import_diagnostics.jsonl had when recovery, the
+	// first publication or the last append left it (0 for no report).
+	// appendLiveDiagnostics regenerates a report of any other size; Rebuild
+	// does not update it, so the first append after a rebuild usually does.
+	reportBytes int64
 }
 
 type liveProjectionState struct {

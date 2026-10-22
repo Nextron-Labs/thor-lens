@@ -87,7 +87,7 @@ func (l *LiveCase) Apply(ctx context.Context, checkpoint LiveCheckpoint) (LiveSn
 	}
 	if len(planned) == 0 {
 		l.caughtUp = caughtUp
-		if l.state.Revision == 0 {
+		if l.state.Revision == 0 || liveIngestionEqual(l.state.Ingestion, checkpoint.Ingestion) {
 			return l.snapshotLocked(caughtUp), nil
 		}
 		next, err := cloneLiveProjectionState(l.state)
@@ -95,11 +95,8 @@ func (l *LiveCase) Apply(ctx context.Context, checkpoint LiveCheckpoint) (LiveSn
 			return LiveSnapshot{}, err
 		}
 		next.Ingestion = timeline.CloneIngestionMeta(checkpoint.Ingestion)
-		batches, err := storage.ListLiveBatches(filepath.Join(l.cfg.CaseDir, "events"))
-		if err != nil {
-			return LiveSnapshot{}, err
-		}
-		if err := materializeLiveProjection(l.cfg.CaseDir, next, batches); err != nil {
+		// No batch was committed, so the diagnostics report stays as it is.
+		if err := writeLiveProjectionState(l.cfg.CaseDir, next); err != nil {
 			l.failed = true
 			return LiveSnapshot{}, fmt.Errorf("%w: persist live metadata checkpoint", ErrLiveProjectionFail)
 		}
@@ -164,10 +161,11 @@ func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata
 			_ = os.RemoveAll(stageDir)
 		}
 	}()
-	if _, err := storage.WriteLiveBatch(
+	written, err := storage.WriteLiveBatch(
 		filepath.Join(stageDir, "events"), filepath.Join(stageDir, ".live", "staging"),
 		metadata.BatchID, encodedMetadata, events, artifacts,
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
 	next, err := cloneLiveProjectionState(l.state)
@@ -177,11 +175,7 @@ func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata
 	if err := applyLiveBatchMetadata(&next, metadata); err != nil {
 		return err
 	}
-	batches, err := storage.ListLiveBatches(filepath.Join(stageDir, "events"))
-	if err != nil {
-		return err
-	}
-	if err := materializeLiveProjection(stageDir, next, batches); err != nil {
+	if err := materializeLiveProjection(stageDir, next, []storage.LiveBatch{written}); err != nil {
 		return err
 	}
 	if err := syncLiveImportDirectory(stageDir); err != nil {
@@ -196,14 +190,19 @@ func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata
 		return fmt.Errorf("sync initial live case publication: %w", err)
 	}
 	l.state = next
+	l.reportBytes = liveDiagnosticsReportSize(l.cfg.CaseDir)
 	return nil
 }
 
+// publishNextBatch reads only the batch it publishes. The earlier batches are
+// immutable and were verified when the case was opened or rebuilt; listing
+// and hashing them again would make every Apply slower as the case grows.
 func (l *LiveCase) publishNextBatch(metadata liveBatchMetadata, encodedMetadata []byte, events []timeline.Event, artifacts map[string][]byte) error {
-	if _, err := storage.WriteLiveBatch(
+	written, err := storage.WriteLiveBatch(
 		filepath.Join(l.cfg.CaseDir, "events"), filepath.Join(l.cfg.CaseDir, ".live", "staging"),
 		metadata.BatchID, encodedMetadata, events, artifacts,
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
 	next, err := cloneLiveProjectionState(l.state)
@@ -213,11 +212,10 @@ func (l *LiveCase) publishNextBatch(metadata liveBatchMetadata, encodedMetadata 
 	if err := applyLiveBatchMetadata(&next, metadata); err != nil {
 		return err
 	}
-	batches, err := storage.ListLiveBatches(filepath.Join(l.cfg.CaseDir, "events"))
-	if err != nil {
-		return err
+	if err := l.appendLiveDiagnostics(written); err != nil {
+		return fmt.Errorf("%w: commit live projection state", ErrLiveProjectionFail)
 	}
-	if err := materializeLiveProjection(l.cfg.CaseDir, next, batches); err != nil {
+	if err := writeLiveProjectionState(l.cfg.CaseDir, next); err != nil {
 		return fmt.Errorf("%w: commit live projection state", ErrLiveProjectionFail)
 	}
 	l.state = next
