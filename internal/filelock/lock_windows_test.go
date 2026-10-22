@@ -1,6 +1,6 @@
 //go:build windows
 
-package ingest
+package filelock
 
 import (
 	"errors"
@@ -8,13 +8,13 @@ import (
 	"testing"
 )
 
-func TestWindowsSessionLockIsKernelOwnedAndReacquirable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), sessionLockFileName)
-	first, err := acquireSessionLock(path)
+func TestWindowsLockIsKernelOwnedAndReacquirable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	first, err := Acquire(path)
 	if err != nil {
 		t.Fatalf("first lock: %v", err)
 	}
-	if second, err := acquireSessionLock(path); !errors.Is(err, ErrSessionLocked) {
+	if second, err := Acquire(path); !errors.Is(err, ErrLocked) {
 		if second != nil {
 			_ = second.Close()
 		}
@@ -26,7 +26,7 @@ func TestWindowsSessionLockIsKernelOwnedAndReacquirable(t *testing.T) {
 	}
 	// The owner metadata file intentionally remains. Reacquisition succeeds
 	// because ownership is the kernel lock, not O_EXCL file existence.
-	reopened, err := acquireSessionLock(path)
+	reopened, err := Acquire(path)
 	if err != nil {
 		t.Fatalf("reacquire after close: %v", err)
 	}

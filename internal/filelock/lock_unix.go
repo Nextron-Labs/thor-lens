@@ -1,6 +1,6 @@
 //go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
 
-package ingest
+package filelock
 
 import (
 	"errors"
@@ -10,11 +10,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type sessionLock struct {
+// Lock is a held lock. The kernel releases it when the file is closed or the
+// process dies.
+type Lock struct {
 	file *os.File
 }
 
-func acquireSessionLock(path string) (*sessionLock, error) {
+// Acquire takes the lock on the file at path without waiting. It creates the
+// file if needed and returns ErrLocked if another owner holds the lock.
+func Acquire(path string) (*Lock, error) {
 	file, err := openLockNoFollow(path, 0o600)
 	if err != nil {
 		return nil, err
@@ -26,7 +30,7 @@ func acquireSessionLock(path string) (*sessionLock, error) {
 	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = file.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
-			return nil, ErrSessionLocked
+			return nil, ErrLocked
 		}
 		return nil, err
 	}
@@ -45,10 +49,11 @@ func acquireSessionLock(path string) (*sessionLock, error) {
 		_ = file.Close()
 		return nil, err
 	}
-	return &sessionLock{file: file}, nil
+	return &Lock{file: file}, nil
 }
 
-func (l *sessionLock) Close() error {
+// Close releases the lock. It is safe to call more than once.
+func (l *Lock) Close() error {
 	if l == nil || l.file == nil {
 		return nil
 	}

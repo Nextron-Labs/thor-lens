@@ -1,6 +1,6 @@
 //go:build windows
 
-package ingest
+package filelock
 
 import (
 	"errors"
@@ -10,15 +10,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// sessionLock uses a kernel byte-range lock on Windows. The owner file is
-// retained for diagnostics, but ownership is tied to the open handle and is
-// therefore released automatically if the receiver process terminates.
-type sessionLock struct {
+// Lock uses a kernel byte-range lock on Windows. The owner file is retained for
+// diagnostics, but ownership is tied to the open handle and is therefore
+// released automatically if the owning process terminates.
+type Lock struct {
 	file       *os.File
 	overlapped windows.Overlapped
 }
 
-func acquireSessionLock(path string) (*sessionLock, error) {
+// Acquire takes the lock on the file at path without waiting. It creates the
+// file if needed and returns ErrLocked if another owner holds the lock.
+func Acquire(path string) (*Lock, error) {
 	file, err := openLockNoFollow(path, 0o600)
 	if err != nil {
 		return nil, err
@@ -27,7 +29,7 @@ func acquireSessionLock(path string) (*sessionLock, error) {
 		_ = file.Close()
 		return nil, err
 	}
-	lock := &sessionLock{file: file}
+	lock := &Lock{file: file}
 	err = windows.LockFileEx(
 		windows.Handle(file.Fd()),
 		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
@@ -36,7 +38,7 @@ func acquireSessionLock(path string) (*sessionLock, error) {
 	if err != nil {
 		_ = file.Close()
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_FAILED) {
-			return nil, ErrSessionLocked
+			return nil, ErrLocked
 		}
 		return nil, err
 	}
@@ -59,7 +61,7 @@ func acquireSessionLock(path string) (*sessionLock, error) {
 	return lock, nil
 }
 
-func (l *sessionLock) unlockAndClose() error {
+func (l *Lock) unlockAndClose() error {
 	if l == nil || l.file == nil {
 		return nil
 	}
@@ -72,6 +74,7 @@ func (l *sessionLock) unlockAndClose() error {
 	return closeErr
 }
 
-func (l *sessionLock) Close() error {
+// Close releases the lock. It is safe to call more than once.
+func (l *Lock) Close() error {
 	return l.unlockAndClose()
 }

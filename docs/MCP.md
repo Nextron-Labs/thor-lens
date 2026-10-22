@@ -217,6 +217,10 @@ Stdio mode requires an existing case and does not start the web server:
 ./thorlens serve --case ./cases/mycase --mcp-stdio
 ```
 
+Stdio mode does not take the per-case process lock that a web service holds, so a
+client can start it while another THOR Lens process has the same case open. It
+queries and annotates the case but never touches agent runs.
+
 Example client configuration:
 
 ```json

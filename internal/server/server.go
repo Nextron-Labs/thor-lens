@@ -200,6 +200,16 @@ func mcpServedOnWebPort(cfg Config) bool {
 	return enabled && port == cfg.Port
 }
 
+// separateMCPPort returns the port of the dedicated MCP listener, if the
+// configuration asks for one instead of serving MCP on the web port.
+func separateMCPPort(cfg Config) (int, bool) {
+	port, enabled := configuredMCPPort(cfg)
+	if !enabled || port == cfg.Port {
+		return 0, false
+	}
+	return port, true
+}
+
 // Run starts the HTTP server
 func Run(cfg Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -235,6 +245,16 @@ func run(ctx context.Context, cfg Config) error {
 		defer annotations.Close()
 		return mcp.RunStdio(queryEngine, annotations, cfg.CaseDir)
 	}
+
+	// Bind the ports before any case state is touched. Opening a case marks its
+	// pending and running agent runs as interrupted by a previous process, so a
+	// start that cannot serve (typically a second instance on a busy port) has to
+	// fail before it has changed anything.
+	listeners, err := listenForService(cfg)
+	if err != nil {
+		return err
+	}
+	defer listeners.close()
 
 	if strings.TrimSpace(cfg.CasesDir) == "" {
 		cfg.CasesDir = "cases"
@@ -284,7 +304,7 @@ func run(ctx context.Context, cfg Config) error {
 
 	// The browser/API listener deliberately remains loopback-only even when the
 	// independent Syslog receiver is exposed on an allowed network interface.
-	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
+	addr := listeners.web.Addr().String()
 	log.Info().Str("addr", addr).Msg("Server listening")
 
 	httpServer := &http.Server{
@@ -295,16 +315,71 @@ func run(ctx context.Context, cfg Config) error {
 		MaxHeaderBytes:    1 << 20,
 	}
 
-	mcpHTTPServer := newSeparateMCPHTTPServer(cfg, host)
-	if mcpHTTPServer != nil {
+	var mcpServer *boundHTTPServer
+	if mcpHTTPServer := newSeparateMCPHTTPServer(cfg, host); mcpHTTPServer != nil {
 		log.Info().Str("addr", mcpHTTPServer.Addr).Msg("MCP server listening")
+		mcpServer = &boundHTTPServer{server: mcpHTTPServer, listener: listeners.mcp}
 	}
-	return superviseServers(ctx, httpServer, host.ingestion, host, mcpHTTPServer)
+	return superviseServers(ctx, boundHTTPServer{server: httpServer, listener: listeners.web}, host.ingestion, host, mcpServer)
+}
+
+// serviceListeners are the loopback sockets Run binds up front.
+type serviceListeners struct {
+	web net.Listener
+	mcp net.Listener // nil unless MCP has a port of its own
+}
+
+// listenForService binds the browser/API listener and, when --mcp-port asks for
+// a separate port, the MCP listener.
+func listenForService(cfg Config) (*serviceListeners, error) {
+	web, err := listenLoopback("web interface", "--port", cfg.Port)
+	if err != nil {
+		return nil, err
+	}
+	listeners := &serviceListeners{web: web}
+	if mcpPort, separate := separateMCPPort(cfg); separate {
+		if listeners.mcp, err = listenLoopback("MCP", "--mcp-port", mcpPort); err != nil {
+			listeners.close()
+			return nil, err
+		}
+	}
+	return listeners, nil
+}
+
+// close releases the sockets. A server that is serving on one closes it as well,
+// and closing twice is harmless.
+func (l *serviceListeners) close() {
+	_ = l.web.Close()
+	if l.mcp != nil {
+		_ = l.mcp.Close()
+	}
+}
+
+func listenLoopback(what, flag string, port int) (net.Listener, error) {
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		if isAddrInUse(err) {
+			return nil, fmt.Errorf("%s address %s is already in use: stop the process that is using it or choose another port with %s", what, addr, flag)
+		}
+		return nil, fmt.Errorf("listen for the %s on %s: %w", what, addr, err)
+	}
+	return listener, nil
+}
+
+// wsaeAddrInUse is Windows' WSAEADDRINUSE, which package syscall does not map
+// onto EADDRINUSE.
+const wsaeAddrInUse syscall.Errno = 10048
+
+// isAddrInUse reports whether err is the operating system's "address already in
+// use".
+func isAddrInUse(err error) bool {
+	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, wsaeAddrInUse)
 }
 
 func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
-	mcpPort, enabled := configuredMCPPort(cfg)
-	if !enabled || mcpPort == cfg.Port {
+	mcpPort, separate := separateMCPPort(cfg)
+	if !separate {
 		return nil
 	}
 	mux := http.NewServeMux()
@@ -323,7 +398,14 @@ type supervisedServerResult struct {
 	err  error
 }
 
-func superviseServers(ctx context.Context, httpServer *http.Server, ingestion *ingestionService, host *caseHost, optionalMCPServer ...*http.Server) error {
+// boundHTTPServer is an HTTP server together with the listener it serves on.
+// The listener is bound before the server is built, see Run.
+type boundHTTPServer struct {
+	server   *http.Server
+	listener net.Listener
+}
+
+func superviseServers(ctx context.Context, web boundHTTPServer, ingestion *ingestionService, host *caseHost, mcp *boundHTTPServer) error {
 	serviceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if ingestion != nil {
@@ -332,19 +414,15 @@ func superviseServers(ctx context.Context, httpServer *http.Server, ingestion *i
 
 	webResults := make(chan supervisedServerResult, 1)
 	go func() {
-		webResults <- supervisedServerResult{name: "web", err: httpServer.ListenAndServe()}
+		webResults <- supervisedServerResult{name: "web", err: web.server.Serve(web.listener)}
 	}()
 
-	var mcpHTTPServer *http.Server
-	if len(optionalMCPServer) > 0 {
-		mcpHTTPServer = optionalMCPServer[0]
-	}
 	var mcpResults <-chan supervisedServerResult
-	if mcpHTTPServer != nil {
+	if mcp != nil {
 		results := make(chan supervisedServerResult, 1)
 		mcpResults = results
 		go func() {
-			results <- supervisedServerResult{name: "MCP", err: mcpHTTPServer.ListenAndServe()}
+			results <- supervisedServerResult{name: "MCP", err: mcp.server.Serve(mcp.listener)}
 		}()
 	}
 
@@ -399,10 +477,10 @@ func superviseServers(ctx context.Context, httpServer *http.Server, ingestion *i
 		}
 	}
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	shutdownErr := httpServer.Shutdown(shutdownCtx)
+	shutdownErr := web.server.Shutdown(shutdownCtx)
 	var mcpShutdownErr error
-	if mcpHTTPServer != nil {
-		mcpShutdownErr = mcpHTTPServer.Shutdown(shutdownCtx)
+	if mcp != nil {
+		mcpShutdownErr = mcp.server.Shutdown(shutdownCtx)
 	}
 	shutdownCancel()
 

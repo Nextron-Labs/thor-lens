@@ -424,7 +424,7 @@ without changing the stored name.
 
 | Action | Where | Result |
 |--------|-------|--------|
-| Open | **Open** beside a saved case | Activates the case and opens its timeline. |
+| Open | **Open** beside a saved case | Activates the case and opens its timeline. A case that another THOR Lens process has open is refused. |
 | Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The active case and current analysis state remain available. |
 | Deactivate | Case-name menu in the case header | Releases the active service case, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
 | Remove | Trash button beside a saved case | Opens a confirmation dialog and, after confirmation, permanently deletes that case folder. |
@@ -509,8 +509,16 @@ cases/<name>/
 │   └── ...
 ├── annotations.sqlite       # Analyst work, dispositions, and structured AI assessments
 ├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
+├── .thorlens.lock           # Advisory lock held while a THOR Lens service has the case open
 └── diagnostics/             # Import diagnostics when needed
 ```
+
+A case is open in one THOR Lens service at a time. The service holds an advisory lock
+on `.thorlens.lock` from activation until it deactivates the case or exits; the
+operating system releases the lock even if the process is killed, so the file is never
+stale. Do not delete it while a service is running. File systems that cannot take the
+lock are covered under
+[Troubleshooting](#case-is-already-open-by-another-thor-lens-process).
 
 ## Web UI
 
@@ -815,11 +823,37 @@ sudo apt install golang-go nodejs npm build-essential
 
 ### Port already in use
 
-Use a different port:
+`thorlens serve` binds its web port, and a separate `--mcp-port`, before it opens a
+case or starts the receiver. A busy port therefore ends the start with an error that
+names the address, for example `web interface address 127.0.0.1:8080 is already in use`,
+and nothing has been opened or changed. Stop the process that holds the port, or use a
+different one:
 
 ```bash
 ./thorlens serve --case ./cases/demo --port 9000
 ```
+
+### Case is already open by another THOR Lens process
+
+A case can be open in only one THOR Lens service at a time: opening it marks agent
+runs that are still recorded as running as interrupted by the previous service, which
+is only true if no other service has the case. `serve --case`, **Open** on the start
+page (HTTP 409), and the receiver's automatic activation therefore refuse a case that
+another `thorlens` process has open, with `case demo is already open by another THOR
+Lens process`. Nothing has been opened or changed. Deactivate the case in the other
+service, or stop that process, and open it again. Choosing another `--port` does not
+help, because the case is what is held. A crash or `kill -9` leaves nothing to clean
+up: the operating system releases the lock with the process.
+
+The lock is a safeguard, not a condition for opening a case. If the case directory is on
+a file system that cannot take it (for example a FAT or exFAT volume on Linux that rejects
+`chmod`, or a network share without a lock manager), THOR Lens logs `Could not take the
+case lock` and opens the case without the protection; a second THOR Lens process that
+opens the same case is then not detected.
+
+`--mcp-stdio` does not take the lock. It opens the case for MCP queries and annotations
+only and never reconciles agent runs, so an MCP client can use it beside a service
+that has the same case open.
 
 ### The browser still shows an older UI
 
