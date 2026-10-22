@@ -577,7 +577,8 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Category must be human or agent")
 		return
 	}
-	if err := h.annotations.AddTag(eventID, req.Tag, category); err != nil {
+	created, err := h.annotations.AddTagIfMissing(eventID, req.Tag, category)
+	if err != nil {
 		if errors.Is(err, storage.ErrReservedCaseDispositionTag) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -585,7 +586,9 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, map[string]string{"status": "ok"})
+	// created is false when the event already carried the tag: undoing this
+	// request must not remove it.
+	writeJSON(w, map[string]any{"status": "ok", "created": created})
 }
 
 func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
@@ -913,12 +916,14 @@ func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "Filter type must be entity or path")
 		return
 	}
-	id, err := h.annotations.AddExclusionFilter(req.Pattern, req.FilterType)
+	id, created, err := h.annotations.AddExclusionFilter(req.Pattern, req.FilterType)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, map[string]int64{"id": id})
+	// created is false when the pattern was already saved; id is then the
+	// existing filter's, which undoing this request must not remove.
+	writeJSON(w, map[string]any{"id": id, "created": created})
 }
 
 // HandleRemoveExclusionFilter removes an exclusion filter

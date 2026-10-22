@@ -835,6 +835,11 @@ The web UI uses these local API groups:
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
+Adding a tag or an exclusion filter that already exists changes nothing. `POST
+/api/event/{id}/tags` then answers `{"status": "ok", "created": false}`, and `POST
+/api/exclusion-filters` answers with the saved filter's `id` and `"created": false`;
+a client must not undo such an add by removing that tag or filter.
+
 Deactivating a service case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
 close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`

@@ -510,7 +510,7 @@ right mutation path for score-shadow findings.
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_exclusion_filters` | none | Saved patterns and IDs. |
-| `add_exclusion_filter` | `pattern`, `{filter_type}` | Adds an `entity` filter (default) or `path` filter. |
+| `add_exclusion_filter` | `pattern`, `{filter_type}` | Adds an `entity` filter (default) or `path` filter. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
 | `remove_exclusion_filter` | `id` | Removes a saved filter. |
 
 Exclusion filters hide matching evidence from ordinary searches. Treat them as

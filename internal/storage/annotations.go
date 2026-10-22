@@ -900,38 +900,57 @@ func (s *AnnotationsStore) GetTags(eventID string) ([]Tag, error) {
 
 // AddTag adds a tag to an event with optional category
 func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
+	_, err := s.AddTagIfMissing(eventID, tag, category)
+	return err
+}
+
+// AddTagIfMissing adds a tag like AddTag and reports whether it did. It
+// returns false when the event already carries the tag in that category.
+func (s *AnnotationsStore) AddTagIfMissing(eventID, tag, category string) (bool, error) {
 	if isReservedCaseDispositionTag(tag) {
-		return ErrReservedCaseDispositionTag
+		return false, ErrReservedCaseDispositionTag
 	}
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if category != AnnotationCategoryAgent {
-		_, err = s.db.Exec(
+		result, err := s.db.Exec(
 			`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
 			 ON CONFLICT(event_id, tag, category) DO NOTHING`,
 			eventID, tag, category,
 		)
-		return err
+		if err != nil {
+			return false, err
+		}
+		inserted, err := result.RowsAffected()
+		return inserted > 0, err
 	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
-		return err
+		return false, err
 	}
-	if _, err = tx.Exec(
+	result, err := tx.Exec(
 		`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
 		 ON CONFLICT(event_id, tag, category) DO NOTHING`,
 		eventID, tag, category,
-	); err != nil {
-		return err
+	)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return inserted > 0, nil
 }
 
 // AddTagWithProvenance adds an agent tag and records append-only run and
@@ -2496,18 +2515,25 @@ func (s *AnnotationsStore) GetExclusionFilters() ([]ExclusionFilter, error) {
 }
 
 // AddExclusionFilter adds a new exclusion filter pattern and returns its ID. A
-// pattern that is already saved is left unchanged and its existing ID returned.
-func (s *AnnotationsStore) AddExclusionFilter(pattern, filterType string) (int64, error) {
+// pattern that is already saved is left unchanged and its existing ID returned;
+// the boolean reports whether this call created the filter.
+func (s *AnnotationsStore) AddExclusionFilter(pattern, filterType string) (int64, bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(
-		"INSERT OR IGNORE INTO exclusion_filters (pattern, filter_type) VALUES (?, ?)",
+	result, err := tx.Exec(
+		`INSERT INTO exclusion_filters (pattern, filter_type) VALUES (?, ?)
+		 ON CONFLICT(pattern) DO NOTHING`,
 		pattern, filterType,
-	); err != nil {
-		return 0, err
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return 0, false, err
 	}
 	// An ignored insert reports the connection's previous insert as its row ID,
 	// so look the saved filter up by its unique pattern instead.
@@ -2515,12 +2541,12 @@ func (s *AnnotationsStore) AddExclusionFilter(pattern, filterType string) (int64
 	if err := tx.QueryRow(
 		"SELECT id FROM exclusion_filters WHERE pattern = ?", pattern,
 	).Scan(&id); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, nil
+	return id, inserted > 0, nil
 }
 
 // RemoveExclusionFilter removes an exclusion filter by ID
