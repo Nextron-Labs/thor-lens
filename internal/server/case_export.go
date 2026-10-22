@@ -374,20 +374,10 @@ func classifyCaseLane(
 	return caseLaneNeedsReview
 }
 
-func (h *APIHandler) countExistingCaseEvents(ctx context.Context, eventIDs []string) (int, error) {
-	if len(eventIDs) == 0 {
-		return 0, nil
-	}
-	result, err := h.query.GetEventsContext(ctx, storage.EventsFilter{
-		EventIDs: eventIDs,
-		Limit:    1,
-	})
-	if err != nil {
-		return 0, fmt.Errorf("count existing dismissed case events: %w", err)
-	}
-	return int(result.Total), nil
-}
-
+// countExistingCaseLaneTotals counts the candidate events of each lane that
+// still exist in the timeline: annotations can outlive their evidence, for
+// example after a scan was removed. One query looks up the candidates of all
+// lanes together and the totals are tallied here.
 func (h *APIHandler) countExistingCaseLaneTotals(
 	ctx context.Context,
 	membership *caseEventsMembership,
@@ -401,17 +391,27 @@ func (h *APIHandler) countExistingCaseLaneTotals(
 	if membership == nil {
 		return totals, nil
 	}
+	var candidateIDs []string
+	laneByEventID := make(map[string]string)
 	for _, lane := range []string{
 		caseLaneActionable,
 		caseLaneNeedsReview,
 		caseLaneAICleared,
 		caseLaneDismissed,
 	} {
-		count, err := h.countExistingCaseEvents(ctx, membership.LaneCandidateIDs[lane])
-		if err != nil {
-			return nil, fmt.Errorf("count existing %s case events: %w", lane, err)
+		for _, eventID := range membership.LaneCandidateIDs[lane] {
+			candidateIDs = append(candidateIDs, eventID)
+			laneByEventID[eventID] = lane
 		}
-		totals[lane] = count
+	}
+	existing, err := h.query.ExistingEventIDsContext(ctx, candidateIDs)
+	if err != nil {
+		return nil, fmt.Errorf("count existing case events: %w", err)
+	}
+	for _, eventID := range existing {
+		if lane, ok := laneByEventID[eventID]; ok {
+			totals[lane]++
+		}
 	}
 	return totals, nil
 }
