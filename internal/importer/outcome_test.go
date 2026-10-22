@@ -3,12 +3,12 @@ package importer
 import "testing"
 
 func TestCalculateOutcomeCounts(t *testing.T) {
-	result := &Result{
+	result := &Result{Counters: Counters{
 		InputLines:      3,
 		NormalizedLines: 2,
 		FallbackLines:   1,
 		Diagnostics:     2,
-	}
+	}}
 
 	got := CalculateOutcomeCounts(result)
 	want := OutcomeSummary{
@@ -36,12 +36,12 @@ func TestCalculateOutcomeCountsClampsInconsistentInput(t *testing.T) {
 		},
 		{
 			name: "diagnostics below fallback count",
-			result: &Result{
+			result: &Result{Counters: Counters{
 				InputLines:      2,
 				NormalizedLines: 1,
 				FallbackLines:   1,
 				Diagnostics:     0,
-			},
+			}},
 			want: OutcomeSummary{
 				ImportedNormally: 1,
 				Unparsed:         1,
@@ -49,11 +49,11 @@ func TestCalculateOutcomeCountsClampsInconsistentInput(t *testing.T) {
 		},
 		{
 			name: "accounted records exceed input",
-			result: &Result{
+			result: &Result{Counters: Counters{
 				InputLines:      1,
 				NormalizedLines: 2,
 				FallbackLines:   1,
-			},
+			}},
 			want: OutcomeSummary{
 				ImportedNormally: 2,
 				Unparsed:         1,

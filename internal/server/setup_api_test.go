@@ -24,11 +24,16 @@ const setupTestAuditTrailLine = `{"id":"file:C:\\Temp\\evil.exe","object":{"type
 
 func TestSetupImportContractsExposeAssessmentCoverage(t *testing.T) {
 	result := &importer.Result{
-		InputLines: 5, SourceRecords: 5,
-		AssessmentSourceRecords: 4, TimedAssessmentRecords: 3, DetectionBearingSourceRecords: 2,
-		FileResults: []importer.FileResult{{
-			Path: "host.jsonl", InputLines: 5, SourceRecords: 5,
+		Counters: importer.Counters{
+			InputLines: 5, SourceRecords: 5,
 			AssessmentSourceRecords: 4, TimedAssessmentRecords: 3, DetectionBearingSourceRecords: 2,
+		},
+		FileResults: []importer.FileResult{{
+			Path: "host.jsonl",
+			Counters: importer.Counters{
+				InputLines: 5, SourceRecords: 5,
+				AssessmentSourceRecords: 4, TimedAssessmentRecords: 3, DetectionBearingSourceRecords: 2,
+			},
 		}},
 	}
 	webResult := buildImportResult(result, time.Second)
