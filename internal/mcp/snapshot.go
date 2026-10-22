@@ -255,7 +255,6 @@ func (h *Handler) registerTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFun
 		result, err = toolTimeoutResult(ctx, timeout, result, err)
 		return h.withMCPResultMetadata(result, snapshot.generation), err
 	})
-	h.toolCount++
 }
 
 func (h *Handler) toolCallTimeout() time.Duration {
