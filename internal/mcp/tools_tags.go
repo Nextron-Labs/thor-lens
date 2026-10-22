@@ -280,12 +280,12 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 			continue
 		}
 		exists, err := h.query.EventExistsContext(ctx, eventID)
-		if err != nil && ctx.Err() != nil {
-			// An interrupted check is not evidence that the event is missing, and
+		if err != nil {
+			// A failed check is not evidence that the event is missing, and
 			// nothing has been written yet.
 			return toolError("Failed to verify event_id", map[string]interface{}{"event_id": eventID, "details": err.Error()}), nil
 		}
-		if err != nil || !exists {
+		if !exists {
 			notFoundIDs = append(notFoundIDs, eventID)
 			continue
 		}

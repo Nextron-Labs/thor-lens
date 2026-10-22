@@ -562,7 +562,7 @@ func (h *Handler) parsePopulationSelector(ctx context.Context, request mcp.CallT
 		}
 		event, err := h.query.GetEventDetailContext(ctx, eventID)
 		if err != nil {
-			return nil, toolError("Event not found", map[string]interface{}{"event_id": eventID})
+			return nil, eventLookupError(eventID, err)
 		}
 		fields, arrayErr := parseStrictStringArray(request, "match_fields")
 		if arrayErr != nil {

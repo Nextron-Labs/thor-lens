@@ -352,7 +352,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	// Get the source event
 	sourceEvent, err := h.query.GetEventDetailContext(ctx, eventID)
 	if err != nil {
-		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
+		return eventLookupError(eventID, err), nil
 	}
 	scanFilter, scope := relatedEventScope(sourceEvent)
 

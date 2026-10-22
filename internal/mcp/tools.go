@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -109,6 +111,16 @@ func (h *Handler) validateEventID(ctx context.Context, eventID string) *mcp.Call
 		)
 	}
 	return nil
+}
+
+// eventLookupError reports a failed event read. Only a missing row means that
+// the event does not exist; any other error (a cancelled request, a closed
+// engine, I/O) says nothing about the event and is reported as the failure.
+func eventLookupError(eventID string, err error) *mcp.CallToolResult {
+	if errors.Is(err, sql.ErrNoRows) {
+		return toolError("Event not found", map[string]interface{}{"event_id": eventID})
+	}
+	return toolError("Failed to load event", map[string]interface{}{"event_id": eventID, "details": err.Error()})
 }
 
 // EventResponse represents an event in API responses (simplified for list views)

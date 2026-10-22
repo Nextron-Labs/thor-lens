@@ -619,6 +619,12 @@ context such as `details`, `hint`, `event_id`, `invalid_ids`, or
 }
 ```
 
+Only an event that does not exist is reported as not found (`Event not
+found`, or listed under `not_found` or `not_found_ids`). A lookup that failed,
+for example because the request was interrupted or the case data could not be
+read, returns `Failed to load event` or `Failed to verify event_id` with the
+cause in `details`; it says nothing about whether the event exists.
+
 A rejected argument adds `argument` and, where they apply, `minimum`,
 `maximum`, `allowed_values`, or `unknown_arguments` with `allowed_arguments`:
 
