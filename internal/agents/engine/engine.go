@@ -487,12 +487,13 @@ func (e *Engine) parseMission(ctx context.Context) error {
 	if plan == nil {
 		return fmt.Errorf("LLM returned an empty mission plan")
 	}
-	initialTodoCount := len(plan.InitialTodos)
-	if err := validateMissionPlan(plan); err != nil {
+	dropped, err := validateMissionPlan(plan)
+	if err != nil {
 		return fmt.Errorf("LLM returned an invalid mission plan: %w", err)
 	}
-	if dropped := initialTodoCount - len(plan.InitialTodos); dropped > 0 {
-		e.debugLog("Dropped %d non-executable initial todos from LLM plan", dropped)
+	if len(dropped) > 0 {
+		e.debugLog("Dropped %d initial todos from LLM plan", len(dropped))
+		e.thinkingLog.Add(PhaseSkipping, "Initial tasks dropped from the mission plan", strings.Join(dropped, "; "))
 	}
 	e.debugLog("LLM returned plan:")
 	e.debugLog("  Strategy: %s", plan.Strategy)

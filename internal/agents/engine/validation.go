@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
@@ -25,15 +26,15 @@ var (
 	initialSearchRegexCharacter = regexp.MustCompile(`\\[dDsSwWbBAZz]|\[[^]\r\n]+\]|\.(?:\+|\*)`)
 )
 
-func validateMissionPlan(plan *llm.MissionPlan) error {
+// validateMissionPlan keeps the executable initial todos of plan, at most
+// maxInitialTodos of them, and returns why each other todo was dropped. It
+// fails only when no executable todo remains.
+func validateMissionPlan(plan *llm.MissionPlan) ([]string, error) {
 	if plan == nil {
-		return fmt.Errorf("plan is empty")
+		return nil, fmt.Errorf("plan is empty")
 	}
 	if len(plan.InitialTodos) == 0 {
-		return fmt.Errorf("at least one initial query is required")
-	}
-	if len(plan.InitialTodos) > maxInitialTodos {
-		return fmt.Errorf("initial todo count %d exceeds maximum %d", len(plan.InitialTodos), maxInitialTodos)
+		return nil, fmt.Errorf("at least one initial query is required")
 	}
 
 	validTodos := make([]llm.TodoData, 0, len(plan.InitialTodos))
@@ -61,10 +62,12 @@ func validateMissionPlan(plan *llm.MissionPlan) error {
 			continue
 		}
 		if err := validateInitialToolRequest(todo.Query); err != nil {
-			return fmt.Errorf("todo %d has an invalid initial tool request: %w", i+1, err)
+			rejections = append(rejections, fmt.Sprintf("todo %d has an invalid initial tool request: %v", i+1, err))
+			continue
 		}
 		if reason, ok := initialSearchExpressionReason(todo.Query); ok {
-			return fmt.Errorf("todo %d search_events query uses %s; search_events.query accepts exactly one literal substring, so create a separate search_events initial todo for each term (do not use |, Boolean operators, regular expressions, or wildcards)", i+1, reason)
+			rejections = append(rejections, fmt.Sprintf("todo %d search_events query uses %s; search_events.query accepts exactly one literal substring, so create a separate search_events initial todo for each term (do not use |, Boolean operators, regular expressions, or wildcards)", i+1, reason))
+			continue
 		}
 		if todo.Priority < 1 {
 			rejections = append(rejections, fmt.Sprintf("todo %d priority must be at least 1", i+1))
@@ -74,12 +77,21 @@ func validateMissionPlan(plan *llm.MissionPlan) error {
 	}
 	if len(validTodos) == 0 {
 		if len(rejections) > 0 {
-			return fmt.Errorf("no executable initial query remained: %s", strings.Join(rejections, "; "))
+			return nil, fmt.Errorf("no executable initial query remained: %s", strings.Join(rejections, "; "))
 		}
-		return fmt.Errorf("at least one initial query is required")
+		return nil, fmt.Errorf("at least one initial query is required")
+	}
+	if len(validTodos) > maxInitialTodos {
+		// Keep the most important todos (lowest priority number); equal
+		// priorities keep the model's order.
+		sort.SliceStable(validTodos, func(a, b int) bool { return validTodos[a].Priority < validTodos[b].Priority })
+		for _, todo := range validTodos[maxInitialTodos:] {
+			rejections = append(rejections, fmt.Sprintf("todo %q (priority %d) is beyond the maximum of %d initial todos", todo.Description, todo.Priority, maxInitialTodos))
+		}
+		validTodos = validTodos[:maxInitialTodos]
 	}
 	plan.InitialTodos = validTodos
-	return nil
+	return rejections, nil
 }
 
 func validateInitialToolRequest(query string) error {

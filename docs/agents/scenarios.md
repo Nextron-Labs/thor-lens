@@ -166,7 +166,9 @@ the run at the limit, so the limit never separates a tag from its comment.
 A follow-up request with an invalid argument, such as an empty search query, is
 rejected with a trace entry when it is proposed instead of being queued and
 retried. An event ID is always read as text, so an all-digit ID is never
-replaced by the analyzed event.
+replaced by the analyzed event. From the mission plan, the engine keeps at most
+three executable initial tasks, lowest priority number first, and drops the
+others with a trace entry; the run fails only when no executable task remains.
 
 ## Score-shadow scenarios
 
