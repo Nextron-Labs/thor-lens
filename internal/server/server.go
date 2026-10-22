@@ -468,8 +468,10 @@ func superviseServers(ctx context.Context, web boundHTTPServer, ingestion *inges
 	// http.Server.Shutdown waits for them rather than cancelling them. Begin the
 	// runtime close phase first, without changing which case is activated; the
 	// deferred host.Close still owns deactivation and resource disposal.
+	// Browser uploads still being received are cut off for the same reason.
 	if host != nil {
 		host.cancelActiveCaseRequests()
+		host.beginShutdown()
 	}
 	if ingestion != nil {
 		if err := ingestion.Close(); err != nil && !errors.Is(err, ingest.ErrClosed) {

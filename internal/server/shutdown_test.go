@@ -141,6 +141,61 @@ func TestShutdownTimeoutIsNotAnError(t *testing.T) {
 	}
 }
 
+// TestStoppingServiceStartsNoImport sends a complete upload after the stop
+// began. It is refused and nothing of it is kept.
+func TestStoppingServiceStartsNoImport(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	host.beginShutdown()
+
+	response := serveSetupRequest(handler, newMultipartImportRequest(t, "late", "audit.jsonl", setupTestAuditTrailLine+"\n", true))
+
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), uploadDiscardedOnShutdown) {
+		t.Fatalf("upload during the stop: status = %d, body = %s; want 503 %q", response.Code, response.Body.String(), uploadDiscardedOnShutdown)
+	}
+	if running := host.runningImports(); len(running) != 0 {
+		t.Fatalf("an import was started during the stop: %d running", len(running))
+	}
+	entries, err := os.ReadDir(filepath.Join(host.casesDir, uploadStagingDir))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("upload staging kept after the refused import: %v", entries)
+	}
+}
+
+// TestWaitForImportsRemovesUploadOfInterruptedImport stops the service while
+// an import that cannot be cancelled is still running. The stop does not wait
+// for it beyond the grace period and removes the upload it was reading.
+func TestWaitForImportsRemovesUploadOfInterruptedImport(t *testing.T) {
+	host, _ := newSetupTestHost(t)
+	uploadDir := filepath.Join(host.casesDir, uploadStagingDir, "upload-1")
+	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploadDir, "audit.jsonl"), []byte(setupTestAuditTrailLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host.jobsMu.Lock()
+	host.jobs["slow"] = &importJobState{
+		job:       importJobDTO{ID: "slow", Status: "importing", Phase: "processing", CaseName: "slow"},
+		uploadDir: uploadDir,
+	}
+	host.importWorkers.Add(1)
+	host.jobsMu.Unlock()
+	t.Cleanup(host.importWorkers.Done)
+
+	started := time.Now()
+	host.waitForImports(50 * time.Millisecond)
+
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("waitForImports() waited %s for an import that does not finish", elapsed)
+	}
+	if _, err := os.Stat(uploadDir); !os.IsNotExist(err) {
+		t.Fatalf("upload of the interrupted import was kept: stat error = %v", err)
+	}
+}
+
 // waitForServiceToAccept waits until the service answers on baseURL.
 func waitForServiceToAccept(t *testing.T, baseURL string, runDone <-chan error) {
 	t.Helper()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -738,6 +739,11 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request must be multipart form data")
 		return
 	}
+	// A stop must not wait for an upload to arrive. Reading the body fails
+	// once the service begins to stop, and the deferred cleanup below removes
+	// what was staged.
+	stopInterrupting := h.interruptReadsOnShutdown(w)
+	defer stopInterrupting()
 
 	var uploadDir string
 	keepUpload := false
@@ -759,7 +765,7 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if nextErr != nil {
-			writeError(w, http.StatusBadRequest, "could not read multipart upload")
+			h.writeUploadReadError(w, "could not read multipart upload")
 			return
 		}
 
@@ -817,7 +823,7 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 			closeErr := output.Close()
 			_ = part.Close()
 			if copyErr != nil || closeErr != nil {
-				writeError(w, http.StatusBadRequest, "upload was interrupted before the file was complete")
+				h.writeUploadReadError(w, "upload was interrupted before the file was complete")
 				return
 			}
 			if sourceBytes == 0 {
@@ -915,15 +921,61 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 		startedAt:   time.Now(),
 	}
 	h.jobsMu.Lock()
+	if h.shutdownContext().Err() != nil {
+		h.jobsMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, uploadDiscardedOnShutdown)
+		return
+	}
 	h.jobs[jobID] = job
 	h.activeImportID = jobID
+	h.importWorkers.Add(1)
 	h.jobsMu.Unlock()
 	keepUpload = true
 
-	go h.runImport(job)
+	go func() {
+		defer h.importWorkers.Done()
+		h.runImport(job)
+	}()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(job.snapshot())
+}
+
+// uploadDiscardedOnShutdown answers an upload that a stopping service cut off.
+const uploadDiscardedOnShutdown = "THOR Lens is stopping; the upload was discarded"
+
+// interruptReadsOnShutdown makes reads of the request body fail once the
+// service begins to stop, including a read that is waiting for the client. The
+// returned function ends this and must be called before the handler returns,
+// as the connection may serve another request afterwards.
+func (h *caseHost) interruptReadsOnShutdown(w http.ResponseWriter) func() {
+	controller := http.NewResponseController(w)
+	var mu sync.Mutex
+	handlerReturned := false
+	stop := context.AfterFunc(h.shutdownContext(), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !handlerReturned {
+			// A ResponseWriter without deadlines (httptest's) reads to the end.
+			_ = controller.SetReadDeadline(time.Now())
+		}
+	})
+	return func() {
+		stop()
+		mu.Lock()
+		handlerReturned = true
+		mu.Unlock()
+	}
+}
+
+// writeUploadReadError answers an upload whose body could not be read. When
+// the service is stopping, the stop is the reason.
+func (h *caseHost) writeUploadReadError(w http.ResponseWriter, message string) {
+	if h.shutdownContext().Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, uploadDiscardedOnShutdown)
+		return
+	}
+	writeError(w, http.StatusBadRequest, message)
 }
 
 func validateUploadedSourceName(uploadedName string) (string, string, error) {
@@ -962,19 +1014,25 @@ func newImportJobID() (string, error) {
 }
 
 func (h *caseHost) hasActiveImport() bool {
+	return len(h.runningImports()) > 0
+}
+
+// runningImports returns the import jobs that have not finished.
+func (h *caseHost) runningImports() []*importJobState {
 	h.jobsMu.RLock()
 	jobs := make([]*importJobState, 0, len(h.jobs))
 	for _, job := range h.jobs {
 		jobs = append(jobs, job)
 	}
 	h.jobsMu.RUnlock()
+	running := jobs[:0]
 	for _, job := range jobs {
 		snapshot := job.snapshot()
 		if snapshot.Status == "queued" || snapshot.Status == "importing" || snapshot.Status == "activating" {
-			return true
+			running = append(running, job)
 		}
 	}
-	return false
+	return running
 }
 
 func (h *caseHost) runImport(job *importJobState) {
