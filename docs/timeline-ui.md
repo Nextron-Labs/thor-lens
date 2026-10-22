@@ -190,7 +190,9 @@ instead of a blank page.
 
 Analyst tags and bookmarks can be changed from the inspector. AI annotations
 are visually distinct and keep their scenario/run provenance. Common annotation
-and exclusion actions expose a short-lived Undo control.
+and exclusion actions expose a short-lived Undo control. Adding a tag or an
+exclusion that already exists changes nothing and offers no Undo, so Undo never
+removes the tag or exclusion that was there before.
 
 ## Case review
 

@@ -1015,14 +1015,16 @@ export function useAppState() {
     }
   }, []);
 
-  const addTagToEvent = useCallback(async (eventId: string, tag: string) => {
+  // Resolves to whether the tag was added; false when the event already had it.
+  const addTagToEvent = useCallback(async (eventId: string, tag: string): Promise<boolean> => {
     const normalizedTag = tag.trim();
-    if (!normalizedTag) return;
-    await api.addTag(eventId, normalizedTag);
+    if (!normalizedTag) return false;
+    const created = await api.addTag(eventId, normalizedTag);
     if (selectedEventRef.current?.event_id === eventId) {
       await loadEventDetail(eventId);
     }
     await refreshTags();
+    return created;
   }, [loadEventDetail, refreshTags]);
 
   const removeTagFromEvent = useCallback(async (eventId: string, tag: string) => {
@@ -1074,17 +1076,19 @@ export function useAppState() {
   }, [selectedEvent, loadEventDetail]);
 
   // Exclusion filter operations
+  // Resolves to the filter this call created, or undefined when the pattern was
+  // already saved: that filter is not this call's to undo.
   const addExclusionFilter = useCallback(async (
     pattern: string,
     filterType: 'entity' | 'path' = 'entity',
   ): Promise<ExclusionFilter | undefined> => {
     const normalizedPattern = pattern.trim();
     if (!normalizedPattern) return;
-    const created = await api.addExclusionFilter(normalizedPattern, filterType);
+    const added = await api.addExclusionFilter(normalizedPattern, filterType);
     const updatedFilters = await api.getExclusionFilters();
     setExclusionFilters(updatedFilters || []);
     // The exclusion key refreshes events, histogram data, and facet counts together.
-    return updatedFilters.find((filter) => filter.id === created.id);
+    return added.created ? updatedFilters.find((filter) => filter.id === added.id) : undefined;
   }, []);
 
   const removeExclusionFilter = useCallback(async (id: number): Promise<ExclusionFilter | undefined> => {
