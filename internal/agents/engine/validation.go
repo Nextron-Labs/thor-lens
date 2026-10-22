@@ -267,6 +267,22 @@ func normalizeAction(action llm.Action, analyzedEventID string) (llm.Action, err
 	return action, nil
 }
 
+// splitInvalidActions keeps the actions that normalizeAction accepts for the
+// analyzed event and returns why each other action was rejected. The kept
+// actions are unchanged; executeAction normalizes them again.
+func splitInvalidActions(actions []llm.Action, analyzedEventID string) ([]llm.Action, []string) {
+	valid := make([]llm.Action, 0, len(actions))
+	var rejections []string
+	for _, action := range actions {
+		if _, err := normalizeAction(action, analyzedEventID); err != nil {
+			rejections = append(rejections, err.Error())
+			continue
+		}
+		valid = append(valid, action)
+	}
+	return valid, rejections
+}
+
 func filterDuplicateAnnotationActions(actions []llm.Action, event *mcpclient.Event) ([]llm.Action, int) {
 	if event == nil || len(actions) == 0 {
 		return actions, 0

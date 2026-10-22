@@ -1699,6 +1699,19 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	if err != nil {
 		return fmt.Errorf("persist AI assessment: %w", err)
 	}
+	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
+	if !isScoreShadowChild {
+		// Validate the whole plan before anything is written: an invalid action
+		// is dropped, so it can neither fail the todo after earlier actions were
+		// applied nor make a retry ask the model again. Score-shadow children
+		// keep their atomic gate, which rejects the whole bundle instead.
+		var invalid []string
+		actionPlan.Actions, invalid = splitInvalidActions(actionPlan.Actions, eventID)
+		if len(invalid) > 0 {
+			e.thinkingLog.AddWithContext(PhaseSkipping, "Invalid annotation actions dropped",
+				strings.Join(invalid, "; "), eventID, todo.ID)
+		}
+	}
 	var duplicateActions int
 	actionPlan.Actions, duplicateActions = filterDuplicateAnnotationActions(actionPlan.Actions, freshEvent)
 	if duplicateActions > 0 {
@@ -1710,7 +1723,6 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			todo.ID,
 		)
 	}
-	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
 	// A same-run retry may need to finish mutations after an earlier transient
 	// failure. The comment and atomic-bundle stores are idempotent for that run,
 	// so retrying is safe even when an identical assessment writes no new row.
@@ -1834,6 +1846,13 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			return fmt.Errorf("apply atomic score-shadow annotations: %w", err)
 		}
 	} else {
+		// Check the budget for the whole plan, so the action limit cannot stop
+		// it between a tag and its comment.
+		if !e.dryRun {
+			if err := e.ensureActionBundleBudget(len(actionPlan.Actions)); err != nil {
+				return err
+			}
+		}
 		for _, action := range actionPlan.Actions {
 			if err := e.executeAction(ctx, action, eventID); err != nil {
 				if errors.Is(err, ErrLimitReached) {

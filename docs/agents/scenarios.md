@@ -158,6 +158,12 @@ preserves useful completed work while making the limiting or failure condition
 visible. Dry runs perform retrieval and model analysis but do not mutate case
 annotations.
 
+The engine checks model proposals before it acts on them. An invalid annotation
+action, such as an over-long comment or a tag with unsupported characters, is
+dropped with a trace entry, and the rest of the plan is applied. A plan that
+does not fit the remaining `max_total_actions` budget writes nothing and ends
+the run at the limit, so the limit never separates a tag from its comment.
+
 ## Score-shadow scenarios
 
 The optional `score_shadow` section adds a deterministic candidate-harvest phase
