@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -264,7 +265,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 
 	if toolResult.IsError {
 		if len(toolResult.Content) > 0 {
-			return nil, fmt.Errorf("tool error: %s", toolResult.Content[0].Text)
+			return nil, &toolResultError{text: toolResult.Content[0].Text}
 		}
 		return nil, fmt.Errorf("tool error: unknown")
 	}
@@ -287,6 +288,16 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 
 	// Return raw result if we can't parse it
 	return rpcResp.Result, nil
+}
+
+// toolResultError is a tool result that the server marked as an error. Its
+// text is the tool's error payload, a JSON object for THOR Lens tools.
+type toolResultError struct {
+	text string
+}
+
+func (e *toolResultError) Error() string {
+	return "tool error: " + e.text
 }
 
 // snippet shortens body to at most limit bytes, cut at a character boundary,
@@ -649,7 +660,15 @@ func (c *Client) AddTag(ctx context.Context, eventID, tag, category string) erro
 	return err
 }
 
-// AddComment adds a comment to an event
+// ErrAnnotationNotApplied reports that the server added no comment for an
+// add_comment or apply_agent_annotation_bundle call with run provenance: the
+// run had already applied the same call, or had already commented on the
+// event with something else. Nothing of the call was written; it is not a
+// failure, but the caller must not count it as an annotation.
+var ErrAnnotationNotApplied = errors.New("annotation not applied")
+
+// AddComment adds a comment to an event. It returns an error wrapping
+// ErrAnnotationNotApplied when the server added no comment.
 func (c *Client) AddComment(ctx context.Context, eventID, comment string) error {
 	args := map[string]interface{}{
 		"event_id": eventID,
@@ -657,8 +676,36 @@ func (c *Client) AddComment(ctx context.Context, eventID, comment string) error 
 	}
 	c.applyAnnotationProvenance(args)
 
-	_, err := c.CallTool(ctx, "add_comment", args)
-	return err
+	return annotationReplyError(c.CallTool(ctx, "add_comment", args))
+}
+
+// annotationReplyError maps the reply of add_comment or
+// apply_agent_annotation_bundle to ErrAnnotationNotApplied when the server
+// added no comment: a reply with comment_added false, or a tool error with
+// status "conflict". A reply without comment_added, from a server that
+// predates it, means the comment was added.
+func annotationReplyError(result json.RawMessage, err error) error {
+	var toolErr *toolResultError
+	if errors.As(err, &toolErr) {
+		var reply struct {
+			Error  string `json:"error"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal([]byte(toolErr.text), &reply) == nil && reply.Status == "conflict" {
+			return fmt.Errorf("%w: %s", ErrAnnotationNotApplied, reply.Error)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	var reply struct {
+		CommentAdded *bool  `json:"comment_added"`
+		Message      string `json:"message"`
+	}
+	if json.Unmarshal(result, &reply) == nil && reply.CommentAdded != nil && !*reply.CommentAdded {
+		return fmt.Errorf("%w: %s", ErrAnnotationNotApplied, reply.Message)
+	}
+	return nil
 }
 
 // SetBookmark sets the agent bookmark on an event, or removes it when
@@ -680,6 +727,8 @@ func (c *Client) SetBookmark(ctx context.Context, eventID string, bookmarked boo
 // ApplyAgentAnnotationBundle atomically applies at least one tag, one comment,
 // and an optional bookmark using explicit score-shadow provenance. Unlike the
 // legacy annotation methods, this call never depends on mutable client state.
+// It returns an error wrapping ErrAnnotationNotApplied when the server
+// applied nothing of the bundle.
 func (c *Client) ApplyAgentAnnotationBundle(
 	ctx context.Context,
 	eventID string,
@@ -700,8 +749,7 @@ func (c *Client) ApplyAgentAnnotationBundle(
 	}
 	applyAnnotationProvenanceArgs(args, provenance)
 
-	_, err := c.CallTool(ctx, "apply_agent_annotation_bundle", args)
-	return err
+	return annotationReplyError(c.CallTool(ctx, "apply_agent_annotation_bundle", args))
 }
 
 // GetCaseInfo gets information about the current case

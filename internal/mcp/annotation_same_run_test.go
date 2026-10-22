@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -160,8 +161,8 @@ func TestBuiltInMCPClientReportsCommentsTheServerDidNotAdd(t *testing.T) {
 		t.Fatalf("AddComment(first) error = %v", err)
 	}
 	for _, comment := range []string{"First note.", "A second, different note."} {
-		if err := client.AddComment(ctx, f.seedA, comment); err == nil {
-			t.Errorf("AddComment(%q) again from the same run = nil, want an error saying nothing was added", comment)
+		if err := client.AddComment(ctx, f.seedA, comment); !errors.Is(err, mcpclient.ErrAnnotationNotApplied) {
+			t.Errorf("AddComment(%q) again from the same run error = %v, want ErrAnnotationNotApplied", comment, err)
 		}
 	}
 
@@ -176,10 +177,14 @@ func TestBuiltInMCPClientReportsCommentsTheServerDidNotAdd(t *testing.T) {
 	if err := apply(f.seedA, "Reached from seed A."); err != nil {
 		t.Fatalf("ApplyAgentAnnotationBundle(first) error = %v", err)
 	}
-	if err := apply(f.seedA, "Reached from seed A."); err == nil {
-		t.Error("ApplyAgentAnnotationBundle(identical retry) = nil, want an error saying nothing was added")
+	if err := apply(f.seedA, "Reached from seed A."); !errors.Is(err, mcpclient.ErrAnnotationNotApplied) {
+		t.Errorf("ApplyAgentAnnotationBundle(identical retry) error = %v, want ErrAnnotationNotApplied", err)
 	}
-	if err := apply(f.seedB, "Reached from seed B."); err == nil {
-		t.Error("ApplyAgentAnnotationBundle(second seed) = nil, want an error saying nothing was added")
+	if err := apply(f.seedB, "Reached from seed B."); !errors.Is(err, mcpclient.ErrAnnotationNotApplied) {
+		t.Errorf("ApplyAgentAnnotationBundle(second seed) error = %v, want ErrAnnotationNotApplied", err)
+	}
+	// A rejected bundle is still an ordinary failure.
+	if err := apply(f.child, "Seed equals the child."); err == nil || errors.Is(err, mcpclient.ErrAnnotationNotApplied) {
+		t.Errorf("ApplyAgentAnnotationBundle(invalid lineage) error = %v, want a failure other than ErrAnnotationNotApplied", err)
 	}
 }

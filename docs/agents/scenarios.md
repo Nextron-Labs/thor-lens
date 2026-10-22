@@ -119,8 +119,11 @@ decision key is the verdict plus confidence class (`< 0.7` means review;
 corroboration and does not publish another reworded comment. A verdict change or
 a crossing of the `0.7` boundary is material and may publish at most one new
 supporting comment. Exact duplicate annotations are filtered as an additional
-safeguard. The Case view groups corroborating assessments while retaining their
-individual run sources.
+safeguard. Within one run, an event receives at most one agent comment: when a
+retried event is analyzed again after a failure, the reworded comment or
+score-shadow bundle is neither added nor counted in the run statistics. The
+Case view groups corroborating assessments while retaining their individual
+run sources.
 
 The mutation gate is stricter than assessment persistence. Only a malicious or
 suspicious result with confidence `>= 0.7` and medium, high, or critical

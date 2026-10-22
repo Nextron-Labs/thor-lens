@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -186,7 +187,15 @@ func (e *Engine) applyScoreShadowAnnotationBundle(
 	if !ok {
 		return fmt.Errorf("atomic score-shadow annotation bundle is unavailable")
 	}
-	if err := client.ApplyAgentAnnotationBundle(ctx, eventID, bundle.tags, bundle.comment, bundle.bookmark, "", bundle.provenance); err != nil {
+	err := client.ApplyAgentAnnotationBundle(ctx, eventID, bundle.tags, bundle.comment, bundle.bookmark, "", bundle.provenance)
+	if errors.Is(err, mcpclient.ErrAnnotationNotApplied) {
+		// An earlier attempt of this run already annotated the child. Its
+		// bundle stands; this one is neither applied nor a failure.
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow annotations not added", err.Error(), eventID, "")
+		e.state.IncrementStat("mcp_calls")
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	for range len(bundle.tags) {
