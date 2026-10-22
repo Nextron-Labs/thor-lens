@@ -19,13 +19,13 @@ func (h *Handler) registerExclusionTools() {
 	h.addAnnotationTool(mcp.NewTool("add_exclusion_filter",
 		mcp.WithDescription("Add an exclusion filter pattern. Events matching this pattern will be hidden from search results."),
 		mcp.WithString("pattern", mcp.Required(), mcp.Description("The pattern to exclude (e.g., '*.tmp', 'System32')")),
-		mcp.WithString("filter_type", mcp.Description("Filter type: 'entity' (default) or 'path'")),
+		mcp.WithString("filter_type", mcp.Description("Filter type: 'entity' (default) or 'path'"), mcp.Enum("entity", "path")),
 	), h.handleAddExclusionFilter)
 
 	// remove_exclusion_filter - Remove an exclusion filter
 	h.addAnnotationTool(mcp.NewTool("remove_exclusion_filter",
 		mcp.WithDescription("Remove an exclusion filter by ID."),
-		mcp.WithNumber("id", mcp.Required(), mcp.Description("The exclusion filter ID to remove")),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("The exclusion filter ID to remove"), integerArgument(), mcp.Min(1)),
 	), h.handleRemoveExclusionFilter)
 }
 

@@ -24,28 +24,28 @@ func (h *Handler) registerSelectionTools() {
 	// get_selection_events - Get event IDs in a selection
 	h.addAnnotationTool(mcp.NewTool("get_selection_events",
 		mcp.WithDescription("Get all event IDs in a named selection."),
-		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID")),
+		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID"), integerArgument(), mcp.Min(1)),
 	), h.handleGetSelectionEvents)
 
 	// add_to_selection - Add an event to a selection
 	h.addTool(mcp.NewTool("add_to_selection",
 		mcp.WithDescription("Add an event to a selection."),
-		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID")),
+		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID"), integerArgument(), mcp.Min(1)),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to add")),
 	), h.handleAddToSelection)
 
 	// remove_from_selection - Remove an event from a selection
 	h.addAnnotationTool(mcp.NewTool("remove_from_selection",
 		mcp.WithDescription("Remove an event from a selection."),
-		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID")),
+		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID"), integerArgument(), mcp.Min(1)),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to remove")),
 	), h.handleRemoveFromSelection)
 
 	// bulk_add_to_selection - Add multiple events to a selection
 	h.addTool(mcp.NewTool("bulk_add_to_selection",
 		mcp.WithDescription("Add multiple events to a selection. Max 100 events per request."),
-		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID")),
-		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to add")),
+		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID"), integerArgument(), mcp.Min(1)),
+		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to add"), mcp.WithStringItems()),
 	), h.handleBulkAddToSelection)
 }
 

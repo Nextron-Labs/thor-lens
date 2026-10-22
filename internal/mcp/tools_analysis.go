@@ -25,24 +25,24 @@ func (h *Handler) registerAnalysisTools() {
 	h.addTool(mcp.NewTool("get_top_entities",
 		mcp.WithDescription("Get the most frequent non-empty entities by timeline-row count, with population_context warning about incomplete scans."),
 		mcp.WithString("object_type", mcp.Description("Optional object type filter (e.g., file, process, registry value)")),
-		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 25, max 200)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 25, max 200)"), integerArgument(), mcp.Min(1), mcp.Max(maxTopEntitiesLimit)),
 	), h.handleGetTopEntities)
 
 	// find_related_events - Find events related to a given event
 	h.addTool(mcp.NewTool("find_related_events",
 		mcp.WithDescription("Find events related to a given event by direct references, same-source-scan object/entity matches, and same-source-scan temporal proximity. Explicit forensic references may cross scan boundaries. Reference correlation also works for untimed evidence."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to find related events for")),
-		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60)")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
+		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 	), h.handleFindRelatedEvents)
 
 	// get_log_line_neighborhood - Correlate lines from one source file
 	h.addTool(mcp.NewTool("get_log_line_neighborhood",
 		mcp.WithDescription("Get nearby timed and untimed log-line events from the same origin file, ordered by absolute object.line_index distance. Use this to reconstruct source-file context independently of timestamp availability."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("Timed or untimed log-line event ID to use as the pivot")),
-		mcp.WithNumber("radius", mcp.Description("Maximum line-index distance on either side of the pivot (default 20, max 10000)")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)")),
+		mcp.WithNumber("radius", mcp.Description("Maximum line-index distance on either side of the pivot (default 20, max 10000)"), integerArgument(), mcp.Min(0), mcp.Max(maxLogLineRadius)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 		mcp.WithBoolean("include_pivot", mcp.Description("Include the pivot event in the returned events (default false)")),
 	), h.handleGetLogLineNeighborhood)
 
@@ -58,8 +58,8 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
-		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 	), h.handleGetFileActivity)
 
 	h.addTool(mcp.NewTool("get_process_activity",
@@ -67,8 +67,8 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
-		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 	), h.handleGetProcessActivity)
 
 	h.addTool(mcp.NewTool("get_registry_activity",
@@ -76,14 +76,15 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
-		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 	), h.handleGetRegistryActivity)
 }
 
 const (
 	defaultLogLineRadius = 20
 	maxLogLineRadius     = 10000
+	maxTopEntitiesLimit  = 200 // GetTopEntitiesContext clamps to the same value
 )
 
 type logLineNeighborhoodEventResponse struct {

@@ -203,7 +203,7 @@ func (h *Handler) registerAggregationTools() {
 	// get_time_buckets - Time-bucketed event counts
 	h.addTool(mcp.NewTool("get_time_buckets",
 		mcp.WithDescription("Get timeline-row counts bucketed by time, with population_context warning about incomplete scans."),
-		mcp.WithString("bucket", mcp.Description("Bucket size: minute, hour, day, week, month (default: hour)")),
+		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithString("object_type", mcp.Description("Filter by object type")),
@@ -212,7 +212,7 @@ func (h *Handler) registerAggregationTools() {
 	// get_buckets_by_type - Time buckets with per-type breakdown
 	h.addTool(mcp.NewTool("get_buckets_by_type",
 		mcp.WithDescription("Get time-bucketed timeline-row counts grouped by object type, with population_context warning about incomplete scans."),
-		mcp.WithString("bucket", mcp.Description("Bucket size: minute, hour, day, week, month (default: hour)")),
+		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 	), h.handleGetBucketsByType)
@@ -220,7 +220,7 @@ func (h *Handler) registerAggregationTools() {
 	// get_buckets_by_score - Time buckets with score aggregations
 	h.addTool(mcp.NewTool("get_buckets_by_score",
 		mcp.WithDescription("Get time-bucketed score aggregations, with population_context warning about incomplete scans."),
-		mcp.WithString("bucket", mcp.Description("Bucket size: minute, hour, day, week, month (default: hour)")),
+		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 	), h.handleGetBucketsByScore)
@@ -231,6 +231,13 @@ func (h *Handler) registerAggregationTools() {
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 	), h.handleGetFilteredCounts)
+}
+
+// timeBucketArgument declares the bucket sizes the web API accepts as well.
+// Any other value would reach DuckDB's date_trunc, which knows more units.
+func timeBucketArgument() mcp.ToolOption {
+	return mcp.WithString("bucket", mcp.Description("Bucket size: minute, hour, day, week, month, year (default: hour)"),
+		mcp.Enum("minute", "hour", "day", "week", "month", "year"))
 }
 
 // handleGetTimeBuckets handles the get_time_buckets tool

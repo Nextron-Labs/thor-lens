@@ -174,8 +174,8 @@ func (h *Handler) registerPopulationTools() {
 	statisticsOptions := append([]mcp.ToolOption{}, selectorOptions...)
 	statisticsOptions = append(statisticsOptions,
 		mcp.WithDescription("Measure how common an exact event characteristic or explicit filter is across hosts and scans. Returns distinct source-record, scan, and host counts; a completed eligible denominator; receiving/partial observed-so-far cohorts; dominant and rare attributes; and bounded samples. Shared characteristics are not forensic relationships."),
-		mcp.WithNumber("distribution_limit", mcp.Description("Dominant and rare values per distribution (default 8, max 20)"), mcp.Min(1), mcp.Max(maxMCPPopulationDistributionLimit)),
-		mcp.WithNumber("sample_limit", mcp.Description("Representative source records (default 5, max 20)"), mcp.Min(1), mcp.Max(maxMCPPopulationSampleLimit)),
+		mcp.WithNumber("distribution_limit", mcp.Description("Dominant and rare values per distribution (default 8, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationDistributionLimit)),
+		mcp.WithNumber("sample_limit", mcp.Description("Representative source records (default 5, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationSampleLimit)),
 		mcp.WithOutputSchema[eventStatisticsResponse](),
 	)
 	statisticsOptions = append(statisticsOptions, readOnlyOptions...)
@@ -184,8 +184,8 @@ func (h *Handler) registerPopulationTools() {
 	findHostOptions := append([]mcp.ToolOption{}, selectorOptions...)
 	findHostOptions = append(findHostOptions,
 		mcp.WithDescription("Find affected hosts for an exact event characteristic or explicit filter without returning every matching event. Results are compact, paginated host summaries."),
-		mcp.WithNumber("limit", mcp.Description("Host summaries per page (default 50, max 200)"), mcp.Min(1), mcp.Max(maxFindHostsLimit)),
-		mcp.WithNumber("offset", mcp.Description("Host pagination offset (default 0)"), mcp.Min(0)),
+		mcp.WithNumber("limit", mcp.Description("Host summaries per page (default 50, max 200)"), integerArgument(), mcp.Min(1), mcp.Max(maxFindHostsLimit)),
+		mcp.WithNumber("offset", mcp.Description("Host pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 		mcp.WithOutputSchema[findHostsResponse](),
 	)
 	findHostOptions = append(findHostOptions, readOnlyOptions...)
@@ -196,7 +196,7 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithString("hostname", mcp.Required(), mcp.Description("Exact hostname (case-insensitive)")),
 		mcp.WithString("scan_id", mcp.Description("Optional scan ID; interpreted together with hostname")),
 		mcp.WithNumber("min_score", mcp.Description("Minimum score for important_findings (default 50)"), mcp.Min(0), mcp.Max(100)),
-		mcp.WithNumber("finding_limit", mcp.Description("Maximum important findings (default 20, max 50)"), mcp.Min(1), mcp.Max(maxHostFindingLimit)),
+		mcp.WithNumber("finding_limit", mcp.Description("Maximum important findings (default 20, max 50)"), integerArgument(), mcp.Min(1), mcp.Max(maxHostFindingLimit)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -211,8 +211,8 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithString("scan_id", mcp.Description("Optional exact scan ID filter; scan IDs are not globally unique")),
 		mcp.WithArray("states", mcp.Description("Optional states: receiving, complete, partial, unknown"), mcp.WithStringEnumItems([]string{"receiving", "complete", "partial", "unknown"}), mcp.UniqueItems(true)),
 		mcp.WithBoolean("population_eligible", mcp.Description("Optional exact eligibility filter; event-only unknown scans have no eligibility value")),
-		mcp.WithNumber("limit", mcp.Description("Maximum scans per page (default 100, max 500)"), mcp.Min(1), mcp.Max(MaxLimit)),
-		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), mcp.Min(0)),
+		mcp.WithNumber("limit", mcp.Description("Maximum scans per page (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),

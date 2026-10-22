@@ -26,7 +26,7 @@ func (h *Handler) registerTagTools() {
 		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add (e.g., 'suspicious', 'ioc', 'reviewed')")),
-		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'")),
+		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
 	}
 	addTagOptions = append(addTagOptions, annotationProvenanceToolOptions()...)
 	h.addTool(mcp.NewTool("add_tag", addTagOptions...), h.handleAddTag)
@@ -41,17 +41,17 @@ func (h *Handler) registerTagTools() {
 	// get_events_by_tags - Get events with specified tags
 	h.addTool(mcp.NewTool("get_events_by_tags",
 		mcp.WithDescription("Get events that have specified tags. Supports AND/OR logic for multiple tags."),
-		mcp.WithArray("tags", mcp.Required(), mcp.Description("Array of tags to search for")),
-		mcp.WithString("logic", mcp.Description("Tag matching logic: 'or' (any tag) or 'and' (all tags). Default: 'or'")),
-		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)")),
+		mcp.WithArray("tags", mcp.Required(), mcp.Description("Array of tags to search for"), mcp.WithStringItems()),
+		mcp.WithString("logic", mcp.Description("Tag matching logic: 'or' (any tag) or 'and' (all tags). Default: 'or'"), mcp.Enum("or", "and")),
+		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 	), h.handleGetEventsByTags)
 
 	// bulk_add_tag - Add a tag to multiple events
 	h.addTool(mcp.NewTool("bulk_add_tag",
 		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request."),
-		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag")),
+		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag"), mcp.WithStringItems()),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add")),
-		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'")),
+		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
 	), h.handleBulkAddTag)
 }
 
