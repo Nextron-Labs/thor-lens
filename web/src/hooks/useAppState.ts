@@ -1044,6 +1044,7 @@ export function useAppState() {
   }, [selectedEvent, removeTagFromEvent]);
 
   const clearAllTags = useCallback(async () => {
+    const hadTagFilter = filters.selectedTags.length > 0 || filters.taggedBy.length > 0;
     await api.clearAllTags();
     // The server removes human-owned tags only. Agent tags and a protected
     // case-disposition tag can remain, so reload the authoritative facet.
@@ -1056,8 +1057,14 @@ export function useAppState() {
     if (selectedEvent) {
       await loadEventDetail(selectedEvent.event_id);
     }
-    loadEvents();
-  }, [selectedEvent, loadEventDetail, loadEvents, refreshTags]);
+    // Dropping an active tag filter changes eventFilterKey, so the effect
+    // reloads the list with the new filters. This closure still holds the old
+    // ones: calling it then would abort that reload and refetch with the tag
+    // filter. Without a tag filter nothing else reloads the rows' tags.
+    if (!hadTagFilter) {
+      loadEvents();
+    }
+  }, [filters.selectedTags, filters.taggedBy, selectedEvent, loadEventDetail, loadEvents, refreshTags]);
 
   // Comment operations
   const addComment = useCallback(async (comment: string) => {
