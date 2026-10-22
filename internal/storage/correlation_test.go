@@ -458,3 +458,45 @@ func TestEventsReferencingIDsForCorrelationMatchesLegacyQuery(t *testing.T) {
 	}
 	t.Logf("%d rows matched over all rounds; all pool targets at once matched %d of %d events", matched, len(want), len(fixtures))
 }
+
+// One set of JSON extractions per requested ID made the statement, and with it
+// DuckDB's time and memory, grow with the number of IDs: on a case of one
+// million events with references, 20 IDs took seconds and 100 IDs ran out of
+// memory. However many IDs are requested, the statement must parse references
+// the same number of times and grow only by one placeholder per ID.
+func TestEventsReferencingIDsForCorrelationStatementDoesNotGrowPerID(t *testing.T) {
+	caseDir := writeCorrelationEvents(t, []correlationFixture{
+		{id: "source", references: `[{"target_id":"target-001","relation_name":"origin"}]`},
+	})
+	engine, widest := openRecordingEngine(t, caseDir)
+	statement := func(count int) string {
+		t.Helper()
+		ids := make([]string, count)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("target-%03d", i+1)
+		}
+		widest.reset()
+		events, err := engine.GetEventsReferencingIDsForCorrelationContext(context.Background(), ids, 10)
+		if err != nil {
+			t.Fatalf("GetEventsReferencingIDsForCorrelationContext(%d IDs) error = %v", count, err)
+		}
+		if got := correlationEventIDs(events); !reflect.DeepEqual(got, []string{"source"}) {
+			t.Fatalf("GetEventsReferencingIDsForCorrelationContext(%d IDs) = %q, want [source]", count, got)
+		}
+		_, query := widest.widest()
+		return query
+	}
+
+	single := statement(1)
+	singleCalls := strings.Count(single, "json_")
+	for _, count := range []int{2, 64, 256} {
+		query := statement(count)
+		if calls := strings.Count(query, "json_"); calls != singleCalls {
+			t.Errorf("the statement for %d IDs calls JSON functions %d times, for one ID %d times; want the same number", count, calls, singleCalls)
+		}
+		// ", $256" plus the larger LIMIT parameter number.
+		if growth, allowed := len(query)-len(single), 8*(count-1); growth > allowed {
+			t.Errorf("the statement for %d IDs is %d bytes longer than for one ID (at most %d expected for the placeholders)", count, growth, allowed)
+		}
+	}
+}
