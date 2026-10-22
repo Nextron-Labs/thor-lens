@@ -169,8 +169,12 @@ Examples:
 # Interpret zone-less log-line timestamps in the evidence host's timezone
 ./thorlens import --log ./audit.jsonl.gz --case investigation1 --log-timezone Europe/Berlin
 
-# Replace an existing case after a successful staged import
+# Replace an existing case after a successful staged import; the previous case
+# stays next to it as ./cases/.replaced-investigation1-<UTC time>
 ./thorlens import --log ./audit.jsonl --case investigation1 --replace
+
+# Replace it and delete the previous case, including its tags and comments
+./thorlens import --log ./audit.jsonl --case investigation1 --replace --discard-previous
 ```
 
 For `import`, `--case` is a case name, not a path. The importer creates the case
@@ -186,7 +190,8 @@ Import options:
 | `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
 | `--workers, -w` | Number of parallel workers. Default: `4`. |
-| `--replace` | Replace an existing case after the staged import succeeds. |
+| `--replace` | Replace an existing case after the staged import succeeds. The previous case directory, with its tags and comments, is kept; see [Replacing a case](#replacing-a-case). |
+| `--discard-previous` | With `--replace`, delete the previous case after the new one is published instead of keeping it. Requires `--replace`. |
 | `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |
 
 Imported cases are written below `<cases-dir>/<name>/`.
@@ -219,6 +224,50 @@ These rows use the distinct time kind `LOG_TIME_EXTRACTED`; timestamps supplied
 by THOR or structured object fields always take precedence. Explicit UTC offsets
 are honored, known UTC log formats are handled as UTC, and other zone-less
 prefixes use `--log-timezone` before being normalized to UTC.
+
+### Replacing a case
+
+`import` rejects a case name that already exists. With `--replace` it imports
+into a private staging directory and swaps the result in only after every event,
+diagnostic, and metadata write has succeeded; if the import fails, the existing
+case stays exactly as it was.
+
+The previous case is kept, not deleted. It is renamed, not copied, to the hidden
+directory `<cases-dir>/.replaced-<name>-<UTC time>`, for example
+`./cases/.replaced-investigation1-20261022T101500Z` (a number such as `-2` is
+appended if that name is taken), and the import summary prints its path. It still
+holds everything the old case had: the Parquet events, `meta.json`, and the
+SQLite stores `annotations.sqlite` (tags, comments, bookmarks, dispositions,
+exclusion filters, AI assessments) and `agent_status.sqlite` (agent runs). The
+start page lists only the new case and can neither open nor remove the hidden
+one; run `./thorlens serve --case ./cases/.replaced-investigation1-20261022T101500Z`
+to open it like any other case.
+
+Because the old directory is renamed and not copied, it keeps all the disk space
+the old case used until you delete it. Delete it with
+`rm -r ./cases/.replaced-investigation1-20261022T101500Z` when you no longer
+need the old notes. `--discard-previous` deletes the previous case right after
+the new one is published instead, for scripts and CI; its notes are then gone
+for good.
+
+To carry the old notes over, stop `thorlens serve` and, before you open the new
+case, copy the stores from the kept directory. Notes belong to event IDs, which
+stay the same when the same log files (same names and content) are imported
+under the same case name. Copy every file that starts with the store name: after
+an unclean shutdown the `-wal` file holds recent notes that the main file does
+not yet contain.
+
+```bash
+cp ./cases/.replaced-investigation1-20261022T101500Z/annotations.sqlite* \
+   ./cases/.replaced-investigation1-20261022T101500Z/agent_status.sqlite* \
+   ./cases/investigation1/
+```
+
+If you already opened the new case, it has stores of its own: delete
+`./cases/investigation1/annotations.sqlite*` and `agent_status.sqlite*` first,
+which discards anything you added since the replacement. Notes on a record that
+a newer version imports differently (a different timestamp, for example) get a
+new event ID and no longer match it.
 
 ## Starting the Web Interface
 
@@ -499,6 +548,9 @@ npm run lint
 ```
 
 ## Case Layout
+
+`import --replace` keeps the previous case with this same layout in a hidden
+sibling, `cases/.replaced-<name>-<UTC time>/`; see [Replacing a case](#replacing-a-case).
 
 ```text
 cases/<name>/
@@ -803,7 +855,7 @@ Parquet -> DuckDB -> HTTP API / MCP -> Web UI / LLM tools
 SQLite annotations, dispositions, and AI assessments ---------^
 ```
 
-Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged.
+Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged. `import --replace` keeps the previous case's annotation stores so they can be carried over; see [Replacing a case](#replacing-a-case).
 
 ## Troubleshooting
 
@@ -888,6 +940,14 @@ Increase worker count:
 ```bash
 ./thorlens import --log ./audit.jsonl --case demo --workers 8
 ```
+
+### Tags and comments are missing after `import --replace`
+
+The previous case, including its tags, comments, and bookmarks, is kept in a
+hidden `.replaced-<name>-<UTC time>` directory next to the new case, and the
+import summary prints its path. [Replacing a case](#replacing-a-case) describes
+how to copy the notes into the new case and how to delete the old directory.
+With `--discard-previous` the previous case is deleted instead.
 
 ### MCP client cannot connect
 

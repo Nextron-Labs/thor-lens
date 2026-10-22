@@ -400,7 +400,15 @@ func TestRunRejectsExistingCaseUnlessReplaceIsExplicit(t *testing.T) {
 		t.Fatalf("Run(replace) error = %v", err)
 	}
 	if _, err := os.Stat(sentinelPath); !os.IsNotExist(err) {
-		t.Fatalf("old case sentinel remains after replacement: %v", err)
+		t.Fatalf("old case sentinel remains in the replacement case: %v", err)
+	}
+	// The old case was moved aside, not deleted.
+	kept, globErr := filepath.Glob(filepath.Join(dir, ".replaced-case-*"))
+	if globErr != nil || len(kept) != 1 {
+		t.Fatalf("kept previous cases = %v, error %v; want exactly one", kept, globErr)
+	}
+	if data, readErr := os.ReadFile(filepath.Join(kept[0], "sentinel")); readErr != nil || string(data) != "old case" {
+		t.Fatalf("old case sentinel was not kept: data=%q error=%v", data, readErr)
 	}
 	if _, err := timeline.LoadCaseMeta(caseDir); err != nil {
 		t.Fatalf("load replacement metadata: %v", err)
