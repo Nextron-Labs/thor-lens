@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
@@ -33,6 +34,34 @@ func TestLargeIntegersReachTheModelExactly(t *testing.T) {
 	} {
 		if !strings.Contains(string(payload), literal) {
 			t.Fatalf("model payload lost %s: %s", literal, payload)
+		}
+	}
+}
+
+func TestTruncatedEvidenceEndsOnARuneBoundary(t *testing.T) {
+	engine := &Engine{config: &agentconfig.Config{}}
+	// 6000 bytes of three-byte runes: the 4096 and 2000 byte cuts both fall
+	// inside a rune.
+	long := strings.Repeat("日", 2000)
+	data := engine.prepareEventData(&mcpclient.Event{
+		EventID:   "event",
+		Title:     long,
+		RawObject: `{"command":"` + long + `"}`,
+		Comments:  []mcpclient.Comment{{Comment: long, Category: "human"}},
+	})
+	command, _ := data.Details["command"].(string)
+	if data.Annotations == nil || len(data.Annotations.Comments) != 1 {
+		t.Fatalf("annotations = %#v, want the comment", data.Annotations)
+	}
+	for name, value := range map[string]string{
+		"title":   data.Title,
+		"details": command,
+		"comment": data.Annotations.Comments[0].Text,
+	} {
+		kept, truncated := strings.CutSuffix(value, "[TRUNCATED]")
+		if !truncated || !utf8.ValidString(kept) || !strings.HasPrefix(long, kept) {
+			t.Errorf("%s: %d bytes before [TRUNCATED] ending in %q (valid UTF-8 %t), want a valid prefix of the original",
+				name, len(kept), kept[max(0, len(kept)-4):], utf8.ValidString(kept))
 		}
 	}
 }
