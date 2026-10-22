@@ -224,6 +224,12 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
+	// Scan removal and pre-seal cleanup change the receiver checkpoint and
+	// rebuild the projection under projectionMu. Read the checkpoint only
+	// after taking it: a tick that waited behind a removal must not apply the
+	// checkpoint from before it. CommittedCheckpoint takes no receiver lock.
+	s.projectionMu.Lock()
+	defer s.projectionMu.Unlock()
 	checkpoint, err := receiver.CommittedCheckpoint()
 	if err != nil {
 		s.setProjectionFailure()
@@ -234,9 +240,6 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 		s.setProjectionFailure()
 		return err
 	}
-
-	s.projectionMu.Lock()
-	defer s.projectionMu.Unlock()
 	if err := s.ensureLiveProjectionLocked(); err != nil {
 		s.setProjectionFailure()
 		return err
