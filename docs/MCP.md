@@ -382,6 +382,9 @@ Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, `month`, and
 `year`, the same as the web API; the default is `hour`. Other values are
 rejected.
 
+Each bucket names its UTC start in `bucket` and carries `latest_ts`, the latest
+timeline timestamp inside it after the filters, at full stored precision.
+
 These aggregation results count normalized timeline rows. For network cases,
 their `population_context` reports complete/receiving/partial scan populations,
 the eligible denominator, and exclusions. It must be used before drawing a
