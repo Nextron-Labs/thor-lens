@@ -114,6 +114,9 @@ interface ThorSenderInstructions {
 }
 
 interface NetworkIngestPanelProps {
+  // False while the panel's tab is hidden: the panel then stops polling and
+  // follows initialState only to report new receiver data to onCasesChanged.
+  active?: boolean;
   initialState?: NetworkIngestResponse;
   activeServiceCaseName?: string;
   mcpInfo?: MCPInfo;
@@ -1020,6 +1023,7 @@ function SealScanReview({
 }
 
 export function NetworkIngestPanel({
+  active = true,
   initialState,
   activeServiceCaseName,
   mcpInfo,
@@ -1053,6 +1057,7 @@ export function NetworkIngestPanel({
   const [disabledDetailsOpen, setDisabledDetailsOpen] = useState(false);
   const [receiverSettingsOpen, setReceiverSettingsOpen] = useState(false);
   const responseRef = useRef<NetworkIngestResponse | null>(initialState ?? null);
+  const followedStateRef = useRef(initialState);
   const onCasesChangedRef = useRef(onCasesChanged);
   const previousSessionStateRef = useRef('');
   const previousDataRevisionRef = useRef<number | undefined>(
@@ -1110,7 +1115,10 @@ export function NetworkIngestPanel({
     }
   }, []);
 
-  const applyResponse = useCallback((fetchedResponse: NetworkIngestResponse) => {
+  const applyResponse = useCallback((
+    fetchedResponse: NetworkIngestResponse,
+    { display = true }: { display?: boolean } = {},
+  ) => {
     const nextResponse = shareUnchangedScans(responseRef.current, fetchedResponse);
     const nextSnapshot = responseSnapshot(nextResponse);
     const nextState = nextSnapshot
@@ -1123,12 +1131,14 @@ export function NetworkIngestPanel({
       : '';
     const previousState = previousSessionStateRef.current;
 
-    responseRef.current = nextResponse;
-    setIngestResponse(nextResponse);
-    setLastUpdatedAt(new Date());
-    setRefreshError(null);
+    if (display) {
+      responseRef.current = nextResponse;
+      setIngestResponse(nextResponse);
+      setLastUpdatedAt(new Date());
+      setRefreshError(null);
+    }
 
-    if (nextSnapshot && previousState && nextState !== previousState) {
+    if (display && nextSnapshot && previousState && nextState !== previousState) {
       setAnnouncement(sessionAnnouncement(nextSnapshot));
       const previousTransport = previousState.split('|')[0];
       const nextTransport = transportState(nextSnapshot);
@@ -1155,6 +1165,15 @@ export function NetworkIngestPanel({
     previousSessionStateRef.current = nextState;
   }, []);
 
+  // A hidden panel does not poll. The launcher keeps refreshing initialState
+  // from /api/app-state, which carries the same receiver state: follow it only
+  // to keep the case list current. The panel fetches again once it is shown.
+  useEffect(() => {
+    if (!initialState || initialState === followedStateRef.current) return;
+    followedStateRef.current = initialState;
+    if (!active) applyResponse(initialState, { display: false });
+  }, [active, applyResponse, initialState]);
+
   useEffect(() => {
     if (
       focusTerminalStatusRef.current
@@ -1166,6 +1185,7 @@ export function NetworkIngestPanel({
   }, [currentTransportState]);
 
   useEffect(() => {
+    if (!active) return undefined;
     let stopped = false;
     let requestInFlight = false;
     let failureCount = 0;
@@ -1229,7 +1249,7 @@ export function NetworkIngestPanel({
       controller?.abort();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [applyResponse, refreshVersion]);
+  }, [active, applyResponse, refreshVersion]);
 
   const triggerRefresh = () => {
     setRefreshing(true);
