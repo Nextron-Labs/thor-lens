@@ -1812,6 +1812,7 @@ export function SetupPage({
             </Tabs.Panel>
             <Tabs.Panel value="receiver" pt="lg">
               <NetworkIngestPanel
+                active={activeTab === 'receiver'}
                 initialState={ingestionInfo}
                 activeServiceCaseName={activeServiceCase?.name}
                 mcpInfo={mcpInfo}

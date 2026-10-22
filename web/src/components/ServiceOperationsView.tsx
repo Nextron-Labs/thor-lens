@@ -26,7 +26,7 @@ import {
   IconRobot,
   IconServer,
 } from '@tabler/icons-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
 import type {
   CaseMeta,
@@ -37,9 +37,17 @@ import type {
   OperationsResponse,
 } from '../api/types';
 import { getHostnameColor } from '../theme';
+import { shareUnchangedScans } from '../utils/ingestScanSharing';
 
 const POLL_INTERVAL_MS = 5_000;
 const NUMBER_FORMAT = new Intl.NumberFormat();
+// Constructing an Intl formatter costs far more than formatting with one, and
+// the scans table formats a timestamp per row on every render.
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 
 export interface ServiceOperationsViewProps {
   meta: CaseMeta | null;
@@ -73,10 +81,7 @@ function formatBytes(value: number | undefined): string {
 function formatAbsoluteTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date);
+  return DATE_TIME_FORMAT.format(date);
 }
 
 function formatRelativeTime(value: string | undefined): string {
@@ -326,8 +331,126 @@ function StorageVolumeCard({ operations }: { operations: OperationsResponse | nu
   );
 }
 
+const ScanRow = memo(function ScanRow({
+  scan,
+  lastReceivedLabel,
+}: {
+  scan: IngestScanSummary;
+  lastReceivedLabel: string;
+}) {
+  const hostname = scan.hostname?.trim() || 'Unknown host';
+  const completion = scanCompletion(scan);
+  const health = scanHealth(scan);
+  const healthDetail = scan.last_error_message || scan.coverage_reason;
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Group gap={7} wrap="nowrap">
+          <Box
+            aria-hidden="true"
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 2,
+              background: getHostnameColor(hostname),
+              flexShrink: 0,
+            }}
+          />
+          <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>{hostname}</Text>
+        </Group>
+      </Table.Td>
+      <Table.Td>
+        <Text size="xs" ff="monospace" truncate title={scan.scan_id || 'Not identified'}>
+          {scan.scan_id || 'Not identified'}
+        </Text>
+      </Table.Td>
+      <Table.Td ta="right">
+        <Text size="xs" fw={700} ff="monospace">{formatCount(scanRecords(scan))}</Text>
+      </Table.Td>
+      <Table.Td>
+        <Group gap={5} wrap="wrap">
+          <Badge size="xs" variant="light" color={completion.color}>{completion.label}</Badge>
+          <Tooltip
+            label={healthDetail || health.label}
+            disabled={!healthDetail}
+            multiline
+            maw={380}
+            withArrow
+          >
+            <Badge
+              size="xs"
+              variant="outline"
+              color={health.color}
+              aria-label={healthDetail ? `${health.label}: ${healthDetail}` : health.label}
+            >
+              {health.label}
+            </Badge>
+          </Tooltip>
+        </Group>
+      </Table.Td>
+      <Table.Td>
+        {scan.last_received_at ? (
+          <Tooltip label={formatAbsoluteTime(scan.last_received_at)} withArrow>
+            <Text
+              component="time"
+              dateTime={scan.last_received_at}
+              size="xs"
+              ff="monospace"
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {lastReceivedLabel}
+            </Text>
+          </Tooltip>
+        ) : <Text size="xs" c="dimmed">—</Text>}
+      </Table.Td>
+    </Table.Tr>
+  );
+});
+
+function sameLabels(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((label, index) => label === right[index]);
+}
+
+// Mantine hands every Table.Tr and Table.Td a new context value whenever the
+// Table renders, which re-renders all rows. Render the table only when a scan
+// or a displayed relative time changed.
+const ScanRowsTable = memo(function ScanRowsTable({
+  scans,
+  lastReceivedLabels,
+}: {
+  scans: IngestScanSummary[];
+  lastReceivedLabels: string[];
+}) {
+  return (
+    <Table striped highlightOnHover verticalSpacing="sm" horizontalSpacing="md" miw={760}>
+      <Table.Thead>
+        <Table.Tr>
+          <Table.Th>Host</Table.Th>
+          <Table.Th>Scan ID</Table.Th>
+          <Table.Th ta="right">Records</Table.Th>
+          <Table.Th>Completion / health</Table.Th>
+          <Table.Th>Last received</Table.Th>
+        </Table.Tr>
+      </Table.Thead>
+      <Table.Tbody>
+        {scans.map((scan, index) => (
+          <ScanRow
+            key={scanRowKey(scan, index)}
+            scan={scan}
+            lastReceivedLabel={lastReceivedLabels[index]}
+          />
+        ))}
+      </Table.Tbody>
+    </Table>
+  );
+}, (previous, next) => previous.scans === next.scans
+  && sameLabels(previous.lastReceivedLabels, next.lastReceivedLabels));
+
 function ReceivedScansTable({ scans }: { scans: IngestScanSummary[] }) {
   const orderedScans = useMemo(() => sortedScans(scans), [scans]);
+  // Relative times move with the clock rather than with the data, so they are
+  // recomputed on every render and passed down as plain strings.
+  const lastReceivedLabels = orderedScans.map((scan) => formatRelativeTime(scan.last_received_at));
 
   return (
     <Paper component="section" bg="dark.7" withBorder style={{ overflow: 'hidden' }} aria-labelledby="operations-scans-heading">
@@ -347,88 +470,7 @@ function ReceivedScansTable({ scans }: { scans: IngestScanSummary[] }) {
         </Box>
       ) : (
         <ScrollArea.Autosize mah={440} type="auto" offsetScrollbars aria-label="Received scans in the active case">
-          <Table striped highlightOnHover verticalSpacing="sm" horizontalSpacing="md" miw={760}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Host</Table.Th>
-                <Table.Th>Scan ID</Table.Th>
-                <Table.Th ta="right">Records</Table.Th>
-                <Table.Th>Completion / health</Table.Th>
-                <Table.Th>Last received</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {orderedScans.map((scan, index) => {
-                const hostname = scan.hostname?.trim() || 'Unknown host';
-                const completion = scanCompletion(scan);
-                const health = scanHealth(scan);
-                const healthDetail = scan.last_error_message || scan.coverage_reason;
-                return (
-                  <Table.Tr key={scanRowKey(scan, index)}>
-                    <Table.Td>
-                      <Group gap={7} wrap="nowrap">
-                        <Box
-                          aria-hidden="true"
-                          style={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: 2,
-                            background: getHostnameColor(hostname),
-                            flexShrink: 0,
-                          }}
-                        />
-                        <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>{hostname}</Text>
-                      </Group>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" ff="monospace" truncate title={scan.scan_id || 'Not identified'}>
-                        {scan.scan_id || 'Not identified'}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td ta="right">
-                      <Text size="xs" fw={700} ff="monospace">{formatCount(scanRecords(scan))}</Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Group gap={5} wrap="wrap">
-                        <Badge size="xs" variant="light" color={completion.color}>{completion.label}</Badge>
-                        <Tooltip
-                          label={healthDetail || health.label}
-                          disabled={!healthDetail}
-                          multiline
-                          maw={380}
-                          withArrow
-                        >
-                          <Badge
-                            size="xs"
-                            variant="outline"
-                            color={health.color}
-                            aria-label={healthDetail ? `${health.label}: ${healthDetail}` : health.label}
-                          >
-                            {health.label}
-                          </Badge>
-                        </Tooltip>
-                      </Group>
-                    </Table.Td>
-                    <Table.Td>
-                      {scan.last_received_at ? (
-                        <Tooltip label={formatAbsoluteTime(scan.last_received_at)} withArrow>
-                          <Text
-                            component="time"
-                            dateTime={scan.last_received_at}
-                            size="xs"
-                            ff="monospace"
-                            style={{ whiteSpace: 'nowrap' }}
-                          >
-                            {formatRelativeTime(scan.last_received_at)}
-                          </Text>
-                        </Tooltip>
-                      ) : <Text size="xs" c="dimmed">—</Text>}
-                    </Table.Td>
-                  </Table.Tr>
-                );
-              })}
-            </Table.Tbody>
-          </Table>
+          <ScanRowsTable scans={orderedScans} lastReceivedLabels={lastReceivedLabels} />
         </ScrollArea.Autosize>
       )}
     </Paper>
@@ -480,7 +522,8 @@ export function ServiceOperationsView({
       if (detail) errors.push(`Case capacity: ${detail}`);
     }
     if (ingestResult.status === 'fulfilled') {
-      setIngestResponse(ingestResult.value);
+      const fetchedResponse = ingestResult.value;
+      setIngestResponse((previous) => shareUnchangedScans(previous, fetchedResponse));
     } else {
       const detail = readableError(ingestResult.reason);
       if (detail) errors.push(`Receiver status: ${detail}`);
@@ -620,7 +663,7 @@ export function ServiceOperationsView({
   const refreshTime = measuredAt
     ? formatAbsoluteTime(measuredAt)
     : lastRefreshAt
-      ? new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(lastRefreshAt)
+      ? TIME_FORMAT.format(lastRefreshAt)
       : undefined;
 
   return (

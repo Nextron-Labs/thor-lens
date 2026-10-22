@@ -36,6 +36,7 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -62,6 +63,7 @@ import {
   normalizeHostname,
   scanProvidesHostCoverage,
 } from '../utils/hostCoverage';
+import { shareUnchangedScans } from '../utils/ingestScanSharing';
 
 const ACTIVE_POLL_INTERVAL_MS = 2_000;
 const IDLE_POLL_INTERVAL_MS = 5_000;
@@ -72,6 +74,14 @@ const MAX_SCAN_LIST_HEIGHT = 496;
 const SCAN_TABLE_HEADER_HEIGHT = 56;
 const ESTIMATED_SCAN_ROW_HEIGHT = 88;
 const NUMBER_FORMAT = new Intl.NumberFormat();
+// Constructing an Intl formatter costs far more than formatting with one, and
+// the scans table formats several timestamps per row on every render.
+const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
 
 type SenderPlatform = 'linux' | 'windows' | 'macos';
 type CopyTarget = 'address' | SenderPlatform;
@@ -104,6 +114,9 @@ interface ThorSenderInstructions {
 }
 
 interface NetworkIngestPanelProps {
+  // False while the panel's tab is hidden: the panel then stops polling and
+  // follows initialState only to report new receiver data to onCasesChanged.
+  active?: boolean;
   initialState?: NetworkIngestResponse;
   activeServiceCaseName?: string;
   mcpInfo?: MCPInfo;
@@ -393,10 +406,7 @@ function formatBytes(value: number | undefined): string {
 function formatAbsoluteTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date);
+  return DATE_TIME_FORMAT.format(date);
 }
 
 function formatRelativeTime(value: string): string {
@@ -598,8 +608,8 @@ function ScanTime({ value }: { value?: string }) {
   if (Number.isNaN(date.getTime())) {
     return <Text size="xs" ff="monospace">{value}</Text>;
   }
-  const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
-  const timeLabel = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(date);
+  const dateLabel = DATE_FORMAT.format(date);
+  const timeLabel = TIME_FORMAT.format(date);
   return (
     <Text
       component="time"
@@ -615,6 +625,153 @@ function ScanTime({ value }: { value?: string }) {
   );
 }
 
+const ScanRow = memo(function ScanRow({
+  scan,
+  removalDisabledReason,
+  onRequestRemoval,
+}: {
+  scan: IngestScanSummary;
+  removalDisabledReason?: string;
+  onRequestRemoval: (scan: IngestScanSummary) => void;
+}) {
+  const hostname = scan.hostname?.trim() || 'Unknown host';
+  const status = scanStatus(scan);
+  const removalBlockReason = removalDisabledReason || scanRemovalBlockReason(scan);
+  const startTime = scan.startup_observed_at || scan.first_received_at;
+  const records = finiteCount(scan.received_records, scan.records);
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Group gap={7} wrap="nowrap" style={{ minWidth: 0 }}>
+          <Box
+            aria-hidden="true"
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 2,
+              background: getHostnameColor(hostname),
+              flexShrink: 0,
+            }}
+          />
+          <Box style={{ minWidth: 0 }}>
+            <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>
+              {hostname}
+            </Text>
+            <Text
+              size="xs"
+              c="dimmed"
+              ff="monospace"
+              truncate
+              title={scan.scan_id || 'Scan ID not identified'}
+            >
+              {scan.scan_id || 'Scan ID not identified'}
+            </Text>
+          </Box>
+        </Group>
+      </Table.Td>
+      <Table.Td>
+        <ScanTime value={startTime} />
+        <Text size="xs" c="dimmed" mt={2}>{scanStartBasis(scan)}</Text>
+      </Table.Td>
+      <Table.Td><ScanTime value={scan.first_received_at} /></Table.Td>
+      <Table.Td><ScanTime value={scan.last_received_at} /></Table.Td>
+      <Table.Td ta="right">
+        <Text size="xs" ff="monospace" fw={700}>{formatCount(records)}</Text>
+      </Table.Td>
+      <Table.Td>
+        <Badge color={status.color} variant="light" size="sm">{status.label}</Badge>
+        {scan.last_error_message ? (
+          <Tooltip
+            label={scan.last_error_at
+              ? `${scan.last_error_message} · ${formatAbsoluteTime(scan.last_error_at)}`
+              : scan.last_error_message}
+            multiline
+            maw={420}
+            withArrow
+          >
+            <Text size="xs" c="red.3" mt={3} truncate>
+              {scan.last_error_message}
+            </Text>
+          </Tooltip>
+        ) : null}
+      </Table.Td>
+      <Table.Td>
+        <Box ta="center">
+          <Tooltip
+            label={removalBlockReason || (scanIsComplete(scan)
+              ? 'Remove this completed scan and all of its received evidence'
+              : 'Remove this incomplete scan and all of its received evidence')}
+          >
+            <span>
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color="red"
+                disabled={Boolean(removalBlockReason)}
+                onClick={() => onRequestRemoval(scan)}
+                aria-label={`Remove scan ${scan.scan_id || 'with unknown ID'} from ${hostname}`}
+              >
+                <IconTrash size={14} />
+              </ActionIcon>
+            </span>
+          </Tooltip>
+        </Box>
+      </Table.Td>
+    </Table.Tr>
+  );
+});
+
+// Mantine hands every Table.Tr and Table.Td a new context value whenever the
+// Table renders, which re-renders all rows. Memoize the whole table so that a
+// poll in which no scan changed renders no row.
+const ScanRowsTable = memo(function ScanRowsTable({
+  scans,
+  removalDisabledReason,
+  onRequestRemoval,
+}: {
+  scans: IngestScanSummary[];
+  removalDisabledReason?: string;
+  onRequestRemoval: (scan: IngestScanSummary) => void;
+}) {
+  return (
+    <Table
+      stickyHeader
+      striped
+      highlightOnHover
+      verticalSpacing="xs"
+      horizontalSpacing="sm"
+      miw={820}
+    >
+      <Table.Thead>
+        <Table.Tr>
+          <Table.Th w={155}>Source host / scan ID</Table.Th>
+          <Table.Th w={135}>Scan started</Table.Th>
+          <Table.Th w={115}>First received</Table.Th>
+          <Table.Th w={115}>Last received</Table.Th>
+          <Table.Th w={70} ta="right">Records</Table.Th>
+          <Table.Th w={165}>Status</Table.Th>
+          <Table.Th w={64} ta="center">Action</Table.Th>
+        </Table.Tr>
+      </Table.Thead>
+      <Table.Tbody>
+        {scans.map((scan, index) => {
+          const hostname = scan.hostname?.trim() || 'Unknown host';
+          const rowKey = scan.scan_ref
+            || `${hostname}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
+          return (
+            <ScanRow
+              key={rowKey}
+              scan={scan}
+              removalDisabledReason={removalDisabledReason}
+              onRequestRemoval={onRequestRemoval}
+            />
+          );
+        })}
+      </Table.Tbody>
+    </Table>
+  );
+});
+
 function ReceivedScansTable({
   scans,
   onRequestRemoval,
@@ -627,12 +784,21 @@ function ReceivedScansTable({
   const orderedScans = useMemo(() => [...scans].sort(stableScanOrder), [scans]);
   const viewportRef = useRef<HTMLDivElement>(null);
   const scrollPositionRef = useRef({ x: 0, y: 0 });
+  const onRequestRemovalRef = useRef(onRequestRemoval);
+  const requestRemoval = useCallback(
+    (scan: IngestScanSummary) => onRequestRemovalRef.current(scan),
+    [],
+  );
   const scanListHeight = orderedScans.length === 0
     ? EMPTY_SCAN_LIST_HEIGHT
     : Math.min(
         MAX_SCAN_LIST_HEIGHT,
         SCAN_TABLE_HEADER_HEIGHT + (orderedScans.length * ESTIMATED_SCAN_ROW_HEIGHT),
       );
+
+  useEffect(() => {
+    onRequestRemovalRef.current = onRequestRemoval;
+  }, [onRequestRemoval]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -667,117 +833,11 @@ function ReceivedScansTable({
         aria-label="Received THOR scans"
       >
         {orderedScans.length > 0 ? (
-          <Table
-            stickyHeader
-            striped
-            highlightOnHover
-            verticalSpacing="xs"
-            horizontalSpacing="sm"
-            miw={820}
-          >
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th w={155}>Source host / scan ID</Table.Th>
-                <Table.Th w={135}>Scan started</Table.Th>
-                <Table.Th w={115}>First received</Table.Th>
-                <Table.Th w={115}>Last received</Table.Th>
-                <Table.Th w={70} ta="right">Records</Table.Th>
-                <Table.Th w={165}>Status</Table.Th>
-                <Table.Th w={64} ta="center">Action</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {orderedScans.map((scan, index) => {
-                const hostname = scan.hostname?.trim() || 'Unknown host';
-                const status = scanStatus(scan);
-                const removalBlockReason = removalDisabledReason || scanRemovalBlockReason(scan);
-                const startTime = scan.startup_observed_at || scan.first_received_at;
-                const records = finiteCount(scan.received_records, scan.records);
-                const rowKey = scan.scan_ref
-                  || `${hostname}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
-                return (
-                  <Table.Tr key={rowKey}>
-                    <Table.Td>
-                      <Group gap={7} wrap="nowrap" style={{ minWidth: 0 }}>
-                        <Box
-                          aria-hidden="true"
-                          style={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: 2,
-                            background: getHostnameColor(hostname),
-                            flexShrink: 0,
-                          }}
-                        />
-                        <Box style={{ minWidth: 0 }}>
-                          <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>
-                            {hostname}
-                          </Text>
-                          <Text
-                            size="xs"
-                            c="dimmed"
-                            ff="monospace"
-                            truncate
-                            title={scan.scan_id || 'Scan ID not identified'}
-                          >
-                            {scan.scan_id || 'Scan ID not identified'}
-                          </Text>
-                        </Box>
-                      </Group>
-                    </Table.Td>
-                    <Table.Td>
-                      <ScanTime value={startTime} />
-                      <Text size="xs" c="dimmed" mt={2}>{scanStartBasis(scan)}</Text>
-                    </Table.Td>
-                    <Table.Td><ScanTime value={scan.first_received_at} /></Table.Td>
-                    <Table.Td><ScanTime value={scan.last_received_at} /></Table.Td>
-                    <Table.Td ta="right">
-                      <Text size="xs" ff="monospace" fw={700}>{formatCount(records)}</Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Badge color={status.color} variant="light" size="sm">{status.label}</Badge>
-                      {scan.last_error_message ? (
-                        <Tooltip
-                          label={scan.last_error_at
-                            ? `${scan.last_error_message} · ${formatAbsoluteTime(scan.last_error_at)}`
-                            : scan.last_error_message}
-                          multiline
-                          maw={420}
-                          withArrow
-                        >
-                          <Text size="xs" c="red.3" mt={3} truncate>
-                            {scan.last_error_message}
-                          </Text>
-                        </Tooltip>
-                      ) : null}
-                    </Table.Td>
-                    <Table.Td>
-                      <Box ta="center">
-                        <Tooltip
-                          label={removalBlockReason || (scanIsComplete(scan)
-                            ? 'Remove this completed scan and all of its received evidence'
-                            : 'Remove this incomplete scan and all of its received evidence')}
-                        >
-                          <span>
-                            <ActionIcon
-                              size="sm"
-                              variant="subtle"
-                              color="red"
-                              disabled={Boolean(removalBlockReason)}
-                              onClick={() => onRequestRemoval(scan)}
-                              aria-label={`Remove scan ${scan.scan_id || 'with unknown ID'} from ${hostname}`}
-                            >
-                              <IconTrash size={14} />
-                            </ActionIcon>
-                          </span>
-                        </Tooltip>
-                      </Box>
-                    </Table.Td>
-                  </Table.Tr>
-                );
-              })}
-            </Table.Tbody>
-          </Table>
+          <ScanRowsTable
+            scans={orderedScans}
+            removalDisabledReason={removalDisabledReason}
+            onRequestRemoval={requestRemoval}
+          />
         ) : (
           <Box h={scanListHeight} px="sm" py="xl" ta="center">
             <Text size="sm" fw={600}>No identified scan yet</Text>
@@ -963,6 +1023,7 @@ function SealScanReview({
 }
 
 export function NetworkIngestPanel({
+  active = true,
   initialState,
   activeServiceCaseName,
   mcpInfo,
@@ -996,6 +1057,7 @@ export function NetworkIngestPanel({
   const [disabledDetailsOpen, setDisabledDetailsOpen] = useState(false);
   const [receiverSettingsOpen, setReceiverSettingsOpen] = useState(false);
   const responseRef = useRef<NetworkIngestResponse | null>(initialState ?? null);
+  const followedStateRef = useRef(initialState);
   const onCasesChangedRef = useRef(onCasesChanged);
   const previousSessionStateRef = useRef('');
   const previousDataRevisionRef = useRef<number | undefined>(
@@ -1053,7 +1115,11 @@ export function NetworkIngestPanel({
     }
   }, []);
 
-  const applyResponse = useCallback((nextResponse: NetworkIngestResponse) => {
+  const applyResponse = useCallback((
+    fetchedResponse: NetworkIngestResponse,
+    { display = true }: { display?: boolean } = {},
+  ) => {
+    const nextResponse = shareUnchangedScans(responseRef.current, fetchedResponse);
     const nextSnapshot = responseSnapshot(nextResponse);
     const nextState = nextSnapshot
       ? [
@@ -1065,12 +1131,14 @@ export function NetworkIngestPanel({
       : '';
     const previousState = previousSessionStateRef.current;
 
-    responseRef.current = nextResponse;
-    setIngestResponse(nextResponse);
-    setLastUpdatedAt(new Date());
-    setRefreshError(null);
+    if (display) {
+      responseRef.current = nextResponse;
+      setIngestResponse(nextResponse);
+      setLastUpdatedAt(new Date());
+      setRefreshError(null);
+    }
 
-    if (nextSnapshot && previousState && nextState !== previousState) {
+    if (display && nextSnapshot && previousState && nextState !== previousState) {
       setAnnouncement(sessionAnnouncement(nextSnapshot));
       const previousTransport = previousState.split('|')[0];
       const nextTransport = transportState(nextSnapshot);
@@ -1097,6 +1165,15 @@ export function NetworkIngestPanel({
     previousSessionStateRef.current = nextState;
   }, []);
 
+  // A hidden panel does not poll. The launcher keeps refreshing initialState
+  // from /api/app-state, which carries the same receiver state: follow it only
+  // to keep the case list current. The panel fetches again once it is shown.
+  useEffect(() => {
+    if (!initialState || initialState === followedStateRef.current) return;
+    followedStateRef.current = initialState;
+    if (!active) applyResponse(initialState, { display: false });
+  }, [active, applyResponse, initialState]);
+
   useEffect(() => {
     if (
       focusTerminalStatusRef.current
@@ -1108,6 +1185,7 @@ export function NetworkIngestPanel({
   }, [currentTransportState]);
 
   useEffect(() => {
+    if (!active) return undefined;
     let stopped = false;
     let requestInFlight = false;
     let failureCount = 0;
@@ -1171,7 +1249,7 @@ export function NetworkIngestPanel({
       controller?.abort();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [applyResponse, refreshVersion]);
+  }, [active, applyResponse, refreshVersion]);
 
   const triggerRefresh = () => {
     setRefreshing(true);
