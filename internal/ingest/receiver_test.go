@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -599,6 +601,85 @@ func TestConnectionCapIsTransportTelemetryNotEvidenceDegradation(t *testing.T) {
 	waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records == 1 && snapshot.ActiveConnections == 0 })
 }
 
+func TestServeKeepsAcceptingAfterTransientAcceptErrors(t *testing.T) {
+	receiver, listener, cancel, serveDone := serveWithAcceptFailures(t, "accept-retry", 3)
+	connection := dialReceiver(t, receiver)
+	defer connection.Close()
+	fmt.Fprintf(connection, "%s\n", v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "one", `{}`))
+	deadline := time.After(3 * time.Second)
+	for receiver.Snapshot().Records != 1 {
+		select {
+		case err := <-serveDone:
+			t.Fatalf("Serve returned after %d accept calls (3 injected EMFILE failures): %v", listener.calls(), err)
+		case <-deadline:
+			t.Fatalf("record was not received after %d accept calls: %#v", listener.calls(), receiver.Snapshot())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if snapshot := receiver.Snapshot(); snapshot.Transport != TransportReceiving || snapshot.Health != HealthHealthy {
+		t.Fatalf("snapshot after recovered accept = %#v", snapshot)
+	}
+	cancel()
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve after cancellation = %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not return after cancellation")
+	}
+}
+
+func TestServeReturnsPromptlyWhenStoppedDuringAcceptBackoff(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		stop func(*Receiver, context.CancelFunc)
+	}{
+		{name: "context cancelled", stop: func(_ *Receiver, cancel context.CancelFunc) { cancel() }},
+		{name: "receiver closed", stop: func(receiver *Receiver, _ context.CancelFunc) { _ = receiver.Close() }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			receiver, listener, cancel, serveDone := serveWithAcceptFailures(t, "accept-backoff", -1)
+			// Waits of 5, 10, ..., 640 ms precede the ninth failure, which
+			// starts a wait at the 1 s ceiling.
+			const failuresBeforeCeiling = 9
+			deadline := time.After(5 * time.Second)
+			for listener.calls() < failuresBeforeCeiling {
+				select {
+				case err := <-serveDone:
+					t.Fatalf("Serve returned after %d accept calls, all EMFILE: %v", listener.calls(), err)
+				case <-deadline:
+					t.Fatalf("only %d accept calls before the deadline", listener.calls())
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			times := listener.callTimes()
+			for index, want := 1, 5*time.Millisecond; index < failuresBeforeCeiling; index, want = index+1, want*2 {
+				if gap := times[index].Sub(times[index-1]); gap < want {
+					t.Fatalf("accept call %d followed call %d after %v, want a backoff of at least %v", index+1, index, gap, want)
+				}
+			}
+			start := time.Now()
+			test.stop(receiver, cancel)
+			select {
+			case err := <-serveDone:
+				if err != nil {
+					t.Fatalf("Serve after stop = %v, want nil", err)
+				}
+				if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+					t.Fatalf("Serve returned %v after stop, want it to interrupt the 1 s backoff", elapsed)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("Serve did not return after stop")
+			}
+			if calls := listener.calls(); calls > failuresBeforeCeiling+1 {
+				t.Fatalf("accept was called %d times, want no retry after stop", calls)
+			}
+		})
+	}
+}
+
 func TestManagedIngestionPathsRejectSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink permissions are platform-specific")
@@ -822,6 +903,64 @@ func startTestReceiver(t *testing.T, cfg Config) (*Receiver, context.CancelFunc,
 	done := make(chan error, 1)
 	go func() { done <- receiver.Serve(ctx) }()
 	return receiver, cancel, done
+}
+
+// failingAcceptListener fails Accept with EMFILE, the error a process at its
+// file descriptor limit sees, before it delegates to the real listener. A
+// negative failure count fails every Accept until the listener is closed.
+type failingAcceptListener struct {
+	net.Listener
+	failures int
+	closed   atomic.Bool
+	mu       sync.Mutex
+	times    []time.Time
+}
+
+func (l *failingAcceptListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	l.times = append(l.times, time.Now())
+	call := len(l.times)
+	l.mu.Unlock()
+	if !l.closed.Load() && (l.failures < 0 || call <= l.failures) {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Addr: l.Addr(), Err: os.NewSyscallError("accept", syscall.EMFILE)}
+	}
+	return l.Listener.Accept()
+}
+
+func (l *failingAcceptListener) Close() error {
+	l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+func (l *failingAcceptListener) calls() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.times)
+}
+
+func (l *failingAcceptListener) callTimes() []time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]time.Time(nil), l.times...)
+}
+
+// serveWithAcceptFailures starts Serve on a receiver whose listener fails the
+// given number of Accept calls first, see failingAcceptListener.
+func serveWithAcceptFailures(t *testing.T, caseName string, failures int) (*Receiver, *failingAcceptListener, context.CancelFunc, <-chan error) {
+	t.Helper()
+	receiver, err := Open(Config{CasesDir: t.TempDir(), CaseName: caseName, ListenAddress: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	receiver.mu.Lock()
+	listener := &failingAcceptListener{Listener: receiver.listener, failures: failures}
+	receiver.listener = listener
+	receiver.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- receiver.Serve(ctx) }()
+	t.Cleanup(func() { cancel(); _ = receiver.Close() })
+	return receiver, listener, cancel, done
 }
 
 func dialReceiver(t *testing.T, receiver *Receiver) net.Conn {
