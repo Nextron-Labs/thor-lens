@@ -88,9 +88,14 @@ type anthropicResponse struct {
 
 // Chat sends a generic chat message and returns the response.
 func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
+	completion, err := c.complete(ctx, systemPrompt, userMessage, c.maxTokens)
+	return completion.Text, err
+}
+
+func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessage string, maxTokens int) (chatCompletion, error) {
 	req := anthropicRequest{
 		Model:     c.model,
-		MaxTokens: c.maxTokens,
+		MaxTokens: maxTokens,
 		System:    systemPrompt,
 		Messages: []anthropicMessage{
 			{Role: "user", Content: userMessage},
@@ -99,7 +104,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/v1/messages", body, c.requestAttempts, func(req *http.Request) {
@@ -108,16 +113,16 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 		req.Header.Set("anthropic-version", anthropicAPIVersion)
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
 	}
 
 	if statusCode != http.StatusOK {
-		return "", fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
+		return chatCompletion{}, fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
 	}
 
 	var anthropicResp anthropicResponse
 	if err := json.Unmarshal(respBody, &anthropicResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 	if anthropicResp.Usage != nil {
 		inputTokens := anthropicResp.Usage.InputTokens +
@@ -130,7 +135,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 	}
 
 	if anthropicResp.Error != nil {
-		return "", fmt.Errorf("API error: %s", anthropicResp.Error.Message)
+		return chatCompletion{}, fmt.Errorf("API error: %s", anthropicResp.Error.Message)
 	}
 
 	var textParts []string
@@ -139,15 +144,16 @@ func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage st
 			textParts = append(textParts, part.Text)
 		}
 	}
+	truncated := anthropicResp.StopReason == "max_tokens"
 	if len(textParts) == 0 {
 		diagnostic := "no text content returned"
 		if anthropicResp.StopReason != "" {
 			diagnostic += fmt.Sprintf(" (stop_reason=%q)", anthropicResp.StopReason)
 		}
-		return "", emptyResponseError(diagnostic)
+		return chatCompletion{Truncated: truncated}, emptyResponseError(diagnostic)
 	}
 
-	return strings.Join(textParts, "\n"), nil
+	return chatCompletion{Text: strings.Join(textParts, "\n"), Truncated: truncated}, nil
 }
 
 // Telemetry returns cumulative transport attempts and provider-reported usage.
@@ -163,7 +169,8 @@ func (c *AnthropicClient) ChatStructured(ctx context.Context, systemPrompt, user
 		userMessage,
 		schema,
 		c.structuredOutputRetries,
-		c.Chat,
+		c.maxTokens,
+		c.complete,
 	)
 }
 

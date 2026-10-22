@@ -181,6 +181,16 @@ These settings apply to all providers:
 Out-of-range values are rejected on load or save. Provider APIs may impose a
 smaller model-specific output limit.
 
+When a structured answer stops at `max_output_tokens` before it is complete
+(OpenAI and OpenRouter `finish_reason: "length"`, Anthropic
+`stop_reason: "max_tokens"`, Ollama `done_reason: "length"`), the next attempt
+doubles the limit, up to 1,000,000, and asks the model for a brief answer.
+This retry counts against `structured_output_retries` and happens at most once
+per model call. If no attempt is left, the retry is cut off as well, or the
+model rejects the larger limit, the call fails with an error that names
+`llm.max_output_tokens` and its value. Reasoning models count their hidden reasoning against the same limit
+and can stop before they write any answer, so they usually need a higher value.
+
 ## Evidence context limits
 
 | Setting | Runtime default | Meaning |
