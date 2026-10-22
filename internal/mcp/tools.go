@@ -214,16 +214,26 @@ func toEventDetailResponse(row *storage.EventRow) EventDetailResponse {
 	}
 }
 
-// enrichWithAnnotations adds annotation data to an event
-func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.EventRow) {
-	if snapshot, err := h.querySnapshot(ctx); err == nil {
-		snapshot.scanStates.EnrichEvent(event)
+// enrichWithAnnotations adds the source-scan state and annotation summary to a
+// list row. Like enrichEventDetail it fails instead of returning a row that
+// silently lacks analyst work.
+func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.EventRow) error {
+	snapshot, err := h.querySnapshot(ctx)
+	if err != nil {
+		return err
 	}
+	snapshot.scanStates.EnrichEvent(event)
 	annotations, err := h.annotations.GetEventAnnotations(event.EventID)
 	if err != nil {
-		return
+		return err
 	}
 	applyEventAnnotations(event, annotations)
+	return nil
+}
+
+// annotationLoadError reports that a list could not be enriched.
+func annotationLoadError(err error) *mcp.CallToolResult {
+	return toolError("Failed to load event annotations", map[string]interface{}{"details": err.Error()})
 }
 
 func applyEventAnnotations(event *storage.EventRow, annotations *storage.EventAnnotations) {

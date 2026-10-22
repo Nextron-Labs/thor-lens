@@ -184,7 +184,9 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 	// Enrich with annotations
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
@@ -329,7 +331,9 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
@@ -377,7 +381,9 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 

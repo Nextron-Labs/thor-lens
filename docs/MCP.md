@@ -625,6 +625,10 @@ for example because the request was interrupted or the case data could not be
 read, returns `Failed to load event` or `Failed to verify event_id` with the
 cause in `details`; it says nothing about whether the event exists.
 
+Tools that return event rows fail with `Failed to load event annotations` when
+the annotation store cannot be read, instead of returning rows without their
+tags, bookmarks and comment counts.
+
 A rejected argument adds `argument` and, where they apply, `minimum`,
 `maximum`, `allowed_values`, or `unknown_arguments` with `allowed_arguments`:
 

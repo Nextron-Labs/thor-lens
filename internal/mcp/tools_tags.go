@@ -235,7 +235,9 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
