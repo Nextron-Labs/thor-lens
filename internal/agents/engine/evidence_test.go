@@ -34,7 +34,7 @@ func TestBuildLLMEvidencePreservesUntimedEvidenceAndCapsContext(t *testing.T) {
 		{EventID: "event-3", Timestamp: time.Now(), TsPrecision: "second", TimeKind: "OBSERVED", Title: "context 2"},
 	}
 
-	data, contextData := engine.buildLLMEvidence(primary, context)
+	data, contextData := engine.buildLLMEvidence(primary, context, nil)
 	if data.Timestamp != "" {
 		t.Fatalf("untimed timestamp = %q, want empty", data.Timestamp)
 	}
@@ -180,7 +180,7 @@ func TestBuildLLMEvidenceBalancesSidesAndKeepsHighSignalAfterPivot(t *testing.T)
 		{EventID: "dbservice", Timestamp: pivotTime.Add(4 * time.Minute), TsPrecision: "second", TimeKind: "CREATED", ObjectType: "file", ObjectID: "dbservice", Title: "DBService", Score: 76},
 	}
 
-	_, evidence := engine.buildLLMEvidence(primary, context)
+	_, evidence := engine.buildLLMEvidence(primary, context, nil)
 	if len(evidence) != 4 {
 		t.Fatalf("evidence count = %d, want 4", len(evidence))
 	}
@@ -310,5 +310,26 @@ func TestEnsureLineageEvidenceDoesNotChangeNonShadowContext(t *testing.T) {
 	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, context, &TodoItem{SeedEventID: "seed"})
 	if len(result) != 1 || result[0].EventID != "context" {
 		t.Fatalf("non-score-shadow context changed: %#v", result)
+	}
+}
+
+func TestOmittedContextNoteMakesRoomWithinTheBudget(t *testing.T) {
+	engine := &Engine{config: &agentconfig.Config{}}
+	candidates := budgetContextEvents(4)
+	primary := engine.prepareEventData(&mcpclient.Event{EventID: "finding", Title: "Suspicious service binary"})
+	context := []llm.EventData{engine.prepareEventData(&candidates[0]), engine.prepareEventData(&candidates[1])}
+	full := encodedSize(primary) + encodedSize(context[0]) + encodedSize(context[1])
+	// The admitted evidence fills the budget, so the note has no room left.
+	engine.config.DefaultLimits.MaxContextTokens = (full + charsPerTokenEstimate - 1) / charsPerTokenEstimate
+
+	context = engine.noteOmittedContext(&primary, candidates, context)
+	if len(context) != 1 || context[0].EventID != candidates[0].EventID {
+		t.Fatalf("context = %#v, want the lowest-ranked event dropped for the note", context)
+	}
+	if !hasNote(primary.EvidenceNotes, "1 of 4", "3 lower-ranked") {
+		t.Fatalf("evidence_notes = %#v, want 1 of 4 shown", primary.EvidenceNotes)
+	}
+	if _, maxBytes := engine.evidenceLimits(); encodedSize(primary)+encodedSize(context[0]) > maxBytes {
+		t.Fatalf("evidence with note = %d bytes, budget %d", encodedSize(primary)+encodedSize(context[0]), maxBytes)
 	}
 }
