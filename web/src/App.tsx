@@ -23,6 +23,7 @@ import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
+import { shallowEqual } from './utils/shallowEqual';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -333,7 +334,9 @@ function App({
       onServiceCaseChanged(appState);
       return;
     }
-    setMCPInfo(appState.mcp);
+    // Polled every 5 s: keep the previous object when nothing changed so an
+    // idle Timeline does not re-render.
+    setMCPInfo((previous) => (shallowEqual(previous, appState.mcp) ? previous : appState.mcp));
   }, [activeCaseName, caseActivationID, onServiceCaseChanged]);
 
   useEffect(() => {
@@ -520,6 +523,14 @@ function App({
   const openContextMenu = useCallback((event: EventSummary, x: number, y: number) => {
     setContextMenuState({ event, x, y });
   }, []);
+
+  // Stable, so the memoized table rows do not re-render on every App render.
+  const openTableContextMenu = useCallback((
+    event: EventSummary,
+    position: { x: number; y: number },
+  ) => {
+    openContextMenu(event, position.x, position.y);
+  }, [openContextMenu]);
 
   const closeContextMenu = useCallback(() => {
     setContextMenuState(null);
@@ -1296,7 +1307,7 @@ function App({
           )
         }
         standardLog={standardLog}
-        onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
+        onOpenContextMenu={openTableContextMenu}
       />
     </Box>
   );

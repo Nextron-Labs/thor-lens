@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
+import { memo, useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { Box, Table, Text, Badge, ScrollArea, Center, Loader, Menu, Button, Checkbox, Group, Select, Tooltip } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconStarFilled, IconColumns, IconChevronDown, IconLoader, IconMessageCircle } from '@tabler/icons-react';
@@ -136,6 +136,262 @@ function formatSource(event: EventSummary): string {
   const fileName = event.source_file.split(/[\\/]/).pop() || event.source_file;
   return event.source_line ? `${fileName}:${event.source_line}` : fileName;
 }
+
+// Body rows are plain <tr>/<td> elements carrying what Table.Tr/Table.Td would
+// render: Mantine's classes, the row data attributes of this table's
+// highlightOnHover and (default) withRowBorders, and the shared cell style.
+// Table.Tr/Td read the Table context, which is a new object on every render,
+// so they would re-render every loaded cell whenever the table renders, and
+// the row memo below could not skip anything. Body cells carry no width: with
+// the fixed table layout, the header cells set the column widths.
+const ROW_CLASS_NAME = `${Table.classes.tr} mantine-Table-tr`;
+const CELL_CLASS_NAME = `${Table.classes.td} mantine-Table-td`;
+const CELL_STYLE: React.CSSProperties = {
+  borderBottom: '1px solid var(--mantine-color-dark-5)',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+const SCORE_CELL_STYLE: React.CSSProperties = { ...CELL_STYLE, paddingInline: 4 };
+
+interface EventRowProps {
+  event: EventSummary;
+  selected: boolean;
+  tabbable: boolean;
+  rowRef?: React.Ref<HTMLTableRowElement>;
+  visibleColumns: Set<ColumnId>;
+  comparedHostnames: string[];
+  onSelectEvent: (event: EventSummary) => void;
+  onOpenContextMenu?: (event: EventSummary, position: { x: number; y: number }) => void;
+}
+
+// Memoized so that selecting an event, resizing a column or any parent state
+// change re-renders only the rows whose own props changed.
+const EventRow = memo(function EventRow({
+  event,
+  selected,
+  tabbable,
+  rowRef,
+  visibleColumns,
+  comparedHostnames,
+  onSelectEvent,
+  onOpenContextMenu,
+}: EventRowProps) {
+  const receiving = event.scan_state === 'receiving';
+  return (
+    <tr
+      ref={rowRef}
+      className={ROW_CLASS_NAME}
+      data-with-row-border
+      data-hover
+      onClick={(clickEvent) => {
+        clickEvent.currentTarget.focus({ preventScroll: true });
+        onSelectEvent(event);
+      }}
+      onKeyDown={(keyboardEvent) => {
+        if (keyboardEvent.key === 'Enter' || keyboardEvent.key === ' ') {
+          keyboardEvent.preventDefault();
+          onSelectEvent(event);
+        }
+      }}
+      tabIndex={tabbable ? 0 : -1}
+      aria-selected={selected}
+      onContextMenu={(e) => {
+        if (!onOpenContextMenu) return;
+        e.preventDefault();
+        onOpenContextMenu(event, { x: e.clientX, y: e.clientY });
+      }}
+      style={{
+        cursor: 'pointer',
+        background: selected ? 'var(--mantine-color-dark-6)' : undefined,
+        borderLeft: selected
+          ? '2px solid var(--mantine-color-forensicBlue-5)'
+          : receiving ? '2px solid var(--mantine-color-cyan-6)' : undefined,
+        contentVisibility: 'auto',
+        containIntrinsicSize: '33px',
+      }}
+    >
+      {visibleColumns.has('score') && (
+        <td className={CELL_CLASS_NAME} style={SCORE_CELL_STYLE}>
+          {event.score > 0 ? (
+            <Badge
+              size="xs"
+              variant="filled"
+              style={{
+                backgroundColor: getScoreColor(event.score),
+                color: '#000',
+                fontWeight: 600,
+                minWidth: 30,
+                textAlign: 'center',
+              }}
+            >
+              {Math.round(event.score)}
+            </Badge>
+          ) : (
+            <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
+          )}
+        </td>
+      )}
+      {visibleColumns.has('level') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          {event.level ? (
+            <Text size="xs" style={{ fontSize: 11, color: getLevelColor(event.level) }}>
+              {event.level}
+            </Text>
+          ) : (
+            <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
+          )}
+        </td>
+      )}
+      {visibleColumns.has('time') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
+            {formatEventTime(event, true)}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('observed_at') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
+            {event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-'}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('hostname') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
+            {event.hostname ? (
+              <Box
+                aria-hidden="true"
+                style={{ width: 7, height: 7, borderRadius: 2, background: getComparisonHostnameColor(event.hostname, comparedHostnames), flexShrink: 0 }}
+              />
+            ) : null}
+            <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {event.hostname || '-'}
+            </Text>
+          </Group>
+        </td>
+      )}
+      {visibleColumns.has('type') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Badge
+            size="xs"
+            variant="filled"
+            style={{
+              backgroundColor: getObjectTypeColor(event.object_type),
+              color: '#000',
+              fontWeight: 600,
+            }}
+          >
+            {event.object_type}
+          </Badge>
+        </td>
+      )}
+      {visibleColumns.has('time_kind') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
+            {event.time_kind || '-'}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('time_basis') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Text
+            size="xs"
+            c={event.time_basis === 'none' ? 'dimmed' : undefined}
+            style={{ fontSize: 11 }}
+            title={event.time_basis || undefined}
+          >
+            {formatTimeBasis(event.time_basis)}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('record_kind') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
+            {formatRecordKind(event.record_kind)}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('module') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE} title={event.module}>
+          <Text size="xs" c="dimmed" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {event.module || '-'}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('title') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
+            {event.bookmarked && (
+              <IconStarFilled size={12} style={{ flexShrink: 0, color: 'var(--mantine-color-forensicYellow-4)' }} />
+            )}
+            {(event.comment_count || 0) > 0 && (
+              <Badge
+                size="xs"
+                variant="light"
+                color="forensicBlue"
+                leftSection={<IconMessageCircle size={10} />}
+                style={{ flexShrink: 0, textTransform: 'none' }}
+              >
+                {event.comment_count}
+              </Badge>
+            )}
+            {receiving ? (
+              <Tooltip
+                label="This event is available now, but its source scan is still receiving data. Additional findings may appear."
+                withArrow
+              >
+                <Badge
+                  size="xs"
+                  variant="light"
+                  color="cyan"
+                  tt="uppercase"
+                  style={{ flexShrink: 0, fontSize: 9 }}
+                >
+                  Live
+                </Badge>
+              </Tooltip>
+            ) : null}
+            <Text size="xs" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {event.title}
+            </Text>
+          </Box>
+        </td>
+      )}
+      {visibleColumns.has('entity') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE} title={event.entity}>
+          <Text size="xs" c="dimmed" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {event.entity}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('source') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE} title={formatSource(event)}>
+          <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {formatSource(event)}
+          </Text>
+        </td>
+      )}
+      {visibleColumns.has('tags') && (
+        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
+          {event.tags && event.tags.length > 0 && (
+            <Group gap={2}>
+              {event.tags.slice(0, 2).map(tag => (
+                <Badge key={tag} size="xs" variant="light" color="forensicGreen">
+                  {tag}
+                </Badge>
+              ))}
+              {event.tags.length > 2 && (
+                <Text size="xs" c="dimmed">+{event.tags.length - 2}</Text>
+              )}
+            </Group>
+          )}
+        </td>
+      )}
+    </tr>
+  );
+});
 
 interface EventTableProps {
   events: EventSummary[];
@@ -492,12 +748,7 @@ export function EventTable({
               color: 'var(--mantine-color-dark-2)',
               borderBottom: '1px solid var(--mantine-color-dark-5)',
             },
-            td: {
-              borderBottom: '1px solid var(--mantine-color-dark-5)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            },
+            // Body rows and cells are styled by EventRow.
             tr: {
               cursor: 'pointer',
             },
@@ -560,218 +811,20 @@ export function EventTable({
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {events.map((event) => {
+            {events.map((event, index) => {
               const isSelected = event.event_id === selectedEventId;
-              const receiving = event.scan_state === 'receiving';
               return (
-                <Table.Tr
+                <EventRow
                   key={event.event_id}
-                  ref={isSelected ? selectedRef : undefined}
-                  onClick={(clickEvent) => {
-                    clickEvent.currentTarget.focus({ preventScroll: true });
-                    onSelectEvent(event);
-                  }}
-                  onKeyDown={(keyboardEvent) => {
-                    if (keyboardEvent.key === 'Enter' || keyboardEvent.key === ' ') {
-                      keyboardEvent.preventDefault();
-                      onSelectEvent(event);
-                    }
-                  }}
-                  tabIndex={isSelected || (selectedEventIndex === -1 && event === events[0]) ? 0 : -1}
-                  aria-selected={isSelected}
-                  onContextMenu={(e) => {
-                    if (!onOpenContextMenu) return;
-                    e.preventDefault();
-                    onOpenContextMenu(event, { x: e.clientX, y: e.clientY });
-                  }}
-                  style={{
-                    background: isSelected ? 'var(--mantine-color-dark-6)' : undefined,
-                    borderLeft: isSelected
-                      ? '2px solid var(--mantine-color-forensicBlue-5)'
-                      : receiving ? '2px solid var(--mantine-color-cyan-6)' : undefined,
-                    contentVisibility: 'auto',
-                    containIntrinsicSize: '33px',
-                  }}
-                >
-                  {visibleColumns.has('score') && (
-                    <Table.Td style={{ width: columnWidths.score, paddingInline: 4 }}>
-                      {event.score > 0 ? (
-                        <Badge
-                          size="xs"
-                          variant="filled"
-                          style={{
-                            backgroundColor: getScoreColor(event.score),
-                            color: '#000',
-                            fontWeight: 600,
-                            minWidth: 30,
-                            textAlign: 'center',
-                          }}
-                        >
-                          {Math.round(event.score)}
-                        </Badge>
-                      ) : (
-                        <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
-                      )}
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('level') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'level' ? undefined : columnWidths.level }}>
-                      {event.level ? (
-                        <Text size="xs" style={{ fontSize: 11, color: getLevelColor(event.level) }}>
-                          {event.level}
-                        </Text>
-                      ) : (
-                        <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
-                      )}
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('time') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'time' ? undefined : columnWidths.time }}>
-                      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
-                        {formatEventTime(event, true)}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('observed_at') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'observed_at' ? undefined : columnWidths.observed_at }}>
-                      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
-                        {event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-'}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('hostname') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'hostname' ? undefined : columnWidths.hostname }}>
-                      <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
-                        {event.hostname ? (
-                          <Box
-                            aria-hidden="true"
-                            style={{ width: 7, height: 7, borderRadius: 2, background: getComparisonHostnameColor(event.hostname, comparedHostnames), flexShrink: 0 }}
-                          />
-                        ) : null}
-                        <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {event.hostname || '-'}
-                        </Text>
-                      </Group>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('type') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'type' ? undefined : columnWidths.type }}>
-                      <Badge
-                        size="xs"
-                        variant="filled"
-                        style={{
-                          backgroundColor: getObjectTypeColor(event.object_type),
-                          color: '#000',
-                          fontWeight: 600,
-                        }}
-                      >
-                        {event.object_type}
-                      </Badge>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('time_kind') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'time_kind' ? undefined : columnWidths.time_kind }}>
-                      <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
-                        {event.time_kind || '-'}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('time_basis') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'time_basis' ? undefined : columnWidths.time_basis }}>
-                      <Text
-                        size="xs"
-                        c={event.time_basis === 'none' ? 'dimmed' : undefined}
-                        style={{ fontSize: 11 }}
-                        title={event.time_basis || undefined}
-                      >
-                        {formatTimeBasis(event.time_basis)}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('record_kind') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'record_kind' ? undefined : columnWidths.record_kind }}>
-                      <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
-                        {formatRecordKind(event.record_kind)}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('module') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'module' ? undefined : columnWidths.module }} title={event.module}>
-                      <Text size="xs" c="dimmed" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {event.module || '-'}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('title') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'title' ? undefined : columnWidths.title }}>
-                      <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
-                        {event.bookmarked && (
-                          <IconStarFilled size={12} style={{ flexShrink: 0, color: 'var(--mantine-color-forensicYellow-4)' }} />
-                        )}
-                        {(event.comment_count || 0) > 0 && (
-                          <Badge
-                            size="xs"
-                            variant="light"
-                            color="forensicBlue"
-                            leftSection={<IconMessageCircle size={10} />}
-                            style={{ flexShrink: 0, textTransform: 'none' }}
-                          >
-                            {event.comment_count}
-                          </Badge>
-                        )}
-                        {receiving ? (
-                          <Tooltip
-                            label="This event is available now, but its source scan is still receiving data. Additional findings may appear."
-                            withArrow
-                          >
-                            <Badge
-                              size="xs"
-                              variant="light"
-                              color="cyan"
-                              tt="uppercase"
-                              style={{ flexShrink: 0, fontSize: 9 }}
-                            >
-                              Live
-                            </Badge>
-                          </Tooltip>
-                        ) : null}
-                        <Text size="xs" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {event.title}
-                        </Text>
-                      </Box>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('entity') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'entity' ? undefined : columnWidths.entity }} title={event.entity}>
-                      <Text size="xs" c="dimmed" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {event.entity}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('source') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'source' ? undefined : columnWidths.source }} title={formatSource(event)}>
-                      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {formatSource(event)}
-                      </Text>
-                    </Table.Td>
-                  )}
-                  {visibleColumns.has('tags') && (
-                    <Table.Td style={{ width: flexibleColumnId === 'tags' ? undefined : columnWidths.tags }}>
-                      {event.tags && event.tags.length > 0 && (
-                        <Group gap={2}>
-                          {event.tags.slice(0, 2).map(tag => (
-                            <Badge key={tag} size="xs" variant="light" color="forensicGreen">
-                              {tag}
-                            </Badge>
-                          ))}
-                          {event.tags.length > 2 && (
-                            <Text size="xs" c="dimmed">+{event.tags.length - 2}</Text>
-                          )}
-                        </Group>
-                      )}
-                    </Table.Td>
-                  )}
-                </Table.Tr>
+                  event={event}
+                  selected={isSelected}
+                  tabbable={isSelected || (selectedEventIndex === -1 && index === 0)}
+                  rowRef={isSelected ? selectedRef : undefined}
+                  visibleColumns={visibleColumns}
+                  comparedHostnames={comparedHostnames}
+                  onSelectEvent={onSelectEvent}
+                  onOpenContextMenu={onOpenContextMenu}
+                />
               );
             })}
           </Table.Tbody>

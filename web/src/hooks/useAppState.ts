@@ -12,6 +12,7 @@ import type {
   AnnotationCategory,
   ScanState,
 } from '../api/types';
+import { shallowEqual } from '../utils/shallowEqual';
 
 export type ConcreteBucketSize = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
 export type BucketSizeOption = 'auto' | ConcreteBucketSize;
@@ -1011,7 +1012,10 @@ export function useAppState() {
     tagRefreshRequestId.current = requestId;
     const tags = await api.getAllTags();
     if (requestId === tagRefreshRequestId.current) {
-      setAllTags(tags || {});
+      // The Timeline polls tags every 5 s: keep the previous object when the
+      // counts are unchanged so the poll does not re-render the whole tree.
+      const nextTags = tags || {};
+      setAllTags((previous) => (shallowEqual(previous, nextTags) ? previous : nextTags));
     }
   }, []);
 
