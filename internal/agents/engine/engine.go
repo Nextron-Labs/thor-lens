@@ -1575,7 +1575,10 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 
 	// Gather progressively wider temporal neighborhoods plus linked/reference
 	// evidence. Only ranked, bounded evidence is sent to the LLM below.
-	contextEvents := e.collectInvestigationContext(ctx, event, todo)
+	contextEvents, contextGaps, err := e.collectInvestigationContext(ctx, event, todo)
+	if err != nil {
+		return err
+	}
 
 	// Convert, redact, deduplicate, and bound evidence before sending it to the LLM.
 	eventData, contextData := e.buildLLMEvidence(event, contextEvents)
@@ -1603,6 +1606,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		RelationType:      todo.RelationType,
 		EvidenceEventIDs:  append([]string(nil), todo.EvidenceEventIDs...),
 		Depth:             todo.Depth,
+		EvidenceGaps:      contextGaps,
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
 		eventData.Investigation.DeterministicDiscovery = true
@@ -2150,9 +2154,33 @@ func looksLikeToolRequest(value string) bool {
 // ±10 minute windows, then merges reference/entity relationships. Raw
 // candidates never exceed the MCP's 500-event safety bound; evidence.go applies
 // the much smaller LLM/token cap only after relevance ranking.
-func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclient.Event, todo *TodoItem) []mcpclient.Event {
+//
+// Every failed query is traced as an error and returned as an evidence gap, so
+// the model is told which evidence is missing instead of reading its absence
+// as a finding. When every query fails there is no neighborhood to assess and
+// the error makes the todo retry.
+func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclient.Event, todo *TodoItem) ([]mcpclient.Event, []string, error) {
 	if event == nil {
-		return nil
+		return nil, nil, nil
+	}
+
+	queries := 0
+	var gaps []string
+	var firstErr error
+	queryFailed := func(tool, evidence string, err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+		gaps = append(gaps, evidence+" could not be retrieved: "+truncateEvidenceText(err.Error()))
+		if ctx.Err() != nil {
+			// An interrupted run requeues the todo; nothing is missing yet.
+			return
+		}
+		e.thinkingLog.AddStructured(ThinkingEntry{
+			Phase: PhaseError, Kind: "context_query_error",
+			Summary: "Context retrieval failed: " + evidence,
+			Details: err.Error(), EventID: event.EventID, TodoID: todo.ID, ToolName: tool,
+		})
 	}
 
 	byID := make(map[string]mcpclient.Event, maxContextCandidates)
@@ -2167,12 +2195,18 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	}
 
 	if eventHasUsableTimestamp(event) {
-		for _, windowMinutes := range progressiveContextWindows {
+		for index, windowMinutes := range progressiveContextWindows {
 			e.debugLog("Calling MCP GetEventsAroundTime (event_id=%s, window=%d, limit=%d)", event.EventID, windowMinutes, maxContextCandidates)
 			temporal, err := e.getTemporalContext(ctx, event.EventID, windowMinutes, maxContextCandidates)
 			e.state.IncrementStat("mcp_calls")
+			queries++
 			if err != nil {
 				log.Warn().Err(err).Int("window_minutes", windowMinutes).Msg("Failed to expand temporal context")
+				missing := fmt.Sprintf("temporal context within ±%d minutes", windowMinutes)
+				if index > 0 {
+					missing = fmt.Sprintf("temporal context beyond ±%d minutes", progressiveContextWindows[index-1])
+				}
+				queryFailed("get_events_around_time", missing, err)
 				break
 			}
 			merge(temporal)
@@ -2193,8 +2227,10 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 		if client, ok := e.mcpClient.(logLineNeighborhoodClient); ok {
 			result, err := client.GetLogLineNeighborhood(ctx, event.EventID, 20, 50)
 			e.state.IncrementStat("mcp_calls")
+			queries++
 			if err != nil {
 				log.Warn().Err(err).Msg("Failed to retrieve log-line neighborhood")
+				queryFailed("get_log_line_neighborhood", "neighboring source log lines", err)
 			} else if result != nil {
 				merge(result.Events)
 				e.thinkingLog.AddWithContext(PhaseQuerying,
@@ -2212,8 +2248,10 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	}
 	related, err := e.mcpClient.FindRelatedEvents(ctx, event.EventID, "entity", relatedLimit)
 	e.state.IncrementStat("mcp_calls")
+	queries++
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to find linked context events")
+		queryFailed("find_related_events", "linked and reference-related events", err)
 	} else {
 		merge(related)
 	}
@@ -2230,13 +2268,19 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 		}
 		lineageEvent, getErr := e.mcpClient.GetEvent(ctx, lineageID)
 		e.state.IncrementStat("mcp_calls")
+		queries++
 		if getErr != nil {
 			log.Warn().Err(getErr).Str("lineage_event_id", lineageID).Msg("Failed to retrieve lineage event")
+			queryFailed("get_event", "lineage event "+lineageID, getErr)
 			continue
 		}
 		if lineageEvent != nil {
 			merge([]mcpclient.Event{*lineageEvent})
 		}
+	}
+
+	if queries > 0 && len(gaps) == queries {
+		return nil, gaps, fmt.Errorf("all %d context queries failed: %w", queries, firstErr)
 	}
 
 	combined := make([]mcpclient.Event, 0, len(byID))
@@ -2247,7 +2291,7 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	if len(combined) > maxContextCandidates {
 		combined = combined[:maxContextCandidates]
 	}
-	return combined
+	return combined, gaps, nil
 }
 
 func (e *Engine) getTemporalContext(ctx context.Context, eventID string, windowMinutes, limit int) ([]mcpclient.Event, error) {

@@ -867,6 +867,9 @@ func redactEventDataForHost(data *llm.EventData, hostname string, cfg agentconfi
 			goal.Description = redactString(goal.Description, hostname, cfg)
 			goal.SuccessCriteria = redactString(goal.SuccessCriteria, hostname, cfg)
 		}
+		for index, gap := range data.Investigation.EvidenceGaps {
+			data.Investigation.EvidenceGaps[index] = redactString(gap, hostname, cfg)
+		}
 	}
 	if data.Annotations != nil {
 		for index := range data.Annotations.Tags {

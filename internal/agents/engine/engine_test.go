@@ -213,7 +213,10 @@ func TestCollectInvestigationContextUsesProgressiveWindowsAndReferenceMatches(t 
 		TsPrecision: "second", TimeKind: "CREATED", ObjectID: "pivot-object",
 	}
 
-	contextEvents := engine.collectInvestigationContext(context.Background(), primary, &TodoItem{ID: "todo"})
+	contextEvents, gaps, err := engine.collectInvestigationContext(context.Background(), primary, &TodoItem{ID: "todo"})
+	if err != nil || len(gaps) != 0 {
+		t.Fatalf("collectInvestigationContext() gaps = %#v, error = %v", gaps, err)
+	}
 	wantWindows := []int{1, 2, 5, 10}
 	if len(client.windows) != len(wantWindows) {
 		t.Fatalf("temporal windows = %#v, want %#v", client.windows, wantWindows)

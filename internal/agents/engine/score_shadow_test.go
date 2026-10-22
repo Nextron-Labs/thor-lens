@@ -708,7 +708,10 @@ func TestUntimedLogLinePivotUsesSourceLineNeighborhood(t *testing.T) {
 	}}
 	engine := newScoreShadowTestEngine(client)
 	pivot := &mcpclient.Event{EventID: "pivot", ObjectType: "log line", TimeKind: "UNTIMED", TsPrecision: "none"}
-	contextEvents := engine.collectInvestigationContext(context.Background(), pivot, &TodoItem{ID: "todo", SeedEventID: "pivot"})
+	contextEvents, _, err := engine.collectInvestigationContext(context.Background(), pivot, &TodoItem{ID: "todo", SeedEventID: "pivot"})
+	if err != nil {
+		t.Fatalf("collectInvestigationContext() error = %v", err)
+	}
 	if client.logCalls != 1 {
 		t.Fatalf("log neighborhood calls = %d, want 1", client.logCalls)
 	}
