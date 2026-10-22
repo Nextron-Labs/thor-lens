@@ -18,6 +18,11 @@ var ErrUnsupportedJSONDocument = errors.New("unsupported JSON document format: e
 // NUL-filled "unparsed record".
 var ErrUnsupportedUTF16 = errors.New("UTF-16 input is not supported; convert to UTF-8")
 
+// utf8ByteOrderMark is the UTF-8 encoding of U+FEFF, which Windows Notepad and
+// PowerShell's Out-File write at the start of a UTF-8 file. Format detection
+// and the importer remove it from the first line; it is not part of a record.
+const utf8ByteOrderMark = "\xef\xbb\xbf"
+
 // LogFormat represents the detected format of a THOR log file
 type LogFormat int
 
@@ -58,7 +63,8 @@ type formatProbe struct {
 }
 
 // DetectFormat reads the first valid JSON line of a file and determines the format.
-// Input that starts with a UTF-16 byte order mark fails with ErrUnsupportedUTF16.
+// Input that starts with a UTF-16 byte order mark fails with ErrUnsupportedUTF16;
+// a UTF-8 byte order mark is skipped.
 func DetectFormat(path string) (LogFormat, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -80,9 +86,14 @@ func DetectFormat(path string) (LogFormat, error) {
 	if hasUTF16ByteOrderMark(head) {
 		return FormatUnknown, ErrUnsupportedUTF16
 	}
+	firstLine := true
 	firstNonEmpty := true
 	for {
 		line, err := lineReader.ReadString('\n')
+		if firstLine {
+			firstLine = false
+			line = strings.TrimPrefix(line, utf8ByteOrderMark)
+		}
 		if len(line) > 0 {
 			line = strings.TrimSpace(line)
 			if line == "" {

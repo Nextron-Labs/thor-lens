@@ -204,6 +204,12 @@ copies are present, it keeps the first selected copy and imports that source onc
 
 Input is read as UTF-8. A file that starts with a UTF-16 byte order mark, such as
 the output of a Windows PowerShell `>` redirect, is rejected; convert it first.
+A UTF-8 byte order mark at the start of a file, as Notepad and `Out-File` write
+it, is ignored. Empty and whitespace-only lines are not records: the importer
+skips them, reports them as blank lines in the import summary and as
+`blank_lines` in `meta.json`, and still counts them in the line numbering, so
+`source_line` matches the file. An import in which no input has a non-blank line
+fails with `no input records found`, like an import of empty files.
 Other bytes that are not valid UTF-8 are stored as the Unicode replacement
 character (U+FFFD) in every text column, including `raw_record`, so a stray byte
 cannot make a case unreadable. `source_file` and `source_line` still identify the

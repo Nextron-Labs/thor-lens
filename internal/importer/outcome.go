@@ -26,7 +26,8 @@ func CalculateOutcomeCounts(result *Result) OutcomeSummary {
 	if importedNormally < 0 {
 		importedNormally = 0
 	}
-	lost := result.InputLines - result.NormalizedLines - result.FallbackLines
+	// Blank lines are not records, so skipping them loses nothing.
+	lost := result.InputLines - result.BlankLines - result.NormalizedLines - result.FallbackLines
 	if lost < 0 {
 		lost = 0
 	}
