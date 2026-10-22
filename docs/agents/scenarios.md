@@ -163,6 +163,10 @@ action, such as an over-long comment or a tag with unsupported characters, is
 dropped with a trace entry, and the rest of the plan is applied. A plan that
 does not fit the remaining `max_total_actions` budget writes nothing and ends
 the run at the limit, so the limit never separates a tag from its comment.
+A follow-up request with an invalid argument, such as an empty search query, is
+rejected with a trace entry when it is proposed instead of being queued and
+retried. An event ID is always read as text, so an all-digit ID is never
+replaced by the analyzed event.
 
 ## Score-shadow scenarios
 

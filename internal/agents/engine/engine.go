@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -718,12 +719,16 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	e.debugLog("Query string: '%s'", query)
 
 	request, err := e.toolRequestFromTodo(todo, query)
-	if err != nil {
-		return err
+	if err == nil {
+		request, err = normalizeToolRequest(request, todo)
 	}
-	request, err = normalizeToolRequest(request, todo)
+	if err == nil {
+		err = e.checkToolRequest(request, todo)
+	}
 	if err != nil {
-		return err
+		// The request itself is invalid, so running it again cannot succeed.
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Invalid tool request skipped", err.Error(), "", todo.ID)
+		return errTodoSkipped
 	}
 
 	events, mcpCalls, groupSeedCandidates, err := e.executeToolRequest(ctx, request, todo)
@@ -1117,25 +1122,17 @@ func parseToolRequestString(query string) (llm.ToolRequest, error) {
 		if _, duplicate := request.Arguments[key]; duplicate {
 			return llm.ToolRequest{}, fmt.Errorf("duplicate query argument %q", key)
 		}
-		quoted := false
 		if value[0] == '\'' || value[0] == '"' {
 			if len(value) < 2 || value[len(value)-1] != value[0] {
 				return llm.ToolRequest{}, fmt.Errorf("unbalanced quoted value for %q", key)
 			}
-			quoted = true
 			value = value[1 : len(value)-1]
 		} else if value[len(value)-1] == '\'' || value[len(value)-1] == '"' {
 			return llm.ToolRequest{}, fmt.Errorf("unbalanced quoted value for %q", key)
 		}
-		if quoted {
-			request.Arguments[key] = value
-		} else if parsed, err := strconv.Atoi(value); err == nil {
-			request.Arguments[key] = parsed
-		} else if parsed, err := strconv.ParseBool(value); err == nil {
-			request.Arguments[key] = parsed
-		} else {
-			request.Arguments[key] = value
-		}
+		// Values stay text: normalizeToolRequest converts each one to the type
+		// of its argument, so an unquoted all-digit event ID stays an ID.
+		request.Arguments[key] = value
 	}
 	return request, nil
 }
@@ -1184,6 +1181,75 @@ var allowedToolArguments = map[string]map[string]struct{}{
 	"get_case_info":             {},
 }
 
+// toolArgumentKind is the value type of an allow-listed tool argument.
+type toolArgumentKind int
+
+const (
+	stringToolArgument toolArgumentKind = iota
+	intToolArgument
+	boolToolArgument
+)
+
+// toolArgumentKinds gives the type of every argument in allowedToolArguments.
+// An argument name has the same type in every tool that accepts it.
+var toolArgumentKinds = map[string]toolArgumentKind{
+	"event_id": stringToolArgument, "query": stringToolArgument, "object_type": stringToolArgument,
+	"from": stringToolArgument, "to": stringToolArgument, "sort_by": stringToolArgument,
+	"min_score": intToolArgument, "max_score": intToolArgument, "limit": intToolArgument,
+	"window_minutes": intToolArgument, "time_window_minutes": intToolArgument, "radius": intToolArgument,
+	"include_untimed": boolToolArgument, "sort_descending": boolToolArgument,
+}
+
+// maxExactJSONInteger bounds the integers that a JSON number decoded into a
+// float64 is known to hold exactly.
+const maxExactJSONInteger = 1 << 53
+
+// coerceToolArgument converts a parsed or JSON-decoded value to the type of
+// its argument. It does not guess: a value it cannot convert exactly is an
+// error, never a different value.
+func coerceToolArgument(kind toolArgumentKind, value interface{}) (interface{}, error) {
+	switch kind {
+	case stringToolArgument:
+		switch typed := value.(type) {
+		case string:
+			return typed, nil
+		case int:
+			return strconv.Itoa(typed), nil
+		case float64:
+			// A structured response may carry an ID as a JSON number. Keep it
+			// only while the float64 still holds that exact integer.
+			if typed == math.Trunc(typed) && math.Abs(typed) < maxExactJSONInteger {
+				return strconv.FormatInt(int64(typed), 10), nil
+			}
+		}
+		return nil, fmt.Errorf("must be a string")
+	case intToolArgument:
+		switch typed := value.(type) {
+		case int:
+			return typed, nil
+		case float64:
+			if typed == math.Trunc(typed) && math.Abs(typed) < maxExactJSONInteger {
+				return int(typed), nil
+			}
+		case string:
+			if parsed, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil {
+				return parsed, nil
+			}
+		}
+		return nil, fmt.Errorf("must be an integer")
+	default:
+		switch typed := value.(type) {
+		case bool:
+			return typed, nil
+		case string:
+			if parsed, err := strconv.ParseBool(strings.TrimSpace(typed)); err == nil {
+				return parsed, nil
+			}
+		}
+		return nil, fmt.Errorf("must be true or false")
+	}
+}
+
 func normalizeToolRequest(request llm.ToolRequest, todo *TodoItem) (llm.ToolRequest, error) {
 	request.Tool = strings.ToLower(strings.TrimSpace(request.Tool))
 	allowed, ok := allowedToolArguments[request.Tool]
@@ -1199,7 +1265,14 @@ func normalizeToolRequest(request llm.ToolRequest, todo *TodoItem) (llm.ToolRequ
 		if _, ok := allowed[key]; !ok {
 			return llm.ToolRequest{}, fmt.Errorf("argument %q is not allowed for %s", key, request.Tool)
 		}
-		normalized[key] = value
+		if value == nil {
+			continue // a JSON null reads as an omitted argument
+		}
+		coerced, err := coerceToolArgument(toolArgumentKinds[key], value)
+		if err != nil {
+			return llm.ToolRequest{}, fmt.Errorf("%s.%s %v", request.Tool, key, err)
+		}
+		normalized[key] = coerced
 	}
 	request.Arguments = normalized
 
@@ -1320,6 +1393,64 @@ func filterEventsByMaxScore(events []mcpclient.Event, maxScore int) []mcpclient.
 	return filtered
 }
 
+// searchEventsParams builds the parameters of a normalized search_events
+// request for todo. Score-shadow branch todos default to the child score
+// ceiling and include untimed evidence. Queue-time validation and execution
+// share it, so a queued search cannot fail on its own arguments.
+func (e *Engine) searchEventsParams(request llm.ToolRequest, todo *TodoItem) (mcpclient.SearchParams, error) {
+	searchQuery := toolStringArgument(request, "query", "")
+	if searchQuery == "" {
+		return mcpclient.SearchParams{}, fmt.Errorf("search_events requires a non-empty query")
+	}
+	minScore := max(0, min(100, toolIntArgument(request, "min_score", 0)))
+	maxScore := toolIntArgument(request, "max_score", 100)
+	includeUntimed := toolBoolArgument(request, "include_untimed", false)
+	sortBy := strings.ToLower(toolStringArgument(request, "sort_by", "timestamp"))
+	if sortBy != "timestamp" && sortBy != "score" && sortBy != "observation" {
+		return mcpclient.SearchParams{}, fmt.Errorf("search_events sort_by must be timestamp, score, or observation")
+	}
+	_, maxScoreRequested := request.Arguments["max_score"]
+	if policy := e.scoreShadowPolicy(); policy != nil && todo != nil && todo.SeedEventID != "" {
+		if !maxScoreRequested {
+			maxScore = policy.ChildMaxScore
+			maxScoreRequested = true
+		}
+		if _, requested := request.Arguments["include_untimed"]; !requested {
+			includeUntimed = true
+		}
+	}
+	maxScore = max(0, min(100, maxScore))
+	if maxScoreRequested && maxScore < minScore {
+		return mcpclient.SearchParams{}, fmt.Errorf("search_events max_score %d is below min_score %d", maxScore, minScore)
+	}
+	params := mcpclient.SearchParams{
+		Query:          searchQuery,
+		MinScore:       minScore,
+		IncludeUntimed: includeUntimed,
+		ObjectType:     toolStringArgument(request, "object_type", ""),
+		TimeFrom:       toolStringArgument(request, "from", ""),
+		TimeTo:         toolStringArgument(request, "to", ""),
+		SortBy:         sortBy,
+		SortDescending: toolBoolArgument(request, "sort_descending", false),
+		Limit:          boundedToolLimit(request, 50),
+	}
+	if maxScoreRequested {
+		params.MaxScore = &maxScore
+	}
+	return params, nil
+}
+
+// checkToolRequest reports why a normalized request cannot run for todo. The
+// check is deterministic, so a request that fails it is rejected when it is
+// proposed and skipped when it is run, never retried.
+func (e *Engine) checkToolRequest(request llm.ToolRequest, todo *TodoItem) error {
+	if request.Tool == "search_events" {
+		_, err := e.searchEventsParams(request, todo)
+		return err
+	}
+	return nil
+}
+
 func (e *Engine) executeToolRequest(ctx context.Context, request llm.ToolRequest, todo *TodoItem) ([]mcpclient.Event, int, bool, error) {
 	switch request.Tool {
 	case "get_high_score_events":
@@ -1343,55 +1474,14 @@ func (e *Engine) executeToolRequest(ctx context.Context, request llm.ToolRequest
 		return result.Events, max(1, result.Pages), true, err
 
 	case "search_events":
-		searchQuery := toolStringArgument(request, "query", "")
-		if searchQuery == "" {
-			return nil, 0, false, fmt.Errorf("search_events requires a non-empty query")
-		}
-		minScore := max(0, min(100, toolIntArgument(request, "min_score", 0)))
-		maxScore := toolIntArgument(request, "max_score", 100)
-		includeUntimed := toolBoolArgument(request, "include_untimed", false)
-		sortBy := strings.ToLower(toolStringArgument(request, "sort_by", "timestamp"))
-		if sortBy != "timestamp" && sortBy != "score" && sortBy != "observation" {
-			return nil, 0, false, fmt.Errorf("search_events sort_by must be timestamp, score, or observation")
-		}
-		_, maxScoreRequested := request.Arguments["max_score"]
-		if policy := e.scoreShadowPolicy(); policy != nil && todo != nil && todo.SeedEventID != "" {
-			if !maxScoreRequested {
-				maxScore = policy.ChildMaxScore
-				maxScoreRequested = true
-			}
-			if _, requested := request.Arguments["include_untimed"]; !requested {
-				includeUntimed = true
-			}
-		}
-		maxScore = max(0, min(100, maxScore))
-		if maxScoreRequested && maxScore < minScore {
-			return nil, 0, false, fmt.Errorf("search_events max_score %d is below min_score %d", maxScore, minScore)
-		}
-		params := mcpclient.SearchParams{
-			Query:          searchQuery,
-			MinScore:       minScore,
-			IncludeUntimed: includeUntimed,
-			ObjectType:     toolStringArgument(request, "object_type", ""),
-			TimeFrom:       toolStringArgument(request, "from", ""),
-			TimeTo:         toolStringArgument(request, "to", ""),
-			SortBy:         sortBy,
-			SortDescending: toolBoolArgument(request, "sort_descending", false),
-			Limit:          boundedToolLimit(request, 50),
-		}
-		if maxScoreRequested {
-			params.MaxScore = &maxScore
+		params, err := e.searchEventsParams(request, todo)
+		if err != nil {
+			return nil, 0, false, err
 		}
 		e.debugLog("Calling MCP SearchEvents (query='%s', object_type='%s', limit=%d)", params.Query, params.ObjectType, params.Limit)
 		events, err := e.mcpClient.SearchEvents(ctx, params)
-		if maxScoreRequested {
-			filtered := events[:0]
-			for _, event := range events {
-				if event.Score <= float64(maxScore) {
-					filtered = append(filtered, event)
-				}
-			}
-			events = filtered
+		if params.MaxScore != nil {
+			events = filterEventsByMaxScore(events, *params.MaxScore)
 		}
 		return events, 1, false, err
 
@@ -1977,14 +2067,20 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 	requests := make([]llm.ToolRequest, 0, len(analysis.FollowUpRequests)+len(actionPlan.FollowUpRequests))
 	requests = append(requests, analysis.FollowUpRequests...)
 	requests = append(requests, actionPlan.FollowUpRequests...)
+	// Every check below is deterministic, so a request that fails one is
+	// rejected here instead of being queued and retried.
+	var rejected []string
 	for _, legacy := range append(append([]string(nil), analysis.RelatedFindings...), actionPlan.NextSteps...) {
 		legacy = strings.TrimSpace(legacy)
 		if !looksLikeToolRequest(legacy) {
 			continue
 		}
-		if parsed, err := parseToolRequestString(legacy); err == nil {
-			requests = append(requests, parsed)
+		parsed, err := parseToolRequestString(legacy)
+		if err != nil {
+			rejected = append(rejected, err.Error())
+			continue
 		}
+		requests = append(requests, parsed)
 	}
 
 	queued := 0
@@ -1996,6 +2092,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 		normalized, err := normalizeToolRequest(request, &TodoItem{ParentEventID: event.EventID})
 		if err != nil {
 			e.debugLog("Rejected model follow-up: %v", err)
+			rejected = append(rejected, err.Error())
 			continue
 		}
 		normalized = e.canonicalizeScoreShadowRequest(normalized, todo)
@@ -2051,7 +2148,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			// the engine can evaluate family-specific proof terms.
 			candidateFamily = ""
 		}
-		if e.addTodo(TodoItem{
+		followUp := TodoItem{
 			Type:            "query",
 			Description:     fmt.Sprintf("Execute %s follow-up: %s", normalized.Tool, normalized.Rationale),
 			Priority:        e.scoreShadowFollowUpPriority(normalized, todo, requestIndex),
@@ -2064,7 +2161,13 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			Metadata: map[string]interface{}{
 				"tool_request": normalized,
 			},
-		}) {
+		}
+		if err := e.checkToolRequest(normalized, &followUp); err != nil {
+			e.debugLog("Rejected model follow-up: %v", err)
+			rejected = append(rejected, err.Error())
+			continue
+		}
+		if e.addTodo(followUp) {
 			e.queuedFollowUps[key] = struct{}{}
 			if e.scoreShadowPolicy() != nil {
 				e.shadowFollowUps[seedEventID]++
@@ -2076,6 +2179,10 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 		e.thinkingLog.AddWithContext(PhasePlanning,
 			fmt.Sprintf("Queued %d executable follow-up requests", queued),
 			"Requests were validated against the read-only MCP allow-list.", event.EventID, todo.ID)
+	}
+	if len(rejected) > 0 {
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Invalid follow-up requests rejected",
+			strings.Join(rejected, "; "), event.EventID, todo.ID)
 	}
 	if rejectedBroad > 0 {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Broad score-shadow verification requests rejected",

@@ -105,7 +105,6 @@ func TestValidateMissionPlanRejectsMalformedInitialSearches(t *testing.T) {
 		`search_events(limit=500)`,
 		`search_events(query='')`,
 		`search_events(query='foo)`,
-		`search_events(query=123)`,
 		`search_events(query='foo') trailing`,
 		`search_events(query='foo', include_untimed=maybe)`,
 	} {
@@ -124,6 +123,7 @@ func TestValidateMissionPlanAllowsLiteralInitialSearches(t *testing.T) {
 		`search_events(query='Program Files (x86)')`,
 		`search_events(query='named pipe')`,
 		`search_events(query='123')`,
+		`search_events(query=123)`, // query is a string argument, quoted or not
 		`search_events(query='true')`,
 		`search_events(query='C:\')`,
 	} {
