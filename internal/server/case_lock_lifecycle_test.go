@@ -2,14 +2,17 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/filelock"
 	"github.com/NextronSystems/thor-lens/internal/mcp"
 	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 // caseLockIsFree reports whether another process could take the case lock now.
@@ -148,4 +151,66 @@ func TestFailedActivationReleasesTheCaseLock(t *testing.T) {
 	if !caseLockIsFree(t, caseDir) {
 		t.Fatal("a failed activation left the case lock held")
 	}
+}
+
+// TestActivatingADirectoryThatIsNotACaseTouchesNothing pins that the lock file,
+// which lives inside the case directory, is only created for a case. Opening
+// something that is not a case must leave the directory as it was and fail with
+// the error newCaseRuntime gives, as it did before the lock existed.
+func TestActivatingADirectoryThatIsNotACaseTouchesNothing(t *testing.T) {
+	root := t.TempDir()
+	withFiles := filepath.Join(root, "has-other-files")
+	if err := os.Mkdir(withFiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(withFiles, "notes.txt"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(root, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(root, "missing")
+
+	for name, dir := range map[string]string{
+		"directory with other files": withFiles,
+		"empty directory":            empty,
+		"missing directory":          missing,
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newCaseLockTestHost(t, dir)
+			_, loadErr := timeline.LoadCaseMeta(dir)
+			want := fmt.Sprintf("open case %s: load case metadata: %v", filepath.Base(dir), loadErr)
+			before := directoryEntries(t, dir)
+
+			err := host.activateCase(dir)
+
+			if err == nil || err.Error() != want {
+				t.Errorf("activateCase() error = %v, want %q", err, want)
+			}
+			if host.runtime != nil {
+				t.Error("activating something that is not a case left a runtime behind")
+			}
+			if after := directoryEntries(t, dir); !slices.Equal(before, after) {
+				t.Errorf("directory entries changed from %v to %v", before, after)
+			}
+		})
+	}
+}
+
+// directoryEntries lists the names in dir, or nothing if it does not exist.
+func directoryEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
 }

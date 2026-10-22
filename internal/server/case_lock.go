@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/NextronSystems/thor-lens/internal/filelock"
@@ -28,7 +29,14 @@ func (e *caseOpenElsewhereError) Error() string {
 // a case marks every pending and running agent run in it as interrupted by a
 // previous service process, which is only true when no other process has the
 // case open, so the lock has to be held before anything is opened.
+//
+// The lock file lives inside the directory, so a directory that is not a case
+// (it has no meta.json) is left alone: lockCase returns a nil lock and no error,
+// and newCaseRuntime reports why the directory cannot be opened.
 func lockCase(caseDir string) (*filelock.Lock, error) {
+	if _, err := os.Stat(filepath.Join(caseDir, "meta.json")); err != nil {
+		return nil, nil
+	}
 	lock, err := filelock.Acquire(filepath.Join(caseDir, caseLockFileName))
 	if errors.Is(err, filelock.ErrLocked) {
 		return nil, &caseOpenElsewhereError{name: filepath.Base(caseDir)}
