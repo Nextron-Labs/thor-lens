@@ -275,7 +275,10 @@ imports. A complete immutable Parquet batch and matching metadata generation
 are published atomically, so an API or MCP operation sees either the previous
 generation or the next one, never a half-written update. A crash is recovered
 from source offsets and deterministic batch identities without duplicating
-events. After its first non-empty batch, the case becomes queryable and—unless
+events. Lens verifies the checksums of every committed batch when it opens or
+recovers a case; while the case stays open, publishing a batch reads only that
+batch's files, not those of every earlier batch. After its first non-empty
+batch, the case becomes queryable and—unless
 another service case is already active—is activated automatically for the
 Timeline, MCP, and built-in AI workers. This never displaces a case selected
 with `--case` or opened in the UI first. Opening Operations never stops receipt
