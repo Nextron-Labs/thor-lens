@@ -458,7 +458,12 @@ disabled, and the warning explains that absence conclusions are unavailable.
 | `get_process_activity` | `{query, from, to, min_score, limit}` | Process and process-start search. |
 | `get_registry_activity` | `{query, from, to, min_score, limit}` | Registry-key and registry-value search. |
 
-`find_related_events` can correlate references for untimed evidence.
+`find_related_events` can correlate references for untimed evidence. It
+searches at most 64 of the pivot's distinct reference target IDs, the first 64
+in sorted order, for `source_reference_target` and `shared_reference_target`
+matches; when the pivot references more, `reference_matches.warning` reports
+how many there are and that the rest were not searched. The field is absent
+otherwise.
 `get_log_line_neighborhood` requires a `log line` event with a valid
 `object.line_index` and a source-origin reference; it is the preferred way to
 reconstruct neighboring source lines when timestamps are missing or unreliable.

@@ -360,7 +360,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	// Reference matches are the strongest correlations. Fetch each reference
 	// direction independently so a noisy shared target cannot hide a direct
 	// source or reverse reference.
-	referenceCandidates, err := h.findReferenceRelatedEvents(ctx, sourceEvent, limit)
+	referenceCandidates, referenceWarning, err := h.findReferenceRelatedEvents(ctx, sourceEvent, limit)
 	if err != nil {
 		return toolError("Failed to find reference-related events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -467,6 +467,14 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		timeMatches = append(timeMatches, toEventResponse(&timeRows[i]))
 	}
 
+	referenceSummary := map[string]interface{}{
+		"events": referenceMatches,
+		"count":  len(referenceMatches),
+	}
+	if referenceWarning != "" {
+		referenceSummary["warning"] = referenceWarning
+	}
+
 	temporalSummary := map[string]interface{}{
 		"events":         timeMatches,
 		"count":          len(timeMatches),
@@ -496,11 +504,8 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 			"hostname":     sourceEvent.Hostname,
 			"scan_id":      sourceEvent.ScanID,
 		},
-		"scope": scope,
-		"reference_matches": map[string]interface{}{
-			"events": referenceMatches,
-			"count":  len(referenceMatches),
-		},
+		"scope":             scope,
+		"reference_matches": referenceSummary,
 		"entity_matches": map[string]interface{}{
 			"events": entityMatches,
 			"count":  len(entityMatches),
@@ -538,8 +543,23 @@ func relatedEventScope(source *storage.EventRow) (*storage.ScanFilter, relatedEv
 	}
 }
 
-func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storage.EventRow, limit int) ([]referenceRelatedCandidate, error) {
+// maxReferenceTargetIDs bounds how many of a source event's reference targets
+// find_related_events searches. THOR audit trails reference at most about a
+// dozen targets per record; the bound keeps one unusual event from turning
+// every lookup into a list of thousands of IDs.
+const maxReferenceTargetIDs = 64
+
+// findReferenceRelatedEvents also returns a warning when the source event has
+// more reference targets than maxReferenceTargetIDs and only the first of them
+// (in sorted order) were searched.
+func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storage.EventRow, limit int) ([]referenceRelatedCandidate, string, error) {
 	targetIDs := parseReferenceTargetIDs(source.RawReferences)
+	warning := ""
+	if len(targetIDs) > maxReferenceTargetIDs {
+		warning = fmt.Sprintf("The source event references %d distinct target IDs; only the first %d in sorted order were searched for %s and %s matches.",
+			len(targetIDs), maxReferenceTargetIDs, referenceSourceTarget, referenceSharedTarget)
+		targetIDs = targetIDs[:maxReferenceTargetIDs]
+	}
 	targetSet := makeStringSet(targetIDs)
 	candidates := make(map[string]*referenceRelatedCandidate)
 	add := func(events []storage.EventRow, matchType string, include func(storage.EventRow) bool) {
@@ -565,7 +585,7 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 	if len(targetIDs) > 0 {
 		outgoing, err := h.query.GetEventsMatchingReferenceIDsForCorrelationContext(ctx, targetIDs, limit+1)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		add(outgoing, referenceSourceTarget, func(event storage.EventRow) bool {
 			_, objectMatch := targetSet[normalizeRelatedID(event.ObjectID)]
@@ -578,7 +598,7 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 	if sourceObjectID != "" {
 		sharedObject, err := h.query.GetEventsMatchingReferenceIDsForCorrelationContext(ctx, []string{source.ObjectID}, limit+1)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		add(sharedObject, referenceSharedObject, func(event storage.EventRow) bool {
 			return normalizeRelatedID(event.ObjectID) == sourceObjectID
@@ -588,14 +608,14 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 	reverseIDs := []string{source.ObjectID, source.EventID}
 	reverse, err := h.query.GetEventsReferencingIDsForCorrelationContext(ctx, reverseIDs, limit+1)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	add(reverse, referenceReverse, func(storage.EventRow) bool { return true })
 
 	if len(targetIDs) > 0 {
 		sharedTarget, err := h.query.GetEventsReferencingIDsForCorrelationContext(ctx, targetIDs, limit+1)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		add(sharedTarget, referenceSharedTarget, func(storage.EventRow) bool { return true })
 	}
@@ -612,7 +632,7 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 		}
 		return relatedEventLess(source, result[i].event, result[j].event)
 	})
-	return result, nil
+	return result, warning, nil
 }
 
 func referenceMatchMayCrossScan(matchType string) bool {
