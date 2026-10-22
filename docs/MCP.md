@@ -510,10 +510,17 @@ disabled, and the warning explains that absence conclusions are unavailable.
 |---|---|---|
 | `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
-| `summarize_time_range` | `from, to` | Counts, score statistics, and notable events in a time range. |
+| `summarize_time_range` | `from, to` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
 | `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
 | `get_process_activity` | `{query, from, to, min_score, limit}` | Process and process-start search. |
 | `get_registry_activity` | `{query, from, to, min_score, limit}` | Registry-key and registry-value search. |
+
+`summarize_time_range` counts the timed rows in the range by object type and
+time kind. `high_score_count` is the number of those rows with a score of 50 or
+more; `high_score_events` lists the ten highest of them. `peak_activity` is the
+hour with the most rows, with its row `count` and its maximum and summed score;
+ties go to the higher maximum score, then to the earlier hour. Like the time
+buckets, `peak_activity` considers only rows dated from `2000-01-01` on.
 
 `find_related_events` can correlate references for untimed evidence. It
 searches at most 64 of the pivot's distinct reference target IDs, the first 64

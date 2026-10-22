@@ -885,11 +885,13 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 		return toolError("Failed to get summary", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	// Get high-score events in this range
+	// Get the highest-scoring events in this range. The page lists ten; its
+	// Total counts every row at or above the threshold.
+	const highScoreMinimum = 50
 	highScoreFilter := storage.EventsFilter{
 		From:           from,
 		To:             to,
-		MinScore:       50,
+		MinScore:       highScoreMinimum,
 		SortBy:         "score",
 		SortDescending: true,
 		Limit:          10,
@@ -922,10 +924,14 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 		return toolError("Failed to get score buckets for summary", map[string]interface{}{"details": err.Error()}), nil
 	}
 
+	// The peak is the hour with the most rows. Ties go to the higher score,
+	// then to the earlier hour.
 	var peakBucket *storage.ScoreBucket
 	for i := range scoreBuckets {
-		if peakBucket == nil || scoreBuckets[i].MaxScore > peakBucket.MaxScore {
-			peakBucket = &scoreBuckets[i]
+		bucket := &scoreBuckets[i]
+		if peakBucket == nil || bucket.Count > peakBucket.Count ||
+			(bucket.Count == peakBucket.Count && bucket.MaxScore > peakBucket.MaxScore) {
+			peakBucket = bucket
 		}
 	}
 
@@ -944,7 +950,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 
 	if len(highScoreEvents) > 0 {
 		summary["high_score_events"] = highScoreEvents
-		summary["high_score_count"] = len(highScoreEvents)
+		summary["high_score_count"] = highScoreResult.Total
 	}
 
 	if peakBucket != nil {
@@ -961,10 +967,14 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	textSummary += fmt.Sprintf("Total events: %d\n", totalEvents)
 	textSummary += fmt.Sprintf("Object types: %d unique\n", len(counts.ObjectTypes))
 	if len(highScoreEvents) > 0 {
-		textSummary += fmt.Sprintf("High-score events (>50): %d\n", len(highScoreEvents))
+		textSummary += fmt.Sprintf("High-score events (score >= %d): %d", highScoreMinimum, highScoreResult.Total)
+		if int64(len(highScoreEvents)) < highScoreResult.Total {
+			textSummary += fmt.Sprintf(", top %d listed", len(highScoreEvents))
+		}
+		textSummary += "\n"
 	}
 	if peakBucket != nil {
-		textSummary += fmt.Sprintf("Peak activity at: %s (max score: %.1f)\n", peakBucket.Bucket, peakBucket.MaxScore)
+		textSummary += fmt.Sprintf("Peak activity at: %s (%d events, max score %.1f)\n", peakBucket.Bucket, peakBucket.Count, peakBucket.MaxScore)
 	}
 
 	summary["text_summary"] = textSummary
