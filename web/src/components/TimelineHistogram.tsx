@@ -631,8 +631,21 @@ export function TimelineHistogram({
   useEffect(() => {
     if (from || to || currentBuckets.length === 0) return;
     const lastBucket = currentBuckets[currentBuckets.length - 1];
-    setPresetAnchorTimestamp(getBucketRangeEnd(lastBucket.bucket, bucketSize).toISOString());
-  }, [bucketSize, currentBuckets, from, to]);
+    // A week, month or year bar can end long after the latest evidence, so
+    // count back from the latest timestamp inside the last bar. Without it,
+    // use the case's latest timestamp unless it lies beyond the last bar (a
+    // far-future outlier), which keeps the end of the last bar.
+    const latestInBucket = lastBucket.latest_ts ? new Date(lastBucket.latest_ts).getTime() : Number.NaN;
+    const lastBucketEnd = getBucketRangeEnd(lastBucket.bucket, bucketSize).getTime();
+    const latestEvidence = caseMaxDate ? new Date(caseMaxDate).getTime() : Number.NaN;
+    let anchor = lastBucketEnd;
+    if (Number.isFinite(latestInBucket)) {
+      anchor = latestInBucket;
+    } else if (Number.isFinite(latestEvidence)) {
+      anchor = Math.min(lastBucketEnd, latestEvidence);
+    }
+    setPresetAnchorTimestamp(new Date(anchor).toISOString());
+  }, [bucketSize, caseMaxDate, currentBuckets, from, to]);
 
   const presetAnchor = useMemo(
     () => presetAnchorTimestamp ? new Date(presetAnchorTimestamp) : new Date(),

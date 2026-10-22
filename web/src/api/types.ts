@@ -524,6 +524,8 @@ export interface TimeBucket {
   type_counts: Record<string, number>;
   hostname_counts?: Record<string, number>;
   max_score: number;
+  // Latest timestamp inside the bucket after the filters.
+  latest_ts?: string;
 }
 
 // Score bucket for score-based histogram
@@ -533,6 +535,8 @@ export interface ScoreBucket {
   sum_score: number;
   count: number;
   hostname_counts?: Record<string, number>;
+  // Latest timestamp inside the bucket after the filters.
+  latest_ts?: string;
 }
 
 // Events response with pagination info
