@@ -72,6 +72,14 @@ const MAX_SCAN_LIST_HEIGHT = 496;
 const SCAN_TABLE_HEADER_HEIGHT = 56;
 const ESTIMATED_SCAN_ROW_HEIGHT = 88;
 const NUMBER_FORMAT = new Intl.NumberFormat();
+// Constructing an Intl formatter costs far more than formatting with one, and
+// the scans table formats several timestamps per row on every render.
+const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
 
 type SenderPlatform = 'linux' | 'windows' | 'macos';
 type CopyTarget = 'address' | SenderPlatform;
@@ -393,10 +401,7 @@ function formatBytes(value: number | undefined): string {
 function formatAbsoluteTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date);
+  return DATE_TIME_FORMAT.format(date);
 }
 
 function formatRelativeTime(value: string): string {
@@ -598,8 +603,8 @@ function ScanTime({ value }: { value?: string }) {
   if (Number.isNaN(date.getTime())) {
     return <Text size="xs" ff="monospace">{value}</Text>;
   }
-  const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
-  const timeLabel = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(date);
+  const dateLabel = DATE_FORMAT.format(date);
+  const timeLabel = TIME_FORMAT.format(date);
   return (
     <Text
       component="time"

@@ -40,6 +40,13 @@ import { getHostnameColor } from '../theme';
 
 const POLL_INTERVAL_MS = 5_000;
 const NUMBER_FORMAT = new Intl.NumberFormat();
+// Constructing an Intl formatter costs far more than formatting with one, and
+// the scans table formats a timestamp per row on every render.
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 
 export interface ServiceOperationsViewProps {
   meta: CaseMeta | null;
@@ -73,10 +80,7 @@ function formatBytes(value: number | undefined): string {
 function formatAbsoluteTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date);
+  return DATE_TIME_FORMAT.format(date);
 }
 
 function formatRelativeTime(value: string | undefined): string {
@@ -620,7 +624,7 @@ export function ServiceOperationsView({
   const refreshTime = measuredAt
     ? formatAbsoluteTime(measuredAt)
     : lastRefreshAt
-      ? new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(lastRefreshAt)
+      ? TIME_FORMAT.format(lastRefreshAt)
       : undefined;
 
   return (
