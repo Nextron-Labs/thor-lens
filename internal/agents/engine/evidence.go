@@ -2,7 +2,9 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"sort"
@@ -852,10 +854,26 @@ func parseRawJSON(raw string) interface{} {
 		return nil
 	}
 	var result interface{}
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+	if err := decodeRawEvidence(raw, &result); err != nil {
 		return raw
 	}
 	return result
+}
+
+// decodeRawEvidence decodes raw evidence JSON with numbers kept as
+// json.Number, so 64-bit values such as checksums reach the model exactly
+// instead of rounded through float64. Like json.Unmarshal, it rejects data
+// after the first value.
+func decodeRawEvidence(raw string, target interface{}) error {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("unexpected data after the JSON value")
+	}
+	return nil
 }
 
 func limitEvidenceValue(value interface{}, depth int) interface{} {

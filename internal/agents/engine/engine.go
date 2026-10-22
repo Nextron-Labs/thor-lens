@@ -3210,7 +3210,7 @@ func parseRawObject(raw string) map[string]interface{} {
 		return nil
 	}
 	var result map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+	if err := decodeRawEvidence(raw, &result); err != nil {
 		return nil
 	}
 	return result
