@@ -25,6 +25,10 @@ const (
 	sessionLockFileName = ".receiver.lock"
 )
 
+// errCheckpointsStopped is returned by flushLocked after failLocked. Only a
+// restart continues the session, from its last durable checkpoint.
+var errCheckpointsStopped = errors.New("no checkpoint is written after a persistence failure; restarting the receiver recovers from the last checkpoint")
+
 type manifest struct {
 	Version             int                             `json:"version"`
 	SessionID           string                          `json:"session_id"`
@@ -294,7 +298,13 @@ func (r *Receiver) markDirtyLocked(source *manifestSource) error {
 // before the manifest can advertise its new byte/count state. A crash before
 // the manifest rename leaves only a replayable spool tail; a crash afterward
 // has a checkpoint whose source sizes are already durable.
+//
+// After failLocked it writes nothing and returns errCheckpointsStopped: a
+// retried fsync can report success for data that never reached the disk.
 func (r *Receiver) flushLocked() error {
+	if r.persistFailed {
+		return errCheckpointsStopped
+	}
 	if !r.dirtyManifest {
 		return nil
 	}
@@ -306,16 +316,16 @@ func (r *Receiver) flushLocked() error {
 	for _, relative := range paths {
 		path, err := r.sourcePath(relative)
 		if err != nil {
-			return fmt.Errorf("validate dirty source before checkpoint")
+			return fmt.Errorf("validate dirty source %s before checkpoint: %w", relative, err)
 		}
 		file, err := openWriteNoFollow(path, 0o600)
 		if err != nil {
-			return fmt.Errorf("open dirty source before checkpoint")
+			return fmt.Errorf("open dirty source before checkpoint: %w", err)
 		}
 		syncErr := file.Sync()
 		closeErr := file.Close()
 		if syncErr != nil || closeErr != nil {
-			return fmt.Errorf("sync dirty source before checkpoint")
+			return fmt.Errorf("sync dirty source before checkpoint: %w", errors.Join(syncErr, closeErr))
 		}
 	}
 	if err := saveManifest(r.sessionDir, r.state); err != nil {
@@ -337,8 +347,10 @@ func (r *Receiver) flushLoop() {
 		select {
 		case <-ticker.C:
 			r.mu.Lock()
-			if err := r.flushLocked(); err != nil {
-				r.failLocked("could not checkpoint received THOR records")
+			if !r.persistFailed {
+				if err := r.flushLocked(); err != nil {
+					r.failLocked("could not checkpoint received THOR records", err)
+				}
 			}
 			r.mu.Unlock()
 		case <-r.flushStop:
@@ -727,7 +739,7 @@ func (r *Receiver) appendSource(source *manifestSource, line []byte) error {
 			_ = rollback.Close()
 		}
 		if rollbackErr != nil {
-			return fmt.Errorf("source spool write and rollback failed")
+			return fmt.Errorf("source spool write and rollback failed: %w", errors.Join(writeErr, closeErr, rollbackErr))
 		}
 		if writeErr != nil {
 			return fmt.Errorf("write source spool: %w", writeErr)

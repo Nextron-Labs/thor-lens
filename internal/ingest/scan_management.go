@@ -57,7 +57,7 @@ func (r *Receiver) RemoveScan(scanRef string) (ScanRemoval, error) {
 	r.checkpointTransportLocked()
 	r.dirtyManifest = true
 	if err := r.flushLocked(); err != nil {
-		r.failLocked("could not checkpoint received records before scan removal")
+		r.failLocked("could not checkpoint received records before scan removal", err)
 		return ScanRemoval{}, fmt.Errorf("checkpoint received scan before removal")
 	}
 	removal, err := r.scanRemovalLocked(key, scan, connectionCounts)
@@ -152,7 +152,7 @@ func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval
 	r.checkpointTransportLocked()
 	r.dirtyManifest = true
 	if err := r.flushLocked(); err != nil {
-		r.failLocked("could not checkpoint received records before scan cleanup")
+		r.failLocked("could not checkpoint received records before scan cleanup", err)
 		return nil, fmt.Errorf("checkpoint received scans before cleanup")
 	}
 	next, err := cloneManifest(r.state)
@@ -225,7 +225,7 @@ func (r *Receiver) RestoreScan(removal ScanRemoval) error {
 	r.checkpointTransportLocked()
 	r.dirtyManifest = true
 	if err := r.flushLocked(); err != nil {
-		r.failLocked("could not checkpoint receiver before restoring scan removal")
+		r.failLocked("could not checkpoint receiver before restoring scan removal", err)
 		return fmt.Errorf("checkpoint receiver before restoring scan removal")
 	}
 	next, err := cloneManifest(r.state)
@@ -291,7 +291,7 @@ func (r *Receiver) RestoreScans(removals []ScanRemoval) error {
 	r.checkpointTransportLocked()
 	r.dirtyManifest = true
 	if err := r.flushLocked(); err != nil {
-		r.failLocked("could not checkpoint receiver before restoring scan cleanup")
+		r.failLocked("could not checkpoint receiver before restoring scan cleanup", err)
 		return fmt.Errorf("checkpoint receiver before restoring scan cleanup")
 	}
 	next, err := cloneManifest(r.state)

@@ -52,6 +52,7 @@ type Receiver struct {
 	dirtySources   map[string]struct{}
 	dirtyManifest  bool
 	pendingRecords int
+	persistFailed  bool
 	flushStop      chan struct{}
 	flushDone      chan struct{}
 	flushStopOnce  sync.Once
@@ -449,7 +450,7 @@ func (r *Receiver) addConnection(connection net.Conn) bool {
 	r.state.ConnectionsAccepted++
 	if err := r.markDirtyLocked(nil); err != nil {
 		r.connectionsMu.Unlock()
-		r.failLocked("could not checkpoint accepted connection")
+		r.failLocked("could not checkpoint accepted connection", err)
 		return false
 	}
 	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{})}
@@ -555,7 +556,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 			oldBytes = r.state.Diagnostic.Bytes
 		}
 		if appendErr := r.appendDiagnostic(frame, err.Error()); appendErr != nil {
-			r.failLocked("could not persist receiver diagnostic")
+			r.failLocked("could not persist receiver diagnostic", appendErr)
 			return
 		}
 		r.state.Rejected++
@@ -568,7 +569,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		r.state.LastReceivedAt = timePointer(now)
 		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
 		if saveErr := r.markDirtyLocked(r.state.Diagnostic); saveErr != nil {
-			r.failLocked("could not checkpoint receiver diagnostic")
+			r.failLocked("could not checkpoint receiver diagnostic", saveErr)
 		}
 		return
 	}
@@ -580,7 +581,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 			removed.IgnoredRecords++
 			removed.LastIgnoredAt = timePointer(now)
 			if saveErr := r.markDirtyLocked(nil); saveErr != nil {
-				r.failLocked("could not checkpoint ignored removed scan record")
+				r.failLocked("could not checkpoint ignored removed scan record", saveErr)
 			}
 			return
 		}
@@ -589,11 +590,11 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	if source == nil {
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
 		if err := r.flushLocked(); err != nil {
-			r.failLocked("could not checkpoint records before creating source")
+			r.failLocked("could not checkpoint records before creating source", err)
 			return
 		}
 		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
-			r.failLocked("could not create protected source spool directory")
+			r.failLocked("could not create protected source spool directory", err)
 			return
 		}
 		r.state.Sources[key] = source
@@ -601,13 +602,13 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		// adopt any physical tail left before the next group checkpoint.
 		if saveErr := saveManifest(r.sessionDir, r.state); saveErr != nil {
 			delete(r.state.Sources, key)
-			r.failLocked("could not persist received source identity")
+			r.failLocked("could not persist received source identity", saveErr)
 			return
 		}
 	}
 	oldBytes := source.Bytes
 	if appendErr := r.appendSource(source, payload); appendErr != nil {
-		r.failLocked("could not persist received THOR record")
+		r.failLocked("could not persist received THOR record", appendErr)
 		return
 	}
 	now := time.Now().UTC()
@@ -626,14 +627,14 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
 	}
 	if saveErr := r.markDirtyLocked(source); saveErr != nil {
-		r.failLocked("could not checkpoint received THOR record")
+		r.failLocked("could not checkpoint received THOR record", saveErr)
 		return
 	}
 	if finishObserved, _, _, _ := exactFinishEvidence(envelope); finishObserved {
 		// A completion marker is lifecycle evidence, so force the current group
 		// (including all records before the footer) across the durable boundary.
 		if err := r.flushLocked(); err != nil {
-			r.failLocked("could not checkpoint THOR completion evidence")
+			r.failLocked("could not checkpoint THOR completion evidence", err)
 		}
 	}
 }
@@ -764,7 +765,7 @@ func (r *Receiver) recordUnpersistedRejection() {
 	r.state.Diagnostics++
 	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
 	if err := r.markDirtyLocked(nil); err != nil {
-		r.failLocked("could not checkpoint receiver rejection")
+		r.failLocked("could not checkpoint receiver rejection", err)
 	}
 }
 
@@ -779,7 +780,7 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 		oldBytes = r.state.Diagnostic.Bytes
 	}
 	if err := r.appendDiagnostic(frame, reason); err != nil {
-		r.failLocked("could not persist receiver diagnostic")
+		r.failLocked("could not persist receiver diagnostic", err)
 		return
 	}
 	r.state.Rejected++
@@ -792,7 +793,7 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 	r.state.LastReceivedAt = timePointer(now)
 	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
 	if err := r.markDirtyLocked(r.state.Diagnostic); err != nil {
-		r.failLocked("could not checkpoint receiver diagnostic")
+		r.failLocked("could not checkpoint receiver diagnostic", err)
 	}
 }
 
@@ -809,16 +810,22 @@ func (r *Receiver) checkpointTransportLocked() {
 	r.state.TransportErrors = r.transportErrors.Load()
 }
 
-func (r *Receiver) failLocked(message string) {
+// failLocked stops the receiver after a persistence failure. message is the
+// redacted public error; cause is only logged, because it can name local paths.
+func (r *Receiver) failLocked(message string, cause error) {
+	log.Error().Err(cause).Str("case", r.cfg.CaseName).Msg("Network ingestion persistence failed: " + message)
 	r.state.Health = HealthFailed
 	r.state.Lifecycle = LifecycleFinalizationFailed
 	r.state.Error = message
 	// Never checkpoint live offsets after an append/fsync/checkpoint failure.
 	// The previous manifest remains the recovery boundary and any surviving
-	// spool tail will be replayed on restart.
-	if !r.dirtyManifest {
+	// spool tail will be replayed on restart. Once persistFailed is set,
+	// flushLocked refuses to checkpoint, so neither the flush loop nor
+	// Finalize nor Close writes the in-memory state.
+	if !r.dirtyManifest && !r.persistFailed {
 		_ = saveManifest(r.sessionDir, r.state)
 	}
+	r.persistFailed = true
 	if r.listener != nil {
 		_ = r.listener.Close()
 		r.listener = nil
@@ -890,11 +897,16 @@ func (r *Receiver) Close() error {
 	r.stopFlushLoop()
 	r.processMu.Lock()
 	r.mu.Lock()
-	r.checkpointTransportLocked()
-	r.dirtyManifest = true
-	flushErr := r.flushLocked()
-	if flushErr != nil {
-		r.failLocked("could not checkpoint receiver while closing")
+	var flushErr error
+	// After a persistence failure the last durable manifest stays the recovery
+	// boundary (see failLocked), so Close writes nothing.
+	if !r.persistFailed {
+		r.checkpointTransportLocked()
+		r.dirtyManifest = true
+		flushErr = r.flushLocked()
+		if flushErr != nil {
+			r.failLocked("could not checkpoint receiver while closing", flushErr)
+		}
 	}
 	r.mu.Unlock()
 	r.processMu.Unlock()

@@ -229,7 +229,7 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 	r.checkpointTransportLocked()
 	r.dirtyManifest = true
 	if err := r.flushLocked(); err != nil {
-		r.failLocked("could not checkpoint received records for finalization")
+		r.failLocked("could not checkpoint received records for finalization", err)
 		r.mu.Unlock()
 		r.processMu.Unlock()
 		return fmt.Errorf("checkpoint received records for finalization")
@@ -262,7 +262,7 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 	r.state.FinalizedAt = timePointer(now)
 	r.state.Error = ""
 	if err := saveManifest(r.sessionDir, r.state); err != nil {
-		r.failLocked("could not persist finalization transition")
+		r.failLocked("could not persist finalization transition", err)
 		r.mu.Unlock()
 		r.processMu.Unlock()
 		return fmt.Errorf("persist finalization transition")
