@@ -292,13 +292,27 @@ func runEngine(eng *engine.Engine, sc *scenario.Scenario) (string, error) {
 		}
 	})
 
-	// Subscribe to thinking log for real-time output
-	thinkingID, thinkingCh := eng.GetThinkingLog().Subscribe()
-	defer eng.GetThinkingLog().Unsubscribe(thinkingID)
+	stopThinking := printThinking(eng.GetThinkingLog())
 
-	// Print thinking entries in a goroutine
+	// Run the engine
+	ctx := context.Background()
+	err := eng.Run(ctx, sc, runID)
+
+	// Run has returned, so no entry is added any more.
+	stopThinking()
+	return runID, err
+}
+
+// printThinking prints the entries added to thinking from now on, as they
+// arrive. The returned function stops it after every entry added so far has
+// been printed, so nothing printed afterwards can come before them and none
+// is lost when the process exits.
+func printThinking(thinking *engine.ThinkingLog) (stop func()) {
+	id, entries := thinking.Subscribe()
+	printed := make(chan struct{})
 	go func() {
-		for entry := range thinkingCh {
+		defer close(printed)
+		for entry := range entries {
 			phaseIcon := getPhaseIcon(string(entry.Phase))
 			fmt.Printf("%s [%s] %s\n", phaseIcon, entry.Phase, entry.Summary)
 			if entry.Details != "" && runDebug {
@@ -306,14 +320,12 @@ func runEngine(eng *engine.Engine, sc *scenario.Scenario) (string, error) {
 			}
 		}
 	}()
-
-	// Run the engine
-	ctx := context.Background()
-	err := eng.Run(ctx, sc, runID)
-
-	// Wait a moment for thinking log to flush
-	time.Sleep(100 * time.Millisecond)
-	return runID, err
+	return func() {
+		// Unsubscribing closes entries; the printer still receives what is
+		// buffered in it and then stops.
+		thinking.Unsubscribe(id)
+		<-printed
+	}
 }
 
 // runReport is what the summary and the debug log show about a finished run.
