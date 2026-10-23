@@ -1,0 +1,605 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
+)
+
+// These tests drive score-shadow candidate harvest and deterministic discovery
+// through their entry points, so they hold whichever helpers the two features
+// use to page, hydrate, de-duplicate and interleave.
+
+// offsetOnlyClient hides SearchEventsPage, so the engine pages search_events
+// by offset alone, as it does for any client without versioned pages.
+type offsetOnlyClient struct{ forensicClient }
+
+// seedingClient answers get_high_score_events with fixed seeds.
+type seedingClient struct {
+	forensicClient
+	seeds []mcpclient.Event
+}
+
+func (c seedingClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
+	return append([]mcpclient.Event(nil), c.seeds...), nil
+}
+
+// scriptedPagesClient returns pages[i] for the i-th SearchEventsPage call
+// (the last one repeats), including pages a well-behaved server never sends.
+type scriptedPagesClient struct {
+	*deterministicDiscoveryForensicClient
+	pages []mcpclient.SearchEventsPage
+	calls int
+}
+
+func (c *scriptedPagesClient) SearchEventsPage(_ context.Context, params mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error) {
+	c.searchParams = append(c.searchParams, params)
+	page := c.pages[min(c.calls, len(c.pages)-1)]
+	c.calls++
+	return &page, nil
+}
+
+// cancellingClient cancels the run at one point of a page walk: "search"
+// fails the first search with the cancellation, "page" returns the first page
+// and then cancels, "detail" fails the first detail call.
+type cancellingClient struct {
+	*deterministicDiscoveryForensicClient
+	cancel context.CancelFunc
+	at     string
+}
+
+func (c *cancellingClient) SearchEvents(ctx context.Context, params mcpclient.SearchParams) ([]mcpclient.Event, error) {
+	switch c.at {
+	case "search":
+		c.cancel()
+		return nil, ctx.Err()
+	case "page":
+		defer c.cancel()
+	}
+	return c.deterministicDiscoveryForensicClient.SearchEvents(ctx, params)
+}
+
+func (c *cancellingClient) SearchEventsPage(ctx context.Context, params mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error) {
+	switch c.at {
+	case "search":
+		c.cancel()
+		return nil, ctx.Err()
+	case "page":
+		defer c.cancel()
+	}
+	return c.deterministicDiscoveryForensicClient.SearchEventsPage(ctx, params)
+}
+
+func (c *cancellingClient) GetEvent(ctx context.Context, eventID string) (*mcpclient.Event, error) {
+	if c.at == "detail" {
+		c.cancel()
+		return nil, ctx.Err()
+	}
+	return c.deterministicDiscoveryForensicClient.GetEvent(ctx, eventID)
+}
+
+func registryHit(id string) mcpclient.Event {
+	return mcpclient.Event{
+		EventID: id, ObjectID: "registry:" + id, ObjectType: "registry value", Hostname: "HOST", ScanID: "scan",
+		Title: `CurrentVersion\Run ` + id,
+	}
+}
+
+func withRawObject(event mcpclient.Event) mcpclient.Event {
+	event.RawObject = `{"key":"CurrentVersion\\Run"}`
+	return event
+}
+
+func registryDiscoveryPolicy(pageSize, maxPages int, queries ...string) *scenario.DeterministicDiscoveryConfig {
+	family := scenario.DeterministicDiscoveryFamily{ID: "registry", Quota: 50, MatchTerms: []string{`CurrentVersion\Run`}}
+	for _, query := range queries {
+		family.Queries = append(family.Queries, scenario.DeterministicDiscoveryQuery{Text: query})
+	}
+	return &scenario.DeterministicDiscoveryConfig{
+		PageSize: pageSize, MaxPagesPerQuery: maxPages, Families: []scenario.DeterministicDiscoveryFamily{family},
+	}
+}
+
+func queuedEventIDs(engine *Engine) []string {
+	var ids []string
+	for todo := engine.state.PopTodo(); todo != nil; todo = engine.state.PopTodo() {
+		ids = append(ids, todo.EventID)
+	}
+	return ids
+}
+
+func totalGetEventCalls(calls map[string]int) int {
+	total := 0
+	for _, count := range calls {
+		total += count
+	}
+	return total
+}
+
+func TestDeterministicDiscoveryPagingDefaults(t *testing.T) {
+	hits := make([]mcpclient.Event, 0, 600)
+	for index := range 600 {
+		hits = append(hits, withRawObject(registryHit(fmt.Sprintf("ev%03d", index))))
+	}
+	client := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"run": hits}}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(0, 0, "run"))
+
+	if err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"}); err != nil {
+		t.Fatalf("executeDeterministicDiscovery() error = %v", err)
+	}
+	if len(client.searchParams) != 5 {
+		t.Fatalf("search calls = %d, want the default 5 pages", len(client.searchParams))
+	}
+	for index, params := range client.searchParams {
+		wantVersion := uint64(0)
+		wantExclusion := ""
+		if index > 0 {
+			wantVersion, wantExclusion = 1, "filters-1"
+		}
+		if params.Limit != 100 || params.Offset != index*100 || params.SortBy != "discovery" || !params.SortDescending ||
+			!params.IncludeUntimed || params.MaxScore != nil || params.DataVersion != wantVersion || params.ExclusionVersion != wantExclusion {
+			t.Fatalf("page %d params = %#v, want default size 100, discovery order and pinned versions after page 1", index, params)
+		}
+	}
+	if calls := totalGetEventCalls(client.getEventCalls); calls != 0 {
+		t.Fatalf("GetEvent calls = %d, want none for rows that carry raw fields", calls)
+	}
+	if got := engine.state.GetStats().MCPCalls; got != 5 {
+		t.Fatalf("MCP calls = %d, want 5", got)
+	}
+}
+
+func TestDeterministicDiscoveryReportsUnusablePagination(t *testing.T) {
+	page := func(version uint64, exclusion string, hasMore bool, nextOffset int, ids ...string) mcpclient.SearchEventsPage {
+		events := make([]mcpclient.Event, 0, len(ids))
+		for _, id := range ids {
+			events = append(events, withRawObject(registryHit(id)))
+		}
+		return mcpclient.SearchEventsPage{
+			Events: events, HasMore: hasMore, NextOffset: nextOffset, DataVersion: version, ExclusionVersion: exclusion,
+		}
+	}
+	tests := []struct {
+		name      string
+		client    forensicClient
+		wantErr   string
+		wantCalls int
+	}{
+		{
+			name:    "client without versioned pages",
+			client:  offsetOnlyClient{&deterministicDiscoveryForensicClient{}},
+			wantErr: "deterministic discovery requires versioned search pagination",
+		},
+		{
+			name:      "page without versions",
+			client:    &scriptedPagesClient{pages: []mcpclient.SearchEventsPage{page(0, "", false, 0, "a")}},
+			wantErr:   "did not return complete evidence and exclusion versions",
+			wantCalls: 1,
+		},
+		{
+			name: "data version changes between pages",
+			client: &scriptedPagesClient{pages: []mcpclient.SearchEventsPage{
+				page(1, "filters-1", true, 1, "a"), page(2, "filters-1", false, 0, "b"),
+			}},
+			wantErr:   "case data changed during",
+			wantCalls: 2,
+		},
+		{
+			name: "exclusion filters change between pages",
+			client: &scriptedPagesClient{pages: []mcpclient.SearchEventsPage{
+				page(1, "filters-1", true, 1, "a"), page(1, "filters-2", false, 0, "b"),
+			}},
+			wantErr:   "exclusion filters changed during",
+			wantCalls: 2,
+		},
+		{
+			name:      "offset does not advance",
+			client:    &scriptedPagesClient{pages: []mcpclient.SearchEventsPage{page(1, "filters-1", true, 0, "a")}},
+			wantErr:   "search_events returned a non-advancing pagination offset",
+			wantCalls: 1,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if scripted, ok := test.client.(*scriptedPagesClient); ok {
+				scripted.deterministicDiscoveryForensicClient = &deterministicDiscoveryForensicClient{}
+			}
+			engine := newDeterministicDiscoveryTestEngine(test.client, &lineageRecordingLLM{}, registryDiscoveryPolicy(1, 5, "run"))
+			err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"})
+			if err == nil || !strings.Contains(err.Error(), "all deterministic discovery searches failed") || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("executeDeterministicDiscovery() error = %v, want total search failure with %q", err, test.wantErr)
+			}
+			if got := engine.state.GetStats().MCPCalls; got != test.wantCalls {
+				t.Fatalf("MCP calls = %d, want %d", got, test.wantCalls)
+			}
+			if ids := queuedEventIDs(engine); len(ids) != 0 {
+				t.Fatalf("queued %v from an unusable page walk", ids)
+			}
+		})
+	}
+}
+
+func TestDeterministicDiscoverySkipsBlankAndRepeatedEventIDs(t *testing.T) {
+	compact := registryHit("a")
+	repeated := registryHit("A")
+	blank := registryHit(" ")
+	empty := registryHit("")
+	other := registryHit("b")
+	client := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"run": {compact, blank, repeated, empty, other}},
+		events:        map[string]mcpclient.Event{"a": withRawObject(compact), "b": withRawObject(other)},
+	}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(2, 5, "run"))
+
+	if err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"}); err != nil {
+		t.Fatalf("executeDeterministicDiscovery() error = %v", err)
+	}
+	if client.getEventCalls["a"] != 1 || client.getEventCalls["b"] != 1 || totalGetEventCalls(client.getEventCalls) != 2 {
+		t.Fatalf("GetEvent calls = %v, want one per distinct event ID", client.getEventCalls)
+	}
+	if ids := queuedEventIDs(engine); strings.Join(ids, ",") != "a,b" {
+		t.Fatalf("queued = %v, want a,b", ids)
+	}
+}
+
+func TestDeterministicDiscoveryHydratesOnlyCompactRows(t *testing.T) {
+	rawRecordOnly := registryHit("raw-record-only")
+	rawRecordOnly.RawRecord = `{"key":"CurrentVersion\\Run"}`
+	compact := registryHit("compact")
+	missing := registryHit("missing")
+	unclassified := mcpclient.Event{EventID: "unclassified", ObjectID: "file:x", ObjectType: "file", Title: "x"}
+	client := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"run": {rawRecordOnly, compact, missing, unclassified}},
+		events: map[string]mcpclient.Event{
+			"compact":      withRawObject(compact),
+			"unclassified": {EventID: "unclassified", ObjectID: "file:x", ObjectType: "file", Title: "x", RawObject: `{"path":"x"}`},
+		},
+	}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(10, 1, "run"))
+
+	err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"})
+	if err == nil || !strings.Contains(err.Error(), "0 search failure(s), 1 hydration failure(s); 2 surviving candidate(s) were queued") {
+		t.Fatalf("executeDeterministicDiscovery() error = %v, want the missing detail reported", err)
+	}
+	if client.getEventCalls["raw-record-only"] != 0 || totalGetEventCalls(client.getEventCalls) != 3 {
+		t.Fatalf("GetEvent calls = %v, want every compact row hydrated and the raw-record row not", client.getEventCalls)
+	}
+	if ids := queuedEventIDs(engine); strings.Join(ids, ",") != "raw-record-only,compact" &&
+		strings.Join(ids, ",") != "compact,raw-record-only" {
+		t.Fatalf("queued = %v, want the two classified rows", ids)
+	}
+	if got := engine.state.GetStats().MCPCalls; got != 4 {
+		t.Fatalf("MCP calls = %d, want one search and three details", got)
+	}
+}
+
+// cancellationPoints maps where cancellingClient cancels to the MCP calls
+// made by then over two matching rows: the cancelled search, the first of two
+// one-row pages, or one ten-row page and one detail.
+var cancellationPoints = []struct {
+	at        string
+	pageSize  int
+	wantCalls int
+}{{"search", 1, 1}, {"page", 1, 1}, {"detail", 10, 2}}
+
+func TestDeterministicDiscoveryStopsWhenTheRunIsCancelled(t *testing.T) {
+	for _, point := range cancellationPoints {
+		t.Run(point.at, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			client := &cancellingClient{
+				deterministicDiscoveryForensicClient: &deterministicDiscoveryForensicClient{
+					searchResults: map[string][]mcpclient.Event{"run": {registryHit("a"), registryHit("b")}},
+				},
+				cancel: cancel, at: point.at,
+			}
+			engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(point.pageSize, 5, "run"))
+			if err := engine.executeDeterministicDiscovery(ctx, &TodoItem{ID: "discovery"}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("executeDeterministicDiscovery() error = %v, want context.Canceled", err)
+			}
+			if got := engine.state.GetStats().MCPCalls; got != point.wantCalls {
+				t.Fatalf("MCP calls = %d, want %d counted before the cancellation", got, point.wantCalls)
+			}
+			if ids := queuedEventIDs(engine); len(ids) != 0 {
+				t.Fatalf("queued %v from a cancelled discovery", ids)
+			}
+		})
+	}
+}
+
+func TestDeterministicDiscoveryKeysRowsWithoutObjectIDByTypeTitleAndEntity(t *testing.T) {
+	row := func(id, title string) mcpclient.Event {
+		event := withRawObject(registryHit(id))
+		event.ObjectID, event.Title = "", title
+		return event
+	}
+	client := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"run": {
+		row("first", `CurrentVersion\Run a`), row("repeat", `CurrentVersion\Run a`), row("other", `CurrentVersion\Run b`),
+	}}}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(10, 1, "run"))
+
+	if err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"}); err != nil {
+		t.Fatalf("executeDeterministicDiscovery() error = %v", err)
+	}
+	if ids := queuedEventIDs(engine); strings.Join(ids, ",") != "first,other" {
+		t.Fatalf("queued = %v, want the repeated title collapsed into first", ids)
+	}
+}
+
+func harvestFile(id, path string, score float64) mcpclient.Event {
+	return mcpclient.Event{
+		EventID: id, ObjectID: "File:" + path, ObjectType: "file", Title: path, Entity: path,
+		Hostname: "HOST", ScanID: "scan", Score: score,
+		RawObject: `{"type":"file","path":"` + path + `"}`,
+	}
+}
+
+func compactRow(event mcpclient.Event) mcpclient.Event {
+	event.RawObject = ""
+	return event
+}
+
+func harvestSeed() mcpclient.Event {
+	return harvestFile("seed", "/mnt/wp2shell/seed.exe", 80)
+}
+
+func payloadHarvest(pageSize, maxPages, quota int, queries ...string) *scenario.ScoreShadowCandidateHarvestConfig {
+	return &scenario.ScoreShadowCandidateHarvestConfig{
+		PageSize: pageSize, MaxPagesPerQuery: maxPages,
+		Families: []scenario.ScoreShadowCandidateFamily{{
+			ID: "payload", Quota: quota, Queries: queries, MatchTerms: []string{"anydesk"}, SeedTerms: []string{"wp2shell"},
+		}},
+	}
+}
+
+func selectedEventIDs(selected []scoreShadowHarvestCandidate) string {
+	ids := make([]string, 0, len(selected))
+	for _, candidate := range selected {
+		ids = append(ids, candidate.Event.EventID)
+	}
+	return strings.Join(ids, ",")
+}
+
+func TestScoreShadowHarvestPagingDefaults(t *testing.T) {
+	hits := make([]mcpclient.Event, 0, 600)
+	for index := range 600 {
+		hits = append(hits, harvestFile(fmt.Sprintf("child%03d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%03d.exe", index), 0))
+	}
+	inner := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"anydesk": hits}}
+	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(0, 0, 3, "anydesk")
+
+	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if len(inner.searchParams) != 5 || calls != 5 {
+		t.Fatalf("search calls = %d (reported %d), want the default 5 pages", len(inner.searchParams), calls)
+	}
+	for index, params := range inner.searchParams {
+		if params.Limit != 100 || params.Offset != index*100 || params.MaxScore == nil || *params.MaxScore != 20 ||
+			!params.IncludeUntimed || params.SortBy != "" || params.DataVersion != 0 || params.ExclusionVersion != "" {
+			t.Fatalf("page %d params = %#v, want default size 100 bounded by child_max_score", index, params)
+		}
+	}
+	if got := totalGetEventCalls(inner.getEventCalls); got != 0 {
+		t.Fatalf("GetEvent calls = %d, want none for rows that carry a raw object", got)
+	}
+	if len(selected) != 3 {
+		t.Fatalf("selected %d candidates, want the family quota of 3", len(selected))
+	}
+}
+
+func TestScoreShadowHarvestStopsAtShortPageAndSkipsRepeatedRows(t *testing.T) {
+	a := harvestFile("a", "/mnt/wp2shell/anydesk-a.exe", 0)
+	b := harvestFile("b", "/mnt/wp2shell/anydesk-b.exe", 0)
+	c := harvestFile("c", "/mnt/wp2shell/anydesk-c.exe", 0)
+	empty := harvestFile("", "/mnt/wp2shell/anydesk-empty.exe", 0)
+	inner := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"anydesk": {compactRow(a), compactRow(b), compactRow(a), empty, compactRow(c)}},
+		events:        map[string]mcpclient.Event{"a": a, "b": b, "c": c},
+	}
+	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(2, 5, 5, "anydesk")
+
+	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if len(inner.searchParams) != 3 || calls != 6 {
+		t.Fatalf("search calls = %d, total calls = %d; want 3 pages (stop after the short one) and 3 details", len(inner.searchParams), calls)
+	}
+	if inner.getEventCalls["a"] != 1 || totalGetEventCalls(inner.getEventCalls) != 3 {
+		t.Fatalf("GetEvent calls = %v, want one per distinct event", inner.getEventCalls)
+	}
+	// Selection round-robins page buckets: page 1 gives a, page 3 gives c.
+	if got := selectedEventIDs(selected); got != "a,c,b" {
+		t.Fatalf("selected = %s, want a,c,b (one per page bucket per round)", got)
+	}
+}
+
+func TestScoreShadowHarvestProbesTheEarliestRowOfAnObject(t *testing.T) {
+	// One object appears on page 2 of the first query and on page 1 of the
+	// second. The earlier page wins the probe; only that row is hydrated.
+	filler := harvestFile("filler", "/mnt/wp2shell/anydesk-filler.exe", 0)
+	late := harvestFile("late", "/mnt/wp2shell/anydesk-shared.exe", 0)
+	early := harvestFile("early", "/mnt/wp2shell/anydesk-shared.exe", 0)
+	inner := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{
+			"anydesk":      {compactRow(filler), compactRow(late)},
+			"anydesk.exe":  {compactRow(early)},
+			"unused-query": nil,
+		},
+		events: map[string]mcpclient.Event{"filler": filler, "late": late, "early": early},
+	}
+	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(1, 3, 5, "anydesk", "anydesk.exe")
+
+	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if inner.getEventCalls["late"] != 0 || inner.getEventCalls["early"] != 1 {
+		t.Fatalf("GetEvent calls = %v, want only the earlier-page row of the shared object probed", inner.getEventCalls)
+	}
+	if got := selectedEventIDs(selected); got != "filler,early" && got != "early,filler" {
+		t.Fatalf("selected = %s, want filler and the earlier row of the shared object", got)
+	}
+}
+
+func TestScoreShadowHarvestSeedCapDefaultsToFiveChildren(t *testing.T) {
+	hits := make([]mcpclient.Event, 0, 7)
+	for index := range 7 {
+		hits = append(hits, harvestFile(fmt.Sprintf("child%d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%d.exe", index), 0))
+	}
+	engine := newScoreShadowTestEngine(offsetOnlyClient{&deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"anydesk": hits},
+	}})
+	engine.scenario.ScoreShadow.MaxChildrenPerSeed = 0
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 10, "anydesk")
+
+	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if len(selected) != defaultScoreShadowChildren {
+		t.Fatalf("selected %d candidates for one seed, want the default per-seed cap %d", len(selected), defaultScoreShadowChildren)
+	}
+}
+
+func TestScoreShadowHarvestSkipsCandidatesNoSeedCanTake(t *testing.T) {
+	first := harvestFile("first", "/mnt/wp2shell/anydesk-1.exe", 0)
+	second := harvestFile("second", "/mnt/wp2shell/anydesk-2.exe", 0)
+	engine := newScoreShadowTestEngine(offsetOnlyClient{&deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"anydesk": {first, second}},
+	}})
+	engine.scenario.ScoreShadow.MaxChildrenPerSeed = 1
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 2, "anydesk")
+
+	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if got := selectedEventIDs(selected); got != "first" {
+		t.Fatalf("selected = %s, want only the candidate that fits the one-child seed", got)
+	}
+}
+
+func TestScoreShadowHarvestClassifiesHydratedRows(t *testing.T) {
+	seed := harvestSeed()
+	tooHigh := harvestFile("too-high", "/mnt/wp2shell/anydesk-high.exe", 50)
+	// The list row lacks the match term; the hydrated detail has it.
+	lateMatch := harvestFile("late-match", "/mnt/wp2shell/payload.exe", 0)
+	lateMatch.RawObject = `{"type":"file","path":"/mnt/wp2shell/payload.exe","product":"AnyDesk"}`
+	lateMatchRow := compactRow(lateMatch)
+	lateMatchRow.Title, lateMatchRow.Entity, lateMatchRow.ObjectID = "payload", "", "File:/mnt/wp2shell/payload.exe"
+	// Neither the list row nor the detail has the match term.
+	noMatch := harvestFile("no-match", "/mnt/wp2shell/other.exe", 0)
+	// The seed itself cannot be its own child.
+	self := compactRow(seed)
+	self.Score = 0
+	self.Title = "anydesk"
+	inner := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"anydesk": {compactRow(tooHigh), lateMatchRow, compactRow(noMatch), self}},
+		events: map[string]mcpclient.Event{
+			"too-high": tooHigh, "late-match": lateMatch, "no-match": noMatch,
+			"seed": {EventID: "seed", ObjectID: seed.ObjectID, ObjectType: "file", Title: "anydesk", Hostname: "HOST", ScanID: "scan", RawObject: seed.RawObject},
+		},
+	}
+	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 5, "anydesk")
+
+	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{seed})
+	if err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if got := selectedEventIDs(selected); got != "late-match" {
+		t.Fatalf("selected = %s, want only the row whose hydrated detail matches", got)
+	}
+	if inner.getEventCalls["too-high"] != 0 || inner.getEventCalls["late-match"] != 1 || inner.getEventCalls["no-match"] != 1 {
+		t.Fatalf("GetEvent calls = %v, want rows above child_max_score dropped before hydration", inner.getEventCalls)
+	}
+}
+
+func TestScoreShadowHarvestStopsWhenTheRunIsCancelled(t *testing.T) {
+	for _, point := range cancellationPoints {
+		t.Run(point.at, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			first := harvestFile("first", "/mnt/wp2shell/anydesk-1.exe", 0)
+			second := harvestFile("second", "/mnt/wp2shell/anydesk-2.exe", 0)
+			client := &cancellingClient{
+				deterministicDiscoveryForensicClient: &deterministicDiscoveryForensicClient{
+					searchResults: map[string][]mcpclient.Event{"anydesk": {compactRow(first), compactRow(second)}},
+				},
+				cancel: cancel, at: point.at,
+			}
+			engine := newScoreShadowTestEngine(client)
+			engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(point.pageSize, 5, 3, "anydesk")
+
+			selected, calls, err := engine.harvestScoreShadowCandidates(ctx, []mcpclient.Event{harvestSeed()})
+			if !errors.Is(err, context.Canceled) || len(selected) != 0 {
+				t.Fatalf("harvestScoreShadowCandidates() = %d candidates, error %v; want context.Canceled", len(selected), err)
+			}
+			if calls != point.wantCalls {
+				t.Fatalf("calls = %d, want %d counted before the cancellation", calls, point.wantCalls)
+			}
+		})
+	}
+}
+
+func TestScoreShadowHarvestNeedsAPolicyAndSeeds(t *testing.T) {
+	engine := newScoreShadowTestEngine(&deterministicDiscoveryForensicClient{})
+	if selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()}); selected != nil || calls != 0 || err != nil {
+		t.Fatalf("harvest without candidate_harvest = %v, %d, %v; want nothing", selected, calls, err)
+	}
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk")
+	if selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), nil); selected != nil || calls != 0 || err != nil {
+		t.Fatalf("harvest without seeds = %v, %d, %v; want nothing", selected, calls, err)
+	}
+}
+
+func TestScoreShadowSeedsAreHydratedBeforeTheHarvest(t *testing.T) {
+	good := harvestFile("seed-good", "/mnt/wp2shell/seed.exe", 80)
+	broken := harvestFile("seed-broken", "/mnt/wp2shell/seed2.exe", 90)
+	inner := &deterministicDiscoveryForensicClient{
+		events:         map[string]mcpclient.Event{"seed-good": good},
+		getEventErrors: map[string]error{"seed-broken": errors.New("detail unavailable")},
+	}
+	engine := newScoreShadowTestEngine(seedingClient{forensicClient: inner, seeds: []mcpclient.Event{compactRow(good), compactRow(broken)}})
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk")
+
+	if err := engine.executeQuery(context.Background(), &TodoItem{
+		ID: "seeds", Type: "query", Source: "mission",
+		Metadata: map[string]interface{}{"query": "get_high_score_events(min_score=60, limit=100)"},
+	}); err != nil {
+		t.Fatalf("executeQuery() error = %v", err)
+	}
+	if inner.getEventCalls["seed-good"] != 1 || inner.getEventCalls["seed-broken"] != 1 {
+		t.Fatalf("GetEvent calls = %v, want every compact seed hydrated once", inner.getEventCalls)
+	}
+	if cached := engine.eventCache["seed-good"]; cached.RawObject == "" {
+		t.Fatal("hydrated seed was not cached with its raw object")
+	}
+	hydrationErrors := 0
+	for _, entry := range engine.thinkingLog.GetAll() {
+		if entry.Kind == "candidate_hydration_error" && strings.Contains(entry.Summary, "seed-broken") {
+			hydrationErrors++
+		}
+	}
+	if hydrationErrors != 1 {
+		t.Fatalf("hydration error entries for the broken seed = %d, want 1", hydrationErrors)
+	}
+	if ids := queuedEventIDs(engine); len(ids) != 2 {
+		t.Fatalf("queued = %v, want both seeds, the unhydrated one in its compact form", ids)
+	}
+	// One seed query, two seed details and one harvest search.
+	if got := engine.state.GetStats().MCPCalls; got != 4 {
+		t.Fatalf("MCP calls = %d, want 4", got)
+	}
+}
