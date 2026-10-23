@@ -23,6 +23,12 @@ export function isActiveCaseConflict(error: unknown): boolean {
   return /case is (?:already|currently) active/i.test(readableError(error));
 }
 
+// The service answers 404 for an import job it does not know. It keeps every
+// job until it stops, so a job it no longer knows was lost to a restart.
+export function isUnknownImportJob(error: unknown): boolean {
+  return /^API error: 404\b|\bimport job not found\b/i.test(readableError(error));
+}
+
 // The server refuses a taken or invalid case name and an unknown timezone
 // before any file is transferred; these messages belong to their fields.
 export const CASE_NAME_REJECTION = /^(?:case name|a case with this name|this case name)\b/i;

@@ -10,12 +10,12 @@ import {
   type ImportFormErrors,
 } from '../utils/importFlow';
 import {
-  ACTIVE_IMPORT_STATUSES,
   CASE_NAME_REJECTION,
   DIAGNOSTIC_PREVIEW_LIMIT,
   LOG_TIMEZONE_REJECTION,
   importRejectionMessage,
   isActiveCaseConflict,
+  isUnknownImportJob,
   readableError,
 } from '../utils/setupImport';
 
@@ -57,7 +57,8 @@ async function uploadRefusal(error: unknown, launcher: ImportLauncher): Promise<
  * The browser import of the setup page in the phases of importFlowReducer:
  * the availability check and the upload of a submission, which the analyst
  * can cancel until its last byte is sent, the poll of the accepted job every
- * 750 ms, and the diagnostic preview of a completed one.
+ * 750 ms until it ends or the service no longer knows it, and the diagnostic
+ * preview of a completed one.
  */
 export function useImportJob(initialImport?: ImportJob) {
   const [state, dispatch] = useReducer(importFlowReducer, initialImport, initialImportFlow);
@@ -67,9 +68,12 @@ export function useImportJob(initialImport?: ImportJob) {
   const currentJobId = job?.id;
   const currentJobStatus = job?.status;
   const currentDiagnosticCount = job?.diagnostics;
+  // Only a running import is polled. A lost job keeps the running status it
+  // was last seen with, so the phase decides.
+  const polling = state.phase === 'processing';
 
   useEffect(() => {
-    if (!currentJobId || !currentJobStatus || !ACTIVE_IMPORT_STATUSES.has(currentJobStatus)) return;
+    if (!polling || !currentJobId) return;
 
     const controller = new AbortController();
     let requestInFlight = false;
@@ -82,7 +86,9 @@ export function useImportJob(initialImport?: ImportJob) {
         dispatch({ type: 'jobUpdated', job: nextJob });
       } catch (error: unknown) {
         if (!(error instanceof DOMException && error.name === 'AbortError')) {
-          dispatch({ type: 'pollFailed', message: readableError(error) });
+          dispatch(isUnknownImportJob(error)
+            ? { type: 'jobLost' }
+            : { type: 'pollFailed', message: readableError(error) });
         }
       } finally {
         requestInFlight = false;
@@ -95,7 +101,7 @@ export function useImportJob(initialImport?: ImportJob) {
       controller.abort();
       window.clearInterval(interval);
     };
-  }, [currentJobId, currentJobStatus]);
+  }, [currentJobId, currentJobStatus, polling]);
 
   useEffect(() => {
     if (!currentJobId || currentJobStatus !== 'completed' || !currentDiagnosticCount) return;

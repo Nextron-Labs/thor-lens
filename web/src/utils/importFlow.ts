@@ -9,7 +9,8 @@ import { ACTIVE_IMPORT_STATUSES } from './setupImport';
 //   uploading --uploadFailed--> idle (with the refusal)
 //   uploading --uploadCancelled--> idle
 //   processing --jobUpdated--> processing | completed | failed
-//   failed --reset--> idle
+//   processing --jobLost--> lost
+//   failed | lost --reset--> idle
 //
 // Each phase carries only the data it can show, so an upload with a job, a
 // poll error outside processing or a form error during an import cannot be
@@ -40,7 +41,9 @@ export type ImportFlowState =
   | { phase: 'uploading'; progress: UploadProgress }
   | { phase: 'processing'; job: ImportJob; pollError: string | null }
   | { phase: 'completed'; job: ImportJob; diagnostics: DiagnosticsPreview }
-  | { phase: 'failed'; job: ImportJob };
+  | { phase: 'failed'; job: ImportJob }
+  // The service no longer knows the job; it keeps the last state polled.
+  | { phase: 'lost'; job: ImportJob };
 
 export type ImportFlowPhase = ImportFlowState['phase'];
 
@@ -61,6 +64,8 @@ export type ImportFlowAction =
   | { type: 'uploadCancelled' }
   | { type: 'jobUpdated'; job: ImportJob }
   | { type: 'pollFailed'; message: string }
+  // processing: the service no longer knows the job, as after a restart.
+  | { type: 'jobLost' }
   | { type: 'diagnosticsRequested' }
   | { type: 'diagnosticsLoaded'; diagnostics: ImportDiagnosticsResponse }
   | { type: 'diagnosticsFailed'; message: string }
@@ -132,6 +137,8 @@ export function importFlowReducer(state: ImportFlowState, action: ImportFlowActi
           return stateForJob(action.job);
         case 'pollFailed':
           return { ...state, pollError: action.message };
+        case 'jobLost':
+          return { phase: 'lost', job: state.job };
         default:
           return state;
       }
@@ -147,13 +154,17 @@ export function importFlowReducer(state: ImportFlowState, action: ImportFlowActi
           return state;
       }
     case 'failed':
+    case 'lost':
       return action.type === 'reset' ? IDLE : state;
   }
 }
 
 /** The job of an import the server accepted, if the page shows one. */
 export function importFlowJob(state: ImportFlowState): ImportJob | null {
-  return state.phase === 'processing' || state.phase === 'completed' || state.phase === 'failed'
+  return state.phase === 'processing'
+    || state.phase === 'completed'
+    || state.phase === 'failed'
+    || state.phase === 'lost'
     ? state.job
     : null;
 }

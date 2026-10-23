@@ -754,6 +754,39 @@ export function SetupPage({
         </Stack>
       </Paper>
     );
+  } else if (importState.phase === 'lost') {
+    const lostCaseName = importState.job.case_name;
+    pageContent = (
+      <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+        <Stack gap="lg">
+          <Group gap="md" wrap="nowrap" align="flex-start">
+            <ThemeIcon size={46} radius="xl" color="orange" variant="light">
+              <IconAlertTriangle size={24} />
+            </ThemeIcon>
+            <Box>
+              <Title order={2} size="h3">Import status unknown</Title>
+              <Text c="dimmed" mt={3}>
+                The service no longer knows the import of case “{lostCaseName}”, most likely because it restarted.
+              </Text>
+            </Box>
+          </Group>
+          <Alert color="orange" icon={<IconAlertTriangle size={17} />}>
+            A restart stops an import that is still running, without creating its case.
+            {' '}If “{lostCaseName}” is listed under Open case, the import finished before the restart;
+            {' '}otherwise, import the files again.
+          </Alert>
+          <Group justify="flex-end">
+            <Button
+              variant="light"
+              leftSection={<IconRefresh size={15} />}
+              onClick={resetFailedImport}
+            >
+              Back to import
+            </Button>
+          </Group>
+        </Stack>
+      </Paper>
+    );
   } else if (uploading || activeJob) {
     const progress = uploading ? uploadPercent : importProgress(activeJob!);
     const phase = uploading ? 'Uploading evidence' : displayPhase(activeJob!);
