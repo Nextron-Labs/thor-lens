@@ -145,6 +145,8 @@ type DuckDBEngine struct {
 	db      *sql.DB
 	caseDir string
 	gate    queryGenerationGate
+
+	scanEvidence populationScanEvidenceCache
 }
 
 var ErrQueryGenerationChanged = errors.New("query generation changed")
@@ -162,6 +164,10 @@ type QueryGenerationLease struct {
 	generation uint64
 	release    func()
 	once       sync.Once
+
+	// publication marks the lease a publication callback borrows. The
+	// callback may already have changed the evidence that generation names.
+	publication bool
 }
 
 func (lease *QueryGenerationLease) Generation() uint64 {
@@ -234,7 +240,7 @@ func (e *DuckDBEngine) CommitQueryGenerationWithLease(update func(*QueryGenerati
 	e.gate.mu.Lock()
 	defer e.gate.mu.Unlock()
 	if update != nil {
-		lease := &QueryGenerationLease{gate: &e.gate, generation: e.gate.generation}
+		lease := &QueryGenerationLease{gate: &e.gate, generation: e.gate.generation, publication: true}
 		if err := update(lease); err != nil {
 			return e.gate.generation, err
 		}
@@ -1992,5 +1998,6 @@ func (e *DuckDBEngine) GetBucketsByScoreWithFilterContext(ctx context.Context, b
 func (e *DuckDBEngine) Close() error {
 	e.gate.mu.Lock()
 	defer e.gate.mu.Unlock()
+	e.scanEvidence.clear()
 	return e.db.Close()
 }
