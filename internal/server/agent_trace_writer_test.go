@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -357,5 +358,53 @@ func TestInvestigationTraceReportsEntryWhoseWriteFailed(t *testing.T) {
 	trace := storedTrace(t, store, runID)
 	if dropped := traceAccounting(t, trace, 1100); dropped != 1 {
 		t.Fatalf("%d entries reported dropped, want exactly the one whose write failed", dropped)
+	}
+}
+
+func TestInvestigationTraceRestoresFailedWriteStillInMemory(t *testing.T) {
+	const runID = "run-trace-write-restored"
+	caseDir, store, eng, worker := newTraceWriterTest(t, runID)
+	failTraceInsert(t, caseDir, traceSummary(3))
+
+	stop := worker.persistInvestigationTraceIncrementally(eng)
+	addTraceEntries(eng, 1, 50)
+	written := stop()
+	if trace := storedTrace(t, store, runID); len(trace) != 49 {
+		t.Fatalf("writer stored %d rows, want 49 without the entry whose write failed", len(trace))
+	}
+
+	db, err := sql.Open("sqlite3", filepath.Join(caseDir, "agent_status.sqlite"))
+	if err != nil {
+		t.Fatalf("open status database: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("DROP TRIGGER fail_trace_insert"); err != nil {
+		t.Fatalf("drop failure trigger: %v", err)
+	}
+	if err := worker.persistInvestigationTrace(eng, written); err != nil {
+		t.Fatalf("persistInvestigationTrace() error = %v", err)
+	}
+
+	trace := storedTrace(t, store, runID)
+	if dropped := traceAccounting(t, trace, 50); dropped != 0 || len(trace) != 50 {
+		t.Fatalf("after repair: %d rows, %d entries reported dropped; want all 50 entries restored", len(trace), dropped)
+	}
+}
+
+func TestIncrementalTraceSkipMergesTouchingRanges(t *testing.T) {
+	at := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	var written incrementalTrace
+	written.skip(5, 4, at)                     // empty range: ignored
+	written.skip(3, 4, at)                     // entries 3-4 skipped, revealed by entry 5
+	written.skip(5, 5, at.Add(time.Second))    // entry 5's write failed
+	written.skip(8, 9, at.Add(2*time.Second))  // a separate gap
+	written.skip(9, 10, at.Add(3*time.Second)) // overlaps the previous range
+
+	want := []traceSequenceRange{
+		{first: 3, last: 5, at: at},
+		{first: 8, last: 10, at: at.Add(2 * time.Second)},
+	}
+	if !reflect.DeepEqual(written.unstored, want) {
+		t.Fatalf("unstored ranges = %+v, want %+v", written.unstored, want)
 	}
 }

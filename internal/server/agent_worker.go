@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -251,8 +252,8 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 	}()
 	stopIncrementalTrace := w.persistInvestigationTraceIncrementally(eng)
 	defer func() {
-		lastSequence := stopIncrementalTrace()
-		if err := w.persistInvestigationTrace(eng, lastSequence); err != nil {
+		written := stopIncrementalTrace()
+		if err := w.persistInvestigationTrace(eng, written); err != nil {
 			log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to persist investigation trace")
 			_ = w.statusStore.AddLog(w.runID, nil, "error", fmt.Sprintf("Failed to persist investigation trace: %v", err))
 		}
@@ -402,23 +403,56 @@ func safeTraceMetadata(metadata map[string]any) map[string]any {
 	return safe
 }
 
-// persistInvestigationTraceIncrementally writes each operational entry while
-// the worker is alive. The final full save below remains an idempotent repair
-// pass for any buffered listener entry that was not written before shutdown.
-func (w *AgentWorker) persistInvestigationTraceIncrementally(eng *engine.Engine) func() int64 {
+// traceSequenceRange is an inclusive range of ThinkingLog sequences the
+// incremental trace writer did not store. at is the time of the entry that
+// revealed it: the first entry received after the range, or the entry whose
+// write failed.
+type traceSequenceRange struct {
+	first, last int64
+	at          time.Time
+}
+
+// incrementalTrace is what the incremental trace writer reports when it
+// stops: the next sequence it expected and, in ascending order, every earlier
+// sequence it did not store.
+type incrementalTrace struct {
+	nextSequence int64
+	unstored     []traceSequenceRange
+}
+
+// skip records sequences first..last as not stored, extending the previous
+// range when the two touch.
+func (t *incrementalTrace) skip(first, last int64, at time.Time) {
+	if first > last {
+		return
+	}
+	if n := len(t.unstored); n > 0 && t.unstored[n-1].last+1 >= first {
+		t.unstored[n-1].last = max(t.unstored[n-1].last, last)
+		return
+	}
+	t.unstored = append(t.unstored, traceSequenceRange{first: first, last: last, at: at})
+}
+
+// persistInvestigationTraceIncrementally writes each operational entry at its
+// ThinkingLog sequence while the worker is alive, and records the sequences it
+// did not store: entries the log skipped because the listener buffer was full,
+// and failed writes. The final repair pass below reconciles both.
+func (w *AgentWorker) persistInvestigationTraceIncrementally(eng *engine.Engine) func() incrementalTrace {
 	listenerID, entries := eng.GetThinkingLog().Subscribe()
-	done := make(chan int64, 1)
+	done := make(chan incrementalTrace, 1)
 	go func() {
-		var sequence int64
+		written := incrementalTrace{nextSequence: 1}
 		for thinking := range entries {
-			sequence++
-			if _, err := w.statusStore.AppendInvestigationTrace(w.runID, traceEntryFromThinking(thinking, sequence)); err != nil {
+			written.skip(written.nextSequence, thinking.Sequence-1, thinking.Timestamp)
+			if _, err := w.statusStore.AppendInvestigationTrace(w.runID, traceEntryFromThinking(thinking, thinking.Sequence)); err != nil {
 				log.Warn().Err(err).Str("run_id", w.runID).Msg("Failed to append investigation trace entry")
+				written.skip(thinking.Sequence, thinking.Sequence, thinking.Timestamp)
 			}
+			written.nextSequence = thinking.Sequence + 1
 		}
-		done <- sequence
+		done <- written
 	}()
-	return func() int64 {
+	return func() incrementalTrace {
 		// Engine.Run has returned before this closure is invoked, so no producer
 		// remains. Closing the subscription lets the writer drain every buffered
 		// entry before the final repair snapshot is reconciled.
@@ -427,20 +461,65 @@ func (w *AgentWorker) persistInvestigationTraceIncrementally(eng *engine.Engine)
 	}
 }
 
-func (w *AgentWorker) persistInvestigationTrace(eng *engine.Engine, lastSequence int64) error {
-	thinkingEntries := eng.GetThinkingLog().GetAll()
-	entries := make([]status.InvestigationTraceEntry, 0, len(thinkingEntries))
-	// ThinkingLog intentionally retains only its latest bounded window. Align
-	// that tail with the absolute sequence assigned by the incremental writer;
-	// rebasing it to one would overwrite the durable head on long runs.
-	sequenceOffset := lastSequence - int64(len(thinkingEntries))
-	if sequenceOffset < 0 {
-		sequenceOffset = 0
+// persistInvestigationTrace is the final, idempotent repair pass. ThinkingLog
+// retains only its latest bounded window: those entries are rewritten at their
+// own sequence, which never touches the durable head of a long run. Every
+// earlier sequence the incremental writer did not store is gone from memory and
+// is replaced by one dropped-entries marker per contiguous range, so a loss is
+// visible in the trace instead of silent.
+func (w *AgentWorker) persistInvestigationTrace(eng *engine.Engine, written incrementalTrace) error {
+	retained := eng.GetThinkingLog().GetAll()
+	firstRetained := written.nextSequence
+	lost := incrementalTrace{unstored: slices.Clone(written.unstored)}
+	if len(retained) > 0 {
+		firstRetained = retained[0].Sequence
+		// The writer never received the entries between its last one and the
+		// window either.
+		lost.skip(written.nextSequence, firstRetained-1, retained[0].Timestamp)
 	}
-	for index, thinking := range thinkingEntries {
-		entries = append(entries, traceEntryFromThinking(thinking, sequenceOffset+int64(index+1)))
+
+	entries := make([]status.InvestigationTraceEntry, 0, len(lost.unstored)+len(retained))
+	var dropped int64
+	for _, gap := range lost.unstored {
+		if gap.first >= firstRetained {
+			break
+		}
+		gap.last = min(gap.last, firstRetained-1)
+		dropped += gap.last - gap.first + 1
+		entries = append(entries, droppedTraceMarker(gap))
+	}
+	for _, thinking := range retained {
+		entries = append(entries, traceEntryFromThinking(thinking, thinking.Sequence))
+	}
+	if dropped > 0 {
+		log.Warn().Str("run_id", w.runID).Int64("dropped_entries", dropped).
+			Msg("Investigation trace entries were dropped before they could be stored")
 	}
 	return w.statusStore.SaveInvestigationTrace(w.runID, entries)
+}
+
+// droppedTraceMarker is the trace row stored at the first sequence of a range
+// of entries that were lost.
+func droppedTraceMarker(gap traceSequenceRange) status.InvestigationTraceEntry {
+	count := gap.last - gap.first + 1
+	summary := fmt.Sprintf("%d trace entries dropped", count)
+	if count == 1 {
+		summary = "1 trace entry dropped"
+	}
+	return status.InvestigationTraceEntry{
+		Sequence:  gap.first,
+		Timestamp: gap.at,
+		Phase:     string(engine.PhaseError),
+		Kind:      "trace_entries_dropped",
+		Summary:   summary,
+		Details: "The trace writer could not store these entries while the run was active " +
+			"(it fell behind or a write failed), and they had left the in-memory window when the run ended.",
+		Metadata: map[string]any{
+			"dropped_entries": count,
+			"first_sequence":  gap.first,
+			"last_sequence":   gap.last,
+		},
+	}
 }
 
 func traceKind(phase engine.ThinkingPhase, summary string) string {
