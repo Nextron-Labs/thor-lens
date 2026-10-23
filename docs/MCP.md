@@ -734,11 +734,11 @@ the evidence and the numbers the analyst sees:
 | `search_events` | Always applied. `exclusion_version` rejects a later page after the filters change. |
 | `get_high_score_events`, `get_events_by_tags`, `get_file_activity`, `get_process_activity`, `get_registry_activity` | Applied unless `respect_exclusions` is false. |
 | `get_events_around_time` | Applied to the neighbors unless `respect_exclusions` is false. The `event_id` pivot is always returned. |
+| `find_related_events` | Applied to the entity and temporal matches unless `respect_exclusions` is false, never to the reference matches. Entity matches ignore a filter that hides the pivot and name it in `exclusions_hiding_pivot`; see [Investigation helpers](#investigation-helpers). |
 | `get_object_type_counts`, `get_time_kind_counts`, `get_hostname_counts`, `get_top_entities`, `get_filtered_counts`, `get_time_buckets`, `get_buckets_by_type`, `get_buckets_by_score`, `summarize_time_range` | Applied unless `respect_exclusions` is false. |
 | `get_event_statistics`, `find_hosts`, `get_host` | Applied unless `respect_exclusions` is false. |
 | `get_event`, `get_events_by_ids` | Not applied: an exact lookup returns the event its ID names. |
 | `get_log_line_neighborhood` | Not applied: it reconstructs the exact source-file context. |
-| `find_related_events` | Not applied. |
 | `get_bookmarked_events` | Not applied. |
 
 Every tool with `respect_exclusions` returns `exclusions_applied`: `true` when
