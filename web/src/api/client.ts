@@ -475,8 +475,8 @@ export async function restoreCaseEvent(eventId: string): Promise<void> {
 }
 
 // Event detail
-export async function getEventDetail(eventId: string): Promise<EventDetail> {
-  return fetchJSON<EventDetail>(`${API_BASE}/event/${encodeURIComponent(eventId)}`);
+export async function getEventDetail(eventId: string, signal?: AbortSignal): Promise<EventDetail> {
+  return fetchJSON<EventDetail>(`${API_BASE}/event/${encodeURIComponent(eventId)}`, { signal });
 }
 
 export async function resolveReferenceTarget(
