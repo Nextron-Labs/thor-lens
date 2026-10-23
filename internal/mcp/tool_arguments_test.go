@@ -36,6 +36,7 @@ func TestToolArgumentNullOrEmptyMeansOmitted(t *testing.T) {
 		{"search_events", nil, "include_untimed"},
 		{"search_events", nil, "sort_by"},
 		{"get_high_score_events", nil, "min_score"},
+		{"get_high_score_events", nil, "respect_exclusions"},
 		{"get_log_line_neighborhood", map[string]any{"event_id": fixture.line}, "radius"},
 		{"get_log_line_neighborhood", map[string]any{"event_id": fixture.line}, "limit"},
 		{"get_events_around_time", map[string]any{"event_id": fixture.evil}, "window_minutes"},
