@@ -354,6 +354,17 @@ plain, `.gz`, `.zst`, and `.zstd` copies cannot be selected together because the
 represent the same logical source. The advanced settings allow a log timezone to be chosen
 for timestamps without an explicit offset.
 
+The case name and timezone are checked before any file is transferred. A name
+that is already taken, an unknown timezone, or a name that is not a valid
+Windows folder name is refused at once: case names must not contain
+`< > : " | ? *`, end with a period, or be a Windows device name such as `CON`,
+`NUL`, `COM1`, or `LPT1`, also with an extension, so that a case folder can be
+moved to any system. Existing cases with such names are still listed and open.
+While an upload is being received, opening or removing a case and starting
+another import are refused instead of waiting for it. When the disk of
+`--cases-dir` is full, the upload ends with `not enough disk space in the cases
+directory to store the upload`.
+
 During the import, the page shows aggregate upload and processing progress as
 well as the current file position. The completion report separates records
 imported normally, records imported with warnings, unparsed records, records
@@ -859,6 +870,14 @@ The web UI uses these local API groups:
 | Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, and `GET /api/case-events/export` with `csv`, `html`, or `pdf` format |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
+
+`POST /api/imports` takes the `case_name` and `log_timezone` fields before the
+`file` parts and refuses as soon as it can, without reading the remaining
+files: `400` for an invalid name or timezone, `409` for a taken name, an
+active case, or another upload or import that is running, and `507` when the
+disk of the cases directory is full. A script that uploads with curl should pass `-H 'Expect:'`;
+with curl's default `Expect: 100-continue`, an early refusal can end in
+`Send failure: Broken pipe` instead of the answer.
 
 Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/event/{id}/tags` then answers `{"status": "ok", "created": false}`, and `POST

@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/ingest"
@@ -119,6 +121,91 @@ func TestExistingCaseWithNonPortableNameStaysAvailable(t *testing.T) {
 		t.Fatalf("remove existing case a:b: status = %d, body = %s; want 200", response.Code, response.Body.String())
 	}
 }
+
+func TestValidateNewCaseName(t *testing.T) {
+	valid := []string{
+		"incident-42", "Incident 42", "host.audit.jsonl", "report.v2", "Ärger-日本",
+		"console", "CON-2026", "nul-host", "COM10", "LPT", "auxiliary.case",
+	}
+	for _, name := range valid {
+		if err := validateNewCaseName(name); err != nil {
+			t.Errorf("validateNewCaseName(%q) = %v, want nil", name, err)
+		}
+	}
+	invalid := []string{
+		"", ".hidden", "nested/case", "trailing ",
+		"a:b", "a*b", "a?b", "a<b", "a>b", "a|b", `a"b`,
+		"CON", "con", "Con.audit", "NUL .case", "COM0", "COM9", "COM²", "LPT1", "lpt³.log",
+		"report.", "report..",
+	}
+	for _, name := range invalid {
+		if err := validateNewCaseName(name); err == nil {
+			t.Errorf("validateNewCaseName(%q) = nil, want an error", name)
+		}
+	}
+	// Existing cases are resolved with the platform-independent rules only.
+	for _, name := range []string{"a:b", "CON", "report."} {
+		if err := validateCaseName(name); err != nil {
+			t.Errorf("validateCaseName(%q) = %v; an existing case with this name must stay available", name, err)
+		}
+	}
+}
+
+// TestUploadStorageErrorsAreNotReportedAsInterruptedUploads keeps a failed
+// write to the cases directory apart from a failed read of the upload and
+// names a full disk.
+func TestUploadStorageErrorsAreNotReportedAsInterruptedUploads(t *testing.T) {
+	t.Run("write and read failures stay apart", func(t *testing.T) {
+		if _, writeErr, readErr := copyUpload(io.Discard, iotest.ErrReader(errors.New("connection reset"))); writeErr != nil || readErr == nil {
+			t.Fatalf("failed read: write error = %v, read error = %v; want only a read error", writeErr, readErr)
+		}
+		if _, writeErr, readErr := copyUpload(failingWriter{err: errors.New("device error")}, strings.NewReader("data")); writeErr == nil || readErr != nil {
+			t.Fatalf("failed write: write error = %v, read error = %v; want only a write error", writeErr, readErr)
+		}
+		if written, writeErr, readErr := copyUpload(io.Discard, strings.NewReader("data")); written != 4 || writeErr != nil || readErr != nil {
+			t.Fatalf("copy = %d, %v, %v; want 4 bytes and no error", written, writeErr, readErr)
+		}
+	})
+
+	t.Run("full device", func(t *testing.T) {
+		device, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+		if err != nil {
+			t.Skip("no /dev/full on this system")
+		}
+		defer device.Close()
+		if _, writeErr, _ := copyUpload(device, strings.NewReader("data")); !isDiskFull(writeErr) {
+			t.Fatalf("write to /dev/full failed with %v, want it recognized as a full disk", writeErr)
+		}
+	})
+
+	t.Run("answers", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows reports a full disk as ERROR_DISK_FULL")
+		}
+		host, _ := newSetupTestHost(t)
+		tests := []struct {
+			name       string
+			err        error
+			wantStatus int
+			want       string
+		}{
+			{"full disk", &os.PathError{Op: "write", Path: "audit.jsonl", Err: syscall.ENOSPC}, http.StatusInsufficientStorage, uploadDiskFull},
+			{"full disk on close", errors.Join(nil, &os.PathError{Op: "close", Path: "audit.jsonl", Err: syscall.ENOSPC}), http.StatusInsufficientStorage, uploadDiskFull},
+			{"other failure", &os.PathError{Op: "write", Path: "audit.jsonl", Err: syscall.EIO}, http.StatusInternalServerError, "could not stage uploaded file"},
+		}
+		for _, test := range tests {
+			response := httptest.NewRecorder()
+			host.writeUploadStorageError(response, test.err, "could not stage uploaded file")
+			if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), test.want) {
+				t.Errorf("%s: status = %d, body = %s; want %d %q", test.name, response.Code, response.Body.String(), test.wantStatus, test.want)
+			}
+		}
+	})
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
 
 // TestLauncherActionsDuringUploadAnswerAtOnce sends each launcher action while
 // a browser upload is still being received. None of them waits for the upload
