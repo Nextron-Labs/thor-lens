@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import {
   Box,
   Alert,
@@ -11,7 +11,6 @@ import {
   Button,
   Badge,
   ScrollArea,
-  CopyButton,
   Tooltip,
   Stack,
 } from '@mantine/core';
@@ -91,8 +90,12 @@ const SUGGESTED_TAGS = [
 
 const AI_COMMENT_PREFIX = '[AI agent] ';
 
+function isAIComment(comment: Comment): boolean {
+  return comment.category === 'agent' || comment.comment.startsWith(AI_COMMENT_PREFIX);
+}
+
 function getCommentPresentation(comment: Comment) {
-  const isAI = comment.category === 'agent' || comment.comment.startsWith(AI_COMMENT_PREFIX);
+  const isAI = isAIComment(comment);
   return {
     isAI,
     label: isAI ? 'AI agent' : 'Analyst',
@@ -267,6 +270,11 @@ function getDetailContent(event: EventDetail, tab: string): string {
             : '',
         ].filter(Boolean).join('\n');
       }).join('\n\n');
+    case 'comments':
+      return (event.comments || []).map((comment) => [
+        `${isAIComment(comment) ? 'AI agent' : 'Analyst'}, ${formatUtcDateTime(comment.created_at)} (comment #${comment.id})`,
+        getCommentDisplayText(comment),
+      ].join('\n')).join('\n\n');
     default:
       return '';
   }
@@ -317,6 +325,8 @@ export function DetailPane({
   const [commentError, setCommentError] = useState<string | null>(null);
   const [savingTag, setSavingTag] = useState(false);
   const [savingComment, setSavingComment] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed' | null>(null);
+  const copyStatusTimerRef = useRef<number | null>(null);
   const eventKey = event?.event_id || '';
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
   const referencesAvailable = hasReferences(event?.raw_references);
@@ -377,7 +387,27 @@ export function DetailPane({
   useEffect(() => {
     setTagError(null);
     setCommentError(null);
+    setCopyStatus(null);
   }, [eventKey]);
+
+  useEffect(() => () => {
+    if (copyStatusTimerRef.current !== null) window.clearTimeout(copyStatusTimerRef.current);
+  }, []);
+
+  // Mantine's CopyButton shows nothing when the write fails, so the result is tracked here.
+  // navigator.clipboard is undefined outside a secure context (plain HTTP on a non-loopback
+  // host); reading writeText from it then throws inside the try block.
+  const handleCopyDetails = async (text: string) => {
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      copied = false;
+    }
+    if (copyStatusTimerRef.current !== null) window.clearTimeout(copyStatusTimerRef.current);
+    setCopyStatus(copied ? 'copied' : 'failed');
+    copyStatusTimerRef.current = window.setTimeout(() => setCopyStatus(null), copied ? 2_000 : 5_000);
+  };
 
   const handleAddTag = async () => {
     const tag = newTag.trim();
@@ -415,6 +445,10 @@ export function DetailPane({
   const source = event.source_file
     ? `${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`
     : undefined;
+  // An empty tab (no comments, a legacy record without raw JSON) would overwrite the clipboard
+  // with nothing, so its button is disabled instead.
+  const copyText = getDetailContent(event, visibleActiveTab || 'overview');
+  const canCopy = copyText.trim() !== '';
 
   return (
     <Box
@@ -634,22 +668,32 @@ export function DetailPane({
             <Tabs.Tab value="raw">Raw JSON</Tabs.Tab>
           </Tabs.List>
 
-          <CopyButton value={getDetailContent(event, visibleActiveTab || 'overview')} timeout={2000}>
-            {({ copied, copy }) => (
-              <Tooltip label={copied ? 'Copied!' : 'Copy'} withArrow position="left">
-                <ActionIcon
-                  variant="subtle"
-                  color={copied ? 'forensicGreen' : 'gray'}
-                  size="sm"
-                  onClick={copy}
-                  aria-label={copied ? 'Copied evidence details' : 'Copy evidence details'}
-                >
-                  {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                </ActionIcon>
-              </Tooltip>
-            )}
-          </CopyButton>
+          <Tooltip
+            label={!canCopy
+              ? 'Nothing to copy on this tab'
+              : copyStatus === 'copied' ? 'Copied!' : copyStatus === 'failed' ? 'Copy failed' : 'Copy'}
+            withArrow
+            position="left"
+          >
+            <span style={{ display: 'flex' }}>
+              <ActionIcon
+                variant="subtle"
+                color={copyStatus === 'copied' ? 'forensicGreen' : copyStatus === 'failed' ? 'red' : 'gray'}
+                size="sm"
+                disabled={!canCopy}
+                onClick={() => void handleCopyDetails(copyText)}
+                aria-label={copyStatus === 'copied' ? 'Copied evidence details' : 'Copy evidence details'}
+              >
+                {copyStatus === 'copied' ? <IconCheck size={14} /> : <IconCopy size={14} />}
+              </ActionIcon>
+            </span>
+          </Tooltip>
         </Group>
+        {copyStatus === 'failed' && (
+          <Text size="xs" c="red" role="alert" px="sm" py={4}>
+            The details could not be copied automatically. Select and copy them manually.
+          </Text>
+        )}
 
         <GuardedTabPanel value="overview" resetKey={eventKey} plainText={() => getDetailContent(event, 'overview')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
