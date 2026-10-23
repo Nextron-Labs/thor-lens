@@ -8,7 +8,6 @@ import {
   Loader,
   ScrollArea,
   SegmentedControl,
-  SimpleGrid,
   Stack,
   Text,
   Textarea,
@@ -24,19 +23,10 @@ import {
 } from '@tabler/icons-react';
 import { getScenario, listScenarios, saveScenario } from '../api/agents';
 import type { ScenarioInfo } from '../api/types';
+import { ScenarioOverview } from './ScenarioOverview';
 
 function scenarioFileName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
-}
-
-function getYamlScalar(content: string, key: string): string | null {
-  const match = content.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]+)`, 'm'));
-  return match?.[1]?.trim().replace(/^['"]|['"]$/g, '') || null;
-}
-
-function countScenarioGoals(content: string): number {
-  const goalsSection = content.match(/^goals:\s*\n([\s\S]*?)^limits:\s*/m)?.[1] || '';
-  return goalsSection.match(/^\s+-\s+id:\s*/gm)?.length || 0;
 }
 
 export function ScenarioManager() {
@@ -60,18 +50,6 @@ export function ScenarioManager() {
   const dirty = content !== savedContent;
   const selectedScenario = scenarios.find((scenario) => scenario.path === selectedPath);
   const documentReady = selectedPath !== '' && loadedPath === selectedPath;
-  const scenarioLimits = [
-    ['Runtime', getYamlScalar(content, 'max_runtime')],
-    ['Max steps', getYamlScalar(content, 'max_steps')],
-    ['LLM calls', getYamlScalar(content, 'max_llm_calls')],
-    ['Depth', getYamlScalar(content, 'max_depth')],
-  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
-  const scenarioOutcomes = [
-    /\btag(?:s|ged|ging)?\b/i.test(content) ? 'May add tags' : null,
-    /\bcomment(?:s|ed|ing)?\b/i.test(content) ? 'May add comments' : null,
-    /\bbookmark(?:s|ed|ing)?\b/i.test(content) ? 'May add bookmarks' : null,
-  ].filter((outcome): outcome is string => Boolean(outcome));
-  const scenarioGoalCount = countScenarioGoals(content);
 
   const loadScenarioDocument = useCallback(async (path: string) => {
     const requestId = documentRequestId.current + 1;
@@ -409,77 +387,7 @@ export function ScenarioManager() {
             }}
           />
         ) : selectedScenario && documentReady ? (
-          <ScrollArea style={{ flex: 1 }} p="lg">
-            <Stack gap="lg" maw={900}>
-              <Box>
-                <Group gap="xs" mb={6}>
-                  <Text size="lg" fw={650}>{selectedScenario.name}</Text>
-                  <Badge size="sm" variant="light" color="forensicBlue">
-                    v{selectedScenario.version}
-                  </Badge>
-                  {scenarioGoalCount > 0 ? (
-                    <Badge size="sm" variant="light" color="gray">
-                      {scenarioGoalCount} goal{scenarioGoalCount === 1 ? '' : 's'}
-                    </Badge>
-                  ) : null}
-                </Group>
-                <Text size="sm" c="gray.2">
-                  {selectedScenario.description || 'This scenario does not include a description.'}
-                </Text>
-              </Box>
-
-              <Box>
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
-                  Safety limits
-                </Text>
-                {scenarioLimits.length > 0 ? (
-                  <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
-                    {scenarioLimits.map(([label, value]) => (
-                      <Box
-                        key={label}
-                        p="sm"
-                        style={{
-                          background: 'var(--mantine-color-dark-7)',
-                          border: '1px solid var(--mantine-color-dark-5)',
-                          borderRadius: 'var(--mantine-radius-sm)',
-                        }}
-                      >
-                        <Text size="xs" c="dimmed">{label}</Text>
-                        <Text size="sm" fw={600} ff="monospace">{value}</Text>
-                      </Box>
-                    ))}
-                  </SimpleGrid>
-                ) : (
-                  <Text size="sm" c="dimmed">No scenario-specific limits declared.</Text>
-                )}
-              </Box>
-
-              <Box>
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
-                  Possible outputs
-                </Text>
-                <Group gap="xs">
-                  {scenarioOutcomes.length > 0 ? scenarioOutcomes.map((outcome) => (
-                    <Badge key={outcome} variant="light" color="forensicGreen" tt="none">
-                      {outcome}
-                    </Badge>
-                  )) : (
-                    <Text size="sm" c="dimmed">No annotation actions are described.</Text>
-                  )}
-                </Group>
-                <Text size="xs" c="dimmed" mt="xs">
-                  Dry runs are available for scenario testing, but still perform the full investigation and use model tokens.
-                </Text>
-              </Box>
-
-              <Box>
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb={4}>
-                  File
-                </Text>
-                <Text size="xs" ff="monospace" c="dimmed">{selectedScenario.path}</Text>
-              </Box>
-            </Stack>
-          </ScrollArea>
+          <ScenarioOverview scenario={selectedScenario} />
         ) : !documentError ? (
           <Group justify="center" style={{ flex: 1 }}>
             <Text size="sm" c="dimmed">Select a scenario to view or edit its YAML.</Text>
