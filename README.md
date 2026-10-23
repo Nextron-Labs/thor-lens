@@ -199,6 +199,14 @@ For `import`, `--case` is a case name, not a path. The importer creates the case
 below `--cases-dir`, which defaults to `./cases/`, so `--case investigation1`
 writes to `./cases/investigation1/` unless a different case root is supplied.
 
+The import writes into a hidden staging directory and publishes the case only
+after every file has been written and synced to disk. Ctrl-C or `SIGTERM` stops
+an import that is still running: it deletes the staging directory, creates no
+case, and leaves the case that `--replace` would have replaced as it was. A
+second Ctrl-C or `SIGTERM` exits at once and leaves the staging directory
+behind (see [Hidden directories in the cases directory use disk
+space](#hidden-directories-in-the-cases-directory-use-disk-space)).
+
 Import options:
 
 | Option | Description |
@@ -256,6 +264,12 @@ before being normalized to UTC.
 into a private staging directory and swaps the result in only after every event,
 diagnostic, and metadata write has succeeded; if the import fails, the existing
 case stays exactly as it was.
+
+`--replace` refuses a case that a THOR Lens service has open, before it imports
+anything: close the case in that service, or stop it, and run the import again.
+While the import runs it holds the case lock itself, so a service that tries to
+open the old case meanwhile reports that the case is open in another THOR Lens
+process.
 
 The previous case is kept, not deleted. It is renamed, not copied, to the hidden
 directory `<cases-dir>/.replaced-<name>-<UTC time>`, for example
@@ -990,8 +1004,10 @@ With `--discard-previous` the previous case is deleted instead.
 
 Imports, browser uploads, and case removals work in hidden directories next to
 the cases: `.uploads/upload-*`, `.<name>.import-*`, and `.thorlens-removing-*`.
-Each is deleted when its work finishes or fails. Stopping `thorlens serve` with
-Ctrl-C ends a browser upload and deletes it. An import that is still running is
+Each is deleted when its work finishes or fails. Ctrl-C or `SIGTERM` stops a
+`thorlens import` and deletes its `.<name>.import-*` directory; a second signal
+exits at once and leaves it. Stopping `thorlens serve` with Ctrl-C ends a
+browser upload and deletes it. A browser import that is still running is
 abandoned: the log reports `Browser import interrupted by shutdown`, and its
 `.<name>.import-*` directory stays. A crash or `kill -9` can leave all three.
 
