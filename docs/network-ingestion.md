@@ -126,6 +126,12 @@ from 1 through 65,536 are accepted. Refused or transport-failed connections are
 shown separately from evidence coverage so network noise cannot masquerade as
 missing accepted records.
 
+Every open sender connection holds a file descriptor. If the process reaches its
+open-file limit, the receiver keeps listening: it retries after a pause that
+grows from 5 ms to 1 s, and logs `Network ingestion receiver could not accept a
+connection; retrying` at most once a minute. Keep the hard open-file limit
+(`ulimit -Hn`) well above `--ingest-max-connections`.
+
 Frame assembly is separately bounded: at most eight frames are assembled at
 once and an individual record is limited to 4 MiB by default. An oversized or
 incomplete frame is counted as rejected evidence, changes receiver health, and

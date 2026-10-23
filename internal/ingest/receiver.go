@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/rs/zerolog/log"
 )
 
 type Receiver struct {
@@ -313,8 +315,38 @@ func isLoopbackHost(host string) bool {
 	return err == nil && address.IsLoopback()
 }
 
+const (
+	minAcceptRetryDelay   = 5 * time.Millisecond
+	maxAcceptRetryDelay   = time.Second
+	acceptWarningInterval = time.Minute
+)
+
+// acceptRetry paces Accept after a failure that leaves the listener open, such
+// as EMFILE or ENFILE at the descriptor limit. Like net/http, it waits 5 ms
+// after the first failure, doubles the wait up to 1 s, and starts over after
+// a successful accept. It logs at most one warning per minute, with the number
+// of failures since the previous warning.
+type acceptRetry struct {
+	delay      time.Duration
+	failures   int
+	lastWarned time.Time
+}
+
+func (a *acceptRetry) failed(err error) time.Duration {
+	a.delay = min(max(2*a.delay, minAcceptRetryDelay), maxAcceptRetryDelay)
+	a.failures++
+	if now := time.Now(); now.Sub(a.lastWarned) >= acceptWarningInterval {
+		log.Warn().Err(err).Int("failures", a.failures).Stringer("retry_in", a.delay).
+			Msg("Network ingestion receiver could not accept a connection; retrying")
+		a.failures = 0
+		a.lastWarned = now
+	}
+	return a.delay
+}
+
 // Serve accepts connections until the context is cancelled, Close is called,
 // or finalization closes admission. A normal receiver shutdown returns nil.
+// Any other accept error is retried with a backoff, see acceptRetry.
 func (r *Receiver) Serve(ctx context.Context) error {
 	r.mu.Lock()
 	if r.closed {
@@ -344,6 +376,7 @@ func (r *Receiver) Serve(ctx context.Context) error {
 
 	stop := context.AfterFunc(ctx, func() { _ = r.Close() })
 	defer stop()
+	var retry acceptRetry
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
@@ -353,8 +386,17 @@ func (r *Receiver) Serve(ctx context.Context) error {
 			if closed || errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("accept THOR log connection: %w", err)
+			timer := time.NewTimer(retry.failed(err))
+			select {
+			case <-timer.C:
+				continue
+			case <-ctx.Done():
+			case <-r.shutdown:
+			}
+			timer.Stop()
+			return nil
 		}
+		retry.delay = 0
 		if !r.remoteAllowed(connection.RemoteAddr()) {
 			_ = connection.Close()
 			r.recordDeniedConnection()
