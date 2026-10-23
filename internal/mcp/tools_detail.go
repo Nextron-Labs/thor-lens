@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -44,6 +46,32 @@ type CaseInfoResponse struct {
 	Ingestion                     *timeline.IngestionMeta `json:"ingestion,omitempty"`
 	DataVersion                   uint64                  `json:"data_version"`
 	PopulationContext             populationContext       `json:"population_context"`
+	ListBounds                    caseInfoListBounds      `json:"list_bounds"`
+}
+
+// get_case_info is the first call of an investigation, so it stays small in
+// any case: the lists that grow with the number of scans, sources or input
+// files are cut to their first entries, and list_bounds reports every total.
+const (
+	maxCaseInfoScans = 20 // ingestion.scans and ingestion.sources, about 800 and 150 bytes per entry
+	maxCaseInfoNames = 50 // hostnames, source_files and skipped_files
+)
+
+// caseInfoListBounds reports how much of each growing list get_case_info
+// returned.
+type caseInfoListBounds struct {
+	Truncated        bool              `json:"truncated"`
+	Hostnames        caseInfoListCount `json:"hostnames"`
+	SourceFiles      caseInfoListCount `json:"source_files"`
+	SkippedFiles     caseInfoListCount `json:"skipped_files"`
+	IngestionScans   caseInfoListCount `json:"ingestion_scans"`
+	IngestionSources caseInfoListCount `json:"ingestion_sources"`
+	Hint             string            `json:"hint,omitempty"`
+}
+
+type caseInfoListCount struct {
+	Returned int `json:"returned"`
+	Total    int `json:"total"`
 }
 
 // registerCaseInfoTools registers case information tools
@@ -82,7 +110,7 @@ func (h *Handler) buildCaseInfo(ctx context.Context) (CaseInfoResponse, error) {
 		fullyUntimedRows = meta.UntimedRows
 	}
 	sourceObjectTypeCounts := meta.SourceObjectTypeCounts
-	return CaseInfoResponse{
+	info := CaseInfoResponse{
 		CaseName:                      meta.CaseName,
 		SourceFile:                    meta.SourceFile,
 		SourceFiles:                   append([]string(nil), meta.SourceFiles...),
@@ -116,7 +144,43 @@ func (h *Handler) buildCaseInfo(ctx context.Context) (CaseInfoResponse, error) {
 		Ingestion:                     timeline.CloneIngestionMeta(meta.Ingestion),
 		DataVersion:                   snapshot.generation,
 		PopulationContext:             h.populationContext(ctx),
-	}, nil
+	}
+	info.ListBounds = boundCaseInfoLists(&info)
+	return info, nil
+}
+
+// boundCaseInfoLists cuts the growing lists of info to their first entries and
+// reports the total of each.
+func boundCaseInfoLists(info *CaseInfoResponse) caseInfoListBounds {
+	var bounds caseInfoListBounds
+	// An import also names every source file in source_file.
+	if len(info.SourceFiles) > maxCaseInfoNames && info.SourceFile == strings.Join(info.SourceFiles, ", ") {
+		info.SourceFile = strings.Join(info.SourceFiles[:maxCaseInfoNames], ", ") +
+			fmt.Sprintf(" and %d more", len(info.SourceFiles)-maxCaseInfoNames)
+	}
+	info.Hostnames, bounds.Hostnames = firstCaseInfoEntries(info.Hostnames, maxCaseInfoNames)
+	info.SourceFiles, bounds.SourceFiles = firstCaseInfoEntries(info.SourceFiles, maxCaseInfoNames)
+	info.SkippedFiles, bounds.SkippedFiles = firstCaseInfoEntries(info.SkippedFiles, maxCaseInfoNames)
+	if info.Ingestion != nil {
+		info.Ingestion.Scans, bounds.IngestionScans = firstCaseInfoEntries(info.Ingestion.Scans, maxCaseInfoScans)
+		info.Ingestion.Sources, bounds.IngestionSources = firstCaseInfoEntries(info.Ingestion.Sources, maxCaseInfoScans)
+	}
+	for _, count := range []caseInfoListCount{bounds.Hostnames, bounds.SourceFiles, bounds.SkippedFiles, bounds.IngestionScans, bounds.IngestionSources} {
+		bounds.Truncated = bounds.Truncated || count.Returned < count.Total
+	}
+	if bounds.Truncated {
+		bounds.Hint = "Lists are cut to their first entries; list_bounds gives each total. Use list_scans (hostname, scan_id, states, population_eligible, limit, offset) to page through every scan and its hostname."
+	}
+	return bounds
+}
+
+func firstCaseInfoEntries[T any](values []T, limit int) ([]T, caseInfoListCount) {
+	count := caseInfoListCount{Returned: len(values), Total: len(values)}
+	if len(values) > limit {
+		values = values[:limit]
+		count.Returned = limit
+	}
+	return values, count
 }
 
 // handleGetCaseInfo handles the get_case_info tool

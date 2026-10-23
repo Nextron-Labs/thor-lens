@@ -329,16 +329,33 @@ summary, engine-approved evidence references, and run/model/schema provenance.
 Parameters shown in braces are optional. Array parameters are written as
 `name[]`.
 
+Tool results are compact JSON. A result larger than 256 KiB fails instead,
+with `tool`, `response_bytes`, `max_response_bytes`, and a `hint` naming that
+tool's arguments that make the result smaller, such as `limit`, `event_ids`,
+`from`/`to`, or `bucket`. The population tools apply the same bound with their
+own hint. Six tools are exempt because the built-in agents read their results
+in full, in pages of up to 500 rows: `get_event`, `search_events`,
+`get_high_score_events`, `get_events_around_time`, `find_related_events`, and
+`get_log_line_neighborhood`.
+
 ### Case and schema
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_case_info` | none | Case/population overview with the primary and complete source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, and population context including observed/tracked scans, live state, and denominator availability. |
+| `get_case_info` | none | Case/population overview with the primary source file and the source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, population context including observed/tracked scans, live state, and denominator availability, and `list_bounds` for the lists below. |
 | `get_object_type_counts` | none | Event counts grouped by `object_type`. |
 | `get_time_kind_counts` | none | Event counts grouped by `time_kind`. |
 | `get_hostname_counts` | none | Event counts grouped by non-empty hostname. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
 | `get_top_entities` | `{object_type, min_score, limit}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
+
+`get_case_info` and `case://info` stay small however many scans a case has.
+They list the first 20 entries of `ingestion.scans` and `ingestion.sources`
+and the first 50 of `hostnames`, `source_files`, and `skipped_files`. When the
+source-file list is cut, `source_file` names the listed files and ends with
+`and <n> more`. `list_bounds` gives `returned` and `total` for each of these
+five lists; when any list is cut, `truncated` is `true` and `hint` points to
+`list_scans`, which pages through every scan and its hostname.
 
 ### Event queries
 
