@@ -833,3 +833,20 @@ func TestHarvestAndDiscoveryWalkAndReportOneQueryAlike(t *testing.T) {
 		t.Errorf("errors: harvest %v, discovery %v; want both to report %q", harvest.err, discovery.err, wantFailures)
 	}
 }
+
+func TestScoreShadowHarvestHonorsPageSizeUpTo500(t *testing.T) {
+	hits := make([]mcpclient.Event, 0, 600)
+	for index := range 600 {
+		hits = append(hits, harvestFile(fmt.Sprintf("child%03d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%03d.exe", index), 0))
+	}
+	client := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"anydesk": hits}}
+	engine := newScoreShadowTestEngine(client)
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(500, 1, 3, "anydesk")
+
+	if _, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()}); err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
+	}
+	if len(client.searchParams) != 1 || client.searchParams[0].Limit != 500 {
+		t.Fatalf("search requests = %#v, want one page of the configured 500 rows", client.searchParams)
+	}
+}
