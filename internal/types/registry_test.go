@@ -496,6 +496,74 @@ func TestLogLineHandlerExtractsGenericPrefixTimestamps(t *testing.T) {
 	}
 }
 
+func TestLogLineHandlerReadsOffsetAfterSpace(t *testing.T) {
+	// A UTC default makes a dropped offset visible: the naive reading differs
+	// from the correct one by the offset itself.
+	handler := &LogLineHandler{defaultLocation: time.UTC}
+	tests := []struct {
+		name       string
+		line       string
+		wantTime   string
+		wantSource string
+	}{
+		{
+			name:       "compact offset after a space",
+			line:       "2026-07-20 11:41:18 +0200 Service started",
+			wantTime:   "2026-07-20T09:41:18Z",
+			wantSource: "object.line.ymd_prefix.explicit_offset",
+		},
+		{
+			name:       "fractional seconds and extended offset after a space",
+			line:       "2026-07-20 11:41:18.123 -05:00 Service started",
+			wantTime:   "2026-07-20T16:41:18.123Z",
+			wantSource: "object.line.ymd_prefix.explicit_offset",
+		},
+		{
+			name:       "bracketed offset after a space",
+			line:       "[2026-07-20 11:41:18 +0200] Service started",
+			wantTime:   "2026-07-20T09:41:18Z",
+			wantSource: "object.line.ymd_prefix.explicit_offset",
+		},
+		{
+			name:       "hour-only offset attached to the seconds",
+			line:       "2026-07-20 11:41:18+02 Service started",
+			wantTime:   "2026-07-20T09:41:18Z",
+			wantSource: "object.line.ymd_prefix.explicit_offset",
+		},
+		{
+			name:       "dash separator is message text",
+			line:       "2026-07-20 11:41:18 - Service started",
+			wantTime:   "2026-07-20T11:41:18Z",
+			wantSource: "object.line.ymd_prefix.configured_UTC",
+		},
+		{
+			name:       "signed two-digit number after a space is message text",
+			line:       "2026-07-20 11:41:18 +12 retries left",
+			wantTime:   "2026-07-20T11:41:18Z",
+			wantSource: "object.line.ymd_prefix.configured_UTC",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			obj, err := json.Marshal(map[string]string{"type": "log line", "line": test.line})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := handler.ExtractTimestamps(obj, nil)
+			if len(got) != 1 {
+				t.Fatalf("ExtractTimestamps() = %#v, want one candidate", got)
+			}
+			if formatted := got[0].Value.Format(time.RFC3339Nano); formatted != test.wantTime {
+				t.Fatalf("timestamp = %q, want %q", formatted, test.wantTime)
+			}
+			if got[0].Source != test.wantSource {
+				t.Fatalf("Source = %q, want %q", got[0].Source, test.wantSource)
+			}
+		})
+	}
+}
+
 func TestLogLineHandlerRejectsAmbiguousOrInvalidPrefixTimestamps(t *testing.T) {
 	handler := &LogLineHandler{defaultLocation: time.UTC}
 	for _, line := range []string{
