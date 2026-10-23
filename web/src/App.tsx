@@ -1,13 +1,11 @@
-import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from 'react';
 import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
-import { Header } from './components/Header';
 import { TimelineHistogram } from './components/TimelineHistogram';
 import { FiltersPanel } from './components/FiltersPanel';
 import { EventTable } from './components/EventTable';
 import { DetailPane } from './components/DetailPane';
-import { SettingsModal } from './components/SettingsModal';
 import { KeyboardHints } from './components/KeyboardHints';
 import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
@@ -15,15 +13,16 @@ import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
 import { CaseView } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
+import { CaseWarnings } from './components/CaseWarnings';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
-import { UndoToast } from './components/UndoToast';
-import { LiveCaseStatus } from './components/LiveCaseStatus';
+import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
-import { useAppState } from './hooks/useAppState';
+import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
+import { hasMeaningfulFacetValue } from './utils/facets';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -33,15 +32,15 @@ type TimelineSelectionSnapshot = {
   includeOutliers: boolean;
 };
 
-type UndoNotice = {
-  id: number;
-  message: string;
-  onUndo: () => void | Promise<void>;
-};
-
 type InspectorEntry = {
   event: EventDetail;
   referenceTarget?: string;
+};
+
+type FilterPreset = {
+  filters?: Partial<Filters>;
+  // Leaves the sort order unchanged when undefined.
+  sort?: EventSortMode;
 };
 
 const CONFIGURED_TIMELINE_SELECTION: TimelineSelectionSnapshot = {
@@ -154,26 +153,6 @@ function validateComparedHostnames(
 function comparedHostnamesEqual(left: string[], right: string[]): boolean {
   return left.length === right.length
     && left.every((hostname, index) => hostname === right[index]);
-}
-
-const NON_MEANINGFUL_FACET_VALUES = new Set([
-  '',
-  '(empty)',
-  '(unknown)',
-  'legacy',
-  'unknown',
-]);
-
-function hasMeaningfulFacetValue(
-  counts: Record<string, number> | undefined,
-  additionallyIgnoredValue?: string,
-): boolean {
-  return Object.entries(counts || {}).some(([value, count]) => {
-    const normalizedValue = value.trim().toLowerCase();
-    return count > 0
-      && !NON_MEANINGFUL_FACET_VALUES.has(normalizedValue)
-      && normalizedValue !== additionallyIgnoredValue;
-  });
 }
 
 function formatUtcFilterDateTime(d: Date): string {
@@ -542,19 +521,12 @@ function App({
     setShowDetailPanel(false);
   }, [setShowDetailPanel]);
 
-  const navigateToCase = useCallback(() => {
-    if (viewMode !== 'case') setShowDetailPanel(false);
-    setViewMode('case');
+  // useAppState reloads the Timeline when it is shown again. Opening the Case
+  // view from another view closes the evidence details.
+  const navigate = useCallback((view: ViewMode) => {
+    if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
+    setViewMode(view);
   }, [setShowDetailPanel, viewMode]);
-
-  // useAppState reloads the Timeline when it is shown again.
-  const navigateToTimeline = useCallback(() => {
-    setViewMode('timeline');
-  }, []);
-
-  const navigateToOperations = useCallback(() => {
-    setViewMode('operations');
-  }, []);
 
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
@@ -952,116 +924,73 @@ function App({
     || hasMeaningfulFacetValue(allTimeBases, 'none');
   const standardLog = meta?.source_format === 'thor_log' || meta?.source_format === 'mixed';
 
-  const clearAllEvidenceFilters = useCallback(() => {
-    resetFilters();
-    if (sortMode.startsWith('observed')) setSortMode('time-desc');
+  // A preset replaces every filter, clears the brush selection (which also
+  // leaves the full case range) and starts a new selection history.
+  const applyFilterPreset = useCallback(({ filters: presetFilters = {}, sort }: FilterPreset) => {
+    resetFilters(presetFilters);
+    if (sort) setSortMode(sort);
     setBrushSelection(null);
     setTimelineSelectionHistory({
       entries: [CONFIGURED_TIMELINE_SELECTION],
       index: 0,
     });
-  }, [resetFilters, setBrushSelection, setSortMode, sortMode]);
+  }, [resetFilters, setBrushSelection, setSortMode]);
+
+  const clearAllEvidenceFilters = useCallback(() => {
+    applyFilterPreset({
+      sort: sortMode.startsWith('observed') ? 'time-desc' : undefined,
+    });
+  }, [applyFilterPreset, sortMode]);
 
   const showUntimedEvidence = useCallback(() => {
-    resetFilters({
-      selectedTimeKinds: ['UNTIMED'],
-      timeKindMode: 'include',
-      ...(recordRoleSemanticsAvailable
-        ? { selectedRecordKinds: ['assessment'] }
-        : {}),
+    applyFilterPreset({
+      filters: {
+        selectedTimeKinds: ['UNTIMED'],
+        timeKindMode: 'include',
+        ...(recordRoleSemanticsAvailable
+          ? { selectedRecordKinds: ['assessment'] }
+          : {}),
+      },
+      sort: observationTimeAvailable ? 'observed-desc' : 'score-desc',
     });
-    setSortMode(observationTimeAvailable ? 'observed-desc' : 'score-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [
-    observationTimeAvailable,
-    recordRoleSemanticsAvailable,
-    resetFilters,
-    setBrushSelection,
-    setSortMode,
-  ]);
+  }, [applyFilterPreset, observationTimeAvailable, recordRoleSemanticsAvailable]);
 
   const showAssessmentEvidence = useCallback(() => {
-    resetFilters({ selectedRecordKinds: ['assessment'] });
-    setSortMode('time-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
+    applyFilterPreset({
+      filters: { selectedRecordKinds: ['assessment'] },
+      sort: 'time-desc',
     });
-  }, [resetFilters, setBrushSelection, setSortMode]);
+  }, [applyFilterPreset]);
 
   const showDetectionBearingEvidence = useCallback(() => {
-    resetFilters({
-      selectedRecordKinds: ['assessment'],
-      detectionBearing: true,
+    applyFilterPreset({
+      filters: {
+        selectedRecordKinds: ['assessment'],
+        detectionBearing: true,
+      },
+      sort: 'score-desc',
     });
-    setSortMode('score-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [resetFilters, setBrushSelection, setSortMode]);
+  }, [applyFilterPreset]);
 
   const showScanActivity = useCallback(() => {
-    resetFilters({
-      selectedRecordKinds: ['message'],
+    applyFilterPreset({
+      filters: { selectedRecordKinds: ['message'] },
+      sort: 'observed-desc',
     });
-    setSortMode('observed-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [resetFilters, setBrushSelection, setSortMode]);
+  }, [applyFilterPreset]);
 
   const showUnparsedEvidence = useCallback(() => {
-    resetFilters({
-      selectedTypes: ['unparsed record'],
-      objectTypeMode: 'include',
-      selectedTimeKinds: ['UNTIMED'],
-      timeKindMode: 'include',
+    applyFilterPreset({
+      filters: {
+        selectedTypes: ['unparsed record'],
+        objectTypeMode: 'include',
+        selectedTimeKinds: ['UNTIMED'],
+        timeKindMode: 'include',
+      },
     });
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [resetFilters, setBrushSelection]);
+  }, [applyFilterPreset]);
 
-  const unparsedImportRecords = meta?.fallback_lines || 0;
-  const importRecordsNeedingReview = Math.max(
-    meta?.import_diagnostics || 0,
-    unparsedImportRecords,
-  );
-  const recordsImportedWithWarnings = Math.max(
-    0,
-    importRecordsNeedingReview - unparsedImportRecords,
-  );
-  const hasCurrentImportWarnings = importRecordsNeedingReview > 0;
-  const hasLegacyUnpreservedErrors = Boolean(
-    meta &&
-    meta.parse_errors > 0 &&
-    importRecordsNeedingReview === 0,
-  );
   const networkIngestion = meta?.ingestion?.network_received ? meta.ingestion : null;
-  const networkIngestionHealth = networkIngestion?.ingestion_health ?? networkIngestion?.health;
-  const networkRejectedRecords = networkIngestion?.rejected_records
-    ?? networkIngestion?.rejected
-    ?? 0;
-  const networkIngestionNeedsReview = Boolean(
-    networkIngestion
-    && networkIngestion.lifecycle !== 'open'
-    && networkIngestion.lifecycle !== 'finalizing'
-    && (
-      (networkIngestionHealth !== undefined && networkIngestionHealth !== 'healthy')
-      || networkRejectedRecords > 0
-    ),
-  );
 
   // Left panel: Filters
   const leftPanel = (
@@ -1094,117 +1023,14 @@ function App({
   // Center panel: Event list
   const centerPanel = (
     <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {networkIngestion && networkIngestionNeedsReview && !ingestionWarningDismissed ? (
-        <Alert
-          variant="light"
-          color="forensicYellow"
-          icon={<IconAlertTriangle size={16} />}
-          title="Network receiver diagnostics need review"
-          withCloseButton
-          closeButtonLabel="Dismiss network ingestion warning"
-          onClose={() => setIngestionWarningDismissed(true)}
-          m="xs"
-          py="xs"
-        >
-          <Stack gap={3}>
-            {networkIngestionHealth !== 'healthy' ? (
-              <Text size="sm">
-                {networkIngestionHealth === 'failed'
-                  ? 'THOR Lens recorded a receiver error while collecting this case.'
-                  : networkIngestionHealth === 'degraded'
-                    ? 'Some received records need attention.'
-                    : 'Receiver health could not be verified.'}
-              </Text>
-            ) : null}
-            {networkRejectedRecords > 0 ? (
-              <Text size="sm">
-                {networkRejectedRecords.toLocaleString()} received {networkRejectedRecords === 1 ? 'record needs' : 'records need'} review.
-              </Text>
-            ) : null}
-          </Stack>
-        </Alert>
-      ) : null}
-
-      {meta && hasCurrentImportWarnings && !importWarningDismissed && (
-        <Alert
-          variant="light"
-          color="forensicYellow"
-          icon={<IconAlertTriangle size={16} />}
-          title="Import completed with warnings"
-          withCloseButton
-          closeButtonLabel="Dismiss import warning"
-          onClose={() => setImportWarningDismissed(true)}
-          m="xs"
-          py="xs"
-        >
-          <Group justify="space-between" gap="sm" align="flex-end">
-            <span>
-              <strong>{importRecordsNeedingReview}</strong>{' '}
-              {importRecordsNeedingReview === 1 ? 'record needs' : 'records need'} review.{' '}
-              {unparsedImportRecords > 0 && (
-                <>
-                  <strong>{unparsedImportRecords}</strong>{' '}
-                  {unparsedImportRecords === 1 ? 'record could' : 'records could'} not be parsed,
-                  but {unparsedImportRecords === 1 ? 'its' : 'their'} raw content was preserved as{' '}
-                  {unparsedImportRecords === 1 ? 'an “Unparsed input record”' : '“Unparsed input records”'}.{' '}
-                </>
-              )}
-              {recordsImportedWithWarnings > 0 && (
-                <>
-                  <strong>{recordsImportedWithWarnings}</strong>{' '}
-                  {recordsImportedWithWarnings === 1 ? 'record was' : 'records were'} imported
-                  with missing or invalid fields.{' '}
-                </>
-              )}
-              No source records were discarded. Review{' '}
-              <strong>{meta.parse_error_report || 'import_diagnostics.jsonl'}</strong> for details.
-            </span>
-            {unparsedImportRecords > 0 && (
-              <Button
-                size="compact-xs"
-                variant="light"
-                color="forensicYellow"
-                onClick={showUnparsedEvidence}
-                style={{ flexShrink: 0 }}
-              >
-                Show unparsed records
-              </Button>
-            )}
-          </Group>
-        </Alert>
-      )}
-
-      {/* Legacy cases imported before lossless fallback records were introduced. */}
-      {meta && hasLegacyUnpreservedErrors && !importWarningDismissed && (
-		<Alert
-		  variant="light"
-		  color="forensicRed"
-		  icon={<IconAlertTriangle size={16} />}
-		  title="This legacy import may have lost source records"
-		  withCloseButton
-		  closeButtonLabel="Dismiss legacy import warning"
-		  onClose={() => setImportWarningDismissed(true)}
-		  m="xs"
-		  py="xs"
-		>
-		  {meta.parse_errors} source {meta.parse_errors === 1 ? 'record was' : 'records were'} not
-		  imported or preserved. Review{' '}
-		  {meta.parse_error_report || 'parse_errors.jsonl'} before relying on this legacy case.
-		</Alert>
-      )}
-
-      {meta?.skipped_files && meta.skipped_files.length > 0 && (
-        <Alert
-          variant="light"
-          color="forensicRed"
-          icon={<IconAlertTriangle size={16} />}
-          m="xs"
-          py="xs"
-        >
-          {meta.skipped_files.length} input file(s) were skipped because their format could not be
-          detected.
-        </Alert>
-      )}
+      <CaseWarnings
+        meta={meta}
+        importWarningDismissed={importWarningDismissed}
+        ingestionWarningDismissed={ingestionWarningDismissed}
+        onDismissImportWarning={() => setImportWarningDismissed(true)}
+        onDismissIngestionWarning={() => setIngestionWarningDismissed(true)}
+        onShowUnparsedRecords={showUnparsedEvidence}
+      />
 
       {/* Event load error alert */}
       {eventLoadError && (
@@ -1355,23 +1181,26 @@ function App({
     />
   );
 
+  const shellProps: Omit<ComponentProps<typeof PageShell>, 'currentView' | 'children'> = {
+    meta,
+    mcpInfo,
+    uiConfig,
+    exclusionFilters,
+    settingsOpen: showSettings,
+    undoNotice,
+    onNavigate: navigate,
+    onRefreshServiceState: refreshMCPInfo,
+    onCloseCase,
+    onSettingsOpenChange: setShowSettings,
+    onSaveSettings: saveSettings,
+    onRemoveExclusionFilter: (id) => void handleRemoveExclusion(id),
+    onClearAllTags: () => void handleClearAllTags(),
+    onDismissUndo: () => setUndoNotice(null),
+  };
+
   if (viewMode === 'case') {
     return (
-      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Header
-          meta={meta}
-          mcpInfo={mcpInfo}
-          onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={navigateToTimeline}
-          onNavigateCase={navigateToCase}
-          onNavigateAgents={() => setViewMode('agents')}
-          onNavigateOperations={navigateToOperations}
-          onRefreshServiceState={refreshMCPInfo}
-          onCloseCase={onCloseCase}
-          currentView="case"
-        />
-        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
-
+      <PageShell currentView="case" {...shellProps}>
         {compactLayout ? (
           <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             {casePanel}
@@ -1392,18 +1221,6 @@ function App({
         >
           {rightPanel}
         </CompactDetailDrawer>
-
-        <SettingsModal
-          opened={showSettings}
-          config={uiConfig}
-          exclusionFilters={exclusionFilters}
-          mcpInfo={mcpInfo}
-          activeCaseName={meta?.case_name}
-          onClose={() => setShowSettings(false)}
-          onSave={saveSettings}
-          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-          onClearAllTags={() => void handleClearAllTags()}
-        />
 
         <TextSelectionMenu
           onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
@@ -1430,113 +1247,34 @@ function App({
             setViewMode('timeline');
           }}
         />
-
-        {undoNotice ? (
-          <UndoToast {...undoNotice} onDismiss={() => setUndoNotice(null)} />
-        ) : null}
-      </Box>
+      </PageShell>
     );
   }
 
   // Show agent management page
   if (viewMode === 'agents') {
     return (
-      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Header
-          meta={meta}
-          mcpInfo={mcpInfo}
-          onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={navigateToTimeline}
-          onNavigateCase={navigateToCase}
-          onNavigateAgents={() => setViewMode('agents')}
-          onNavigateOperations={navigateToOperations}
-          onRefreshServiceState={refreshMCPInfo}
-          onCloseCase={onCloseCase}
-          currentView="agents"
-        />
-        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
+      <PageShell currentView="agents" {...shellProps}>
         <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
-        <SettingsModal
-          opened={showSettings}
-          config={uiConfig}
-          exclusionFilters={exclusionFilters}
-          mcpInfo={mcpInfo}
-          activeCaseName={meta?.case_name}
-          onClose={() => setShowSettings(false)}
-          onSave={saveSettings}
-          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-          onClearAllTags={() => void handleClearAllTags()}
-        />
-        {undoNotice ? (
-          <UndoToast
-            {...undoNotice}
-            onDismiss={() => setUndoNotice(null)}
-          />
-        ) : null}
-      </Box>
+      </PageShell>
     );
   }
 
   if (viewMode === 'operations') {
     return (
-      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Header
-          meta={meta}
-          mcpInfo={mcpInfo}
-          onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={navigateToTimeline}
-          onNavigateCase={navigateToCase}
-          onNavigateAgents={() => setViewMode('agents')}
-          onNavigateOperations={navigateToOperations}
-          onRefreshServiceState={refreshMCPInfo}
-          onCloseCase={onCloseCase}
-          currentView="operations"
-        />
-        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
+      <PageShell currentView="operations" {...shellProps}>
         <ServiceOperationsView
           meta={meta}
           mcpInfo={mcpInfo}
           observedHostCount={observedHostCount}
           onRefreshServiceState={refreshMCPInfo}
         />
-        <SettingsModal
-          opened={showSettings}
-          config={uiConfig}
-          exclusionFilters={exclusionFilters}
-          mcpInfo={mcpInfo}
-          activeCaseName={meta?.case_name}
-          onClose={() => setShowSettings(false)}
-          onSave={saveSettings}
-          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-          onClearAllTags={() => void handleClearAllTags()}
-        />
-        {undoNotice ? (
-          <UndoToast
-            {...undoNotice}
-            onDismiss={() => setUndoNotice(null)}
-          />
-        ) : null}
-      </Box>
+      </PageShell>
     );
   }
 
   return (
-    <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      {/* Header */}
-      <Header
-        meta={meta}
-        mcpInfo={mcpInfo}
-        onSettingsClick={() => setShowSettings(true)}
-        onNavigateTimeline={navigateToTimeline}
-        onNavigateCase={navigateToCase}
-        onNavigateAgents={() => setViewMode('agents')}
-        onNavigateOperations={navigateToOperations}
-        onRefreshServiceState={refreshMCPInfo}
-        onCloseCase={onCloseCase}
-        currentView="timeline"
-      />
-      <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
-
+    <PageShell currentView="timeline" {...shellProps}>
       {/* Timeline Histogram */}
       <TimelineHistogram
         buckets={buckets}
@@ -1618,19 +1356,6 @@ function App({
         {rightPanel}
       </CompactDetailDrawer>
 
-      {/* Settings Modal */}
-      <SettingsModal
-        opened={showSettings}
-        config={uiConfig}
-        exclusionFilters={exclusionFilters}
-        mcpInfo={mcpInfo}
-        activeCaseName={meta?.case_name}
-        onClose={() => setShowSettings(false)}
-        onSave={saveSettings}
-        onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-        onClearAllTags={() => void handleClearAllTags()}
-      />
-
       {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
       <KeyboardHints visible={!showDetailPanel} />
 
@@ -1655,14 +1380,7 @@ function App({
         onShowRelatedTime={showRelatedByTime}
         onShowRelatedElement={showRelatedByElement}
       />
-
-      {undoNotice ? (
-        <UndoToast
-          {...undoNotice}
-          onDismiss={() => setUndoNotice(null)}
-        />
-      ) : null}
-    </Box>
+    </PageShell>
   );
 }
 

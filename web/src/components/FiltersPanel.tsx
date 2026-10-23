@@ -4,6 +4,7 @@ import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, 
 import type { Filters } from '../hooks/useAppState';
 import type { AnnotationCategory, ExclusionFilter, ScanState } from '../api/types';
 import { getComparisonHostnameColor } from '../theme';
+import { hasMeaningfulFacetValue } from '../utils/facets';
 
 // Truncate string in the middle, showing start and end
 function truncateMiddle(str: string, maxLength: number = 40): string {
@@ -112,26 +113,6 @@ function facetEntries(
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
 }
 
-const NON_MEANINGFUL_FACET_VALUES = new Set([
-  '',
-  '(empty)',
-  '(unknown)',
-  'legacy',
-  'unknown',
-]);
-
-function hasMeaningfulFacetEntry(
-  entries: Array<readonly [string, number]>,
-  additionallyIgnoredValue?: string,
-): boolean {
-  return entries.some(([value, count]) => {
-    const normalizedValue = value.trim().toLowerCase();
-    return count > 0
-      && !NON_MEANINGFUL_FACET_VALUES.has(normalizedValue)
-      && normalizedValue !== additionallyIgnoredValue;
-  });
-}
-
 export function FiltersPanel({
   filters,
   objectTypeCounts,
@@ -233,8 +214,8 @@ export function FiltersPanel({
   const timeBasisEntries = facetEntries(timeBasisCounts, filters.selectedTimeBases);
   const recordKindEntries = facetEntries(recordKindCounts, filters.selectedRecordKinds);
   const timelineMeaningAvailable = assessmentRoleAvailable
-    || hasMeaningfulFacetEntry(timeBasisEntries, 'none')
-    || hasMeaningfulFacetEntry(recordKindEntries);
+    || hasMeaningfulFacetValue(timeBasisCounts, 'none')
+    || hasMeaningfulFacetValue(recordKindCounts);
   const scanStateEntries = facetEntries(scanStateCounts, filters.selectedScanStates)
     .filter(([state]) => ['receiving', 'complete', 'partial', 'unknown'].includes(state)) as Array<readonly [ScanState, number]>;
 

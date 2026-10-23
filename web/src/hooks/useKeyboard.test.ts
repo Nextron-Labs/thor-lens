@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+import { cleanup, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { extractParentPath, useKeyboard } from './useKeyboard';
+
+describe('extractParentPath', () => {
+  it.each([
+    ['', ''],
+    ['C:\\Users\\Admin\\test.exe', 'C:\\Users\\Admin\\'],
+    ['C:\\x.exe', 'C:\\'],
+    ['/var/log/app.log', '/var/log/'],
+    ['/var/log/', '/var/'],
+    ['relative/dir/file', 'relative/dir/'],
+    // Mixed separators: the one that comes last splits the path.
+    ['C:\\Users\\a/b.txt', 'C:\\Users\\a/'],
+    ['C:\\a/b\\c.txt', 'C:\\a/b\\'],
+    // Without a parent the input comes back unchanged.
+    ['file.txt', 'file.txt'],
+    ['/etc', '/etc'],
+    ['C:\\', 'C:\\'],
+  ])('%j -> %j', (path, expected) => {
+    expect(extractParentPath(path)).toBe(expected);
+  });
+
+  // The server matches a path exclusion as a substring, so the parent must
+  // keep every separator of the input: `https:/example.com/` matches nothing.
+  it.each([
+    ['https://example.com/a/b/c.js', 'https://example.com/a/b/'],
+    ['https://example.com/c.js', 'https://example.com/'],
+    ['file:///C:/Users/a/b.txt', 'file:///C:/Users/a/'],
+    ['\\\\server\\share\\dir\\a.docx', '\\\\server\\share\\dir\\'],
+    ['\\\\server\\share', '\\\\server\\'],
+    ['//server/share/a.txt', '//server/share/'],
+    ['\\\\?\\C:\\Windows\\x.exe', '\\\\?\\C:\\Windows\\'],
+    ['\\\\.\\C:\\Windows\\x.exe', '\\\\.\\C:\\Windows\\'],
+    ['\\Windows\\x.exe', '\\Windows\\'],
+    ['C:\\Windows\\\\System32\\x.dll', 'C:\\Windows\\\\System32\\'],
+    // A bare scheme, separator run or \\?\ prefix names no directory and
+    // would exclude every path of its kind: there is no parent.
+    ['https://example.com', 'https://example.com'],
+    ['https://example.com/', 'https://example.com/'],
+    ['file:///x.txt', 'file:///x.txt'],
+    ['\\\\?\\C:', '\\\\?\\C:'],
+    ['\\\\.\\PhysicalDrive0', '\\\\.\\PhysicalDrive0'],
+  ])('keeps the prefix: %j -> %j', (path, expected) => {
+    const parent = extractParentPath(path);
+    expect(parent).toBe(expected);
+    expect(path.startsWith(parent)).toBe(true);
+  });
+});
+
+describe('useKeyboard', () => {
+  // Vitest globals are off, so Testing Library cannot register its automatic
+  // cleanup: unmount every rendered hook here instead.
+  afterEach(cleanup);
+
+  const handlers = () => ({
+    onNext: vi.fn(),
+    onPrev: vi.fn(),
+    onToggleBookmark: vi.fn(),
+    onFocusSearch: vi.fn(),
+    onFocusTag: vi.fn(),
+    onOpenDetail: vi.fn(),
+    onCloseDetail: vi.fn(),
+    onClearBrushSelection: vi.fn(),
+    onAddEntityToExclusion: vi.fn(),
+    onAddPathToExclusion: vi.fn(),
+    onClearSearch: vi.fn(),
+  });
+
+  const press = (key: string, target: Element = document.body, init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it('runs the shortcut for a key and stops listening once unmounted', () => {
+    const calls = handlers();
+    const { unmount } = renderHook(() => useKeyboard(calls));
+
+    expect(press('j').defaultPrevented).toBe(true);
+    press('p');
+    expect(calls.onNext).toHaveBeenCalledTimes(1);
+    expect(calls.onAddPathToExclusion).toHaveBeenCalledTimes(1);
+
+    unmount();
+    press('j');
+    expect(calls.onNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the handlers of the latest render', () => {
+    const first = handlers();
+    const second = handlers();
+    const { rerender } = renderHook(({ calls }) => useKeyboard(calls), {
+      initialProps: { calls: first },
+    });
+
+    rerender({ calls: second });
+    press('k');
+    expect(first.onPrev).not.toHaveBeenCalled();
+    expect(second.onPrev).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores keys while disabled, with a modifier, or typed into a text field', () => {
+    const disabled = handlers();
+    renderHook(() => useKeyboard(disabled, false));
+    press('j');
+    expect(disabled.onNext).not.toHaveBeenCalled();
+    cleanup();
+
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+    const input = document.createElement('input');
+    document.body.append(input);
+    press('j', input);
+    press('j', document.body, { ctrlKey: true });
+    input.remove();
+    expect(calls.onNext).not.toHaveBeenCalled();
+  });
+});
