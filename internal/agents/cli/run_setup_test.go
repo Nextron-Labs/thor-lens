@@ -475,6 +475,16 @@ func TestRunProviderSelectionErrors(t *testing.T) {
 	}
 }
 
+// Without a default provider a CLI run fails with the words a run started from
+// Agent Management stores as its failure message.
+func TestRunNamesAMissingDefaultProviderLikeTheWorker(t *testing.T) {
+	_, stderr, exitCode := runCLI(t, "run", "--server", "http://127.0.0.1:1/mcp", "--scenario", writeMissionScenario(t))
+
+	if exitCode != 1 || !strings.Contains(stderr, "Error: no default LLM provider is configured\n") {
+		t.Fatalf("exit code = %d, want 1 with %q; stderr:\n%s", exitCode, "no default LLM provider is configured", stderr)
+	}
+}
+
 // The selected provider is the one the run talks to, with its endpoint, model,
 // key, and the provider-independent output limit.
 func TestRunTalksToTheSelectedProvider(t *testing.T) {
