@@ -215,25 +215,25 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 
 	// Apply defaults
 	if cfg.MaxRuntime <= 0 {
-		cfg.MaxRuntime = 30 * time.Minute
+		cfg.MaxRuntime = DefaultMaxRuntime
 	}
 	if cfg.MaxLLMCalls <= 0 {
-		cfg.MaxLLMCalls = 100
+		cfg.MaxLLMCalls = DefaultMaxLLMCalls
 	}
 	if cfg.MaxActions <= 0 {
-		cfg.MaxActions = 500
+		cfg.MaxActions = DefaultMaxActions
 	}
 	if cfg.MaxTodos <= 0 {
-		cfg.MaxTodos = 1000
+		cfg.MaxTodos = DefaultMaxTodos
 	}
 	if cfg.MaxSteps <= 0 {
 		cfg.MaxSteps = cfg.MaxTodos
 	}
 	if cfg.MaxDepth <= 0 {
-		cfg.MaxDepth = 4
+		cfg.MaxDepth = DefaultMaxDepth
 	}
 	if cfg.PatternThreshold <= 0 {
-		cfg.PatternThreshold = 5
+		cfg.PatternThreshold = DefaultPatternThreshold
 	}
 
 	e := &Engine{
