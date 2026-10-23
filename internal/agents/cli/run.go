@@ -70,35 +70,74 @@ func normalizeRunServer(cmd *cobra.Command, args []string) error {
 
 func runExecute(cmd *cobra.Command, args []string) error {
 	startTime := time.Now()
+	printRunHeader()
 
-	// Print header
+	cfg, err := loadRunConfig()
+	if err != nil {
+		return err
+	}
+	sc, err := loadRunScenario()
+	if err != nil {
+		return err
+	}
+	printRunTarget()
+
+	eng, err := newRunEngine(cfg, sc)
+	if err != nil {
+		return err
+	}
+	runID, err := runEngine(eng, sc)
+
+	fmt.Println()
+
+	if err != nil {
+		// Cobra prints the returned error once, on stderr.
+		return fmt.Errorf("investigation failed: %w", err)
+	}
+
+	report := reportRun(eng, runID, sc.ID, time.Since(startTime))
+	printRunSummary(report)
+	if runDebug {
+		writeDebugLog(report, eng.GetThinkingLog().GetAll())
+	}
+
+	if report.partial {
+		return fmt.Errorf("investigation completed partially: %s", report.partialMessage)
+	}
+	return nil
+}
+
+// debug prints a debug line to stdout when --debug is set.
+func debug(format string, args ...interface{}) {
+	if runDebug {
+		fmt.Printf("[DEBUG %s] "+format+"\n", append([]interface{}{time.Now().Format("15:04:05")}, args...)...)
+	}
+}
+
+func printRunHeader() {
 	fmt.Println()
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
 	fmt.Println("║  THOR Lens Agent - Scenario Execution                        ║")
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
 	fmt.Println()
 
-	// Debug helper - always print to stdout
-	debug := func(format string, args ...interface{}) {
-		if runDebug {
-			fmt.Printf("[DEBUG %s] "+format+"\n", append([]interface{}{time.Now().Format("15:04:05")}, args...)...)
-		}
-	}
-
 	debug("Server: %s", runServer)
 	debug("Scenario: %s", runScenario)
 	debug("Config: %s", runConfig)
 	debug("Dry run: %v", runDryRun)
 	debug("Max actions: %d", runMaxActions)
+}
 
-	// Load config
+// loadRunConfig loads --config, or ./config/agent_config.yaml when it is not
+// set; without that file the run uses the built-in defaults.
+func loadRunConfig() (*agentconfig.Config, error) {
 	var cfg *agentconfig.Config
 	var err error
 	if runConfig != "" {
 		debug("Loading config from: %s", runConfig)
 		cfg, err = agentconfig.LoadConfig(runConfig)
 		if err != nil {
-			return fmt.Errorf("failed to load config: %w", err)
+			return nil, fmt.Errorf("failed to load config: %w", err)
 		}
 	} else {
 		// Try default locations
@@ -113,8 +152,11 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	}
 
 	debug("Config loaded - OpenAI enabled: %v, Model: %s", cfg.Providers.OpenAI.Enabled, cfg.Providers.OpenAI.Model)
+	warnAboutProviders(cfg)
+	return cfg, nil
+}
 
-	// Check LLM config
+func warnAboutProviders(cfg *agentconfig.Config) {
 	if !cfg.Providers.OpenAI.Enabled && !cfg.Providers.Anthropic.Enabled &&
 		!cfg.Providers.OpenRouter.Enabled && !cfg.Providers.Ollama.Enabled {
 		fmt.Println("⚠️  WARNING: No LLM provider enabled!")
@@ -126,17 +168,20 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		fmt.Println("⚠️  WARNING: OpenAI enabled but no API key configured!")
 		fmt.Println()
 	}
+}
 
-	// Load scenario
+// loadRunScenario loads and validates --scenario and prints what it is about.
+// Only mission-based scenarios run.
+func loadRunScenario() (*scenario.Scenario, error) {
 	fmt.Printf("📋 Loading scenario: %s\n", runScenario)
 	sc, err := scenario.LoadScenario(runScenario)
 	if err != nil {
-		return fmt.Errorf("failed to load scenario: %w", err)
+		return nil, fmt.Errorf("failed to load scenario: %w", err)
 	}
 
 	// Validate scenario
 	if err := sc.Validate(); err != nil {
-		return fmt.Errorf("scenario validation failed: %w", err)
+		return nil, fmt.Errorf("scenario validation failed: %w", err)
 	}
 
 	fmt.Printf("   ├─ ID: %s\n", sc.ID)
@@ -150,32 +195,39 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	debug("Scenario loaded - has_mission: %v, has_steps: %v", hasMission, hasSteps)
 
 	if hasMission {
-		fmt.Printf("   ├─ Type: Mission-based (dynamic planning)\n")
-		fmt.Printf("   ├─ Goals: %d\n", len(sc.Goals))
-		for i, g := range sc.Goals {
-			fmt.Printf("   │   [%d] %s\n", i+1, g.Description)
-		}
-		if sc.Limits != nil {
-			fmt.Printf("   ├─ Limits:\n")
-			if sc.Limits.MaxRuntime != "" {
-				fmt.Printf("   │   ├─ Max runtime: %s\n", sc.Limits.MaxRuntime)
-			}
-			if sc.Limits.MaxLLMCalls > 0 {
-				fmt.Printf("   │   └─ Max LLM calls: %d\n", sc.Limits.MaxLLMCalls)
-			}
-		}
-		fmt.Println("   │")
-		fmt.Println("   ├─ Mission:")
-		for _, line := range strings.Split(strings.TrimSpace(sc.Mission), "\n") {
-			fmt.Printf("   │   %s\n", line)
-		}
+		printMission(sc)
 	} else if hasSteps {
-		return fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
+		return nil, fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
 
 	fmt.Printf("   └─ Description: %s\n", sc.Description)
 	fmt.Println()
+	return sc, nil
+}
 
+func printMission(sc *scenario.Scenario) {
+	fmt.Printf("   ├─ Type: Mission-based (dynamic planning)\n")
+	fmt.Printf("   ├─ Goals: %d\n", len(sc.Goals))
+	for i, g := range sc.Goals {
+		fmt.Printf("   │   [%d] %s\n", i+1, g.Description)
+	}
+	if sc.Limits != nil {
+		fmt.Printf("   ├─ Limits:\n")
+		if sc.Limits.MaxRuntime != "" {
+			fmt.Printf("   │   ├─ Max runtime: %s\n", sc.Limits.MaxRuntime)
+		}
+		if sc.Limits.MaxLLMCalls > 0 {
+			fmt.Printf("   │   └─ Max LLM calls: %d\n", sc.Limits.MaxLLMCalls)
+		}
+	}
+	fmt.Println("   │")
+	fmt.Println("   ├─ Mission:")
+	for _, line := range strings.Split(strings.TrimSpace(sc.Mission), "\n") {
+		fmt.Printf("   │   %s\n", line)
+	}
+}
+
+func printRunTarget() {
 	// Check MCP server connectivity
 	fmt.Printf("🔌 MCP Server: %s\n", runServer)
 	fmt.Println()
@@ -185,13 +237,17 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		fmt.Println("🔍 DRY RUN MODE - annotations will not be changed")
 		fmt.Println()
 	}
+}
 
+// newRunEngine creates the engine for a run of sc with the shared run setup:
+// the configured provider and the scenario's budget, --max-actions applied.
+func newRunEngine(cfg *agentconfig.Config, sc *scenario.Scenario) (*engine.Engine, error) {
 	// Create engine config
 	debug("Creating engine configuration...")
 
 	provider, err := agentruntime.ResolveProvider(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	debug("Using %s provider, model: %s", provider.Name(), provider.Config.Model)
 
@@ -212,9 +268,14 @@ func runExecute(cmd *cobra.Command, args []string) error {
 
 	eng, err := engine.NewEngine(engineCfg)
 	if err != nil {
-		return fmt.Errorf("failed to create engine: %w", err)
+		return nil, fmt.Errorf("failed to create engine: %w", err)
 	}
+	return eng, nil
+}
 
+// runEngine runs sc to its end, printing the engine's thinking entries as
+// they arrive, and returns the run ID.
+func runEngine(eng *engine.Engine, sc *scenario.Scenario) (string, error) {
 	// Generate run ID
 	runID := fmt.Sprintf("cli-run-%d", time.Now().UnixNano())
 	debug("Run ID: %s", runID)
@@ -248,35 +309,50 @@ func runExecute(cmd *cobra.Command, args []string) error {
 
 	// Run the engine
 	ctx := context.Background()
-	err = eng.Run(ctx, sc, runID)
+	err := eng.Run(ctx, sc, runID)
 
 	// Wait a moment for thinking log to flush
 	time.Sleep(100 * time.Millisecond)
+	return runID, err
+}
 
-	fmt.Println()
+// runReport is what the summary and the debug log show about a finished run.
+type runReport struct {
+	runID          string
+	scenarioID     string
+	stats          engine.ExecutionStats
+	pending        int
+	partial        bool
+	partialMessage string
+	elapsed        time.Duration
+}
 
-	if err != nil {
-		// Cobra prints the returned error once, on stderr.
-		return fmt.Errorf("investigation failed: %w", err)
-	}
-
-	// Print summary
+func reportRun(eng *engine.Engine, runID, scenarioID string, elapsed time.Duration) runReport {
 	stats := eng.GetState().GetStats()
 	progress := eng.GetProgress()
-	partial := eng.HasIncompleteWork() || eng.LimitReached()
-	partialMessage := partialOutcomeMessage(stats.TodosFailed, progress.Pending, eng.LimitReached(), eng.CompletionReason())
-	elapsed := time.Since(startTime)
+	return runReport{
+		runID:          runID,
+		scenarioID:     scenarioID,
+		stats:          stats,
+		pending:        progress.Pending,
+		partial:        eng.HasIncompleteWork() || eng.LimitReached(),
+		partialMessage: partialOutcomeMessage(stats.TodosFailed, progress.Pending, eng.LimitReached(), eng.CompletionReason()),
+		elapsed:        elapsed,
+	}
+}
 
+func printRunSummary(report runReport) {
+	stats := report.stats
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
-	if partial {
+	if report.partial {
 		fmt.Println("║  Investigation Partial                                       ║")
 	} else {
 		fmt.Println("║  Investigation Complete                                      ║")
 	}
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
 	fmt.Println()
-	if partial {
-		fmt.Printf("⚠️  %s\n\n", partialMessage)
+	if report.partial {
+		fmt.Printf("⚠️  %s\n\n", report.partialMessage)
 	}
 	fmt.Printf("📊 Statistics:\n")
 	fmt.Printf("   ├─ Events analyzed:  %d\n", stats.EventsAnalyzed)
@@ -288,51 +364,49 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	fmt.Printf("   ├─ Todos processed:  %d\n", stats.TodosProcessed)
 	fmt.Printf("   ├─ Todos skipped:    %d\n", stats.TodosSkipped)
 	fmt.Printf("   ├─ Todos failed:     %d\n", stats.TodosFailed)
-	fmt.Printf("   └─ Todos pending:    %d\n", progress.Pending)
+	fmt.Printf("   └─ Todos pending:    %d\n", report.pending)
 	fmt.Println()
-	fmt.Printf("⏱️  Duration: %v\n", elapsed.Round(time.Millisecond))
+	fmt.Printf("⏱️  Duration: %v\n", report.elapsed.Round(time.Millisecond))
 	fmt.Println()
+}
 
-	// Write debug log if requested
-	if runDebug {
-		logFile := fmt.Sprintf("agent-debug-%s.log", time.Now().Format("20060102-150405"))
-		f, err := os.Create(logFile)
-		if err == nil {
-			defer f.Close()
-			fmt.Fprintf(f, "THOR Lens Agent Debug Log\n")
-			fmt.Fprintf(f, "========================\n")
-			fmt.Fprintf(f, "Time: %s\n", time.Now().Format(time.RFC3339))
-			fmt.Fprintf(f, "Run ID: %s\n", runID)
-			fmt.Fprintf(f, "Server: %s\n", runServer)
-			fmt.Fprintf(f, "Scenario: %s\n", runScenario)
-			fmt.Fprintf(f, "Scenario ID: %s\n", sc.ID)
-			fmt.Fprintf(f, "Duration: %v\n", elapsed)
-			fmt.Fprintf(f, "\nStatistics:\n")
-			fmt.Fprintf(f, "  Events analyzed: %d\n", stats.EventsAnalyzed)
-			fmt.Fprintf(f, "  Tags applied: %d\n", stats.TagsApplied)
-			fmt.Fprintf(f, "  Comments added: %d\n", stats.CommentsAdded)
-			fmt.Fprintf(f, "  Bookmarks set: %d\n", stats.BookmarksSet)
-			fmt.Fprintf(f, "  LLM calls: %d\n", stats.LLMCalls)
-			fmt.Fprintf(f, "  MCP calls: %d\n", stats.MCPCalls)
-			fmt.Fprintf(f, "  Todos processed: %d\n", stats.TodosProcessed)
-			fmt.Fprintf(f, "  Todos skipped: %d\n", stats.TodosSkipped)
-			fmt.Fprintf(f, "  Todos failed: %d\n", stats.TodosFailed)
-			fmt.Fprintf(f, "  Todos pending: %d\n", progress.Pending)
-			fmt.Fprintf(f, "\nThinking Log:\n")
-			for _, entry := range eng.GetThinkingLog().GetAll() {
-				fmt.Fprintf(f, "[%s] %s: %s\n", entry.Timestamp.Format("15:04:05"), entry.Phase, entry.Summary)
-				if entry.Details != "" {
-					fmt.Fprintf(f, "  Details: %s\n", entry.Details)
-				}
+// writeDebugLog writes the run's statistics and thinking log to
+// agent-debug-<time>.log in the working directory. A file that cannot be
+// created is skipped silently.
+func writeDebugLog(report runReport, thinking []engine.ThinkingEntry) {
+	stats := report.stats
+	logFile := fmt.Sprintf("agent-debug-%s.log", time.Now().Format("20060102-150405"))
+	f, err := os.Create(logFile)
+	if err == nil {
+		defer f.Close()
+		fmt.Fprintf(f, "THOR Lens Agent Debug Log\n")
+		fmt.Fprintf(f, "========================\n")
+		fmt.Fprintf(f, "Time: %s\n", time.Now().Format(time.RFC3339))
+		fmt.Fprintf(f, "Run ID: %s\n", report.runID)
+		fmt.Fprintf(f, "Server: %s\n", runServer)
+		fmt.Fprintf(f, "Scenario: %s\n", runScenario)
+		fmt.Fprintf(f, "Scenario ID: %s\n", report.scenarioID)
+		fmt.Fprintf(f, "Duration: %v\n", report.elapsed)
+		fmt.Fprintf(f, "\nStatistics:\n")
+		fmt.Fprintf(f, "  Events analyzed: %d\n", stats.EventsAnalyzed)
+		fmt.Fprintf(f, "  Tags applied: %d\n", stats.TagsApplied)
+		fmt.Fprintf(f, "  Comments added: %d\n", stats.CommentsAdded)
+		fmt.Fprintf(f, "  Bookmarks set: %d\n", stats.BookmarksSet)
+		fmt.Fprintf(f, "  LLM calls: %d\n", stats.LLMCalls)
+		fmt.Fprintf(f, "  MCP calls: %d\n", stats.MCPCalls)
+		fmt.Fprintf(f, "  Todos processed: %d\n", stats.TodosProcessed)
+		fmt.Fprintf(f, "  Todos skipped: %d\n", stats.TodosSkipped)
+		fmt.Fprintf(f, "  Todos failed: %d\n", stats.TodosFailed)
+		fmt.Fprintf(f, "  Todos pending: %d\n", report.pending)
+		fmt.Fprintf(f, "\nThinking Log:\n")
+		for _, entry := range thinking {
+			fmt.Fprintf(f, "[%s] %s: %s\n", entry.Timestamp.Format("15:04:05"), entry.Phase, entry.Summary)
+			if entry.Details != "" {
+				fmt.Fprintf(f, "  Details: %s\n", entry.Details)
 			}
-			fmt.Printf("📄 Debug log written to: %s\n", logFile)
 		}
+		fmt.Printf("📄 Debug log written to: %s\n", logFile)
 	}
-
-	if partial {
-		return fmt.Errorf("investigation completed partially: %s", partialMessage)
-	}
-	return nil
 }
 
 func partialOutcomeMessage(todosFailed, todosPending int, limitReached bool, completionReason string) string {
