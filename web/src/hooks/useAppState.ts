@@ -546,86 +546,69 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     init();
   }, []);
 
-  // Load buckets
-  const loadBuckets = useCallback(async (query: HistogramQuery, preserveExisting = false) => {
-    histogramAbortController.current?.abort();
-    const controller = new AbortController();
-    histogramAbortController.current = controller;
-    setHistogramLoading(true);
-    setHistogramLoadError(null);
-    if (!preserveExisting) {
-      setBuckets([]);
-      setBaselineBuckets([]);
-    }
-    try {
-      const [data, baseline] = await Promise.all([
-        api.getBucketsByType(query.filter, query.bucketSize, query.minDate, controller.signal),
-        query.baseline
-          ? api.getBucketsByType(query.baseline, query.bucketSize, query.minDate, controller.signal)
-          : Promise.resolve([]),
-      ]);
-      if (controller.signal.aborted) return;
-      setBuckets(data || []);
-      setBaselineBuckets(baseline || []);
-      setLoadedHistogramRangeKey(query.rangeKey);
-    } catch (err) {
-      if (isAbortError(err)) return;
-      if (histogramAbortController.current !== controller) return;
-      console.error('Failed to load buckets:', err);
+  // Loads the histogram of the query's mode, with the unfiltered baseline while
+  // filters are active. preserveExisting keeps the current bars on screen until
+  // the new ones arrive (live refresh).
+  const loadHistogram = useCallback((query: HistogramQuery, preserveExisting = false) => {
+    const load = async <T>(source: {
+      fetch: (filter: EventsFilter, bucket: string, minDate: string, signal: AbortSignal) => Promise<T[]>;
+      setData: (data: T[]) => void;
+      setBaseline: (data: T[]) => void;
+      failureLog: string;
+      // Shown when the failure carries no message.
+      failure: string;
+    }) => {
+      histogramAbortController.current?.abort();
+      const controller = new AbortController();
+      histogramAbortController.current = controller;
+      setHistogramLoading(true);
+      setHistogramLoadError(null);
       if (!preserveExisting) {
-        setBuckets([]);
-        setBaselineBuckets([]);
-        setLoadedHistogramRangeKey(null);
+        source.setData([]);
+        source.setBaseline([]);
       }
-      setHistogramLoadError(
-        err instanceof Error ? err.message : 'Timeline counts could not be loaded.',
-      );
-    } finally {
-      if (histogramAbortController.current === controller) {
-        setHistogramLoading(false);
+      try {
+        const [data, baseline] = await Promise.all([
+          source.fetch(query.filter, query.bucketSize, query.minDate, controller.signal),
+          query.baseline
+            ? source.fetch(query.baseline, query.bucketSize, query.minDate, controller.signal)
+            : Promise.resolve([]),
+        ]);
+        if (controller.signal.aborted) return;
+        source.setData(data || []);
+        source.setBaseline(baseline || []);
+        setLoadedHistogramRangeKey(query.rangeKey);
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (histogramAbortController.current !== controller) return;
+        console.error(source.failureLog, err);
+        if (!preserveExisting) {
+          source.setData([]);
+          source.setBaseline([]);
+          setLoadedHistogramRangeKey(null);
+        }
+        setHistogramLoadError(err instanceof Error ? err.message : source.failure);
+      } finally {
+        if (histogramAbortController.current === controller) {
+          setHistogramLoading(false);
+        }
       }
-    }
-  }, []);
-
-  // Load score buckets
-  const loadScoreBuckets = useCallback(async (query: HistogramQuery, preserveExisting = false) => {
-    histogramAbortController.current?.abort();
-    const controller = new AbortController();
-    histogramAbortController.current = controller;
-    setHistogramLoading(true);
-    setHistogramLoadError(null);
-    if (!preserveExisting) {
-      setScoreBuckets([]);
-      setBaselineScoreBuckets([]);
-    }
-    try {
-      const [data, baseline] = await Promise.all([
-        api.getBucketsByScore(query.filter, query.bucketSize, query.minDate, controller.signal),
-        query.baseline
-          ? api.getBucketsByScore(query.baseline, query.bucketSize, query.minDate, controller.signal)
-          : Promise.resolve([]),
-      ]);
-      if (controller.signal.aborted) return;
-      setScoreBuckets(data || []);
-      setBaselineScoreBuckets(baseline || []);
-      setLoadedHistogramRangeKey(query.rangeKey);
-    } catch (err) {
-      if (isAbortError(err)) return;
-      if (histogramAbortController.current !== controller) return;
-      console.error('Failed to load score buckets:', err);
-      if (!preserveExisting) {
-        setScoreBuckets([]);
-        setBaselineScoreBuckets([]);
-        setLoadedHistogramRangeKey(null);
-      }
-      setHistogramLoadError(
-        err instanceof Error ? err.message : 'Timeline scores could not be loaded.',
-      );
-    } finally {
-      if (histogramAbortController.current === controller) {
-        setHistogramLoading(false);
-      }
-    }
+    };
+    return query.mode === 'count'
+      ? load({
+          fetch: api.getBucketsByType,
+          setData: setBuckets,
+          setBaseline: setBaselineBuckets,
+          failureLog: 'Failed to load buckets:',
+          failure: 'Timeline counts could not be loaded.',
+        })
+      : load({
+          fetch: api.getBucketsByScore,
+          setData: setScoreBuckets,
+          setBaseline: setBaselineScoreBuckets,
+          failureLog: 'Failed to load score buckets:',
+          failure: 'Timeline scores could not be loaded.',
+        });
   }, []);
 
   // Load filtered counts (uses brushSelection if set, otherwise main filters)
@@ -835,12 +818,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   // Saved exclusions apply on the server: a change reloads the same requests.
   useEffect(() => {
     if (!timelineActive) return;
-    if (histogramQuery.mode === 'count') {
-      void loadBuckets(histogramQuery);
-    } else {
-      void loadScoreBuckets(histogramQuery);
-    }
-  }, [histogramQuery, exclusionFilterKey, timelineActive, loadBuckets, loadScoreBuckets]);
+    void loadHistogram(histogramQuery);
+  }, [histogramQuery, exclusionFilterKey, timelineActive, loadHistogram]);
 
   useEffect(() => {
     if (!timelineActive || !sortModeSettled) return;
@@ -853,12 +832,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, [countsFilter, exclusionFilterKey, timelineActive, loadFilteredCounts]);
 
   const retryHistogram = useCallback(async () => {
-    if (histogramQuery.mode === 'count') {
-      await loadBuckets(histogramQuery);
-    } else {
-      await loadScoreBuckets(histogramQuery);
-    }
-  }, [histogramQuery, loadBuckets, loadScoreBuckets]);
+    await loadHistogram(histogramQuery);
+  }, [histogramQuery, loadHistogram]);
 
   const retryFacetCounts = useCallback(async () => {
     await loadFilteredCounts(countsFilter);
@@ -1054,7 +1029,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     const tasks: Promise<unknown>[] = [
       loadEvents(listFilter),
       loadFilteredCounts(countsFilter),
-      histogramQuery.mode === 'count' ? loadBuckets(histogramQuery) : loadScoreBuckets(histogramQuery),
+      loadHistogram(histogramQuery),
       refreshTags(),
     ];
     if (selectedEvent) {
@@ -1067,8 +1042,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     histogramQuery,
     loadEvents,
     loadFilteredCounts,
-    loadBuckets,
-    loadScoreBuckets,
+    loadHistogram,
     refreshTags,
     selectedEvent,
     loadEventDetail,
@@ -1080,9 +1054,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     // stays current: the Case view shows it in its detail pane.
     if (timelineActive) {
       tasks.push(loadEvents(listFilter), loadFilteredCounts(countsFilter));
-      tasks.push(histogramQuery.mode === 'count'
-        ? loadBuckets(histogramQuery, true)
-        : loadScoreBuckets(histogramQuery, true));
+      tasks.push(loadHistogram(histogramQuery, true));
     }
     if (selectedEventRef.current) {
       tasks.push(loadEventDetail(selectedEventRef.current.event_id));
@@ -1092,11 +1064,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     listFilter,
     countsFilter,
     histogramQuery,
-    loadBuckets,
     loadEventDetail,
     loadEvents,
     loadFilteredCounts,
-    loadScoreBuckets,
+    loadHistogram,
     timelineActive,
   ]);
 
