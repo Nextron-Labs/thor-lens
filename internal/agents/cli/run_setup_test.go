@@ -475,6 +475,35 @@ func TestRunProviderSelectionErrors(t *testing.T) {
 	}
 }
 
+// A CLI run reaches the case only over MCP, which deliberately offers no way to
+// store structured assessments. A run that may change annotations says so
+// before it starts; a dry run stores none from anywhere and does not.
+func TestRunSaysThatItStoresNoStructuredAssessments(t *testing.T) {
+	lens := newFakeLens(t, completeEmptyPage)
+	config := writeAgentConfig(t, "http://127.0.0.1:1")
+	const notice = "CLI runs do not store structured AI assessments"
+
+	for _, dryRun := range []bool{false, true} {
+		args := []string{"run", "--server", lens.URL + "/mcp", "--config", config, "--scenario", discoveryScenario(t, "")}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+
+		stdout, stderr, exitCode := runCLI(t, args...)
+
+		if exitCode != 0 {
+			t.Fatalf("dry run %t: exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", dryRun, exitCode, stdout, stderr)
+		}
+		if dryRun {
+			if strings.Contains(stdout, notice) {
+				t.Errorf("a dry run printed the assessment notice:\n%s", stdout)
+			}
+			continue
+		}
+		assertInOrder(t, stdout, "MCP Server: ", notice, "Agent Management", "Starting investigation engine...")
+	}
+}
+
 // Without a default provider a CLI run fails with the words a run started from
 // Agent Management stores as its failure message.
 func TestRunNamesAMissingDefaultProviderLikeTheWorker(t *testing.T) {
