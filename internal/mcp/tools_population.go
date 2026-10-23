@@ -25,7 +25,7 @@ const (
 	maxHostFindingLimit                = 50
 	maxPopulationExactValueBytes       = 4096
 	maxPopulationDisplayStringBytes    = 512
-	maxPopulationResponseBytes         = 256 * 1024
+	maxPopulationResponseBytes         = maxToolResultBytes
 )
 
 type populationSelectorResponse struct {

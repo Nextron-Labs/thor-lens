@@ -197,6 +197,7 @@ func (h *Handler) addAnnotationTool(tool mcpgo.Tool, handler mcpserver.ToolHandl
 
 // registerTool is the shared implementation of addTool and addAnnotationTool.
 func (h *Handler) registerTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc, pinGeneration bool) {
+	handler = boundToolResult(tool, handler)
 	arguments := compileToolArguments(tool.InputSchema)
 	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		timeout := h.toolCallTimeout()

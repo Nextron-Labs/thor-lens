@@ -329,6 +329,15 @@ summary, engine-approved evidence references, and run/model/schema provenance.
 Parameters shown in braces are optional. Array parameters are written as
 `name[]`.
 
+Tool results are compact JSON. A result larger than 256 KiB fails instead,
+with `tool`, `response_bytes`, `max_response_bytes`, and a `hint` naming that
+tool's arguments that make the result smaller, such as `limit`, `event_ids`,
+`from`/`to`, or `bucket`. The population tools apply the same bound with their
+own hint. Six tools are exempt because the built-in agents read their results
+in full, in pages of up to 500 rows: `get_event`, `search_events`,
+`get_high_score_events`, `get_events_around_time`, `find_related_events`, and
+`get_log_line_neighborhood`.
+
 ### Case and schema
 
 | Tool | Parameters | Result |
