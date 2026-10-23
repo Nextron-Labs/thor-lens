@@ -86,6 +86,28 @@ func TestStandardV3SentinelTimestamps(t *testing.T) {
 	}
 }
 
+// THOR writes an unset (zero) Windows FILETIME as 2185-07-21T23:34:33.709551616Z,
+// for example for the target times in LNK link information.
+func TestThorUnsetFiletimeIsSentinel(t *testing.T) {
+	if !isStandardV3SentinelTimestamp(mustV3TestTime(t, "2185-07-21T23:34:33.709551616Z")) {
+		t.Fatal("THOR's unset FILETIME is not treated as a sentinel")
+	}
+	for _, value := range []string{"2185-07-21T23:34:33.709551615Z", "2185-07-21T23:34:33Z", "2185-07-21T00:00:00Z"} {
+		if isStandardV3SentinelTimestamp(mustV3TestTime(t, value)) {
+			t.Errorf("isStandardV3SentinelTimestamp(%s) = true, want false", value)
+		}
+	}
+
+	line := `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:41:33Z","hostname":"HOST1","module":"Filescan","scan_id":"scan-1"},"message":"File assessment","subject":{"type":"file","path":"C:\\Users\\Public\\Desktop\\example.lnk","file_times":{"modified":"2185-07-21T23:34:33.709551616Z","created":"2026-04-28T19:04:26Z"}}}`
+	events, err := processThorLogLine("case-a", line)
+	if err != nil {
+		t.Fatalf("processThorLogLine() error = %v", err)
+	}
+	if len(events) != 1 || events[0].TimeKind != "CREATED" || !events[0].Ts.Equal(mustV3TestTime(t, "2026-04-28T19:04:26Z")) {
+		t.Fatalf("events = %#v, want only CREATED", events)
+	}
+}
+
 func TestProcessV3AssessmentSeparatesObservationFromTimeline(t *testing.T) {
 	line := `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:41:33.4165627Z","hostname":"HOST1","level":"Notice","module":"NamedPipe","scan_id":"scan-1"},"message":"Named pipe assessment","score":25,"subject":{"type":"named pipe","pipe":"\\\\.\\pipe\\example"},"reasons":[]}`
 

@@ -2,6 +2,8 @@ package types
 
 import (
 	"encoding/json"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -207,6 +209,35 @@ func TestExtractObjectTimestamps(t *testing.T) {
 	}
 	if !kinds["ENTRY_TIME"] {
 		t.Fatalf("expected ENTRY_TIME in %#v", ts)
+	}
+}
+
+func TestParseWindowsFiletimeRejectsValuesBeyondInt64Nanoseconds(t *testing.T) {
+	const windowsEpochOffset = int64(116444736000000000)
+	// The last FILETIME whose Unix nanoseconds still fit in an int64 (2262-04-11).
+	const lastRepresentable = windowsEpochOffset + math.MaxInt64/100
+	for _, test := range []struct {
+		raw    string
+		wantOK bool
+		want   time.Time
+	}{
+		{raw: "130960800000000000", wantOK: true, want: time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{raw: strconv.FormatInt(lastRepresentable, 10), wantOK: true, want: time.Unix(0, math.MaxInt64/100*100).UTC()},
+		{raw: strconv.FormatInt(lastRepresentable+1, 10)},
+		{raw: "300000000000000000"},
+		{raw: "9223372036854775807"},
+		{raw: strconv.FormatInt(windowsEpochOffset, 10)},
+	} {
+		got, ok := parseWindowsFiletime(test.raw)
+		if ok != test.wantOK || !got.Equal(test.want) {
+			t.Errorf("parseWindowsFiletime(%s) = %s, %v; want %s, %v", test.raw, got.Format(time.RFC3339Nano), ok, test.want.Format(time.RFC3339Nano), test.wantOK)
+		}
+	}
+
+	// 0x7FFFFFFFFFFFFFFF is Windows' "never" value; it must not reach the timeline.
+	never := json.RawMessage(`{"type":"Windows user","account_expires_time":"9223372036854775807","last_logon_time":"300000000000000000"}`)
+	if candidates := ExtractObjectTimestamps(never); len(candidates) != 0 {
+		t.Fatalf("ExtractObjectTimestamps() = %#v, want no candidates for out-of-range FILETIMEs", candidates)
 	}
 }
 

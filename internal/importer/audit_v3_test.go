@@ -179,6 +179,82 @@ func TestAuditV3InvalidAndSentinelObservations(t *testing.T) {
 	}
 }
 
+// A v3 audit envelope that carries only OBSERVED must not let arbitrary
+// timestamp-looking object fields (PE compile time, certificate validity)
+// position the record, just as the same subject in a standard v3 log does not.
+func TestAuditV3ObservedOnlyRecordUsesSchemaTimestampsOnly(t *testing.T) {
+	const object = `{"type":"file","path":"C:\\Temp\\sample.exe","exe":{"compile_time":"2019-03-04T05:06:07Z"},"cert":{"not_before_date":"2015-01-02T03:04:05Z"}}`
+	const observed = "2026-10-04T08:01:00Z"
+	audit := `{"type":"THOR audit record","id":"File:C:\\Temp\\sample.exe","object":` + object + `,"timestamps":{"OBSERVED":"` + observed + `"},"reasons":[{"signature":{"score":70}}],"references":null,"log_version":"v3.0.0"}`
+	standard := `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"` + observed + `","hostname":"HOST1","level":"Warning","module":"Filescan","scan_id":"scan-1"},"message":"Suspicious file found","score":70,"subject":` + object + `,"reasons":[{"signature":{"score":70}}]}`
+	for name, test := range map[string]struct {
+		line   string
+		format LogFormat
+	}{
+		"audit v3":    {line: audit, format: FormatAuditTrail},
+		"standard v3": {line: standard, format: FormatThorLog},
+	} {
+		parsed := parseInputLine("observed-only", test.format, lineWork{line: test.line}, types.NewRegistry())
+		var kinds []string
+		for _, event := range parsed.events {
+			kinds = append(kinds, event.TimeKind+"@"+event.Ts.Format(time.RFC3339))
+		}
+		if parsed.fallback || len(parsed.events) != 1 {
+			t.Fatalf("%s: events %v, want one observed-only event", name, kinds)
+		}
+		event := parsed.events[0]
+		if !timeline.IsUntimedEvent(event) || event.TimeBasis != timeline.TimeBasisNone ||
+			event.ObservedAt == nil || event.ObservedAt.Format(time.RFC3339) != observed {
+			t.Fatalf("%s: event = %#v, want observed-only", name, event)
+		}
+	}
+
+	// Schema-defined subject timestamps still position the record.
+	hotfix := `{"type":"THOR audit record","id":"hotfix","object":{"type":"hotfix summary","last_hotfix":"2026-04-16T00:00:00Z"},"timestamps":{"OBSERVED":"` + observed + `"},"reasons":null,"references":null,"log_version":"v3.0.0"}`
+	parsed := parseInputLine("observed-only", FormatAuditTrail, lineWork{line: hotfix}, types.NewRegistry())
+	if len(parsed.events) != 1 || parsed.events[0].TimeKind != "LAST_HOTFIX" ||
+		parsed.events[0].TimeBasis != timeline.TimeBasisOccurrence || parsed.events[0].Ts.Format(time.RFC3339) != "2026-04-16T00:00:00Z" {
+		t.Fatalf("hotfix events = %#v, want LAST_HOTFIX occurrence", parsed.events)
+	}
+
+	// Legacy audit records keep the generic object search and their event identities.
+	legacy := `{"id":"File:C:\\Temp\\sample.exe","object":` + object + `,"timestamps":{},"reasons":[{"signature":{"score":70}}],"references":null}`
+	parsed = parseInputLine("observed-only", FormatAuditTrail, lineWork{line: legacy}, types.NewRegistry())
+	if len(parsed.events) != 2 || parsed.events[0].TimeKind != "CERT_NOT_BEFORE_DATE" || parsed.events[1].TimeKind != "EXE_COMPILE_TIME" {
+		t.Fatalf("legacy events = %#v, want CERT_NOT_BEFORE_DATE and EXE_COMPILE_TIME", parsed.events)
+	}
+}
+
+// THOR's unset FILETIME (2185-07-21T23:34:33.709551616Z) must not reach the
+// timeline or the case time range, in legacy or v3 audit records.
+func TestRunDoesNotPlaceThorUnsetFiletimeOnTimeline(t *testing.T) {
+	const unset = "2185-07-21T23:34:33.709551616Z"
+	lines := []string{
+		// Legacy LNK record without envelope timestamps: only link_info carries times.
+		`{"id":"File:C:\\Users\\Public\\Desktop\\example.lnk","object":{"type":"file","path":"C:\\Users\\Public\\Desktop\\example.lnk","link_info":{"target":"C:\\Temp\\example.exe","created":"` + unset + `","modified":"` + unset + `","accessed":"` + unset + `"}},"timestamps":{},"reasons":null,"references":null}`,
+		`{"type":"THOR audit record","id":"File:/tmp/unset","object":{"type":"file","path":"/tmp/unset"},"timestamps":{"MODIFIED":"` + unset + `","CREATED":"2026-09-01T12:00:00Z"},"reasons":null,"references":null,"log_version":"v3.0.0"}`,
+	}
+	caseDir := filepath.Join(t.TempDir(), "case")
+	path := writeLogFile(t, "audit.jsonl", strings.Join(lines, "\n")+"\n")
+	result, err := Run(Config{LogPaths: []string{path}, CaseName: "unset-filetime", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	if meta.MinTs == nil || meta.MaxTs == nil || !meta.MinTs.Equal(want) || !meta.MaxTs.Equal(want) {
+		t.Errorf("case time range = %v .. %v, want %s", meta.MinTs, meta.MaxTs, want)
+	}
+	if result.SourceRecords != 2 || result.TimelineTimedRows != 1 || result.FullyUntimedRows != 1 {
+		t.Errorf("result counts = timed %d, fully untimed %d, source %d; want 1, 1, 2",
+			result.TimelineTimedRows, result.FullyUntimedRows, result.SourceRecords)
+	}
+}
+
 func TestAuditV3InitObjectsRemainStructured(t *testing.T) {
 	for _, test := range []struct{ line, objectType, hostname, scanID, evidence string }{
 		{auditV3System, "system information", "HOST-A", "", `"cpu_count":4`},

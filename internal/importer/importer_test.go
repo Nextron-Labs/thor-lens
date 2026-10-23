@@ -702,6 +702,54 @@ func TestHasNonEmptyReasonsUsesJSONStructure(t *testing.T) {
 	}
 }
 
+// Golden pairs from one THOR 11 scan that wrote both an audit trail and a
+// standard JSON log v3: the reason scores of the audit record, in record
+// order, and the score THOR logged for the same object. The standard log
+// shows at most two reasons ("Limited to 2 reasons"), so its own reason list
+// cannot reproduce scores such as the 8-reason entry below.
+func TestCalculateScoreMatchesThorScoreForCompleteReasonLists(t *testing.T) {
+	for _, test := range []struct {
+		scores []float64
+		want   int
+	}{
+		{scores: []float64{50}, want: 50},
+		{scores: []float64{30, 20}, want: 37},
+		{scores: []float64{55, 55}, want: 67},
+		{scores: []float64{60, 60}, want: 72},
+		{scores: []float64{65, 60}, want: 76},
+		{scores: []float64{70, 70}, want: 81},
+		{scores: []float64{85, 60}, want: 90},
+		{scores: []float64{60, 35, 30}, want: 69},
+		{scores: []float64{70, 70, 70}, want: 84},
+		{scores: []float64{85, 70, 70}, want: 92},
+		{scores: []float64{65, 65, 60, 50}, want: 81},
+		{scores: []float64{80, 75, 65, 65, 60}, want: 91},
+		{scores: []float64{70, 70, 70, 65, 60, 60, 60, 20}, want: 86},
+		{scores: []float64{70, 65, 65, 65, 65, 65, 65, 65, 65, 65}, want: 86},
+		{scores: []float64{70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 65, 65, 65}, want: 87},
+		{scores: []float64{90, 75, 75, 75, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 65, 65, 65, 60, 55, 50}, want: 96},
+		{scores: []float64{75, 75, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 50}, want: 89},
+	} {
+		reasons := make([]Reason, 0, len(test.scores))
+		for _, score := range test.scores {
+			reasons = append(reasons, Reason{Type: "reason", Signature: Signature{Score: score}})
+		}
+		raw, err := json.Marshal(reasons)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := calculateScore(raw); got != test.want {
+			t.Errorf("calculateScore(%v) = %d, want THOR's %d", test.scores, got, test.want)
+		}
+	}
+
+	// THOR's rule for negative (false-positive filter) reason scores is not
+	// documented, so the derived score leaves them out (see README).
+	if got := calculateScore(json.RawMessage(`[{"signature":{"score":75}},{"signature":{"score":-30}},{"signature":{"score":0}}]`)); got != 75 {
+		t.Fatalf("calculateScore with a negative reason = %d, want 75", got)
+	}
+}
+
 func writeLogFile(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
