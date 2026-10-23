@@ -56,6 +56,7 @@ import type {
   MCPInfo,
   NetworkIngestResponse,
 } from '../api/types';
+import { formatBytes, formatCount } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
@@ -67,7 +68,6 @@ import { CaseSystemDetails } from './CaseSystemDetails';
 const CASE_FILE_EXTENSION = /\.(?:jsonl|json|log)$/i;
 const COMPRESSED_EXTENSION = /\.(?:gz|zst|zstd)$/i;
 const ACTIVE_IMPORT_STATUSES = new Set<ImportStatus>(['queued', 'importing', 'activating']);
-const NUMBER_FORMAT = new Intl.NumberFormat();
 const DIAGNOSTIC_PREVIEW_LIMIT = 100;
 const MAX_IMPORT_FILES = 256;
 const SETUP_APP_STATE_POLL_INTERVAL_MS = 5_000;
@@ -137,18 +137,6 @@ function displaySourceFileName(value: string): string {
   return components[components.length - 1] || value;
 }
 
-function formatNumber(value: number | undefined): string {
-  return value === undefined ? '—' : NUMBER_FORMAT.format(value);
-}
-
-function formatBytes(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  const scaled = value / (1024 ** exponent);
-  return `${scaled >= 10 || exponent === 0 ? scaled.toFixed(0) : scaled.toFixed(1)} ${units[exponent]}`;
-}
-
 function formatDuration(milliseconds: number | undefined): string {
   if (milliseconds === undefined) return '—';
   if (milliseconds < 1000) return `${milliseconds} ms`;
@@ -197,7 +185,7 @@ function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricPr
     <Paper p="md" bg="dark.7" withBorder>
       <Text size="xs" c="dimmed" mb={4}>{label}</Text>
       <Text size="xl" fw={700} c={color} ff="monospace">
-        {typeof value === 'number' ? formatNumber(value) : value}
+        {typeof value === 'number' ? formatCount(value) : value}
       </Text>
     </Paper>
   );
@@ -205,7 +193,7 @@ function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricPr
 
 function DiagnosticEntry({ diagnostic, index }: { diagnostic: ImportDiagnostic; index: number }) {
   const location = diagnostic.line > 0
-    ? `${diagnostic.source_file || 'source file'} · line ${formatNumber(diagnostic.line)}`
+    ? `${diagnostic.source_file || 'source file'} · line ${formatCount(diagnostic.line)}`
     : diagnostic.source_file || 'Source record';
 
   return (
@@ -289,7 +277,7 @@ function ImportSummary({
   const detectionBearingRecords = result?.detection_bearing_source_records
     ?? job.detection_bearing_source_records;
   const assessmentCoverage = assessmentRecords !== undefined && assessmentRecords > 0 && timedAssessmentRecords !== undefined
-    ? `${formatNumber(timedAssessmentRecords)} / ${formatNumber(assessmentRecords)} (${assessmentRecords > 0 ? ((timedAssessmentRecords / assessmentRecords) * 100).toFixed(1) : '0.0'}%)`
+    ? `${formatCount(timedAssessmentRecords)} / ${formatCount(assessmentRecords)} (${assessmentRecords > 0 ? ((timedAssessmentRecords / assessmentRecords) * 100).toFixed(1) : '0.0'}%)`
     : '—';
 
   return (
@@ -359,15 +347,15 @@ function ImportSummary({
                     <Table.Tr key={`${fileResult.file_name}-${fileResult.format}-${index}`}>
                       <Table.Td>{fileResult.file_name}</Table.Td>
                       <Table.Td><Badge variant="outline" color="gray">{fileResult.format}</Badge></Table.Td>
-                      <Table.Td ta="right">{formatNumber(fileResult.source_records ?? fileResult.input_lines)}</Table.Td>
-                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatNumber(fileResult.assessment_source_records) : '—'}</Table.Td>
-                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatNumber(fileResult.timed_assessment_records) : '—'}</Table.Td>
-                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatNumber(fileResult.detection_bearing_source_records) : '—'}</Table.Td>
-                      <Table.Td ta="right">{formatNumber(fileResult.timeline_timed_rows ?? Math.max(0, fileResult.timeline_rows - fileResult.untimed_rows))}</Table.Td>
-                      <Table.Td ta="right">{formatNumber(fileResult.fully_untimed_rows ?? Math.max(0, fileResult.untimed_rows - (fileResult.observation_only_rows ?? 0)))}</Table.Td>
-                      <Table.Td ta="right">{formatNumber(fileResult.observation_only_rows ?? 0)}</Table.Td>
-                      <Table.Td ta="right">{formatNumber(fileResult.timeline_rows)}</Table.Td>
-                      <Table.Td ta="right">{formatNumber(fileResult.unparsed)}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.source_records ?? fileResult.input_lines)}</Table.Td>
+                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.assessment_source_records) : '—'}</Table.Td>
+                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.timed_assessment_records) : '—'}</Table.Td>
+                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.detection_bearing_source_records) : '—'}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.timeline_timed_rows ?? Math.max(0, fileResult.timeline_rows - fileResult.untimed_rows))}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.fully_untimed_rows ?? Math.max(0, fileResult.untimed_rows - (fileResult.observation_only_rows ?? 0)))}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.observation_only_rows ?? 0)}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.timeline_rows)}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.unparsed)}</Table.Td>
                     </Table.Tr>
                   ))}
                 </Table.Tbody>
@@ -386,7 +374,7 @@ function ImportSummary({
                 </Text>
               </Box>
               <Badge color="orange" variant="light">
-                {formatNumber(diagnostics?.total ?? result?.diagnostics ?? job.diagnostics)}
+                {formatCount(diagnostics?.total ?? result?.diagnostics ?? job.diagnostics)}
               </Badge>
             </Group>
 
@@ -412,7 +400,7 @@ function ImportSummary({
                 </Accordion>
                 {diagnostics.total > diagnostics.items.length ? (
                   <Text size="xs" c="dimmed" mt="xs">
-                    Showing the first {formatNumber(diagnostics.items.length)} of {formatNumber(diagnostics.total)} diagnostics.
+                    Showing the first {formatCount(diagnostics.items.length)} of {formatCount(diagnostics.total)} diagnostics.
                   </Text>
                 ) : null}
               </>
@@ -1063,7 +1051,7 @@ export function SetupPage({
             <SummaryMetric
               label="Assessments with timeline time"
               value={activeJob?.assessment_source_records
-                ? `${formatNumber(activeJob.timed_assessment_records)} / ${formatNumber(activeJob.assessment_source_records)}`
+                ? `${formatCount(activeJob.timed_assessment_records)} / ${formatCount(activeJob.assessment_source_records)}`
                 : '—'}
             />
             <SummaryMetric
@@ -1434,7 +1422,7 @@ export function SetupPage({
                         ?? (scan.finish_observed ? 'complete' : ingestionLifecycle === 'open' ? 'receiving' : 'partial')) === 'complete',
                     ).length;
                     const assessmentCoverage = existingCase.assessment_source_records
-                      ? `${formatNumber(existingCase.timed_assessment_records)} / ${formatNumber(existingCase.assessment_source_records)} assessments timed (${(((existingCase.timed_assessment_records || 0) / existingCase.assessment_source_records) * 100).toFixed(1)}%)`
+                      ? `${formatCount(existingCase.timed_assessment_records)} / ${formatCount(existingCase.assessment_source_records)} assessments timed (${(((existingCase.timed_assessment_records || 0) / existingCase.assessment_source_records) * 100).toFixed(1)}%)`
                       : null;
                     const receiverBound = receiverBoundCaseName !== ''
                       && existingCase.name.trim().toLowerCase() === receiverBoundCaseName;
@@ -1528,18 +1516,18 @@ export function SetupPage({
                                 <Text size="xs" c="dimmed">{assessmentCoverage}</Text>
                               ) : existingCase.timeline_timed_rows !== undefined ? (
                                 <Text size="xs" c="dimmed">
-                                  {formatNumber(existingCase.source_records ?? existingCase.input_lines ?? 0)} records
+                                  {formatCount(existingCase.source_records ?? existingCase.input_lines ?? 0)} records
                                   {' → '}
-                                  {formatNumber(existingCase.timeline_timed_rows)} timeline points
+                                  {formatCount(existingCase.timeline_timed_rows)} timeline points
                                 </Text>
                               ) : existingCase.timeline_rows !== undefined ? (
                                 <Text size="xs" c="dimmed">
-                                  {formatNumber(existingCase.timeline_rows)} evidence rows
+                                  {formatCount(existingCase.timeline_rows)} evidence rows
                                 </Text>
                               ) : null}
                               {existingCase.detection_bearing_source_records !== undefined ? (
                                 <Text size="xs" c="dimmed">
-                                  · {formatNumber(existingCase.detection_bearing_source_records)} detection-bearing
+                                  · {formatCount(existingCase.detection_bearing_source_records)} detection-bearing
                                 </Text>
                               ) : null}
                               {(ingestionLifecycle === 'open' || ingestionLifecycle === 'finalizing')
@@ -1781,7 +1769,7 @@ export function SetupPage({
                   <Group gap={7} wrap="nowrap">
                     <Text component="span" inherit>Open case</Text>
                     <Badge size="xs" variant="light" color="forensicPurple">
-                      {casesLoading ? '…' : formatNumber(cases.length)}
+                      {casesLoading ? '…' : formatCount(cases.length)}
                     </Badge>
                   </Group>
                 </Tabs.Tab>
@@ -1875,11 +1863,11 @@ export function SetupPage({
             || mcpInfo.active_agent_runs !== undefined) ? (
               <Group gap="xs" wrap="wrap" aria-label="Active work that may be interrupted">
                 <Badge color={(mcpInfo.active_requests ?? 0) > 0 ? 'red' : 'gray'} variant="light">
-                  {formatNumber(mcpInfo.active_requests ?? 0)} active MCP{' '}
+                  {formatCount(mcpInfo.active_requests ?? 0)} active MCP{' '}
                   {(mcpInfo.active_requests ?? 0) === 1 ? 'request' : 'requests'}
                 </Badge>
                 <Badge color={(mcpInfo.active_agent_runs ?? 0) > 0 ? 'red' : 'gray'} variant="light">
-                  {formatNumber(mcpInfo.active_agent_runs ?? 0)} running AI{' '}
+                  {formatCount(mcpInfo.active_agent_runs ?? 0)} running AI{' '}
                   {(mcpInfo.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}
                 </Badge>
               </Group>

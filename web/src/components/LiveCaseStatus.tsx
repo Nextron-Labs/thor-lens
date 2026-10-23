@@ -2,9 +2,8 @@ import { Badge, Box, Button, Group, Loader, Text, Tooltip } from '@mantine/core'
 import { IconActivity, IconAlertTriangle, IconCheck } from '@tabler/icons-react';
 import { useState } from 'react';
 import type { CaseMeta, IngestScanSummary, ScanState } from '../api/types';
+import { formatAbsoluteTime, formatCount, formatRelativeTime } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
-
-const NUMBER_FORMAT = new Intl.NumberFormat();
 
 function scanState(scan: IngestScanSummary, lifecycle?: string): ScanState {
   if (scan.state || scan.scan_state) return scan.state ?? scan.scan_state ?? 'unknown';
@@ -12,28 +11,6 @@ function scanState(scan: IngestScanSummary, lifecycle?: string): ScanState {
   if (lifecycle === 'open') return 'receiving';
   if (lifecycle === 'finalizing' || lifecycle === 'published') return 'partial';
   return 'unknown';
-}
-
-function formatRelativeTime(value: string): string {
-  const timestamp = new Date(value).getTime();
-  if (!Number.isFinite(timestamp)) return value;
-  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1_000));
-  if (seconds < 5) return 'just now';
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
-}
-
-function absoluteTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date);
 }
 
 function countScans(scans: IngestScanSummary[], state: ScanState, lifecycle?: string): number {
@@ -217,15 +194,15 @@ export function LiveCaseStatus({
                 </Text>
               ) : null}
               {ingestion.last_received_at ? (
-                <Tooltip label={absoluteTime(ingestion.last_received_at)} withArrow>
+                <Tooltip label={formatAbsoluteTime(ingestion.last_received_at)} withArrow>
                   <Text size="xs" c="dimmed">
-                    Last record received {formatRelativeTime(ingestion.last_received_at)}
+                    Last record received {formatRelativeTime(ingestion.last_received_at, { short: true })}
                   </Text>
                 </Tooltip>
               ) : null}
               {materializedRecords > 0 ? (
                 <Text size="xs" c="dimmed">
-                  {NUMBER_FORMAT.format(materializedRecords)} records available
+                  {formatCount(materializedRecords)} records available
                 </Text>
               ) : null}
               <Text size="xs" c="cyan.2" fw={600}>

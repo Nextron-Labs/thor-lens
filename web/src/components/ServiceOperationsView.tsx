@@ -37,16 +37,15 @@ import type {
   OperationsResponse,
 } from '../api/types';
 import { getHostnameColor } from '../theme';
+import {
+  formatAbsoluteTime,
+  formatBytes,
+  formatCount,
+  formatRelativeTime,
+} from '../utils/format';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 
 const POLL_INTERVAL_MS = 5_000;
-const NUMBER_FORMAT = new Intl.NumberFormat();
-// Constructing an Intl formatter costs far more than formatting with one, and
-// the scans table formats a timestamp per row on every render.
-const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'medium',
-});
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 
 export interface ServiceOperationsViewProps {
@@ -63,39 +62,6 @@ interface StatusPresentation {
 
 function finiteNumber(...values: Array<number | undefined>): number | undefined {
   return values.find((value) => value !== undefined && Number.isFinite(value));
-}
-
-function formatCount(value: number | undefined): string {
-  return value === undefined ? '—' : NUMBER_FORMAT.format(value);
-}
-
-function formatBytes(value: number | undefined): string {
-  if (value === undefined || !Number.isFinite(value) || value < 0) return '—';
-  if (value === 0) return '0 B';
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
-  const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  const scaled = value / (1024 ** exponent);
-  return `${scaled >= 10 || exponent === 0 ? scaled.toFixed(0) : scaled.toFixed(1)} ${units[exponent]}`;
-}
-
-function formatAbsoluteTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return DATE_TIME_FORMAT.format(date);
-}
-
-function formatRelativeTime(value: string | undefined): string {
-  if (!value) return '—';
-  const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp)) return value;
-  const elapsedSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1_000));
-  if (elapsedSeconds < 5) return 'just now';
-  if (elapsedSeconds < 60) return `${elapsedSeconds}s ago`;
-  const elapsedMinutes = Math.floor(elapsedSeconds / 60);
-  if (elapsedMinutes < 60) return `${elapsedMinutes}m ago`;
-  const elapsedHours = Math.floor(elapsedMinutes / 60);
-  if (elapsedHours < 24) return `${elapsedHours}h ago`;
-  return `${Math.floor(elapsedHours / 24)}d ago`;
 }
 
 function normalizeCaseName(value: string | undefined): string {
@@ -450,7 +416,9 @@ function ReceivedScansTable({ scans }: { scans: IngestScanSummary[] }) {
   const orderedScans = useMemo(() => sortedScans(scans), [scans]);
   // Relative times move with the clock rather than with the data, so they are
   // recomputed on every render and passed down as plain strings.
-  const lastReceivedLabels = orderedScans.map((scan) => formatRelativeTime(scan.last_received_at));
+  const lastReceivedLabels = orderedScans.map((scan) => (
+    formatRelativeTime(scan.last_received_at, { short: true })
+  ));
 
   return (
     <Paper component="section" bg="dark.7" withBorder style={{ overflow: 'hidden' }} aria-labelledby="operations-scans-heading">
@@ -797,7 +765,7 @@ export function ServiceOperationsView({
                   <InlineMetric label="Data received" value={formatBytes(receiverBytes)} />
                   <InlineMetric
                     label="Last input"
-                    value={formatRelativeTime(lastReceivedAt)}
+                    value={formatRelativeTime(lastReceivedAt, { short: true })}
                     detail={lastReceivedAt ? formatAbsoluteTime(lastReceivedAt) : undefined}
                   />
                   <InlineMetric

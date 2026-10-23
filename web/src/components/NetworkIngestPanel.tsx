@@ -59,6 +59,12 @@ import type {
 } from '../api/types';
 import { getHostnameColor } from '../theme';
 import {
+  formatAbsoluteTime,
+  formatBytes,
+  formatCount,
+  formatRelativeTime,
+} from '../utils/format';
+import {
   deriveHostCoverage,
   normalizeHostname,
   scanProvidesHostCoverage,
@@ -73,15 +79,10 @@ const EMPTY_SCAN_LIST_HEIGHT = 220;
 const MAX_SCAN_LIST_HEIGHT = 496;
 const SCAN_TABLE_HEADER_HEIGHT = 56;
 const ESTIMATED_SCAN_ROW_HEIGHT = 88;
-const NUMBER_FORMAT = new Intl.NumberFormat();
 // Constructing an Intl formatter costs far more than formatting with one, and
 // the scans table formats several timestamps per row on every render.
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
-const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'medium',
-});
 
 type SenderPlatform = 'linux' | 'windows' | 'macos';
 type CopyTarget = 'address' | SenderPlatform;
@@ -389,38 +390,6 @@ function thorSenderInstructions(
 
 function finiteCount(...values: Array<number | undefined>): number | undefined {
   return values.find((value) => value !== undefined && Number.isFinite(value));
-}
-
-function formatCount(value: number | undefined): string {
-  return value === undefined ? '—' : NUMBER_FORMAT.format(value);
-}
-
-function formatBytes(value: number | undefined): string {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return value === 0 ? '0 B' : '—';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  const scaled = value / (1024 ** exponent);
-  return `${scaled >= 10 || exponent === 0 ? scaled.toFixed(0) : scaled.toFixed(1)} ${units[exponent]}`;
-}
-
-function formatAbsoluteTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return DATE_TIME_FORMAT.format(date);
-}
-
-function formatRelativeTime(value: string): string {
-  const timestamp = new Date(value).getTime();
-  if (!Number.isFinite(timestamp)) return value;
-  const elapsedSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
-  if (elapsedSeconds < 5) return 'just now';
-  if (elapsedSeconds < 60) return `${elapsedSeconds} seconds ago`;
-  const elapsedMinutes = Math.floor(elapsedSeconds / 60);
-  if (elapsedMinutes < 60) return `${elapsedMinutes} ${elapsedMinutes === 1 ? 'minute' : 'minutes'} ago`;
-  const elapsedHours = Math.floor(elapsedMinutes / 60);
-  if (elapsedHours < 24) return `${elapsedHours} ${elapsedHours === 1 ? 'hour' : 'hours'} ago`;
-  const elapsedDays = Math.floor(elapsedHours / 24);
-  return `${elapsedDays} ${elapsedDays === 1 ? 'day' : 'days'} ago`;
 }
 
 function sessionHostnames(snapshot: NetworkIngestSnapshot): string[] {
