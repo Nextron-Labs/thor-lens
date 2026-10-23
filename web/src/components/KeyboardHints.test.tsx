@@ -82,7 +82,8 @@ describe('KeyboardHints', () => {
     renderHints();
     expect(screen.queryByText('Something went wrong')).toBeNull();
     expect(shown()).toBe(true);
-    expect(window.localStorage.getItem(VISITS_KEY)).toBeNull();
+    // useLocalStorage stores its default; the visit itself is not counted.
+    expect(window.localStorage.getItem(VISITS_KEY)).toBe('0');
   });
 
   it('shows the hints when session storage refuses the write', () => {
