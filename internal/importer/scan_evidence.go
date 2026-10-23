@@ -27,6 +27,10 @@ const (
 // consistent structured Report counters.
 type fileScanEvidenceTracker struct {
 	records []fileScanEvidenceRecord
+	// localTimeDiagnostics counts ambiguous_local_time diagnostics. They say
+	// how a wall-clock time was read, not that evidence is missing or damaged,
+	// so they do not lower scan health.
+	localTimeDiagnostics int64
 }
 
 type fileScanEvidenceRecord struct {
@@ -72,6 +76,14 @@ func (t *fileScanEvidenceTracker) Record(format LogFormat, fileOrder int, line i
 		return
 	}
 	t.records = append(t.records, fileScanEvidenceRecord{fileOrder: fileOrder, line: line, envelope: envelope})
+}
+
+// RecordDiagnostic notes the diagnostic kind of an imported record, so Build
+// can tell diagnostics that leave the evidence intact from the others.
+func (t *fileScanEvidenceTracker) RecordDiagnostic(kind string) {
+	if t != nil && kind == diagnosticAmbiguousLocalTime {
+		t.localTimeDiagnostics++
+	}
 }
 
 func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *timeline.IngestionMeta {
@@ -204,7 +216,7 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 	// A valid v3 record without the composite hostname/scan identity cannot be
 	// assigned to a scan population. Treat it like the receiver does: preserve
 	// the positive evidence, but fail closed for negative-evidence denominators.
-	if unidentified > 0 || trackerDiagnostics > 0 || (result != nil && result.Diagnostics > 0) {
+	if unidentified > 0 || trackerDiagnostics > 0 || (result != nil && result.Diagnostics > t.localTimeDiagnostics) {
 		health = fileScanHealthDegraded
 	}
 	completion := fileScanCompletenessReported

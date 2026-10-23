@@ -495,6 +495,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 				if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
 					counts.TimestampErrors++
 				}
+				run.scanEvidence.RecordDiagnostic(parsed.diagnostic.kind)
 			}
 
 			if processedLines%1000 == 0 {
