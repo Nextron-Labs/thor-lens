@@ -329,13 +329,13 @@ func TestRunResolvesLimitsFromScenarioAndFlags(t *testing.T) {
 		},
 		{
 			name: "defaults",
-			want: []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, ", ", patternThreshold=5"},
+			want: []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, maxSteps=1000, maxDepth=4, patternThreshold=5"},
 		},
 		{
 			name:   "unusable values fall back to the defaults",
 			limits: "limits:\n  max_runtime: 0s\n  max_llm_calls: -1\n  max_total_actions: -1\n  skip_pattern_threshold: -1\n",
 			flags:  []string{"--max-actions", "-4"},
-			want:   []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, ", ", patternThreshold=5"},
+			want:   []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, maxSteps=1000, maxDepth=4, patternThreshold=5"},
 		},
 	}
 	for _, tt := range tests {

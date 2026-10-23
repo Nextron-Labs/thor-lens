@@ -9,8 +9,8 @@ import (
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/engine"
-	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+	agentruntime "github.com/NextronSystems/thor-lens/internal/agents/runtime"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/spf13/cobra"
 )
@@ -189,131 +189,22 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	// Create engine config
 	debug("Creating engine configuration...")
 
-	// Determine LLM provider and config
-	var llmProvider llm.Provider
-	var llmConfig llm.ProviderConfig
-
-	switch cfg.DefaultProvider {
-	case "openai":
-		if !cfg.Providers.OpenAI.Enabled {
-			return fmt.Errorf("default LLM provider OpenAI is not enabled")
-		}
-		if cfg.Providers.OpenAI.APIKey == "" {
-			return fmt.Errorf("default LLM provider OpenAI has no API key configured")
-		}
-		llmProvider = llm.ProviderOpenAI
-		llmConfig = llm.ProviderConfig{
-			APIKey:  cfg.Providers.OpenAI.APIKey,
-			Model:   cfg.Providers.OpenAI.Model,
-			BaseURL: cfg.Providers.OpenAI.BaseURL,
-		}
-		debug("Using OpenAI provider, model: %s", llmConfig.Model)
-	case "anthropic":
-		if !cfg.Providers.Anthropic.Enabled {
-			return fmt.Errorf("default LLM provider Anthropic is not enabled")
-		}
-		if cfg.Providers.Anthropic.APIKey == "" {
-			return fmt.Errorf("default LLM provider Anthropic has no API key configured")
-		}
-		llmProvider = llm.ProviderAnthropic
-		llmConfig = llm.ProviderConfig{
-			APIKey:  cfg.Providers.Anthropic.APIKey,
-			Model:   cfg.Providers.Anthropic.Model,
-			BaseURL: cfg.Providers.Anthropic.BaseURL,
-		}
-		debug("Using Anthropic provider, model: %s", llmConfig.Model)
-	case "openrouter":
-		if !cfg.Providers.OpenRouter.Enabled {
-			return fmt.Errorf("default LLM provider OpenRouter is not enabled")
-		}
-		if cfg.Providers.OpenRouter.APIKey == "" {
-			return fmt.Errorf("default LLM provider OpenRouter has no API key configured")
-		}
-		llmProvider = llm.ProviderOpenRouter
-		llmConfig = llm.ProviderConfig{
-			APIKey:  cfg.Providers.OpenRouter.APIKey,
-			Model:   cfg.Providers.OpenRouter.Model,
-			BaseURL: cfg.Providers.OpenRouter.BaseURL,
-		}
-		debug("Using OpenRouter provider, model: %s", llmConfig.Model)
-	case "ollama":
-		if !cfg.Providers.Ollama.Enabled {
-			return fmt.Errorf("default LLM provider Ollama is not enabled")
-		}
-		if cfg.Providers.Ollama.Cloud {
-			if cfg.Providers.Ollama.APIKey == "" {
-				return fmt.Errorf("default LLM provider Ollama Cloud has no API key configured")
-			}
-		}
-		llmProvider = llm.ProviderOllama
-		llmConfig = llm.ProviderConfig{
-			APIKey:  cfg.Providers.Ollama.APIKey,
-			BaseURL: cfg.Providers.Ollama.BaseURL,
-			Model:   cfg.Providers.Ollama.Model,
-			Cloud:   cfg.Providers.Ollama.Cloud,
-		}
-		debug("Using Ollama provider, model: %s", llmConfig.Model)
-	case "":
-		return fmt.Errorf("no default LLM provider configured")
-	default:
-		return fmt.Errorf("default LLM provider %q is not supported", cfg.DefaultProvider)
+	provider, err := agentruntime.ResolveProvider(cfg)
+	if err != nil {
+		return err
 	}
+	debug("Using %s provider, model: %s", provider.Name(), provider.Config.Model)
 
-	// Apply the provider-independent reliability controls after selecting the
-	// provider so CLI runs behave the same as runs started through the server.
-	llmConfig.MaxTokens = cfg.LLM.MaxOutputTokens
-	llmConfig.TimeoutSeconds = cfg.LLM.TimeoutSeconds
-	llmConfig.RetryAttempts = cfg.LLM.RetryAttempts
-	llmConfig.StructuredOutputRetries = cfg.LLM.StructuredOutputRetries
-
-	// Parse limits from scenario
-	maxRuntime := 30 * time.Minute
-	if sc.Limits != nil && sc.Limits.MaxRuntime != "" {
-		if d, err := sc.Limits.ParseMaxRuntime(); err == nil && d > 0 {
-			maxRuntime = d
-		}
-	}
-
-	maxLLMCalls := 100
-	if sc.Limits != nil && sc.Limits.MaxLLMCalls > 0 {
-		maxLLMCalls = sc.Limits.MaxLLMCalls
-	}
-
-	maxActions := 500
-	if runMaxActions > 0 {
-		maxActions = runMaxActions
-	} else if sc.Limits != nil && sc.Limits.MaxTotalActions > 0 {
-		maxActions = sc.Limits.MaxTotalActions
-	}
-
-	patternThreshold := 5
-	if sc.Limits != nil && sc.Limits.SkipPatternThreshold > 0 {
-		patternThreshold = sc.Limits.SkipPatternThreshold
-	}
-	maxSteps := 0
-	maxDepth := 0
-	if sc.Limits != nil {
-		maxSteps = sc.Limits.MaxSteps
-		maxDepth = sc.Limits.MaxDepth
-	}
-
+	limits := agentruntime.ResolveLimits(sc, runMaxActions)
 	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, maxSteps=%d, maxDepth=%d, patternThreshold=%d",
-		maxRuntime, maxLLMCalls, maxActions, maxSteps, maxDepth, patternThreshold)
+		limits.MaxRuntime, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth, limits.PatternThreshold)
 
-	engineCfg := engine.EngineConfig{
-		MCPServerURL:     runServer,
-		LLMProvider:      llmProvider,
-		LLMConfig:        llmConfig,
-		AgentConfig:      cfg,
-		DebugMode:        runDebug,
-		MaxRuntime:       maxRuntime,
-		MaxLLMCalls:      maxLLMCalls,
-		MaxActions:       maxActions,
-		MaxSteps:         maxSteps,
-		MaxDepth:         maxDepth,
-		PatternThreshold: patternThreshold,
-		DryRun:           runDryRun,
-	}
+	// No AssessmentRecorder: the assessment store is not reachable over MCP.
+	engineCfg := agentruntime.BuildEngineConfig(cfg, provider, limits, agentruntime.EngineOptions{
+		MCPServerURL: runServer,
+		DryRun:       runDryRun,
+		Debug:        runDebug,
+	})
 
 	// Create engine
 	fmt.Println("🚀 Starting investigation engine...")
