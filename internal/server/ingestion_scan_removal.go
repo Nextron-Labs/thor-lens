@@ -535,6 +535,90 @@ func (s *ingestionService) removeScanWithLease(
 	return scan, warning, nil
 }
 
+// applyScanRemovalsLocked makes scans that RemoveScansIfUnchanged just
+// removed from the receiver leave the live case: it checks that the
+// committed checkpoint omits them and publishes the live case rebuilt from
+// it. Any failure restores the removed scans in the receiver.
+//
+// Call only under projectionMu and the host's publication boundary.
+func (s *ingestionService) applyScanRemovalsLocked(
+	ctx context.Context, receiver batchMutableNetworkIngestionReceiver, removed []ingest.ScanRemoval,
+) error {
+	restore := func(mutationErr error) error {
+		if restoreErr := receiver.RestoreScans(removed); restoreErr != nil {
+			return errors.Join(mutationErr, fmt.Errorf("restore cleanup selection: %w", restoreErr))
+		}
+		return mutationErr
+	}
+
+	checkpoint, err := s.receiver.(checkpointNetworkIngestionReceiver).CommittedCheckpoint()
+	if err != nil {
+		return restore(err)
+	}
+	for _, removal := range removed {
+		if checkpointContainsSource(checkpoint, removal.Source.Name) {
+			return restore(fmt.Errorf("removed scan remained in committed checkpoint"))
+		}
+	}
+	if err := s.ensureLiveProjectionLocked(); err != nil {
+		return restore(err)
+	}
+
+	wasProjected := false
+	currentLive := s.live.Snapshot()
+	for _, removal := range removed {
+		if liveSnapshotContainsSource(currentLive, removal.Source.Name) {
+			wasProjected = true
+			break
+		}
+	}
+	if wasProjected {
+		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
+		var next importer.LiveSnapshot
+		var rebuildErr error
+		recoveryErr := func() error {
+			next, rebuildErr = s.live.Rebuild(ctx, liveCheckpoint)
+			if rebuildErr == nil {
+				return nil
+			}
+			// Reopen resolves a rebuild whose atomic swap committed before a later
+			// state write failed. If every removed source is absent, that filtered
+			// generation is authoritative and cleanup succeeded.
+			recovered, recoveryErr := importer.OpenLive(s.liveConfig)
+			if recoveryErr == nil {
+				s.live = recovered
+				next = recovered.Snapshot()
+				allAbsent := true
+				for _, removal := range removed {
+					if liveSnapshotContainsSource(next, removal.Source.Name) {
+						allAbsent = false
+						break
+					}
+				}
+				if allAbsent {
+					rebuildErr = nil
+					return nil
+				}
+			}
+			return errors.Join(rebuildErr, recoveryErr)
+		}()
+		if recoveryErr != nil || rebuildErr != nil {
+			return restore(errors.Join(recoveryErr, rebuildErr))
+		}
+		checkpointID, identityErr := liveCheckpointIdentity(checkpoint)
+		if identityErr != nil {
+			return restore(identityErr)
+		}
+		s.statusMu.Lock()
+		s.liveSnapshot = next
+		s.checkpointID = checkpointID
+		s.projectionStatus = "current"
+		s.projectionError = ""
+		s.statusMu.Unlock()
+	}
+	return nil
+}
+
 func checkpointContainsSource(checkpoint ingest.Checkpoint, name string) bool {
 	for _, source := range checkpoint.Sources {
 		if source.Name == name {
