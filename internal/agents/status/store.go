@@ -256,7 +256,15 @@ func (s *StatusStore) CreateRunWithScenarioID(runID, scenarioID, scenarioName, s
 // budget so the UI can compare live and historical usage against the exact
 // limits that governed that run.
 func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scenarioPath string, dryRun bool, limits AgentRunLimits) error {
-	_, err := s.db.Exec(
+	// The run and its stats row are created in one transaction, so a failure
+	// between the two inserts cannot leave a run without stats behind.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin run creation: %w", err)
+	}
+	defer tx.Rollback()
+
+	_, err = tx.Exec(
 		`INSERT INTO agent_runs (
 			run_id, scenario_id, scenario_name, scenario_path, status, dry_run,
 			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth
@@ -269,7 +277,7 @@ func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scena
 	}
 
 	// Initialize stats
-	_, err = s.db.Exec(
+	_, err = tx.Exec(
 		"INSERT INTO agent_stats (run_id) VALUES (?)",
 		runID,
 	)
@@ -277,6 +285,9 @@ func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scena
 		return fmt.Errorf("failed to initialize stats: %w", err)
 	}
 
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit run creation: %w", err)
+	}
 	return nil
 }
 
@@ -574,28 +585,39 @@ func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
 	return nil
 }
 
-// GetRun retrieves a run by ID
-func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
+// runSelect selects a run with its limits and stats counters. GetRun and
+// ListRuns append their WHERE, ORDER BY and LIMIT clauses. A run without a
+// stats row (possible before run creation became one transaction) reads as
+// zero stats instead of failing the scan.
+const runSelect = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
+		r.llm_provider, r.llm_model, r.status,
+		r.started_at, r.completed_at, r.error_message, r.dry_run,
+		r.annotations_reverted_at, r.annotation_revert_status,
+		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
+		COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
+		COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
+		COALESCE(s.llm_calls, 0), COALESCE(s.http_requests, 0),
+		COALESCE(s.input_tokens, 0), COALESCE(s.output_tokens, 0),
+		COALESCE(s.total_tokens, 0), COALESCE(s.mcp_calls, 0),
+		COALESCE(s.todos_processed, 0), COALESCE(s.todos_skipped, 0),
+		COALESCE(s.todos_failed, 0), COALESCE(s.steps_taken, 0),
+		COALESCE(s.max_depth_reached, 0)
+	FROM agent_runs r
+	LEFT JOIN agent_stats s ON r.run_id = s.run_id`
+
+// rowScanner is the Scan method shared by *sql.Row and *sql.Rows.
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+// scanRun reads one row selected by runSelect.
+func scanRun(row rowScanner) (AgentRun, error) {
 	var run AgentRun
 	var startedAt, completedAt, errorMsg, annotationsRevertedAt sql.NullString
 	var stats AgentStats
 	var limits AgentRunLimits
 
-	err := s.db.QueryRow(
-		`SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
-			r.llm_provider, r.llm_model, r.status,
-			r.started_at, r.completed_at, r.error_message, r.dry_run,
-			r.annotations_reverted_at, r.annotation_revert_status,
-			r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
-			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
-			s.steps_taken, s.max_depth_reached
-		FROM agent_runs r
-		LEFT JOIN agent_stats s ON r.run_id = s.run_id
-		WHERE r.run_id = ?`,
-		runID,
-	).Scan(
+	err := row.Scan(
 		&run.ID, &run.RunID, &run.ScenarioID, &run.ScenarioName, &run.ScenarioPath,
 		&run.LLMProvider, &run.LLMModel, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
@@ -607,10 +629,7 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 		&stats.StepsTaken, &stats.MaxDepthReached,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("run not found: %s", runID)
-		}
-		return nil, fmt.Errorf("failed to get run: %w", err)
+		return AgentRun{}, err
 	}
 
 	if startedAt.Valid {
@@ -637,6 +656,18 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 		run.Stats = &stats
 	}
 
+	return run, nil
+}
+
+// GetRun retrieves a run by ID
+func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
+	run, err := scanRun(s.db.QueryRow(runSelect+" WHERE r.run_id = ?", runID))
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("run not found: %s", runID)
+		}
+		return nil, fmt.Errorf("failed to get run: %w", err)
+	}
 	return &run, nil
 }
 
@@ -646,32 +677,10 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 	var args []interface{}
 
 	if statusFilter != "" {
-		query = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
-				r.llm_provider, r.llm_model, r.status,
-				r.started_at, r.completed_at, r.error_message, r.dry_run,
-				r.annotations_reverted_at, r.annotation_revert_status,
-				r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
-				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
-			s.steps_taken, s.max_depth_reached
-		FROM agent_runs r
-		LEFT JOIN agent_stats s ON r.run_id = s.run_id
-		WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?`
+		query = runSelect + " WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?"
 		args = []interface{}{statusFilter, limit}
 	} else {
-		query = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scenario_path,
-				r.llm_provider, r.llm_model, r.status,
-				r.started_at, r.completed_at, r.error_message, r.dry_run,
-				r.annotations_reverted_at, r.annotation_revert_status,
-				r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
-				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
-			s.steps_taken, s.max_depth_reached
-		FROM agent_runs r
-		LEFT JOIN agent_stats s ON r.run_id = s.run_id
-		ORDER BY r.started_at DESC LIMIT ?`
+		query = runSelect + " ORDER BY r.started_at DESC LIMIT ?"
 		args = []interface{}{limit}
 	}
 
@@ -684,49 +693,10 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 	// Initialize as empty slice (not nil) so JSON marshals to [] not null
 	runs := make([]AgentRun, 0)
 	for rows.Next() {
-		var run AgentRun
-		var startedAt, completedAt, errorMsg, annotationsRevertedAt sql.NullString
-		var stats AgentStats
-		var limits AgentRunLimits
-
-		err := rows.Scan(
-			&run.ID, &run.RunID, &run.ScenarioID, &run.ScenarioName, &run.ScenarioPath,
-			&run.LLMProvider, &run.LLMModel, &run.Status,
-			&startedAt, &completedAt, &errorMsg, &run.DryRun,
-			&annotationsRevertedAt, &run.AnnotationRevertStatus,
-			&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth,
-			&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
-			&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
-			&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
-			&stats.StepsTaken, &stats.MaxDepthReached,
-		)
+		run, err := scanRun(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan run: %w", err)
 		}
-
-		if startedAt.Valid {
-			run.StartedAt = parseTimeString(startedAt.String)
-		}
-		if completedAt.Valid {
-			completed := parseTimeString(completedAt.String)
-			run.CompletedAt = &completed
-		}
-		if errorMsg.Valid {
-			run.ErrorMessage = errorMsg.String
-		}
-		if annotationsRevertedAt.Valid {
-			revertedAt := parseTimeString(annotationsRevertedAt.String)
-			run.AnnotationsRevertedAt = &revertedAt
-		}
-		if hasLimits(limits) {
-			run.Limits = &limits
-		}
-
-		// Only include stats if at least one field is non-zero
-		if hasStats(stats) {
-			run.Stats = &stats
-		}
-
 		runs = append(runs, run)
 	}
 
