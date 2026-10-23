@@ -7,6 +7,7 @@ import { ACTIVE_IMPORT_STATUSES } from './setupImport';
 //   checking --checkBlocked | checkFailed--> idle
 //   uploading --uploadSucceeded--> processing | completed | failed
 //   uploading --uploadFailed--> idle (with the refusal)
+//   uploading --uploadCancelled--> idle
 //   processing --jobUpdated--> processing | completed | failed
 //   failed --reset--> idle
 //
@@ -56,6 +57,8 @@ export type ImportFlowAction =
   | { type: 'uploadProgressed'; loaded: number; total: number }
   | { type: 'uploadSucceeded'; job: ImportJob }
   | { type: 'uploadFailed'; errors: Partial<ImportFormErrors> }
+  // uploading: the analyst cancelled the upload; the selection stays.
+  | { type: 'uploadCancelled' }
   | { type: 'jobUpdated'; job: ImportJob }
   | { type: 'pollFailed'; message: string }
   | { type: 'diagnosticsRequested' }
@@ -118,6 +121,8 @@ export function importFlowReducer(state: ImportFlowState, action: ImportFlowActi
           return stateForJob(action.job);
         case 'uploadFailed':
           return { phase: 'idle', ...NO_FORM_ERRORS, ...action.errors };
+        case 'uploadCancelled':
+          return IDLE;
         default:
           return state;
       }
@@ -151,6 +156,16 @@ export function importFlowJob(state: ImportFlowState): ImportJob | null {
   return state.phase === 'processing' || state.phase === 'completed' || state.phase === 'failed'
     ? state.job
     : null;
+}
+
+/**
+ * Whether the running upload can still be cancelled: until its last byte is
+ * sent. The service may start the import as soon as it has every byte, even
+ * if the browser goes away, so a later cancel could leave that import running
+ * unseen.
+ */
+export function uploadCancellable(state: ImportFlowState): boolean {
+  return state.phase === 'uploading' && state.progress.loaded < state.progress.total;
 }
 
 /** The errors the import form shows; none while an import runs. */

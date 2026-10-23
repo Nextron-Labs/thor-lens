@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer } from 'react';
+import { useCallback, useEffect, useReducer, useRef } from 'react';
 import * as api from '../api/client';
 import type { ImportJob, ServerAppState } from '../api/types';
 import {
@@ -6,6 +6,7 @@ import {
   importFlowReducer,
   importFormErrors,
   initialImportFlow,
+  uploadCancellable,
   type ImportFormErrors,
 } from '../utils/importFlow';
 import {
@@ -54,12 +55,15 @@ async function uploadRefusal(error: unknown, launcher: ImportLauncher): Promise<
 
 /**
  * The browser import of the setup page in the phases of importFlowReducer:
- * the availability check and the upload of a submission, the poll of the
- * accepted job every 750 ms, and the diagnostic preview of a completed one.
+ * the availability check and the upload of a submission, which the analyst
+ * can cancel until its last byte is sent, the poll of the accepted job every
+ * 750 ms, and the diagnostic preview of a completed one.
  */
 export function useImportJob(initialImport?: ImportJob) {
   const [state, dispatch] = useReducer(importFlowReducer, initialImport, initialImportFlow);
+  const uploadRef = useRef<AbortController | null>(null);
   const job = importFlowJob(state);
+  const cancellable = uploadCancellable(state);
   const currentJobId = job?.id;
   const currentJobStatus = job?.status;
   const currentDiagnosticCount = job?.diagnostics;
@@ -131,6 +135,8 @@ export function useImportJob(initialImport?: ImportJob) {
     }
 
     const importBytes = request.files.reduce((total, file) => total + file.size, 0);
+    const upload = new AbortController();
+    uploadRef.current = upload;
     dispatch({ type: 'uploadStarted', total: importBytes });
     try {
       const importJob = await api.createImport({
@@ -138,15 +144,26 @@ export function useImportJob(initialImport?: ImportJob) {
         caseName: request.caseName,
         logTimezone: request.logTimezone,
         onProgress: (loaded, total) => dispatch({ type: 'uploadProgressed', loaded, total }),
+        signal: upload.signal,
       });
       dispatch({ type: 'uploadSucceeded', job: importJob });
       return null;
     } catch (error: unknown) {
+      if (upload.signal.aborted) {
+        dispatch({ type: 'uploadCancelled' });
+        return null;
+      }
       const errors = await uploadRefusal(error, launcher);
       dispatch({ type: 'uploadFailed', errors });
       return errors;
+    } finally {
+      uploadRef.current = null;
     }
   }, []);
+
+  const cancelUpload = useCallback(() => {
+    if (cancellable) uploadRef.current?.abort();
+  }, [cancellable]);
 
   const rejectSubmission = useCallback((message: string) => {
     dispatch({ type: 'submitRejected', message });
@@ -165,6 +182,8 @@ export function useImportJob(initialImport?: ImportJob) {
     job,
     formErrors: importFormErrors(state),
     submit,
+    uploadCancellable: cancellable,
+    cancelUpload,
     rejectSubmission,
     clearFormError,
     reset,

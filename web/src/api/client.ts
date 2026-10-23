@@ -171,6 +171,8 @@ export interface ImportUploadOptions {
   caseName: string;
   logTimezone: string;
   onProgress?: (loaded: number, total: number) => void;
+  // Aborting ends the upload; the promise rejects with an AbortError.
+  signal?: AbortSignal;
 }
 
 export function createImport({
@@ -178,10 +180,15 @@ export function createImport({
   caseName,
   logTimezone,
   onProgress,
+  signal,
 }: ImportUploadOptions): Promise<ImportJob> {
   return new Promise((resolve, reject) => {
     if (files.length === 0) {
       reject(new Error('Choose at least one THOR log file.'));
+      return;
+    }
+    if (signal?.aborted) {
+      reject(new DOMException('The upload was cancelled.', 'AbortError'));
       return;
     }
 
@@ -210,6 +217,9 @@ export function createImport({
     request.addEventListener('abort', () => {
       reject(new DOMException('The upload was cancelled.', 'AbortError'));
     });
+    const abortUpload = () => request.abort();
+    signal?.addEventListener('abort', abortUpload, { once: true });
+    request.addEventListener('loadend', () => signal?.removeEventListener('abort', abortUpload));
 
     const form = new FormData();
     form.append('case_name', caseName);

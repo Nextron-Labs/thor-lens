@@ -5,6 +5,7 @@ import {
   importFlowReducer,
   importFormErrors,
   initialImportFlow,
+  uploadCancellable,
   type DiagnosticsPreview,
   type ImportFlowAction,
   type ImportFlowPhase,
@@ -51,6 +52,7 @@ const actions: ImportFlowAction[] = [
   { type: 'uploadProgressed', loaded: 250, total: 500 },
   { type: 'uploadSucceeded', job: job('queued') },
   { type: 'uploadFailed', errors: { submitError: 'disk full' } },
+  { type: 'uploadCancelled' },
   { type: 'jobUpdated', job: job('activating') },
   { type: 'pollFailed', message: 'poll failed again' },
   { type: 'diagnosticsRequested' },
@@ -63,7 +65,7 @@ const actions: ImportFlowAction[] = [
 const accepted: Record<ImportFlowPhase, ImportFlowAction['type'][]> = {
   idle: ['submitRejected', 'formErrorCleared', 'checkStarted'],
   checking: ['formErrorCleared', 'checkBlocked', 'checkFailed', 'uploadStarted'],
-  uploading: ['uploadProgressed', 'uploadSucceeded', 'uploadFailed'],
+  uploading: ['uploadProgressed', 'uploadSucceeded', 'uploadFailed', 'uploadCancelled'],
   processing: ['jobUpdated', 'pollFailed'],
   completed: ['diagnosticsRequested', 'diagnosticsLoaded', 'diagnosticsFailed'],
   failed: ['reset'],
@@ -172,6 +174,10 @@ describe('importFlowReducer', () => {
       expect(importFlowReducer(states.uploading, { type: 'uploadFailed', errors }))
         .toEqual({ phase: 'idle', submitError: null, caseNameError: null, logTimezoneError: null, ...errors });
     });
+
+    it('returns to the form without an error when cancelled', () => {
+      expect(importFlowReducer(states.uploading, { type: 'uploadCancelled' })).toEqual(initialImportFlow());
+    });
   });
 
   describe('processing', () => {
@@ -239,6 +245,13 @@ describe('selectors', () => {
   it('give the job only in the phases that have one', () => {
     expect(phases.filter((phase) => importFlowJob(states[phase]) !== null))
       .toEqual(['processing', 'completed', 'failed']);
+  });
+
+  it('let an upload be cancelled until its last byte is sent', () => {
+    expect(phases.filter((phase) => uploadCancellable(states[phase]))).toEqual(['uploading']);
+    expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 0, total: 100 } })).toBe(true);
+    expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 99, total: 100 } })).toBe(true);
+    expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 100, total: 100 } })).toBe(false);
   });
 
   it('give the form errors only in the form phases', () => {

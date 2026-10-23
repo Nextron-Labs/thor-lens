@@ -41,6 +41,7 @@ import {
   IconRobot,
   IconTrash,
   IconUpload,
+  IconX,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api/client';
@@ -377,6 +378,8 @@ export function SetupPage({
     job,
     formErrors: { submitError, caseNameError, logTimezoneError },
     submit: submitImport,
+    uploadCancellable,
+    cancelUpload,
     rejectSubmission,
     clearFormError,
     reset: resetImport,
@@ -837,6 +840,19 @@ export function SetupPage({
             Keep this window open while THOR Lens processes the selected {fileCount === 1 ? 'file' : 'files'} as one case.
             {' '}Large or compressed logs can take a while.
           </Text>
+
+          {uploading ? (
+            <Group justify="flex-end">
+              <Button
+                variant="default"
+                leftSection={<IconX size={15} />}
+                disabled={!uploadCancellable}
+                onClick={cancelUpload}
+              >
+                Cancel upload
+              </Button>
+            </Group>
+          ) : null}
 
           {pollError ? (
             <Alert color="orange" icon={<IconAlertTriangle size={16} />}>
