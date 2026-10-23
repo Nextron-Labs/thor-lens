@@ -819,7 +819,7 @@ export function DetailPane({
                             </Text>
                           </Group>
                           <Text size="xs" c="dimmed">
-                            {new Date(comment.created_at).toLocaleString()}
+                            {formatUtcDateTime(comment.created_at)}
                           </Text>
                         </Group>
                         <Box
