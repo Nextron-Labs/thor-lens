@@ -2005,11 +2005,22 @@ func (s *AnnotationsStore) GetSelectionEvents(selectionID int64) ([]string, erro
 
 // AddToSelection adds an event to a selection
 func (s *AnnotationsStore) AddToSelection(selectionID int64, eventID string) error {
-	_, err := s.db.Exec(
+	_, err := s.AddToSelectionIfMissing(selectionID, eventID)
+	return err
+}
+
+// AddToSelectionIfMissing adds an event to a selection like AddToSelection and
+// reports whether it did. It returns false when the event is already a member.
+func (s *AnnotationsStore) AddToSelectionIfMissing(selectionID int64, eventID string) (bool, error) {
+	result, err := s.db.Exec(
 		"INSERT OR IGNORE INTO selection_events (selection_id, event_id) VALUES (?, ?)",
 		selectionID, eventID,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	inserted, err := result.RowsAffected()
+	return inserted > 0, err
 }
 
 // RemoveFromSelection removes an event from a selection

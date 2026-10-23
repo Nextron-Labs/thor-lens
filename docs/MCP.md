@@ -582,9 +582,9 @@ right mutation path for score-shadow findings.
 
 ### Bulk write results
 
-`bulk_add_tag` checks all its event IDs with one query, then writes each
-distinct stored event. `results` holds one entry per distinct ID, in request
-order:
+`bulk_add_tag` and `bulk_add_to_selection` check all their event IDs with one
+query, then write each distinct stored event. `results` holds one entry per
+distinct ID, in request order:
 
 | `status` | Meaning |
 |---|---|
@@ -622,9 +622,14 @@ was refused.
 | `list_selections` | none | Named selections and their IDs. |
 | `create_selection` | `name` | Creates a uniquely named selection. |
 | `get_selection_events` | `selection_id` | Event IDs in a selection. |
-| `add_to_selection` | `selection_id, event_id` | Adds one event. |
+| `add_to_selection` | `selection_id, event_id` | Adds one event. The reply's `added` and `status` (`applied` or `unchanged`) say whether it was already a member. |
 | `remove_from_selection` | `selection_id, event_id` | Removes one event. |
-| `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events. |
+| `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
+
+Every selection tool fails with `Selection <id> not found` when `selection_id`
+names no selection, and the add tools accept only event IDs that match an
+event, as the HTTP API does. Earlier versions stored any string as an event ID
+and answered an unknown `selection_id` with an empty or successful result.
 
 ### Exclusion filters
 
