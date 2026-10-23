@@ -1,13 +1,11 @@
-import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from 'react';
 import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
-import { Header } from './components/Header';
 import { TimelineHistogram } from './components/TimelineHistogram';
 import { FiltersPanel } from './components/FiltersPanel';
 import { EventTable } from './components/EventTable';
 import { DetailPane } from './components/DetailPane';
-import { SettingsModal } from './components/SettingsModal';
 import { KeyboardHints } from './components/KeyboardHints';
 import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
@@ -16,8 +14,7 @@ import { AgentManagementPage } from './components/AgentManagementPage';
 import { CaseView } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
-import { UndoToast } from './components/UndoToast';
-import { LiveCaseStatus } from './components/LiveCaseStatus';
+import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
@@ -31,12 +28,6 @@ type TimelineSelectionSnapshot = {
   from: string | null;
   to: string | null;
   includeOutliers: boolean;
-};
-
-type UndoNotice = {
-  id: number;
-  message: string;
-  onUndo: () => void | Promise<void>;
 };
 
 type InspectorEntry = {
@@ -542,19 +533,12 @@ function App({
     setShowDetailPanel(false);
   }, [setShowDetailPanel]);
 
-  const navigateToCase = useCallback(() => {
-    if (viewMode !== 'case') setShowDetailPanel(false);
-    setViewMode('case');
+  // useAppState reloads the Timeline when it is shown again. Opening the Case
+  // view from another view closes the evidence details.
+  const navigate = useCallback((view: ViewMode) => {
+    if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
+    setViewMode(view);
   }, [setShowDetailPanel, viewMode]);
-
-  // useAppState reloads the Timeline when it is shown again.
-  const navigateToTimeline = useCallback(() => {
-    setViewMode('timeline');
-  }, []);
-
-  const navigateToOperations = useCallback(() => {
-    setViewMode('operations');
-  }, []);
 
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
@@ -1355,23 +1339,26 @@ function App({
     />
   );
 
+  const shellProps: Omit<ComponentProps<typeof PageShell>, 'currentView' | 'children'> = {
+    meta,
+    mcpInfo,
+    uiConfig,
+    exclusionFilters,
+    settingsOpen: showSettings,
+    undoNotice,
+    onNavigate: navigate,
+    onRefreshServiceState: refreshMCPInfo,
+    onCloseCase,
+    onSettingsOpenChange: setShowSettings,
+    onSaveSettings: saveSettings,
+    onRemoveExclusionFilter: (id) => void handleRemoveExclusion(id),
+    onClearAllTags: () => void handleClearAllTags(),
+    onDismissUndo: () => setUndoNotice(null),
+  };
+
   if (viewMode === 'case') {
     return (
-      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Header
-          meta={meta}
-          mcpInfo={mcpInfo}
-          onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={navigateToTimeline}
-          onNavigateCase={navigateToCase}
-          onNavigateAgents={() => setViewMode('agents')}
-          onNavigateOperations={navigateToOperations}
-          onRefreshServiceState={refreshMCPInfo}
-          onCloseCase={onCloseCase}
-          currentView="case"
-        />
-        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
-
+      <PageShell currentView="case" {...shellProps}>
         {compactLayout ? (
           <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             {casePanel}
@@ -1392,18 +1379,6 @@ function App({
         >
           {rightPanel}
         </CompactDetailDrawer>
-
-        <SettingsModal
-          opened={showSettings}
-          config={uiConfig}
-          exclusionFilters={exclusionFilters}
-          mcpInfo={mcpInfo}
-          activeCaseName={meta?.case_name}
-          onClose={() => setShowSettings(false)}
-          onSave={saveSettings}
-          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-          onClearAllTags={() => void handleClearAllTags()}
-        />
 
         <TextSelectionMenu
           onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
@@ -1430,113 +1405,34 @@ function App({
             setViewMode('timeline');
           }}
         />
-
-        {undoNotice ? (
-          <UndoToast {...undoNotice} onDismiss={() => setUndoNotice(null)} />
-        ) : null}
-      </Box>
+      </PageShell>
     );
   }
 
   // Show agent management page
   if (viewMode === 'agents') {
     return (
-      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Header
-          meta={meta}
-          mcpInfo={mcpInfo}
-          onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={navigateToTimeline}
-          onNavigateCase={navigateToCase}
-          onNavigateAgents={() => setViewMode('agents')}
-          onNavigateOperations={navigateToOperations}
-          onRefreshServiceState={refreshMCPInfo}
-          onCloseCase={onCloseCase}
-          currentView="agents"
-        />
-        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
+      <PageShell currentView="agents" {...shellProps}>
         <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
-        <SettingsModal
-          opened={showSettings}
-          config={uiConfig}
-          exclusionFilters={exclusionFilters}
-          mcpInfo={mcpInfo}
-          activeCaseName={meta?.case_name}
-          onClose={() => setShowSettings(false)}
-          onSave={saveSettings}
-          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-          onClearAllTags={() => void handleClearAllTags()}
-        />
-        {undoNotice ? (
-          <UndoToast
-            {...undoNotice}
-            onDismiss={() => setUndoNotice(null)}
-          />
-        ) : null}
-      </Box>
+      </PageShell>
     );
   }
 
   if (viewMode === 'operations') {
     return (
-      <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Header
-          meta={meta}
-          mcpInfo={mcpInfo}
-          onSettingsClick={() => setShowSettings(true)}
-          onNavigateTimeline={navigateToTimeline}
-          onNavigateCase={navigateToCase}
-          onNavigateAgents={() => setViewMode('agents')}
-          onNavigateOperations={navigateToOperations}
-          onRefreshServiceState={refreshMCPInfo}
-          onCloseCase={onCloseCase}
-          currentView="operations"
-        />
-        <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
+      <PageShell currentView="operations" {...shellProps}>
         <ServiceOperationsView
           meta={meta}
           mcpInfo={mcpInfo}
           observedHostCount={observedHostCount}
           onRefreshServiceState={refreshMCPInfo}
         />
-        <SettingsModal
-          opened={showSettings}
-          config={uiConfig}
-          exclusionFilters={exclusionFilters}
-          mcpInfo={mcpInfo}
-          activeCaseName={meta?.case_name}
-          onClose={() => setShowSettings(false)}
-          onSave={saveSettings}
-          onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-          onClearAllTags={() => void handleClearAllTags()}
-        />
-        {undoNotice ? (
-          <UndoToast
-            {...undoNotice}
-            onDismiss={() => setUndoNotice(null)}
-          />
-        ) : null}
-      </Box>
+      </PageShell>
     );
   }
 
   return (
-    <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      {/* Header */}
-      <Header
-        meta={meta}
-        mcpInfo={mcpInfo}
-        onSettingsClick={() => setShowSettings(true)}
-        onNavigateTimeline={navigateToTimeline}
-        onNavigateCase={navigateToCase}
-        onNavigateAgents={() => setViewMode('agents')}
-        onNavigateOperations={navigateToOperations}
-        onRefreshServiceState={refreshMCPInfo}
-        onCloseCase={onCloseCase}
-        currentView="timeline"
-      />
-      <LiveCaseStatus meta={meta} onReviewReceiver={navigateToOperations} />
-
+    <PageShell currentView="timeline" {...shellProps}>
       {/* Timeline Histogram */}
       <TimelineHistogram
         buckets={buckets}
@@ -1618,19 +1514,6 @@ function App({
         {rightPanel}
       </CompactDetailDrawer>
 
-      {/* Settings Modal */}
-      <SettingsModal
-        opened={showSettings}
-        config={uiConfig}
-        exclusionFilters={exclusionFilters}
-        mcpInfo={mcpInfo}
-        activeCaseName={meta?.case_name}
-        onClose={() => setShowSettings(false)}
-        onSave={saveSettings}
-        onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
-        onClearAllTags={() => void handleClearAllTags()}
-      />
-
       {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
       <KeyboardHints visible={!showDetailPanel} />
 
@@ -1655,14 +1538,7 @@ function App({
         onShowRelatedTime={showRelatedByTime}
         onShowRelatedElement={showRelatedByElement}
       />
-
-      {undoNotice ? (
-        <UndoToast
-          {...undoNotice}
-          onDismiss={() => setUndoNotice(null)}
-        />
-      ) : null}
-    </Box>
+    </PageShell>
   );
 }
 

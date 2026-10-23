@@ -512,9 +512,9 @@ describe('App page shell', () => {
     expect(screen.queryByText('Analyst bookmark added')).toBeNull();
   });
 
-  // Each view used to return its own copy of the shell, so the elements after
-  // the view content sat at different positions and React remounted them.
-  it.fails('keeps the undo toast mounted across a view switch', async () => {
+  // The shell stays mounted across view switches: the undo toast keeps its
+  // countdown and the settings keep their tab.
+  it('keeps the undo toast mounted across a view switch', async () => {
     await renderTimeline();
     const toast = await showUndoToast();
 
@@ -522,7 +522,7 @@ describe('App page shell', () => {
     expect(screen.getByText('Analyst bookmark added')).toBe(toast);
   });
 
-  it.fails('keeps the settings tab across a view switch', async () => {
+  it('keeps the settings tab across a view switch', async () => {
     await renderTimeline();
     await openSettings();
     fireEvent.click(screen.getByRole('tab', { name: 'Shortcuts' }));
