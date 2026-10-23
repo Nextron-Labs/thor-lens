@@ -3,6 +3,7 @@ package status
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -34,6 +35,9 @@ func parseTimeString(s string) time.Time {
 type StatusStore struct {
 	db *sql.DB
 }
+
+// ErrRunNotFound is wrapped by GetRun's error when no run has the ID.
+var ErrRunNotFound = errors.New("run not found")
 
 // sqliteDSN returns the go-sqlite3 DSN that opens the database file dbPath with
 // the given connection parameters. go-sqlite3 splits the DSN at the first '?',
@@ -664,7 +668,7 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 	run, err := scanRun(s.db.QueryRow(runSelect+" WHERE r.run_id = ?", runID))
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("run not found: %s", runID)
+			return nil, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 		}
 		return nil, fmt.Errorf("failed to get run: %w", err)
 	}

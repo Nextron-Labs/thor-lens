@@ -2,16 +2,35 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
+	"github.com/NextronSystems/thor-lens/internal/agents/status"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
 )
 
 // Agent API handlers
+
+// agentErrorStatus returns the HTTP status for an AgentService error. Errors
+// without a kind are server-side failures.
+func agentErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, errAgentInvalidRequest):
+		return http.StatusBadRequest
+	case errors.Is(err, errAgentNotFound), errors.Is(err, status.ErrRunNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, errAgentConflict):
+		return http.StatusConflict
+	case errors.Is(err, errAgentUnavailable):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusInternalServerError
+	}
+}
 
 // HandleListAgentRuns lists agent runs
 func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +71,7 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 
 	run, err := h.agentService.GetRunStatus(runID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -135,7 +154,7 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	// Use background context since the agent runs asynchronously after HTTP response
 	runID, err := h.agentService.StartRun(context.Background(), req.ScenarioPath, agentConfig, req.DryRun, req.MaxActions)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -196,7 +215,7 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 	// Use background context since agents run asynchronously after HTTP response
 	runIDs, failed, err := h.agentService.StartBatchRuns(context.Background(), req.ScenarioPaths, agentConfig, req.DryRun, req.MaxActions)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -219,7 +238,7 @@ func (h *APIHandler) HandleStopAgentRun(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := h.agentService.StopRun(runID); err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -240,7 +259,7 @@ func (h *APIHandler) HandlePauseAgentRun(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.agentService.PauseRun(runID); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -261,7 +280,7 @@ func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := h.agentService.ResumeRun(runID); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -618,7 +637,7 @@ func (h *APIHandler) HandleGetScenario(w http.ResponseWriter, r *http.Request) {
 	}
 	document, err := h.agentService.ReadScenario(scenarioPath)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, document)
@@ -644,7 +663,7 @@ func (h *APIHandler) HandleSaveScenario(w http.ResponseWriter, r *http.Request) 
 	}
 	parsed, err := h.agentService.SaveScenario(scenarioPath, request.Content)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, map[string]interface{}{

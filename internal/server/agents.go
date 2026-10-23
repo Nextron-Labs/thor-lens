@@ -65,6 +65,52 @@ const (
 	orphanedWorkerMessage       = "Stopped after worker was no longer available"
 )
 
+// Kinds of AgentService errors. The API answers each with its own status (see
+// agentErrorStatus); an error without a kind is a server-side failure.
+var (
+	errAgentInvalidRequest = errors.New("invalid agent request")      // 400
+	errAgentNotFound       = errors.New("agent resource not found")   // 404
+	errAgentConflict       = errors.New("agent run state conflict")   // 409
+	errAgentUnavailable    = errors.New("agent runs are unavailable") // 503
+)
+
+// agentError gives err one of the kinds above. Its message stays err's.
+type agentError struct {
+	kind error
+	err  error
+}
+
+func (e *agentError) Error() string        { return e.err.Error() }
+func (e *agentError) Unwrap() error        { return e.err }
+func (e *agentError) Is(target error) bool { return target == e.kind }
+
+// agentErrorf formats an error of the given kind; a nil kind leaves it without one.
+func agentErrorf(kind error, format string, args ...interface{}) error {
+	err := fmt.Errorf(format, args...)
+	if kind == nil {
+		return err
+	}
+	return &agentError{kind: kind, err: err}
+}
+
+// agentErrorKind returns the kind of err, or nil when it has none.
+func agentErrorKind(err error) error {
+	var typed *agentError
+	if errors.As(err, &typed) {
+		return typed.kind
+	}
+	return nil
+}
+
+// fileErrorKind classifies an error from reading or writing a scenario file:
+// a missing file is not found, anything else is a server-side failure.
+func fileErrorKind(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return errAgentNotFound
+	}
+	return nil
+}
+
 // NewAgentService creates a new agent service
 func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 	statusStore, err := status.NewStatusStore(caseDir)
@@ -130,13 +176,21 @@ func (s *AgentService) Close() error {
 
 // StartRun starts a new agent execution (single scenario)
 func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
+	// Workers reach the case only through MCP; a server started with MCP
+	// disabled has no URL to give them.
+	s.mu.RLock()
+	mcpServerURL := s.mcpServerURL
+	s.mu.RUnlock()
+	if mcpServerURL == "" {
+		return "", agentErrorf(errAgentUnavailable, "agent runs need MCP, which is disabled on this server (--mcp-port 0)")
+	}
 	if agentConfig == nil {
-		return "", fmt.Errorf("agent configuration is required")
+		return "", agentErrorf(errAgentInvalidRequest, "agent configuration is required")
 	}
 	normalizedConfig := *agentConfig
 	config.ApplyDefaults(&normalizedConfig)
 	if err := config.Validate(&normalizedConfig); err != nil {
-		return "", fmt.Errorf("invalid agent configuration: %w", err)
+		return "", agentErrorf(errAgentInvalidRequest, "invalid agent configuration: %w", err)
 	}
 	agentConfig = &normalizedConfig
 
@@ -146,18 +200,24 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	}
 	scenarioPath = resolvedPath
 
-	// Load scenario
+	// Load scenario. A file that cannot be read is the server's problem;
+	// content that does not parse is the scenario's.
 	sc, err := scenario.LoadScenario(scenarioPath)
 	if err != nil {
-		return "", fmt.Errorf("failed to load scenario: %w", err)
+		kind := errAgentInvalidRequest
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			kind = fileErrorKind(err)
+		}
+		return "", agentErrorf(kind, "failed to load scenario: %w", err)
 	}
 
 	// Validate scenario
 	if err := sc.Validate(); err != nil {
-		return "", fmt.Errorf("scenario validation failed: %w", err)
+		return "", agentErrorf(errAgentInvalidRequest, "scenario validation failed: %w", err)
 	}
 	if sc.Mission == "" {
-		return "", fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
+		return "", agentErrorf(errAgentInvalidRequest, "step-based scenarios are not implemented; use a mission-based scenario")
 	}
 
 	// Generate run ID
@@ -165,7 +225,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 
 	// Create and start worker
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
-	worker.SetMCPServerURL(s.mcpServerURL)
+	worker.SetMCPServerURL(mcpServerURL)
 	worker.SetAssessmentStore(s.annotations)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	worker.SetRunCancel(cancelRun)
@@ -175,7 +235,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	if s.closing {
 		s.mu.Unlock()
 		cancelRun()
-		return "", fmt.Errorf("agent service is closing")
+		return "", agentErrorf(errAgentUnavailable, "agent service is closing")
 	}
 	if err := s.statusStore.CreateRunWithLimits(runID, sc.ID, sc.Name, scenarioPath, dryRun, worker.limits); err != nil {
 		s.mu.Unlock()
@@ -208,7 +268,7 @@ func (s *AgentService) runWorker(ctx context.Context, cancelRun context.CancelFu
 
 func (s *AgentService) resolveScenarioPath(scenarioPath string) (string, error) {
 	if strings.TrimSpace(scenarioPath) == "" {
-		return "", fmt.Errorf("scenario path is required")
+		return "", agentErrorf(errAgentInvalidRequest, "scenario path is required")
 	}
 	root, err := filepath.Abs(s.scenarioDir)
 	if err != nil {
@@ -228,15 +288,15 @@ func (s *AgentService) resolveScenarioPath(scenarioPath string) (string, error) 
 	}
 	candidate, err = filepath.EvalSymlinks(candidate)
 	if err != nil {
-		return "", fmt.Errorf("resolve scenario path: %w", err)
+		return "", agentErrorf(fileErrorKind(err), "resolve scenario path: %w", err)
 	}
 	relative, err := filepath.Rel(root, candidate)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("scenario path must be inside %s", root)
+		return "", agentErrorf(errAgentInvalidRequest, "scenario path must be inside %s", root)
 	}
 	extension := strings.ToLower(filepath.Ext(candidate))
 	if extension != ".yaml" && extension != ".yml" {
-		return "", fmt.Errorf("scenario file must have a .yaml or .yml extension")
+		return "", agentErrorf(errAgentInvalidRequest, "scenario file must have a .yaml or .yml extension")
 	}
 	return candidate, nil
 }
@@ -281,14 +341,17 @@ func (s *AgentService) PauseRun(runID string) error {
 	s.mu.RUnlock()
 
 	if !exists {
-		return fmt.Errorf("run not found: %s", runID)
+		return agentErrorf(errAgentNotFound, "run not found: %s", runID)
 	}
 
 	if eng := worker.getEngine(); eng != nil {
-		return eng.Pause()
+		if err := eng.Pause(); err != nil {
+			return &agentError{kind: errAgentConflict, err: err}
+		}
+		return nil
 	}
 
-	return fmt.Errorf("engine not available for run: %s", runID)
+	return agentErrorf(errAgentConflict, "engine not available for run: %s", runID)
 }
 
 // ResumeRun resumes a paused agent
@@ -298,14 +361,17 @@ func (s *AgentService) ResumeRun(runID string) error {
 	s.mu.RUnlock()
 
 	if !exists {
-		return fmt.Errorf("run not found: %s", runID)
+		return agentErrorf(errAgentNotFound, "run not found: %s", runID)
 	}
 
 	if eng := worker.getEngine(); eng != nil {
-		return eng.Resume()
+		if err := eng.Resume(); err != nil {
+			return &agentError{kind: errAgentConflict, err: err}
+		}
+		return nil
 	}
 
-	return fmt.Errorf("engine not available for run: %s", runID)
+	return agentErrorf(errAgentConflict, "engine not available for run: %s", runID)
 }
 
 // GetThinkingLog returns the thinking log for a run
@@ -416,24 +482,49 @@ type BatchRunFailure struct {
 // set only when no run started.
 func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []string, agentConfig *config.Config, dryRun bool, maxActions int) ([]string, []BatchRunFailure, error) {
 	var runIDs []string
-	var errors []error
+	var startErrors []error
 	failed := []BatchRunFailure{}
 
 	for _, scenarioPath := range scenarioPaths {
 		runID, err := s.StartRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
 		if err != nil {
-			errors = append(errors, fmt.Errorf("%s: %w", scenarioPath, err))
+			startErrors = append(startErrors, fmt.Errorf("%s: %w", scenarioPath, err))
 			failed = append(failed, BatchRunFailure{ScenarioPath: scenarioPath, Error: err.Error()})
 			continue
 		}
 		runIDs = append(runIDs, runID)
 	}
 
-	if len(errors) > 0 && len(runIDs) == 0 {
-		return nil, failed, fmt.Errorf("failed to start any runs: %v", errors)
+	if len(startErrors) > 0 && len(runIDs) == 0 {
+		return nil, failed, agentErrorf(batchErrorKind(startErrors), "failed to start any runs: %v", startErrors)
 	}
 
 	return runIDs, failed, nil
+}
+
+// batchErrorKind returns the kind of a batch in which no run started: the kind
+// every start error shares, an invalid request when they differ but all are
+// the request's own (400, 404, 409), and otherwise none (a server error).
+func batchErrorKind(startErrors []error) error {
+	shared := agentErrorKind(startErrors[0])
+	allRequestErrors := true
+	for _, err := range startErrors {
+		kind := agentErrorKind(err)
+		if kind != shared {
+			shared = nil
+		}
+		if kind != errAgentInvalidRequest && kind != errAgentNotFound && kind != errAgentConflict {
+			allRequestErrors = false
+		}
+	}
+	switch {
+	case shared != nil:
+		return shared
+	case allRequestErrors:
+		return errAgentInvalidRequest
+	default:
+		return nil
+	}
 }
 
 // StopRun cancels a running agent execution
@@ -450,7 +541,7 @@ func (s *AgentService) StopRun(runID string) error {
 		if cancelled {
 			return nil
 		}
-		return fmt.Errorf("run not found or no longer active: %s", runID)
+		return agentErrorf(errAgentNotFound, "run not found or no longer active: %s", runID)
 	}
 
 	worker.Stop()
@@ -622,7 +713,7 @@ func (s *AgentService) ReadScenario(scenarioPath string) (*ScenarioDocument, err
 	}
 	content, err := os.ReadFile(resolvedPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read scenario: %w", err)
+		return nil, agentErrorf(fileErrorKind(err), "failed to read scenario: %w", err)
 	}
 	return &ScenarioDocument{Path: clientPath, Content: string(content)}, nil
 }
@@ -635,15 +726,15 @@ func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Sce
 	}
 	parsed, err := scenario.ParseScenario([]byte(content))
 	if err != nil {
-		return nil, err
+		return nil, &agentError{kind: errAgentInvalidRequest, err: err}
 	}
 	if err := parsed.Validate(); err != nil {
-		return nil, fmt.Errorf("scenario validation failed: %w", err)
+		return nil, agentErrorf(errAgentInvalidRequest, "scenario validation failed: %w", err)
 	}
 
 	info, err := os.Stat(resolvedPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to inspect scenario: %w", err)
+		return nil, agentErrorf(fileErrorKind(err), "failed to inspect scenario: %w", err)
 	}
 	tempFile, err := os.CreateTemp(filepath.Dir(resolvedPath), ".scenario-*.tmp")
 	if err != nil {

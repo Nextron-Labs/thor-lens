@@ -99,7 +99,8 @@ A positive `--mcp-port <port>` that differs from the web port moves all MCP
 routes to a real, separate loopback-only HTTP listener on that port. The routes
 are no longer served by the web port in this mode. Supplying the web port keeps
 the shared listener; `--mcp-port 0` disables MCP while leaving the web
-application running.
+application running. Built-in agent runs work through MCP, so that server
+refuses to start them (HTTP 503).
 
 ### Remote access through SSH
 
