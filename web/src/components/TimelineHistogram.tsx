@@ -249,6 +249,13 @@ function formatUtcFilterDateTime(d: Date): string {
   return d.toISOString().slice(0, 19);
 }
 
+// Range ends are inclusive and the server compares them at nanosecond
+// precision. THOR timestamps carry fractional seconds, so a range that ends in
+// a given second must reach that second's last nanosecond.
+function formatUtcInclusiveRangeEnd(lastSecond: Date): string {
+  return `${formatUtcFilterDateTime(lastSecond)}.999999999`;
+}
+
 function normalizeTimelineDateTime(value: string): string {
   const trimmed = value.trim().replace(' ', 'T');
   return trimmed.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').slice(0, 19);
@@ -652,7 +659,7 @@ export function TimelineHistogram({
     const start = new Date(end);
     start.setUTCDate(start.getUTCDate() - (days - 1));
     start.setUTCHours(0, 0, 0, 0);
-    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcFilterDateTime(end));
+    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcInclusiveRangeEnd(end));
   };
 
   const setLast3Months = () => {
@@ -667,7 +674,7 @@ export function TimelineHistogram({
     const start = new Date(end);
     start.setUTCMonth(start.getUTCMonth() - 3);
     start.setUTCHours(0, 0, 0, 0);
-    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcFilterDateTime(end));
+    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcInclusiveRangeEnd(end));
   };
 
   // Calculate bar width based on bucket count and container width
@@ -690,7 +697,7 @@ export function TimelineHistogram({
 
   // Get bucket end time based on bucket size
   const getBucketEndTime = useCallback((bucketTime: string): string => {
-    return formatUtcFilterDateTime(getBucketRangeEnd(bucketTime, bucketSize));
+    return formatUtcInclusiveRangeEnd(getBucketRangeEnd(bucketTime, bucketSize));
   }, [bucketSize]);
 
   // Calculate bucket index from mouse X position, accounting for centered bars
@@ -738,11 +745,24 @@ export function TimelineHistogram({
       return null;
     }
 
-    const fromTime = normalizeTimelineDateTime(startBucket.bucket);
-    const toTime = getBucketEndTime(endBucket.bucket);
+    // The first and last bars can reach past the active range while counting
+    // only the events inside it, so keep the selection to that range: a
+    // selection never widens the view. The range bound wins a tie at second
+    // precision because bucket starts are whole seconds and bucket ends reach
+    // the last nanosecond of their second.
+    const bucketFrom = normalizeTimelineDateTime(startBucket.bucket);
+    const bucketTo = getBucketEndTime(endBucket.bucket);
+    const fromTime = from
+      && parseUtcTimelineDateTime(from).getTime() >= parseUtcTimelineDateTime(bucketFrom).getTime()
+      ? from
+      : bucketFrom;
+    const toTime = to
+      && parseUtcTimelineDateTime(to).getTime() <= parseUtcTimelineDateTime(bucketTo).getTime()
+      ? to
+      : bucketTo;
 
     return { from: fromTime, to: toTime };
-  }, [currentBuckets, getBucketEndTime]);
+  }, [currentBuckets, from, getBucketEndTime, to]);
 
   const handleBucketKeyDown = useCallback((
     event: React.KeyboardEvent<HTMLDivElement>,
@@ -834,11 +854,12 @@ export function TimelineHistogram({
 
   const selectionRange = getSelectionRange();
 
-  // Format duration for display
+  // Format duration for display. The end is inclusive through its last second,
+  // so the span runs to the start of the next one: one day bar reads "1 day".
   const formatDuration = useCallback((fromStr: string, toStr: string): string => {
     const fromDate = parseUtcTimelineDateTime(fromStr);
     const toDate = parseUtcTimelineDateTime(toStr);
-    const diffMs = toDate.getTime() - fromDate.getTime();
+    const diffMs = toDate.getTime() + 1000 - fromDate.getTime();
     
     const minutes = Math.floor(diffMs / 60000);
     const hours = Math.floor(minutes / 60);
