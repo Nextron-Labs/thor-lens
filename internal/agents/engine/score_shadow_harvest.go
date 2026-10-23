@@ -46,15 +46,8 @@ func (e *Engine) harvestScoreShadowCandidates(
 		return nil, 0, nil
 	}
 	harvest := policy.CandidateHarvest
-	pageSize := harvest.PageSize
-	if pageSize <= 0 {
-		pageSize = defaultScoreShadowHarvestPageSize
-	}
+	pageSize, maxPages := discoveryPaging(harvest.PageSize, harvest.MaxPagesPerQuery)
 	pageSize = min(pageSize, maxFollowUpResults)
-	maxPages := harvest.MaxPagesPerQuery
-	if maxPages <= 0 {
-		maxPages = defaultScoreShadowHarvestMaxPages
-	}
 
 	// Repeated pivots are intentionally shared across families. Cache their
 	// complete bounded page set so deterministic coverage does not multiply MCP
@@ -176,48 +169,45 @@ func (e *Engine) harvestScoreShadowCandidates(
 	}
 	e.logSearchPageCap("score-shadow candidate harvest", stats.cappedQueries, pageSize, maxPages, "")
 
-	// Interleave families and de-duplicate event IDs globally. Skipped global
-	// duplicates automatically refill from the affected family's ordered pool.
-	selected := make([]scoreShadowHarvestCandidate, 0)
-	positions := make([]int, len(familyPools))
-	selectedByFamily := make([]int, len(familyPools))
+	selected := interleaveScoreShadowFamilies(familyPools, harvest.Families, scoreShadowChildCap(policy))
+	return selected, stats.calls, stats.err("score-shadow candidate harvest", len(selected))
+}
+
+// interleaveScoreShadowFamilies admits each family's ordered candidates under
+// its quota. A source object is admitted once across all families, and a
+// candidate whose seeds are all at seedCap is skipped; a skipped candidate is
+// refilled from the same family's pool.
+func interleaveScoreShadowFamilies(
+	pools [][]scoreShadowHarvestCandidate,
+	families []scenario.ScoreShadowCandidateFamily,
+	seedCap int,
+) []scoreShadowHarvestCandidate {
+	quotas := make([]int, len(pools))
+	for index := range pools {
+		quotas[index] = families[index].Quota
+	}
+	positions := make([]int, len(pools))
 	seenGroups := make(map[string]struct{})
 	assignedBySeed := make(map[string]int)
-	seedCap := policy.MaxChildrenPerSeed
-	if seedCap <= 0 {
-		seedCap = defaultScoreShadowChildren
-	}
-	for {
-		progress := false
-		for familyIndex, pool := range familyPools {
-			quota := harvest.Families[familyIndex].Quota
-			if selectedByFamily[familyIndex] >= quota {
+	return interleaveFamilies(quotas, func(family int) (scoreShadowHarvestCandidate, bool) {
+		pool := pools[family]
+		for positions[family] < len(pool) {
+			candidate := pool[positions[family]]
+			positions[family]++
+			group := scopedEventGroupKey(candidate.Event)
+			if _, duplicate := seenGroups[group]; duplicate {
 				continue
 			}
-			for positions[familyIndex] < len(pool) {
-				candidate := pool[positions[familyIndex]]
-				positions[familyIndex]++
-				group := scopedEventGroupKey(candidate.Event)
-				if _, duplicate := seenGroups[group]; duplicate {
-					continue
-				}
-				candidate, available := selectAvailableScoreShadowSeed(candidate, assignedBySeed, seedCap)
-				if !available {
-					continue
-				}
-				seenGroups[group] = struct{}{}
-				assignedBySeed[candidate.Seed.EventID]++
-				selected = append(selected, candidate)
-				selectedByFamily[familyIndex]++
-				progress = true
-				break
+			candidate, available := selectAvailableScoreShadowSeed(candidate, assignedBySeed, seedCap)
+			if !available {
+				continue
 			}
+			seenGroups[group] = struct{}{}
+			assignedBySeed[candidate.Seed.EventID]++
+			return candidate, true
 		}
-		if !progress {
-			break
-		}
-	}
-	return selected, stats.calls, stats.err("score-shadow candidate harvest", len(selected))
+		return scoreShadowHarvestCandidate{}, false
+	})
 }
 
 func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclient.Event) ([]mcpclient.Event, int) {

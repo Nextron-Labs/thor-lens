@@ -3162,16 +3162,21 @@ func (e *Engine) addTodo(todo TodoItem) bool {
 	return added
 }
 
+// scoreShadowChildCap is the number of children one seed may receive.
+func scoreShadowChildCap(policy *scenario.ScoreShadowConfig) int {
+	if policy.MaxChildrenPerSeed > 0 {
+		return policy.MaxChildrenPerSeed
+	}
+	return defaultScoreShadowChildren
+}
+
 func (e *Engine) reserveScoreShadowChild(todo TodoItem) (reserved, allowed bool) {
 	policy := e.scoreShadowPolicy()
 	if policy == nil || todo.EventID == "" || todo.SeedEventID == "" || todo.EventID == todo.SeedEventID ||
 		(todo.Type != "investigate" && todo.Type != "event") {
 		return false, true
 	}
-	cap := policy.MaxChildrenPerSeed
-	if cap <= 0 {
-		cap = defaultScoreShadowChildren
-	}
+	cap := scoreShadowChildCap(policy)
 	if e.shadowChildren == nil {
 		e.shadowChildren = make(map[string]map[string]struct{})
 	}

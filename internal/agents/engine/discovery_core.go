@@ -18,11 +18,21 @@ import (
 // queuing stay with each feature.
 
 const (
-	defaultScoreShadowHarvestPageSize     = 100
-	defaultScoreShadowHarvestMaxPages     = 5
-	defaultDeterministicDiscoveryPageSize = 100
-	defaultDeterministicDiscoveryMaxPages = 5
+	defaultDiscoveryPageSize = 100
+	defaultDiscoveryMaxPages = 5
 )
+
+// discoveryPaging applies the engine defaults to a policy's page_size and
+// max_pages_per_query.
+func discoveryPaging(pageSize, maxPages int) (int, int) {
+	if pageSize <= 0 {
+		pageSize = defaultDiscoveryPageSize
+	}
+	if maxPages <= 0 {
+		maxPages = defaultDiscoveryMaxPages
+	}
+	return pageSize, maxPages
+}
 
 type scoreShadowSearchHit struct {
 	event      mcpclient.Event
@@ -249,6 +259,33 @@ func evidenceArtifactKey(event mcpclient.Event) string {
 
 func evidenceKeyPart(value string) string {
 	return fmt.Sprintf("%d:%s", len(value), value)
+}
+
+// interleaveFamilies takes one candidate per family per round, in family
+// order, until each family has filled its quota or next has nothing left for
+// it, so a noisy family cannot use up the run before another one is seen.
+// next(family) returns that family's next admissible candidate.
+func interleaveFamilies[T any](quotas []int, next func(family int) (T, bool)) []T {
+	selected := make([]T, 0)
+	taken := make([]int, len(quotas))
+	for {
+		progress := false
+		for family, quota := range quotas {
+			if taken[family] >= quota {
+				continue
+			}
+			candidate, ok := next(family)
+			if !ok {
+				continue
+			}
+			selected = append(selected, candidate)
+			taken[family]++
+			progress = true
+		}
+		if !progress {
+			return selected
+		}
+	}
 }
 
 // discoveryStats counts one pass of score-shadow candidate harvest or

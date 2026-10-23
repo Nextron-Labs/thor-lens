@@ -39,14 +39,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 		return fmt.Errorf("deterministic discovery todo has no scenario policy")
 	}
 
-	pageSize := policy.PageSize
-	if pageSize <= 0 {
-		pageSize = defaultDeterministicDiscoveryPageSize
-	}
-	maxPages := policy.MaxPagesPerQuery
-	if maxPages <= 0 {
-		maxPages = defaultDeterministicDiscoveryMaxPages
-	}
+	pageSize, maxPages := discoveryPaging(policy.PageSize, policy.MaxPagesPerQuery)
 
 	e.thinkingLog.AddWithContext(
 		PhaseQuerying,
@@ -226,46 +219,32 @@ func interleaveDeterministicDiscoveryCandidates(
 	families []scenario.DeterministicDiscoveryFamily,
 	pools [][][]deterministicDiscoveryCandidate,
 ) []deterministicDiscoveryCandidate {
-	selected := make([]deterministicDiscoveryCandidate, 0)
-	selectedByFamily := make([]int, len(families))
+	quotas := make([]int, len(families))
 	positions := make([][]int, len(families))
 	nextQuery := make([]int, len(families))
 	representedHosts := make([]map[string]struct{}, len(families))
-	for familyIndex := range families {
+	for familyIndex, family := range families {
 		representedHosts[familyIndex] = make(map[string]struct{})
 		if familyIndex < len(pools) {
+			quotas[familyIndex] = family.Quota
 			positions[familyIndex] = make([]int, len(pools[familyIndex]))
 		}
 	}
 	seenEvents := make(map[string]struct{})
-
-	for {
-		progress := false
-		for familyIndex, family := range families {
-			if selectedByFamily[familyIndex] >= family.Quota || familyIndex >= len(pools) {
-				continue
-			}
-			candidate, ok := nextDeterministicDiscoveryCandidate(
-				pools[familyIndex],
-				positions[familyIndex],
-				&nextQuery[familyIndex],
-				seenEvents,
-				representedHosts[familyIndex],
-			)
-			if !ok {
-				continue
-			}
+	return interleaveFamilies(quotas, func(familyIndex int) (deterministicDiscoveryCandidate, bool) {
+		candidate, ok := nextDeterministicDiscoveryCandidate(
+			pools[familyIndex],
+			positions[familyIndex],
+			&nextQuery[familyIndex],
+			seenEvents,
+			representedHosts[familyIndex],
+		)
+		if ok {
 			seenEvents[scopedEvidenceKey(candidate.event)] = struct{}{}
 			representedHosts[familyIndex][deterministicDiscoveryHostKey(candidate.event)] = struct{}{}
-			selected = append(selected, candidate)
-			selectedByFamily[familyIndex]++
-			progress = true
 		}
-		if !progress {
-			break
-		}
-	}
-	return selected
+		return candidate, ok
+	})
 }
 
 func nextDeterministicDiscoveryCandidate(
