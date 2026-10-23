@@ -13,10 +13,8 @@ import (
 )
 
 const (
-	defaultScoreShadowHarvestPageSize = 100
-	defaultScoreShadowHarvestMaxPages = 5
-	defaultMaxDerivedSeedQueries      = 8
-	maxScoreShadowHydrationProbes     = 250
+	defaultMaxDerivedSeedQueries  = 8
+	maxScoreShadowHydrationProbes = 250
 )
 
 // scoreShadowHarvestCandidate is a deterministic lineage proof produced before
@@ -37,19 +35,6 @@ type scoreShadowHarvestCandidate struct {
 	assignmentScore  int
 	timeDistance     time.Duration
 	seedAlternatives []scoreShadowHarvestCandidate
-}
-
-type scoreShadowSearchHit struct {
-	event      mcpclient.Event
-	pageIndex  int
-	searchRank int
-}
-
-type scoreShadowSearchPage struct {
-	hits      []scoreShadowSearchHit
-	calls     int
-	truncated bool
-	err       error
 }
 
 func (e *Engine) harvestScoreShadowCandidates(
@@ -235,22 +220,6 @@ func (e *Engine) harvestScoreShadowCandidates(
 	return selected, stats.calls, stats.err("score-shadow candidate harvest", len(selected))
 }
 
-func (e *Engine) hydrateScoreShadowEvent(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
-	if strings.TrimSpace(event.RawObject) != "" {
-		e.cacheEvent(event)
-		return event, 0, nil
-	}
-	detailed, err := e.mcpClient.GetEvent(ctx, event.EventID)
-	if err != nil {
-		return event, 1, err
-	}
-	if detailed == nil {
-		return event, 1, fmt.Errorf("event %s was not found during score-shadow hydration", event.EventID)
-	}
-	e.cacheEvent(*detailed)
-	return *detailed, 1, nil
-}
-
 func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclient.Event) ([]mcpclient.Event, int) {
 	hydrated := make([]mcpclient.Event, 0, len(events))
 	calls := 0
@@ -268,52 +237,6 @@ func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclien
 		hydrated = append(hydrated, detailed)
 	}
 	return hydrated, calls
-}
-
-func (e *Engine) searchScoreShadowCandidatePages(
-	ctx context.Context,
-	query string,
-	childMaxScore, pageSize, maxPages int,
-) (scoreShadowSearchPage, error) {
-	result := scoreShadowSearchPage{hits: make([]scoreShadowSearchHit, 0, pageSize)}
-	seen := make(map[string]struct{})
-	for pageIndex := 0; pageIndex < maxPages; pageIndex++ {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		maxScore := childMaxScore
-		params := mcpclient.SearchParams{
-			Query:          strings.TrimSpace(query),
-			MaxScore:       &maxScore,
-			IncludeUntimed: true,
-			Limit:          pageSize,
-			Offset:         pageIndex * pageSize,
-		}
-		events, err := e.mcpClient.SearchEvents(ctx, params)
-		result.calls++
-		if err != nil {
-			return result, err
-		}
-		for withinPage, event := range events {
-			if event.EventID == "" {
-				continue
-			}
-			if _, duplicate := seen[event.EventID]; duplicate {
-				continue
-			}
-			seen[event.EventID] = struct{}{}
-			result.hits = append(result.hits, scoreShadowSearchHit{
-				event: event, pageIndex: pageIndex, searchRank: pageIndex*pageSize + withinPage,
-			})
-			e.cacheEvent(event)
-		}
-		if len(events) < pageSize {
-			return result, nil
-		}
-	}
-	// Every allowed page was full, so more matches may remain.
-	result.truncated = true
-	return result, nil
 }
 
 func selectScoreShadowFamilyCandidates(
