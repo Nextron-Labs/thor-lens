@@ -181,6 +181,30 @@ func TestProcessAuditTrailLineUsesMatchesForRegistryValueEntity(t *testing.T) {
 	}
 }
 
+func TestAuditTrailAndStandardLogShareEntityForKindWithoutHandler(t *testing.T) {
+	auditLine := `{"id":"mutex:1","object":{"type":"mutex","mutex":"\\BaseNamedObjects\\SM0:2684:120:WilError_03"},"timestamps":{},"reasons":null,"references":null}`
+	standardLine := `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-24T10:00:00Z","hostname":"HOST1","level":"Info","module":"Mutex","scan_id":"scan-1"},"message":"mutex found","score":0,"subject":{"type":"mutex","mutex":"\\BaseNamedObjects\\SM0:2684:120:WilError_03"},"reasons":null}`
+	want := `\BaseNamedObjects\SM0:2684:120:WilError_03`
+
+	auditEvents, err := processLine("case-a", auditLine, types.NewRegistry())
+	if err != nil {
+		t.Fatalf("processLine() error = %v", err)
+	}
+	standardEvents, err := processThorLogLine("case-a", standardLine)
+	if err != nil {
+		t.Fatalf("processThorLogLine() error = %v", err)
+	}
+	if len(auditEvents) != 1 || len(standardEvents) != 1 {
+		t.Fatalf("events = %d audit, %d standard, want 1 each", len(auditEvents), len(standardEvents))
+	}
+	if got := auditEvents[0].Entity; got != want {
+		t.Fatalf("audit-trail Entity = %q, want %q", got, want)
+	}
+	if got := standardEvents[0].Entity; got != want {
+		t.Fatalf("standard-log Entity = %q, want %q", got, want)
+	}
+}
+
 func TestProcessAuditTrailLineFallsBackToObjectTimestamps(t *testing.T) {
 	line := `{"id":"process-start:rare","object":{"type":"process start","process":"C:\\Windows\\System32\\rare.exe","start_times":["2026-01-08T14:05:07.1234567Z","2026-01-08T14:06:07Z"]},"timestamps":{},"reasons":[{"signature":{"score":50}}],"references":null}`
 
