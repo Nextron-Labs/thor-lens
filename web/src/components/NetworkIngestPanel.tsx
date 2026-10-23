@@ -59,10 +59,23 @@ import type {
 } from '../api/types';
 import { getHostnameColor } from '../theme';
 import {
+  formatAbsoluteTime,
+  formatBytes,
+  formatCount,
+  formatRelativeTime,
+} from '../utils/format';
+import {
   deriveHostCoverage,
   normalizeHostname,
   scanProvidesHostCoverage,
 } from '../utils/hostCoverage';
+import {
+  scanIsComplete,
+  scanIsConnected,
+  scanRowKey,
+  scanStatus,
+  stableScanOrder,
+} from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 
 const ACTIVE_POLL_INTERVAL_MS = 2_000;
@@ -73,15 +86,10 @@ const EMPTY_SCAN_LIST_HEIGHT = 220;
 const MAX_SCAN_LIST_HEIGHT = 496;
 const SCAN_TABLE_HEADER_HEIGHT = 56;
 const ESTIMATED_SCAN_ROW_HEIGHT = 88;
-const NUMBER_FORMAT = new Intl.NumberFormat();
 // Constructing an Intl formatter costs far more than formatting with one, and
 // the scans table formats several timestamps per row on every render.
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
-const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'medium',
-});
 
 type SenderPlatform = 'linux' | 'windows' | 'macos';
 type CopyTarget = 'address' | SenderPlatform;
@@ -391,38 +399,6 @@ function finiteCount(...values: Array<number | undefined>): number | undefined {
   return values.find((value) => value !== undefined && Number.isFinite(value));
 }
 
-function formatCount(value: number | undefined): string {
-  return value === undefined ? '—' : NUMBER_FORMAT.format(value);
-}
-
-function formatBytes(value: number | undefined): string {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return value === 0 ? '0 B' : '—';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  const scaled = value / (1024 ** exponent);
-  return `${scaled >= 10 || exponent === 0 ? scaled.toFixed(0) : scaled.toFixed(1)} ${units[exponent]}`;
-}
-
-function formatAbsoluteTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return DATE_TIME_FORMAT.format(date);
-}
-
-function formatRelativeTime(value: string): string {
-  const timestamp = new Date(value).getTime();
-  if (!Number.isFinite(timestamp)) return value;
-  const elapsedSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
-  if (elapsedSeconds < 5) return 'just now';
-  if (elapsedSeconds < 60) return `${elapsedSeconds} seconds ago`;
-  const elapsedMinutes = Math.floor(elapsedSeconds / 60);
-  if (elapsedMinutes < 60) return `${elapsedMinutes} ${elapsedMinutes === 1 ? 'minute' : 'minutes'} ago`;
-  const elapsedHours = Math.floor(elapsedMinutes / 60);
-  if (elapsedHours < 24) return `${elapsedHours} ${elapsedHours === 1 ? 'hour' : 'hours'} ago`;
-  const elapsedDays = Math.floor(elapsedHours / 24);
-  return `${elapsedDays} ${elapsedDays === 1 ? 'day' : 'days'} ago`;
-}
-
 function sessionHostnames(snapshot: NetworkIngestSnapshot): string[] {
   const values = [
     ...(snapshot.hostnames ?? []),
@@ -498,23 +474,6 @@ function Metric({
   );
 }
 
-function scanIsConnected(scan: IngestScanSummary): boolean {
-  return scan.connected === true || (scan.active_connections ?? 0) > 0;
-}
-
-function scanIsComplete(scan: IngestScanSummary): boolean {
-  const state = scan.scan_state ?? scan.state;
-  return state === 'complete'
-    || scan.finish_observed === true
-    || scan.completion_evidence === 'reported_complete'
-    || scan.source_status === 'reported_complete';
-}
-
-function scanIdentity(scan: IngestScanSummary, index = 0): string {
-  return scan.scan_ref
-    || `${normalizeHostname(scan.hostname) || 'unknown'}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
-}
-
 function scanStartedAt(scan: IngestScanSummary): number | undefined {
   const value = Date.parse(scan.startup_observed_at || scan.first_received_at || '');
   return Number.isFinite(value) ? value : undefined;
@@ -533,7 +492,7 @@ function buildHostScanReviews(
   scans.forEach((scan, index) => {
     const hostname = scan.hostname?.trim() || 'Unknown host';
     const normalized = normalizeHostname(scan.hostname);
-    const key = normalized || `unknown:${scanIdentity(scan, index)}`;
+    const key = normalized || `unknown:${scanRowKey(scan, index)}`;
     const group = groups.get(key) ?? { hostname, scans: [] };
     group.scans.push(scan);
     groups.set(key, group);
@@ -569,37 +528,11 @@ function scanRemovalBlockReason(scan: IngestScanSummary): string | undefined {
   return undefined;
 }
 
-function scanStatus(scan: IngestScanSummary): {
-  color: string;
-  label: string;
-} {
-  if (scanIsConnected(scan)) return { color: 'blue', label: 'Receiving' };
-  if (scanIsComplete(scan)) return { color: 'green', label: 'Complete' };
-  if (scan.last_error_message) return { color: 'red', label: 'Error' };
-  const state = scan.scan_state ?? scan.state;
-  if (state === 'partial') return { color: 'orange', label: 'Incomplete' };
-  if (state === 'receiving') return { color: 'orange', label: 'Completion not observed' };
-  return { color: 'gray', label: 'Completion not observed' };
-}
-
 function scanStartBasis(scan: IngestScanSummary): string {
   if (!scan.startup_observed_at) return 'First record received';
   const basis = scan.startup_time_basis ?? scan.start_time_basis;
   if (basis === 'thor_startup_record_meta_time') return 'THOR startup record';
   return basis ? `THOR startup · ${basis.replace(/_/g, ' ')}` : 'THOR startup observed';
-}
-
-function stableScanOrder(left: IngestScanSummary, right: IngestScanSummary): number {
-  const leftTime = Date.parse(left.first_received_at || left.startup_observed_at || '');
-  const rightTime = Date.parse(right.first_received_at || right.startup_observed_at || '');
-  const normalizedLeftTime = Number.isFinite(leftTime) ? leftTime : Number.MAX_SAFE_INTEGER;
-  const normalizedRightTime = Number.isFinite(rightTime) ? rightTime : Number.MAX_SAFE_INTEGER;
-  if (normalizedLeftTime !== normalizedRightTime) return normalizedLeftTime - normalizedRightTime;
-  const leftIdentity = left.scan_ref
-    || `${left.hostname || ''}\u0000${left.scan_id || ''}`;
-  const rightIdentity = right.scan_ref
-    || `${right.hostname || ''}\u0000${right.scan_id || ''}`;
-  return leftIdentity.localeCompare(rightIdentity);
 }
 
 function ScanTime({ value }: { value?: string }) {
@@ -754,19 +687,14 @@ const ScanRowsTable = memo(function ScanRowsTable({
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
-        {scans.map((scan, index) => {
-          const hostname = scan.hostname?.trim() || 'Unknown host';
-          const rowKey = scan.scan_ref
-            || `${hostname}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
-          return (
-            <ScanRow
-              key={rowKey}
-              scan={scan}
-              removalDisabledReason={removalDisabledReason}
-              onRequestRemoval={onRequestRemoval}
-            />
-          );
-        })}
+        {scans.map((scan, index) => (
+          <ScanRow
+            key={scanRowKey(scan, index)}
+            scan={scan}
+            removalDisabledReason={removalDisabledReason}
+            onRequestRemoval={onRequestRemoval}
+          />
+        ))}
       </Table.Tbody>
     </Table>
   );
@@ -941,7 +869,7 @@ function SealScanReview({
                       : scanRef
                         ? undefined
                         : 'This attempt has no stable scan reference and cannot be removed.';
-                const attemptKey = scanIdentity(attempt, index);
+                const attemptKey = scanRowKey(attempt, index);
                 return (
                   <Paper key={attemptKey} p="xs" bg="dark.7" withBorder>
                     <Group align="flex-start" gap="sm" wrap="nowrap">

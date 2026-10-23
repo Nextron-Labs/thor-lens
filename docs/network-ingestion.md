@@ -318,8 +318,8 @@ attempt is incomplete, because the same host may also have a successful retry.
 
 1. Open **Operations** from the case header.
 2. Review the **Network receiver** status and counters.
-3. In **Receiver scans**, find **Completion not observed** or a reported error
-   state.
+3. In **Scans in this case**, find **Completion not observed** or a reported
+   error state.
 4. Use that row's hostname and scan ID to distinguish the failed attempt from a
    completed retry for the same host. The row also shows its last receipt time,
    record count, and latest THOR error when one was received.
