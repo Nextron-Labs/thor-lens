@@ -73,6 +73,7 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
+import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseList, type CaseRemovalNotice } from './CaseList';
 
@@ -1442,78 +1443,16 @@ export function SetupPage({
         </Stack>
       </Modal>
 
-      <Modal
-        opened={caseToRemove !== null}
-        onClose={closeRemoveCaseModal}
-        title="Permanently remove case?"
-        centered
-        closeOnClickOutside={!removingCase}
-        closeOnEscape={!removingCase}
-        withCloseButton={!removingCase}
+      <RemoveCaseModal
+        caseToRemove={caseToRemove}
+        removingCase={removingCase}
+        removeCaseError={removeCaseError}
+        importBlocked={importBlocked}
+        activeServiceCase={activeServiceCase}
         returnFocus={!caseRemovalNotice}
-      >
-        <Stack gap="md">
-          <Alert color="red" icon={<IconAlertTriangle size={18} />}>
-            This action cannot be undone.
-          </Alert>
-
-          <Box>
-            <Text size="sm">You are about to permanently remove:</Text>
-            <Text
-              fw={700}
-              mt={4}
-              style={{ overflowWrap: 'anywhere' }}
-            >
-              {caseToRemove?.name}
-            </Text>
-          </Box>
-
-          <Box>
-            <Text size="sm" fw={600} mb={6}>The case folder and all case data will be deleted, including:</Text>
-            <Box component="ul" pl="lg" style={{ fontSize: 'var(--mantine-font-size-sm)' }}>
-              <li>Normalized timeline and event files</li>
-              <li>Import metadata and diagnostics</li>
-              <li>Tags, comments, bookmarks, selections, and exclusion filters</li>
-              <li>Agent run history, traces, logs, and status</li>
-            </Box>
-          </Box>
-
-          <Text size="sm" c="dimmed">
-            The original source log is not removed when it is stored outside the case folder.
-          </Text>
-
-          {removeCaseError ? (
-            <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-              The case could not be removed: {removeCaseError}
-            </Alert>
-          ) : null}
-
-          {importBlocked ? (
-            <Alert color="orange" icon={<IconFolderOpen size={16} />} role="status">
-              Case removal is paused because {activeServiceCase?.name || 'another case'} is active.
-            </Alert>
-          ) : null}
-
-          <Group justify="flex-end" mt="xs">
-            <Button
-              variant="default"
-              onClick={closeRemoveCaseModal}
-              disabled={removingCase}
-            >
-              Cancel
-            </Button>
-            <Button
-              color="red"
-              leftSection={<IconTrash size={16} />}
-              loading={removingCase}
-              disabled={!caseToRemove || removingCase || importBlocked}
-              onClick={() => void confirmCaseRemoval()}
-            >
-              Permanently remove case
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        onClose={closeRemoveCaseModal}
+        onConfirm={() => void confirmCaseRemoval()}
+      />
     </Box>
   );
 }
