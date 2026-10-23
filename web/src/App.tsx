@@ -21,6 +21,7 @@ import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/t
 import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
+import { hasMeaningfulFacetValue } from './utils/facets';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -151,26 +152,6 @@ function validateComparedHostnames(
 function comparedHostnamesEqual(left: string[], right: string[]): boolean {
   return left.length === right.length
     && left.every((hostname, index) => hostname === right[index]);
-}
-
-const NON_MEANINGFUL_FACET_VALUES = new Set([
-  '',
-  '(empty)',
-  '(unknown)',
-  'legacy',
-  'unknown',
-]);
-
-function hasMeaningfulFacetValue(
-  counts: Record<string, number> | undefined,
-  additionallyIgnoredValue?: string,
-): boolean {
-  return Object.entries(counts || {}).some(([value, count]) => {
-    const normalizedValue = value.trim().toLowerCase();
-    return count > 0
-      && !NON_MEANINGFUL_FACET_VALUES.has(normalizedValue)
-      && normalizedValue !== additionallyIgnoredValue;
-  });
 }
 
 function formatUtcFilterDateTime(d: Date): string {
