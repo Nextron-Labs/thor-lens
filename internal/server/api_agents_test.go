@@ -4,10 +4,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/engine"
+	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
+	"github.com/NextronSystems/thor-lens/internal/agents/status"
 )
 
 const testMissionScenario = `version: "1"
@@ -115,4 +122,285 @@ func TestAgentRunStartRejectsUnknownFieldsAndTrailingData(t *testing.T) {
 	if len(runs) != 0 {
 		t.Fatalf("rejected requests started %d run(s); first dry_run=%v", len(runs), runs[0].DryRun)
 	}
+}
+
+// agentStartTestScenarios holds one runnable scenario and one file for each
+// way a scenario can fail to start.
+var agentStartTestScenarios = map[string]string{
+	"mission.yaml": testMissionScenario,
+	"steps.yaml": `version: "1"
+id: steps
+name: Steps
+steps:
+  - name: Look
+    type: query
+    mcp_tool: search_events
+    output_var: hits
+`,
+	"invalid.yaml": "version: \"1\"\nname: No id\nmission: Review the case.\n",
+	"broken.yaml":  "id: [unclosed\n",
+	"notes.txt":    testMissionScenario,
+}
+
+func TestHandleStartAgentRunStatusCodes(t *testing.T) {
+	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	outside := filepath.Join(filepath.Dir(service.scenarioDir), "outside.yaml")
+	if err := os.WriteFile(outside, []byte(testMissionScenario), 0o644); err != nil {
+		t.Fatalf("write scenario outside the scenario directory: %v", err)
+	}
+	for _, test := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"mission scenario", `{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`, http.StatusOK},
+		{"step-based scenario", `{"scenario_path":"steps.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
+		{"scenario that fails validation", `{"scenario_path":"invalid.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
+		{"scenario that does not parse", `{"scenario_path":"broken.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
+		{"file without a YAML extension", `{"scenario_path":"notes.txt","dry_run":true,"config":{}}`, http.StatusBadRequest},
+		{"path outside the scenario directory", `{"scenario_path":"../outside.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
+		{"no scenario path", `{"dry_run":true,"config":{}}`, http.StatusBadRequest},
+		{"invalid configuration", `{"scenario_path":"mission.yaml","dry_run":true,"config":{"llm":{"timeout_seconds":99999}}}`, http.StatusBadRequest},
+		{"missing scenario", `{"scenario_path":"missing.yaml","dry_run":true,"config":{}}`, http.StatusNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "", test.body)
+			if response.Code != test.want {
+				t.Fatalf("status = %d, want %d; body=%s", response.Code, test.want, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandleStartBatchAgentRunsStatusWhenNothingStarts(t *testing.T) {
+	handler, _ := newAgentStartTestHandler(t, agentStartTestScenarios)
+	for _, test := range []struct {
+		name  string
+		paths string
+		want  int
+	}{
+		{"every scenario is invalid", `["steps.yaml","broken.yaml"]`, http.StatusBadRequest},
+		{"every scenario is missing", `["missing.yaml","gone.yaml"]`, http.StatusNotFound},
+		{"invalid and missing scenarios", `["steps.yaml","missing.yaml"]`, http.StatusBadRequest},
+		{"no scenarios", `[]`, http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := `{"scenario_paths":` + test.paths + `,"dry_run":true,"config":{}}`
+			response := serveAgentRequest(handler.HandleStartBatchAgentRuns, http.MethodPost, "/api/agents/runs/batch", "", body)
+			if response.Code != test.want {
+				t.Fatalf("status = %d, want %d; body=%s", response.Code, test.want, response.Body.String())
+			}
+		})
+	}
+}
+
+// startBothWays sends one single and one batch start of mission.yaml.
+func startBothWays(handler *APIHandler) (single, batch *httptest.ResponseRecorder) {
+	single = serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
+		`{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`)
+	batch = serveAgentRequest(handler.HandleStartBatchAgentRuns, http.MethodPost, "/api/agents/runs/batch", "",
+		`{"scenario_paths":["mission.yaml"],"dry_run":true,"config":{}}`)
+	return single, batch
+}
+
+func requireAgentStatus(t *testing.T, what string, response *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if response.Code != want {
+		t.Errorf("%s: status = %d, want %d; body=%s", what, response.Code, want, response.Body.String())
+	}
+}
+
+// Agent runs reach the case through MCP. Without an MCP URL a run used to
+// start and then fail.
+func TestAgentRunStartIsUnavailableWithoutMCP(t *testing.T) {
+	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	service.SetMCPServerURL("")
+	single, batch := startBothWays(handler)
+	requireAgentStatus(t, "single start", single, http.StatusServiceUnavailable)
+	requireAgentStatus(t, "batch start", batch, http.StatusServiceUnavailable)
+}
+
+func TestAgentRunStartIsUnavailableWhileTheServiceCloses(t *testing.T) {
+	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	if err := service.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	single, batch := startBothWays(handler)
+	requireAgentStatus(t, "single start", single, http.StatusServiceUnavailable)
+	requireAgentStatus(t, "batch start", batch, http.StatusServiceUnavailable)
+}
+
+func TestAgentRunStartReportsStoreFailuresAsServerErrors(t *testing.T) {
+	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	if err := service.statusStore.Close(); err != nil {
+		t.Fatalf("close status store: %v", err)
+	}
+	single, batch := startBothWays(handler)
+	requireAgentStatus(t, "single start", single, http.StatusInternalServerError)
+	requireAgentStatus(t, "batch start", batch, http.StatusInternalServerError)
+}
+
+// TestAgentRunsNeedMCP opens a case on a service with MCP disabled and on one
+// that serves MCP on the web port.
+func TestAgentRunsNeedMCP(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		mcpPort int
+		want    int
+	}{
+		{"MCP disabled", 0, http.StatusServiceUnavailable},
+		{"MCP on the web port", -1, http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			caseDir := newCaseWithRunningRun(t)
+			scenarioDir := filepath.Join(filepath.Dir(caseDir), "scenarios")
+			if err := os.Mkdir(scenarioDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(scenarioDir, "mission.yaml"), []byte(testMissionScenario), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			host, err := newCaseHost(Config{
+				CasesDir: filepath.Dir(caseDir), Port: 8080, MCPPort: test.mcpPort, ScenarioDir: scenarioDir,
+			})
+			if err != nil {
+				t.Fatalf("newCaseHost() error = %v", err)
+			}
+			t.Cleanup(host.Close)
+			if err := host.activateCase(caseDir); err != nil {
+				t.Fatalf("activateCase() error = %v", err)
+			}
+			response := serveAgentRequest(host.runtime.api.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
+				`{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`)
+			requireAgentStatus(t, "start", response, test.want)
+		})
+	}
+}
+
+// TestAgentRunControlStatusCodes covers Stop, Pause, Resume and the run lookup:
+// 404 for a run that is unknown or no longer active, 409 for a run that cannot
+// change state now, and 500 when the status store fails.
+func TestAgentRunControlStatusCodes(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	// A worker whose engine does not exist yet, and one whose engine is idle.
+	starting := NewAgentWorker("run-starting", &scenario.Scenario{}, "scenario.yaml", nil, store, false, 0)
+	idle := NewAgentWorker("run-idle", &scenario.Scenario{}, "scenario.yaml", nil, store, false, 0)
+	eng, err := engine.NewEngine(engine.EngineConfig{
+		MCPServerURL: "http://127.0.0.1:1/mcp",
+		LLMProvider:  llm.ProviderOllama,
+		LLMConfig:    llm.ProviderConfig{BaseURL: "http://127.0.0.1:1", Model: "test"},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine() error = %v", err)
+	}
+	if !idle.publishEngine(eng) {
+		t.Fatal("engine was not published")
+	}
+	handler := &APIHandler{agentService: &AgentService{
+		statusStore: store,
+		workers:     map[string]*AgentWorker{"run-starting": starting, "run-idle": idle},
+	}}
+
+	for _, test := range []struct {
+		name   string
+		handle http.HandlerFunc
+		action string
+		runID  string
+		want   int
+	}{
+		{"get unknown run", handler.HandleGetAgentRun, "", "run-unknown", http.StatusNotFound},
+		{"stop unknown run", handler.HandleStopAgentRun, "stop", "run-unknown", http.StatusNotFound},
+		{"pause unknown run", handler.HandlePauseAgentRun, "pause", "run-unknown", http.StatusNotFound},
+		{"resume unknown run", handler.HandleResumeAgentRun, "resume", "run-unknown", http.StatusNotFound},
+		{"pause run without an engine yet", handler.HandlePauseAgentRun, "pause", "run-starting", http.StatusConflict},
+		{"resume run without an engine yet", handler.HandleResumeAgentRun, "resume", "run-starting", http.StatusConflict},
+		{"pause idle engine", handler.HandlePauseAgentRun, "pause", "run-idle", http.StatusConflict},
+		{"resume engine that is not paused", handler.HandleResumeAgentRun, "resume", "run-idle", http.StatusConflict},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			target := "/api/agents/runs/" + test.runID
+			method := http.MethodGet
+			if test.action != "" {
+				target += "/" + test.action
+				method = http.MethodPost
+			}
+			response := serveAgentRequest(test.handle, method, target, test.runID, "")
+			if response.Code != test.want {
+				t.Fatalf("status = %d, want %d; body=%s", response.Code, test.want, response.Body.String())
+			}
+		})
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("close status store: %v", err)
+	}
+	requireAgentStatus(t, "get run, store closed",
+		serveAgentRequest(handler.HandleGetAgentRun, http.MethodGet, "/api/agents/runs/run-unknown", "run-unknown", ""),
+		http.StatusInternalServerError)
+	requireAgentStatus(t, "stop run without a worker, store closed",
+		serveAgentRequest(handler.HandleStopAgentRun, http.MethodPost, "/api/agents/runs/run-unknown/stop", "run-unknown", ""),
+		http.StatusInternalServerError)
+}
+
+func TestScenarioEditorStatusCodes(t *testing.T) {
+	root := t.TempDir()
+	scenarioDir := filepath.Join(root, "scenarios")
+	if err := os.Mkdir(scenarioDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		filepath.Join(scenarioDir, "editable.yaml"): editableScenarioYAML,
+		filepath.Join(scenarioDir, "notes.txt"):     editableScenarioYAML,
+		filepath.Join(root, "outside.yaml"):         editableScenarioYAML,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := &APIHandler{agentService: &AgentService{scenarioDir: scenarioDir}}
+	valid, err := json.Marshal(map[string]string{"content": editableScenarioYAML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleGetScenario, http.MethodGet,
+			"/api/agents/scenarios/content?path="+url.QueryEscape(path), "", "")
+	}
+	save := func(path, body string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleSaveScenario, http.MethodPut,
+			"/api/agents/scenarios/content?path="+url.QueryEscape(path), "", body)
+	}
+
+	requireAgentStatus(t, "get missing scenario", get("missing.yaml"), http.StatusNotFound)
+	requireAgentStatus(t, "get file outside the scenario directory", get("../outside.yaml"), http.StatusBadRequest)
+	requireAgentStatus(t, "get file without a YAML extension", get("notes.txt"), http.StatusBadRequest)
+	requireAgentStatus(t, "save missing scenario", save("missing.yaml", string(valid)), http.StatusNotFound)
+	requireAgentStatus(t, "save scenario that fails validation",
+		save("editable.yaml", `{"content":"name: missing id and mission\n"}`), http.StatusBadRequest)
+	requireAgentStatus(t, "save with an unknown field",
+		save("editable.yaml", `{"content":"","contents":"x"}`), http.StatusBadRequest)
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file permissions cannot make a scenario unreadable or unwritable here")
+	}
+	if err := os.WriteFile(filepath.Join(scenarioDir, "unreadable.yaml"), []byte(editableScenarioYAML), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	lockedDir := filepath.Join(scenarioDir, "locked")
+	if err := os.Mkdir(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockedDir, "locked.yaml"), []byte(editableScenarioYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+	requireAgentStatus(t, "get unreadable scenario", get("unreadable.yaml"), http.StatusInternalServerError)
+	requireAgentStatus(t, "save into a read-only directory", save("locked/locked.yaml", string(valid)), http.StatusInternalServerError)
 }
