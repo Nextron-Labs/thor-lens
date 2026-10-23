@@ -133,7 +133,12 @@ connection; retrying` at most once a minute. Keep the hard open-file limit
 (`ulimit -Hn`) well above `--ingest-max-connections`.
 
 Frame assembly is separately bounded: at most eight frames are assembled at
-once and an individual record is limited to 4 MiB by default. An oversized or
+once into records, an individual record is limited to 4 MiB, and frames that
+are still arriving share 32 MiB (eight records) by default. A frame takes its
+share as its bytes arrive, so a sender that stops in the middle of a frame holds
+only what it has sent and does not delay other senders. An oversized frame is
+skipped without being buffered, up to its RFC 6587 length or the next newline,
+and the connection continues with the next frame. An oversized or
 incomplete frame is counted as rejected evidence, changes receiver health, and
 prevents clean finalization rather than being ignored.
 

@@ -8,13 +8,17 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
+
+// unbudgeted lets readFrame allocate frame buffers without a frame budget.
+func unbudgeted(int) error { return nil }
 
 func TestReadFrameSupportsNewlineAndRFC6587OctetCounting(t *testing.T) {
 	input := "first\r\n5 secondthird\n"
 	reader := bufio.NewReader(strings.NewReader(input))
 	for index, expected := range []string{"first", "secon", "dthird"} {
-		frame, err := readFrame(reader, 1024)
+		frame, err := readFrame(reader, 1024, unbudgeted)
 		if err != nil {
 			t.Fatalf("frame %d: %v", index, err)
 		}
@@ -22,7 +26,7 @@ func TestReadFrameSupportsNewlineAndRFC6587OctetCounting(t *testing.T) {
 			t.Fatalf("frame %d = %q, want %q", index, frame, expected)
 		}
 	}
-	if _, err := readFrame(reader, 1024); !errors.Is(err, io.EOF) {
+	if _, err := readFrame(reader, 1024, unbudgeted); !errors.Is(err, io.EOF) {
 		t.Fatalf("final read error = %v, want EOF", err)
 	}
 }
@@ -33,7 +37,7 @@ func TestReadFrameRejectsOversizedFrames(t *testing.T) {
 		"newline": "abcdefghijklmnop\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := readFrame(bufio.NewReaderSize(strings.NewReader(input), 4), 8)
+			_, err := readFrame(bufio.NewReaderSize(strings.NewReader(input), 4), 8, unbudgeted)
 			if !errors.Is(err, errFrameTooLarge) {
 				t.Fatalf("error = %v, want errFrameTooLarge", err)
 			}
@@ -46,29 +50,64 @@ func TestReadNewlineFrameSizeBoundaryExcludesDelimiter(t *testing.T) {
 	for _, delimiter := range []string{"", "\n", "\r\n"} {
 		t.Run(fmt.Sprintf("delimiter_%q", delimiter), func(t *testing.T) {
 			exact := strings.Repeat("x", maximum) + delimiter
-			frame, err := readFrame(bufio.NewReaderSize(strings.NewReader(exact), 3), maximum)
+			frame, err := readFrame(bufio.NewReaderSize(strings.NewReader(exact), 3), maximum, unbudgeted)
 			if err != nil || len(frame) != maximum {
 				t.Fatalf("exact boundary frame len=%d error=%v", len(frame), err)
 			}
 			oversized := strings.Repeat("x", maximum+1) + delimiter
-			if _, err := readFrame(bufio.NewReaderSize(strings.NewReader(oversized), 3), maximum); !errors.Is(err, errFrameTooLarge) {
+			if _, err := readFrame(bufio.NewReaderSize(strings.NewReader(oversized), 3), maximum, unbudgeted); !errors.Is(err, errFrameTooLarge) {
 				t.Fatalf("max+1 error = %v, want errFrameTooLarge", err)
 			}
 		})
 	}
-	empty, err := readFrame(bufio.NewReader(strings.NewReader("\nnext\n")), maximum)
+	empty, err := readFrame(bufio.NewReader(strings.NewReader("\nnext\n")), maximum, unbudgeted)
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("empty frame = %q, %v", empty, err)
 	}
 }
 
 func TestReadFrameReturnsBoundedTruncatedOctetBytesForDiagnostics(t *testing.T) {
-	frame, err := readFrame(bufio.NewReader(strings.NewReader("10 abc")), 16)
+	frame, err := readFrame(bufio.NewReader(strings.NewReader("10 abc")), 16, unbudgeted)
 	if err == nil || (!errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)) {
 		t.Fatalf("truncated frame error = %v", err)
 	}
 	if string(frame) != "10 abc" {
 		t.Fatalf("truncated diagnostic bytes = %q", frame)
+	}
+}
+
+func TestReadFrameSkipsAnOversizedFrameAndReadsTheNextOne(t *testing.T) {
+	for name, input := range map[string]string{
+		"octet":        "20 abcdefghijklmnopqrst3 abc",
+		"newline":      strings.Repeat("x", 64) + "\nabc\n",
+		"newline crlf": strings.Repeat("x", 64) + "\r\nabc\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader := bufio.NewReaderSize(strings.NewReader(input), 16)
+			if _, err := readFrame(reader, 8, unbudgeted); err != errFrameTooLarge {
+				t.Fatalf("oversized frame error = %v, want the bare errFrameTooLarge", err)
+			}
+			frame, err := readFrame(reader, 8, unbudgeted)
+			if err != nil || string(frame) != "abc" {
+				t.Fatalf("frame after the oversized one = %q, %v; want \"abc\"", frame, err)
+			}
+		})
+	}
+}
+
+func TestReadFrameReportsAnOversizedFrameCutOffByAConnectionError(t *testing.T) {
+	reset := errors.New("connection reset")
+	for name, input := range map[string]string{
+		"octet":   "20 abcdefgh",
+		"newline": strings.Repeat("x", 64),
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader := bufio.NewReaderSize(io.MultiReader(strings.NewReader(input), iotest.ErrReader(reset)), 16)
+			_, err := readFrame(reader, 8, unbudgeted)
+			if !errors.Is(err, errFrameTooLarge) || !errors.Is(err, reset) {
+				t.Fatalf("error = %v, want errFrameTooLarge wrapping the connection error", err)
+			}
+		})
 	}
 }
 
