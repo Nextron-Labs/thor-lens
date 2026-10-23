@@ -2231,6 +2231,8 @@ func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string)
 // history. Tags shared with another active run remain visible, and bookmarks
 // fall back to the latest non-reverted agent value. Removing an agent tag or
 // bookmark directly ends every run's claim on it, so no revert restores it.
+// A tag or bookmark whose records cannot tell whether a run created it is
+// counted as skipped and left as it is, together with the run's claim on it.
 func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotationRevertResult, error) {
 	runID = strings.TrimSpace(runID)
 	result := AgentAnnotationRevertResult{RunID: runID}
@@ -2274,6 +2276,7 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		return result, err
 	}
 
+	skippedTagKeys := make([]annotationKey, 0)
 	for _, key := range tagKeys {
 		var otherActive bool
 		if err := tx.QueryRow(`
@@ -2303,6 +2306,7 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 			result.TagsPreserved++
 			if !mutationRecorded {
 				result.Skipped++
+				skippedTagKeys = append(skippedTagKeys, key)
 			}
 			continue
 		}
@@ -2504,6 +2508,16 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		revertedAt, runID,
 	); err != nil {
 		return result, err
+	}
+	// A skipped tag or bookmark is left as it is, including the run's claim.
+	for _, key := range skippedTagKeys {
+		if _, err := tx.Exec(`
+			UPDATE annotation_provenance SET reverted_at = NULL
+			WHERE run_id = ? AND annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?`,
+			runID, key.eventID, key.value, key.category,
+		); err != nil {
+			return result, err
+		}
 	}
 	for _, key := range skippedBookmarkKeys {
 		if _, err := tx.Exec(`
