@@ -171,7 +171,12 @@ func normalizedCounts(input map[string]int64) (map[string]int64, bool) {
 	return result, true
 }
 
-func parseV3Time(value string) (time.Time, bool) {
+// ParseV3Time parses a THOR JSON log v3 time and returns it in UTC. A time
+// that parses but lies outside the years 0 to 9999 in UTC, such as
+// 0000-01-01T00:00:00+01:00, is as invalid as an unreadable one: JSON cannot
+// encode it, so neither the receiver manifest nor case metadata could store
+// it. The receiver and the file importer read THOR times with this rule.
+func ParseV3Time(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return time.Time{}, false
@@ -180,7 +185,11 @@ func parseV3Time(value string) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	return parsed.UTC(), true
+	parsed = parsed.UTC()
+	if year := parsed.Year(); year < 0 || year > 9999 {
+		return time.Time{}, false
+	}
+	return parsed, true
 }
 
 func isFooterStart(envelope recordEnvelope) bool {
@@ -199,8 +208,8 @@ func exactFinishEvidence(envelope recordEnvelope) (observed, endTimeValid bool, 
 	if len(envelope.Fields) == 0 || json.Unmarshal(envelope.Fields, &fields) != nil || fields.EndTime == nil {
 		return false, false, time.Time{}, time.Time{}
 	}
-	observedAt, observedOK := parseV3Time(envelope.Meta.Time)
-	endTime, endOK := parseV3Time(*fields.EndTime)
+	observedAt, observedOK := ParseV3Time(envelope.Meta.Time)
+	endTime, endOK := ParseV3Time(*fields.EndTime)
 	return observedOK && endOK, endOK, observedAt, endTime
 }
 

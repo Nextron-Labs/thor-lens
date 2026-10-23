@@ -42,19 +42,19 @@ func TestParseV3TimeAcceptsOnlyTimesTheManifestCanStore(t *testing.T) {
 		{value: "0001-01-01T00:00:00Z", want: "0001-01-01T00:00:00Z"},
 		{value: "2185-07-21T23:34:33.709551616Z", want: "2185-07-21T23:34:33.709551616Z"},
 	} {
-		got, valid := parseV3Time(test.value)
+		got, valid := ParseV3Time(test.value)
 		if test.want == "" {
 			if valid {
-				t.Errorf("parseV3Time(%q) = %s, valid; want invalid", test.value, got.Format(time.RFC3339Nano))
+				t.Errorf("ParseV3Time(%q) = %s, valid; want invalid", test.value, got.Format(time.RFC3339Nano))
 			}
 			continue
 		}
 		if !valid || got.Location() != time.UTC || got.Format(time.RFC3339Nano) != test.want {
-			t.Errorf("parseV3Time(%q) = %s (%s), valid=%t; want %s in UTC", test.value, got.Format(time.RFC3339Nano), got.Location(), valid, test.want)
+			t.Errorf("ParseV3Time(%q) = %s (%s), valid=%t; want %s in UTC", test.value, got.Format(time.RFC3339Nano), got.Location(), valid, test.want)
 			continue
 		}
 		if _, err := json.Marshal(got); err != nil {
-			t.Errorf("parseV3Time(%q) accepted a time the manifest cannot store: %v", test.value, err)
+			t.Errorf("ParseV3Time(%q) accepted a time the manifest cannot store: %v", test.value, err)
 		}
 	}
 }

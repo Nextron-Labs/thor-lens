@@ -218,6 +218,12 @@ finished. The finish message is evidence reported by the producer; it is not a
 schema-level guarantee. Count consistency is additional evidence, not a proof
 against every possible upstream loss.
 
+Lens reads a THOR time only when it is RFC 3339 and lies within the years 0000
+to 9999 in UTC. A `Thor Scan finished` message with any other `meta.time` or
+`end_time` is not completion evidence, also in file imports. A startup message
+with such a time sets no startup time, and an error message with one is dated
+by its receipt. The record itself is still received and imported.
+
 An accepted and normalized event is valid evidence even while its source scan
 is receiving. The provisional part is the scan population: additional findings
 may still arrive, so absence from a receiving or partial scan is not negative
