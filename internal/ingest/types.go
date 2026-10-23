@@ -29,6 +29,7 @@ var (
 	ErrFinalizing            = errors.New("ingestion is being finalized")
 	ErrNoRecords             = errors.New("ingestion contains no records")
 	ErrClosed                = errors.New("receiver is closed")
+	ErrReceiveFailed         = errors.New("receiving stopped because received evidence could not be stored or verified")
 	ErrNoFinalizer           = errors.New("no finalizer is configured")
 	ErrSessionLocked         = errors.New("ingestion session is already open in another process")
 	ErrActiveConnections     = errors.New("ingestion still has active connections")
@@ -65,6 +66,7 @@ type Config struct {
 	Finalize          FinalizeFunc
 }
 
+// LifecycleState is persisted in the receiver manifest.
 type LifecycleState string
 
 const (
@@ -72,6 +74,11 @@ const (
 	LifecycleFinalizing         LifecycleState = "finalizing"
 	LifecyclePublished          LifecycleState = "published"
 	LifecycleFinalizationFailed LifecycleState = "finalization_failed"
+	// LifecycleReceiveFailed means receipt stopped because received evidence
+	// could not be stored or verified. Unlike a failed seal, sealing again
+	// cannot fix it: Finalize refuses it, and the next Open continues the
+	// session from its last checkpoint if the spools validate.
+	LifecycleReceiveFailed LifecycleState = "receive_failed"
 )
 
 type TransportState string

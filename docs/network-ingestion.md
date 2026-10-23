@@ -281,6 +281,23 @@ After an interruption, Lens replays complete spool records beyond the last
 manifest checkpoint and preserves incomplete tail bytes as diagnostic evidence;
 it never truncates that tail silently.
 
+If Lens cannot store received data (a full or failing disk) or a spool no
+longer matches its checkpoint, it stops receiving from all senders and the
+setup page shows **Receiving stopped** (lifecycle `receive_failed`). The data
+up to the last checkpoint is kept, and sealing is refused in this state because
+the process can no longer checkpoint safely. Fix the cause and restart the
+service: if the spools validate, the session receives again from its last
+checkpoint. Receiver health then stays at least degraded, because records sent
+while receipt was stopped may be missing. A session whose seal had already
+started is offered for sealing again instead. Sessions that an earlier version
+marked `finalization_failed` before any seal started (a receive failure or a
+case-name clash) resume the same way.
+
+A case directory that already uses the receiver's case name stops the service
+at startup. The clash is checked at every start and is not recorded in the
+receive session, so the session starts normally once that directory is renamed
+or removed.
+
 Each durable checkpoint is processed by the same normalizer used for file
 imports. A complete immutable Parquet batch and matching metadata generation
 are published atomically, so an API or MCP operation sees either the previous
@@ -301,6 +318,9 @@ receiver binding.
 Finalizing stops that session from accepting more data, projects any remaining
 committed records, and seals the existing case metadata. It does not re-import
 or replace the case, and an already open timeline does not need to be reopened.
+Once Lens accepts a seal request, the seal runs to completion even if the
+browser tab is closed or reloaded; it is bounded at 30 minutes. A seal that
+fails is shown as **Sealing failed** and can be tried again.
 
 ### Received scan management
 

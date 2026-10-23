@@ -146,4 +146,9 @@ type TimestampCandidate struct {
 	// Source indicates where this timestamp came from
 	// e.g., "timestamps", "object.file_times", "object.created"
 	Source string
+
+	// AmbiguousLocalTime explains how Value was chosen when it was read from
+	// a zone-less wall-clock time that a UTC offset change in the log
+	// timezone skips or repeats. It is empty for every other timestamp.
+	AmbiguousLocalTime string
 }

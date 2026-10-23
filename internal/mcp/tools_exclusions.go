@@ -12,13 +12,13 @@ import (
 func (h *Handler) registerExclusionTools() {
 	// list_exclusion_filters - List all exclusion patterns
 	h.addAnnotationTool(mcp.NewTool("list_exclusion_filters",
-		mcp.WithDescription("List the saved exclusion filters and their IDs. A filter hides every event whose entity, title, or raw object contains its pattern (case-insensitive substring, no wildcards). search_events, the web UI timeline, and get_event_statistics, find_hosts and get_host (unless respect_exclusions is false) apply saved filters; other read tools do not."),
+		mcp.WithDescription("List the saved exclusion filters and their IDs. A filter hides every event whose entity, title, or raw object contains its pattern (case-insensitive substring, no wildcards). search_events, the web UI timeline, and the read tools that list or count timeline rows (unless respect_exclusions is false) apply saved filters; exact lookups by event ID, get_log_line_neighborhood, find_related_events and get_bookmarked_events do not."),
 	), h.handleListExclusionFilters)
 
 	// add_exclusion_filter - Add an exclusion pattern. It counts the rows the
 	// pattern hides, which reads DuckDB, so it takes a generation lease.
 	h.addTool(mcp.NewTool("add_exclusion_filter",
-		mcp.WithDescription("Save an exclusion filter for the case. It hides every event whose entity, title, or raw object contains the pattern as a case-insensitive substring. There are no wildcards, and a short fragment such as a folder name also hides high-score findings that mention it, so use the most specific text that covers only the noise. search_events, the analyst's web UI timeline, and get_event_statistics, find_hosts and get_host (unless respect_exclusions is false) apply saved filters; other read tools do not. The reply reports hidden_events (timeline rows the pattern hides, regardless of other filters), total_events and hidden_max_score; if that is more than intended, remove the filter with remove_exclusion_filter and the returned id. A pattern that is already saved is left unchanged and reported with created: false."),
+		mcp.WithDescription("Save an exclusion filter for the case. It hides every event whose entity, title, or raw object contains the pattern as a case-insensitive substring. There are no wildcards, and a short fragment such as a folder name also hides high-score findings that mention it, so use the most specific text that covers only the noise. search_events, the analyst's web UI timeline, and the read tools that list or count timeline rows (unless respect_exclusions is false) apply saved filters, so the built-in agents do not see the hidden events either. The reply reports hidden_events (timeline rows the pattern hides, regardless of other filters), total_events and hidden_max_score; if that is more than intended, remove the filter with remove_exclusion_filter and the returned id. A pattern that is already saved is left unchanged and reported with created: false."),
 		mcp.WithString("pattern", mcp.Required(), mcp.Description("Text to hide, matched as a case-insensitive substring of the event's entity, title, and raw object. '*' and '?' match only themselves.")),
 		mcp.WithString("filter_type", mcp.Description("Label stored with the filter: 'entity' (default) or 'path'. It does not change what the pattern matches."), mcp.Enum("entity", "path")),
 	), h.handleAddExclusionFilter)
@@ -105,14 +105,14 @@ func (h *Handler) handleRemoveExclusionFilter(ctx context.Context, request mcp.C
 		return toolError("id is required"), nil
 	}
 
-	err := h.annotations.RemoveExclusionFilter(id)
+	removed, err := h.annotations.RemoveExclusionFilterIfPresent(id)
 	if err != nil {
 		return toolError("Failed to remove exclusion filter", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(map[string]interface{}{
-		"success": true,
-		"id":      id,
-		"message": fmt.Sprintf("Exclusion filter %d removed", id),
-	}), nil
+	return removeResult(removed,
+		fmt.Sprintf("Exclusion filter %d removed", id),
+		fmt.Sprintf("No exclusion filter has ID %d; nothing was removed. list_exclusion_filters returns the saved filters and their IDs.", id),
+		map[string]interface{}{"id": id},
+	), nil
 }

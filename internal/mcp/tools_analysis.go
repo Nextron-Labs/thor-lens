@@ -27,14 +27,16 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("object_type", mcp.Description("Optional object type filter (e.g., file, process, registry value)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 25, max 200)"), integerArgument(), mcp.Min(1), mcp.Max(maxTopEntitiesLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetTopEntities)
 
 	// find_related_events - Find events related to a given event
 	h.addTool(mcp.NewTool("find_related_events",
-		mcp.WithDescription("Find events related to a given event by direct references, same-source-scan object/entity matches, and same-source-scan temporal proximity. Explicit forensic references may cross scan boundaries. Reference correlation also works for untimed evidence."),
+		mcp.WithDescription("Find events related to a given event by direct references, same-source-scan object/entity matches, and same-source-scan temporal proximity. Explicit forensic references may cross scan boundaries. Reference correlation also works for untimed evidence. Entity and temporal matches are the events nearest the pivot in time; each branch reports has_more when it leaves matches out."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to find related events for")),
 		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithBoolean("respect_exclusions", mcp.Description("Leave out entity and temporal matches that the case's saved exclusion filters hide (default true). Reference matches are never filtered, and entity matches ignore a filter that hides the pivot itself.")),
 	), h.handleFindRelatedEvents)
 
 	// get_log_line_neighborhood - Correlate lines from one source file
@@ -51,6 +53,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithDescription("Get a summary of timeline events in a time range, with population_context warning about incomplete scans."),
 		mcp.WithString("from", mcp.Required(), mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("End timestamp (ISO 8601)")),
+		respectExclusionsArgument(),
 	), h.handleSummarizeTimeRange)
 
 	h.addTool(mcp.NewTool("get_file_activity",
@@ -60,6 +63,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetFileActivity)
 
 	h.addTool(mcp.NewTool("get_process_activity",
@@ -69,6 +73,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetProcessActivity)
 
 	h.addTool(mcp.NewTool("get_registry_activity",
@@ -78,6 +83,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetRegistryActivity)
 }
 
@@ -233,8 +239,12 @@ func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallTool
 	objectType := mcp.ParseString(request, "object_type", "")
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
 	limit := mcp.ParseInt(request, "limit", 25)
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	entities, err := h.query.GetTopEntitiesContext(ctx, objectType, minScore, limit)
+	entities, err := h.query.GetTopEntitiesContext(ctx, objectType, minScore, limit, patterns)
 	if err != nil {
 		return toolError("Failed to get top entities", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -243,6 +253,7 @@ func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallTool
 		"entities":           entities,
 		"count":              len(entities),
 		"count_basis":        "timeline_rows",
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -265,14 +276,19 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
 	}
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	filter := storage.EventsFilter{
-		From:           mcp.ParseString(request, "from", ""),
-		To:             mcp.ParseString(request, "to", ""),
-		ObjectTypes:    objectTypes,
-		ObjectTypeMode: "include",
-		Search:         mcp.ParseString(request, "query", ""),
-		MinScore:       minScore,
-		Limit:          limit + 1,
+		From:              mcp.ParseString(request, "from", ""),
+		To:                mcp.ParseString(request, "to", ""),
+		ObjectTypes:       objectTypes,
+		ObjectTypeMode:    "include",
+		Search:            mcp.ParseString(request, "query", ""),
+		MinScore:          minScore,
+		ExclusionPatterns: patterns,
+		Limit:             limit + 1,
 	}
 
 	result, err := h.query.GetEventsContext(ctx, filter)
@@ -294,10 +310,11 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 	}
 
 	return toolResult(map[string]interface{}{
-		"events":       events,
-		"count":        len(events),
-		"object_types": objectTypes,
-		"has_more":     hasMore,
+		"events":             events,
+		"count":              len(events),
+		"object_types":       objectTypes,
+		"has_more":           hasMore,
+		"exclusions_applied": len(patterns) > 0,
 	}), nil
 }
 
@@ -342,6 +359,50 @@ type relatedEventScopeResponse struct {
 	Note             string `json:"note"`
 }
 
+// Match bases of entity matches: an event of the pivot's entity, or an event
+// that only mentions the entity text.
+const (
+	entityMatchExact = "exact_entity"
+	entityMatchText  = "text"
+)
+
+type entityRelatedResponse struct {
+	EventResponse
+	MatchBasis string `json:"match_basis"`
+}
+
+// relatedCandidates are the candidates of one inferred branch, in the order
+// the branch offers them. more reports matching events that are not among
+// them.
+type relatedCandidates struct {
+	events []storage.EventRow
+	basis  map[string]string
+	more   bool
+}
+
+// hasMore reports whether the branch leaves matching events out: events its
+// queries did not return, or candidates that no branch of the result lists.
+func (c relatedCandidates) hasMore(listed map[string]struct{}) bool {
+	if c.more {
+		return true
+	}
+	for _, event := range c.events {
+		if _, ok := listed[event.EventID]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// relatedExclusions are the saved exclusion filters for the inferred branches:
+// temporal matches apply all of them, entity matches all but those that hide
+// the pivot itself.
+type relatedExclusions struct {
+	temporal    []string
+	entity      []string
+	hidingPivot []string
+}
+
 // handleFindRelatedEvents handles the find_related_events tool
 func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	eventID := mcp.ParseString(request, "event_id", "")
@@ -361,84 +422,59 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		return eventLookupError(eventID, err), nil
 	}
 	scanFilter, scope := relatedEventScope(sourceEvent)
+	exclusions, failure := h.relatedEventExclusions(ctx, sourceEvent, mcp.ParseBoolean(request, "respect_exclusions", true))
+	if failure != nil {
+		return failure, nil
+	}
 
 	seen := map[string]struct{}{eventID: {}}
 
 	// Reference matches are the strongest correlations. Fetch each reference
 	// direction independently so a noisy shared target cannot hide a direct
 	// source or reverse reference.
-	referenceCandidates, referenceWarning, err := h.findReferenceRelatedEvents(ctx, sourceEvent, limit)
+	referenceCandidates, referenceWarning, referenceHasMore, err := h.findReferenceRelatedEvents(ctx, sourceEvent, limit)
 	if err != nil {
 		return toolError("Failed to find reference-related events", map[string]interface{}{"details": err.Error()}), nil
 	}
 	if len(referenceCandidates) > limit {
 		referenceCandidates = referenceCandidates[:limit]
+		referenceHasMore = true
 	}
 	for _, candidate := range referenceCandidates {
 		seen[candidate.event.EventID] = struct{}{}
 	}
 
+	// Entity and temporal matches are inferred: they stay in the pivot's scan
+	// and leave out the events that the saved exclusion filters hide.
 	remaining := limit - len(referenceCandidates)
-	candidateLimit := limit
-	entityCandidates := make([]storage.EventRow, 0)
-	if remaining > 0 && strings.TrimSpace(sourceEvent.Entity) != "" {
-		entityFilter := storage.EventsFilter{
-			Search: sourceEvent.Entity,
-			Limit:  candidateLimit + 1,
-		}
-		if scanFilter != nil {
-			entityFilter.Scan = scanFilter
-		}
-		entityResult, err := h.query.GetEventsContext(ctx, entityFilter)
+	inferredFilter := storage.EventsFilter{Scan: scanFilter, ExclusionPatterns: exclusions.temporal}
+	sourceHasEntity := strings.TrimSpace(sourceEvent.Entity) != ""
+	entityCandidates := relatedCandidates{}
+	if remaining > 0 && sourceHasEntity {
+		entityFilter := inferredFilter
+		entityFilter.ExclusionPatterns = exclusions.entity
+		entityCandidates, err = h.findEntityRelatedEvents(ctx, sourceEvent, entityFilter, seen, remaining)
 		if err != nil {
 			return toolError("Failed to find entity-related events", map[string]interface{}{"details": err.Error()}), nil
 		}
-		entityCandidates = entityResult.Events
-		sortEntityCandidates(sourceEvent, entityCandidates)
 	}
 
 	sourceIsTimed := isTimedRelatedEvent(sourceEvent)
 	from := sourceEvent.Ts.Add(-time.Duration(timeWindowMinutes) * time.Minute)
 	to := sourceEvent.Ts.Add(time.Duration(timeWindowMinutes) * time.Minute)
-	temporalCandidates := make([]storage.EventRow, 0)
+	temporalCandidates := relatedCandidates{}
 	if remaining > 0 && sourceIsTimed {
-		// The storage query chooses a balanced nearest-before/nearest-after set.
-		// Sort that candidate set strictly by distance for deterministic
-		// correlation ranking.
-		var timeResult *storage.EventsAroundTimeResult
-		var err error
-		if scanFilter != nil {
-			timeResult, err = h.query.GetEventsAroundTimeInScan(
-				ctx,
-				sourceEvent.Ts,
-				from,
-				to,
-				sourceEvent.EventID,
-				candidateLimit+1,
-				storage.ScanIdentity{Hostname: sourceEvent.Hostname, ScanID: sourceEvent.ScanID},
-			)
-		} else {
-			timeResult, err = h.query.GetEventsAroundTimeContext(
-				ctx,
-				sourceEvent.Ts,
-				from,
-				to,
-				sourceEvent.EventID,
-				candidateLimit+1,
-			)
-		}
+		temporalCandidates, err = h.findTemporalRelatedEvents(ctx, sourceEvent, inferredFilter, from, to, seen, remaining)
 		if err != nil {
 			return toolError("Failed to find temporally related events", map[string]interface{}{"details": err.Error()}), nil
 		}
-		temporalCandidates = timeResult.Events
-		sortTemporalCandidates(sourceEvent, temporalCandidates)
 	}
 
 	// Alternate between entity and temporal candidates. Each branch gets an
 	// independent candidate budget and neither can consume all remaining slots
 	// before the other is considered. Duplicate events are assigned to the
 	// branch that selects them first and backfilled from the other branch.
-	selected := selectBalancedRelatedEvents(entityCandidates, temporalCandidates, seen, remaining)
+	selected := selectBalancedRelatedEvents(entityCandidates.events, temporalCandidates.events, seen, remaining)
 	entityRows := make([]storage.EventRow, 0)
 	timeRows := make([]storage.EventRow, 0)
 	for _, candidate := range selected {
@@ -465,12 +501,15 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		})
 	}
 
-	entityMatches := make([]EventResponse, 0, len(entityRows))
+	entityMatches := make([]entityRelatedResponse, 0, len(entityRows))
 	for i := range entityRows {
 		if err := h.enrichWithAnnotations(ctx, &entityRows[i]); err != nil {
 			return annotationLoadError(err), nil
 		}
-		entityMatches = append(entityMatches, toEventResponse(&entityRows[i]))
+		entityMatches = append(entityMatches, entityRelatedResponse{
+			EventResponse: toEventResponse(&entityRows[i]),
+			MatchBasis:    entityCandidates.basis[entityRows[i].EventID],
+		})
 	}
 	timeMatches := make([]EventResponse, 0, len(timeRows))
 	for i := range timeRows {
@@ -480,17 +519,33 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		timeMatches = append(timeMatches, toEventResponse(&timeRows[i]))
 	}
 
+	// has_more: the branch found, or may have found, more matching events than
+	// it lists. A branch that was not searched because the reference matches
+	// filled the limit may hold any number.
 	referenceSummary := map[string]interface{}{
-		"events": referenceMatches,
-		"count":  len(referenceMatches),
+		"events":   referenceMatches,
+		"count":    len(referenceMatches),
+		"has_more": referenceHasMore,
 	}
 	if referenceWarning != "" {
 		referenceSummary["warning"] = referenceWarning
 	}
 
+	entitySummary := map[string]interface{}{
+		"events":   entityMatches,
+		"count":    len(entityMatches),
+		"has_more": sourceHasEntity && (remaining == 0 || entityCandidates.hasMore(seen)),
+	}
+	if !sourceHasEntity {
+		entitySummary["reason"] = "source event has no entity"
+	} else if remaining == 0 {
+		entitySummary["reason"] = "result limit reached by reference matches"
+	}
+
 	temporalSummary := map[string]interface{}{
 		"events":         timeMatches,
 		"count":          len(timeMatches),
+		"has_more":       sourceIsTimed && (remaining == 0 || temporalCandidates.hasMore(seen)),
 		"window_minutes": timeWindowMinutes,
 		"available":      sourceIsTimed,
 	}
@@ -504,7 +559,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		temporalSummary["reason"] = "source event is untimed"
 	}
 
-	return toolResult(map[string]interface{}{
+	result := map[string]interface{}{
 		"source_event": map[string]interface{}{
 			"event_id":     sourceEvent.EventID,
 			"object_id":    sourceEvent.ObjectID,
@@ -517,15 +572,178 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 			"hostname":     sourceEvent.Hostname,
 			"scan_id":      sourceEvent.ScanID,
 		},
-		"scope":             scope,
-		"reference_matches": referenceSummary,
-		"entity_matches": map[string]interface{}{
-			"events": entityMatches,
-			"count":  len(entityMatches),
-		},
-		"temporal_matches": temporalSummary,
-		"total_related":    len(referenceMatches) + len(entityMatches) + len(timeMatches),
-	}), nil
+		"scope":              scope,
+		"reference_matches":  referenceSummary,
+		"entity_matches":     entitySummary,
+		"temporal_matches":   temporalSummary,
+		"total_related":      len(referenceMatches) + len(entityMatches) + len(timeMatches),
+		"exclusions_applied": len(exclusions.temporal) > 0,
+	}
+	if len(exclusions.hidingPivot) > 0 {
+		result["exclusions_hiding_pivot"] = exclusions.hidingPivot
+	}
+	return toolResult(result), nil
+}
+
+// relatedEventExclusions returns the saved exclusion filters for the inferred
+// branches. A filter that hides the pivot also hides most of the pivot's
+// entity matches: the other events of its entity, and the events that mention
+// it. The caller asked about this event, so entity matches ignore such a
+// filter, and the result names it. Temporal matches only share the pivot's
+// time, so they apply every filter.
+func (h *Handler) relatedEventExclusions(ctx context.Context, source *storage.EventRow, respect bool) (relatedExclusions, *mcp.CallToolResult) {
+	if !respect {
+		return relatedExclusions{}, nil
+	}
+	patterns, err := h.annotations.GetExclusionPatterns()
+	if err != nil {
+		return relatedExclusions{}, toolError("Failed to load exclusion filters", map[string]interface{}{"details": err.Error()})
+	}
+	hiding, err := h.query.ExclusionPatternsHidingEventContext(ctx, source.EventID, patterns)
+	if err != nil {
+		return relatedExclusions{}, toolError("Failed to check exclusion filters against the event", map[string]interface{}{"details": err.Error()})
+	}
+	hidingSet := make(map[string]struct{}, len(hiding))
+	for _, pattern := range hiding {
+		hidingSet[pattern] = struct{}{}
+	}
+	exclusions := relatedExclusions{temporal: patterns, hidingPivot: hiding}
+	for _, pattern := range patterns {
+		if _, hidesPivot := hidingSet[pattern]; !hidesPivot {
+			exclusions.entity = append(exclusions.entity, pattern)
+		}
+	}
+	return exclusions, nil
+}
+
+// findEntityRelatedEvents returns the events of the pivot's entity, nearest
+// to the pivot in time first. When those leave room in budget, it adds the
+// events that only mention the entity text (in the object ID, title, entity,
+// raw object or references), ranked by entityMatchRank and then by distance.
+func (h *Handler) findEntityRelatedEvents(ctx context.Context, source *storage.EventRow, filter storage.EventsFilter, seen map[string]struct{}, budget int) (relatedCandidates, error) {
+	center := relatedEventCenter(source)
+	exactFilter := filter
+	exactFilter.Entities = relatedEntityValues(source)
+	// One more per group: the pivot is one of its entity's events.
+	exact, err := h.query.GetNearestEventsContext(ctx, exactFilter, center, budget+1)
+	if err != nil {
+		return relatedCandidates{}, err
+	}
+	candidates := relatedCandidates{
+		events: nearestRelatedEvents(source, exact),
+		basis:  make(map[string]string),
+		more:   exact.HasMore,
+	}
+	unlisted := 0
+	for _, event := range candidates.events {
+		candidates.basis[event.EventID] = entityMatchExact
+		if _, ok := seen[event.EventID]; !ok {
+			unlisted++
+		}
+	}
+	// Text matches rank after every exact match. Search for them only when all
+	// exact matches are known and fit, so that has_more stays exact.
+	if exact.HasMore || unlisted > budget {
+		return candidates, nil
+	}
+	textFilter := filter
+	textFilter.Search = source.Entity
+	// The text search finds the exact matches again; fetch enough to pass them.
+	text, err := h.query.GetNearestEventsContext(ctx, textFilter, center, budget+len(candidates.events)+1)
+	if err != nil {
+		return relatedCandidates{}, err
+	}
+	textEvents := make([]storage.EventRow, 0)
+	for _, event := range nearestRelatedEvents(source, text) {
+		if _, exactMatch := candidates.basis[event.EventID]; exactMatch {
+			continue
+		}
+		candidates.basis[event.EventID] = entityMatchText
+		textEvents = append(textEvents, event)
+	}
+	sortEntityCandidates(source, textEvents)
+	candidates.events = append(candidates.events, textEvents...)
+	candidates.more = text.HasMore
+	return candidates, nil
+}
+
+// findTemporalRelatedEvents returns the events within [from, to] nearest the
+// pivot. It takes them in turn before, after and at the pivot's time, the
+// balanced choice get_events_around_time makes, so that a dense burst on one
+// side cannot crowd out the other, and ranks the choice by distance.
+func (h *Handler) findTemporalRelatedEvents(ctx context.Context, source *storage.EventRow, filter storage.EventsFilter, from, to time.Time, seen map[string]struct{}, budget int) (relatedCandidates, error) {
+	filter.From = from.UTC().Format(time.RFC3339Nano)
+	filter.To = to.UTC().Format(time.RFC3339Nano)
+	// One more per group: the pivot is one of the events at its own time.
+	nearest, err := h.query.GetNearestEventsContext(ctx, filter, source.Ts, budget+1)
+	if err != nil {
+		return relatedCandidates{}, err
+	}
+	candidates := relatedCandidates{more: nearest.HasMore}
+	groups := [][]storage.EventRow{nearest.Before, nearest.After, nearest.At}
+	next := make([]int, len(groups))
+	for taken := true; taken && len(candidates.events) < budget; {
+		taken = false
+		for g := range groups {
+			for next[g] < len(groups[g]) && len(candidates.events) < budget {
+				event := groups[g][next[g]]
+				next[g]++
+				if _, ok := seen[event.EventID]; !ok {
+					candidates.events = append(candidates.events, event)
+					taken = true
+					break
+				}
+			}
+		}
+	}
+	// Fetched events the turns did not reach are matches this branch leaves out.
+	for g := range groups {
+		for _, event := range groups[g][next[g]:] {
+			if _, ok := seen[event.EventID]; !ok {
+				candidates.more = true
+			}
+		}
+	}
+	sortTemporalCandidates(source, candidates.events)
+	return candidates, nil
+}
+
+// relatedEventCenter is the time entity matches are ranked against: the
+// pivot's time, or none for untimed evidence.
+func relatedEventCenter(source *storage.EventRow) time.Time {
+	if !isTimedRelatedEvent(source) {
+		return time.Time{}
+	}
+	return source.Ts
+}
+
+// relatedEntityValues returns the pivot's entity as shown and as stored. The
+// two differ in cases imported before the entity was derived from the raw
+// object; other events of such a case carry the stored form.
+func relatedEntityValues(source *storage.EventRow) []string {
+	values := make([]string, 0, 2)
+	for _, value := range []string{source.Entity, source.StoredEntity} {
+		value = strings.TrimSpace(value)
+		if value != "" && (len(values) == 0 || !strings.EqualFold(values[0], value)) {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// nearestRelatedEvents returns the events of nearest except the pivot, ranked
+// by distance from it.
+func nearestRelatedEvents(source *storage.EventRow, nearest *storage.NearestEvents) []storage.EventRow {
+	events := make([]storage.EventRow, 0, len(nearest.Before)+len(nearest.At)+len(nearest.After))
+	for _, group := range [][]storage.EventRow{nearest.Before, nearest.At, nearest.After} {
+		for _, event := range group {
+			if event.EventID != source.EventID {
+				events = append(events, event)
+			}
+		}
+	}
+	sortTemporalCandidates(source, events)
+	return events
 }
 
 func relatedEventScope(source *storage.EventRow) (*storage.ScanFilter, relatedEventScopeResponse) {
@@ -564,11 +782,12 @@ const maxReferenceTargetIDs = 64
 
 // findReferenceRelatedEvents also returns a warning when the source event has
 // more reference targets than maxReferenceTargetIDs and only the first of them
-// (in sorted order) were searched.
-func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storage.EventRow, limit int) ([]referenceRelatedCandidate, string, error) {
+// (in sorted order) were searched. hasMore reports that matches may have been
+// left out: targets were not searched, or a lookup was cut at its limit.
+func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storage.EventRow, limit int) (_ []referenceRelatedCandidate, warning string, hasMore bool, _ error) {
 	targetIDs := parseReferenceTargetIDs(source.RawReferences)
-	warning := ""
 	if len(targetIDs) > maxReferenceTargetIDs {
+		hasMore = true
 		warning = fmt.Sprintf("The source event references %d distinct target IDs; only the first %d in sorted order were searched for %s and %s matches.",
 			len(targetIDs), maxReferenceTargetIDs, referenceSourceTarget, referenceSharedTarget)
 		targetIDs = targetIDs[:maxReferenceTargetIDs]
@@ -576,6 +795,10 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 	targetSet := makeStringSet(targetIDs)
 	candidates := make(map[string]*referenceRelatedCandidate)
 	add := func(events []storage.EventRow, matchType string, include func(storage.EventRow) bool) {
+		// Every lookup asks for limit+1 rows, so a full answer may continue.
+		if len(events) > limit {
+			hasMore = true
+		}
 		for _, event := range events {
 			if event.EventID == source.EventID || !include(event) {
 				continue
@@ -598,7 +821,7 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 	if len(targetIDs) > 0 {
 		outgoing, err := h.query.GetEventsMatchingReferenceIDsForCorrelationContext(ctx, targetIDs, limit+1)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		add(outgoing, referenceSourceTarget, func(event storage.EventRow) bool {
 			_, objectMatch := targetSet[normalizeRelatedID(event.ObjectID)]
@@ -611,7 +834,7 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 	if sourceObjectID != "" {
 		sharedObject, err := h.query.GetEventsMatchingReferenceIDsForCorrelationContext(ctx, []string{source.ObjectID}, limit+1)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		add(sharedObject, referenceSharedObject, func(event storage.EventRow) bool {
 			return normalizeRelatedID(event.ObjectID) == sourceObjectID
@@ -621,14 +844,14 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 	reverseIDs := []string{source.ObjectID, source.EventID}
 	reverse, err := h.query.GetEventsReferencingIDsForCorrelationContext(ctx, reverseIDs, limit+1)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	add(reverse, referenceReverse, func(storage.EventRow) bool { return true })
 
 	if len(targetIDs) > 0 {
 		sharedTarget, err := h.query.GetEventsReferencingIDsForCorrelationContext(ctx, targetIDs, limit+1)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		add(sharedTarget, referenceSharedTarget, func(storage.EventRow) bool { return true })
 	}
@@ -645,7 +868,7 @@ func (h *Handler) findReferenceRelatedEvents(ctx context.Context, source *storag
 		}
 		return relatedEventLess(source, result[i].event, result[j].event)
 	})
-	return result, warning, nil
+	return result, warning, hasMore, nil
 }
 
 func referenceMatchMayCrossScan(matchType string) bool {
@@ -890,9 +1113,13 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	if fromTime.After(toTime) {
 		return toolError("from must be before or equal to to"), nil
 	}
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get filtered counts for the time range
-	counts, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to})
+	counts, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns})
 	if err != nil {
 		return toolError("Failed to get summary", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -901,12 +1128,13 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	// Total counts every row at or above the threshold.
 	const highScoreMinimum = 50
 	highScoreFilter := storage.EventsFilter{
-		From:           from,
-		To:             to,
-		MinScore:       highScoreMinimum,
-		SortBy:         "score",
-		SortDescending: true,
-		Limit:          10,
+		From:              from,
+		To:                to,
+		MinScore:          highScoreMinimum,
+		ExclusionPatterns: patterns,
+		SortBy:            "score",
+		SortDescending:    true,
+		Limit:             10,
 	}
 	highScoreResult, err := h.query.GetEventsContext(ctx, highScoreFilter)
 	if err != nil {
@@ -931,7 +1159,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	}
 
 	// Get score buckets to find peak activity
-	scoreBuckets, err := h.query.GetBucketsByScoreContext(ctx, from, to, "hour", "")
+	scoreBuckets, err := h.query.GetBucketsByScoreWithFilterContext(ctx, "hour", storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns})
 	if err != nil {
 		return toolError("Failed to get score buckets for summary", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -957,6 +1185,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 		"time_kinds":         counts.TimeKinds,
 		"has_results":        totalEvents > 0,
 		"count_basis":        "timeline_rows",
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}
 

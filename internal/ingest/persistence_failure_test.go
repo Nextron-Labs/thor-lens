@@ -75,7 +75,7 @@ func TestPersistenceFailureKeepsLastCheckpointAndLogsCause(t *testing.T) {
 			restore := makeReadOnly(t, receiver.sessionDir)
 			receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "two", `{}`)))
 			failed := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
-				return snapshot.Lifecycle == LifecycleFinalizationFailed
+				return snapshot.Lifecycle == LifecycleReceiveFailed
 			})
 			if !test.keepFlushLoop {
 				receiver.stopFlushLoop()

@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1101,14 +1102,16 @@ func (h *LogLineHandler) extractTimestamps(obj json.RawMessage, timestamps map[s
 
 	if match := genericYMDLogTimestamp.FindStringSubmatch(line); len(match) == 2 {
 		location := h.logTimestampLocation(source)
-		if parsed, explicitZone, err := parseYMDLogTimestamp(match[1], location); err == nil {
+		if parsed, explicitZone, ambiguity, err := parseYMDLogTimestamp(match[1], location); err == nil {
 			timezoneSource := "configured_" + location.String()
 			if explicitZone {
 				timezoneSource = "explicit_offset"
 			} else if source == "defender_support" {
 				timezoneSource = "defender_utc"
 			}
-			return extractedLogTimestamp(parsed, "object.line.ymd_prefix."+timezoneSource)
+			candidates := extractedLogTimestamp(parsed, "object.line.ymd_prefix."+timezoneSource)
+			candidates[0].AmbiguousLocalTime = ambiguity
+			return candidates
 		}
 	}
 
@@ -1133,7 +1136,11 @@ func (h *LogLineHandler) logTimestampLocation(source string) *time.Location {
 	return time.Local
 }
 
-func parseYMDLogTimestamp(value string, location *time.Location) (time.Time, bool, error) {
+// parseYMDLogTimestamp reads a matched year-month-day prefix and reports
+// whether it carried its own offset. A zone-less prefix is read in location;
+// the third result is set when a UTC offset change there skips or repeats it
+// (see resolveLocalTime).
+func parseYMDLogTimestamp(value string, location *time.Location) (time.Time, bool, string, error) {
 	value = ymdLogTimestampSpelling.Replace(value)
 	zonedLayouts := []string{
 		"2006-01-02T15:04:05Z07:00",
@@ -1145,7 +1152,7 @@ func parseYMDLogTimestamp(value string, location *time.Location) (time.Time, boo
 	}
 	for _, layout := range zonedLayouts {
 		if parsed, err := time.Parse(layout, value); err == nil {
-			return parsed.UTC(), true, nil
+			return parsed.UTC(), true, "", nil
 		}
 	}
 
@@ -1158,13 +1165,66 @@ func parseYMDLogTimestamp(value string, location *time.Location) (time.Time, boo
 	}
 	var lastErr error
 	for _, layout := range localLayouts {
-		if parsed, err := time.ParseInLocation(layout, value, location); err == nil {
-			return parsed.UTC(), false, nil
+		// Without a zone in the layout, Parse returns the wall clock as UTC.
+		if wall, err := time.Parse(layout, value); err == nil {
+			resolved, ambiguity := resolveLocalTime(wall, location)
+			return resolved, false, ambiguity, nil
 		} else {
 			lastErr = err
 		}
 	}
-	return time.Time{}, false, lastErr
+	return time.Time{}, false, "", lastErr
+}
+
+// resolveLocalTime returns the instant at which location shows wall, a
+// zone-less wall-clock time given as UTC. A UTC offset change at T from offset
+// p to offset q skips the wall-clock times from T+p to T+q when the clock moves
+// forward, and shows the times from T+q to T+p twice when it moves back. Go's
+// time.Date picks either reading of such a time, depending on the sign of the
+// zone's offset, so they are read with p, the offset in effect before the
+// change, as RFC 5545 (section 3.3.5) does: a skipped time moves forward by
+// the length of the gap, and a repeated time is its first occurrence, the
+// earlier instant. The second result explains that choice and is empty when
+// wall occurs exactly once.
+func resolveLocalTime(wall time.Time, location *time.Location) (time.Time, string) {
+	guess := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(),
+		wall.Second(), wall.Nanosecond(), location)
+	// Either reading of a skipped or repeated time lies next to the change
+	// that causes it, so that change bounds the zone period of the guess.
+	start, end := guess.ZoneBounds()
+	for _, change := range []time.Time{start, end} {
+		if change.IsZero() {
+			continue
+		}
+		_, before := change.Add(-time.Nanosecond).Zone()
+		_, after := change.Zone()
+		first := change.UTC().Add(time.Duration(min(before, after)) * time.Second)
+		last := change.UTC().Add(time.Duration(max(before, after)) * time.Second)
+		if wall.Before(first) || !wall.Before(last) {
+			continue
+		}
+		resolved := wall.Add(-time.Duration(before) * time.Second)
+		wallText := wall.Format("2006-01-02 15:04:05.999999999")
+		changeText := change.UTC().Format(time.RFC3339)
+		if after > before {
+			return resolved, fmt.Sprintf(
+				"local time %s does not exist in %s: the UTC offset change at %s skips it; read with the offset before the change (%s) as %s",
+				wallText, location, changeText, formatUTCOffset(before), resolved.Format(time.RFC3339Nano),
+			)
+		}
+		second := wall.Add(-time.Duration(after) * time.Second)
+		return resolved, fmt.Sprintf(
+			"local time %s occurs twice in %s: the UTC offset change at %s repeats it; read as the first occurrence %s (%s), not the second %s (%s)",
+			wallText, location, changeText, resolved.Format(time.RFC3339Nano), formatUTCOffset(before),
+			second.Format(time.RFC3339Nano), formatUTCOffset(after),
+		)
+	}
+	return guess.UTC(), ""
+}
+
+// formatUTCOffset writes an offset in seconds east of UTC as +hh:mm.
+func formatUTCOffset(seconds int) string {
+	return time.Unix(0, 0).In(time.FixedZone("", seconds)).Format("-07:00")
 }
 
 func identifyLogSource(references json.RawMessage) string {

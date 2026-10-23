@@ -189,6 +189,11 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 				),
 			}
 		}
+		for _, candidate := range candidates {
+			if diagnostic == nil {
+				diagnostic = ambiguousLocalTimeDiagnostic(candidate.TimestampCandidate)
+			}
+		}
 	}
 
 	base := timeline.Event{

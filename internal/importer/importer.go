@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -47,6 +49,12 @@ type Config struct {
 	// directory after a replacement was published. It is not called when
 	// nothing was kept: no previous case, or DiscardPrevious.
 	OnPreviousCaseKept func(dir string)
+
+	// Context, when set, cancels the import: Run stops reading, removes its
+	// staging and returns an error that wraps the context's cause. Publishing
+	// the case is the last point at which it is checked; a nil Context is
+	// never cancelled.
+	Context context.Context
 
 	progressReporter *progressReporter
 }
@@ -92,6 +100,12 @@ type eventWriter interface {
 	Close() error
 }
 
+// eventWriterAborter is an eventWriter that can drop what it has buffered
+// instead of writing it out (storage.ParquetWriter).
+type eventWriterAborter interface {
+	Abort()
+}
+
 type eventWriterFactory func(string) (eventWriter, error)
 
 // runIntoCase executes an import into a private staging case directory.
@@ -115,9 +129,16 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 	}
 	writerClosed := false
 	defer func() {
-		if !writerClosed {
-			_ = writer.Close()
+		if writerClosed {
+			return
 		}
+		// The import failed or was cancelled and its staging is removed, so
+		// the buffered events are dropped rather than written out first.
+		if aborter, ok := writer.(eventWriterAborter); ok {
+			aborter.Abort()
+			return
+		}
+		_ = writer.Close()
 	}()
 
 	// Initialize type registry (for audit trail). A named location preserves
@@ -160,6 +181,9 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 	}
 
 	for fileIndex, logPath := range cfg.LogPaths {
+		if err := importCancelled(cfg.Context); err != nil {
+			return nil, err
+		}
 		progress.report(result.fileProgress(ProgressPhaseDetecting, fileCount, fileIndex, logPath), true)
 		log.Info().Str("file", logPath).Msg("Detecting format")
 
@@ -213,6 +237,9 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 	if result.Diagnostics > 0 {
 		result.ParseErrorReport = importDiagnosticReportName
 	}
+	if err := importCancelled(cfg.Context); err != nil {
+		return nil, err
+	}
 	progress.report(result.progress(ProgressPhaseFinalizing, fileCount), true)
 
 	if err := writer.Close(); err != nil {
@@ -254,6 +281,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		ToolVersion:            version.Version,
 		ParseErrorReport:       result.ParseErrorReport,
 		LogTimezone:            effectiveLogTimezone,
+		LogTimezoneResolved:    resolvedLogTimezone(effectiveLogTimezone),
 		ObjectTypeCounts:       run.objectTypeCounts,
 		SourceObjectTypeCounts: run.sourceObjectTypeCounts,
 		TimeBasisCounts:        run.timeBasisCounts,
@@ -310,6 +338,33 @@ type importRun struct {
 	recordKindCounts       map[string]int64
 	hostnameSet            map[string]struct{}
 	minTs, maxTs           time.Time
+
+	// collectorFailed is set by the collector of importFile when it fails,
+	// which fails the import; stopReading reads it.
+	collectorFailed atomic.Bool
+}
+
+// errCollectorFailed stops the reading loop of importFile once its collector
+// has failed. importFile returns the collector's own error instead.
+var errCollectorFailed = errors.New("event collector failed")
+
+// stopReading returns why the reading loop of importFile has to stop before
+// the end of its input, or nil to go on: the collector has failed, so every
+// further line would be read and parsed for nothing, or the import was
+// cancelled.
+func (run *importRun) stopReading() error {
+	if run.collectorFailed.Load() {
+		return errCollectorFailed
+	}
+	return importCancelled(run.cfg.Context)
+}
+
+// importCancelled returns an error once ctx is done, and nil for a nil ctx.
+func importCancelled(ctx context.Context) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
+	}
+	return fmt.Errorf("import cancelled: %w", context.Cause(ctx))
 }
 
 // importFile imports a single file into the run's writer and aggregates and
@@ -398,6 +453,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 						parsed.work.lineNum,
 						err,
 					)
+					run.collectorFailed.Store(true)
 				}
 			}
 
@@ -414,6 +470,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 						parsed.work.lineNum,
 						err,
 					)
+					run.collectorFailed.Store(true)
 					lineWritten = false
 					continue
 				}
@@ -495,6 +552,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 				if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
 					counts.TimestampErrors++
 				}
+				run.scanEvidence.RecordDiagnostic(parsed.diagnostic.kind)
 			}
 
 			if processedLines%1000 == 0 {
@@ -520,6 +578,9 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	var readErr error
 	var auditIdentity auditSourceIdentity
 	for {
+		if readErr = run.stopReading(); readErr != nil {
+			break
+		}
 		line, oversize, read, err := lineReader.next()
 		if read {
 			lineNum++
@@ -557,11 +618,13 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	close(resultChan)
 	<-collectorDone
 
-	if readErr != nil {
-		return nil, readErr
-	}
+	// The collector's error first: the reader stops with errCollectorFailed
+	// when the collector has failed.
 	if collectorErr != nil {
 		return nil, collectorErr
+	}
+	if readErr != nil {
+		return nil, readErr
 	}
 
 	counts.InputLines = inputLines
@@ -666,6 +729,11 @@ const (
 	diagnosticInvalidTimestamp  = "invalid_timestamp"
 	diagnosticMissingField      = "missing_field"
 	diagnosticOversizeLine      = "oversize_line"
+
+	// diagnosticAmbiguousLocalTime marks a zone-less log time that a UTC
+	// offset change in the log timezone skips or repeats. The record is
+	// imported; the message names the instant that was used.
+	diagnosticAmbiguousLocalTime = "ambiguous_local_time"
 )
 
 var errUnsupportedRecordSchema = errors.New("unsupported record schema")
@@ -673,6 +741,16 @@ var errUnsupportedRecordSchema = errors.New("unsupported record schema")
 type lineDiagnostic struct {
 	kind    string
 	message string
+}
+
+// ambiguousLocalTimeDiagnostic reports a timestamp that was read from a
+// zone-less log time the log timezone skips or repeats, and nil for any other.
+// A record carries one diagnostic, so callers use it only when there is none.
+func ambiguousLocalTimeDiagnostic(candidate timeline.TimestampCandidate) *lineDiagnostic {
+	if candidate.AmbiguousLocalTime == "" {
+		return nil
+	}
+	return &lineDiagnostic{kind: diagnosticAmbiguousLocalTime, message: candidate.AmbiguousLocalTime}
 }
 
 type parsedLine struct {
@@ -967,6 +1045,11 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	}
 	timestamps = usable
 	sortTimestampCandidates(timestamps)
+	for _, candidate := range timestamps {
+		if diagnostic == nil {
+			diagnostic = ambiguousLocalTimeDiagnostic(candidate)
+		}
+	}
 
 	// Extract title and entity
 	title := handler.ExtractTitle(record.Object)

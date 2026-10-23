@@ -677,7 +677,12 @@ func (h *caseHost) handleFinalizeIngestion(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	err := h.ingestion.cleanupAndFinalize(r.Context(), *request.AllowPartial, request.CleanupScans)
+	// Sealing stops receipt before it publishes the case. Finish the seal even
+	// if the browser tab reloads, which would otherwise fail it halfway, with
+	// the bound a scan removal has (a seal can include cleanup removals).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), scanRemovalTimeout)
+	defer cancel()
+	err := h.ingestion.cleanupAndFinalize(ctx, *request.AllowPartial, request.CleanupScans)
 	if err != nil {
 		switch {
 		case errors.Is(err, errFinalizeCleanupInvalid):
@@ -700,6 +705,8 @@ func (h *caseHost) handleFinalizeIngestion(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusConflict, "the received case has already been finalized")
 		case errors.Is(err, ingest.ErrFinalizing):
 			writeError(w, http.StatusConflict, "the received case is already being finalized")
+		case errors.Is(err, ingest.ErrReceiveFailed):
+			writeError(w, http.StatusConflict, "receiving stopped because received data could not be stored or verified; fix the cause and restart THOR Lens to continue this case from the last checkpoint")
 		case errors.Is(err, ingest.ErrActiveConnections):
 			writeError(w, http.StatusConflict, "one or more THOR senders are still connected; wait for them to disconnect and retry")
 		case errors.Is(err, ingest.ErrCaseConflict):

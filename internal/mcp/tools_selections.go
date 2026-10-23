@@ -43,7 +43,7 @@ func (h *Handler) registerSelectionTools() {
 
 	// bulk_add_to_selection - Add multiple events to a selection
 	h.addTool(mcp.NewTool("bulk_add_to_selection",
-		mcp.WithDescription("Add multiple events to a selection. Max 100 events per request."),
+		mcp.WithDescription("Add multiple events to a selection. Max 100 events per request. The reply lists every distinct event ID under results with its status: applied, unchanged, failed (with the reason in error), not_found, or invalid."),
 		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID"), integerArgument(), mcp.Min(1)),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to add"), mcp.WithStringItems()),
 	), h.handleBulkAddToSelection)
@@ -98,6 +98,9 @@ func (h *Handler) handleGetSelectionEvents(ctx context.Context, request mcp.Call
 	if selectionID == 0 {
 		return toolError("selection_id is required"), nil
 	}
+	if errResult := checkSelection(h.annotations, selectionID); errResult != nil {
+		return errResult, nil
+	}
 
 	eventIDs, err := h.annotations.GetSelectionEvents(selectionID)
 	if err != nil {
@@ -126,17 +129,29 @@ func (h *Handler) handleAddToSelection(ctx context.Context, request mcp.CallTool
 	if eventID == "" {
 		return toolError("event_id is required"), nil
 	}
+	if errResult := checkSelection(h.annotations, selectionID); errResult != nil {
+		return errResult, nil
+	}
+	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
+		return errResult, nil
+	}
 
-	err := h.annotations.AddToSelection(selectionID, eventID)
+	added, err := h.annotations.AddToSelectionIfMissing(selectionID, eventID)
 	if err != nil {
 		return toolError("Failed to add to selection", map[string]interface{}{"details": err.Error()}), nil
+	}
+	status, message := itemApplied, fmt.Sprintf("Event %s added to selection %d", eventID, selectionID)
+	if !added {
+		status, message = itemUnchanged, fmt.Sprintf("Event %s is already in selection %d; nothing changed", eventID, selectionID)
 	}
 
 	return toolResult(map[string]interface{}{
 		"success":      true,
 		"selection_id": selectionID,
 		"event_id":     eventID,
-		"message":      fmt.Sprintf("Event %s added to selection %d", eventID, selectionID),
+		"added":        added,
+		"status":       status,
+		"message":      message,
 	}), nil
 }
 
@@ -151,18 +166,20 @@ func (h *Handler) handleRemoveFromSelection(ctx context.Context, request mcp.Cal
 	if eventID == "" {
 		return toolError("event_id is required"), nil
 	}
+	if errResult := checkSelection(h.annotations, selectionID); errResult != nil {
+		return errResult, nil
+	}
 
-	err := h.annotations.RemoveFromSelection(selectionID, eventID)
+	removed, err := h.annotations.RemoveFromSelectionIfPresent(selectionID, eventID)
 	if err != nil {
 		return toolError("Failed to remove from selection", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(map[string]interface{}{
-		"success":      true,
-		"selection_id": selectionID,
-		"event_id":     eventID,
-		"message":      fmt.Sprintf("Event %s removed from selection %d", eventID, selectionID),
-	}), nil
+	return removeResult(removed,
+		fmt.Sprintf("Event %s removed from selection %d", eventID, selectionID),
+		fmt.Sprintf("Event %s is not in selection %d; nothing was removed", eventID, selectionID),
+		map[string]interface{}{"selection_id": selectionID, "event_id": eventID},
+	), nil
 }
 
 // handleBulkAddToSelection handles the bulk_add_to_selection tool
@@ -180,27 +197,33 @@ func (h *Handler) handleBulkAddToSelection(ctx context.Context, request mcp.Call
 		return toolError(fmt.Sprintf("Maximum %d event IDs allowed per request", MaxBulkItems)), nil
 	}
 
-	successCount := 0
-	failedIDs := make([]string, 0)
-
-	for _, eventID := range eventIDs {
-		err := h.annotations.AddToSelection(selectionID, eventID)
-		if err != nil {
-			failedIDs = append(failedIDs, eventID)
-		} else {
-			successCount++
-		}
+	if errResult := checkSelection(h.annotations, selectionID); errResult != nil {
+		return errResult, nil
 	}
 
-	response := map[string]interface{}{
-		"selection_id":  selectionID,
-		"success_count": successCount,
-		"total":         len(eventIDs),
+	outcome, err := h.writeEach(ctx, eventIDs, func(eventID string) (bool, error) {
+		return h.annotations.AddToSelectionIfMissing(selectionID, eventID)
+	})
+	if err != nil {
+		return toolError("Failed to verify event_ids; nothing was added", map[string]interface{}{"details": err.Error()}), nil
 	}
+	return outcome.toolResult(fmt.Sprintf("None of the events was added to selection %d", selectionID), map[string]interface{}{"selection_id": selectionID}), nil
+}
 
-	if len(failedIDs) > 0 {
-		response["failed_ids"] = failedIDs
+// checkSelection returns the tool error for a selection_id that names no
+// selection, or for a failed check, as the HTTP API does, and nil for a stored
+// selection. It reads only the annotation store, so annotation-only tools can
+// use it.
+func checkSelection(annotations *storage.AnnotationsStore, selectionID int64) *mcp.CallToolResult {
+	exists, err := annotations.SelectionExists(selectionID)
+	if err != nil {
+		return toolError("Failed to verify selection_id", map[string]interface{}{"selection_id": selectionID, "details": err.Error()})
 	}
-
-	return toolResult(response), nil
+	if !exists {
+		return toolError(fmt.Sprintf("Selection %d not found", selectionID), map[string]interface{}{
+			"selection_id": selectionID,
+			"hint":         "Use a selection_id returned by list_selections or create_selection.",
+		})
+	}
+	return nil
 }

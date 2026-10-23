@@ -138,6 +138,7 @@ const (
   "detection_bearing_source_records": 6,
   "extracted_log_times": 2,
   "log_timezone": "UTC",
+  "log_timezone_resolved": "UTC",
   "object_type_counts": {
     "FileCheck": 3,
     "file": 11,

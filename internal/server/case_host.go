@@ -34,6 +34,12 @@ type caseHost struct {
 	jobs            map[string]*importJobState
 	activeImportID  string
 	importAdmission sync.Mutex
+	// uploadReserved is set while a browser upload that was admitted for a
+	// free case name is being received. It is guarded by jobsMu and counts as
+	// an active import, so launcher mutations refuse at once instead of
+	// waiting for the transfer; the upload holds importAdmission only while it
+	// decides.
+	uploadReserved bool
 	// importWorkers counts the browser imports running in the background.
 	// Imports are added under jobsMu, and only until shutdown begins.
 	importWorkers sync.WaitGroup
@@ -362,6 +368,40 @@ func validateCaseName(name string) error {
 		if character < 0x20 || character == 0x7f {
 			return fmt.Errorf("case name must not contain control characters")
 		}
+	}
+	return nil
+}
+
+// windowsReservedNames are the device names Windows reserves in every
+// directory, also when followed by an extension.
+var windowsReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM0": true, "COM1": true, "COM2": true, "COM3": true, "COM4": true,
+	"COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"COM¹": true, "COM²": true, "COM³": true,
+	"LPT0": true, "LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true,
+	"LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+	"LPT¹": true, "LPT²": true, "LPT³": true,
+}
+
+// validateNewCaseName checks the name of a case that is about to be created.
+// Besides validateCaseName it applies the Windows folder naming rules on every
+// platform, so that a case folder can be copied to and opened on any analyst
+// system. Existing cases are resolved with validateCaseName alone and stay
+// available whatever their name.
+func validateNewCaseName(name string) error {
+	if err := validateCaseName(name); err != nil {
+		return err
+	}
+	if strings.ContainsAny(name, `<>:"|?*`) {
+		return fmt.Errorf(`case name must not contain any of < > : " | ? * (Windows does not allow them in folder names)`)
+	}
+	if strings.HasSuffix(name, ".") {
+		return fmt.Errorf("case name must not end with a period (Windows removes it from folder names)")
+	}
+	stem, _, _ := strings.Cut(name, ".")
+	if windowsReservedNames[strings.ToUpper(strings.TrimRight(stem, " "))] {
+		return fmt.Errorf("case name %q is a device name reserved by Windows", name)
 	}
 	return nil
 }

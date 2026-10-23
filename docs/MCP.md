@@ -245,7 +245,9 @@ Example client configuration:
 - Event IDs are 16-character lowercase hexadecimal strings. Always use an
   exact ID returned by a query tool.
 - Score filters are inclusive and use the range `0..100`.
-- Query tools apply saved exclusion filters where noted by their contract.
+- Read tools that list or count timeline rows apply the analyst's saved
+  exclusion filters by default, like the web UI; see
+  [Exclusion filters](#exclusion-filters) for each tool.
 - List results normally default to 100; the maximum is 500. A larger `limit`
   is rejected, not reduced (see [Tool arguments](#tool-arguments)).
 - `get_events_by_ids` accepts at most 50 IDs; bulk mutation tools accept at
@@ -343,11 +345,11 @@ in full, in pages of up to 500 rows: `get_event`, `search_events`,
 | Tool | Parameters | Result |
 |---|---|---|
 | `get_case_info` | none | Case/population overview with the primary source file and the source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, population context including observed/tracked scans, live state, and denominator availability, and `list_bounds` for the lists below. |
-| `get_object_type_counts` | none | Event counts grouped by `object_type`. |
-| `get_time_kind_counts` | none | Event counts grouped by `time_kind`. |
-| `get_hostname_counts` | none | Event counts grouped by non-empty hostname. |
+| `get_object_type_counts` | `{respect_exclusions}` | Event counts grouped by `object_type`. |
+| `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`. |
+| `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname; rows without one count as `(unknown)`. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
-| `get_top_entities` | `{object_type, min_score, limit}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
+| `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
 
 `get_case_info` and `case://info` stay small however many scans a case has.
 They list the first 20 entries of `ingestion.scans` and `ingestion.sources`
@@ -364,9 +366,9 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 | `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
 | `get_event` | `event_id` | Full event detail, raw object/reason/reference/record JSON, attributed tags and comments, bookmarks, and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs plus a `not_found` list. |
-| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
-| `get_high_score_events` | `{min_score, limit, offset}` | Paginated events at or above the threshold. Default threshold: 50. |
-| `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
+| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
+| `get_high_score_events` | `{min_score, limit, offset, respect_exclusions}` | Paginated events at or above the threshold. Default threshold: 50. |
+| `get_events_by_tags` | `tags[]`, `{logic, limit, respect_exclusions}` | Events matching any (`or`, default) or all (`and`) supplied tags, in timeline order. `total_matches` counts the tagged events that the saved exclusion filters leave visible. |
 | `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
 
 Every event row these tools return carries the event's tags, bookmark state,
@@ -395,10 +397,10 @@ maximum.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_time_buckets` | `{bucket, from, to, object_type}` | Event counts by time bucket. |
-| `get_buckets_by_type` | `{bucket, from, to}` | Time buckets broken down by object type. |
-| `get_buckets_by_score` | `{bucket, from, to}` | Count, sum, and maximum score by time bucket. |
-| `get_filtered_counts` | `{from, to}` | Object-type and time-kind counts for the range. |
+| `get_time_buckets` | `{bucket, from, to, object_type, respect_exclusions}` | Event counts by time bucket. |
+| `get_buckets_by_type` | `{bucket, from, to, respect_exclusions}` | Time buckets broken down by object type. |
+| `get_buckets_by_score` | `{bucket, from, to, respect_exclusions}` | Count, sum, and maximum score by time bucket. |
+| `get_filtered_counts` | `{from, to, respect_exclusions}` | Object-type and time-kind counts for the range. |
 
 Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, `month`, and
 `year`, the same as the web API; the default is `hour`. Other values are
@@ -433,7 +435,8 @@ what it leaves out in `excluded`:
 
 The bucket rows plus both counts equal the rows `get_filtered_counts` counts
 for the same `from` and `to`; for `get_time_buckets` with `object_type`, they
-equal that type's entry.
+equal that type's entry. Both sides apply the same saved exclusion filters, so
+`excluded` counts only rows that the filters leave visible.
 
 ### Multi-host population analysis
 
@@ -518,6 +521,13 @@ only the active THOR Lens case and do not contact external systems. A response
 that would exceed the 256 KiB safety bound fails with a narrowing hint instead
 of flooding an autonomous client's context.
 
+The payload validates against the published output schema, which clients such
+as the MCP TypeScript SDK enforce. A list with no entries
+(`important_findings`, `representative_samples`, `dominant_values`) is `[]`,
+never `null`. `scans[].population_eligible` is the one nullable field: its
+schema type is boolean or `null`, and `null` means an event-only scan whose
+eligibility is unknown, which is not the same as `false`.
+
 Title, entity, path, and sample source-file strings in distributions and
 representative/sample records are individually capped at 512 bytes. Truncated values contain an
 explicit marker with the full value's SHA-256 and original byte length, and
@@ -533,12 +543,12 @@ disabled, and the warning explains that absence conclusions are unavailable.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
+| `find_related_events` | `event_id`, `{time_window_minutes, limit, respect_exclusions}` | Separate reference, entity, and temporal matches, each with `has_more`. Reference matches include their match types and whether the relationship is direct; entity matches include their `match_basis`. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
-| `summarize_time_range` | `from, to` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
-| `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
-| `get_process_activity` | `{query, from, to, min_score, limit}` | Process and process-start search. |
-| `get_registry_activity` | `{query, from, to, min_score, limit}` | Registry-key and registry-value search. |
+| `summarize_time_range` | `from, to`, `{respect_exclusions}` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
+| `get_file_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | File-event search. |
+| `get_process_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | Process and process-start search. |
+| `get_registry_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | Registry-key and registry-value search. |
 
 `summarize_time_range` counts the timed rows in the range by object type and
 time kind. `high_score_count` is the number of those rows with a score of 50 or
@@ -553,6 +563,28 @@ in sorted order, for `source_reference_target` and `shared_reference_target`
 matches; when the pivot references more, `reference_matches.warning` reports
 how many there are and that the rest were not searched. The field is absent
 otherwise.
+
+Reference matches come first; the entity and temporal branches share the rest
+of `limit` and take turns. Entity matches are the events with the pivot's
+entity (`match_basis: exact_entity`, compared case-insensitively), nearest to
+the pivot's time first. Only when those leave room does the tool add events
+that mention the entity text in their object ID, title, entity, raw object, or
+references (`match_basis: text`), again nearest first. Temporal matches take
+the nearest events in turn before, after, and at the pivot's time, then rank
+them by distance. Each branch reports `has_more: true` when it found, or may
+have found, more events than it lists: raise `limit`, or list them with
+`search_events`. A branch that was not searched because the reference matches
+filled `limit` reports `has_more: true` with a `reason`.
+
+Entity and temporal matches leave out the events that the saved exclusion
+filters hide, unless `respect_exclusions` is false; `exclusions_applied` says
+whether any filter was applied. Reference matches are never filtered: they
+come from the object IDs and references THOR recorded, not from proximity or
+text. Entity matches ignore a filter that hides the pivot itself, because it
+would usually hide the other events of the pivot's entity and the events that
+mention it too; temporal matches still apply it. `exclusions_hiding_pivot`
+lists such filters and is absent when there are none.
+
 `get_log_line_neighborhood` requires a `log line` event with a valid
 `object.line_index` and a source-origin reference; it is the preferred way to
 reconstruct neighboring source lines when timestamps are missing or unreliable.
@@ -570,8 +602,8 @@ The scope is applied before counting neighbors or applying the result limit.
 | `list_tags` | none | All tag names, each with the number of events that carry it. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
-| `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it. |
-| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events; invalid or missing IDs are reported. |
+| `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
+| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
 | `add_comment` | `event_id, comment` | Adds an agent comment; the reply's `comment_added` and `status` say whether it did. With run provenance, see [One comment per run and event](#one-comment-per-run-and-event). |
 
@@ -580,13 +612,56 @@ ordinary MCP and worker mutations should remain `agent` so the UI can preserve
 attribution. `bulk_add_tag` does not accept structured provenance and is not the
 right mutation path for score-shadow findings.
 
+### Bulk write results
+
+`bulk_add_tag` and `bulk_add_to_selection` check all their event IDs with one
+query, then write each distinct stored event. `results` holds one entry per
+distinct ID, in request order:
+
+| `status` | Meaning |
+|---|---|
+| `applied` | This call wrote the annotation. |
+| `unchanged` | The event already carried it. |
+| `failed` | The store refused or failed the write; `error` gives the reason, for example `case:not-relevant is managed by the case disposition action`, or `human case disposition blocks agent annotations: ...` for an event an analyst dismissed. |
+| `not_found` | No event has this ID. |
+| `invalid` | Not a 16-character lowercase hexadecimal event ID. |
+
+The reply also carries `success_count` (events that carry the annotation
+afterwards: `applied_count` plus `unchanged_count`), `total` (distinct IDs),
+`failed_ids`, `not_found_ids` and `invalid_ids` (each only when it is not
+empty), `hint` when an ID is invalid or not found, and `duplicate_ids` when the
+request repeats an ID: a repeated ID is written and counted once. A call after
+which no event carries the annotation is a tool error with the same fields. If
+the existence check itself fails, nothing is written and the error names the
+cause in `details`.
+
+Earlier versions counted a repeated ID twice in `success_count` and `total`,
+listed `failed_ids` without a reason, and returned success when every write
+was refused.
+
+### Remove results
+
+`remove_tag`, `remove_bookmark`, `remove_from_selection`, and
+`remove_exclusion_filter` say whether they removed anything:
+
+| Situation | Reply |
+|---|---|
+| The tag, bookmark, member, or filter was there | `success: true`, `removed: true`, `status: "removed"`. |
+| Nothing to remove, for example a tag or bookmark only an analyst added, an event that is not a member, or an unknown filter `id` | Not a tool error: `success: false`, `removed: false`, `status: "unchanged"`, and a `message` saying why. |
+
+An unknown `selection_id` is a tool error. The event ID is not checked, so a
+selection member that an earlier version stored under a malformed ID can still
+be removed. Earlier versions answered `success: true` with a "removed" message
+in every case, also for a tag that only an analyst added and that therefore
+stayed.
+
 ### Bookmarks
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_bookmarks` | none | Bookmarked event IDs. |
 | `set_bookmark` | `event_id`, `{label}` | Adds or updates an agent bookmark. |
-| `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it. |
+| `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 
 ### Selections
 
@@ -595,9 +670,14 @@ right mutation path for score-shadow findings.
 | `list_selections` | none | Named selections and their IDs. |
 | `create_selection` | `name` | Creates a uniquely named selection. |
 | `get_selection_events` | `selection_id` | Event IDs in a selection. |
-| `add_to_selection` | `selection_id, event_id` | Adds one event. |
-| `remove_from_selection` | `selection_id, event_id` | Removes one event. |
-| `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events. |
+| `add_to_selection` | `selection_id, event_id` | Adds one event. The reply's `added` and `status` (`applied` or `unchanged`) say whether it was already a member. |
+| `remove_from_selection` | `selection_id, event_id` | Removes one event; see [Remove results](#remove-results). |
+| `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
+
+Every selection tool fails with `Selection <id> not found` when `selection_id`
+names no selection, and the add tools accept only event IDs that match an
+event, as the HTTP API does. Earlier versions stored any string as an event ID
+and answered an unknown `selection_id` with an empty or successful result.
 
 ### Exclusion filters
 
@@ -605,7 +685,7 @@ right mutation path for score-shadow findings.
 |---|---|---|
 | `list_exclusion_filters` | none | Saved patterns and IDs. |
 | `add_exclusion_filter` | `pattern`, `{filter_type}` | Saves a filter and reports how many timeline rows it hides. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
-| `remove_exclusion_filter` | `id` | Removes a saved filter. |
+| `remove_exclusion_filter` | `id` | Removes a saved filter; see [Remove results](#remove-results). |
 
 A pattern hides every event whose entity, title, or raw object JSON contains
 it as a case-insensitive substring. There are no wildcards: `*.tmp` hides only
@@ -633,13 +713,34 @@ The `add_exclusion_filter` reply previews the effect:
 The count runs before the filter is saved; if it fails, nothing is saved. If
 the filter hides more than intended, remove it with the returned `id`.
 
-Saved filters apply to `search_events`; to `get_event_statistics`,
-`find_hosts`, and `get_host` unless `respect_exclusions` is false; and to the
-web UI event list, facet counts, and histograms. Other read tools, such as
-`get_high_score_events`, `get_events_around_time`, `find_related_events`, and
-the count and bucket aggregations, do not apply them, so their results can
-include events the analyst hid. Treat exclusion filters as case state, not as
-a harmless display-only preference.
+Saved filters apply to the web UI event list, facet counts, and histograms,
+and to the MCP read tools that list or count timeline rows, so an agent sees
+the evidence and the numbers the analyst sees:
+
+| Tools | Saved filters |
+|---|---|
+| `search_events` | Always applied. `exclusion_version` rejects a later page after the filters change. |
+| `get_high_score_events`, `get_events_by_tags`, `get_file_activity`, `get_process_activity`, `get_registry_activity` | Applied unless `respect_exclusions` is false. |
+| `get_events_around_time` | Applied to the neighbors unless `respect_exclusions` is false. The `event_id` pivot is always returned. |
+| `get_object_type_counts`, `get_time_kind_counts`, `get_hostname_counts`, `get_top_entities`, `get_filtered_counts`, `get_time_buckets`, `get_buckets_by_type`, `get_buckets_by_score`, `summarize_time_range` | Applied unless `respect_exclusions` is false. |
+| `get_event_statistics`, `find_hosts`, `get_host` | Applied unless `respect_exclusions` is false. |
+| `get_event`, `get_events_by_ids` | Not applied: an exact lookup returns the event its ID names. |
+| `get_log_line_neighborhood` | Not applied: it reconstructs the exact source-file context. |
+| `find_related_events` | Not applied. |
+| `get_bookmarked_events` | Not applied. |
+
+Every tool with `respect_exclusions` returns `exclusions_applied`: `true` when
+at least one saved filter was applied, `false` when none is saved or the call
+passed `respect_exclusions: false`. With the filters applied, the counts
+equal what the web UI shows for the same scope, for example
+`get_filtered_counts` and the sidebar counts, or `get_buckets_by_type` and the
+histogram. `respect_exclusions: false` returns and counts the hidden events
+too. `get_case_info`, `list_scans`, and `get_schema` describe the import and
+its scans and never apply the filters.
+
+Treat exclusion filters as case state, not as a harmless display-only
+preference: the built-in agents read through these tools, so an event a
+filter hides is neither a seed nor a candidate for them.
 
 ### Atomic agent annotation bundle
 
@@ -659,7 +760,7 @@ Required arguments:
 | `run_id`, `scenario_id` | Durable worker attribution. |
 | `seed_event_id`, `parent_event_id` | Root seed and immediate lineage parent. |
 | `relationship`, `relation_type` | Verified factual relationship and its machine-readable type. |
-| `evidence_event_ids[]` | Must include the child, seed, and parent IDs. |
+| `evidence_event_ids[]` | Must include the child, seed, and parent IDs. All of them are checked with one query; the error for a malformed or unknown ID lists it under `invalid_ids` or `not_found_ids`. |
 | `candidate_family` | Candidate-harvest family. |
 | `severity` | `medium`, `high`, or `critical`. |
 | `disposition` | `suspicious` or `malicious`. |
