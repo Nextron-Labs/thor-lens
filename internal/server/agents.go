@@ -754,13 +754,7 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			Int("steps", len(sc.Steps)).
 			Msg("Scenario loaded successfully")
 
-		scenarios = append(scenarios, scenario.ScenarioInfo{
-			Path:        clientPath,
-			Name:        sc.Name,
-			Description: sc.Description,
-			Version:     sc.Version,
-			Steps:       len(sc.Steps),
-		})
+		scenarios = append(scenarios, sc.Info(clientPath))
 	}
 
 	// Combine all errors

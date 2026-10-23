@@ -792,12 +792,30 @@ export interface RedactionConfig {
   strip_ips: boolean;
 }
 
+// Limits a scenario file declares. Missing, zero, or negative values use the
+// runtime default (scenarios/README.md, "Limits").
+export interface ScenarioLimits {
+  max_total_actions: number;
+  max_runtime?: string;
+  max_steps?: number;
+  max_llm_calls?: number;
+  max_depth?: number;
+  skip_pattern_threshold?: number;
+}
+
+export type ScenarioAnnotationContext = 'all' | 'human_only' | 'none';
+
 export interface ScenarioInfo {
   path: string;
   name: string;
   description: string;
   version: string;
   steps: number;
+  goal_count: number;
+  // Effective value: "all" when the file omits it.
+  annotation_context: ScenarioAnnotationContext;
+  // Absent when the file has no limits section.
+  limits?: ScenarioLimits;
 }
 
 export interface ScenariosResponse {
