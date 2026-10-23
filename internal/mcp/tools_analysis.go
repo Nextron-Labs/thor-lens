@@ -144,11 +144,15 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 	}
 
 	pivot := result.Pivot
-	h.enrichWithAnnotations(ctx, &pivot)
+	if err := h.enrichWithAnnotations(ctx, &pivot); err != nil {
+		return annotationLoadError(err), nil
+	}
 	events := make([]logLineNeighborhoodEventResponse, 0, len(result.Neighbors))
 	for _, neighbor := range result.Neighbors {
 		event := neighbor.Event
-		h.enrichWithAnnotations(ctx, &event)
+		if err := h.enrichWithAnnotations(ctx, &event); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, logLineNeighborhoodEventResponse{
 			EventResponse:   toEventResponse(&event),
 			LineIndex:       neighbor.LineIndex,
@@ -283,7 +287,9 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
@@ -352,7 +358,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	// Get the source event
 	sourceEvent, err := h.query.GetEventDetailContext(ctx, eventID)
 	if err != nil {
-		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
+		return eventLookupError(eventID, err), nil
 	}
 	scanFilter, scope := relatedEventScope(sourceEvent)
 
@@ -447,7 +453,9 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	referenceMatches := make([]referenceRelatedResponse, 0, len(referenceCandidates))
 	for _, candidate := range referenceCandidates {
 		event := candidate.event
-		h.enrichWithAnnotations(ctx, &event)
+		if err := h.enrichWithAnnotations(ctx, &event); err != nil {
+			return annotationLoadError(err), nil
+		}
 		matchTypes := orderedReferenceMatchTypes(candidate.matchTypes)
 		referenceMatches = append(referenceMatches, referenceRelatedResponse{
 			EventResponse: toEventResponse(&event),
@@ -459,12 +467,16 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 
 	entityMatches := make([]EventResponse, 0, len(entityRows))
 	for i := range entityRows {
-		h.enrichWithAnnotations(ctx, &entityRows[i])
+		if err := h.enrichWithAnnotations(ctx, &entityRows[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		entityMatches = append(entityMatches, toEventResponse(&entityRows[i]))
 	}
 	timeMatches := make([]EventResponse, 0, len(timeRows))
 	for i := range timeRows {
-		h.enrichWithAnnotations(ctx, &timeRows[i])
+		if err := h.enrichWithAnnotations(ctx, &timeRows[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		timeMatches = append(timeMatches, toEventResponse(&timeRows[i]))
 	}
 

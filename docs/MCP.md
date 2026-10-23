@@ -352,6 +352,11 @@ Parameters shown in braces are optional. Array parameters are written as
 | `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
 | `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
 
+Every event row these tools return carries the event's tags, bookmark state,
+comment count and, when an analyst has recorded one, the same
+`case_disposition` that `get_event` returns. A dismissed event is still
+listed; check `case_disposition` before analyzing it.
+
 `search_events` returns `data_version` and `exclusion_version` with every page.
 Pass both first-page values back on every later page. Lens rejects the request
 if live evidence or the user's exclusion filters changed, allowing the caller
@@ -638,6 +643,16 @@ context such as `details`, `hint`, `event_id`, `invalid_ids`, or
   "hint": "Use an exact event_id returned by a query tool."
 }
 ```
+
+Only an event that does not exist is reported as not found (`Event not
+found`, or listed under `not_found` or `not_found_ids`). A lookup that failed,
+for example because the request was interrupted or the case data could not be
+read, returns `Failed to load event` or `Failed to verify event_id` with the
+cause in `details`; it says nothing about whether the event exists.
+
+Tools that return event rows fail with `Failed to load event annotations` when
+the annotation store cannot be read, instead of returning rows without their
+tags, bookmarks and comment counts.
 
 A rejected argument adds `argument` and, where they apply, `minimum`,
 `maximum`, `allowed_values`, or `unknown_arguments` with `allowed_arguments`:

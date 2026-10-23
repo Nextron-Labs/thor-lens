@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -111,6 +113,16 @@ func (h *Handler) validateEventID(ctx context.Context, eventID string) *mcp.Call
 	return nil
 }
 
+// eventLookupError reports a failed event read. Only a missing row means that
+// the event does not exist; any other error (a cancelled request, a closed
+// engine, I/O) says nothing about the event and is reported as the failure.
+func eventLookupError(eventID string, err error) *mcp.CallToolResult {
+	if errors.Is(err, sql.ErrNoRows) {
+		return toolError("Event not found", map[string]interface{}{"event_id": eventID})
+	}
+	return toolError("Failed to load event", map[string]interface{}{"event_id": eventID, "details": err.Error()})
+}
+
 // EventResponse represents an event in API responses (simplified for list views)
 type EventResponse struct {
 	EventID                string                   `json:"event_id"`
@@ -202,16 +214,32 @@ func toEventDetailResponse(row *storage.EventRow) EventDetailResponse {
 	}
 }
 
-// enrichWithAnnotations adds annotation data to an event
-func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.EventRow) {
-	if snapshot, err := h.querySnapshot(ctx); err == nil {
-		snapshot.scanStates.EnrichEvent(event)
+// enrichWithAnnotations adds the source-scan state, annotation summary and
+// current human case disposition to a list row. Like enrichEventDetail it
+// fails instead of returning a row that silently lacks analyst work.
+func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.EventRow) error {
+	snapshot, err := h.querySnapshot(ctx)
+	if err != nil {
+		return err
 	}
+	snapshot.scanStates.EnrichEvent(event)
 	annotations, err := h.annotations.GetEventAnnotations(event.EventID)
 	if err != nil {
-		return
+		return err
 	}
 	applyEventAnnotations(event, annotations)
+
+	disposition, err := h.annotations.GetCaseDisposition(event.EventID)
+	if err != nil {
+		return err
+	}
+	event.CaseDisposition = disposition
+	return nil
+}
+
+// annotationLoadError reports that a list could not be enriched.
+func annotationLoadError(err error) *mcp.CallToolResult {
+	return toolError("Failed to load event annotations", map[string]interface{}{"details": err.Error()})
 }
 
 func applyEventAnnotations(event *storage.EventRow, annotations *storage.EventAnnotations) {
@@ -229,29 +257,16 @@ func applyEventAnnotations(event *storage.EventRow, annotations *storage.EventAn
 }
 
 // enrichEventDetail loads the complete, attributable annotation state needed
-// by agent workers. Detail reads fail instead of silently hiding analyst work.
+// by agent workers: the list-row state plus every comment. Detail reads fail
+// instead of silently hiding analyst work.
 func (h *Handler) enrichEventDetail(ctx context.Context, event *storage.EventRow) error {
-	snapshot, err := h.querySnapshot(ctx)
-	if err != nil {
+	if err := h.enrichWithAnnotations(ctx, event); err != nil {
 		return err
 	}
-	snapshot.scanStates.EnrichEvent(event)
-	annotations, err := h.annotations.GetEventAnnotations(event.EventID)
-	if err != nil {
-		return err
-	}
-	applyEventAnnotations(event, annotations)
-
 	comments, err := h.annotations.GetComments(event.EventID)
 	if err != nil {
 		return err
 	}
 	event.Comments = comments
-
-	disposition, err := h.annotations.GetCaseDisposition(event.EventID)
-	if err != nil {
-		return err
-	}
-	event.CaseDisposition = disposition
 	return nil
 }

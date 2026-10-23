@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -182,7 +184,9 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 	// Enrich with annotations
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
@@ -219,7 +223,7 @@ func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolReques
 
 	event, err := h.query.GetEventDetailContext(ctx, eventID)
 	if err != nil {
-		return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
+		return eventLookupError(eventID, err), nil
 	}
 
 	// Detail reads include complete comments, attribution, and the current
@@ -247,9 +251,9 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 	for _, id := range eventIDs {
 		event, err := h.query.GetEventDetailContext(ctx, id)
 		if err != nil {
-			if ctx.Err() != nil {
-				// An interrupted lookup is not evidence that the event is missing.
-				return toolError("Failed to load event", map[string]interface{}{"event_id": id, "details": err.Error()}), nil
+			if !errors.Is(err, sql.ErrNoRows) {
+				// A failed lookup is not evidence that the event is missing.
+				return eventLookupError(id, err), nil
 			}
 			notFound = append(notFound, id)
 			continue
@@ -286,7 +290,7 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	if eventID != "" {
 		event, err := h.query.GetEventDetailContext(ctx, eventID)
 		if err != nil {
-			return toolError("Event not found", map[string]interface{}{"event_id": eventID}), nil
+			return eventLookupError(eventID, err), nil
 		}
 		if event.TimeKind == "UNTIMED" || event.TsPrecision == "none" {
 			return toolError("Event is untimed; temporal correlation requires a timestamp", map[string]interface{}{"event_id": eventID}), nil
@@ -327,7 +331,9 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
@@ -375,7 +381,9 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 
 	events := make([]EventResponse, 0, len(result.Events))
 	for i := range result.Events {
-		h.enrichWithAnnotations(ctx, &result.Events[i])
+		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
+			return annotationLoadError(err), nil
+		}
 		events = append(events, toEventResponse(&result.Events[i]))
 	}
 
