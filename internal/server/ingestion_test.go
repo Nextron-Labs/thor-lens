@@ -23,7 +23,27 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
+// receiverWithoutScans completes networkIngestionReceiver for a test receiver
+// that holds no received scans: it has no committed checkpoint and no scan
+// to remove.
+type receiverWithoutScans struct{}
+
+var errNoCommittedCheckpoint = errors.New("test receiver has no committed checkpoint")
+
+func (receiverWithoutScans) CommittedCheckpoint() (ingest.Checkpoint, error) {
+	return ingest.Checkpoint{}, errNoCommittedCheckpoint
+}
+func (receiverWithoutScans) PreviewScanRemoval(string) (ingest.ScanRemoval, error) {
+	return ingest.ScanRemoval{}, ingest.ErrScanNotFound
+}
+func (receiverWithoutScans) RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
+	return nil, ingest.ErrScanNotFound
+}
+func (receiverWithoutScans) RestoreScans([]ingest.ScanRemoval) error { return ingest.ErrScanNotFound }
+func (receiverWithoutScans) DiscardRemovedScanSource(string) error   { return ingest.ErrScanNotFound }
+
 type stubNetworkIngestionReceiver struct {
+	receiverWithoutScans
 	snapshot      ingest.Snapshot
 	finalizeErr   error
 	finalizeCalls []bool
@@ -31,6 +51,7 @@ type stubNetworkIngestionReceiver struct {
 }
 
 type supervisedIngestionReceiver struct {
+	receiverWithoutScans
 	mu           sync.Mutex
 	snapshot     ingest.Snapshot
 	serveStarted chan struct{}
@@ -42,6 +63,7 @@ type supervisedIngestionReceiver struct {
 }
 
 type checkpointIngestionReceiver struct {
+	receiverWithoutScans
 	mu         sync.Mutex
 	snapshot   ingest.Snapshot
 	checkpoint ingest.Checkpoint

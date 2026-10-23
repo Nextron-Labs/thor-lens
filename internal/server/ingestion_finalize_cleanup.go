@@ -70,11 +70,6 @@ func (s *ingestionService) cleanupScansForFinalize(
 	ctx context.Context,
 	cleanup []finalizeScanCleanupRequest,
 ) error {
-	receiver, ok := s.receiver.(batchMutableNetworkIngestionReceiver)
-	if !ok {
-		return fmt.Errorf("%w: receiver does not support atomic scan cleanup", errScanRemovalBlocked)
-	}
-
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
 
@@ -82,7 +77,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return s.cleanupScansForFinalizeWithLease(ctx, receiver, cleanup, runtime, lease)
+		return s.cleanupScansForFinalizeWithLease(ctx, cleanup, runtime, lease)
 	}
 	if s.host == nil {
 		return update(nil, nil)
@@ -91,7 +86,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 }
 
 func (s *ingestionService) cleanupScansForFinalizeWithLease(
-	ctx context.Context, receiver batchMutableNetworkIngestionReceiver, cleanup []finalizeScanCleanupRequest,
+	ctx context.Context, cleanup []finalizeScanCleanupRequest,
 	runtime *caseRuntime, lease *storage.QueryGenerationLease,
 ) error {
 
@@ -115,7 +110,7 @@ func (s *ingestionService) cleanupScansForFinalizeWithLease(
 			}
 		}
 
-		removal, err := receiver.PreviewScanRemoval(scanRef)
+		removal, err := s.receiver.PreviewScanRemoval(scanRef)
 		if err != nil {
 			return &scanCleanupTargetError{ScanRef: scanRef, Err: err}
 		}
@@ -138,11 +133,11 @@ func (s *ingestionService) cleanupScansForFinalizeWithLease(
 		expected = append(expected, removal)
 	}
 
-	removed, err := receiver.RemoveScansIfUnchanged(expected)
+	removed, err := s.receiver.RemoveScansIfUnchanged(expected)
 	if err != nil {
 		return fmt.Errorf("remove confirmed scans before finalization: %w", err)
 	}
-	if _, err := s.applyScanRemovalsLocked(ctx, receiver, removed); err != nil {
+	if _, err := s.applyScanRemovalsLocked(ctx, removed); err != nil {
 		return err
 	}
 	for _, removal := range removed {

@@ -125,10 +125,6 @@ var (
 )
 
 func (s *ingestionService) previewScanRemoval(ctx context.Context, scanRef string, issueToken bool) (scanRemovalPreviewDTO, error) {
-	receiver, ok := s.receiver.(mutableNetworkIngestionReceiver)
-	if !ok {
-		return scanRemovalPreviewDTO{}, fmt.Errorf("%w: receiver does not support scan management", errScanRemovalBlocked)
-	}
 	scanRef = strings.TrimSpace(scanRef)
 	if scanRef == "" {
 		return scanRemovalPreviewDTO{}, ingest.ErrScanNotFound
@@ -136,7 +132,7 @@ func (s *ingestionService) previewScanRemoval(ctx context.Context, scanRef strin
 
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
-	removal, err := receiver.PreviewScanRemoval(scanRef)
+	removal, err := s.receiver.PreviewScanRemoval(scanRef)
 	if err != nil {
 		return scanRemovalPreviewDTO{}, err
 	}
@@ -399,10 +395,6 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
-	receiver, ok := s.receiver.(batchMutableNetworkIngestionReceiver)
-	if !ok {
-		return ingest.ScanSummary{}, "", fmt.Errorf("%w: receiver does not support scan management", errScanRemovalBlocked)
-	}
 	if strings.TrimSpace(token) == "" {
 		return ingest.ScanSummary{}, "", fmt.Errorf("%w: preview the removal and confirm it again", errScanRemovalTokenRequired)
 	}
@@ -417,7 +409,7 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 			return err
 		}
 		var err error
-		scan, warning, err = s.removeScanWithLease(ctx, receiver, scanRef, token, runtime, lease)
+		scan, warning, err = s.removeScanWithLease(ctx, scanRef, token, runtime, lease)
 		return err
 	}
 	var err error
@@ -433,10 +425,9 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 // reference validation, receiver mutation and evidence rebuild indivisible to
 // API/MCP annotations and new built-in agent runs.
 func (s *ingestionService) removeScanWithLease(
-	ctx context.Context, receiver batchMutableNetworkIngestionReceiver, scanRef, token string,
-	runtime *caseRuntime, lease *storage.QueryGenerationLease,
+	ctx context.Context, scanRef, token string, runtime *caseRuntime, lease *storage.QueryGenerationLease,
 ) (ingest.ScanSummary, string, error) {
-	removal, err := receiver.PreviewScanRemoval(scanRef)
+	removal, err := s.receiver.PreviewScanRemoval(scanRef)
 	if err != nil {
 		return ingest.ScanSummary{}, "", err
 	}
@@ -455,7 +446,7 @@ func (s *ingestionService) removeScanWithLease(
 
 	// Remove exactly the scan version just checked against the confirmation:
 	// a record received since then was in no preview the analyst confirmed.
-	removedScans, err := receiver.RemoveScansIfUnchanged([]ingest.ScanRemoval{removal})
+	removedScans, err := s.receiver.RemoveScansIfUnchanged([]ingest.ScanRemoval{removal})
 	if errors.Is(err, ingest.ErrScanRemovalConflict) {
 		return ingest.ScanSummary{}, "", fmt.Errorf("%w: refresh the scan list and confirm removal again", errScanRemovalTokenChanged)
 	}
@@ -463,7 +454,7 @@ func (s *ingestionService) removeScanWithLease(
 		return ingest.ScanSummary{}, "", err
 	}
 	removed := removedScans[0]
-	discarded, err := s.applyScanRemovalsLocked(ctx, receiver, removedScans)
+	discarded, err := s.applyScanRemovalsLocked(ctx, removedScans)
 	if err != nil {
 		return ingest.ScanSummary{}, "", err
 	}
@@ -485,17 +476,15 @@ func (s *ingestionService) removeScanWithLease(
 // the result reports whether every spool was discarded.
 //
 // Call only under projectionMu and the host's publication boundary.
-func (s *ingestionService) applyScanRemovalsLocked(
-	ctx context.Context, receiver batchMutableNetworkIngestionReceiver, removed []ingest.ScanRemoval,
-) (bool, error) {
+func (s *ingestionService) applyScanRemovalsLocked(ctx context.Context, removed []ingest.ScanRemoval) (bool, error) {
 	restore := func(mutationErr error) error {
-		if restoreErr := receiver.RestoreScans(removed); restoreErr != nil {
+		if restoreErr := s.receiver.RestoreScans(removed); restoreErr != nil {
 			return errors.Join(mutationErr, fmt.Errorf("restore removed scans: %w", restoreErr))
 		}
 		return mutationErr
 	}
 
-	checkpoint, err := s.receiver.(checkpointNetworkIngestionReceiver).CommittedCheckpoint()
+	checkpoint, err := s.receiver.CommittedCheckpoint()
 	if err != nil {
 		return false, restore(err)
 	}
@@ -566,7 +555,7 @@ func (s *ingestionService) applyScanRemovalsLocked(
 	discarded := true
 	for _, removal := range removed {
 		s.invalidateScanRemovalTokens(removal.ScanRef)
-		if discardErr := receiver.DiscardRemovedScanSource(removal.ScanRef); discardErr != nil {
+		if discardErr := s.receiver.DiscardRemovedScanSource(removal.ScanRef); discardErr != nil {
 			// The tombstone and filtered projection are already durable. Retaining
 			// the protected spool consumes space but cannot restore queryable data.
 			discarded = false
