@@ -169,6 +169,80 @@ func TestStatusStoreListRunsFiltersOrdersAndLimits(t *testing.T) {
 	}
 }
 
+// Before run creation became one transaction, a crash or a failed statement
+// between its two inserts left a run without a stats row. Such a run must not
+// make GetRun fail, nor ListRuns fail for every run of the case.
+func TestStatusStoreReadsRunWithoutStatsRow(t *testing.T) {
+	store := newRunTestStore(t)
+
+	if err := store.CreateRun("run-ok", "OK run", "ok.yaml", false); err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	if err := store.UpdateStats("run-ok", AgentStats{EventsAnalyzed: 4}); err != nil {
+		t.Fatalf("UpdateStats() error = %v", err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO agent_runs (run_id, scenario_id, scenario_name, scenario_path, status)
+		VALUES ('run-orphan', 'sid', 'Orphan run', 'orphan.yaml', 'cancelled')`); err != nil {
+		t.Fatalf("insert run without stats row: %v", err)
+	}
+
+	run, err := store.GetRun("run-orphan")
+	if err != nil {
+		t.Errorf("GetRun(run without stats row) error = %v", err)
+	} else if run.RunID != "run-orphan" || run.ScenarioName != "Orphan run" || run.Status != "cancelled" || run.Stats != nil {
+		t.Errorf("run without stats row = %#v", run)
+	}
+
+	runs, err := store.ListRuns("", 10)
+	if err != nil {
+		t.Fatalf("ListRuns() with a run without stats row error = %v", err)
+	}
+	byID := make(map[string]AgentRun, len(runs))
+	for _, run := range runs {
+		byID[run.RunID] = run
+	}
+	if len(runs) != 2 || byID["run-orphan"].Stats != nil ||
+		byID["run-ok"].Stats == nil || byID["run-ok"].Stats.EventsAnalyzed != 4 {
+		t.Fatalf("listed runs = %#v", runs)
+	}
+}
+
+// A run and its stats row are created together or not at all. A failure of the
+// stats insert (injected here with a trigger; in practice SQLITE_BUSY or an I/O
+// error) must not leave the run behind, so the same run ID can be created again.
+func TestStatusStoreCreateRunIsAtomic(t *testing.T) {
+	store := newRunTestStore(t)
+
+	if _, err := store.db.Exec(`CREATE TRIGGER fail_stats_insert BEFORE INSERT ON agent_stats
+		BEGIN SELECT RAISE(ABORT, 'injected stats insert failure'); END`); err != nil {
+		t.Fatalf("create failing trigger: %v", err)
+	}
+	limits := AgentRunLimits{MaxSteps: 10}
+	if err := store.CreateRunWithLimits("run-atomic", "sid", "Atomic run", "atomic.yaml", false, limits); err == nil {
+		t.Fatal("CreateRunWithLimits() succeeded although the stats insert failed")
+	}
+	var leftover int
+	if err := store.db.QueryRow("SELECT COUNT(*) FROM agent_runs WHERE run_id = 'run-atomic'").Scan(&leftover); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if leftover != 0 {
+		t.Errorf("agent_runs holds %d row(s) for run-atomic after the failed creation, want 0", leftover)
+	}
+
+	if _, err := store.db.Exec("DROP TRIGGER fail_stats_insert"); err != nil {
+		t.Fatalf("drop failing trigger: %v", err)
+	}
+	if err := store.CreateRunWithLimits("run-atomic", "sid", "Atomic run", "atomic.yaml", false, limits); err != nil {
+		t.Fatalf("CreateRunWithLimits() retry error = %v", err)
+	}
+	if _, err := store.GetRunStats("run-atomic"); err != nil {
+		t.Fatalf("GetRunStats() after retry error = %v", err)
+	}
+	if run, err := store.GetRun("run-atomic"); err != nil || run.Limits == nil || *run.Limits != limits {
+		t.Fatalf("GetRun() after retry = %#v, error = %v", run, err)
+	}
+}
+
 func assertRun(t *testing.T, call string, got, want AgentRun) {
 	t.Helper()
 	timeFields := []struct {
