@@ -111,9 +111,8 @@ func TestToolsObserveRequestCancellationAtTheStorageLayer(t *testing.T) {
 func TestHandlersCallOnlyContextAwareStorageMethods(t *testing.T) {
 	// These take no context because they only touch the generation gate.
 	exempt := map[string]bool{
-		"AcquireQueryGeneration":    true,
-		"CurrentQueryGeneration":    true,
-		"GetEventsAroundTimeInScan": true, // takes ctx as its first parameter
+		"AcquireQueryGeneration": true,
+		"CurrentQueryGeneration": true,
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {

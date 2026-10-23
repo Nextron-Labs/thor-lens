@@ -67,5 +67,5 @@ func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelation(targetIDs []string,
 // GetEventsAroundTimeContext returns the same balanced temporal neighborhood as
 // GetEventsAroundTime and stops when its request context is cancelled.
 func (e *DuckDBEngine) GetEventsAroundTimeContext(ctx context.Context, center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
-	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, nil, nil)
+	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, nil)
 }

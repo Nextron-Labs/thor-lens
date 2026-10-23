@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -825,50 +824,6 @@ func TestGetEventsAroundTimeBalancesDenseWindow(t *testing.T) {
 		}
 		if i > 0 && result.Events[i].Ts.Before(result.Events[i-1].Ts) {
 			t.Errorf("events are not chronological: %s precedes %s", result.Events[i].EventID, result.Events[i-1].EventID)
-		}
-	}
-}
-
-func TestGetEventsAroundTimeInScanExcludesOtherCompositeIdentities(t *testing.T) {
-	caseDir := t.TempDir()
-	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
-	if err != nil {
-		t.Fatalf("NewParquetWriter() error = %v", err)
-	}
-	center := time.Date(2026, 8, 23, 9, 0, 0, 0, time.UTC)
-	for _, event := range []timeline.Event{
-		{EventID: "local-before", ObjectID: "local-before", Ts: center.Add(-time.Second), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-a"},
-		{EventID: "pivot", ObjectID: "pivot", Ts: center, TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-a"},
-		{EventID: "local-after", ObjectID: "local-after", Ts: center.Add(time.Second), TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-a"},
-		{EventID: "other-host", ObjectID: "other-host", Ts: center.Add(time.Nanosecond), TsPrecision: "nanosecond", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-B", ScanID: "scan-a"},
-		{EventID: "other-scan", ObjectID: "other-scan", Ts: center.Add(2 * time.Nanosecond), TsPrecision: "nanosecond", TimeKind: "MODIFIED", ObjectType: "file", Hostname: "HOST-A", ScanID: "scan-b"},
-	} {
-		if err := writer.Write(event); err != nil {
-			t.Fatalf("write %s: %v", event.EventID, err)
-		}
-	}
-	if err := writer.Flush(); err != nil {
-		t.Fatalf("flush events: %v", err)
-	}
-
-	engine, err := NewDuckDBEngine(caseDir)
-	if err != nil {
-		t.Fatalf("NewDuckDBEngine() error = %v", err)
-	}
-	defer engine.Close()
-	result, err := engine.GetEventsAroundTimeInScan(
-		context.Background(), center, center.Add(-time.Minute), center.Add(time.Minute), "pivot", 10,
-		ScanIdentity{Hostname: "host-a", ScanID: "scan-a"},
-	)
-	if err != nil {
-		t.Fatalf("GetEventsAroundTimeInScan() error = %v", err)
-	}
-	if result.Total != 3 || result.HasMore || len(result.Events) != 3 {
-		t.Fatalf("scoped result = %#v, want three local events", result)
-	}
-	for _, event := range result.Events {
-		if event.Hostname != "HOST-A" || event.ScanID != "scan-a" {
-			t.Fatalf("out-of-scope event = %#v", event)
 		}
 	}
 }

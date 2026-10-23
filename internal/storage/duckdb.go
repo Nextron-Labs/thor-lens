@@ -1345,19 +1345,6 @@ func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEven
 	return e.GetEventsAroundTimeContext(context.Background(), center, from, to, pivotEventID, limit)
 }
 
-// GetEventsAroundTimeInScan returns the same balanced temporal neighborhood as
-// GetEventsAroundTime, restricted to one composite host/scan identity. Scan IDs
-// are not assumed to be globally unique across hosts.
-func (e *DuckDBEngine) GetEventsAroundTimeInScan(
-	ctx context.Context,
-	center, from, to time.Time,
-	pivotEventID string,
-	limit int,
-	identity ScanIdentity,
-) (*EventsAroundTimeResult, error) {
-	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, &identity, nil)
-}
-
 // GetEventsAroundTimeExcludingContext returns the same balanced temporal
 // neighborhood as GetEventsAroundTime, leaving out the events that match one
 // of exclusionPatterns, the saved exclusion filters. The pivot stays even when
@@ -1369,7 +1356,7 @@ func (e *DuckDBEngine) GetEventsAroundTimeExcludingContext(
 	limit int,
 	exclusionPatterns []string,
 ) (*EventsAroundTimeResult, error) {
-	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, nil, exclusionPatterns)
+	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, exclusionPatterns)
 }
 
 func (e *DuckDBEngine) getEventsAroundTime(
@@ -1377,7 +1364,6 @@ func (e *DuckDBEngine) getEventsAroundTime(
 	center, from, to time.Time,
 	pivotEventID string,
 	limit int,
-	identity *ScanIdentity,
 	exclusionPatterns []string,
 ) (*EventsAroundTimeResult, error) {
 	if limit <= 0 {
@@ -1390,18 +1376,10 @@ func (e *DuckDBEngine) getEventsAroundTime(
 		pivotEventID,
 	}
 	scopeClause := ""
-	if identity != nil && strings.TrimSpace(identity.Hostname) != "" && strings.TrimSpace(identity.ScanID) != "" {
-		scopeClause = fmt.Sprintf(
-			" AND LOWER(TRIM(COALESCE(hostname, ''))) = $%d AND TRIM(COALESCE(scan_id, '')) = $%d",
-			len(args)+1,
-			len(args)+2,
-		)
-		args = append(args, strings.ToLower(strings.TrimSpace(identity.Hostname)), strings.TrimSpace(identity.ScanID))
-	}
 	if len(exclusionPatterns) > 0 {
 		var kept string
 		kept, args, _ = appendExclusionFilter("TRUE", args, len(args)+1, exclusionPatterns)
-		scopeClause += " AND (event_id = $4 OR (" + kept + "))"
+		scopeClause = " AND (event_id = $4 OR (" + kept + "))"
 	}
 	limitArg := len(args) + 1
 	args = append(args, limit)
