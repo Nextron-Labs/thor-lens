@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/ingest"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
@@ -71,11 +70,6 @@ func (s *ingestionService) cleanupScansForFinalize(
 	ctx context.Context,
 	cleanup []finalizeScanCleanupRequest,
 ) error {
-	receiver, ok := s.receiver.(batchMutableNetworkIngestionReceiver)
-	if !ok {
-		return fmt.Errorf("%w: receiver does not support atomic scan cleanup", errScanRemovalBlocked)
-	}
-
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
 
@@ -83,7 +77,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return s.cleanupScansForFinalizeWithLease(ctx, receiver, cleanup, runtime, lease)
+		return s.cleanupScansForFinalizeWithLease(ctx, cleanup, runtime, lease)
 	}
 	if s.host == nil {
 		return update(nil, nil)
@@ -92,7 +86,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 }
 
 func (s *ingestionService) cleanupScansForFinalizeWithLease(
-	ctx context.Context, receiver batchMutableNetworkIngestionReceiver, cleanup []finalizeScanCleanupRequest,
+	ctx context.Context, cleanup []finalizeScanCleanupRequest,
 	runtime *caseRuntime, lease *storage.QueryGenerationLease,
 ) error {
 
@@ -116,7 +110,7 @@ func (s *ingestionService) cleanupScansForFinalizeWithLease(
 			}
 		}
 
-		removal, err := receiver.PreviewScanRemoval(scanRef)
+		removal, err := s.receiver.PreviewScanRemoval(scanRef)
 		if err != nil {
 			return &scanCleanupTargetError{ScanRef: scanRef, Err: err}
 		}
@@ -139,91 +133,14 @@ func (s *ingestionService) cleanupScansForFinalizeWithLease(
 		expected = append(expected, removal)
 	}
 
-	removed, err := receiver.RemoveScansIfUnchanged(expected)
+	removed, err := s.receiver.RemoveScansIfUnchanged(expected)
 	if err != nil {
 		return fmt.Errorf("remove confirmed scans before finalization: %w", err)
 	}
-	restore := func(mutationErr error) error {
-		if restoreErr := receiver.RestoreScans(removed); restoreErr != nil {
-			return errors.Join(mutationErr, fmt.Errorf("restore cleanup selection: %w", restoreErr))
-		}
-		return mutationErr
-	}
-
-	checkpoint, err := s.receiver.(checkpointNetworkIngestionReceiver).CommittedCheckpoint()
-	if err != nil {
-		return restore(err)
+	if _, err := s.applyScanRemovalsLocked(ctx, removed); err != nil {
+		return err
 	}
 	for _, removal := range removed {
-		if checkpointContainsSource(checkpoint, removal.Source.Name) {
-			return restore(fmt.Errorf("removed scan remained in committed checkpoint"))
-		}
-	}
-	if err := s.ensureLiveProjectionLocked(); err != nil {
-		return restore(err)
-	}
-
-	wasProjected := false
-	currentLive := s.live.Snapshot()
-	for _, removal := range removed {
-		if liveSnapshotContainsSource(currentLive, removal.Source.Name) {
-			wasProjected = true
-			break
-		}
-	}
-	if wasProjected {
-		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
-		var next importer.LiveSnapshot
-		var rebuildErr error
-		recoveryErr := func() error {
-			next, rebuildErr = s.live.Rebuild(ctx, liveCheckpoint)
-			if rebuildErr == nil {
-				return nil
-			}
-			// Reopen resolves a rebuild whose atomic swap committed before a later
-			// state write failed. If every removed source is absent, that filtered
-			// generation is authoritative and cleanup succeeded.
-			recovered, recoveryErr := importer.OpenLive(s.liveConfig)
-			if recoveryErr == nil {
-				s.live = recovered
-				next = recovered.Snapshot()
-				allAbsent := true
-				for _, removal := range removed {
-					if liveSnapshotContainsSource(next, removal.Source.Name) {
-						allAbsent = false
-						break
-					}
-				}
-				if allAbsent {
-					rebuildErr = nil
-					return nil
-				}
-			}
-			return errors.Join(rebuildErr, recoveryErr)
-		}()
-		if recoveryErr != nil || rebuildErr != nil {
-			return restore(errors.Join(recoveryErr, rebuildErr))
-		}
-		checkpointID, identityErr := liveCheckpointIdentity(checkpoint)
-		if identityErr != nil {
-			return restore(identityErr)
-		}
-		s.statusMu.Lock()
-		s.liveSnapshot = next
-		s.checkpointID = checkpointID
-		s.projectionStatus = "current"
-		s.projectionError = ""
-		s.statusMu.Unlock()
-	}
-
-	for _, removal := range removed {
-		s.invalidateScanRemovalTokens(removal.ScanRef)
-		if discardErr := receiver.DiscardRemovedScanSource(removal.ScanRef); discardErr != nil {
-			// The tombstone and filtered projection are already durable. Retaining
-			// the protected spool consumes space but cannot restore queryable data.
-			log.Warn().Err(discardErr).Str("scan_ref", removal.ScanRef).
-				Msg("Finalization cleanup spool could not be discarded automatically")
-		}
 		log.Info().Str("scan_ref", removal.ScanRef).Str("hostname", removal.Hostname).
 			Str("scan_id", removal.ScanID).Int64("records", removal.Records).
 			Msg("Received scan removed during pre-seal cleanup")

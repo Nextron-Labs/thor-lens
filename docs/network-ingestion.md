@@ -407,7 +407,10 @@ The browser uses these loopback-only control-plane endpoints:
   disconnected scan can be removed and returns a short-lived
   confirmation token plus its impact.
 - `DELETE /api/ingest/scans/{scan_ref}` removes the previewed scan when the
-  unchanged confirmation token is supplied with `If-Match`.
+  unchanged confirmation token is supplied with `If-Match`. A scan that
+  received records after its preview, even while the removal is checking the
+  token, is not removed: the request answers `412 Precondition Failed`, and a
+  new preview is needed.
 
 The mutation endpoints use the same setup-mutation protection as browser case
 operations. These endpoints are a local control plane; THOR sends evidence to

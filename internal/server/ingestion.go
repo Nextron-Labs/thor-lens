@@ -35,34 +35,25 @@ var (
 	errIngestionImportFailed  = errors.New("received logs could not be imported")
 )
 
+// networkIngestionReceiver is the durable receiver behind a live ingestion
+// service, *ingest.Receiver: its committed checkpoint feeds the projection,
+// and scan removal and pre-seal cleanup mutate it.
 type networkIngestionReceiver interface {
 	Serve(context.Context) error
 	Close() error
 	Snapshot() ingest.Snapshot
 	Finalize(context.Context, bool) error
-}
-
-type checkpointNetworkIngestionReceiver interface {
 	CommittedCheckpoint() (ingest.Checkpoint, error)
+	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
+	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)
+	RestoreScans([]ingest.ScanRemoval) error
+	DiscardRemovedScanSource(string) error
 }
 
 // generationNetworkIngestionReceiver tells an idle projection tick that the
 // committed checkpoint has not changed since it last read it.
 type generationNetworkIngestionReceiver interface {
 	CommittedGeneration() uint64
-}
-
-type mutableNetworkIngestionReceiver interface {
-	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
-	RemoveScan(string) (ingest.ScanRemoval, error)
-	RestoreScan(ingest.ScanRemoval) error
-	DiscardRemovedScanSource(string) error
-}
-
-type batchMutableNetworkIngestionReceiver interface {
-	mutableNetworkIngestionReceiver
-	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)
-	RestoreScans([]ingest.ScanRemoval) error
 }
 
 type ingestionService struct {
@@ -141,9 +132,6 @@ func newIngestionService(
 	receiver networkIngestionReceiver,
 	caseName, listenAddress, senderAddress, transport string,
 ) (*ingestionService, error) {
-	if _, ok := receiver.(checkpointNetworkIngestionReceiver); !ok {
-		return nil, fmt.Errorf("network ingestion receiver does not support durable checkpoints")
-	}
 	caseDir, err := host.caseDirForName(caseName)
 	if err != nil {
 		return nil, fmt.Errorf("resolve live ingestion case: %w", err)
@@ -233,10 +221,6 @@ func (s *ingestionService) projectCommittedAndMaybeActivate(ctx context.Context)
 }
 
 func (s *ingestionService) projectCommitted(ctx context.Context) error {
-	receiver, ok := s.receiver.(checkpointNetworkIngestionReceiver)
-	if !ok {
-		return nil
-	}
 	// Scan removal and pre-seal cleanup change the receiver checkpoint and
 	// rebuild the projection under projectionMu. Read the checkpoint only
 	// after taking it: a tick that waited behind a removal must not apply the
@@ -257,7 +241,7 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 			return nil
 		}
 	}
-	checkpoint, err := receiver.CommittedCheckpoint()
+	checkpoint, err := s.receiver.CommittedCheckpoint()
 	if err != nil {
 		s.setProjectionFailure()
 		return err

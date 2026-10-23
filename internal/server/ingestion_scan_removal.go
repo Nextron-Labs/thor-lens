@@ -125,10 +125,6 @@ var (
 )
 
 func (s *ingestionService) previewScanRemoval(ctx context.Context, scanRef string, issueToken bool) (scanRemovalPreviewDTO, error) {
-	receiver, ok := s.receiver.(mutableNetworkIngestionReceiver)
-	if !ok {
-		return scanRemovalPreviewDTO{}, fmt.Errorf("%w: receiver does not support scan management", errScanRemovalBlocked)
-	}
 	scanRef = strings.TrimSpace(scanRef)
 	if scanRef == "" {
 		return scanRemovalPreviewDTO{}, ingest.ErrScanNotFound
@@ -136,7 +132,7 @@ func (s *ingestionService) previewScanRemoval(ctx context.Context, scanRef strin
 
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
-	removal, err := receiver.PreviewScanRemoval(scanRef)
+	removal, err := s.receiver.PreviewScanRemoval(scanRef)
 	if err != nil {
 		return scanRemovalPreviewDTO{}, err
 	}
@@ -399,10 +395,6 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
-	receiver, ok := s.receiver.(mutableNetworkIngestionReceiver)
-	if !ok {
-		return ingest.ScanSummary{}, "", fmt.Errorf("%w: receiver does not support scan management", errScanRemovalBlocked)
-	}
 	if strings.TrimSpace(token) == "" {
 		return ingest.ScanSummary{}, "", fmt.Errorf("%w: preview the removal and confirm it again", errScanRemovalTokenRequired)
 	}
@@ -417,7 +409,7 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 			return err
 		}
 		var err error
-		scan, warning, err = s.removeScanWithLease(ctx, receiver, scanRef, token, runtime, lease)
+		scan, warning, err = s.removeScanWithLease(ctx, scanRef, token, runtime, lease)
 		return err
 	}
 	var err error
@@ -433,10 +425,9 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 // reference validation, receiver mutation and evidence rebuild indivisible to
 // API/MCP annotations and new built-in agent runs.
 func (s *ingestionService) removeScanWithLease(
-	ctx context.Context, receiver mutableNetworkIngestionReceiver, scanRef, token string,
-	runtime *caseRuntime, lease *storage.QueryGenerationLease,
+	ctx context.Context, scanRef, token string, runtime *caseRuntime, lease *storage.QueryGenerationLease,
 ) (ingest.ScanSummary, string, error) {
-	removal, err := receiver.PreviewScanRemoval(scanRef)
+	removal, err := s.receiver.PreviewScanRemoval(scanRef)
 	if err != nil {
 		return ingest.ScanSummary{}, "", err
 	}
@@ -453,62 +444,78 @@ func (s *ingestionService) removeScanWithLease(
 		return ingest.ScanSummary{}, "", fmt.Errorf("%w: refresh the scan list and confirm removal again", errScanRemovalTokenChanged)
 	}
 
-	removed, err := receiver.RemoveScan(scanRef)
+	// Remove exactly the scan version just checked against the confirmation:
+	// a record received since then was in no preview the analyst confirmed.
+	removedScans, err := s.receiver.RemoveScansIfUnchanged([]ingest.ScanRemoval{removal})
+	if errors.Is(err, ingest.ErrScanRemovalConflict) {
+		return ingest.ScanSummary{}, "", fmt.Errorf("%w: refresh the scan list and confirm removal again", errScanRemovalTokenChanged)
+	}
 	if err != nil {
 		return ingest.ScanSummary{}, "", err
 	}
-	checkpoint, err := s.receiver.(checkpointNetworkIngestionReceiver).CommittedCheckpoint()
+	removed := removedScans[0]
+	discarded, err := s.applyScanRemovalsLocked(ctx, removedScans)
 	if err != nil {
-		if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
-			return ingest.ScanSummary{}, "", errors.Join(err, restoreErr)
+		return ingest.ScanSummary{}, "", err
+	}
+	warning := ""
+	if !discarded {
+		warning = "The scan was removed from analysis, but its protected receiver spool could not be cleaned up automatically."
+	}
+	log.Info().Str("scan_ref", scanRef).Str("hostname", removed.Hostname).Str("scan_id", removed.ScanID).
+		Int64("records", removed.Records).Msg("Received scan removed and live case rebuilt")
+	return scan, warning, nil
+}
+
+// applyScanRemovalsLocked makes scans that RemoveScansIfUnchanged just
+// removed from the receiver leave the live case: it checks that the
+// committed checkpoint omits them, publishes the live case rebuilt from it
+// and discards their retained spools. Any failure before the rebuilt case is
+// published restores the removed scans in the receiver; nothing after it
+// fails the removal. A spool that cannot be discarded is only logged, and
+// the result reports whether every spool was discarded.
+//
+// Call only under projectionMu and the host's publication boundary.
+func (s *ingestionService) applyScanRemovalsLocked(ctx context.Context, removed []ingest.ScanRemoval) (bool, error) {
+	restore := func(mutationErr error) error {
+		if restoreErr := s.receiver.RestoreScans(removed); restoreErr != nil {
+			return errors.Join(mutationErr, fmt.Errorf("restore removed scans: %w", restoreErr))
 		}
-		return ingest.ScanSummary{}, "", err
-	}
-	if checkpointContainsSource(checkpoint, removed.Source.Name) {
-		restoreErr := receiver.RestoreScan(removed)
-		return ingest.ScanSummary{}, "", errors.Join(fmt.Errorf("removed scan remained in committed checkpoint"), restoreErr)
+		return mutationErr
 	}
 
-	if err := s.ensureLiveProjectionLocked(); err != nil {
-		if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
-			return ingest.ScanSummary{}, "", errors.Join(err, restoreErr)
-		}
-		return ingest.ScanSummary{}, "", err
+	checkpoint, err := s.receiver.CommittedCheckpoint()
+	if err != nil {
+		return false, restore(err)
 	}
-	wasProjected := liveSnapshotContainsSource(s.live.Snapshot(), removed.Source.Name)
-	if wasProjected {
-		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
-		var next importer.LiveSnapshot
-		var rebuildErr error
-		recoveryErr := func() error {
-			next, rebuildErr = s.live.Rebuild(ctx, liveCheckpoint)
-			if rebuildErr == nil {
-				return nil
-			}
-			// Reopen resolves an interrupted atomic swap. If the removed source is
-			// absent afterwards, publish that recovered generation instead of
-			// restoring a receiver source that is no longer projected.
-			recovered, recoveryErr := importer.OpenLive(s.liveConfig)
-			if recoveryErr == nil {
-				s.live = recovered
-				next = recovered.Snapshot()
-				if !liveSnapshotContainsSource(next, removed.Source.Name) {
-					rebuildErr = nil
-					return nil
-				}
-			}
-			return errors.Join(rebuildErr, recoveryErr)
-		}()
-		if recoveryErr != nil || rebuildErr != nil {
-			mutationErr := errors.Join(recoveryErr, rebuildErr)
-			if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
-				return ingest.ScanSummary{}, "", errors.Join(mutationErr, restoreErr)
-			}
-			return ingest.ScanSummary{}, "", mutationErr
+	for _, removal := range removed {
+		if checkpointContainsSource(checkpoint, removal.Source.Name) {
+			return false, restore(fmt.Errorf("removed scan remained in committed checkpoint"))
 		}
-		checkpointID, identityErr := liveCheckpointIdentity(checkpoint)
-		if identityErr != nil {
-			return ingest.ScanSummary{}, "", identityErr
+	}
+	if err := s.ensureLiveProjectionLocked(); err != nil {
+		return false, restore(err)
+	}
+
+	wasProjected := false
+	currentLive := s.live.Snapshot()
+	for _, removal := range removed {
+		if liveSnapshotContainsSource(currentLive, removal.Source.Name) {
+			wasProjected = true
+			break
+		}
+	}
+	if wasProjected {
+		// Encode the identity before the rebuild: once the rebuilt case is
+		// published, restoring the removed scans would contradict it.
+		checkpointID, err := liveCheckpointIdentity(checkpoint)
+		if err != nil {
+			return false, restore(err)
+		}
+		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
+		next, err := s.rebuildWithoutSourcesLocked(ctx, liveCheckpoint, removed)
+		if err != nil {
+			return false, restore(err)
 		}
 		s.statusMu.Lock()
 		s.liveSnapshot = next
@@ -518,15 +525,45 @@ func (s *ingestionService) removeScanWithLease(
 		s.statusMu.Unlock()
 	}
 
-	s.invalidateScanRemovalTokens(scanRef)
-	warning := ""
-	if discardErr := receiver.DiscardRemovedScanSource(scanRef); discardErr != nil {
-		warning = "The scan was removed from analysis, but its protected receiver spool could not be cleaned up automatically."
-		log.Warn().Err(discardErr).Str("scan_ref", scanRef).Msg("Removed scan spool cleanup will require attention")
+	discarded := true
+	for _, removal := range removed {
+		s.invalidateScanRemovalTokens(removal.ScanRef)
+		if discardErr := s.receiver.DiscardRemovedScanSource(removal.ScanRef); discardErr != nil {
+			// The tombstone and filtered projection are already durable. Retaining
+			// the protected spool consumes space but cannot restore queryable data.
+			discarded = false
+			log.Warn().Err(discardErr).Str("scan_ref", removal.ScanRef).
+				Msg("Removed scan spool could not be discarded automatically")
+		}
 	}
-	log.Info().Str("scan_ref", scanRef).Str("hostname", removed.Hostname).Str("scan_id", removed.ScanID).
-		Int64("records", removed.Records).Msg("Received scan removed and live case rebuilt")
-	return scan, warning, nil
+	return discarded, nil
+}
+
+// rebuildWithoutSourcesLocked rebuilds the live projection from a checkpoint
+// that omits the removed sources. When the rebuild fails, reopening the
+// projection resolves a rebuild whose atomic swap committed before a later
+// state write failed: if every removed source is absent, that filtered
+// generation is authoritative and the rebuild succeeded. Call only under
+// projectionMu.
+func (s *ingestionService) rebuildWithoutSourcesLocked(
+	ctx context.Context, checkpoint importer.LiveCheckpoint, removed []ingest.ScanRemoval,
+) (importer.LiveSnapshot, error) {
+	next, rebuildErr := s.live.Rebuild(ctx, checkpoint)
+	if rebuildErr == nil {
+		return next, nil
+	}
+	recovered, recoveryErr := importer.OpenLive(s.liveConfig)
+	if recoveryErr != nil {
+		return importer.LiveSnapshot{}, errors.Join(rebuildErr, recoveryErr)
+	}
+	s.live = recovered
+	next = recovered.Snapshot()
+	for _, removal := range removed {
+		if liveSnapshotContainsSource(next, removal.Source.Name) {
+			return importer.LiveSnapshot{}, rebuildErr
+		}
+	}
+	return next, nil
 }
 
 func checkpointContainsSource(checkpoint ingest.Checkpoint, name string) bool {

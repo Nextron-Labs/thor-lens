@@ -180,8 +180,8 @@ func TestScanCountersSurviveScanRemoval(t *testing.T) {
 
 			// Removing a different scan replaces the receiver state with a JSON
 			// copy while the first scan is still running.
-			if _, err := receiver.RemoveScan(scanRefByID(t, receiver.Snapshot(), "scan-failed")); err != nil {
-				t.Fatalf("RemoveScan: %v", err)
+			if _, err := removeScan(receiver, scanRefByID(t, receiver.Snapshot(), "scan-failed")); err != nil {
+				t.Fatalf("removeScan: %v", err)
 			}
 			for _, record := range slices.Concat(tc.counted, tc.footer) {
 				receiver.processFrame([]byte(record))
