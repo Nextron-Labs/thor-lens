@@ -257,6 +257,12 @@ into a private staging directory and swaps the result in only after every event,
 diagnostic, and metadata write has succeeded; if the import fails, the existing
 case stays exactly as it was.
 
+`--replace` refuses a case that a THOR Lens service has open, before it imports
+anything: close the case in that service, or stop it, and run the import again.
+While the import runs it holds the case lock itself, so a service that tries to
+open the old case meanwhile reports that the case is open in another THOR Lens
+process.
+
 The previous case is kept, not deleted. It is renamed, not copied, to the hidden
 directory `<cases-dir>/.replaced-<name>-<UTC time>`, for example
 `./cases/.replaced-investigation1-20261022T101500Z` (a number such as `-2` is

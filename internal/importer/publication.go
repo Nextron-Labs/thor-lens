@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/filelock"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
@@ -28,7 +29,9 @@ func ValidateLogTimezone(name string) error {
 // Run imports all configured files into a private staging directory and only
 // publishes the case after every event, diagnostic, and metadata write has
 // completed successfully. With Config.Replace, an existing case is moved to a
-// hidden sibling directory and kept, unless Config.DiscardPrevious deletes it.
+// hidden sibling directory and kept, unless Config.DiscardPrevious deletes it;
+// a case that another THOR Lens process has open is refused before the import
+// starts.
 func Run(cfg Config) (*Result, error) {
 	return runWithWriterFactory(cfg, func(eventsDir string) (eventWriter, error) {
 		return storage.NewParquetWriter(eventsDir)
@@ -63,6 +66,14 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if caseExists && !cfg.Replace {
 		return nil, fmt.Errorf("%w: %s (use --replace to replace it)", ErrCaseExists, caseDir)
 	}
+	var replacedCaseLock *filelock.Lock
+	if caseExists {
+		replacedCaseLock, err = lockCaseForReplacement(caseDir)
+		if err != nil {
+			return nil, err
+		}
+		defer replacedCaseLock.Close()
+	}
 
 	stageDir, err := os.MkdirTemp(parentDir, "."+filepath.Base(caseDir)+".import-*")
 	if err != nil {
@@ -86,6 +97,9 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	}
 
 	progress.report(result.progress(ProgressPhasePublishing, len(cfg.LogPaths)), true)
+	// Windows cannot rename a directory while a file in it is open, so the
+	// lock is released right before the case is renamed away.
+	_ = replacedCaseLock.Close()
 	keptDir, err := publishStagedCase(stageDir, caseDir, caseExists, cfg.DiscardPrevious)
 	if err != nil {
 		return nil, err
@@ -225,4 +239,36 @@ func publishStagedCase(stageDir, caseDir string, replacing, discardPrevious bool
 		log.Warn().Err(err).Str("backup_dir", previousDir).Msg("Imported case published but old case backup could not be removed")
 	}
 	return "", nil
+}
+
+// caseLockFileName is the lock that a THOR Lens service holds in a case
+// directory for as long as it has the case open (see lockCase in
+// internal/server).
+const caseLockFileName = ".thorlens.lock"
+
+// lockCaseForReplacement takes, without waiting, the case lock of the case
+// that a replacing import is going to rename away. A case that another THOR
+// Lens process has open is refused before anything is imported: the service
+// would go on with the evidence of the new case and the annotation stores of
+// the old one. The caller holds the lock while it imports, so no service opens
+// the case meanwhile. Like the service's lockCase, it locks nothing, and
+// returns a nil lock that is safe to Close, for a directory without meta.json
+// (no service can have it open) and when the lock cannot be taken for another
+// reason, which is logged.
+func lockCaseForReplacement(caseDir string) (*filelock.Lock, error) {
+	if _, err := os.Stat(filepath.Join(caseDir, "meta.json")); err != nil {
+		return nil, nil
+	}
+	lockPath := filepath.Join(caseDir, caseLockFileName)
+	lock, err := filelock.Acquire(lockPath)
+	switch {
+	case err == nil:
+		return lock, nil
+	case errors.Is(err, filelock.ErrLocked):
+		return nil, fmt.Errorf("case %s is open in another THOR Lens process; close the case there or stop that process before replacing it", caseDir)
+	default:
+		log.Warn().Err(err).Str("lock_file", lockPath).
+			Msg("Could not take the case lock; a THOR Lens process that has the case open is not detected")
+		return nil, nil
+	}
 }
