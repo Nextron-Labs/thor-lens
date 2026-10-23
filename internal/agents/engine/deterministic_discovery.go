@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -63,108 +62,50 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 	searchCache := make(map[deterministicDiscoverySearchKey]searchWalk)
 	hydrated := make(map[string]mcpclient.Event)
 	familyQueryPools := make([][][]deterministicDiscoveryCandidate, len(policy.Families))
-	totalCalls := 0
-	totalSearchHits := 0
-	totalClassified := 0
-	searchFailures := 0
-	successfulSearches := 0
-	hydrationFailures := 0
-	truncatedQueries := 0
-	var cappedQueries []string
-	var lastSearchError error
-	var lastHydrationError error
+	var stats discoveryStats
+	classified := 0
 
 	for familyIndex, family := range policy.Families {
-		familyQueryPools[familyIndex] = make([][]deterministicDiscoveryCandidate, len(family.Queries))
+		pools := make([][]deterministicDiscoveryCandidate, len(family.Queries))
 		for queryIndex, query := range family.Queries {
 			key := deterministicDiscoverySearchKey{
 				text:       strings.TrimSpace(query.Text),
 				objectType: strings.TrimSpace(query.ObjectType),
 			}
-			result, cached := searchCache[key]
+			walk, cached := searchCache[key]
 			if !cached {
-				result = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
-				searchCache[key] = result
-				totalCalls += result.calls
+				walk = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
+				searchCache[key] = walk
+				stats.calls += walk.calls
 			}
-			if result.err != nil {
+			stats.searched(key.text, len(walk.hits), walk.truncated, walk.err)
+			if walk.err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					e.incrementMCPCalls(totalCalls)
+					e.incrementMCPCalls(stats.calls)
 					return ctxErr
 				}
-				searchFailures++
-				lastSearchError = result.err
-				e.debugLog("Deterministic discovery family %q query %q failed: %v", family.ID, query.Text, result.err)
+				e.debugLog("Deterministic discovery family %q query %q failed: %v", family.ID, query.Text, walk.err)
 				continue
 			}
-			successfulSearches++
-			totalSearchHits += len(result.hits)
-			if result.truncated {
-				truncatedQueries++
-				if !slices.Contains(cappedQueries, key.text) {
-					cappedQueries = append(cappedQueries, key.text)
-				}
+			candidates, err := e.classifyDeterministicDiscoveryHits(ctx, walk.hits, family, query, hydrated, &stats)
+			if err != nil {
+				e.incrementMCPCalls(stats.calls)
+				return err
 			}
-
-			seenInQuery := make(map[string]struct{}, len(result.hits))
-			for _, hit := range result.hits {
-				event := hit.event
-				eventID := strings.TrimSpace(event.EventID)
-				if eventID == "" {
-					continue
-				}
-				eventKey := strings.ToLower(eventID)
-				if _, duplicate := seenInQuery[eventKey]; duplicate {
-					continue
-				}
-				seenInQuery[eventKey] = struct{}{}
-
-				detailed, exists := hydrated[eventKey]
-				if !exists {
-					var hydrateCalls int
-					var err error
-					detailed, hydrateCalls, err = e.hydrateIfCompact(ctx, event)
-					totalCalls += hydrateCalls
-					if err != nil {
-						if ctxErr := ctx.Err(); ctxErr != nil {
-							e.incrementMCPCalls(totalCalls)
-							return ctxErr
-						}
-						hydrationFailures++
-						lastHydrationError = err
-						e.debugLog("Deterministic discovery could not hydrate event %s: %v", eventID, err)
-						continue
-					}
-					hydrated[eventKey] = detailed
-				}
-				if !matchesDeterministicDiscoveryFamily(detailed, family) {
-					continue
-				}
-				totalClassified++
-				familyQueryPools[familyIndex][queryIndex] = append(
-					familyQueryPools[familyIndex][queryIndex],
-					deterministicDiscoveryCandidate{event: detailed, family: family, query: query},
-				)
-			}
-			for queryPoolIndex := range familyQueryPools[familyIndex] {
-				sort.SliceStable(familyQueryPools[familyIndex][queryPoolIndex], func(left, right int) bool {
-					leftEvent := familyQueryPools[familyIndex][queryPoolIndex][left].event
-					rightEvent := familyQueryPools[familyIndex][queryPoolIndex][right].event
-					return deterministicDiscoveryEventLess(leftEvent, rightEvent)
-				})
-			}
+			classified += len(candidates)
+			pools[queryIndex] = candidates
 		}
-	}
-	e.incrementMCPCalls(totalCalls)
-	e.logSearchPageCap("deterministic discovery", cappedQueries, pageSize, maxPages, todo.ID)
-	if successfulSearches == 0 && searchFailures > 0 {
-		return fmt.Errorf("all deterministic discovery searches failed; last error: %w", lastSearchError)
-	}
-	if totalSearchHits > 0 && len(hydrated) == 0 {
-		if lastHydrationError != nil {
-			return fmt.Errorf("deterministic discovery could not hydrate any of %d search hits: %w", totalSearchHits, lastHydrationError)
+		for _, pool := range pools {
+			sort.SliceStable(pool, func(left, right int) bool {
+				return deterministicDiscoveryEventLess(pool[left].event, pool[right].event)
+			})
 		}
-		return fmt.Errorf("deterministic discovery returned %d search hits without usable event IDs", totalSearchHits)
+		familyQueryPools[familyIndex] = pools
+	}
+	e.incrementMCPCalls(stats.calls)
+	e.logSearchPageCap("deterministic discovery", stats.cappedQueries, pageSize, maxPages, todo.ID)
+	if err := stats.noSurvivorsErr("deterministic discovery"); err != nil {
+		return err
 	}
 
 	// Select one candidate per family per round, and one query per family per
@@ -195,24 +136,54 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 		ResultCount: &queued,
 		Metadata: map[string]any{
 			"families":              len(policy.Families),
-			"search_hits":           totalSearchHits,
-			"classified_candidates": totalClassified,
+			"search_hits":           stats.hits,
+			"classified_candidates": classified,
 			"selected_candidates":   len(selected),
-			"mcp_calls":             totalCalls,
-			"search_failures":       searchFailures,
-			"hydration_failures":    hydrationFailures,
-			"truncated_queries":     truncatedQueries,
+			"mcp_calls":             stats.calls,
+			"search_failures":       stats.searchFailures,
+			"hydration_failures":    stats.hydrationFailures,
+			"truncated_queries":     stats.truncatedQueries,
 		},
 	})
-	if searchFailures > 0 || hydrationFailures > 0 {
-		return fmt.Errorf(
-			"deterministic discovery incomplete: %d search failure(s), %d hydration failure(s); %d surviving candidate(s) were queued",
-			searchFailures,
-			hydrationFailures,
-			queued,
-		)
+	return stats.err("deterministic discovery", queued)
+}
+
+// classifyDeterministicDiscoveryHits hydrates one query's hits, reusing the
+// details an earlier query already loaded, and returns those that match
+// family. Only a cancelled run ends it early.
+func (e *Engine) classifyDeterministicDiscoveryHits(
+	ctx context.Context,
+	hits []searchHit,
+	family scenario.DeterministicDiscoveryFamily,
+	query scenario.DeterministicDiscoveryQuery,
+	hydrated map[string]mcpclient.Event,
+	stats *discoveryStats,
+) ([]deterministicDiscoveryCandidate, error) {
+	var candidates []deterministicDiscoveryCandidate
+	for _, hit := range hits {
+		eventID := strings.TrimSpace(hit.event.EventID)
+		eventKey := strings.ToLower(eventID)
+		detailed, exists := hydrated[eventKey]
+		if !exists {
+			var calls int
+			var err error
+			detailed, calls, err = e.hydrateIfCompact(ctx, hit.event)
+			stats.calls += calls
+			stats.hydration(err)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
+				e.debugLog("Deterministic discovery could not hydrate event %s: %v", eventID, err)
+				continue
+			}
+			hydrated[eventKey] = detailed
+		}
+		if matchesDeterministicDiscoveryFamily(detailed, family) {
+			candidates = append(candidates, deterministicDiscoveryCandidate{event: detailed, family: family, query: query})
+		}
 	}
-	return nil
+	return candidates, nil
 }
 
 func (e *Engine) deterministicDiscoveryPolicy() *scenario.DeterministicDiscoveryConfig {
