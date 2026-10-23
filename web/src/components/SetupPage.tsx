@@ -112,6 +112,19 @@ function isActiveCaseConflict(error: unknown): boolean {
   return /case is (?:already|currently) active/i.test(readableError(error));
 }
 
+// The server refuses a taken or invalid case name and an unknown timezone
+// before any file is transferred; these messages belong to their fields.
+const CASE_NAME_REJECTION = /^(?:case name|a case with this name|this case name)\b/i;
+const LOG_TIMEZONE_REJECTION = /^invalid log timezone\b/i;
+
+// Import refusals are written for the user; drop the client's "API error:"
+// prefix and present them as a sentence.
+function importRejectionMessage(error: unknown): string {
+  const message = readableError(error).replace(/^API error:\s*/, '');
+  const sentence = message.charAt(0).toUpperCase() + message.slice(1);
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
 function deriveCaseName(fileName: string): string {
   const withoutCompression = fileName.replace(COMPRESSED_EXTENSION, '');
   const withoutLogExtension = withoutCompression.replace(CASE_FILE_EXTENSION, '');
@@ -438,6 +451,7 @@ export function SetupPage({
   const readyTransitionReportedRef = useRef(false);
   const jobStatusRef = useRef(initialImport?.status);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const caseNameInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
   const [files, setFiles] = useState<File[]>([]);
   const [caseName, setCaseName] = useState('');
@@ -449,6 +463,8 @@ export function SetupPage({
   const [uploadProgress, setUploadProgress] = useState({ loaded: 0, total: 0 });
   const [job, setJob] = useState<ImportJob | null>(initialImport || null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [caseNameError, setCaseNameError] = useState<string | null>(null);
+  const [logTimezoneError, setLogTimezoneError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<ImportDiagnosticsResponse | null>(null);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
@@ -648,6 +664,7 @@ export function SetupPage({
     if (addedFiles.length === 0) return;
     if (files.length === 0 && !caseNameEdited) {
       setCaseName(deriveCaseName(addedFiles[0].name));
+      setCaseNameError(null);
     }
     setFiles((selectedFiles) => [...selectedFiles, ...addedFiles]);
     setSubmitError(null);
@@ -708,6 +725,8 @@ export function SetupPage({
     }
 
     setSubmitError(null);
+    setCaseNameError(null);
+    setLogTimezoneError(null);
     setPollError(null);
     setDiagnostics(null);
     setDiagnosticsError(null);
@@ -738,12 +757,26 @@ export function SetupPage({
           setSubmitError('Another case became active before the import was admitted. No import was started. Refresh the service state and try again.');
         }
       } else {
-        setSubmitError(readableError(error));
+        const message = importRejectionMessage(error);
+        if (CASE_NAME_REJECTION.test(message)) {
+          setCaseNameError(message);
+        } else if (LOG_TIMEZONE_REJECTION.test(message)) {
+          setLogTimezoneError(message);
+          setAdvancedOpen(true);
+        } else {
+          setSubmitError(message);
+        }
       }
     } finally {
       setUploading(false);
     }
   };
+
+  // A refused name is fixed in its field: return the focus there once the
+  // form is back.
+  useEffect(() => {
+    if (caseNameError && !uploading) caseNameInputRef.current?.focus();
+  }, [caseNameError, uploading]);
 
   const activateCaseByName = useCallback(async (existingCaseName: string) => {
     setActivatingCase(existingCaseName);
@@ -1261,11 +1294,14 @@ export function SetupPage({
                 description={files.length > 1
                   ? 'THOR Lens combines the selected files in one case folder with this name.'
                   : 'THOR Lens creates a case folder with this name.'}
+                ref={caseNameInputRef}
                 value={caseName}
                 onChange={(event) => {
                   setCaseName(event.currentTarget.value);
                   setCaseNameEdited(true);
+                  setCaseNameError(null);
                 }}
+                error={caseNameError}
                 placeholder="investigation-name"
                 required
                 disabled={importBlocked}
@@ -1297,7 +1333,11 @@ export function SetupPage({
                       label="Log timezone"
                       description="Used only for timestamps without an explicit offset. Enter Local, UTC or an IANA timezone such as Europe/Berlin."
                       value={logTimezone}
-                      onChange={(event) => setLogTimezone(event.currentTarget.value)}
+                      onChange={(event) => {
+                        setLogTimezone(event.currentTarget.value);
+                        setLogTimezoneError(null);
+                      }}
+                      error={logTimezoneError}
                       required
                       disabled={importBlocked}
                       leftSection={<IconClock size={15} />}
