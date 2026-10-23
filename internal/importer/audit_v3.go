@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
+	"github.com/NextronSystems/thor-lens/internal/types"
 )
 
 const (
@@ -117,6 +118,20 @@ func processAuditMessageLine(caseName, line string) ([]timeline.Event, *lineDiag
 	}
 	base.EventID = timeline.GenerateEventID(caseName, objectID, base.ObjectType, base.TimeKind, base.Ts)
 	return []timeline.Event{base}, diagnostic, nil
+}
+
+// auditV3SchemaTimestamps reads an explicit v3 audit object with the schema
+// mapping of a standard v3 subject. It runs only when the envelope holds no
+// usable timestamp (typically just OBSERVED), so compiler headers, certificate
+// validity and other payload dates never position the record, just as they
+// do not in the standard log. Legacy records keep the generic object search.
+func auditV3SchemaTimestamps(objectType string, record timeline.AuditRecord, handler types.TypeHandler) []timeline.TimestampCandidate {
+	extracted, _ := extractStandardV3Timestamps(objectType, record.Object, record.References, handler)
+	candidates := make([]timeline.TimestampCandidate, 0, len(extracted))
+	for _, candidate := range extracted {
+		candidates = append(candidates, candidate.TimestampCandidate)
+	}
+	return candidates
 }
 
 // Reuse schema-defined timestamp meanings where known, without changing

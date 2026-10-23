@@ -138,10 +138,28 @@ The audit fallback timestamp `timestamps.OBSERVED` is retained as `observed_at`;
 it records when THOR assessed the object, not when the underlying activity
 occurred. Such assessments display as **Observed only** when no usable timeline
 timestamp exists. Legacy records without timestamps remain supported.
+When a `THOR audit record` envelope has no other timestamp, Lens reads the
+object only through the standard v3 subject mapping above, so compiler-header,
+certificate and other payload dates do not position it. Legacy records
+without the `type` envelope field still fall back to any timestamp-like
+object field.
 Epoch and other zero/sentinel values in the new audit envelope are excluded
 from timeline placement while the original record is preserved. An epoch date
 can be stored deliberately in archive metadata; it does not by itself prove
-that a timestamp was missing.
+that a timestamp was missing. THOR's unset Windows time,
+`2185-07-21T23:34:33.709551616Z`, is excluded in every format, including
+legacy audit records.
+
+Audit records list their reasons but carry no total score, so Lens derives
+`score` from the reason scores with THOR's documented formula, the scores
+sorted in descending order:
+`100 * (1 - (1 - s0/100/2^0) * (1 - s1/100/2^1) * ...)`. For a THOR 11 scan
+written both as an audit trail and as a standard log, this reproduces THOR's
+own score for every assessment with reasons. Reasons with a zero or negative
+score, such as THOR's false-positive filters, are left out because THOR does
+not document how it combines them, so such a record can show a higher score
+than THOR reports for the same object. Standard JSON logs keep THOR's
+`score` as logged.
 
 The existing API fields `untimed_rows` and `fully_untimed_rows` describe missing
 **timeline** time; assessments counted there may still have `observed_at`.

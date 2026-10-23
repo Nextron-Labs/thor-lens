@@ -383,9 +383,20 @@ func normalizeStandardV3Candidates(candidates []standardV3TimestampCandidate) []
 	return filtered
 }
 
+// thorUnsetFiletime is how THOR writes an unset (zero) Windows FILETIME, for
+// example the target times of LNK link information: (0 - 116444736000000000)
+// x 100 nanoseconds wraps around int64 and lands on this instant.
+var thorUnsetFiletime = time.Date(2185, time.July, 21, 23, 34, 33, 709551616, time.UTC)
+
+// isThorUnsetFiletime reports THOR's unset FILETIME. Unlike the other
+// sentinels it is never a plausible time, so every log format drops it.
+func isThorUnsetFiletime(value time.Time) bool {
+	return value.Equal(thorUnsetFiletime)
+}
+
 func isStandardV3SentinelTimestamp(value time.Time) bool {
 	value = value.UTC()
-	if value.IsZero() {
+	if value.IsZero() || isThorUnsetFiletime(value) {
 		return true
 	}
 	if value.Hour() != 0 || value.Minute() != 0 || value.Second() != 0 || value.Nanosecond() != 0 {

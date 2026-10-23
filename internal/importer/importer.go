@@ -916,20 +916,25 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 		timestamps = handler.ExtractTimestamps(record.Object, record.Timestamps)
 	}
 	if len(timestamps) == 0 {
-		timestamps = types.ExtractObjectTimestamps(record.Object)
-	}
-	if record.Type == auditRecordType {
-		// Explicit v3 audit records share the standard log's unknown-date
-		// sentinels. Keep them in raw_record without placing them on the
-		// timeline. Legacy audit records retain their original event identities.
-		usable := timestamps[:0]
-		for _, candidate := range timestamps {
-			if !isStandardV3SentinelTimestamp(candidate.Value) {
-				usable = append(usable, candidate)
-			}
+		if record.Type == auditRecordType {
+			timestamps = auditV3SchemaTimestamps(objectType, record, handler)
+		} else {
+			timestamps = types.ExtractObjectTimestamps(record.Object)
 		}
-		timestamps = usable
 	}
+	// Explicit v3 audit records share the standard log's unknown-date
+	// sentinels. Keep them in raw_record without placing them on the
+	// timeline. Legacy audit records retain their original event identities,
+	// except for THOR's unset FILETIME, which is never a real time.
+	usable := timestamps[:0]
+	for _, candidate := range timestamps {
+		if isThorUnsetFiletime(candidate.Value) ||
+			(record.Type == auditRecordType && isStandardV3SentinelTimestamp(candidate.Value)) {
+			continue
+		}
+		usable = append(usable, candidate)
+	}
+	timestamps = usable
 	sortTimestampCandidates(timestamps)
 
 	// Extract title and entity
@@ -1054,6 +1059,9 @@ type Signature struct {
 // calculateScore computes the total score from reasons using THOR's formula:
 // score = 100 * (1 - (1 - s0/100/2^0) * (1 - s1/100/2^1) * ...)
 // Where scores are sorted descending. Result is rounded to nearest integer.
+// It is a derived value: it matches THOR's own score for complete positive
+// reason lists, but zero and negative reason scores (false-positive filters)
+// are left out because THOR's rule for combining them is not documented.
 func calculateScore(reasonsJSON json.RawMessage) int {
 	if len(reasonsJSON) == 0 || string(reasonsJSON) == "null" {
 		return 0

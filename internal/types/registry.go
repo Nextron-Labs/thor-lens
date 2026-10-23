@@ -266,7 +266,11 @@ func parseWindowsFiletime(raw string) (time.Time, bool) {
 	}
 
 	const windowsEpochOffset = int64(116444736000000000)
-	if value <= windowsEpochOffset {
+	// Unix nanoseconds in an int64 end in April 2262. A larger FILETIME, such
+	// as Windows' "never" value 0x7FFFFFFFFFFFFFFF, would overflow the
+	// conversion below and wrap to an unrelated date.
+	const lastRepresentable = windowsEpochOffset + (1<<63-1)/100
+	if value <= windowsEpochOffset || value > lastRepresentable {
 		return time.Time{}, false
 	}
 
