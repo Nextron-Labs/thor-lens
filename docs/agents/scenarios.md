@@ -161,6 +161,18 @@ preserves useful completed work while making the limiting or failure condition
 visible. Dry runs perform retrieval and model analysis but do not mutate case
 annotations.
 
+The engine checks model proposals before it acts on them. An invalid annotation
+action, such as an over-long comment or a tag with unsupported characters, is
+dropped with a trace entry, and the rest of the plan is applied. A plan that
+does not fit the remaining `max_total_actions` budget writes nothing and ends
+the run at the limit, so the limit never separates a tag from its comment.
+A follow-up request with an invalid argument, such as an empty search query, is
+rejected with a trace entry when it is proposed instead of being queued and
+retried. An event ID is always read as text, so an all-digit ID is never
+replaced by the analyzed event. From the mission plan, the engine keeps at most
+three executable initial tasks, lowest priority number first, and drops the
+others with a trace entry; the run fails only when no executable task remains.
+
 ## Score-shadow scenarios
 
 The optional `score_shadow` section adds a deterministic candidate-harvest phase

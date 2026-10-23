@@ -16,21 +16,21 @@ func TestValidateMissionPlan(t *testing.T) {
 		Priority:    1,
 		Query:       "get_high_score_events(min_score=70, limit=20)",
 	}}}
-	if err := validateMissionPlan(valid); err != nil {
+	if _, err := validateMissionPlan(valid); err != nil {
 		t.Fatalf("validateMissionPlan(valid) error = %v", err)
 	}
 
 	placeholder := *valid
 	placeholder.InitialTodos = append([]llm.TodoData(nil), valid.InitialTodos...)
 	placeholder.InitialTodos[0].Query = "search_events(query='{entity}')"
-	if err := validateMissionPlan(&placeholder); err == nil {
+	if _, err := validateMissionPlan(&placeholder); err == nil {
 		t.Fatal("validateMissionPlan() accepted a placeholder query")
 	}
 
 	unsupported := *valid
 	unsupported.InitialTodos = append([]llm.TodoData(nil), valid.InitialTodos...)
 	unsupported.InitialTodos[0].Query = "delete_all_events()"
-	if err := validateMissionPlan(&unsupported); err == nil {
+	if _, err := validateMissionPlan(&unsupported); err == nil {
 		t.Fatal("validateMissionPlan() accepted an unsupported query")
 	}
 }
@@ -51,7 +51,7 @@ func TestValidateMissionPlanDropsUnsupportedInitialFollowups(t *testing.T) {
 		},
 	}}
 
-	if err := validateMissionPlan(plan); err != nil {
+	if _, err := validateMissionPlan(plan); err != nil {
 		t.Fatalf("validateMissionPlan() rejected mixed initial plan: %v", err)
 	}
 	if len(plan.InitialTodos) != 1 {
@@ -85,7 +85,7 @@ func TestValidateMissionPlanRejectsExpressionLikeInitialSearches(t *testing.T) {
 				Priority:    1,
 				Query:       tt.query,
 			}}}
-			err := validateMissionPlan(plan)
+			_, err := validateMissionPlan(plan)
 			if err == nil {
 				t.Fatalf("validateMissionPlan() accepted expression-like query %q", tt.query)
 			}
@@ -105,14 +105,13 @@ func TestValidateMissionPlanRejectsMalformedInitialSearches(t *testing.T) {
 		`search_events(limit=500)`,
 		`search_events(query='')`,
 		`search_events(query='foo)`,
-		`search_events(query=123)`,
 		`search_events(query='foo') trailing`,
 		`search_events(query='foo', include_untimed=maybe)`,
 	} {
 		plan := &llm.MissionPlan{InitialTodos: []llm.TodoData{{
 			Type: "query", Description: "Find literal evidence", Priority: 1, Query: query,
 		}}}
-		if err := validateMissionPlan(plan); err == nil {
+		if _, err := validateMissionPlan(plan); err == nil {
 			t.Fatalf("validateMissionPlan() accepted malformed query %q", query)
 		}
 	}
@@ -124,6 +123,7 @@ func TestValidateMissionPlanAllowsLiteralInitialSearches(t *testing.T) {
 		`search_events(query='Program Files (x86)')`,
 		`search_events(query='named pipe')`,
 		`search_events(query='123')`,
+		`search_events(query=123)`, // query is a string argument, quoted or not
 		`search_events(query='true')`,
 		`search_events(query='C:\')`,
 	} {
@@ -133,7 +133,7 @@ func TestValidateMissionPlanAllowsLiteralInitialSearches(t *testing.T) {
 			Priority:    1,
 			Query:       query,
 		}}}
-		if err := validateMissionPlan(plan); err != nil {
+		if _, err := validateMissionPlan(plan); err != nil {
 			t.Fatalf("validateMissionPlan() rejected literal query %q: %v", query, err)
 		}
 	}

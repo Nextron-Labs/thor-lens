@@ -55,13 +55,15 @@ IMPORTANT:
   describe a live case as a completed population assessment.
 - Proposed query strings must name an engine-supported query and include its parameters.
 - In a structured per-event follow-up, event_id may be omitted to use the analyzed event automatically.
+- An event_id is a string even when every character is a digit: quote it in query strings and
+  write it as a JSON string, copied exactly.
 - Do NOT write SQL. These are request strings for the investigation engine, not database statements.
 - For per-event follow-ups, return a structured request object with tool, arguments,
   rationale, and relationship. Only the tools listed above are allowed.
 - Example query values:
   - "get_high_score_events(min_score=70, limit=20)" 
   - "search_events(query='cmd.exe', object_type='Process')"
-  - "get_events_around_time(event_id=X, window_minutes=5)"
+  - "get_events_around_time(event_id='<exact event_id>', window_minutes=5)"
 `
 
 // EvidenceContainerVerdictGuidance keeps the assessed subject separate from
