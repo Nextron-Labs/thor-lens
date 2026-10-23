@@ -2,11 +2,25 @@ package importer
 
 import (
 	"bytes"
+	"compress/gzip"
+	"errors"
+	"fmt"
+	"io"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+// numberedAuditTrailLines returns count audit trail records with distinct
+// IDs, one per line.
+func numberedAuditTrailLines(count int) string {
+	var lines strings.Builder
+	for index := 1; index <= count; index++ {
+		fmt.Fprintf(&lines, `{"id":"file:C:\\Temp\\f%d.exe","object":{"type":"file","path":"C:\\Temp\\f%d.exe"},"timestamps":{"MODIFIED":"2026-01-08T14:05:07Z"},"reasons":[{"signature":{"score":80}}],"references":null}`+"\n", index, index)
+	}
+	return lines.String()
+}
 
 // runSniffingImport imports paths into the case "sniffing" below a new
 // directory and returns that directory with the result.
@@ -129,6 +143,56 @@ func TestGzipImportIgnoresZeroPaddingAfterLastMember(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Anything else after the last member is not padding. The import fails and
+// names the file and the line it stopped at.
+func TestGzipImportRejectsDataAfterLastMember(t *testing.T) {
+	member := gzipBytes(t, []byte(auditTrailLine+"\n"+untimedAuditTrailLine+"\n"))
+	for _, test := range []struct {
+		name string
+		data []byte
+	}{
+		{"text after the member", append(bytes.Clone(member), "GARBAGE"...)},
+		{"a long run of text after the member", append(bytes.Clone(member), strings.Repeat("GARBAGE", 10)...)},
+		{"text after zero padding", append(append(bytes.Clone(member), make([]byte, 512)...), 'x')},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeLogFile(t, "input.jsonl.gz", string(test.data))
+			parent, _, err := runSniffingImport(t, path)
+			if err == nil || !strings.Contains(err.Error(), "input.jsonl.gz line 3") {
+				t.Fatalf("Run() error = %v; want it to name input.jsonl.gz line 3", err)
+			}
+			requireNothingStaged(t, parent, "sniffing")
+		})
+	}
+}
+
+// A truncated Gzip file fails the import with the file and the line that
+// could not be read in full, not a bare "unexpected EOF".
+func TestTruncatedGzipImportNamesFileAndLine(t *testing.T) {
+	compressed := gzipBytes(t, []byte(numberedAuditTrailLines(2000)))
+	truncated := compressed[:len(compressed)/2]
+
+	// The line the import stops at follows the last complete line that the
+	// truncated stream holds.
+	decoder, err := gzip.NewReader(bytes.NewReader(truncated))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readable, err := io.ReadAll(decoder)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("reading the truncated stream: %v, want unexpected EOF", err)
+	}
+	failedLine := bytes.Count(readable, []byte{'\n'}) + 1
+
+	parent, _, err := runSniffingImport(t, writeLogFile(t, "input.jsonl.gz", string(truncated)))
+	want := fmt.Sprintf("input.jsonl.gz line %d", failedLine)
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "truncated") ||
+		!errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("Run() error = %v; want it to name %s, say truncated and wrap io.ErrUnexpectedEOF", err, want)
+	}
+	requireNothingStaged(t, parent, "sniffing")
 }
 
 // Damaged Gzip data under a plain name is decoded as Gzip, and the decoder's
