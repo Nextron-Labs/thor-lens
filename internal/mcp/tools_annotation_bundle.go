@@ -38,9 +38,22 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 	if tagsError != "" {
 		return toolError(tagsError), nil
 	}
-	comment := mcp.ParseString(request, "comment", "")
+	for index, tag := range tags {
+		normalized, errResult := normalizeTextArgument(fmt.Sprintf("tags[%d]", index), tag, storage.NormalizeTag)
+		if errResult != nil {
+			return errResult, nil
+		}
+		tags[index] = normalized
+	}
+	comment, errResult := normalizeTextArgument("comment", mcp.ParseString(request, "comment", ""), storage.NormalizeComment)
+	if errResult != nil {
+		return errResult, nil
+	}
 	bookmark := mcp.ParseBoolean(request, "bookmark", false)
-	bookmarkLabel := mcp.ParseString(request, "bookmark_label", "")
+	bookmarkLabel, errResult := normalizeTextArgument("bookmark_label", mcp.ParseString(request, "bookmark_label", ""), storage.NormalizeBookmarkLabel)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
 	if provenanceError != "" {

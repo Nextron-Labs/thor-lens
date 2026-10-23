@@ -115,7 +115,10 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 		return errResult, nil
 	}
 
-	label := mcp.ParseString(request, "label", "")
+	label, errResult := normalizeTextArgument("label", mcp.ParseString(request, "label", ""), storage.NormalizeBookmarkLabel)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
 	if provenanceError != "" {

@@ -252,6 +252,9 @@ Example client configuration:
   is rejected, not reduced (see [Tool arguments](#tool-arguments)).
 - `get_events_by_ids` accepts at most 50 IDs; bulk mutation tools accept at
   most 100 IDs.
+- Write tools trim the blanks around a tag, comment, bookmark label, selection
+  name, or exclusion pattern and refuse one over its limit, as the web API
+  does; see [Text limits](#text-limits).
 - `search_events` and `get_high_score_events` expose `has_more` and
   `next_offset` for pagination.
 - Untimed evidence uses `time_kind: UNTIMED` and `ts_precision: none`. Use
@@ -312,6 +315,29 @@ changing the result:
   direction).
 - Request `_meta` (the case activation identity and data version) is not an
   argument; a `_meta` member inside `arguments` is ignored.
+
+### Text limits
+
+The write tools apply the web API's rules to the text they store. Blanks
+around the value (spaces, tabs, line breaks) are trimmed first; what remains
+must fit the limit, counted in bytes of UTF-8, so a character outside ASCII
+takes two to four of them:
+
+| Text | Arguments | Limit |
+|---|---|---|
+| Tag | `tag` of `add_tag` and `bulk_add_tag`; each of `tags[]` of `apply_agent_annotation_bundle` | 1 to 64 bytes |
+| Comment | `comment` of `add_comment` and `apply_agent_annotation_bundle` | 1 to 10,000 bytes |
+| Bookmark label | `label` of `set_bookmark`; `bookmark_label` of `apply_agent_annotation_bundle` | At most 256 bytes; may be empty |
+| Selection name | `name` of `create_selection` | 1 to 128 bytes |
+| Exclusion pattern | `pattern` of `add_exclusion_filter` | 1 to 1,000 bytes |
+
+A value over its limit is refused, not cut: the call is a tool error, nothing
+is stored, and the error names the `argument`, its `max_bytes`, and the
+value's `bytes`, for example `tag must be at most 64 bytes after surrounding
+blanks are trimmed; it has 65`. An accepted value is stored, and echoed in
+the reply, without the blanks. Earlier versions stored any length and,
+except in the bundle, kept the blanks; values they stored are left as they
+are.
 
 ### Structured-assessment boundary
 

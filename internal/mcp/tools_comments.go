@@ -60,9 +60,9 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 		return toolError("event_id is required"), nil
 	}
 
-	comment := mcp.ParseString(request, "comment", "")
-	if comment == "" {
-		return toolError("comment is required"), nil
+	comment, errResult := normalizeTextArgument("comment", mcp.ParseString(request, "comment", ""), storage.NormalizeComment)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
