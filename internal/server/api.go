@@ -54,6 +54,9 @@ type APIHandler struct {
 	operationsHostCached bool
 	operationsHostCount  *int
 	operationsHostBasis  string
+
+	// metaCache decodes meta.json for WithQuerySnapshot and the app state.
+	metaCache caseMetaCache
 }
 
 // NewAPIHandler creates a new API handler

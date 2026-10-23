@@ -241,7 +241,7 @@ func (h *caseHost) appState() serverAppState {
 		meta := runtime.meta
 		if runtime.query != nil {
 			if lease, err := runtime.query.AcquireQueryGeneration(0); err == nil {
-				if fresh, loadErr := timeline.LoadCaseMeta(runtime.caseDir); loadErr == nil {
+				if fresh, loadErr := runtime.loadMeta(lease.Generation()); loadErr == nil {
 					meta = fresh
 				}
 				lease.Release()
