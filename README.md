@@ -200,11 +200,11 @@ below `--cases-dir`, which defaults to `./cases/`, so `--case investigation1`
 writes to `./cases/investigation1/` unless a different case root is supplied.
 
 The import writes into a hidden staging directory and publishes the case only
-after every file has been written. Ctrl-C or `SIGTERM` stops an import that is
-still running: it deletes the staging directory, creates no case, and leaves
-the case that `--replace` would have replaced as it was. A second Ctrl-C or
-`SIGTERM` exits at once and leaves the staging directory behind (see [Hidden
-directories in the cases directory use disk
+after every file has been written and synced to disk. Ctrl-C or `SIGTERM` stops
+an import that is still running: it deletes the staging directory, creates no
+case, and leaves the case that `--replace` would have replaced as it was. A
+second Ctrl-C or `SIGTERM` exits at once and leaves the staging directory
+behind (see [Hidden directories in the cases directory use disk
 space](#hidden-directories-in-the-cases-directory-use-disk-space)).
 
 Import options:

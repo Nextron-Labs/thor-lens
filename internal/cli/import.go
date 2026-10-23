@@ -41,9 +41,10 @@ Multiple files can be imported into a single case, enabling cross-host analysis.
 Supports uncompressed (.jsonl, .json, .log), Gzip (.gz), and Zstandard (.zst, .zstd) files.
 
 Imports are staged and published only after all evidence and diagnostics are
-written successfully. Ctrl-C or SIGTERM stops an import and deletes what it
-staged; nothing is published. Existing cases are rejected unless --replace is
-used, and --replace refuses a case that a THOR Lens service has open.
+written successfully and synced to disk. Ctrl-C or SIGTERM stops an import and
+deletes what it staged; nothing is published. Existing cases are rejected
+unless --replace is used, and --replace refuses a case that a THOR Lens service
+has open.
 
 --replace keeps the previous case, with its tags, comments, bookmarks, and agent
 runs, in a hidden .replaced-<case>-<time> directory next to the new case. It is
