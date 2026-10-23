@@ -58,6 +58,30 @@ func TestThinkingLogDeliversToSubscribersUntilUnsubscribe(t *testing.T) {
 	thinking.Add(PhasePlanning, "after unsubscribe", "") // must not send on the closed channel
 }
 
+func TestThinkingLogNumbersEntriesAcrossTrimAndSkippedListeners(t *testing.T) {
+	thinking := NewThinkingLog(false)
+	_, entries := thinking.Subscribe()
+	const produced = 2500
+	for i := 0; i < produced; i++ {
+		// A caller-supplied sequence is ignored; the log numbers entries itself.
+		thinking.AddStructured(ThinkingEntry{Sequence: 7, Phase: PhaseQuerying, Summary: "entry"})
+	}
+
+	retained := thinking.GetAll()
+	for index, entry := range retained {
+		if want := int64(produced - len(retained) + index + 1); entry.Sequence != want {
+			t.Fatalf("retained[%d].Sequence = %d, want %d (the window keeps the latest entries' own numbers)", index, entry.Sequence, want)
+		}
+	}
+	// The listener that never read got the first buffer-full of entries and
+	// was skipped for the rest; the numbers it received are 1..cap.
+	for want := int64(1); want <= int64(cap(entries)); want++ {
+		if got := (<-entries).Sequence; got != want {
+			t.Fatalf("listener received sequence %d, want %d", got, want)
+		}
+	}
+}
+
 func TestThinkingLogSkipsListenersThatDoNotRead(t *testing.T) {
 	// Entries are now delivered while the log lock is held, so a full listener
 	// buffer must drop entries instead of blocking every producer.
