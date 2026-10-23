@@ -289,6 +289,77 @@ func TestLauncherActionsDuringUploadAnswerAtOnce(t *testing.T) {
 	})
 }
 
+// TestCancelledUploadIsRemovedAndReleasesItsName cancels a browser upload
+// while its file is still being transferred, as the setup page's Cancel
+// button does: the client closes the connection. The service starts no
+// import, removes what was staged, and admits the next upload of that name.
+func TestCancelledUploadIsRemovedAndReleasesItsName(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	// A client that keeps sending the file until it gives up.
+	bodyReader, bodyWriter := io.Pipe()
+	t.Cleanup(func() { _ = bodyWriter.CloseWithError(errors.New("test finished")) })
+	form := multipart.NewWriter(bodyWriter)
+	go func() {
+		if err := form.WriteField("case_name", "cancelled"); err != nil {
+			return
+		}
+		file, err := form.CreateFormFile("file", "audit.jsonl")
+		if err != nil {
+			return
+		}
+		chunk := []byte(strings.Repeat(setupTestAuditTrailLine+"\n", 128))
+		for {
+			if _, err := file.Write(chunk); err != nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/imports", bodyReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set(setupRequestHeader, "1")
+	sent := make(chan error, 1)
+	go func() {
+		response, err := server.Client().Do(request)
+		if err == nil {
+			_ = response.Body.Close()
+		}
+		sent <- err
+	}()
+	waitForUploadToBeStaged(t, host.casesDir)
+
+	cancel()
+	if err := <-sent; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled upload returned %v, want %v", err, context.Canceled)
+	}
+	waitForCondition(t, "the cancelled upload to release its case name", func() bool { return !host.hasActiveImport() })
+	waitForUploadStagingCleanup(t, host.casesDir)
+	host.jobsMu.RLock()
+	jobs := len(host.jobs)
+	host.jobsMu.RUnlock()
+	if jobs != 0 {
+		t.Fatalf("a cancelled upload registered %d import jobs, want none", jobs)
+	}
+
+	response := serveSetupRequest(handler, newMultipartImportRequest(t, "cancelled", "audit.jsonl", setupTestAuditTrailLine+"\n", true))
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("upload after a cancelled one: status = %d, body = %s; want 202", response.Code, response.Body.String())
+	}
+	var accepted importJobDTO
+	decodeSetupResponse(t, response, &accepted)
+	if job := waitForSetupImport(t, handler, accepted.ID); job.Status != "completed" {
+		t.Fatalf("import after a cancelled upload = %#v, want completed", job)
+	}
+}
+
 // startStreamingUpload sends a browser upload whose file is still being
 // transferred: the form fields and the start of the file arrive, the rest
 // does not until endUpload is called or the test ends. The returned channel
