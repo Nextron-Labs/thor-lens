@@ -775,6 +775,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	deduplicatedSeeds := 0
 	cappedSeeds := 0
 	var harvestedCandidates []scoreShadowHarvestCandidate
+	var harvestErr error
 	if groupSeedCandidates {
 		events, deduplicatedSeeds = distinctSeedRepresentatives(events)
 		if policy := e.scoreShadowPolicy(); policy != nil {
@@ -790,12 +791,12 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 					e.state.IncrementStat("mcp_calls")
 				}
 				var harvestCalls int
-				harvestedCandidates, harvestCalls, err = e.harvestScoreShadowCandidates(ctx, events)
+				harvestedCandidates, harvestCalls, harvestErr = e.harvestScoreShadowCandidates(ctx, events)
 				for range harvestCalls {
 					e.state.IncrementStat("mcp_calls")
 				}
-				if err != nil {
-					return fmt.Errorf("score-shadow candidate harvest failed: %w", err)
+				if harvestErr != nil && ctx.Err() != nil {
+					return fmt.Errorf("score-shadow candidate harvest failed: %w", harvestErr)
 				}
 			}
 		}
@@ -851,7 +852,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			if !ok {
 				continue
 			}
-			detailed, hydrateCalls, hydrateErr := e.hydrateDeterministicDiscoveryEvent(ctx, event)
+			detailed, hydrateCalls, hydrateErr := e.hydrateIfCompact(ctx, event)
 			e.incrementMCPCalls(hydrateCalls)
 			if hydrateErr != nil {
 				e.debugLog("Rejected deterministic discovery follow-up event %s: hydration failed: %v", event.EventID, hydrateErr)
@@ -969,7 +970,10 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	}
 	e.debugLog("Added %d events to investigation queue", addedCount)
 
-	return nil
+	// A failed harvest search or detail call fails this todo like a failed
+	// deterministic discovery, but only after the surviving candidates and
+	// every seed are queued.
+	return harvestErr
 }
 
 func distinctSeedRepresentatives(events []mcpclient.Event) ([]mcpclient.Event, int) {
@@ -3158,16 +3162,21 @@ func (e *Engine) addTodo(todo TodoItem) bool {
 	return added
 }
 
+// scoreShadowChildCap is the number of children one seed may receive.
+func scoreShadowChildCap(policy *scenario.ScoreShadowConfig) int {
+	if policy.MaxChildrenPerSeed > 0 {
+		return policy.MaxChildrenPerSeed
+	}
+	return defaultScoreShadowChildren
+}
+
 func (e *Engine) reserveScoreShadowChild(todo TodoItem) (reserved, allowed bool) {
 	policy := e.scoreShadowPolicy()
 	if policy == nil || todo.EventID == "" || todo.SeedEventID == "" || todo.EventID == todo.SeedEventID ||
 		(todo.Type != "investigate" && todo.Type != "event") {
 		return false, true
 	}
-	cap := policy.MaxChildrenPerSeed
-	if cap <= 0 {
-		cap = defaultScoreShadowChildren
-	}
+	cap := scoreShadowChildCap(policy)
 	if e.shadowChildren == nil {
 		e.shadowChildren = make(map[string]map[string]struct{})
 	}

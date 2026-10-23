@@ -13,10 +13,8 @@ import (
 )
 
 const (
-	defaultScoreShadowHarvestPageSize = 100
-	defaultScoreShadowHarvestMaxPages = 5
-	defaultMaxDerivedSeedQueries      = 8
-	maxScoreShadowHydrationProbes     = 250
+	defaultMaxDerivedSeedQueries  = 8
+	maxScoreShadowHydrationProbes = 250
 )
 
 // scoreShadowHarvestCandidate is a deterministic lineage proof produced before
@@ -39,17 +37,6 @@ type scoreShadowHarvestCandidate struct {
 	seedAlternatives []scoreShadowHarvestCandidate
 }
 
-type scoreShadowSearchHit struct {
-	event      mcpclient.Event
-	pageIndex  int
-	searchRank int
-}
-
-type scoreShadowSearchPage struct {
-	hits  []scoreShadowSearchHit
-	calls int
-}
-
 func (e *Engine) harvestScoreShadowCandidates(
 	ctx context.Context,
 	seeds []mcpclient.Event,
@@ -59,28 +46,22 @@ func (e *Engine) harvestScoreShadowCandidates(
 		return nil, 0, nil
 	}
 	harvest := policy.CandidateHarvest
-	pageSize := harvest.PageSize
-	if pageSize <= 0 {
-		pageSize = defaultScoreShadowHarvestPageSize
-	}
-	pageSize = min(pageSize, maxFollowUpResults)
-	maxPages := harvest.MaxPagesPerQuery
-	if maxPages <= 0 {
-		maxPages = defaultScoreShadowHarvestMaxPages
-	}
+	pageSize, maxPages := discoveryPaging(harvest.PageSize, harvest.MaxPagesPerQuery)
 
 	// Repeated pivots are intentionally shared across families. Cache their
 	// complete bounded page set so deterministic coverage does not multiply MCP
 	// traffic. Search hits classify candidates; they never constitute a verified
 	// relationship proof by themselves.
-	searchCache := make(map[string]scoreShadowSearchPage)
+	searchCache := make(map[string]searchWalk)
+	childMaxScore := policy.ChildMaxScore
 	seedFeatures := make([]scoreShadowEventFeatures, len(seeds))
 	for index := range seeds {
 		seedFeatures[index] = newScoreShadowEventFeatures(&seeds[index])
 	}
 	familyPools := make([][]scoreShadowHarvestCandidate, len(harvest.Families))
-	totalCalls := 0
+	var stats discoveryStats
 	for familyIndex, family := range harvest.Families {
+		before := stats
 		queries := scoreShadowFamilyQueries(seeds, family)
 		pool := make(map[string]scoreShadowHarvestCandidate)
 		for queryIndex, query := range queries {
@@ -88,26 +69,28 @@ func (e *Engine) harvestScoreShadowCandidates(
 			// strings. Cache exactly what is sent rather than merging queries that
 			// merely normalize to similar display text.
 			cacheKey := strings.TrimSpace(query)
-			page, cached := searchCache[cacheKey]
+			walk, cached := searchCache[cacheKey]
 			if !cached {
-				var searchErr error
-				page, searchErr = e.searchScoreShadowCandidatePages(ctx, query, policy.ChildMaxScore, pageSize, maxPages)
-				searchCache[cacheKey] = page
-				totalCalls += page.calls
-				if searchErr != nil {
+				walk = e.walkSearchPages(ctx, mcpclient.SearchParams{
+					Query: cacheKey, MaxScore: &childMaxScore, IncludeUntimed: true,
+				}, pageSize, maxPages)
+				searchCache[cacheKey] = walk
+				stats.calls += walk.calls
+				if walk.err != nil {
 					if ctx.Err() != nil {
-						return nil, totalCalls, ctx.Err()
+						return nil, stats.calls, ctx.Err()
 					}
 					e.thinkingLog.AddStructured(ThinkingEntry{
 						Phase: PhaseError, Kind: "candidate_harvest_query_error",
 						Summary:  fmt.Sprintf("Candidate harvest query %q failed", query),
-						Details:  searchErr.Error(),
+						Details:  walk.err.Error(),
 						Metadata: map[string]any{"family": family.ID, "query": query},
 					})
 				}
 			}
+			stats.searched(cacheKey, len(walk.hits), walk.truncated, walk.err)
 
-			for _, hit := range page.hits {
+			for _, hit := range walk.hits {
 				candidate := hit.event
 				if candidate.EventID == "" || candidate.Score < 0 || candidate.Score > float64(policy.ChildMaxScore) {
 					continue
@@ -120,10 +103,10 @@ func (e *Engine) harvestScoreShadowCandidates(
 				}
 				candidateHit := scoreShadowHarvestCandidate{
 					Event: candidate, Family: family.ID, matchTermIndex: matchIndex,
-					queryIndex: queryIndex, pageIndex: hit.pageIndex, searchRank: hit.searchRank,
+					queryIndex: queryIndex, pageIndex: hit.page, searchRank: hit.rank,
 					timeDistance: time.Duration(1<<63 - 1),
 				}
-				group := scopedEventGroupKey(candidate)
+				group := scopedEvidenceKey(candidate)
 				if existing, exists := pool[group]; !exists || scoreShadowHarvestProbeLess(candidateHit, existing) {
 					pool[group] = candidateHit
 				}
@@ -136,31 +119,9 @@ func (e *Engine) harvestScoreShadowCandidates(
 		probeLimit := max(family.Quota*16, len(queries)*maxPages*4)
 		probeLimit = min(probeLimit, maxScoreShadowHydrationProbes)
 		probes := selectScoreShadowFamilyCandidates(pool, family, probeLimit)
-		eligible := make(map[string]scoreShadowHarvestCandidate)
-		for _, probe := range probes {
-			hydrated, calls, hydrateErr := e.hydrateScoreShadowEvent(ctx, probe.Event)
-			totalCalls += calls
-			if hydrateErr != nil {
-				if ctx.Err() != nil {
-					return nil, totalCalls, ctx.Err()
-				}
-				continue
-			}
-			matchIndex := scoreShadowFamilyMatchIndex(hydrated, family)
-			if matchIndex < 0 {
-				continue
-			}
-			assignment, ok := bestScoreShadowSeed(hydrated, seeds, seedFeatures, family, matchIndex)
-			if !ok {
-				continue
-			}
-			assignment.queryIndex = probe.queryIndex
-			assignment.pageIndex = probe.pageIndex
-			assignment.searchRank = probe.searchRank
-			group := scopedEventGroupKey(hydrated)
-			if existing, exists := eligible[group]; !exists || scoreShadowHarvestLess(assignment, existing) {
-				eligible[group] = assignment
-			}
+		eligible, err := e.assignScoreShadowProbes(ctx, probes, seeds, seedFeatures, family, &stats)
+		if err != nil {
+			return nil, stats.calls, err
 		}
 
 		ordered := selectScoreShadowFamilyCandidates(eligible, family, max(family.Quota*4, family.Quota))
@@ -176,75 +137,102 @@ func (e *Engine) harvestScoreShadowCandidates(
 				"search_candidates":   len(pool),
 				"eligible_candidates": len(ordered),
 				"verified_candidates": countVerifiedScoreShadowCandidates(ordered),
+				"search_failures":     stats.searchFailures - before.searchFailures,
+				"hydration_failures":  stats.hydrationFailures - before.hydrationFailures,
+				"truncated_queries":   stats.truncatedQueries - before.truncatedQueries,
 			},
 		})
 	}
+	e.logSearchPageCap("score-shadow candidate harvest", stats.cappedQueries, pageSize, maxPages, "")
 
-	// Interleave families and de-duplicate event IDs globally. Skipped global
-	// duplicates automatically refill from the affected family's ordered pool.
-	selected := make([]scoreShadowHarvestCandidate, 0)
-	positions := make([]int, len(familyPools))
-	selectedByFamily := make([]int, len(familyPools))
-	seenGroups := make(map[string]struct{})
-	assignedBySeed := make(map[string]int)
-	seedCap := policy.MaxChildrenPerSeed
-	if seedCap <= 0 {
-		seedCap = defaultScoreShadowChildren
-	}
-	for {
-		progress := false
-		for familyIndex, pool := range familyPools {
-			quota := harvest.Families[familyIndex].Quota
-			if selectedByFamily[familyIndex] >= quota {
-				continue
-			}
-			for positions[familyIndex] < len(pool) {
-				candidate := pool[positions[familyIndex]]
-				positions[familyIndex]++
-				group := scopedEventGroupKey(candidate.Event)
-				if _, duplicate := seenGroups[group]; duplicate {
-					continue
-				}
-				candidate, available := selectAvailableScoreShadowSeed(candidate, assignedBySeed, seedCap)
-				if !available {
-					continue
-				}
-				seenGroups[group] = struct{}{}
-				assignedBySeed[candidate.Seed.EventID]++
-				selected = append(selected, candidate)
-				selectedByFamily[familyIndex]++
-				progress = true
-				break
-			}
-		}
-		if !progress {
-			break
-		}
-	}
-	return selected, totalCalls, nil
+	selected := interleaveScoreShadowFamilies(familyPools, harvest.Families, scoreShadowChildCap(policy))
+	return selected, stats.calls, stats.err("score-shadow candidate harvest", len(selected))
 }
 
-func (e *Engine) hydrateScoreShadowEvent(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
-	if strings.TrimSpace(event.RawObject) != "" {
-		e.cacheEvent(event)
-		return event, 0, nil
+// assignScoreShadowProbes hydrates a family's probes and, per source object,
+// keeps the best seed assignment among those that still match the family
+// once hydrated. Only a cancelled run ends it early.
+func (e *Engine) assignScoreShadowProbes(
+	ctx context.Context,
+	probes []scoreShadowHarvestCandidate,
+	seeds []mcpclient.Event,
+	seedFeatures []scoreShadowEventFeatures,
+	family scenario.ScoreShadowCandidateFamily,
+	stats *discoveryStats,
+) (map[string]scoreShadowHarvestCandidate, error) {
+	eligible := make(map[string]scoreShadowHarvestCandidate)
+	for _, probe := range probes {
+		hydrated, calls, err := e.hydrateIfCompact(ctx, probe.Event)
+		stats.calls += calls
+		stats.hydration(err)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			e.debugLog("Candidate harvest could not hydrate event %s: %v", probe.Event.EventID, err)
+			continue
+		}
+		matchIndex := scoreShadowFamilyMatchIndex(hydrated, family)
+		if matchIndex < 0 {
+			continue
+		}
+		assignment, ok := bestScoreShadowSeed(hydrated, seeds, seedFeatures, family, matchIndex)
+		if !ok {
+			continue
+		}
+		assignment.queryIndex = probe.queryIndex
+		assignment.pageIndex = probe.pageIndex
+		assignment.searchRank = probe.searchRank
+		group := scopedEvidenceKey(hydrated)
+		if existing, exists := eligible[group]; !exists || scoreShadowHarvestLess(assignment, existing) {
+			eligible[group] = assignment
+		}
 	}
-	detailed, err := e.mcpClient.GetEvent(ctx, event.EventID)
-	if err != nil {
-		return event, 1, err
+	return eligible, nil
+}
+
+// interleaveScoreShadowFamilies admits each family's ordered candidates under
+// its quota. A source object is admitted once across all families, and a
+// candidate whose seeds are all at seedCap is skipped; a skipped candidate is
+// refilled from the same family's pool.
+func interleaveScoreShadowFamilies(
+	pools [][]scoreShadowHarvestCandidate,
+	families []scenario.ScoreShadowCandidateFamily,
+	seedCap int,
+) []scoreShadowHarvestCandidate {
+	quotas := make([]int, len(pools))
+	for index := range pools {
+		quotas[index] = families[index].Quota
 	}
-	if detailed == nil {
-		return event, 1, fmt.Errorf("event %s was not found during score-shadow hydration", event.EventID)
-	}
-	e.cacheEvent(*detailed)
-	return *detailed, 1, nil
+	positions := make([]int, len(pools))
+	seenGroups := make(map[string]struct{})
+	assignedBySeed := make(map[string]int)
+	return interleaveFamilies(quotas, func(family int) (scoreShadowHarvestCandidate, bool) {
+		pool := pools[family]
+		for positions[family] < len(pool) {
+			candidate := pool[positions[family]]
+			positions[family]++
+			group := scopedEvidenceKey(candidate.Event)
+			if _, duplicate := seenGroups[group]; duplicate {
+				continue
+			}
+			candidate, available := selectAvailableScoreShadowSeed(candidate, assignedBySeed, seedCap)
+			if !available {
+				continue
+			}
+			seenGroups[group] = struct{}{}
+			assignedBySeed[candidate.Seed.EventID]++
+			return candidate, true
+		}
+		return scoreShadowHarvestCandidate{}, false
+	})
 }
 
 func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclient.Event) ([]mcpclient.Event, int) {
 	hydrated := make([]mcpclient.Event, 0, len(events))
 	calls := 0
 	for _, event := range events {
-		detailed, eventCalls, err := e.hydrateScoreShadowEvent(ctx, event)
+		detailed, eventCalls, err := e.hydrateIfCompact(ctx, event)
 		calls += eventCalls
 		if err != nil {
 			e.thinkingLog.AddStructured(ThinkingEntry{
@@ -257,50 +245,6 @@ func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclien
 		hydrated = append(hydrated, detailed)
 	}
 	return hydrated, calls
-}
-
-func (e *Engine) searchScoreShadowCandidatePages(
-	ctx context.Context,
-	query string,
-	childMaxScore, pageSize, maxPages int,
-) (scoreShadowSearchPage, error) {
-	result := scoreShadowSearchPage{hits: make([]scoreShadowSearchHit, 0, pageSize)}
-	seen := make(map[string]struct{})
-	for pageIndex := 0; pageIndex < maxPages; pageIndex++ {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		maxScore := childMaxScore
-		params := mcpclient.SearchParams{
-			Query:          strings.TrimSpace(query),
-			MaxScore:       &maxScore,
-			IncludeUntimed: true,
-			Limit:          pageSize,
-			Offset:         pageIndex * pageSize,
-		}
-		events, err := e.mcpClient.SearchEvents(ctx, params)
-		result.calls++
-		if err != nil {
-			return result, err
-		}
-		for withinPage, event := range events {
-			if event.EventID == "" {
-				continue
-			}
-			if _, duplicate := seen[event.EventID]; duplicate {
-				continue
-			}
-			seen[event.EventID] = struct{}{}
-			result.hits = append(result.hits, scoreShadowSearchHit{
-				event: event, pageIndex: pageIndex, searchRank: pageIndex*pageSize + withinPage,
-			})
-			e.cacheEvent(event)
-		}
-		if len(events) < pageSize {
-			break
-		}
-	}
-	return result, nil
 }
 
 func selectScoreShadowFamilyCandidates(

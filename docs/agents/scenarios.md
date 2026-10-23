@@ -192,6 +192,10 @@ before general model assessment. It:
 4. hydrates and interleaves candidates under independent family quotas; and
 5. admits a child mutation only through a verified structured relationship.
 
+If a harvest search or event-detail read fails, the surviving candidates and
+every seed are still analyzed, while the run remains partial unless a retry of
+the seed query completes the missing harvest work.
+
 The built-in
 [`score-shadow-correlation.yaml`](../../scenarios/built-in/score-shadow-correlation.yaml)
 is the complete working example. A candidate-family or search-term match does

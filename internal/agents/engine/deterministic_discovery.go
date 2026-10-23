@@ -12,9 +12,7 @@ import (
 )
 
 const (
-	defaultDeterministicDiscoveryPageSize = 100
-	defaultDeterministicDiscoveryMaxPages = 5
-	deterministicDiscoveryPriorityBase    = -20000
+	deterministicDiscoveryPriorityBase = -20000
 )
 
 // deterministicDiscoveryCandidate is an engine-owned discovery result. The
@@ -32,12 +30,6 @@ type deterministicDiscoverySearchKey struct {
 	objectType string
 }
 
-type deterministicDiscoverySearchResult struct {
-	events []mcpclient.Event
-	calls  int
-	err    error
-}
-
 // executeDeterministicDiscovery performs the trusted, bounded discovery phase
 // before any event is sent to the LLM. It deliberately uses search_events'
 // literal query contract and includes untimed evidence.
@@ -47,14 +39,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 		return fmt.Errorf("deterministic discovery todo has no scenario policy")
 	}
 
-	pageSize := policy.PageSize
-	if pageSize <= 0 {
-		pageSize = defaultDeterministicDiscoveryPageSize
-	}
-	maxPages := policy.MaxPagesPerQuery
-	if maxPages <= 0 {
-		maxPages = defaultDeterministicDiscoveryMaxPages
-	}
+	pageSize, maxPages := discoveryPaging(policy.PageSize, policy.MaxPagesPerQuery)
 
 	e.thinkingLog.AddWithContext(
 		PhaseQuerying,
@@ -67,101 +52,53 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 	// Identical configured queries share one bounded page walk. The cache key
 	// retains the exact literal and object-type filter sent to the MCP server;
 	// it never normalizes different forensic strings into one query.
-	searchCache := make(map[deterministicDiscoverySearchKey]deterministicDiscoverySearchResult)
+	searchCache := make(map[deterministicDiscoverySearchKey]searchWalk)
 	hydrated := make(map[string]mcpclient.Event)
 	familyQueryPools := make([][][]deterministicDiscoveryCandidate, len(policy.Families))
-	totalCalls := 0
-	totalSearchHits := 0
-	totalClassified := 0
-	searchFailures := 0
-	successfulSearches := 0
-	hydrationFailures := 0
-	var lastSearchError error
-	var lastHydrationError error
+	var stats discoveryStats
+	classified := 0
 
 	for familyIndex, family := range policy.Families {
-		familyQueryPools[familyIndex] = make([][]deterministicDiscoveryCandidate, len(family.Queries))
+		pools := make([][]deterministicDiscoveryCandidate, len(family.Queries))
 		for queryIndex, query := range family.Queries {
 			key := deterministicDiscoverySearchKey{
 				text:       strings.TrimSpace(query.Text),
 				objectType: strings.TrimSpace(query.ObjectType),
 			}
-			result, cached := searchCache[key]
+			walk, cached := searchCache[key]
 			if !cached {
-				result, result.err = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
-				searchCache[key] = result
-				totalCalls += result.calls
+				walk = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
+				searchCache[key] = walk
+				stats.calls += walk.calls
 			}
-			if result.err != nil {
+			stats.searched(key.text, len(walk.hits), walk.truncated, walk.err)
+			if walk.err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					e.incrementMCPCalls(totalCalls)
+					e.incrementMCPCalls(stats.calls)
 					return ctxErr
 				}
-				searchFailures++
-				lastSearchError = result.err
-				e.debugLog("Deterministic discovery family %q query %q failed: %v", family.ID, query.Text, result.err)
+				e.debugLog("Deterministic discovery family %q query %q failed: %v", family.ID, query.Text, walk.err)
 				continue
 			}
-			successfulSearches++
-			totalSearchHits += len(result.events)
-
-			seenInQuery := make(map[string]struct{}, len(result.events))
-			for _, event := range result.events {
-				eventID := strings.TrimSpace(event.EventID)
-				if eventID == "" {
-					continue
-				}
-				eventKey := strings.ToLower(eventID)
-				if _, duplicate := seenInQuery[eventKey]; duplicate {
-					continue
-				}
-				seenInQuery[eventKey] = struct{}{}
-
-				detailed, exists := hydrated[eventKey]
-				if !exists {
-					var hydrateCalls int
-					var err error
-					detailed, hydrateCalls, err = e.hydrateDeterministicDiscoveryEvent(ctx, event)
-					totalCalls += hydrateCalls
-					if err != nil {
-						if ctxErr := ctx.Err(); ctxErr != nil {
-							e.incrementMCPCalls(totalCalls)
-							return ctxErr
-						}
-						hydrationFailures++
-						lastHydrationError = err
-						e.debugLog("Deterministic discovery could not hydrate event %s: %v", eventID, err)
-						continue
-					}
-					hydrated[eventKey] = detailed
-				}
-				if !matchesDeterministicDiscoveryFamily(detailed, family) {
-					continue
-				}
-				totalClassified++
-				familyQueryPools[familyIndex][queryIndex] = append(
-					familyQueryPools[familyIndex][queryIndex],
-					deterministicDiscoveryCandidate{event: detailed, family: family, query: query},
-				)
+			candidates, err := e.classifyDeterministicDiscoveryHits(ctx, walk.hits, family, query, hydrated, &stats)
+			if err != nil {
+				e.incrementMCPCalls(stats.calls)
+				return err
 			}
-			for queryPoolIndex := range familyQueryPools[familyIndex] {
-				sort.SliceStable(familyQueryPools[familyIndex][queryPoolIndex], func(left, right int) bool {
-					leftEvent := familyQueryPools[familyIndex][queryPoolIndex][left].event
-					rightEvent := familyQueryPools[familyIndex][queryPoolIndex][right].event
-					return deterministicDiscoveryEventLess(leftEvent, rightEvent)
-				})
-			}
+			classified += len(candidates)
+			pools[queryIndex] = candidates
 		}
-	}
-	e.incrementMCPCalls(totalCalls)
-	if successfulSearches == 0 && searchFailures > 0 {
-		return fmt.Errorf("all deterministic discovery searches failed; last error: %w", lastSearchError)
-	}
-	if totalSearchHits > 0 && len(hydrated) == 0 {
-		if lastHydrationError != nil {
-			return fmt.Errorf("deterministic discovery could not hydrate any of %d search hits: %w", totalSearchHits, lastHydrationError)
+		for _, pool := range pools {
+			sort.SliceStable(pool, func(left, right int) bool {
+				return deterministicDiscoveryEventLess(pool[left].event, pool[right].event)
+			})
 		}
-		return fmt.Errorf("deterministic discovery returned %d search hits without usable event IDs", totalSearchHits)
+		familyQueryPools[familyIndex] = pools
+	}
+	e.incrementMCPCalls(stats.calls)
+	e.logSearchPageCap("deterministic discovery", stats.cappedQueries, pageSize, maxPages, todo.ID)
+	if err := stats.noSurvivorsErr("deterministic discovery"); err != nil {
+		return err
 	}
 
 	// Select one candidate per family per round, and one query per family per
@@ -192,23 +129,54 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 		ResultCount: &queued,
 		Metadata: map[string]any{
 			"families":              len(policy.Families),
-			"search_hits":           totalSearchHits,
-			"classified_candidates": totalClassified,
+			"search_hits":           stats.hits,
+			"classified_candidates": classified,
 			"selected_candidates":   len(selected),
-			"mcp_calls":             totalCalls,
-			"search_failures":       searchFailures,
-			"hydration_failures":    hydrationFailures,
+			"mcp_calls":             stats.calls,
+			"search_failures":       stats.searchFailures,
+			"hydration_failures":    stats.hydrationFailures,
+			"truncated_queries":     stats.truncatedQueries,
 		},
 	})
-	if searchFailures > 0 || hydrationFailures > 0 {
-		return fmt.Errorf(
-			"deterministic discovery incomplete: %d search failure(s), %d hydration failure(s); %d surviving candidate(s) were queued",
-			searchFailures,
-			hydrationFailures,
-			queued,
-		)
+	return stats.err("deterministic discovery", queued)
+}
+
+// classifyDeterministicDiscoveryHits hydrates one query's hits, reusing the
+// details an earlier query already loaded, and returns those that match
+// family. Only a cancelled run ends it early.
+func (e *Engine) classifyDeterministicDiscoveryHits(
+	ctx context.Context,
+	hits []searchHit,
+	family scenario.DeterministicDiscoveryFamily,
+	query scenario.DeterministicDiscoveryQuery,
+	hydrated map[string]mcpclient.Event,
+	stats *discoveryStats,
+) ([]deterministicDiscoveryCandidate, error) {
+	var candidates []deterministicDiscoveryCandidate
+	for _, hit := range hits {
+		eventID := strings.TrimSpace(hit.event.EventID)
+		eventKey := strings.ToLower(eventID)
+		detailed, exists := hydrated[eventKey]
+		if !exists {
+			var calls int
+			var err error
+			detailed, calls, err = e.hydrateIfCompact(ctx, hit.event)
+			stats.calls += calls
+			stats.hydration(err)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
+				e.debugLog("Deterministic discovery could not hydrate event %s: %v", eventID, err)
+				continue
+			}
+			hydrated[eventKey] = detailed
+		}
+		if matchesDeterministicDiscoveryFamily(detailed, family) {
+			candidates = append(candidates, deterministicDiscoveryCandidate{event: detailed, family: family, query: query})
+		}
 	}
-	return nil
+	return candidates, nil
 }
 
 func (e *Engine) deterministicDiscoveryPolicy() *scenario.DeterministicDiscoveryConfig {
@@ -218,106 +186,24 @@ func (e *Engine) deterministicDiscoveryPolicy() *scenario.DeterministicDiscovery
 	return e.scenario.DeterministicDiscovery
 }
 
+// searchDeterministicDiscoveryPages walks one configured literal query in
+// discovery order. Discovery admits candidates from the walk itself, so it
+// needs pinned, versioned pages.
 func (e *Engine) searchDeterministicDiscoveryPages(
 	ctx context.Context,
 	query scenario.DeterministicDiscoveryQuery,
 	pageSize, maxPages int,
-) (deterministicDiscoverySearchResult, error) {
-	result := deterministicDiscoverySearchResult{events: make([]mcpclient.Event, 0, pageSize)}
-	seen := make(map[string]struct{})
-	client, ok := e.mcpClient.(versionedSearchClient)
-	if !ok {
-		return result, fmt.Errorf("deterministic discovery requires versioned search pagination")
+) searchWalk {
+	if _, ok := e.mcpClient.(versionedSearchClient); !ok {
+		return searchWalk{err: fmt.Errorf("deterministic discovery requires versioned search pagination")}
 	}
-	pinnedVersion := uint64(0)
-	pinnedExclusionVersion := ""
-	offset := 0
-	for pageIndex := 0; pageIndex < maxPages; pageIndex++ {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		params := mcpclient.SearchParams{
-			Query:            strings.TrimSpace(query.Text),
-			IncludeUntimed:   true,
-			ObjectType:       strings.TrimSpace(query.ObjectType),
-			SortBy:           "discovery",
-			SortDescending:   true,
-			Limit:            pageSize,
-			Offset:           offset,
-			DataVersion:      pinnedVersion,
-			ExclusionVersion: pinnedExclusionVersion,
-		}
-		var events []mcpclient.Event
-		hasMore := false
-		nextOffset := 0
-		page, err := client.SearchEventsPage(ctx, params)
-		result.calls++
-		if err != nil {
-			return result, err
-		}
-		if page == nil || page.DataVersion == 0 || strings.TrimSpace(page.ExclusionVersion) == "" {
-			return result, fmt.Errorf("search_events did not return complete evidence and exclusion versions for stable pagination")
-		}
-		if pinnedVersion == 0 {
-			pinnedVersion = page.DataVersion
-		} else if page.DataVersion != pinnedVersion {
-			return result, fmt.Errorf("case data changed during deterministic discovery pagination")
-		}
-		if pinnedExclusionVersion == "" {
-			pinnedExclusionVersion = page.ExclusionVersion
-		} else if page.ExclusionVersion != pinnedExclusionVersion {
-			return result, fmt.Errorf("exclusion filters changed during deterministic discovery pagination")
-		}
-		events = page.Events
-		hasMore = page.HasMore
-		nextOffset = page.NextOffset
-		for _, event := range events {
-			eventID := strings.TrimSpace(event.EventID)
-			if eventID == "" {
-				continue
-			}
-			eventKey := strings.ToLower(eventID)
-			if _, duplicate := seen[eventKey]; duplicate {
-				continue
-			}
-			seen[eventKey] = struct{}{}
-			result.events = append(result.events, event)
-			e.cacheEvent(event)
-		}
-		if !hasMore {
-			break
-		}
-		if nextOffset <= offset {
-			return result, fmt.Errorf("search_events returned a non-advancing pagination offset")
-		}
-		offset = nextOffset
-	}
-	return result, nil
-}
-
-func (e *Engine) hydrateDeterministicDiscoveryEvent(
-	ctx context.Context,
-	event mcpclient.Event,
-) (mcpclient.Event, int, error) {
-	// Search list responses may already contain the raw fields used by the
-	// classifier. Avoid an unnecessary detail call in that case, while still
-	// hydrating compact responses before admitting them.
-	if strings.TrimSpace(event.RawObject) != "" ||
-		strings.TrimSpace(event.RawReasons) != "" ||
-		strings.TrimSpace(event.RawReferences) != "" ||
-		strings.TrimSpace(event.RawRecord) != "" {
-		e.cacheEvent(event)
-		return event, 0, nil
-	}
-	detailed, err := e.mcpClient.GetEvent(ctx, event.EventID)
-	if err != nil {
-		return event, 1, err
-	}
-	if detailed == nil {
-		return event, 1, fmt.Errorf("event was not found")
-	}
-	e.cacheEvent(*detailed)
-	return *detailed, 1, nil
+	return e.walkSearchPages(ctx, mcpclient.SearchParams{
+		Query:          strings.TrimSpace(query.Text),
+		IncludeUntimed: true,
+		ObjectType:     strings.TrimSpace(query.ObjectType),
+		SortBy:         "discovery",
+		SortDescending: true,
+	}, pageSize, maxPages)
 }
 
 func (e *Engine) incrementMCPCalls(count int) {
@@ -333,46 +219,32 @@ func interleaveDeterministicDiscoveryCandidates(
 	families []scenario.DeterministicDiscoveryFamily,
 	pools [][][]deterministicDiscoveryCandidate,
 ) []deterministicDiscoveryCandidate {
-	selected := make([]deterministicDiscoveryCandidate, 0)
-	selectedByFamily := make([]int, len(families))
+	quotas := make([]int, len(families))
 	positions := make([][]int, len(families))
 	nextQuery := make([]int, len(families))
 	representedHosts := make([]map[string]struct{}, len(families))
-	for familyIndex := range families {
+	for familyIndex, family := range families {
 		representedHosts[familyIndex] = make(map[string]struct{})
 		if familyIndex < len(pools) {
+			quotas[familyIndex] = family.Quota
 			positions[familyIndex] = make([]int, len(pools[familyIndex]))
 		}
 	}
 	seenEvents := make(map[string]struct{})
-
-	for {
-		progress := false
-		for familyIndex, family := range families {
-			if selectedByFamily[familyIndex] >= family.Quota || familyIndex >= len(pools) {
-				continue
-			}
-			candidate, ok := nextDeterministicDiscoveryCandidate(
-				pools[familyIndex],
-				positions[familyIndex],
-				&nextQuery[familyIndex],
-				seenEvents,
-				representedHosts[familyIndex],
-			)
-			if !ok {
-				continue
-			}
-			seenEvents[deterministicDiscoveryEvidenceKey(candidate.event)] = struct{}{}
+	return interleaveFamilies(quotas, func(familyIndex int) (deterministicDiscoveryCandidate, bool) {
+		candidate, ok := nextDeterministicDiscoveryCandidate(
+			pools[familyIndex],
+			positions[familyIndex],
+			&nextQuery[familyIndex],
+			seenEvents,
+			representedHosts[familyIndex],
+		)
+		if ok {
+			seenEvents[scopedEvidenceKey(candidate.event)] = struct{}{}
 			representedHosts[familyIndex][deterministicDiscoveryHostKey(candidate.event)] = struct{}{}
-			selected = append(selected, candidate)
-			selectedByFamily[familyIndex]++
-			progress = true
 		}
-		if !progress {
-			break
-		}
-	}
-	return selected
+		return candidate, ok
+	})
 }
 
 func nextDeterministicDiscoveryCandidate(
@@ -419,7 +291,7 @@ func nextDeterministicDiscoveryCandidatePass(
 		candidateIndex := -1
 		for index := positions[queryIndex]; index < len(pools[queryIndex]); index++ {
 			candidate := pools[queryIndex][index]
-			if _, duplicate := seenEvents[deterministicDiscoveryEvidenceKey(candidate.event)]; duplicate {
+			if _, duplicate := seenEvents[scopedEvidenceKey(candidate.event)]; duplicate {
 				continue
 			}
 			_, represented := representedHosts[deterministicDiscoveryHostKey(candidate.event)]
@@ -443,7 +315,7 @@ func nextDeterministicDiscoveryCandidatePass(
 		if eventID == "" {
 			continue
 		}
-		if _, duplicate := seenEvents[deterministicDiscoveryEvidenceKey(candidate.event)]; duplicate {
+		if _, duplicate := seenEvents[scopedEvidenceKey(candidate.event)]; duplicate {
 			continue
 		}
 		return candidate, true
@@ -508,41 +380,4 @@ func deterministicDiscoveryHostKey(event mcpclient.Event) string {
 		return hostname
 	}
 	return "(unknown host)"
-}
-
-// Equivalent timestamp rows for one artifact within one source scan should
-// not consume a family's quota. When a legacy record has no scan ID, retain
-// its source file as the source scope instead, so separate imports from the
-// same host cannot silently collapse into one occurrence.
-func deterministicDiscoveryEvidenceKey(event mcpclient.Event) string {
-	sourceScope := strings.TrimSpace(event.ScanID)
-	if sourceScope != "" {
-		sourceScope = "scan:" + sourceScope
-	} else if sourceFile := event.SourceFile; sourceFile != "" {
-		sourceScope = "source:" + sourceFile
-	} else {
-		sourceScope = "legacy-case"
-	}
-	return deterministicDiscoveryKeyPart(strings.ToLower(strings.TrimSpace(event.Hostname))) +
-		deterministicDiscoveryKeyPart(sourceScope) +
-		deterministicDiscoveryKeyPart(deterministicDiscoveryArtifactKey(event))
-}
-
-// Discovery de-duplication is deliberately case-sensitive for artifact and
-// scan identities. Windows duplicates normally retain the exact generated
-// ObjectID, while lower-casing here would silently merge distinct Linux/macOS
-// paths and mixed-case THOR scan IDs. Length prefixes avoid delimiter-driven
-// collisions without changing the evidence values.
-func deterministicDiscoveryArtifactKey(event mcpclient.Event) string {
-	if event.ObjectID != "" {
-		return "object:" + deterministicDiscoveryKeyPart(event.ObjectID)
-	}
-	return "fallback:" +
-		deterministicDiscoveryKeyPart(event.ObjectType) +
-		deterministicDiscoveryKeyPart(event.Title) +
-		deterministicDiscoveryKeyPart(event.Entity)
-}
-
-func deterministicDiscoveryKeyPart(value string) string {
-	return fmt.Sprintf("%d:%s", len(value), value)
 }
