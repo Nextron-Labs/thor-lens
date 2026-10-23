@@ -1,0 +1,1199 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  CaseMeta,
+  EventDetail,
+  EventSummary,
+  EventsResponse,
+  ExclusionFilter,
+  TimeBucket,
+} from '../api/types';
+import {
+  calculateAutoBucketSize,
+  calculateBucketSizeAvailability,
+  estimateBucketCount,
+  useAppState,
+  type AppStateOptions,
+  type BucketSizeAvailability,
+  type Filters,
+} from './useAppState';
+
+describe('bucket size helpers', () => {
+  it.each([
+    ['minute', '2026-05-01T00:00:00Z', '2026-05-01T01:00:30Z', 61],
+    ['hour', '2026-05-01T00:00:00Z', '2026-05-02T00:00:00Z', 24],
+    ['day', '2026-05-01T00:00:00Z', '2026-05-03T12:00:00Z', 3],
+    ['week', '2026-05-01T00:00:00Z', '2026-05-15T00:00:00Z', 2],
+    // Months and years count the calendar units the range touches.
+    ['month', '2026-01-31T00:00:00Z', '2026-02-01T00:00:00Z', 2],
+    ['month', '2025-11-15T00:00:00Z', '2026-02-15T00:00:00Z', 4],
+    ['year', '2025-12-31T00:00:00Z', '2026-01-01T00:00:00Z', 2],
+  ] as const)('estimates %s buckets for %s .. %s', (size, from, to, expected) => {
+    expect(estimateBucketCount(from, to, size)).toBe(expected);
+  });
+
+  it('counts one bucket for an empty, reversed or unreadable range', () => {
+    expect(estimateBucketCount('2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z', 'minute')).toBe(1);
+    expect(estimateBucketCount('2026-05-02T00:00:00Z', '2026-05-01T00:00:00Z', 'hour')).toBe(1);
+    expect(estimateBucketCount('not a date', '2026-05-01T00:00:00Z', 'day')).toBe(1);
+  });
+
+  it('offers the sizes that fit the bucket limit', () => {
+    expect(calculateBucketSizeAvailability('2026-05-01T00:00:00Z', '2026-05-02T00:00:00Z', 400)).toEqual({
+      minute: false,
+      hour: true,
+      day: true,
+      week: true,
+      month: true,
+      year: true,
+    });
+    expect(calculateBucketSizeAvailability('2026-05-01T00:00:00Z', '2026-05-02T00:00:00Z', 1440)).toMatchObject({
+      minute: true,
+    });
+  });
+
+  it('offers every size while the range is open', () => {
+    const all = { minute: true, hour: true, day: true, week: true, month: true, year: true };
+    expect(calculateBucketSizeAvailability(undefined, '2026-05-02T00:00:00Z', 1)).toEqual(all);
+    expect(calculateBucketSizeAvailability('2026-05-01T00:00:00Z', undefined, 1)).toEqual(all);
+  });
+
+  it('picks the finest available size, and years when nothing fits', () => {
+    const none: BucketSizeAvailability = {
+      minute: false,
+      hour: false,
+      day: false,
+      week: false,
+      month: false,
+      year: false,
+    };
+    expect(calculateAutoBucketSize({ ...none, day: true, month: true })).toBe('day');
+    expect(calculateAutoBucketSize({ ...none, week: true })).toBe('week');
+    expect(calculateAutoBucketSize(none)).toBe('year');
+  });
+});
+
+// The hook tests below drive the real API client against a fake `fetch`, so
+// they pin the HTTP requests the Timeline sends: path, query parameters and
+// order.
+
+type Params = Record<string, string | string[]>;
+
+interface SentRequest {
+  method: string;
+  path: string;
+  params: Params;
+  body?: unknown;
+}
+
+interface PendingRequest extends SentRequest {
+  signal: AbortSignal | null;
+  answered: boolean;
+  respond(body: unknown, status?: number): void;
+  reject(reason: unknown): void;
+}
+
+// A route's answer with a status other than 200.
+class Reply {
+  constructor(readonly status: number, readonly body: unknown) {}
+}
+
+type Route = (request: SentRequest) => unknown;
+
+function createServer() {
+  const requests: PendingRequest[] = [];
+  const routes = new Map<string, Route>();
+  const held = new Set<string>();
+  let taken = 0;
+
+  // `GET /api/event/*` matches every path below /api/event/.
+  const matches = (pattern: string, key: string) => (
+    pattern.endsWith('*') ? key.startsWith(pattern.slice(0, -1)) : pattern === key
+  );
+  const keyOf = (request: SentRequest) => `${request.method} ${request.path}`;
+  const isHeld = (key: string) => [...held].some((pattern) => matches(pattern, key));
+
+  const answer = (request: PendingRequest) => {
+    const key = keyOf(request);
+    const route = [...routes].find(([pattern]) => matches(pattern, key))?.[1];
+    try {
+      const body = route ? route(request) : {};
+      if (body instanceof Reply) {
+        request.respond(body.body, body.status);
+      } else {
+        request.respond(body);
+      }
+    } catch (error) {
+      request.reject(error);
+    }
+  };
+
+  const server = {
+    // Real fetch rejects an aborted request. Turn this off to deliver an
+    // answer that was already on its way when the hook aborted the request.
+    rejectAborted: true,
+    route(pattern: string, handler: Route) {
+      routes.set(pattern, handler);
+    },
+    // Keep matching requests unanswered until the test answers them.
+    hold(pattern: string) {
+      held.add(pattern);
+    },
+    // The requests sent since the previous call.
+    take(): SentRequest[] {
+      const next = requests.slice(taken);
+      taken = requests.length;
+      return next.map(({ method, path, params, body }) => (
+        body === undefined ? { method, path, params } : { method, path, params, body }
+      ));
+    },
+    pending(pattern: string): PendingRequest[] {
+      return requests.filter((request) => !request.answered && matches(pattern, keyOf(request)));
+    },
+    fetch: vi.fn((input: RequestInfo | URL, init: RequestInit = {}) => new Promise<Response>((resolve, reject) => {
+      const url = new URL(String(input), 'http://localhost');
+      const params: Params = {};
+      for (const name of new Set(url.searchParams.keys())) {
+        const values = url.searchParams.getAll(name);
+        params[name] = values.length === 1 ? values[0] : values;
+      }
+      const request: PendingRequest = {
+        method: (init.method ?? 'GET').toUpperCase(),
+        path: url.pathname,
+        params,
+        body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+        signal: init.signal ?? null,
+        answered: false,
+        respond(body, status = 200) {
+          if (request.answered) return;
+          request.answered = true;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            statusText: status === 200 ? 'OK' : 'Internal Server Error',
+            json: async () => body,
+          } as Response);
+        },
+        reject(reason) {
+          if (request.answered) return;
+          request.answered = true;
+          reject(reason);
+        },
+      };
+      request.signal?.addEventListener('abort', () => {
+        if (server.rejectAborted) {
+          request.reject(new DOMException('The operation was aborted.', 'AbortError'));
+        }
+      });
+      requests.push(request);
+      if (!isHeld(keyOf(request))) {
+        queueMicrotask(() => answer(request));
+      }
+    })),
+  };
+  return server;
+}
+
+const NOW = new Date('2026-06-10T12:00:00Z');
+// The same window as the hook's built-in default, so the configuration answer
+// changes nothing.
+const CONFIG = { timeline_min_date: '2000-01-01T00:00:00Z', timeline_future_days: 7 };
+const MIN_DATE = CONFIG.timeline_min_date;
+// NOW plus the configured seven future days, without a zone designator.
+const MAX_DATE = '2026-06-17T12:00:00';
+const META: CaseMeta = {
+  case_name: 'case-a',
+  source_file: 'case-a.jsonl',
+  import_time: '2026-06-01T00:00:00Z',
+  tool_version: 'test',
+  input_lines: 10,
+  parse_errors: 0,
+  timeline_rows: 10,
+  min_ts: '2026-05-01T00:00:00Z',
+  max_ts: '2026-05-31T00:00:00Z',
+  object_type_counts: {},
+};
+
+// The default queries: 2000-01-01 .. MAX_DATE fits 400 buckets by month.
+const HISTOGRAM_SCOPE = { bucket: 'month', to: MAX_DATE, min_date: MIN_DATE };
+const LIST_SCOPE = { min_date: MIN_DATE, max_date: MAX_DATE, include_untimed: 'true' };
+const SORT = { sort_by: 'timestamp', sort_direction: 'desc', limit: '100' };
+
+const get = (path: string, params: Params = {}): SentRequest => ({ method: 'GET', path, params });
+const histogram = (params: Params) => get('/api/buckets-by-type', params);
+const scores = (params: Params) => get('/api/buckets-by-score', params);
+const list = (params: Params) => get('/api/events', params);
+const counts = (params: Params) => get('/api/filtered-counts', params);
+const detail = (eventId: string) => get(`/api/event/${eventId}`);
+const BOOTSTRAP = [
+  get('/api/meta'),
+  get('/api/config'),
+  get('/api/tags'),
+  get('/api/exclusion-filters'),
+  get('/api/hostname-counts'),
+];
+
+function event(id: string, overrides: Partial<EventSummary> = {}): EventSummary {
+  return {
+    event_id: id,
+    ts: '2026-05-10T10:00:00Z',
+    ts_precision: 'second',
+    object_type: 'file',
+    time_kind: 'MODIFIED',
+    title: id,
+    entity: `C:\\${id}.exe`,
+    score: 50,
+    ...overrides,
+  };
+}
+
+function eventDetail(id: string): EventDetail {
+  return { ...event(id), object_id: `object-${id}`, raw_object: '{}', raw_reasons: '[]', raw_references: '[]' };
+}
+
+function page(events: EventSummary[], extra: Partial<EventsResponse> = {}): EventsResponse {
+  return { events, total: events.length, hidden_by_time_range: 0, has_more: false, offset: 0, ...extra };
+}
+
+function bucket(name: string, total: number): TimeBucket {
+  return { bucket: name, total, type_counts: { file: total }, max_score: 50 };
+}
+
+const ids = (events: EventSummary[]) => events.map((item) => item.event_id);
+
+let server: ReturnType<typeof createServer>;
+
+// Lets every answered request reach the hook and React render the result.
+// Each round also runs the effects of the previous one.
+async function settle() {
+  for (let round = 0; round < 5; round += 1) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  }
+}
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  await settle();
+}
+
+// Runs a hook action and lets every request it causes finish, except the held
+// ones. It does not wait for the action's own promise, which a held request
+// keeps pending.
+async function run(action: () => unknown) {
+  act(() => {
+    action();
+  });
+  await settle();
+}
+
+async function answer(request: PendingRequest, body: unknown) {
+  act(() => request.respond(body));
+  await settle();
+}
+
+async function mount(options: Partial<AppStateOptions> = {}) {
+  const hook = renderHook((props: AppStateOptions) => useAppState(props), {
+    initialProps: { caseName: 'case-a', timelineActive: true, ...options },
+  });
+  await settle();
+  return hook;
+}
+
+describe('useAppState requests', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      now: NOW,
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    server = createServer();
+    server.route('GET /api/meta', () => META);
+    server.route('GET /api/config', () => CONFIG);
+    server.route('GET /api/tags', () => ({}));
+    server.route('GET /api/exclusion-filters', () => []);
+    server.route('GET /api/hostname-counts', () => ({}));
+    server.route('GET /api/buckets-by-type', () => []);
+    server.route('GET /api/buckets-by-score', () => []);
+    server.route('GET /api/events', () => page([]));
+    server.route('GET /api/filtered-counts', () => ({ object_types: {}, time_kinds: {} }));
+    server.route('GET /api/event/*', (request) => eventDetail(request.path.split('/').pop() ?? ''));
+    vi.stubGlobal('fetch', server.fetch);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  describe('opening a case', () => {
+    it('loads the case, then the histogram, the event list and the facet counts', async () => {
+      const { result } = await mount();
+
+      expect(server.take()).toEqual([
+        ...BOOTSTRAP,
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
+      ]);
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.loading).toBe(false);
+      expect(result.current.histogramRangeReady).toBe(true);
+      expect(result.current.bucketSize).toBe('month');
+    });
+
+    it.each([
+      ['an earlier start', { ...CONFIG, timeline_min_date: '2010-01-01T00:00:00Z' }, '2010-01-01T00:00:00Z', MAX_DATE],
+      ['no future days', { ...CONFIG, timeline_future_days: 0 }, MIN_DATE, '2026-06-10T12:00:00'],
+    ])('reloads the Timeline queries for a configured window with %s', async (_, config, minDate, maxDate) => {
+      server.route('GET /api/config', () => config);
+      await mount();
+
+      const window = { min_date: minDate, max_date: maxDate };
+      expect(server.take()).toEqual([
+        ...BOOTSTRAP,
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
+        histogram({ bucket: 'month', to: maxDate, min_date: minDate }),
+        list({ ...window, include_untimed: 'true', ...SORT }),
+        counts({ ...window, include_untimed: 'true' }),
+      ]);
+    });
+
+    it.each([
+      ['a THOR log', 'thor_log', 'observation'],
+      ['a standard log', undefined, 'timestamp'],
+    ])('waits for metadata before using a stored observation sort (%s)', async (_, sourceFormat, sortBy) => {
+      localStorage.setItem('thor-lens:event-sort:v2:case-a', JSON.stringify('observed-desc'));
+      server.hold('GET /api/meta');
+      const { result } = await mount();
+
+      expect(server.take()).toEqual([...BOOTSTRAP, histogram(HISTOGRAM_SCOPE), counts(LIST_SCOPE)]);
+      expect(result.current.loading).toBe(true);
+
+      await answer(server.pending('GET /api/meta')[0], { ...META, source_format: sourceFormat });
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, sort_by: sortBy })]);
+      expect(result.current.loading).toBe(false);
+    });
+  });
+
+  describe('filters', () => {
+    const ALL_FILTERS: Filters = {
+      from: '2026-05-01T00:00:00',
+      to: '2026-05-02T00:00:00',
+      search: 'mimikatz',
+      selectedTypes: ['file', 'process'],
+      objectTypeMode: 'exclude',
+      selectedTimeKinds: ['MODIFIED'],
+      timeKindMode: 'exclude',
+      selectedTimeBases: ['event'],
+      timeBasisMode: 'exclude',
+      selectedRecordKinds: ['finding'],
+      detectionBearing: true,
+      selectedTags: ['a,b', 'c'],
+      tagLogic: 'and',
+      bookmarkedBy: ['human'],
+      taggedBy: ['agent'],
+      commentedBy: ['human', 'agent'],
+      minScore: 60,
+      selectedHostnames: ['host-1', 'host-2'],
+      selectedScanStates: ['complete', 'partial'],
+    };
+    const ALL_PARAMS = {
+      from: '2026-05-01T00:00:00',
+      to: '2026-05-02T00:00:00',
+      object_types: 'file,process',
+      object_type_mode: 'exclude',
+      time_kinds: 'MODIFIED',
+      time_kind_mode: 'exclude',
+      time_bases: 'event',
+      time_basis_mode: 'exclude',
+      record_kinds: 'finding',
+      detection_bearing: 'true',
+      q: 'mimikatz',
+      tag: ['a,b', 'c'],
+      tag_logic: 'and',
+      bookmarked_by: 'human',
+      tagged_by: 'agent',
+      commented_by: 'human,agent',
+      min_score: '60',
+      hostnames: 'host-1,host-2',
+      scan_states: 'complete,partial',
+    };
+
+    it.each([
+      ['count', histogram],
+      ['score', scores],
+    ] as const)('sends every filter with the %s histogram, the event list, its pages and the facet counts', async (mode, histogramRequest) => {
+      server.route('GET /api/events', (request) => page([event(request.params.offset ? 'e2' : 'e1')], {
+        has_more: !request.params.offset,
+      }));
+      const { result } = await mount();
+      await run(() => result.current.setHistogramMode(mode));
+      server.take();
+
+      await run(() => result.current.resetFilters(ALL_FILTERS));
+
+      // The range is one day: hourly buckets. The second histogram request is
+      // the unfiltered baseline. Search, tags and pins include outliers, so
+      // the list drops the configured window.
+      expect(server.take()).toEqual([
+        histogramRequest({ bucket: 'hour', ...ALL_PARAMS, min_date: MIN_DATE }),
+        histogramRequest({ bucket: 'hour', from: ALL_PARAMS.from, to: ALL_PARAMS.to, min_date: MIN_DATE }),
+        list({ ...ALL_PARAMS, ...SORT }),
+        counts(ALL_PARAMS),
+      ]);
+
+      await run(() => result.current.loadMoreEvents());
+      expect(server.take()).toEqual([list({ ...ALL_PARAMS, ...SORT, offset: '1' })]);
+      expect(ids(result.current.events)).toEqual(['e1', 'e2']);
+    });
+
+    it.each(Object.keys(ALL_FILTERS) as (keyof Filters)[])('reloads every query when only %s changes', async (field) => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.resetFilters({ [field]: ALL_FILTERS[field] }));
+
+      const paths = new Set(server.take().map((request) => request.path));
+      expect(paths).toEqual(new Set(['/api/buckets-by-type', '/api/events', '/api/filtered-counts']));
+    });
+
+    it('keeps the configured window and untimed rows for filters without outliers', async () => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.resetFilters({
+        selectedTypes: ['file'],
+        selectedTimeKinds: ['CREATED'],
+        selectedTimeBases: ['event'],
+        selectedHostnames: ['host-1'],
+      }));
+
+      const filter = {
+        object_types: 'file',
+        object_type_mode: 'include',
+        time_kinds: 'CREATED',
+        time_kind_mode: 'include',
+        time_bases: 'event',
+        time_basis_mode: 'include',
+        hostnames: 'host-1',
+      };
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, ...filter }),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, ...filter, ...SORT }),
+        counts({ ...LIST_SCOPE, ...filter }),
+      ]);
+    });
+
+    it.each<[string, Partial<Filters>]>([
+      ['search', { search: 'x' }],
+      ['tags', { selectedTags: ['t1'] }],
+      ['bookmarks', { bookmarkedBy: ['human'] }],
+      ['tagged by', { taggedBy: ['agent'] }],
+      ['comments', { commentedBy: ['human'] }],
+      ['untimed rows', { selectedTimeKinds: ['UNTIMED'] }],
+      ['messages', { selectedRecordKinds: ['message'] }],
+      ['detections', { detectionBearing: true }],
+      ['rows without a timeline time', { selectedTimeBases: ['none'] }],
+    ])('includes outliers for %s', async (_, overrides) => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.resetFilters(overrides));
+
+      const sent = server.take();
+      for (const request of sent.filter((item) => item.path !== '/api/buckets-by-type')) {
+        expect(request.params).not.toHaveProperty('min_date');
+        expect(request.params).not.toHaveProperty('max_date');
+        expect(request.params).toHaveProperty('include_untimed', 'true');
+      }
+      expect(sent.map((item) => item.path)).toEqual([
+        '/api/buckets-by-type',
+        '/api/buckets-by-type',
+        '/api/events',
+        '/api/filtered-counts',
+      ]);
+    });
+
+    it.each<[string, Partial<Filters>]>([
+      ['excluded untimed rows', { selectedTimeKinds: ['UNTIMED'], timeKindMode: 'exclude' }],
+      ['excluded rows without a timeline time', { selectedTimeBases: ['none'], timeBasisMode: 'exclude' }],
+      ['assessments', { selectedRecordKinds: ['assessment'] }],
+    ])('keeps the configured window for %s', async (_, overrides) => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.resetFilters(overrides));
+
+      const listRequest = server.take().find((item) => item.path === '/api/events');
+      expect(listRequest?.params).toMatchObject(LIST_SCOPE);
+    });
+
+    it('applies typed search text after a pause, and Enter at once', async () => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.setFilters((current) => ({ ...current, search: 'cmd' })));
+      await advance(299);
+      expect(server.take()).toEqual([]);
+
+      await advance(1);
+      const searched = { include_untimed: 'true', q: 'cmd' };
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, q: 'cmd' }),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...searched, ...SORT }),
+        counts(searched),
+      ]);
+
+      await run(() => result.current.setFilters((current) => ({ ...current, search: 'cmd.exe' })));
+      await run(() => result.current.submitSearch());
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, q: 'cmd.exe' }),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...searched, q: 'cmd.exe', ...SORT }),
+        counts({ ...searched, q: 'cmd.exe' }),
+      ]);
+      await advance(300);
+      expect(server.take()).toEqual([]);
+
+      // With nothing pending, Enter reruns the event list only.
+      await run(() => result.current.submitSearch());
+      expect(server.take()).toEqual([list({ ...searched, q: 'cmd.exe', ...SORT })]);
+    });
+
+    it('applies a pivot search with the other filters at once', async () => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.applySearch('evil'));
+
+      const searched = { include_untimed: 'true', q: 'evil' };
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, q: 'evil' }),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...searched, ...SORT }),
+        counts(searched),
+      ]);
+    });
+
+    it('reloads the event list and the facet counts, not the histogram, for a brush selection', async () => {
+      const { result } = await mount();
+      server.take();
+
+      const brush = { from: '2026-05-03T00:00:00', to: '2026-05-04T00:00:00' };
+      await run(() => result.current.setBrushSelection(brush));
+      const window = { ...brush, min_date: MIN_DATE, max_date: MAX_DATE };
+      expect(server.take()).toEqual([list({ ...window, ...SORT }), counts(window)]);
+
+      // Moving one edge of the brush is enough.
+      await run(() => result.current.setBrushSelection({ ...brush, from: '2026-05-02T00:00:00' }));
+      const earlier = { ...window, from: '2026-05-02T00:00:00' };
+      expect(server.take()).toEqual([list({ ...earlier, ...SORT }), counts(earlier)]);
+      await run(() => result.current.setBrushSelection({ ...brush, from: '2026-05-02T00:00:00', to: '2026-05-05T00:00:00' }));
+      const wider = { ...earlier, to: '2026-05-05T00:00:00' };
+      expect(server.take()).toEqual([list({ ...wider, ...SORT }), counts(wider)]);
+
+      await run(() => result.current.setBrushSelection(null));
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT }), counts(LIST_SCOPE)]);
+    });
+
+    it('lets the brush selection override the filter range of the list and the counts', async () => {
+      const { result } = await mount();
+      server.take();
+
+      const brush = { from: '2026-05-03T00:00:00', to: '2026-05-04T00:00:00' };
+      act(() => {
+        result.current.setFilters((current) => ({ ...current, from: '2026-05-01T00:00:00', to: '2026-05-08T00:00:00' }));
+        result.current.setBrushSelection(brush);
+      });
+      // The loaded histogram is for another range until the new one answers.
+      expect(result.current.histogramRangeReady).toBe(false);
+      await settle();
+      expect(result.current.histogramRangeReady).toBe(true);
+
+      const window = { ...brush, min_date: MIN_DATE, max_date: MAX_DATE };
+      expect(server.take()).toEqual([
+        histogram({ bucket: 'hour', from: '2026-05-01T00:00:00', to: '2026-05-08T00:00:00', min_date: MIN_DATE }),
+        list({ ...window, ...SORT }),
+        counts(window),
+      ]);
+    });
+
+    it('widens every query to the case bounds when outliers are forced in', async () => {
+      const { result } = await mount();
+      server.take();
+
+      act(() => result.current.setForceIncludeOutliers(true));
+      expect(result.current.histogramRangeReady).toBe(false);
+      await settle();
+      expect(result.current.histogramRangeReady).toBe(true);
+
+      // 2026-05-01 .. 2026-05-31 fits 400 buckets by day.
+      expect(server.take()).toEqual([
+        histogram({ bucket: 'day', to: META.max_ts, min_date: META.min_ts }),
+        list({ include_untimed: 'true', ...SORT }),
+        counts({ include_untimed: 'true' }),
+      ]);
+      expect(result.current.caseRangeMinDate).toBe(META.min_ts);
+      expect(result.current.caseRangeMaxDate).toBe(META.max_ts);
+    });
+
+    it('reloads everything when the saved exclusions change', async () => {
+      let saved: ExclusionFilter[] = [];
+      server.route('GET /api/exclusion-filters', () => saved);
+      server.route('POST /api/exclusion-filters', () => {
+        saved = [{ id: 7, pattern: 'evil.exe', filter_type: 'entity', created_at: '2026-06-10T12:00:00Z' }];
+        return { id: 7, created: true };
+      });
+      server.route('DELETE /api/exclusion-filters/7', () => {
+        saved = [];
+        return {};
+      });
+      const { result } = await mount();
+      server.take();
+
+      let added: Promise<ExclusionFilter | undefined> | undefined;
+      await run(() => {
+        added = result.current.addExclusionFilter(' evil.exe ');
+      });
+      expect(await added).toEqual(saved[0]);
+      expect(server.take()).toEqual([
+        { method: 'POST', path: '/api/exclusion-filters', params: {}, body: { pattern: 'evil.exe', filter_type: 'entity' } },
+        get('/api/exclusion-filters'),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
+      ]);
+
+      await run(() => result.current.removeExclusionFilter(7));
+      expect(server.take()).toEqual([
+        { method: 'DELETE', path: '/api/exclusion-filters/7', params: {} },
+        get('/api/exclusion-filters'),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
+      ]);
+    });
+
+    it('sends nothing for a filter update that changes no query', async () => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.setFilters((current) => ({ ...current, selectedTags: [], taggedBy: [] })));
+      expect(server.take()).toEqual([]);
+    });
+  });
+
+  describe('sort and histogram controls', () => {
+    it('reloads only the event list when the sort changes', async () => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.setSortMode('score-asc'));
+      expect(server.take()).toEqual([
+        list({ ...LIST_SCOPE, ...SORT, sort_by: 'score', sort_direction: 'asc' }),
+      ]);
+
+      await run(() => result.current.setSortMode('time-asc'));
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, sort_direction: 'asc' })]);
+
+      // A standard-log case has no observation time: the time order stays.
+      await run(() => result.current.setSortMode('observed-desc'));
+      expect(result.current.sortMode).toBe('time-desc');
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT })]);
+    });
+
+    it('reloads only the histogram for another bucket size', async () => {
+      const { result } = await mount();
+      server.take();
+
+      act(() => result.current.setBucketSizeOverride('year'));
+      expect(result.current.histogramRangeReady).toBe(false);
+      await settle();
+      expect(server.take()).toEqual([histogram({ ...HISTOGRAM_SCOPE, bucket: 'year' })]);
+      expect(result.current.bucketSize).toBe('year');
+      expect(result.current.histogramRangeReady).toBe(true);
+
+      // Minutes do not fit the range: Auto applies at once and nothing reloads
+      // for the rejected choice.
+      await run(() => result.current.setBucketSizeOverride('minute'));
+      expect(result.current.bucketSizeOverride).toBe('auto');
+      expect(server.take()).toEqual([histogram(HISTOGRAM_SCOPE)]);
+
+      await run(() => result.current.setHistogramMaxBuckets(10_000));
+      expect(server.take()).toEqual([histogram({ ...HISTOGRAM_SCOPE, bucket: 'day' })]);
+    });
+
+    it('loads the score histogram only while it is shown', async () => {
+      const scoreBucket = { bucket: '2026-05', max_score: 80, sum_score: 160, count: 2 };
+      server.route('GET /api/buckets-by-score', () => [scoreBucket]);
+      const { result } = await mount();
+      server.take();
+
+      act(() => result.current.setHistogramMode('score'));
+      expect(result.current.histogramRangeReady).toBe(false);
+      await settle();
+      expect(server.take()).toEqual([scores(HISTOGRAM_SCOPE)]);
+      expect(result.current.scoreBuckets).toEqual([scoreBucket]);
+      expect(result.current.histogramRangeReady).toBe(true);
+
+      await run(() => result.current.resetFilters({ selectedTypes: ['file'] }));
+      const filter = { object_types: 'file', object_type_mode: 'include' };
+      expect(server.take()).toEqual([
+        scores({ ...HISTOGRAM_SCOPE, ...filter }),
+        scores(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, ...filter, ...SORT }),
+        counts({ ...LIST_SCOPE, ...filter }),
+      ]);
+
+      await run(() => result.current.setHistogramMode('count'));
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, ...filter }),
+        histogram(HISTOGRAM_SCOPE),
+      ]);
+    });
+
+    it('marks the histogram ready only for the range it loaded', async () => {
+      const { result } = await mount();
+      server.take();
+      server.hold('GET /api/buckets-by-type');
+
+      const from = '2010-01-01T00:00:00Z';
+      act(() => result.current.setFilters((current) => ({ ...current, from })));
+      expect(result.current.histogramRangeReady).toBe(false);
+      await settle();
+      await answer(server.pending('GET /api/buckets-by-type')[0], []);
+      expect(result.current.histogramRangeReady).toBe(true);
+
+      const config = { ...CONFIG, timeline_min_date: '2005-01-01T00:00:00Z' };
+      await run(() => result.current.saveSettings(config));
+      expect(result.current.histogramRangeReady).toBe(false);
+      await answer(server.pending('GET /api/buckets-by-type')[0], []);
+      expect(result.current.histogramRangeReady).toBe(true);
+
+      // A start date excludes the untimed rows.
+      const before = { from, min_date: MIN_DATE, max_date: MAX_DATE };
+      const after = { ...before, min_date: config.timeline_min_date };
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, from }),
+        list({ ...before, ...SORT }),
+        counts(before),
+        { method: 'POST', path: '/api/config', params: {}, body: config },
+        histogram({ ...HISTOGRAM_SCOPE, from, min_date: config.timeline_min_date }),
+        list({ ...after, ...SORT }),
+        counts(after),
+      ]);
+    });
+
+    it('retries the visible histogram and the facet counts', async () => {
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.retryHistogram());
+      await run(() => result.current.retryFacetCounts());
+      await run(() => result.current.setHistogramMode('score'));
+      await run(() => result.current.retryHistogram());
+      expect(server.take()).toEqual([
+        histogram(HISTOGRAM_SCOPE),
+        counts(LIST_SCOPE),
+        scores(HISTOGRAM_SCOPE),
+        scores(HISTOGRAM_SCOPE),
+      ]);
+    });
+  });
+
+  describe('event list', () => {
+    it('appends the next page at the loaded offset and stops at the end', async () => {
+      server.route('GET /api/events', (request) => (request.params.offset
+        ? page([event('e3'), event('e4'), event('e5')], { offset: 3, total: 5 })
+        : page([event('e1'), event('e2'), event('e3')], { has_more: true, total: 5 })));
+      const { result } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+
+      await run(() => result.current.loadMoreEvents());
+
+      // A page never carries the selection.
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, offset: '3' })]);
+      expect(ids(result.current.events)).toEqual(['e1', 'e2', 'e3', 'e4', 'e5']);
+      expect(result.current.hasMore).toBe(false);
+      expect(result.current.loadingMore).toBe(false);
+      expect(result.current.totalEvents).toBe(5);
+
+      await run(() => result.current.loadMoreEvents());
+      expect(server.take()).toEqual([]);
+    });
+
+    it('starts again at the first page after a filter change', async () => {
+      server.route('GET /api/events', (request) => (request.params.offset
+        ? page([event('e3')], { offset: 2, has_more: true })
+        : page([event('e1'), event('e2')], { has_more: true })));
+      const { result } = await mount();
+      await run(() => result.current.loadMoreEvents());
+      server.take();
+
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      await run(() => result.current.loadMoreEvents());
+
+      const requests = server.take().filter((request) => request.path === '/api/events');
+      expect(requests.map((request) => request.params.offset)).toEqual([undefined, '2']);
+      expect(ids(result.current.events)).toEqual(['e1', 'e2', 'e3']);
+    });
+
+    it('keeps the selected event in the list query and drops it when it no longer matches', async () => {
+      server.route('GET /api/events', () => page([event('e1'), event('e2')]));
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      expect(server.take()).toEqual([detail('e1')]);
+      expect(result.current.selectedEvent?.event_id).toBe('e1');
+      expect(result.current.eventDetail?.event_id).toBe('e1');
+      expect(result.current.showDetailPanel).toBe(true);
+
+      // A reload refreshes the selected row from the new page.
+      server.route('GET /api/events', () => page([event('e1', { tags: ['seen'] }), event('e2')]));
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      const selection = { selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z' };
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, min_score: '40' }),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, min_score: '40', ...selection, ...SORT }),
+        counts({ ...LIST_SCOPE, min_score: '40' }),
+      ]);
+      expect(result.current.selectedEvent?.tags).toEqual(['seen']);
+
+      server.route('GET /api/events', () => page([event('e2')], { selected_event_matches: false }));
+      await run(() => result.current.resetFilters({ minScore: 70 }));
+      expect(result.current.selectedEvent).toBeNull();
+      expect(result.current.eventDetail).toBeNull();
+      expect(result.current.showDetailPanel).toBe(false);
+    });
+
+    it('moves the selection with the next and previous rows', async () => {
+      server.route('GET /api/events', () => page([event('e1'), event('e2')]));
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.selectNext());
+      await run(() => result.current.selectNext());
+      await run(() => result.current.selectNext());
+      await run(() => result.current.selectPrev());
+      expect(server.take()).toEqual([detail('e1'), detail('e2'), detail('e1')]);
+    });
+  });
+
+  describe('refreshes', () => {
+    it('refreshData reloads every query, the tags and the selected event', async () => {
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+
+      await run(() => result.current.refreshData());
+      expect(server.take()).toEqual([
+        list({ ...LIST_SCOPE, selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z', ...SORT }),
+        counts(LIST_SCOPE),
+        histogram(HISTOGRAM_SCOPE),
+        get('/api/tags'),
+        detail('e1'),
+      ]);
+    });
+
+    it('does not query while the Timeline is hidden and reloads when it is shown', async () => {
+      const { result, rerender } = await mount({ timelineActive: false });
+      expect(server.take()).toEqual(BOOTSTRAP);
+
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      expect(server.take()).toEqual([]);
+
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, min_score: '40' }),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, min_score: '40', ...SORT }),
+        counts({ ...LIST_SCOPE, min_score: '40' }),
+        get('/api/tags'),
+      ]);
+
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take()).toEqual([
+        histogram({ ...HISTOGRAM_SCOPE, min_score: '40' }),
+        histogram(HISTOGRAM_SCOPE),
+        list({ ...LIST_SCOPE, min_score: '40', ...SORT }),
+        counts({ ...LIST_SCOPE, min_score: '40' }),
+        get('/api/tags'),
+      ]);
+    });
+
+    it('reloads a live case when its data revision changes and keeps the histogram on screen', async () => {
+      let revision = 1;
+      server.route('GET /api/meta', () => ({
+        ...META,
+        ingestion: { network_received: true, lifecycle: 'open', data_revision: revision },
+      }));
+      server.route('GET /api/buckets-by-type', () => [bucket('2026-05', revision)]);
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+
+      // Same revision: only the metadata poll.
+      await advance(5_000);
+      expect(server.take()).toEqual([get('/api/meta')]);
+
+      revision = 2;
+      server.hold('GET /api/buckets-by-type');
+      await advance(5_000);
+      expect(server.take()).toEqual([
+        get('/api/meta'),
+        list({ ...LIST_SCOPE, selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z', ...SORT }),
+        counts(LIST_SCOPE),
+        histogram(HISTOGRAM_SCOPE),
+        detail('e1'),
+      ]);
+      expect(result.current.buckets).toEqual([bucket('2026-05', 1)]);
+      expect(result.current.histogramLoading).toBe(true);
+
+      await answer(server.pending('GET /api/buckets-by-type')[0], [bucket('2026-05', 2)]);
+      expect(result.current.buckets).toEqual([bucket('2026-05', 2)]);
+      expect(result.current.histogramLoading).toBe(false);
+    });
+  });
+
+  describe('clearing tags', () => {
+    it('reloads the list itself when no tag filter changes', async () => {
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+
+      await run(() => result.current.clearAllTags());
+      expect(server.take()).toEqual([
+        { method: 'DELETE', path: '/api/tags', params: {} },
+        get('/api/tags'),
+        detail('e1'),
+        list({ ...LIST_SCOPE, selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z', ...SORT }),
+      ]);
+    });
+
+    it('drops the tag filter and reloads once without it', async () => {
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result } = await mount();
+      await run(() => result.current.resetFilters({ selectedTags: ['t1'], taggedBy: ['human'] }));
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+
+      await run(() => result.current.clearAllTags());
+
+      const sent = server.take();
+      const lists = sent.filter((request) => request.path === '/api/events');
+      expect(lists).toEqual([
+        list({ ...LIST_SCOPE, selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z', ...SORT }),
+      ]);
+      expect(sent.slice(0, 2)).toEqual([{ method: 'DELETE', path: '/api/tags', params: {} }, get('/api/tags')]);
+      expect(result.current.filters.selectedTags).toEqual([]);
+      expect(result.current.filters.taggedBy).toEqual([]);
+      expect(ids(result.current.events)).toEqual(['e1']);
+    });
+  });
+
+  describe('failures', () => {
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    it('reports a failed event list and clears it', async () => {
+      server.route('GET /api/events', () => page([event('e1')], { has_more: true }));
+      const { result } = await mount();
+
+      server.route('GET /api/events', () => new Reply(500, { error: 'disk full' }));
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      expect(result.current.eventLoadError).toBe('API error: 500 Internal Server Error: disk full');
+      expect(result.current.events).toEqual([]);
+      expect(result.current.totalEvents).toBeNull();
+      expect(result.current.hasMore).toBe(false);
+      expect(result.current.loading).toBe(false);
+    });
+
+    it.each([
+      ['count', '/api/buckets-by-type', 'Timeline counts could not be loaded.'],
+      ['score', '/api/buckets-by-score', 'Timeline scores could not be loaded.'],
+    ] as const)('reports a failed %s histogram and clears it', async (mode, path, fallback) => {
+      server.route(`GET ${path}`, () => [bucket('2026-05', 1)]);
+      const { result } = await mount();
+      await run(() => result.current.setHistogramMode(mode));
+      const loaded = mode === 'count' ? () => result.current.buckets : () => result.current.scoreBuckets;
+      expect(loaded()).toHaveLength(1);
+
+      server.route(`GET ${path}`, () => new Reply(500, { error: 'busy' }));
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      expect(result.current.histogramLoadError).toBe('API error: 500 Internal Server Error: busy');
+      expect(loaded()).toEqual([]);
+      expect(result.current.histogramRangeReady).toBe(false);
+      expect(result.current.histogramLoading).toBe(false);
+
+      // A rejection that is not an Error gets the mode's own message.
+      server.route(`GET ${path}`, () => {
+        throw 'offline';
+      });
+      await run(() => result.current.retryHistogram());
+      expect(result.current.histogramLoadError).toBe(fallback);
+
+      server.route(`GET ${path}`, () => [bucket('2026-05', 2)]);
+      await run(() => result.current.retryHistogram());
+      expect(result.current.histogramLoadError).toBeNull();
+      expect(loaded()).toEqual([bucket('2026-05', 2)]);
+      expect(result.current.histogramRangeReady).toBe(true);
+    });
+
+    it('zeroes the facet counts when they fail', async () => {
+      server.route('GET /api/filtered-counts', () => ({
+        object_types: { file: 3 },
+        time_kinds: { MODIFIED: 2 },
+        hostnames: { 'host-1': 3 },
+      }));
+      // The case-wide hostname counts of the first load agree with the facet.
+      server.route('GET /api/hostname-counts', () => ({ 'host-1': 3 }));
+      const { result } = await mount();
+      expect(result.current.objectTypeCounts).toEqual({ file: 3 });
+      expect(result.current.hostnameCounts).toEqual({ 'host-1': 3 });
+
+      server.route('GET /api/filtered-counts', () => new Reply(500, { error: 'busy' }));
+      await run(() => result.current.retryFacetCounts());
+      expect(result.current.objectTypeCounts).toEqual({ file: 0 });
+      expect(result.current.allTimeKinds).toEqual({ MODIFIED: 0 });
+      expect(result.current.hostnameCounts).toEqual({ 'host-1': 0 });
+      expect(result.current.facetCountsLoadError).toBe('API error: 500 Internal Server Error: busy');
+      expect(result.current.objectTypeCountsReady).toBe(true);
+    });
+  });
+
+  describe('superseded requests', () => {
+    async function twoFilterChanges(result: { current: ReturnType<typeof useAppState> }) {
+      await run(() => result.current.resetFilters({ selectedTypes: ['file'] }));
+      await run(() => result.current.resetFilters({ selectedTypes: ['process'] }));
+    }
+
+    it('aborts a superseded event list without reporting an error', async () => {
+      const { result } = await mount();
+      server.hold('GET /api/events');
+
+      await twoFilterChanges(result);
+      const pending = server.pending('GET /api/events');
+      expect(pending).toHaveLength(1);
+      const [current] = pending;
+      expect(current.params.object_types).toBe('process');
+      expect(result.current.eventLoadError).toBeNull();
+      expect(result.current.loading).toBe(true);
+
+      await answer(current, page([event('b')]));
+      expect(ids(result.current.events)).toEqual(['b']);
+      expect(result.current.loading).toBe(false);
+    });
+
+    it.each(['before', 'after'])('ignores a superseded event list answered %s the current one', async (order) => {
+      const { result } = await mount();
+      server.rejectAborted = false;
+      server.hold('GET /api/events');
+
+      await twoFilterChanges(result);
+      const [stale, current] = server.pending('GET /api/events');
+      expect(stale.signal?.aborted).toBe(true);
+
+      if (order === 'before') {
+        await answer(stale, page([event('a')]));
+        expect(result.current.events).toEqual([]);
+        expect(result.current.loading).toBe(true);
+      }
+      await answer(current, page([event('b')]));
+      if (order === 'after') {
+        await answer(stale, page([event('a')]));
+      }
+      expect(ids(result.current.events)).toEqual(['b']);
+      expect(result.current.loading).toBe(false);
+    });
+
+    it('ignores a superseded histogram', async () => {
+      const { result } = await mount();
+      server.rejectAborted = false;
+      server.hold('GET /api/buckets-by-type');
+
+      await twoFilterChanges(result);
+      const [staleActive, staleBaseline, active, baseline] = server.pending('GET /api/buckets-by-type');
+      expect(staleActive.params.object_types).toBe('file');
+      expect(active.params.object_types).toBe('process');
+
+      await answer(active, [bucket('2026-05', 2)]);
+      await answer(baseline, [bucket('2026-05', 9)]);
+      await answer(staleActive, [bucket('2026-05', 1)]);
+      await answer(staleBaseline, [bucket('2026-05', 8)]);
+      expect(result.current.buckets).toEqual([bucket('2026-05', 2)]);
+      expect(result.current.baselineBuckets).toEqual([bucket('2026-05', 9)]);
+      expect(result.current.histogramLoading).toBe(false);
+    });
+
+    it('ignores superseded facet counts', async () => {
+      const { result } = await mount();
+      server.rejectAborted = false;
+      server.hold('GET /api/filtered-counts');
+
+      await twoFilterChanges(result);
+      const [stale, current] = server.pending('GET /api/filtered-counts');
+
+      await answer(current, { object_types: { process: 2 }, time_kinds: {} });
+      await answer(stale, { object_types: { file: 1 }, time_kinds: {} });
+      expect(result.current.objectTypeCounts).toEqual({ process: 2 });
+      expect(result.current.objectTypeCountsReady).toBe(true);
+    });
+
+    it('drops a page that was loading when the filters changed', async () => {
+      server.route('GET /api/events', () => page([event('e1')], { has_more: true }));
+      const { result } = await mount();
+      server.rejectAborted = false;
+      server.hold('GET /api/events');
+
+      await run(() => result.current.loadMoreEvents());
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      const [stalePage, current] = server.pending('GET /api/events');
+      expect(stalePage.params.offset).toBe('1');
+      expect(stalePage.signal?.aborted).toBe(true);
+
+      await answer(current, page([event('x')]));
+      await answer(stalePage, page([event('y')], { offset: 1 }));
+      expect(ids(result.current.events)).toEqual(['x']);
+      expect(result.current.loadingMore).toBe(false);
+    });
+
+    it('shows the detail of the last selected event', async () => {
+      server.route('GET /api/events', () => page([event('e1'), event('e2')]));
+      const { result } = await mount();
+      server.rejectAborted = false;
+      server.hold('GET /api/event/*');
+
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      await run(() => result.current.selectEvent(result.current.events[1]));
+      const [stale, current] = server.pending('GET /api/event/*');
+      expect(stale.signal?.aborted).toBe(true);
+
+      await answer(current, eventDetail('e2'));
+      await answer(stale, eventDetail('e1'));
+      expect(result.current.selectedEvent?.event_id).toBe('e2');
+      expect(result.current.eventDetail?.event_id).toBe('e2');
+    });
+  });
+});

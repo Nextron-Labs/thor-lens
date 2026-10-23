@@ -137,7 +137,7 @@ function liveMetaSignature(meta: CaseMeta): string {
   });
 }
 
-function estimateBucketCount(from: string, to: string, bucketSize: ConcreteBucketSize): number {
+export function estimateBucketCount(from: string, to: string, bucketSize: ConcreteBucketSize): number {
   const start = new Date(from);
   const end = new Date(to);
   const durationMs = end.getTime() - start.getTime();
@@ -165,7 +165,7 @@ function estimateBucketCount(from: string, to: string, bucketSize: ConcreteBucke
   }
 }
 
-function calculateBucketSizeAvailability(
+export function calculateBucketSizeAvailability(
   from: string | undefined,
   to: string | undefined,
   maxBuckets: number,
@@ -178,7 +178,7 @@ function calculateBucketSizeAvailability(
   ) as BucketSizeAvailability;
 }
 
-function calculateAutoBucketSize(availability: BucketSizeAvailability): ConcreteBucketSize {
+export function calculateAutoBucketSize(availability: BucketSizeAvailability): ConcreteBucketSize {
   return CONCRETE_BUCKET_SIZES.find((size) => availability[size]) || 'year';
 }
 
