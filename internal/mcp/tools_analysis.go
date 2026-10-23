@@ -44,6 +44,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithNumber("radius", mcp.Description("Maximum line-index distance on either side of the pivot (default 20, max 10000)"), integerArgument(), mcp.Min(0), mcp.Max(maxLogLineRadius)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 		mcp.WithBoolean("include_pivot", mcp.Description("Include the pivot event in the returned events (default false)")),
+		withMaxRawBytes(),
 	), h.handleGetLogLineNeighborhood)
 
 	// summarize_time_range - Get a summary of events in a time range
@@ -126,6 +127,7 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 	}
 	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
 	includePivot := mcp.ParseBoolean(request, "include_pivot", false)
+	maxRaw := maxRawBytes(request)
 
 	result, err := h.query.GetLogLineNeighborhoodContext(ctx, eventID, radius, limit, includePivot)
 	if err != nil {
@@ -162,9 +164,9 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 			Direction:       logLineDirection(neighbor.Event.EventID == eventID, neighbor.LineOffset),
 			SharedOriginIDs: neighbor.SharedOriginIDs,
 			MatchTypes:      logLineMatchTypes(neighbor.Event.EventID == eventID),
-			RawObject:       neighbor.Event.RawObject,
-			RawReasons:      neighbor.Event.RawReasons,
-			RawReferences:   neighbor.Event.RawReferences,
+			RawObject:       boundRawField(neighbor.Event.RawObject, maxRaw),
+			RawReasons:      boundRawField(neighbor.Event.RawReasons, maxRaw),
+			RawReferences:   boundRawField(neighbor.Event.RawReferences, maxRaw),
 		})
 	}
 
@@ -174,9 +176,9 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 			LineIndex:     result.PivotLineIndex,
 			Line:          result.PivotLine,
 			OriginIDs:     result.OriginIDs,
-			RawObject:     result.Pivot.RawObject,
-			RawReasons:    result.Pivot.RawReasons,
-			RawReferences: result.Pivot.RawReferences,
+			RawObject:     boundRawField(result.Pivot.RawObject, maxRaw),
+			RawReasons:    boundRawField(result.Pivot.RawReasons, maxRaw),
+			RawReferences: boundRawField(result.Pivot.RawReferences, maxRaw),
 		},
 		"events":        events,
 		"count":         len(events),

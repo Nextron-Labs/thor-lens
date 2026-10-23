@@ -332,11 +332,23 @@ Parameters shown in braces are optional. Array parameters are written as
 Tool results are compact JSON. A result larger than 256 KiB fails instead,
 with `tool`, `response_bytes`, `max_response_bytes`, and a `hint` naming that
 tool's arguments that make the result smaller, such as `limit`, `event_ids`,
-`from`/`to`, or `bucket`. The population tools apply the same bound with their
-own hint. Six tools are exempt because the built-in agents read their results
-in full, in pages of up to 500 rows: `get_event`, `search_events`,
-`get_high_score_events`, `get_events_around_time`, `find_related_events`, and
-`get_log_line_neighborhood`.
+`from`/`to`, `bucket`, or `max_raw_bytes`. The population tools apply the same
+bound with their own hint. Six tools are exempt because the built-in agents
+read their results in full, in pages of up to 500 rows: `get_event`,
+`search_events`, `get_high_score_events`, `get_events_around_time`,
+`find_related_events`, and `get_log_line_neighborhood`. The agents decode raw
+fields as JSON, so they ask `get_event` and `get_log_line_neighborhood` for
+complete raw fields (`max_raw_bytes: 0`).
+
+`get_event`, `get_events_by_ids`, and `get_log_line_neighborhood` cut each
+`raw_*` field (`raw_object`, `raw_reasons`, `raw_references`, `raw_record`) to
+`max_raw_bytes` bytes, 32,768 by default. A longer field keeps its first bytes
+and ends with the marker `...[truncated sha256=<hex> bytes=<length>]`, which
+gives the SHA-256 and byte length of the complete field; with the marker the
+field is exactly `max_raw_bytes` long, or the marker alone when
+`max_raw_bytes` is shorter than the marker. A cut field is no longer valid
+JSON. `max_raw_bytes: 0` returns the complete fields. The `line` of a log-line
+event is not cut.
 
 ### Case and schema
 
@@ -362,8 +374,8 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 | Tool | Parameters | Result |
 |---|---|---|
 | `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
-| `get_event` | `event_id` | Full event detail, raw object/reason/reference/record JSON, attributed tags and comments, bookmarks, and current human case disposition. |
-| `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. |
+| `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmarks, and current human case disposition. |
+| `get_events_by_ids` | `event_ids[]`, `{max_raw_bytes}` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. Raw fields are cut as for `get_event`. |
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_high_score_events` | `{min_score, limit, offset}` | Paginated events at or above the threshold. Default threshold: 50. |
 | `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
@@ -534,7 +546,7 @@ disabled, and the warning explains that absence conclusions are unavailable.
 | Tool | Parameters | Result |
 |---|---|---|
 | `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
-| `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
+| `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot, max_raw_bytes}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. Raw fields are cut as for `get_event`. |
 | `summarize_time_range` | `from, to` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
 | `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
 | `get_process_activity` | `{query, from, to, min_score, limit}` | Process and process-start search. |

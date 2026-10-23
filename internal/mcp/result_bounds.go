@@ -2,7 +2,10 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -16,9 +19,10 @@ const maxToolResultBytes = 256 * 1024
 // unboundedResultTools are exempt from maxToolResultBytes because the built-in
 // agent engine (internal/agents) must read their results in full: it asks for
 // pages of up to 500 rows (deterministic_discovery.page_size, the temporal
-// context of every analyzed event), log-line neighbors and reference matches
-// carry raw fields, and no argument makes one get_event result smaller. They
-// stay unbounded until they can return less without losing rows.
+// context of every analyzed event), and it decodes raw fields as JSON, so it
+// asks get_event and get_log_line_neighborhood for complete raw fields
+// (max_raw_bytes 0). They stay unbounded until they can return less without
+// losing rows or cutting the raw fields the engine decodes.
 var unboundedResultTools = map[string]bool{
 	"get_event":                 true,
 	"search_events":             true,
@@ -31,8 +35,55 @@ var unboundedResultTools = map[string]bool{
 // narrowingArguments are the arguments that make a result smaller, in the
 // order an oversized-result hint names them.
 var narrowingArguments = []string{
-	"limit", "event_ids", "tags", "from", "to", "window_minutes", "time_window_minutes", "radius", "bucket",
+	"limit", "event_ids", "max_raw_bytes", "tags", "from", "to", "window_minutes", "time_window_minutes", "radius", "bucket",
 	"object_type", "min_score", "hostname", "query",
+}
+
+// defaultMaxRawBytes bounds each raw_* field of get_event, get_events_by_ids
+// and get_log_line_neighborhood unless a call sets max_raw_bytes: one event
+// can carry megabytes of raw evidence (a YARA match on a rules file made one
+// get_event result 743 KB).
+const defaultMaxRawBytes = 32 * 1024
+
+// withMaxRawBytes declares the max_raw_bytes argument of the tools that return
+// raw_* fields.
+func withMaxRawBytes() mcpgo.ToolOption {
+	return mcpgo.WithNumber("max_raw_bytes",
+		mcpgo.Description("Maximum bytes of each raw_* field (default 32768). A longer field keeps its first bytes and ends with ...[truncated sha256=<hex> bytes=<length>], the SHA-256 and length of the complete field. 0 returns the complete fields."),
+		integerArgument(), mcpgo.Min(0))
+}
+
+// maxRawBytes returns the max_raw_bytes argument of a call: the default when
+// it is not given, 0 for complete fields.
+func maxRawBytes(request mcpgo.CallToolRequest) int {
+	return mcpgo.ParseInt(request, "max_raw_bytes", defaultMaxRawBytes)
+}
+
+// boundRawField cuts a raw field to maxBytes with truncateWithMarker; 0 keeps
+// it complete.
+func boundRawField(value string, maxBytes int) string {
+	if maxBytes == 0 {
+		return value
+	}
+	bounded, _ := truncateWithMarker(value, maxBytes)
+	return bounded
+}
+
+// truncateWithMarker cuts a value longer than maxBytes to maxBytes: its
+// longest valid UTF-8 prefix that leaves room for a marker with the SHA-256
+// and byte length of the complete value, then the marker. A maxBytes smaller
+// than the marker leaves the marker alone. It reports whether it cut.
+func truncateWithMarker(value string, maxBytes int) (string, bool) {
+	if len(value) <= maxBytes {
+		return value, false
+	}
+	digest := sha256.Sum256([]byte(value))
+	marker := fmt.Sprintf("...[truncated sha256=%x bytes=%d]", digest, len(value))
+	prefixBytes := max(maxBytes-len(marker), 0)
+	for prefixBytes > 0 && !utf8.ValidString(value[:prefixBytes]) {
+		prefixBytes--
+	}
+	return value[:prefixBytes] + marker, true
 }
 
 // boundToolResult replaces a successful result whose text exceeds

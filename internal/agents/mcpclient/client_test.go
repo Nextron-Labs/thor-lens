@@ -595,7 +595,7 @@ func TestToolCallsSendOnlyDeclaredArguments(t *testing.T) {
 		{"remove_bookmark", map[string]interface{}{"event_id": "event-1"}},
 		{"get_high_score_events", map[string]interface{}{"min_score": 50.0, "offset": 0.0}},
 		{"find_related_events", map[string]interface{}{"event_id": "event-1"}},
-		{"get_log_line_neighborhood", map[string]interface{}{"event_id": "event-1", "radius": 5.0, "include_pivot": false}},
+		{"get_log_line_neighborhood", map[string]interface{}{"event_id": "event-1", "radius": 5.0, "include_pivot": false, "max_raw_bytes": 0.0}},
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("calls = %#v, want %d", calls, len(want))

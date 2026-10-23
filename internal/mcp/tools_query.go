@@ -42,12 +42,14 @@ func (h *Handler) registerQueryTools() {
 	h.addTool(mcp.NewTool("get_event",
 		mcp.WithDescription("Get full details of a specific event including raw JSON data and comments."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to retrieve")),
+		withMaxRawBytes(),
 	), h.handleGetEvent)
 
 	// get_events_by_ids - Get multiple events by their IDs
 	h.addTool(mcp.NewTool("get_events_by_ids",
 		mcp.WithDescription("Get multiple events by their IDs. Max 50 events per request."),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to retrieve"), mcp.WithStringItems()),
+		withMaxRawBytes(),
 	), h.handleGetEventsByIDs)
 
 	// get_events_around_time - Get events within a time window
@@ -230,7 +232,7 @@ func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolReques
 		return toolError("Failed to load event annotations", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(toEventDetailResponse(event)), nil
+	return toolResult(toEventDetailResponse(event, maxRawBytes(request))), nil
 }
 
 // handleGetEventsByIDs handles the get_events_by_ids tool
@@ -242,6 +244,7 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 	if len(eventIDs) > MaxEventIDs {
 		return toolError(fmt.Sprintf("Maximum %d event IDs allowed per request", MaxEventIDs)), nil
 	}
+	maxRaw := maxRawBytes(request)
 
 	// One statement reads every requested event. A failed read is not
 	// evidence that the events are missing.
@@ -270,7 +273,7 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 				"details":  err.Error(),
 			}), nil
 		}
-		events = append(events, toEventDetailResponse(event))
+		events = append(events, toEventDetailResponse(event, maxRaw))
 	}
 
 	response := map[string]interface{}{
