@@ -21,6 +21,32 @@ describe('extractParentPath', () => {
   ])('%j -> %j', (path, expected) => {
     expect(extractParentPath(path)).toBe(expected);
   });
+
+  // The server matches a path exclusion as a substring, so the parent must
+  // keep every separator of the input: `https:/example.com/` matches nothing.
+  it.each([
+    ['https://example.com/a/b/c.js', 'https://example.com/a/b/'],
+    ['https://example.com/c.js', 'https://example.com/'],
+    ['file:///C:/Users/a/b.txt', 'file:///C:/Users/a/'],
+    ['\\\\server\\share\\dir\\a.docx', '\\\\server\\share\\dir\\'],
+    ['\\\\server\\share', '\\\\server\\'],
+    ['//server/share/a.txt', '//server/share/'],
+    ['\\\\?\\C:\\Windows\\x.exe', '\\\\?\\C:\\Windows\\'],
+    ['\\\\.\\C:\\Windows\\x.exe', '\\\\.\\C:\\Windows\\'],
+    ['\\Windows\\x.exe', '\\Windows\\'],
+    ['C:\\Windows\\\\System32\\x.dll', 'C:\\Windows\\\\System32\\'],
+    // A bare scheme, separator run or \\?\ prefix names no directory and
+    // would exclude every path of its kind: there is no parent.
+    ['https://example.com', 'https://example.com'],
+    ['https://example.com/', 'https://example.com/'],
+    ['file:///x.txt', 'file:///x.txt'],
+    ['\\\\?\\C:', '\\\\?\\C:'],
+    ['\\\\.\\PhysicalDrive0', '\\\\.\\PhysicalDrive0'],
+  ])('keeps the prefix: %j -> %j', (path, expected) => {
+    const parent = extractParentPath(path);
+    expect(parent).toBe(expected);
+    expect(path.startsWith(parent)).toBe(true);
+  });
 });
 
 describe('useKeyboard', () => {
