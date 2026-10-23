@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
-import { Box } from '@mantine/core';
+import { Alert, Box, Button, Group, Text } from '@mantine/core';
+import { IconAlertTriangle } from '@tabler/icons-react';
 import type { ViewMode } from '../App';
 import type { CaseMeta, ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
 import { Header } from './Header';
@@ -16,6 +17,9 @@ export type UndoNotice = {
 interface PageShellProps {
   currentView: ViewMode;
   meta: CaseMeta | null;
+  // Set when the case did not load completely (useAppState's bootstrapError).
+  caseLoadError?: string | null;
+  onRetryCaseLoad?: () => void;
   mcpInfo?: MCPInfo;
   uiConfig: UIConfig;
   exclusionFilters: ExclusionFilter[];
@@ -38,6 +42,8 @@ interface PageShellProps {
 export function PageShell({
   currentView,
   meta,
+  caseLoadError,
+  onRetryCaseLoad,
   mcpInfo,
   uiConfig,
   exclusionFilters,
@@ -68,6 +74,25 @@ export function PageShell({
         currentView={currentView}
       />
       <LiveCaseStatus meta={meta} onReviewReceiver={() => onNavigate('operations')} />
+      {caseLoadError ? (
+        <Alert
+          variant="light"
+          color="forensicRed"
+          icon={<IconAlertTriangle size={16} />}
+          title="Case details could not be loaded"
+          m="xs"
+          py="xs"
+        >
+          <Group justify="space-between" wrap="nowrap">
+            <Text size="sm">{caseLoadError}</Text>
+            {onRetryCaseLoad ? (
+              <Button size="xs" variant="light" color="forensicRed" onClick={onRetryCaseLoad}>
+                Retry
+              </Button>
+            ) : null}
+          </Group>
+        </Alert>
+      ) : null}
 
       <Fragment key={currentView}>{children}</Fragment>
 

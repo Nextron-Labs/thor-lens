@@ -122,6 +122,13 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
+// "a", "a and b", "a, b and c".
+function joinParts(parts: string[]): string {
+  return parts.length > 1
+    ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+    : parts[0];
+}
+
 function liveMetaSignature(meta: CaseMeta): string {
   return JSON.stringify({
     dataRevision: meta.ingestion?.data_revision ?? meta.data_version,
@@ -193,6 +200,9 @@ export interface AppStateOptions {
 export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [meta, setMeta] = useState<CaseMeta | null>(null);
   const [initialMetaSettled, setInitialMetaSettled] = useState(false);
+  // Counts the case loads: retryBootstrap starts another.
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [uiConfig, setUiConfig] = useState<UIConfig>(DEFAULT_CONFIG);
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
   const [scoreBuckets, setScoreBuckets] = useState<ScoreBucket[]>([]);
@@ -496,32 +506,59 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
   }, [bucketSizeOverrideIsValid]);
 
-  // Load initial data
+  // Load the case. Each answer applies on its own: a failed request keeps its
+  // default (or the value of an earlier attempt). The tag and hostname counts
+  // reload with the Timeline, so only the failures that leave the case
+  // misrepresented are reported: no metadata, the default date window, or no
+  // exclusions listed while the server applies them.
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     async function init() {
-      try {
-        const [metaData, configData, tagsData, exclusionsData, hostnameData] = await Promise.all([
-          api.getMeta(),
-          api.getConfig(),
-          api.getAllTags(),
-          api.getExclusionFilters(),
-          api.getHostnameCounts(),
-        ]);
+      const [metaResult, configResult, tagsResult, exclusionsResult, hostnameResult] = await Promise.allSettled([
+        api.getMeta(signal),
+        api.getConfig(signal),
+        api.getAllTags(signal),
+        api.getExclusionFilters(signal),
+        api.getHostnameCounts(signal),
+      ]);
+      if (signal.aborted) return;
+      if (metaResult.status === 'fulfilled') {
+        const metaData = metaResult.value;
         liveDataRevisionRef.current = metaData.ingestion?.data_revision ?? metaData.data_version;
         liveMetaSignatureRef.current = liveMetaSignature(metaData);
         metaRef.current = metaData;
         setMeta(metaData);
-        setUiConfig(configData);
-        setAllTags(tagsData || {});
-        setExclusionFilters(exclusionsData || []);
-        setHostnameCounts(hostnameData || {});
-      } catch (err) {
-        console.error('Failed to load initial data:', err);
-      } finally {
-        setInitialMetaSettled(true);
       }
+      if (configResult.status === 'fulfilled') setUiConfig(configResult.value);
+      if (tagsResult.status === 'fulfilled') setAllTags(tagsResult.value || {});
+      if (exclusionsResult.status === 'fulfilled') setExclusionFilters(exclusionsResult.value || []);
+      if (hostnameResult.status === 'fulfilled') setHostnameCounts(hostnameResult.value || {});
+
+      for (const result of [metaResult, configResult, tagsResult, exclusionsResult, hostnameResult]) {
+        if (result.status === 'rejected') console.error('Failed to load initial data:', result.reason);
+      }
+      const failures = ([
+        ['the case metadata', metaResult],
+        ['the Timeline settings', configResult],
+        ['the saved exclusion filters', exclusionsResult],
+      ] as const).flatMap(([part, result]) => (result.status === 'rejected' ? [{ part, reason: result.reason }] : []));
+      if (failures.length > 0) {
+        const { reason } = failures[0];
+        setBootstrapError(`Could not load ${joinParts(failures.map(({ part }) => part))}: ${
+          reason instanceof Error ? reason.message : 'the request failed'
+        }`);
+      }
+      setInitialMetaSettled(true);
     }
-    init();
+    void init();
+    return () => controller.abort();
+  }, [bootstrapAttempt]);
+
+  // Loads the case again after a failure. The error clears while it loads.
+  const retryBootstrap = useCallback(() => {
+    setBootstrapError(null);
+    setBootstrapAttempt((attempt) => attempt + 1);
   }, []);
 
   // Loads the histogram of the query's mode, with the unfiltered baseline while
@@ -1086,6 +1123,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   return {
     // Data
     meta,
+    bootstrapError,
+    retryBootstrap,
     uiConfig,
     buckets,
     scoreBuckets,

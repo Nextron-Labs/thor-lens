@@ -1177,6 +1177,59 @@ describe('useAppState requests', () => {
       expect(result.current.objectTypeCountsReady).toBe(true);
     });
 
+    it('reports a failed metadata load and loads the case again on retry', async () => {
+      server.route('GET /api/meta', () => new Reply(500, { error: 'database is locked' }));
+      const { result } = await mount({ timelineActive: false });
+      expect(result.current.meta).toBeNull();
+      expect(result.current.bootstrapError).toBe(
+        'Could not load the case metadata: API error: 500 Internal Server Error: database is locked',
+      );
+      server.take();
+
+      server.route('GET /api/meta', () => META);
+      act(() => result.current.retryBootstrap());
+      expect(result.current.bootstrapError).toBeNull();
+      await settle();
+      expect(server.take()).toEqual(BOOTSTRAP);
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.bootstrapError).toBeNull();
+    });
+
+    it.each<[string[], string | null]>([
+      [['/api/config'], 'Could not load the Timeline settings: API error: 500 Internal Server Error: busy'],
+      [['/api/exclusion-filters'], 'Could not load the saved exclusion filters: API error: 500 Internal Server Error: busy'],
+      [
+        ['/api/meta', '/api/config', '/api/exclusion-filters'],
+        'Could not load the case metadata, the Timeline settings and the saved exclusion filters: API error: 500 Internal Server Error: busy',
+      ],
+      // The Timeline reloads both, so their defaults mislead no one for long.
+      [['/api/tags', '/api/hostname-counts'], null],
+    ])('reports the failed parts of the case load: %j', async (paths, expected) => {
+      for (const path of paths) server.route(`GET ${path}`, () => new Reply(500, { error: 'busy' }));
+      const { result } = await mount({ timelineActive: false });
+
+      expect(result.current.bootstrapError).toBe(expected);
+    });
+
+    it('keeps the answers of an earlier attempt when a retry fails', async () => {
+      const saved: ExclusionFilter[] = [
+        { id: 1, pattern: 'noise.exe', filter_type: 'entity', created_at: '2026-06-01T00:00:00Z' },
+      ];
+      server.route('GET /api/meta', () => new Reply(500, { error: 'busy' }));
+      server.route('GET /api/exclusion-filters', () => saved);
+      const { result } = await mount({ timelineActive: false });
+      expect(result.current.exclusionFilters).toEqual(saved);
+
+      server.route('GET /api/meta', () => META);
+      server.route('GET /api/exclusion-filters', () => new Reply(500, { error: 'busy' }));
+      await run(() => result.current.retryBootstrap());
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.exclusionFilters).toEqual(saved);
+      expect(result.current.bootstrapError).toBe(
+        'Could not load the saved exclusion filters: API error: 500 Internal Server Error: busy',
+      );
+    });
+
     it('keeps the tag counts when a tag refresh fails, and the refresh still resolves', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       server.route('GET /api/tags', () => ({ t1: 1 }));

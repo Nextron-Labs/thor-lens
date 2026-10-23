@@ -203,6 +203,8 @@ function App({
   });
   const {
     meta,
+    bootstrapError,
+    retryBootstrap,
     uiConfig,
     buckets,
     scoreBuckets,
@@ -1183,6 +1185,8 @@ function App({
 
   const shellProps: Omit<ComponentProps<typeof PageShell>, 'currentView' | 'children'> = {
     meta,
+    caseLoadError: bootstrapError,
+    onRetryCaseLoad: retryBootstrap,
     mcpInfo,
     uiConfig,
     exclusionFilters,

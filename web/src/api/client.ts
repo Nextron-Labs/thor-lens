@@ -294,8 +294,8 @@ export async function getOperations(signal?: AbortSignal): Promise<OperationsRes
 }
 
 // UI Config
-export async function getConfig(): Promise<UIConfig> {
-  return fetchJSON<UIConfig>(`${API_BASE}/config`);
+export async function getConfig(signal?: AbortSignal): Promise<UIConfig> {
+  return fetchJSON<UIConfig>(`${API_BASE}/config`, { signal });
 }
 
 export async function saveConfig(config: UIConfig): Promise<void> {
@@ -493,8 +493,8 @@ export async function resolveReferenceTarget(
 }
 
 // Tags
-export async function getAllTags(): Promise<Record<string, number>> {
-  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`, { cache: 'no-store' });
+export async function getAllTags(signal?: AbortSignal): Promise<Record<string, number>> {
+  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`, { cache: 'no-store', signal });
 }
 
 export async function clearAllTags(): Promise<void> {
@@ -545,8 +545,8 @@ export async function addComment(eventId: string, comment: string): Promise<void
 }
 
 // Exclusion filters
-export async function getExclusionFilters(): Promise<ExclusionFilter[]> {
-  return fetchJSON<ExclusionFilter[]>(`${API_BASE}/exclusion-filters`);
+export async function getExclusionFilters(signal?: AbortSignal): Promise<ExclusionFilter[]> {
+  return fetchJSON<ExclusionFilter[]>(`${API_BASE}/exclusion-filters`, { signal });
 }
 
 // created is false when the pattern was already saved; id is then the existing filter's.
