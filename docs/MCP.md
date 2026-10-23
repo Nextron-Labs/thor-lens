@@ -245,7 +245,9 @@ Example client configuration:
 - Event IDs are 16-character lowercase hexadecimal strings. Always use an
   exact ID returned by a query tool.
 - Score filters are inclusive and use the range `0..100`.
-- Query tools apply saved exclusion filters where noted by their contract.
+- Read tools that list or count timeline rows apply the analyst's saved
+  exclusion filters by default, like the web UI; see
+  [Exclusion filters](#exclusion-filters) for each tool.
 - List results normally default to 100; the maximum is 500. A larger `limit`
   is rejected, not reduced (see [Tool arguments](#tool-arguments)).
 - `get_events_by_ids` accepts at most 50 IDs; bulk mutation tools accept at
@@ -343,11 +345,11 @@ in full, in pages of up to 500 rows: `get_event`, `search_events`,
 | Tool | Parameters | Result |
 |---|---|---|
 | `get_case_info` | none | Case/population overview with the primary source file and the source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, population context including observed/tracked scans, live state, and denominator availability, and `list_bounds` for the lists below. |
-| `get_object_type_counts` | none | Event counts grouped by `object_type`. |
-| `get_time_kind_counts` | none | Event counts grouped by `time_kind`. |
-| `get_hostname_counts` | none | Event counts grouped by non-empty hostname. |
+| `get_object_type_counts` | `{respect_exclusions}` | Event counts grouped by `object_type`. |
+| `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`. |
+| `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname; rows without one count as `(unknown)`. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
-| `get_top_entities` | `{object_type, min_score, limit}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
+| `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
 
 `get_case_info` and `case://info` stay small however many scans a case has.
 They list the first 20 entries of `ingestion.scans` and `ingestion.sources`
@@ -364,9 +366,9 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 | `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
 | `get_event` | `event_id` | Full event detail, raw object/reason/reference/record JSON, attributed tags and comments, bookmarks, and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs plus a `not_found` list. |
-| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
-| `get_high_score_events` | `{min_score, limit, offset}` | Paginated events at or above the threshold. Default threshold: 50. |
-| `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |
+| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
+| `get_high_score_events` | `{min_score, limit, offset, respect_exclusions}` | Paginated events at or above the threshold. Default threshold: 50. |
+| `get_events_by_tags` | `tags[]`, `{logic, limit, respect_exclusions}` | Events matching any (`or`, default) or all (`and`) supplied tags, in timeline order. `total_matches` counts the tagged events that the saved exclusion filters leave visible. |
 | `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
 
 Every event row these tools return carries the event's tags, bookmark state,
@@ -395,10 +397,10 @@ maximum.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_time_buckets` | `{bucket, from, to, object_type}` | Event counts by time bucket. |
-| `get_buckets_by_type` | `{bucket, from, to}` | Time buckets broken down by object type. |
-| `get_buckets_by_score` | `{bucket, from, to}` | Count, sum, and maximum score by time bucket. |
-| `get_filtered_counts` | `{from, to}` | Object-type and time-kind counts for the range. |
+| `get_time_buckets` | `{bucket, from, to, object_type, respect_exclusions}` | Event counts by time bucket. |
+| `get_buckets_by_type` | `{bucket, from, to, respect_exclusions}` | Time buckets broken down by object type. |
+| `get_buckets_by_score` | `{bucket, from, to, respect_exclusions}` | Count, sum, and maximum score by time bucket. |
+| `get_filtered_counts` | `{from, to, respect_exclusions}` | Object-type and time-kind counts for the range. |
 
 Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, `month`, and
 `year`, the same as the web API; the default is `hour`. Other values are
@@ -433,7 +435,8 @@ what it leaves out in `excluded`:
 
 The bucket rows plus both counts equal the rows `get_filtered_counts` counts
 for the same `from` and `to`; for `get_time_buckets` with `object_type`, they
-equal that type's entry.
+equal that type's entry. Both sides apply the same saved exclusion filters, so
+`excluded` counts only rows that the filters leave visible.
 
 ### Multi-host population analysis
 
@@ -535,10 +538,10 @@ disabled, and the warning explains that absence conclusions are unavailable.
 |---|---|---|
 | `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
-| `summarize_time_range` | `from, to` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
-| `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
-| `get_process_activity` | `{query, from, to, min_score, limit}` | Process and process-start search. |
-| `get_registry_activity` | `{query, from, to, min_score, limit}` | Registry-key and registry-value search. |
+| `summarize_time_range` | `from, to`, `{respect_exclusions}` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
+| `get_file_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | File-event search. |
+| `get_process_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | Process and process-start search. |
+| `get_registry_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | Registry-key and registry-value search. |
 
 `summarize_time_range` counts the timed rows in the range by object type and
 time kind. `high_score_count` is the number of those rows with a score of 50 or
@@ -633,13 +636,34 @@ The `add_exclusion_filter` reply previews the effect:
 The count runs before the filter is saved; if it fails, nothing is saved. If
 the filter hides more than intended, remove it with the returned `id`.
 
-Saved filters apply to `search_events`; to `get_event_statistics`,
-`find_hosts`, and `get_host` unless `respect_exclusions` is false; and to the
-web UI event list, facet counts, and histograms. Other read tools, such as
-`get_high_score_events`, `get_events_around_time`, `find_related_events`, and
-the count and bucket aggregations, do not apply them, so their results can
-include events the analyst hid. Treat exclusion filters as case state, not as
-a harmless display-only preference.
+Saved filters apply to the web UI event list, facet counts, and histograms,
+and to the MCP read tools that list or count timeline rows, so an agent sees
+the evidence and the numbers the analyst sees:
+
+| Tools | Saved filters |
+|---|---|
+| `search_events` | Always applied. `exclusion_version` rejects a later page after the filters change. |
+| `get_high_score_events`, `get_events_by_tags`, `get_file_activity`, `get_process_activity`, `get_registry_activity` | Applied unless `respect_exclusions` is false. |
+| `get_events_around_time` | Applied to the neighbors unless `respect_exclusions` is false. The `event_id` pivot is always returned. |
+| `get_object_type_counts`, `get_time_kind_counts`, `get_hostname_counts`, `get_top_entities`, `get_filtered_counts`, `get_time_buckets`, `get_buckets_by_type`, `get_buckets_by_score`, `summarize_time_range` | Applied unless `respect_exclusions` is false. |
+| `get_event_statistics`, `find_hosts`, `get_host` | Applied unless `respect_exclusions` is false. |
+| `get_event`, `get_events_by_ids` | Not applied: an exact lookup returns the event its ID names. |
+| `get_log_line_neighborhood` | Not applied: it reconstructs the exact source-file context. |
+| `find_related_events` | Not applied. |
+| `get_bookmarked_events` | Not applied. |
+
+Every tool with `respect_exclusions` returns `exclusions_applied`: `true` when
+at least one saved filter was applied, `false` when none is saved or the call
+passed `respect_exclusions: false`. With the filters applied, the counts
+equal what the web UI shows for the same scope, for example
+`get_filtered_counts` and the sidebar counts, or `get_buckets_by_type` and the
+histogram. `respect_exclusions: false` returns and counts the hidden events
+too. `get_case_info`, `list_scans`, and `get_schema` describe the import and
+its scans and never apply the filters.
+
+Treat exclusion filters as case state, not as a harmless display-only
+preference: the built-in agents read through these tools, so an event a
+filter hides is neither a seed nor a candidate for them.
 
 ### Atomic agent annotation bundle
 

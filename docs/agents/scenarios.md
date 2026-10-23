@@ -90,6 +90,12 @@ is not analyzed or annotated by a worker, regardless of
 `annotation_context`. Storage also rejects an agent mutation if an analyst
 dismisses the event concurrently.
 
+Saved exclusion filters also reach the worker. It finds high-score seeds,
+discovery candidates, and temporal context through MCP read tools that apply
+them, so an event the analyst hid does not become a seed or a candidate. A
+read by exact event ID still returns it; [`../MCP.md`](../MCP.md#exclusion-filters)
+lists the behavior of each tool.
+
 ## Structured assessment lifecycle
 
 Every completed non-dry-run decision is stored as a structured assessment,
