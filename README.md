@@ -258,6 +258,21 @@ are honored, also after one space (`2026-07-20 11:41:18 +0200`), known UTC log
 formats are handled as UTC, and other zone-less prefixes use `--log-timezone`
 before being normalized to UTC.
 
+When daylight saving time starts, an hour of local time is skipped; when it
+ends, an hour is repeated. A zone-less time in such an hour is read with the UTC
+offset in effect before the change, as RFC 5545 does. In `Europe/Berlin`, the
+skipped `2026-03-29 02:30` becomes `01:30Z` (03:30 CEST), and the repeated
+`2026-10-25 02:30` becomes its first occurrence, `00:30Z` (02:30 CEST), not
+`01:30Z`. Lines from the second pass through a repeated hour therefore sort an
+hour early. Each such record is imported with an `ambiguous_local_time`
+diagnostic that states the instant used, and counts as imported with warnings.
+Unlike other import diagnostics, it does not lower the health of a THOR v3
+scan, so a completed scan stays eligible for population counts. `meta.json`
+keeps the configured `log_timezone` and adds `log_timezone_resolved`, the zone
+that was used: the IANA name, which for `Local` is the importing machine's zone,
+or the UTC offsets (`UTC+01:00/UTC+02:00`) when that zone has no name, as on
+Windows.
+
 ### Replacing a case
 
 `import` rejects a case name that already exists. With `--replace` it imports

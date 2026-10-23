@@ -282,6 +282,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		ToolVersion:            version.Version,
 		ParseErrorReport:       result.ParseErrorReport,
 		LogTimezone:            effectiveLogTimezone,
+		LogTimezoneResolved:    resolvedLogTimezone(effectiveLogTimezone),
 		ObjectTypeCounts:       run.objectTypeCounts,
 		SourceObjectTypeCounts: run.sourceObjectTypeCounts,
 		TimeBasisCounts:        run.timeBasisCounts,
@@ -550,6 +551,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 				if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
 					counts.TimestampErrors++
 				}
+				run.scanEvidence.RecordDiagnostic(parsed.diagnostic.kind)
 			}
 
 			if processedLines%1000 == 0 {
@@ -717,6 +719,11 @@ const (
 	diagnosticNoEvents          = "no_events"
 	diagnosticInvalidTimestamp  = "invalid_timestamp"
 	diagnosticMissingField      = "missing_field"
+
+	// diagnosticAmbiguousLocalTime marks a zone-less log time that a UTC
+	// offset change in the log timezone skips or repeats. The record is
+	// imported; the message names the instant that was used.
+	diagnosticAmbiguousLocalTime = "ambiguous_local_time"
 )
 
 var errUnsupportedRecordSchema = errors.New("unsupported record schema")
@@ -724,6 +731,16 @@ var errUnsupportedRecordSchema = errors.New("unsupported record schema")
 type lineDiagnostic struct {
 	kind    string
 	message string
+}
+
+// ambiguousLocalTimeDiagnostic reports a timestamp that was read from a
+// zone-less log time the log timezone skips or repeats, and nil for any other.
+// A record carries one diagnostic, so callers use it only when there is none.
+func ambiguousLocalTimeDiagnostic(candidate timeline.TimestampCandidate) *lineDiagnostic {
+	if candidate.AmbiguousLocalTime == "" {
+		return nil
+	}
+	return &lineDiagnostic{kind: diagnosticAmbiguousLocalTime, message: candidate.AmbiguousLocalTime}
 }
 
 type parsedLine struct {
@@ -1008,6 +1025,11 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	}
 	timestamps = usable
 	sortTimestampCandidates(timestamps)
+	for _, candidate := range timestamps {
+		if diagnostic == nil {
+			diagnostic = ambiguousLocalTimeDiagnostic(candidate)
+		}
+	}
 
 	// Extract title and entity
 	title := handler.ExtractTitle(record.Object)

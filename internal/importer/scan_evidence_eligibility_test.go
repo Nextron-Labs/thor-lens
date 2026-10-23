@@ -45,6 +45,7 @@ func TestFileScanPopulationEligibilityFollowsTheRule(t *testing.T) {
 		name        string
 		lines       []string
 		diagnostics int64 // importer diagnostics for the whole import
+		localTimes  int64 // how many of them are ambiguous_local_time
 		health      string
 		eligible    []string
 	}{
@@ -65,11 +66,22 @@ func TestFileScanPopulationEligibilityFollowsTheRule(t *testing.T) {
 			health: fileScanHealthDegraded},
 		{name: "importer diagnostics", lines: slices.Concat(cleanA, cleanB), diagnostics: 1,
 			health: fileScanHealthDegraded},
+		{name: "only ambiguous local times", lines: slices.Concat(cleanA, cleanB), diagnostics: 2, localTimes: 2,
+			health: fileScanHealthHealthy, eligible: []string{"scan-a", "scan-b"}},
+		{name: "ambiguous local times and another diagnostic", lines: slices.Concat(cleanA, cleanB), diagnostics: 3, localTimes: 2,
+			health: fileScanHealthDegraded},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			tracker := &fileScanEvidenceTracker{}
 			for index, line := range scenario.lines {
 				tracker.Record(FormatThorLog, 0, int64(index+1), line)
+			}
+			for index := range scenario.diagnostics {
+				kind := diagnosticInvalidTimestamp
+				if index < scenario.localTimes {
+					kind = diagnosticAmbiguousLocalTime
+				}
+				tracker.RecordDiagnostic(kind)
 			}
 			result := &Result{}
 			result.Diagnostics = scenario.diagnostics

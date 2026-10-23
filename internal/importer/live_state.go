@@ -474,6 +474,7 @@ func liveMetaFromState(state liveProjectionState) *timeline.CaseMeta {
 		CaseName: state.CaseName, SourceFile: strings.Join(sources, ", "),
 		ImportTime: state.ImportTime, ToolVersion: version.Version,
 		ParseErrorReport: state.Result.ParseErrorReport, LogTimezone: state.LogTimezone,
+		LogTimezoneResolved:    resolvedLogTimezone(state.LogTimezone),
 		ObjectTypeCounts:       cloneLiveCounts(state.ObjectTypeCounts),
 		SourceObjectTypeCounts: cloneLiveCounts(state.Result.SourceObjectTypeCounts),
 		TimeBasisCounts:        cloneLiveCounts(state.Result.TimeBasisCounts),
