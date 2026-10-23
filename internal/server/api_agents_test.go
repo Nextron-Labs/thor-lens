@@ -124,6 +124,23 @@ func TestAgentRunStartRejectsUnknownFieldsAndTrailingData(t *testing.T) {
 	}
 }
 
+// The run ID used to be the start time in nanoseconds. A wall clock that
+// ticks in microseconds (macOS) or milliseconds (Windows) gave two runs
+// started within one tick the same ID, and the second start failed.
+func TestGenerateRunIDIsUniqueWithinOneClockTick(t *testing.T) {
+	seen := make(map[string]bool)
+	for i := 0; i < 1000; i++ {
+		runID := generateRunID()
+		if seen[runID] {
+			t.Fatalf("generateRunID() returned %q twice within %d calls", runID, i+1)
+		}
+		if !strings.HasPrefix(runID, "run-") {
+			t.Fatalf("generateRunID() = %q, want the run- prefix", runID)
+		}
+		seen[runID] = true
+	}
+}
+
 // agentStartTestScenarios holds one runnable scenario and one file for each
 // way a scenario can fail to start.
 var agentStartTestScenarios = map[string]string{
