@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -925,44 +926,41 @@ func limitEvidenceValue(value interface{}, depth int) interface{} {
 }
 
 func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
-	redactEventDataForHost(data, data.Hostname, cfg)
+	redactEventDataWith(data, newHostnameRedactor(cfg, data.Hostname))
 }
 
-func redactEventDataForHost(data *llm.EventData, hostname string, cfg agentconfig.RedactionConfig) {
-	if cfg.StripHostnames {
+func redactEventDataWith(data *llm.EventData, redactor *hostnameRedactor) {
+	if redactor.cfg.StripHostnames {
 		data.Hostname = "[REDACTED_HOSTNAME]"
 	}
-	data.Title = redactString(data.Title, hostname, cfg)
-	data.Entity = redactString(data.Entity, hostname, cfg)
-	if cfg.StripPaths && looksLikePath(data.Entity) {
-		data.Entity = "[REDACTED_PATH]"
-	}
-	data.Details, _ = redactEvidenceValue(data.Details, "", hostname, cfg).(map[string]interface{})
-	data.Reasons = redactEvidenceValue(data.Reasons, "", hostname, cfg)
-	data.References = redactEvidenceValue(data.References, "", hostname, cfg)
+	data.Title = redactor.redactString(data.Title)
+	data.Entity = redactor.redactEntity(data.Entity)
+	data.Details, _ = redactEvidenceValue(data.Details, "", redactor).(map[string]interface{})
+	data.Reasons = redactEvidenceValue(data.Reasons, "", redactor)
+	data.References = redactEvidenceValue(data.References, "", redactor)
 	if data.Investigation != nil {
-		data.Investigation.Mission = redactString(data.Investigation.Mission, hostname, cfg)
-		data.Investigation.Relationship = redactString(data.Investigation.Relationship, hostname, cfg)
+		data.Investigation.Mission = redactor.redactString(data.Investigation.Mission)
+		data.Investigation.Relationship = redactor.redactString(data.Investigation.Relationship)
 		for index := range data.Investigation.Goals {
 			goal := &data.Investigation.Goals[index]
-			goal.Description = redactString(goal.Description, hostname, cfg)
-			goal.SuccessCriteria = redactString(goal.SuccessCriteria, hostname, cfg)
+			goal.Description = redactor.redactString(goal.Description)
+			goal.SuccessCriteria = redactor.redactString(goal.SuccessCriteria)
 		}
 		for index, gap := range data.Investigation.EvidenceGaps {
-			data.Investigation.EvidenceGaps[index] = redactString(gap, hostname, cfg)
+			data.Investigation.EvidenceGaps[index] = redactor.redactString(gap)
 		}
 	}
 	if data.Annotations != nil {
 		for index := range data.Annotations.Tags {
-			data.Annotations.Tags[index].Name = redactString(data.Annotations.Tags[index].Name, hostname, cfg)
-			redactExistingProvenance(data.Annotations.Tags[index].Provenance, hostname, cfg)
+			data.Annotations.Tags[index].Name = redactor.redactString(data.Annotations.Tags[index].Name)
+			redactExistingProvenance(data.Annotations.Tags[index].Provenance, redactor)
 		}
 		for index := range data.Annotations.Comments {
-			data.Annotations.Comments[index].Text = redactString(data.Annotations.Comments[index].Text, hostname, cfg)
-			redactExistingProvenance(data.Annotations.Comments[index].Provenance, hostname, cfg)
+			data.Annotations.Comments[index].Text = redactor.redactString(data.Annotations.Comments[index].Text)
+			redactExistingProvenance(data.Annotations.Comments[index].Provenance, redactor)
 		}
 		if data.Annotations.CaseDisposition != nil {
-			data.Annotations.CaseDisposition.Note = redactString(data.Annotations.CaseDisposition.Note, hostname, cfg)
+			data.Annotations.CaseDisposition.Note = redactor.redactString(data.Annotations.CaseDisposition.Note)
 		}
 	}
 }
@@ -975,12 +973,10 @@ func (e *Engine) redactLLMRequest(primary *llm.EventData, context []llm.EventDat
 	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
 		return
 	}
-	hostnames := e.redactionHostnames()
-	for _, hostname := range hostnames {
-		redactEventDataForHost(primary, hostname, e.config.Safety.Redaction)
-		for index := range context {
-			redactEventDataForHost(&context[index], hostname, e.config.Safety.Redaction)
-		}
+	redactor := newHostnameRedactor(e.config.Safety.Redaction, e.redactionHostnames()...)
+	redactEventDataWith(primary, redactor)
+	for index := range context {
+		redactEventDataWith(&context[index], redactor)
 	}
 }
 
@@ -988,15 +984,12 @@ func (e *Engine) redactLLMText(value string) string {
 	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
 		return value
 	}
-	for _, hostname := range e.redactionHostnames() {
-		value = redactString(value, hostname, e.config.Safety.Redaction)
-	}
-	return value
+	return newHostnameRedactor(e.config.Safety.Redaction, e.redactionHostnames()...).redactString(value)
 }
 
 func (e *Engine) redactionHostnames() []string {
 	if e.config == nil || !e.config.Safety.Redaction.StripHostnames {
-		return []string{""}
+		return nil
 	}
 	seen := make(map[string]struct{})
 	for _, event := range e.eventCache {
@@ -1004,31 +997,31 @@ func (e *Engine) redactionHostnames() []string {
 			seen[hostname] = struct{}{}
 		}
 	}
-	hostnames := make([]string, 0, len(seen)+1)
+	hostnames := make([]string, 0, len(seen))
 	for hostname := range seen {
 		hostnames = append(hostnames, hostname)
 	}
 	// Replace longer names first so a short hostname cannot leave a suffix of
-	// an observed FQDN behind. Empty host still applies the other redactions
-	// when no event has been fetched yet (for example mission planning).
+	// an observed FQDN behind.
 	sort.Slice(hostnames, func(i, j int) bool {
 		if len(hostnames[i]) != len(hostnames[j]) {
 			return len(hostnames[i]) > len(hostnames[j])
 		}
 		return hostnames[i] < hostnames[j]
 	})
-	return append(hostnames, "")
+	return hostnames
 }
 
-func redactExistingProvenance(provenance *llm.ExistingAnnotationProvenance, hostname string, cfg agentconfig.RedactionConfig) {
+func redactExistingProvenance(provenance *llm.ExistingAnnotationProvenance, redactor *hostnameRedactor) {
 	if provenance == nil {
 		return
 	}
-	provenance.Relationship = redactString(provenance.Relationship, hostname, cfg)
-	provenance.Reason = redactString(provenance.Reason, hostname, cfg)
+	provenance.Relationship = redactor.redactString(provenance.Relationship)
+	provenance.Reason = redactor.redactString(provenance.Reason)
 }
 
-func redactEvidenceValue(value interface{}, key, hostname string, cfg agentconfig.RedactionConfig) interface{} {
+func redactEvidenceValue(value interface{}, key string, redactor *hostnameRedactor) interface{} {
+	cfg := redactor.cfg
 	normalizedKey := strings.ToLower(key)
 	if cfg.StripHostnames && (strings.Contains(normalizedKey, "hostname") || normalizedKey == "host" || normalizedKey == "computername") {
 		return "[REDACTED_HOSTNAME]"
@@ -1041,17 +1034,17 @@ func redactEvidenceValue(value interface{}, key, hostname string, cfg agentconfi
 	}
 	switch typed := value.(type) {
 	case string:
-		return redactString(typed, hostname, cfg)
+		return redactor.redactString(typed)
 	case []interface{}:
 		result := make([]interface{}, len(typed))
 		for i := range typed {
-			result[i] = redactEvidenceValue(typed[i], key, hostname, cfg)
+			result[i] = redactEvidenceValue(typed[i], key, redactor)
 		}
 		return result
 	case map[string]interface{}:
 		result := make(map[string]interface{}, len(typed))
 		for nestedKey, nestedValue := range typed {
-			result[nestedKey] = redactEvidenceValue(nestedValue, nestedKey, hostname, cfg)
+			result[nestedKey] = redactEvidenceValue(nestedValue, nestedKey, redactor)
 		}
 		return result
 	default:
@@ -1059,10 +1052,11 @@ func redactEvidenceValue(value interface{}, key, hostname string, cfg agentconfi
 	}
 }
 
-func redactString(value, hostname string, cfg agentconfig.RedactionConfig) string {
-	if cfg.StripHostnames && hostname != "" {
-		pattern := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(hostname))
-		value = pattern.ReplaceAllString(value, "[REDACTED_HOSTNAME]")
+// redactionPass replaces the hostname pattern, if any, and then applies the
+// configured user, path and IP replacements.
+func redactionPass(value string, hostname *regexp.Regexp, cfg agentconfig.RedactionConfig) string {
+	if hostname != nil {
+		value = hostname.ReplaceAllString(value, "[REDACTED_HOSTNAME]")
 	}
 	if cfg.StripUsernames {
 		value = windowsUserPattern.ReplaceAllString(value, `${1}[REDACTED_USER]`)
@@ -1076,6 +1070,128 @@ func redactString(value, hostname string, cfg agentconfig.RedactionConfig) strin
 		value = ipv4Pattern.ReplaceAllString(value, "[REDACTED_IP]")
 	}
 	return value
+}
+
+// foldedRedactionPlaceholders lists all text a redaction pass inserts.
+var foldedRedactionPlaceholders = []string{
+	foldCase("[REDACTED_HOSTNAME]"), foldCase("[REDACTED_USER]"), foldCase("[REDACTED_PATH]"), foldCase("[REDACTED_IP]"),
+}
+
+// hostnameRedactor redacts strings for an ordered list of hostnames. Its
+// result is that of one redactionPass per hostname, in order (one pass
+// without a hostname when the list is empty). Each pass replaces its hostname
+// case-insensitively before the user, path and IP replacements, so a later,
+// shorter hostname also sees the placeholders that earlier passes inserted.
+//
+// Running every pass on every string costs one regexp pass per hostname and
+// string, about 170,000 per model request at 500 observed hostnames. The
+// redactor compiles a hostname pattern at most once and runs, after the first
+// pass, only the passes whose hostname can occur in the string. The result is
+// the same:
+//   - the user, path and IP replacements are idempotent, so once a pass has
+//     run, a pass whose hostname does not occur changes nothing;
+//   - a pass keeps the text it does not replace and inserts only the fixed
+//     placeholders, so a hostname can occur in a later string only if it
+//     occurs in the original string, inside a placeholder, or across a
+//     placeholder boundary, which needs a bracket in the hostname.
+//
+// One combined pattern for all hostnames would not be equivalent: it replaces
+// the leftmost of two overlapping hostnames rather than the longer one, and it
+// replaces an IP-shaped hostname that an earlier pass redacts as an IP. With
+// many distinct hostnames it is also slower to match than the substring checks.
+type hostnameRedactor struct {
+	cfg       agentconfig.RedactionConfig
+	hostnames []string
+	folded    []string
+	// inserted marks hostnames that can match text a pass inserted.
+	inserted []bool
+	patterns []*regexp.Regexp
+}
+
+func newHostnameRedactor(cfg agentconfig.RedactionConfig, hostnames ...string) *hostnameRedactor {
+	redactor := &hostnameRedactor{cfg: cfg}
+	if !cfg.StripHostnames {
+		return redactor
+	}
+	for _, hostname := range hostnames {
+		if hostname == "" {
+			continue
+		}
+		folded := foldCase(hostname)
+		inserted := strings.ContainsAny(hostname, "[]")
+		for _, placeholder := range foldedRedactionPlaceholders {
+			inserted = inserted || strings.Contains(placeholder, folded)
+		}
+		redactor.hostnames = append(redactor.hostnames, hostname)
+		redactor.folded = append(redactor.folded, folded)
+		redactor.inserted = append(redactor.inserted, inserted)
+	}
+	redactor.patterns = make([]*regexp.Regexp, len(redactor.hostnames))
+	return redactor
+}
+
+func (r *hostnameRedactor) redactString(value string) string {
+	return r.redact(value, false)
+}
+
+// redactEntity also replaces a value that looks like a path after a pass.
+func (r *hostnameRedactor) redactEntity(value string) string {
+	return r.redact(value, true)
+}
+
+func (r *hostnameRedactor) redact(value string, entity bool) string {
+	pass := func(value string, hostname *regexp.Regexp) string {
+		value = redactionPass(value, hostname, r.cfg)
+		if entity && r.cfg.StripPaths && looksLikePath(value) {
+			return "[REDACTED_PATH]"
+		}
+		return value
+	}
+	if len(r.hostnames) == 0 {
+		return pass(value, nil)
+	}
+	folded := foldCase(value)
+	for index := range r.hostnames {
+		switch {
+		case r.inserted[index] || strings.Contains(folded, r.folded[index]):
+			value = pass(value, r.pattern(index))
+		case index == 0:
+			value = pass(value, nil)
+		}
+	}
+	return value
+}
+
+func (r *hostnameRedactor) pattern(index int) *regexp.Regexp {
+	if r.patterns[index] == nil {
+		r.patterns[index] = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(r.hostnames[index]))
+	}
+	return r.patterns[index]
+}
+
+// foldCase maps every rune to the smallest rune it matches under Unicode
+// simple case folding, the comparison regexp uses for (?i) literals. A (?i)
+// hostname pattern therefore matches a text exactly when the folded hostname
+// is a substring of the folded text. Invalid UTF-8 bytes become U+FFFD, as
+// regexp decodes them.
+func foldCase(value string) string {
+	var builder strings.Builder
+	builder.Grow(len(value))
+	for _, r := range value {
+		if r < utf8.RuneSelf {
+			if 'a' <= r && r <= 'z' {
+				r -= 'a' - 'A'
+			}
+			builder.WriteByte(byte(r))
+			continue
+		}
+		least := r
+		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+			least = min(least, folded)
+		}
+		builder.WriteRune(least)
+	}
+	return builder.String()
 }
 
 func looksLikePath(value string) bool {
