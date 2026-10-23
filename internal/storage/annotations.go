@@ -1441,14 +1441,10 @@ func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment st
 	return true, nil
 }
 
-// activeAgentCommentForRunTx checks the run's active agent comments on the
-// event before the run comments on it. It returns true when one of them was
-// written by the payload with this digest, and ErrAgentAnnotationConflict when
-// the run commented with anything else. Comments recorded before payload
-// digests existed match no payload.
-func activeAgentCommentForRunTx(tx *sql.Tx, eventID, runID, payloadDigest string) (bool, error) {
-	var comments, samePayload int
-	err := tx.QueryRow(`
+// activeAgentCommentForRunQuery counts the run's active agent comments on the
+// event and those of them written by one payload. Its parameters are the
+// payload digest, the event ID, the run ID and the agent category.
+const activeAgentCommentForRunQuery = `
 		SELECT COUNT(*), COUNT(CASE WHEN p.payload_digest = ? THEN 1 END)
 		FROM annotation_provenance p
 		JOIN comments c ON c.id = p.annotation_row_id
@@ -1456,7 +1452,17 @@ func activeAgentCommentForRunTx(tx *sql.Tx, eventID, runID, payloadDigest string
 		  AND p.event_id = ?
 		  AND p.run_id = ?
 		  AND p.reverted_at IS NULL
-		  AND c.category = ?`,
+		  AND c.category = ?`
+
+// activeAgentCommentForRunTx checks the run's active agent comments on the
+// event before the run comments on it. It returns true when one of them was
+// written by the payload with this digest, and ErrAgentAnnotationConflict when
+// the run commented with anything else. Comments recorded before payload
+// digests existed match no payload.
+func activeAgentCommentForRunTx(tx *sql.Tx, eventID, runID, payloadDigest string) (bool, error) {
+	var comments, samePayload int
+	err := tx.QueryRow(
+		activeAgentCommentForRunQuery,
 		payloadDigest, eventID, strings.TrimSpace(runID), AnnotationCategoryAgent,
 	).Scan(&comments, &samePayload)
 	if err != nil {
