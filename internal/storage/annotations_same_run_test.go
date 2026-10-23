@@ -192,3 +192,147 @@ func TestAgentCommentWithoutPayloadDigestConflicts(t *testing.T) {
 		t.Fatalf("AddCommentWithProvenanceIfMissing(another run) = %v, %v; want true, nil", created, err)
 	}
 }
+
+// Only an active agent comment by the same run on the same event decides
+// whether the run's next comment on that event is written, skipped as a
+// repeated delivery, or refused as a conflict. Each case is one condition of
+// that check. The next comment names the run with blanks around it, which
+// still name the same run.
+func TestAgentCommentChecksOnlyTheRunsActiveCommentOnTheEvent(t *testing.T) {
+	run := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1", SeedEventID: "seed-a"}
+	const earlier, next = "[AI agent] Earlier note.", "[AI agent] Next note."
+	tests := []struct {
+		name         string
+		setup        func(t *testing.T, store *AnnotationsStore)
+		wantCreated  bool
+		wantConflict bool
+	}{
+		{
+			name:        "nothing before",
+			setup:       func(*testing.T, *AnnotationsStore) {},
+			wantCreated: true,
+		},
+		{
+			name: "the run commented on another event",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-2", earlier, run)
+			},
+			wantCreated: true,
+		},
+		{
+			name: "another run commented on the event",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-1", earlier, AnnotationProvenance{RunID: "run-2", ScenarioID: "scenario-1"})
+			},
+			wantCreated: true,
+		},
+		{
+			name: "the run tagged and bookmarked the event",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				if err := store.AddTagWithProvenance("event-1", "suspicious", run); err != nil {
+					t.Fatalf("AddTagWithProvenance() error = %v", err)
+				}
+				if err := store.SetBookmarkWithProvenance("event-1", "label", run); err != nil {
+					t.Fatalf("SetBookmarkWithProvenance() error = %v", err)
+				}
+			},
+			wantCreated: true,
+		},
+		{
+			name: "the run's comment on the event was reverted",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-1", earlier, run)
+				if _, err := store.RevertAgentAnnotations("run-1"); err != nil {
+					t.Fatalf("RevertAgentAnnotations() error = %v", err)
+				}
+			},
+			wantCreated: true,
+		},
+		{
+			name: "the run's comment record is closed but its row remains",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-1", earlier, run)
+				if _, err := store.db.Exec("UPDATE annotation_provenance SET reverted_at = CURRENT_TIMESTAMP WHERE event_id = 'event-1'"); err != nil {
+					t.Fatalf("close comment record: %v", err)
+				}
+			},
+			wantCreated: true,
+		},
+		{
+			name: "the run's comment row is gone but its record is open",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-1", earlier, run)
+				if _, err := store.db.Exec("DELETE FROM comments WHERE event_id = 'event-1'"); err != nil {
+					t.Fatalf("delete comment row: %v", err)
+				}
+			},
+			wantCreated: true,
+		},
+		{
+			name: "the run's comment row is no longer an agent comment",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-1", earlier, run)
+				if _, err := store.db.Exec("UPDATE comments SET category = ? WHERE event_id = 'event-1'", AnnotationCategoryHuman); err != nil {
+					t.Fatalf("relabel comment row: %v", err)
+				}
+			},
+			wantCreated: true,
+		},
+		{
+			name: "the run commented on the event with other text",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-1", earlier, run)
+			},
+			wantConflict: true,
+		},
+		{
+			name: "the run sent the same comment",
+			setup: func(t *testing.T, store *AnnotationsStore) {
+				mustAddAgentComment(t, store, "event-1", next, run)
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store, err := NewAnnotationsStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewAnnotationsStore() error = %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			test.setup(t, store)
+
+			padded := run
+			padded.RunID = "  run-1 "
+			created, err := store.AddCommentWithProvenanceIfMissing("event-1", next, padded)
+			if created != test.wantCreated || errors.Is(err, ErrAgentAnnotationConflict) != test.wantConflict ||
+				(err != nil && !test.wantConflict) {
+				t.Fatalf("AddCommentWithProvenanceIfMissing() = %v, %v; want created %v, conflict %v",
+					created, err, test.wantCreated, test.wantConflict)
+			}
+			comments, err := store.GetComments("event-1")
+			if err != nil {
+				t.Fatalf("GetComments() error = %v", err)
+			}
+			var nextComments int
+			for _, comment := range comments {
+				if comment.Comment == next {
+					nextComments++
+				}
+			}
+			wantNext := 1
+			if test.wantConflict {
+				wantNext = 0
+			}
+			if nextComments != wantNext {
+				t.Fatalf("event-1 has %d comments %q, want %d (all comments %#v)", nextComments, next, wantNext, comments)
+			}
+		})
+	}
+}
+
+func mustAddAgentComment(t *testing.T, store *AnnotationsStore, eventID, comment string, provenance AnnotationProvenance) {
+	t.Helper()
+	if created, err := store.AddCommentWithProvenanceIfMissing(eventID, comment, provenance); err != nil || !created {
+		t.Fatalf("AddCommentWithProvenanceIfMissing(%q, %q) = %v, %v; want true, nil", eventID, comment, created, err)
+	}
+}
