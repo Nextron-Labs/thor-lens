@@ -280,6 +280,13 @@ function getDetailContent(event: EventDetail, tab: string): string {
   }
 }
 
+interface AnnotationDraft {
+  tag: string;
+  comment: string;
+}
+
+const EMPTY_DRAFT: AnnotationDraft = { tag: '', comment: '' };
+
 // Annotation writes can be rejected (a tag over 64 bytes, a comment over 10,000,
 // a case that changed in another tab). Report why and tell the caller, so a
 // typed draft is only cleared once the write succeeded.
@@ -319,8 +326,9 @@ export function DetailPane({
   onOpenContextMenu,
 }: DetailPaneProps) {
   const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
-  const [newTag, setNewTag] = useState('');
-  const [newComment, setNewComment] = useState('');
+  // Unsent text belongs to the event it was typed for: a referenced event
+  // shows its own draft, and Back restores this one.
+  const [draftsByEvent, setDraftsByEvent] = useState<Record<string, AnnotationDraft>>({});
   const [tagError, setTagError] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [savingTag, setSavingTag] = useState(false);
@@ -329,6 +337,7 @@ export function DetailPane({
   const copyStatusTimerRef = useRef<number | null>(null);
   const eventKey = event?.event_id || '';
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
+  const { tag: newTag, comment: newComment } = draftsByEvent[eventKey] ?? EMPTY_DRAFT;
   const referencesAvailable = hasReferences(event?.raw_references);
   const assessments = event?.ai_assessments || [];
   const assessmentsAvailable = assessments.length > 0;
@@ -347,6 +356,23 @@ export function DetailPane({
       ]);
     });
   }, [eventKey]);
+
+  // Only events with unsent text keep an entry.
+  const updateDraft = useCallback((
+    eventId: string,
+    field: keyof AnnotationDraft,
+    update: (draft: string) => string,
+  ) => {
+    if (!eventId) return;
+    setDraftsByEvent((current) => {
+      const previous = current[eventId] ?? EMPTY_DRAFT;
+      const next = { ...previous, [field]: update(previous[field]) };
+      const drafts = { ...current };
+      if (next.tag || next.comment) drafts[eventId] = next;
+      else delete drafts[eventId];
+      return drafts;
+    });
+  }, []);
 
   useEffect(() => {
     if (!onBack) return;
@@ -409,22 +435,26 @@ export function DetailPane({
     copyStatusTimerRef.current = window.setTimeout(() => setCopyStatus(null), copied ? 2_000 : 5_000);
   };
 
+  // A save can finish after the pane moved on: it clears the draft of the
+  // event it was saved for.
   const handleAddTag = async () => {
+    const eventId = eventKey;
     const tag = newTag.trim();
     if (!tag || savingTag) return;
     setSavingTag(true);
     if (await saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')) {
-      setNewTag((draft) => (draft.trim() === tag ? '' : draft));
+      updateDraft(eventId, 'tag', (draft) => (draft.trim() === tag ? '' : draft));
     }
     setSavingTag(false);
   };
 
   const handleAddComment = async () => {
+    const eventId = eventKey;
     const comment = newComment.trim();
     if (!comment || savingComment) return;
     setSavingComment(true);
     if (await saveAnnotation(() => onAddComment(comment), setCommentError, 'Comment could not be saved')) {
-      setNewComment((draft) => (draft.trim() === comment ? '' : draft));
+      updateDraft(eventId, 'comment', (draft) => (draft.trim() === comment ? '' : draft));
     }
     setSavingComment(false);
   };
@@ -914,7 +944,8 @@ export function DetailPane({
                   size="xs"
                   value={newComment}
                   onChange={(e) => {
-                    setNewComment(e.target.value);
+                    const { value } = e.target;
+                    updateDraft(eventKey, 'comment', () => value);
                     setCommentError(null);
                   }}
                   error={Boolean(commentError)}
@@ -989,7 +1020,8 @@ export function DetailPane({
             size="xs"
             value={newTag}
             onChange={(e) => {
-              setNewTag(e.target.value);
+              const { value } = e.target;
+              updateDraft(eventKey, 'tag', () => value);
               setTagError(null);
             }}
             onKeyDown={(e) => e.key === 'Enter' && handleAddTag()}
