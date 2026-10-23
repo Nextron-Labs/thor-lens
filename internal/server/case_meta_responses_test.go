@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,93 @@ func newFleetCaseHost(tb testing.TB, scans int) http.Handler {
 	mux := http.NewServeMux()
 	host.registerRoutes(mux)
 	return mux
+}
+
+// The web UI reads ingestion.scans from /api/meta and /api/cases, and never
+// reads active_case.ingestion from /api/app-state or ingestion.sources from
+// any of them. The polled responses leave out what it does not read.
+func TestPolledCaseSummariesCarryIngestionListsOnlyWhereTheUIReadsThem(t *testing.T) {
+	mux := newFleetCaseHost(t, 3)
+	activeCase := func(body []byte) (json.RawMessage, error) {
+		var state struct {
+			ActiveCase struct {
+				Ingestion json.RawMessage `json:"ingestion"`
+			} `json:"active_case"`
+		}
+		err := json.Unmarshal(body, &state)
+		return state.ActiveCase.Ingestion, err
+	}
+	listedCase := func(body []byte) (json.RawMessage, error) {
+		var cases []struct {
+			Ingestion json.RawMessage `json:"ingestion"`
+		}
+		if err := json.Unmarshal(body, &cases); err != nil || len(cases) != 1 {
+			return nil, fmt.Errorf("want one listed case, got %d (%v)", len(cases), err)
+		}
+		return cases[0].Ingestion, nil
+	}
+	caseMeta := func(body []byte) (json.RawMessage, error) {
+		var meta struct {
+			Ingestion json.RawMessage `json:"ingestion"`
+		}
+		err := json.Unmarshal(body, &meta)
+		return meta.Ingestion, err
+	}
+	tests := []struct {
+		path        string
+		ingestion   func([]byte) (json.RawMessage, error)
+		wantScans   bool
+		wantSources bool
+	}{
+		{"/api/app-state", activeCase, false, false},
+		{"/api/app-state?include=scans", activeCase, true, false},
+		{"/api/app-state?include=scans,sources", activeCase, true, true},
+		{"/api/cases", listedCase, true, false},
+		{"/api/cases?include=sources", listedCase, true, true},
+		{"/api/meta", caseMeta, true, false},
+		{"/api/meta?include=sources", caseMeta, true, true},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			response := serveSetupRequest(mux, httptest.NewRequest(http.MethodGet, test.path, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+			}
+			raw, err := test.ingestion(response.Body.Bytes())
+			if err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			var ingestion struct {
+				IdentifiedScans int               `json:"identified_scans"`
+				Lifecycle       string            `json:"lifecycle"`
+				Scans           []json.RawMessage `json:"scans"`
+				Sources         []json.RawMessage `json:"sources"`
+			}
+			if err := json.Unmarshal(raw, &ingestion); err != nil {
+				t.Fatalf("decode ingestion %s: %v", raw, err)
+			}
+			if ingestion.IdentifiedScans != 3 || ingestion.Lifecycle != "open" {
+				t.Fatalf("ingestion counters = %s, want identified_scans 3 and lifecycle open", raw)
+			}
+			checkList := func(name string, list []json.RawMessage, want bool) {
+				if (want && len(list) != 3) || (!want && list != nil) {
+					t.Errorf("%s has %d entries, want the list included=%v", name, len(list), want)
+				}
+			}
+			checkList("scans", ingestion.Scans, test.wantScans)
+			checkList("sources", ingestion.Sources, test.wantSources)
+		})
+	}
+}
+
+func TestPolledCaseSummariesRejectUnknownIncludeValues(t *testing.T) {
+	mux := newFleetCaseHost(t, 1)
+	for _, path := range []string{"/api/app-state?include=hosts", "/api/cases?include=scans,hosts", "/api/meta?include=hosts"} {
+		response := serveSetupRequest(mux, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("GET %s status = %d, want 400: %.200s", path, response.Code, response.Body.String())
+		}
+	}
 }
 
 // BenchmarkPolledCaseRequests times one cheap case API request and the three
