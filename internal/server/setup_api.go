@@ -209,11 +209,20 @@ func (s *importJobState) applyProgress(progress importer.Progress) {
 	})
 }
 
-func (h *caseHost) handleAppState(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, h.appState())
+func (h *caseHost) handleAppState(w http.ResponseWriter, r *http.Request) {
+	lists, err := requestedIngestionLists(r, appStateIngestionLists)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, h.appStateWithLists(lists))
 }
 
 func (h *caseHost) appState() serverAppState {
+	return h.appStateWithLists(appStateIngestionLists)
+}
+
+func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 	state := serverAppState{
 		Mode:      "setup",
 		Ingestion: h.ingestionState(),
@@ -247,7 +256,7 @@ func (h *caseHost) appState() serverAppState {
 				lease.Release()
 			}
 		}
-		summary := summaryFromMeta(filepath.Base(runtime.caseDir), meta)
+		summary := summaryFromMeta(filepath.Base(runtime.caseDir), meta, lists)
 		state.ActiveCase = &summary
 		state.MCP.Available = runtime.mcpHTTP != nil
 		state.MCP.ActiveCase = summary.Name
@@ -298,8 +307,13 @@ func mcpSetupState(cfg Config) mcpSetupDTO {
 	}
 }
 
-func (h *caseHost) handleListCases(w http.ResponseWriter, _ *http.Request) {
-	cases, err := h.listCases()
+func (h *caseHost) handleListCases(w http.ResponseWriter, r *http.Request) {
+	lists, err := requestedIngestionLists(r, caseListIngestionLists)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cases, err := h.listCasesWithLists(lists)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -542,6 +556,10 @@ func isRemovableCase(caseRoot *os.Root) bool {
 }
 
 func (h *caseHost) listCases() ([]caseSummary, error) {
+	return h.listCasesWithLists(caseListIngestionLists)
+}
+
+func (h *caseHost) listCasesWithLists(lists ingestionLists) ([]caseSummary, error) {
 	entries, err := os.ReadDir(h.casesDir)
 	if err != nil {
 		return nil, fmt.Errorf("read cases directory: %w", err)
@@ -566,7 +584,7 @@ func (h *caseHost) listCases() ([]caseSummary, error) {
 		if metaErr != nil {
 			continue
 		}
-		summary := summaryFromMeta(entry.Name(), meta)
+		summary := summaryFromMeta(entry.Name(), meta, lists)
 		removalToken, tokenErr := h.issueCaseRemovalToken(entry.Name(), info)
 		if tokenErr != nil {
 			return nil, fmt.Errorf("create case removal token: %w", tokenErr)
@@ -583,7 +601,7 @@ func (h *caseHost) listCases() ([]caseSummary, error) {
 	return cases, nil
 }
 
-func summaryFromMeta(directoryName string, meta *timeline.CaseMeta) caseSummary {
+func summaryFromMeta(directoryName string, meta *timeline.CaseMeta, lists ingestionLists) caseSummary {
 	sourceRecords := meta.SourceRecords
 	if sourceRecords == 0 && meta.InputLines > 0 {
 		sourceRecords = meta.InputLines
@@ -610,7 +628,7 @@ func summaryFromMeta(directoryName string, meta *timeline.CaseMeta) caseSummary 
 		DetectionBearingSourceRecords: meta.DetectionBearingSourceRecords,
 		SourceFiles:                   append([]string(nil), meta.SourceFiles...),
 		Hostnames:                     append([]string(nil), meta.Hostnames...),
-		Ingestion:                     timeline.CloneIngestionMeta(meta.Ingestion),
+		Ingestion:                     lists.apply(meta.Ingestion),
 	}
 }
 

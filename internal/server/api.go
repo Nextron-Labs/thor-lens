@@ -107,6 +107,11 @@ func (e *apiError) write(w http.ResponseWriter) {
 
 // HandleMeta returns case metadata
 func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
+	lists, err := requestedIngestionLists(r, caseMetaIngestionLists)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	snapshot, err := h.querySnapshot(r.Context())
 	if err != nil || snapshot.meta == nil {
 		writeError(w, http.StatusInternalServerError, "Metadata not available")
@@ -160,7 +165,7 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 		"source_format":                    meta.SourceFormat,
 		"hostnames":                        meta.Hostnames,
 		"skipped_files":                    meta.SkippedFiles,
-		"ingestion":                        timeline.CloneIngestionMeta(meta.Ingestion),
+		"ingestion":                        lists.apply(meta.Ingestion),
 		"data_version":                     snapshot.generation,
 	}
 
