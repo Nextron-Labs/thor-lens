@@ -1,0 +1,161 @@
+import type { ImportDiagnosticsResponse, ImportJob } from '../api/types';
+import { ACTIVE_IMPORT_STATUSES } from './setupImport';
+
+// The browser import as one state machine:
+//
+//   idle --checkStarted--> checking --uploadStarted--> uploading
+//   checking --checkBlocked | checkFailed--> idle
+//   uploading --uploadSucceeded--> processing | completed | failed
+//   uploading --uploadFailed--> idle (with the refusal)
+//   processing --jobUpdated--> processing | completed | failed
+//   failed --reset--> idle
+//
+// Each phase carries only the data it can show, so an upload with a job, a
+// poll error outside processing or a form error during an import cannot be
+// represented. An action that does not apply to the current phase returns the
+// state unchanged.
+
+export interface ImportFormErrors {
+  // A refusal of the whole submission, shown above the submit button.
+  submitError: string | null;
+  caseNameError: string | null;
+  logTimezoneError: string | null;
+}
+
+export interface UploadProgress {
+  loaded: number;
+  total: number;
+}
+
+export type DiagnosticsPreview =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'loaded'; diagnostics: ImportDiagnosticsResponse }
+  | { status: 'failed'; error: string };
+
+export type ImportFlowState =
+  | ({ phase: 'idle' } & ImportFormErrors)
+  | ({ phase: 'checking' } & ImportFormErrors)
+  | { phase: 'uploading'; progress: UploadProgress }
+  | { phase: 'processing'; job: ImportJob; pollError: string | null }
+  | { phase: 'completed'; job: ImportJob; diagnostics: DiagnosticsPreview }
+  | { phase: 'failed'; job: ImportJob };
+
+export type ImportFlowPhase = ImportFlowState['phase'];
+
+export type ImportFlowAction =
+  // idle: the selection was refused before the service was asked.
+  | { type: 'submitRejected'; message: string }
+  // idle or checking: the analyst changed what an error was about.
+  | { type: 'formErrorCleared'; error: keyof ImportFormErrors }
+  | { type: 'checkStarted' }
+  // checking: a case is active, which the page shows instead of an error.
+  | { type: 'checkBlocked' }
+  | { type: 'checkFailed'; message: string }
+  | { type: 'uploadStarted'; total: number }
+  | { type: 'uploadProgressed'; loaded: number; total: number }
+  | { type: 'uploadSucceeded'; job: ImportJob }
+  | { type: 'uploadFailed'; errors: Partial<ImportFormErrors> }
+  | { type: 'jobUpdated'; job: ImportJob }
+  | { type: 'pollFailed'; message: string }
+  | { type: 'diagnosticsRequested' }
+  | { type: 'diagnosticsLoaded'; diagnostics: ImportDiagnosticsResponse }
+  | { type: 'diagnosticsFailed'; message: string }
+  | { type: 'reset' };
+
+const NO_FORM_ERRORS: ImportFormErrors = {
+  submitError: null,
+  caseNameError: null,
+  logTimezoneError: null,
+};
+
+const IDLE: ImportFlowState = { phase: 'idle', ...NO_FORM_ERRORS };
+
+// The phase an import job puts the page in. The server sends only the five
+// statuses of ImportStatus; anything else ends like a failed import.
+function stateForJob(job: ImportJob): ImportFlowState {
+  if (ACTIVE_IMPORT_STATUSES.has(job.status)) return { phase: 'processing', job, pollError: null };
+  if (job.status === 'completed') return { phase: 'completed', job, diagnostics: { status: 'idle' } };
+  return { phase: 'failed', job };
+}
+
+/** The state of a page that opens without an import or resumes one. */
+export function initialImportFlow(initialImport?: ImportJob): ImportFlowState {
+  return initialImport ? stateForJob(initialImport) : IDLE;
+}
+
+export function importFlowReducer(state: ImportFlowState, action: ImportFlowAction): ImportFlowState {
+  switch (state.phase) {
+    case 'idle':
+      switch (action.type) {
+        case 'submitRejected':
+          return { ...state, submitError: action.message };
+        case 'formErrorCleared':
+          return state[action.error] === null ? state : { ...state, [action.error]: null };
+        case 'checkStarted':
+          return { ...state, phase: 'checking' };
+        default:
+          return state;
+      }
+    case 'checking':
+      switch (action.type) {
+        case 'formErrorCleared':
+          return state[action.error] === null ? state : { ...state, [action.error]: null };
+        case 'checkBlocked':
+          return { ...state, phase: 'idle', submitError: null };
+        case 'checkFailed':
+          return { ...state, phase: 'idle', submitError: action.message };
+        case 'uploadStarted':
+          return { phase: 'uploading', progress: { loaded: 0, total: action.total } };
+        default:
+          return state;
+      }
+    case 'uploading':
+      switch (action.type) {
+        case 'uploadProgressed':
+          return { phase: 'uploading', progress: { loaded: action.loaded, total: action.total } };
+        case 'uploadSucceeded':
+          return stateForJob(action.job);
+        case 'uploadFailed':
+          return { phase: 'idle', ...NO_FORM_ERRORS, ...action.errors };
+        default:
+          return state;
+      }
+    case 'processing':
+      switch (action.type) {
+        case 'jobUpdated':
+          return stateForJob(action.job);
+        case 'pollFailed':
+          return { ...state, pollError: action.message };
+        default:
+          return state;
+      }
+    case 'completed':
+      switch (action.type) {
+        case 'diagnosticsRequested':
+          return { ...state, diagnostics: { status: 'loading' } };
+        case 'diagnosticsLoaded':
+          return { ...state, diagnostics: { status: 'loaded', diagnostics: action.diagnostics } };
+        case 'diagnosticsFailed':
+          return { ...state, diagnostics: { status: 'failed', error: action.message } };
+        default:
+          return state;
+      }
+    case 'failed':
+      return action.type === 'reset' ? IDLE : state;
+  }
+}
+
+/** The job of an import the server accepted, if the page shows one. */
+export function importFlowJob(state: ImportFlowState): ImportJob | null {
+  return state.phase === 'processing' || state.phase === 'completed' || state.phase === 'failed'
+    ? state.job
+    : null;
+}
+
+/** The errors the import form shows; none while an import runs. */
+export function importFormErrors(state: ImportFlowState): ImportFormErrors {
+  if (state.phase !== 'idle' && state.phase !== 'checking') return NO_FORM_ERRORS;
+  const { submitError, caseNameError, logTimezoneError } = state;
+  return { submitError, caseNameError, logTimezoneError };
+}

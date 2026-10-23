@@ -10,7 +10,6 @@ import {
   Divider,
   Group,
   Loader,
-  Modal,
   Paper,
   Progress,
   ScrollArea,
@@ -22,7 +21,6 @@ import {
   TextInput,
   ThemeIcon,
   Title,
-  Tooltip,
   UnstyledButton,
 } from '@mantine/core';
 import {
@@ -52,26 +50,33 @@ import type {
   ImportDiagnosticsResponse,
   ImportJob,
   ImportResult,
-  ImportStatus,
   MCPInfo,
   NetworkIngestResponse,
 } from '../api/types';
+import { useImportJob } from '../hooks/useImportJob';
+import { useLauncherState } from '../hooks/useLauncherState';
 import { formatBytes, formatCount } from '../utils/format';
-import { deriveHostCoverage } from '../utils/hostCoverage';
-import { scanState } from '../utils/ingestScan';
+import {
+  ACTIVE_IMPORT_STATUSES,
+  MAX_IMPORT_FILES,
+  deriveCaseName,
+  displayPhase,
+  displaySourceFileName,
+  duplicateLogicalSources,
+  formatDuration,
+  importProgress,
+  isActiveCaseConflict,
+  readableError,
+} from '../utils/setupImport';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
+import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
+import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
-import { CaseSystemDetails } from './CaseSystemDetails';
+import { CaseList, type CaseRemovalNotice } from './CaseList';
 
-const CASE_FILE_EXTENSION = /\.(?:jsonl|json|log)$/i;
-const COMPRESSED_EXTENSION = /\.(?:gz|zst|zstd)$/i;
-const ACTIVE_IMPORT_STATUSES = new Set<ImportStatus>(['queued', 'importing', 'activating']);
-const DIAGNOSTIC_PREVIEW_LIMIT = 100;
-const MAX_IMPORT_FILES = 256;
-const SETUP_APP_STATE_POLL_INTERVAL_MS = 5_000;
 export type SetupTab = 'import' | 'cases' | 'receiver' | 'mcp';
 
 interface SetupPageProps {
@@ -87,111 +92,6 @@ interface SummaryMetricProps {
   label: string;
   value: number | string;
   color?: string;
-}
-
-interface CaseRemovalNotice {
-  kind: 'success' | 'warning';
-  message: string;
-}
-
-interface ServiceCaseCloseTarget {
-  name: string;
-  activationID: string;
-}
-
-interface DuplicateSourceGroup {
-  logicalName: string;
-  fileNames: string[];
-}
-
-function readableError(error: unknown): string {
-  return error instanceof Error ? error.message : 'An unexpected error occurred.';
-}
-
-function isActiveCaseConflict(error: unknown): boolean {
-  return /case is (?:already|currently) active/i.test(readableError(error));
-}
-
-// The server refuses a taken or invalid case name and an unknown timezone
-// before any file is transferred; these messages belong to their fields.
-const CASE_NAME_REJECTION = /^(?:case name|a case with this name|this case name)\b/i;
-const LOG_TIMEZONE_REJECTION = /^invalid log timezone\b/i;
-
-// Import refusals are written for the user; drop the client's "API error:"
-// prefix and present them as a sentence.
-function importRejectionMessage(error: unknown): string {
-  const message = readableError(error).replace(/^API error:\s*/, '');
-  const sentence = message.charAt(0).toUpperCase() + message.slice(1);
-  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
-}
-
-function deriveCaseName(fileName: string): string {
-  const withoutCompression = fileName.replace(COMPRESSED_EXTENSION, '');
-  const withoutLogExtension = withoutCompression.replace(CASE_FILE_EXTENSION, '');
-  return withoutLogExtension.trim() || 'new-case';
-}
-
-function duplicateLogicalSources(files: File[]): DuplicateSourceGroup[] {
-  const sourceGroups = new Map<string, DuplicateSourceGroup>();
-  files.forEach((file) => {
-    const logicalName = file.name.replace(COMPRESSED_EXTENSION, '');
-    const key = logicalName.toLowerCase();
-    const group = sourceGroups.get(key);
-    if (group) {
-      group.fileNames.push(file.name);
-    } else {
-      sourceGroups.set(key, { logicalName, fileNames: [file.name] });
-    }
-  });
-  return Array.from(sourceGroups.values()).filter((group) => group.fileNames.length > 1);
-}
-
-function displaySourceFileName(value: string): string {
-  const components = value.split(/[\\/]/);
-  return components[components.length - 1] || value;
-}
-
-function formatDuration(milliseconds: number | undefined): string {
-  if (milliseconds === undefined) return '—';
-  if (milliseconds < 1000) return `${milliseconds} ms`;
-  if (milliseconds < 60_000) return `${(milliseconds / 1000).toFixed(1)} s`;
-  const minutes = Math.floor(milliseconds / 60_000);
-  const seconds = Math.round((milliseconds % 60_000) / 1000);
-  return `${minutes}m ${seconds}s`;
-}
-
-function formatImportTime(value: string | undefined): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
-}
-
-function displayPhase(job: ImportJob): string {
-  if (job.phase.trim()) {
-    return job.phase.replace(/_/g, ' ');
-  }
-  switch (job.status) {
-    case 'queued':
-      return 'Waiting to start';
-    case 'importing':
-      return 'Importing records';
-    case 'activating':
-      return 'Preparing the Timeline';
-    case 'completed':
-      return 'Import completed';
-    case 'failed':
-      return 'Import failed';
-  }
-}
-
-function importProgress(job: ImportJob): number {
-  if (job.status === 'activating' || job.status === 'completed') return 100;
-  if (job.total_bytes <= 0) return 0;
-  return Math.max(0, Math.min(100, (job.processed_bytes / job.total_bytes) * 100));
 }
 
 function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricProps) {
@@ -448,8 +348,6 @@ export function SetupPage({
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
-  const readyTransitionReportedRef = useRef(false);
-  const jobStatusRef = useRef(initialImport?.status);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const caseNameInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
@@ -459,16 +357,6 @@ export function SetupPage({
   const [logTimezone, setLogTimezone] = useState('Local');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState({ loaded: 0, total: 0 });
-  const [job, setJob] = useState<ImportJob | null>(initialImport || null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [caseNameError, setCaseNameError] = useState<string | null>(null);
-  const [logTimezoneError, setLogTimezoneError] = useState<string | null>(null);
-  const [pollError, setPollError] = useState<string | null>(null);
-  const [diagnostics, setDiagnostics] = useState<ImportDiagnosticsResponse | null>(null);
-  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
-  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [casesLoading, setCasesLoading] = useState(true);
   const [casesError, setCasesError] = useState<string | null>(null);
@@ -477,13 +365,6 @@ export function SetupPage({
   const [removingCase, setRemovingCase] = useState(false);
   const [removeCaseError, setRemoveCaseError] = useState<string | null>(null);
   const [caseRemovalNotice, setCaseRemovalNotice] = useState<CaseRemovalNotice | null>(null);
-  const [activeServiceCase, setActiveServiceCase] = useState<CaseSummary | null>(
-    initialActiveCase ?? null,
-  );
-  const [ingestionInfo, setIngestionInfo] = useState<NetworkIngestResponse | undefined>(initialIngestion);
-  const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>(initialMCP);
-  const [launcherStateError, setLauncherStateError] = useState<string | null>(null);
-  const [checkingImportAvailability, setCheckingImportAvailability] = useState(false);
   const [closeActiveCaseConfirmationOpen, setCloseActiveCaseConfirmationOpen] = useState(false);
   const [closeActiveCaseTarget, setCloseActiveCaseTarget] = useState<ServiceCaseCloseTarget | null>(null);
   const [closingActiveCase, setClosingActiveCase] = useState(false);
@@ -491,9 +372,36 @@ export function SetupPage({
   const [refreshingCloseImpact, setRefreshingCloseImpact] = useState(false);
   const [closeImpactRefreshError, setCloseImpactRefreshError] = useState<string | null>(null);
   const caseRemovalNoticeRef = useRef<HTMLDivElement>(null);
-  const currentJobId = job?.id;
+  const {
+    state: importState,
+    job,
+    formErrors: { submitError, caseNameError, logTimezoneError },
+    submit: submitImport,
+    rejectSubmission,
+    clearFormError,
+    reset: resetImport,
+  } = useImportJob(initialImport);
+  const uploading = importState.phase === 'uploading';
+  const checkingImportAvailability = importState.phase === 'checking';
+  const uploadProgress = importState.phase === 'uploading' ? importState.progress : { loaded: 0, total: 0 };
+  const pollError = importState.phase === 'processing' ? importState.pollError : null;
+  const {
+    activeServiceCase,
+    ingestionInfo,
+    mcpInfo,
+    launcherStateError,
+    setLauncherStateError,
+    applyAppState,
+    refreshLauncherState,
+    reportReady,
+  } = useLauncherState({
+    initialActiveCase,
+    initialIngestion,
+    initialMCP,
+    importStatus: job?.status,
+    onReady,
+  });
   const currentJobStatus = job?.status;
-  const currentDiagnosticCount = job?.diagnostics;
   const contentMode = uploading ? 'uploading' : currentJobStatus || 'setup';
   const selectedBytes = files.reduce((total, file) => total + file.size, 0);
   const receiverBoundCaseName = (
@@ -507,87 +415,9 @@ export function SetupPage({
   const tooManyFiles = files.length > MAX_IMPORT_FILES;
   const importBlocked = activeServiceCase !== null;
 
-  const reportReady = useCallback((
-    activeCaseName: string,
-    initialView: 'timeline' | 'operations' = 'timeline',
-  ) => {
-    if (readyTransitionReportedRef.current) return;
-    readyTransitionReportedRef.current = true;
-    onReady(activeCaseName, initialView);
-  }, [onReady]);
-
-  useEffect(() => {
-    jobStatusRef.current = currentJobStatus;
-  }, [currentJobStatus]);
-
   useEffect(() => {
     pageRef.current?.scrollTo({ top: 0 });
   }, [contentMode]);
-
-  const refreshLauncherState = useCallback(async (signal?: AbortSignal) => {
-    const appState = await api.getAppState(signal);
-    api.bindCaseAPIToAppState(appState);
-    const nextActiveCase = appState.mode === 'ready'
-      ? appState.active_case ?? null
-      : null;
-    setActiveServiceCase(nextActiveCase);
-    setIngestionInfo(appState.ingestion);
-    setMCPInfo(appState.mcp);
-    setLauncherStateError(null);
-    return appState;
-  }, []);
-
-  useEffect(() => {
-    let stopped = false;
-    let requestInFlight = false;
-    let controller: AbortController | null = null;
-
-    const refresh = async () => {
-      if (stopped || requestInFlight || document.hidden) return;
-      requestInFlight = true;
-      controller = new AbortController();
-      try {
-        const appState = await refreshLauncherState(controller.signal);
-        const activeCaseName = appState.active_case?.name;
-        if (appState.mode === 'ready' && activeCaseName) {
-          // A finished import activates its case, so mode is already "ready"
-          // while its summary is on screen. Do not navigate away from an import
-          // this page owns; "Open Timeline" and "Back to import" are its exits.
-          if (jobStatusRef.current) return;
-          reportReady(
-            activeCaseName,
-            appState.mcp?.binding_mode === 'receiver' ? 'operations' : 'timeline',
-          );
-        } else {
-          readyTransitionReportedRef.current = false;
-        }
-      } catch (error: unknown) {
-        if (!stopped && !(error instanceof DOMException && error.name === 'AbortError')) {
-          setLauncherStateError(readableError(error));
-        }
-      } finally {
-        requestInFlight = false;
-        controller = null;
-      }
-    };
-
-    const handleFocus = () => void refresh();
-    const handleVisibilityChange = () => {
-      if (!document.hidden) void refresh();
-    };
-
-    void refresh();
-    const interval = window.setInterval(() => void refresh(), SETUP_APP_STATE_POLL_INTERVAL_MS);
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      stopped = true;
-      controller?.abort();
-      window.clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [refreshLauncherState, reportReady]);
 
   const loadCases = useCallback(async (signal?: AbortSignal) => {
     setCasesLoading(true);
@@ -609,167 +439,67 @@ export function SetupPage({
     return () => controller.abort();
   }, [loadCases]);
 
-  useEffect(() => {
-    if (!currentJobId || !currentJobStatus || !ACTIVE_IMPORT_STATUSES.has(currentJobStatus)) return;
-
-    const controller = new AbortController();
-    let requestInFlight = false;
-
-    const refreshJob = async () => {
-      if (requestInFlight) return;
-      requestInFlight = true;
-      try {
-        const nextJob = await api.getImportJob(currentJobId, controller.signal);
-        setJob(nextJob);
-        setPollError(null);
-      } catch (error: unknown) {
-        if (!(error instanceof DOMException && error.name === 'AbortError')) {
-          setPollError(readableError(error));
-        }
-      } finally {
-        requestInFlight = false;
-      }
-    };
-
-    void refreshJob();
-    const interval = window.setInterval(() => void refreshJob(), 750);
-    return () => {
-      controller.abort();
-      window.clearInterval(interval);
-    };
-  }, [currentJobId, currentJobStatus]);
-
-  useEffect(() => {
-    if (!currentJobId || currentJobStatus !== 'completed' || !currentDiagnosticCount) return;
-
-    const controller = new AbortController();
-    setDiagnosticsLoading(true);
-    setDiagnosticsError(null);
-    void api.getImportDiagnostics(currentJobId, DIAGNOSTIC_PREVIEW_LIMIT, controller.signal)
-      .then(setDiagnostics)
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
-        setDiagnosticsError(readableError(error));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setDiagnosticsLoading(false);
-      });
-
-    return () => controller.abort();
-  }, [currentDiagnosticCount, currentJobId, currentJobStatus]);
-
   const addFiles = useCallback((nextFiles: FileList | File[]) => {
     if (activeServiceCase) return;
     const addedFiles = Array.from(nextFiles);
     if (addedFiles.length === 0) return;
     if (files.length === 0 && !caseNameEdited) {
       setCaseName(deriveCaseName(addedFiles[0].name));
-      setCaseNameError(null);
+      clearFormError('caseNameError');
     }
     setFiles((selectedFiles) => [...selectedFiles, ...addedFiles]);
-    setSubmitError(null);
-  }, [activeServiceCase, caseNameEdited, files.length]);
+    clearFormError('submitError');
+  }, [activeServiceCase, caseNameEdited, clearFormError, files.length]);
 
   const removeFile = (indexToRemove: number) => {
     if (importBlocked) return;
     setFiles((selectedFiles) => (
       selectedFiles.filter((_, index) => index !== indexToRemove)
     ));
-    setSubmitError(null);
+    clearFormError('submitError');
   };
 
   const clearFiles = () => {
     if (importBlocked) return;
     setFiles([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
-    setSubmitError(null);
+    clearFormError('submitError');
   };
 
   const startImport = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmedCaseName = caseName.trim();
     if (files.length === 0) {
-      setSubmitError('Choose at least one THOR log file first.');
+      rejectSubmission('Choose at least one THOR log file first.');
       return;
     }
     if (emptyFiles.length > 0) {
-      setSubmitError('Remove empty files before starting the import.');
+      rejectSubmission('Remove empty files before starting the import.');
       return;
     }
     if (duplicateSourceGroups.length > 0) {
-      setSubmitError('Remove duplicate logical sources before starting the import.');
+      rejectSubmission('Remove duplicate logical sources before starting the import.');
       return;
     }
     if (tooManyFiles) {
-      setSubmitError(`Select no more than ${MAX_IMPORT_FILES} files for one browser import.`);
+      rejectSubmission(`Select no more than ${MAX_IMPORT_FILES} files for one browser import.`);
       return;
     }
     if (!trimmedCaseName) {
-      setSubmitError('Enter a name for the case.');
+      rejectSubmission('Enter a name for the case.');
       return;
     }
 
-    setCheckingImportAvailability(true);
-    try {
-      const appState = await refreshLauncherState();
-      if (appState.mode === 'ready') {
-        setSubmitError(null);
-        return;
-      }
-    } catch (error: unknown) {
-      setLauncherStateError(readableError(error));
-      setSubmitError('THOR Lens could not verify that imports are available. No file was uploaded. Refresh the service state and try again.');
-      return;
-    } finally {
-      setCheckingImportAvailability(false);
-    }
-
-    setSubmitError(null);
-    setCaseNameError(null);
-    setLogTimezoneError(null);
-    setPollError(null);
-    setDiagnostics(null);
-    setDiagnosticsError(null);
-    const importFiles = [...files];
-    const importBytes = importFiles.reduce((total, file) => total + file.size, 0);
-    setUploadProgress({ loaded: 0, total: importBytes });
-    setUploading(true);
-    try {
-      const importJob = await api.createImport({
-        files: importFiles,
+    const refusal = await submitImport(
+      {
+        files: [...files],
         caseName: trimmedCaseName,
         logTimezone: logTimezone.trim() || 'Local',
-        onProgress: (loaded, total) => setUploadProgress({ loaded, total }),
-      });
-      setJob(importJob);
-      setUploadProgress({ loaded: importBytes, total: importBytes });
-    } catch (error: unknown) {
-      if (isActiveCaseConflict(error)) {
-        try {
-          const appState = await refreshLauncherState();
-          if (appState.mode !== 'ready') {
-            setSubmitError('Another case became active before the import was admitted. No import was started. Review the service state and submit again when no case is open.');
-          } else {
-            setSubmitError(null);
-          }
-        } catch (refreshError: unknown) {
-          setLauncherStateError(readableError(refreshError));
-          setSubmitError('Another case became active before the import was admitted. No import was started. Refresh the service state and try again.');
-        }
-      } else {
-        const message = importRejectionMessage(error);
-        if (CASE_NAME_REJECTION.test(message)) {
-          setCaseNameError(message);
-        } else if (LOG_TIMEZONE_REJECTION.test(message)) {
-          setLogTimezoneError(message);
-          setAdvancedOpen(true);
-        } else {
-          setSubmitError(message);
-        }
-      }
-    } finally {
-      setUploading(false);
-    }
+      },
+      { refreshLauncherState, setLauncherStateError },
+    );
+    // A refused timezone is in the advanced settings: show them.
+    if (refusal?.logTimezoneError) setAdvancedOpen(true);
   };
 
   // A refused name is fixed in its field: return the focus there once the
@@ -840,6 +570,11 @@ export function SetupPage({
       .finally(() => setRefreshingCloseImpact(false));
   };
 
+  const cancelCloseActiveCase = () => {
+    setCloseActiveCaseConfirmationOpen(false);
+    setCloseActiveCaseTarget(null);
+  };
+
   const closeActiveCase = async () => {
     if (!closeActiveCaseTarget || closingActiveCase) return;
     setClosingActiveCase(true);
@@ -853,12 +588,10 @@ export function SetupPage({
       if (appState.mode !== 'setup') {
         throw new Error('THOR Lens did not release the active case.');
       }
-      setActiveServiceCase(null);
-      setIngestionInfo(appState.ingestion);
-      setMCPInfo(appState.mcp);
+      applyAppState(appState);
       setCloseActiveCaseConfirmationOpen(false);
       setCloseActiveCaseTarget(null);
-      setSubmitError(null);
+      clearFormError('submitError');
     } catch (error: unknown) {
       setCloseActiveCaseError(readableError(error));
     } finally {
@@ -965,10 +698,7 @@ export function SetupPage({
   }, [caseRemovalNotice]);
 
   const resetFailedImport = () => {
-    setJob(null);
-    setPollError(null);
-    setDiagnostics(null);
-    setDiagnosticsError(null);
+    resetImport();
     void loadCases();
   };
 
@@ -980,17 +710,18 @@ export function SetupPage({
   let pageContent: React.ReactNode;
   let casesContent: React.ReactNode = null;
 
-  if (job?.status === 'completed') {
+  if (importState.phase === 'completed') {
+    const { job: completedJob, diagnostics: preview } = importState;
     pageContent = (
       <ImportSummary
-        job={job}
-        diagnostics={diagnostics}
-        diagnosticsError={diagnosticsError}
-        diagnosticsLoading={diagnosticsLoading}
-        onOpenTimeline={() => reportReady(job.case_name)}
+        job={completedJob}
+        diagnostics={preview.status === 'loaded' ? preview.diagnostics : null}
+        diagnosticsError={preview.status === 'failed' ? preview.error : null}
+        diagnosticsLoading={preview.status === 'loading'}
+        onOpenTimeline={() => reportReady(completedJob.case_name)}
       />
     );
-  } else if (job?.status === 'failed') {
+  } else if (importState.phase === 'failed') {
     pageContent = (
       <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
         <Stack gap="lg">
@@ -1006,7 +737,7 @@ export function SetupPage({
             </Box>
           </Group>
           <Alert color="red" icon={<IconAlertCircle size={17} />} role="alert">
-            {job.error || 'The import stopped before it could be completed.'}
+            {importState.job.error || 'The import stopped before it could be completed.'}
           </Alert>
           <Group justify="flex-end">
             <Button
@@ -1299,7 +1030,7 @@ export function SetupPage({
                 onChange={(event) => {
                   setCaseName(event.currentTarget.value);
                   setCaseNameEdited(true);
-                  setCaseNameError(null);
+                  clearFormError('caseNameError');
                 }}
                 error={caseNameError}
                 placeholder="investigation-name"
@@ -1335,7 +1066,7 @@ export function SetupPage({
                       value={logTimezone}
                       onChange={(event) => {
                         setLogTimezone(event.currentTarget.value);
-                        setLogTimezoneError(null);
+                        clearFormError('logTimezoneError');
                       }}
                       error={logTimezoneError}
                       required
@@ -1372,262 +1103,20 @@ export function SetupPage({
       </Paper>
     );
     casesContent = (
-      <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-          <Stack gap="lg">
-            <Box>
-              <Group gap="sm" mb={5}>
-                <ThemeIcon variant="light" color="forensicPurple" size="lg">
-                  <IconFolderOpen size={18} />
-                </ThemeIcon>
-                <Title order={2} size="h3">Open an existing case</Title>
-              </Group>
-              <Text size="sm" c="dimmed">
-                Continue with a case already stored in the configured cases folder.
-              </Text>
-            </Box>
-
-            {caseRemovalNotice ? (
-              <Alert
-                ref={caseRemovalNoticeRef}
-                color={caseRemovalNotice.kind === 'success' ? 'green' : 'yellow'}
-                icon={caseRemovalNotice.kind === 'success'
-                  ? <IconCheck size={16} />
-                  : <IconAlertTriangle size={16} />}
-                role="status"
-                tabIndex={-1}
-              >
-                {caseRemovalNotice.message}
-              </Alert>
-            ) : null}
-
-            {casesLoading ? (
-              <Group justify="center" py="xl" role="status">
-                <Loader size="sm" />
-                <Text size="sm" c="dimmed">Loading cases…</Text>
-              </Group>
-            ) : casesError ? (
-              <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-                <Stack gap="sm">
-                  <Text size="sm">{casesError}</Text>
-                  <Button
-                    variant="light"
-                    color="red"
-                    leftSection={<IconRefresh size={14} />}
-                    onClick={() => void loadCases()}
-                  >
-                    Try again
-                  </Button>
-                </Stack>
-              </Alert>
-            ) : cases.length === 0 ? (
-              <Box py="xl" ta="center">
-                <ThemeIcon size={44} radius="xl" variant="light" color="gray" mb="sm">
-                  <IconDatabase size={22} />
-                </ThemeIcon>
-                <Text fw={600}>No saved cases yet</Text>
-                <Text size="sm" c="dimmed" mt={4}>
-                  Import a log to create the first case. You can add more files when needed.
-                </Text>
-              </Box>
-            ) : (
-              <ScrollArea.Autosize
-                className="setup-case-scroll"
-                mah={430}
-                type="auto"
-                offsetScrollbars
-                scrollbars="y"
-              >
-                <Stack gap="xs" role="list" aria-label="Available cases" style={{ minWidth: 0 }}>
-                  {cases.map((existingCase) => {
-                    const importTime = formatImportTime(existingCase.import_time);
-                    const networkIngestion = existingCase.ingestion?.network_received
-                      ? existingCase.ingestion
-                      : null;
-                    const networkCompletionConfirmed = (
-                      networkIngestion?.source_status ?? networkIngestion?.completeness
-                    ) === 'reported_complete' && (
-                      networkIngestion?.coverage_status ?? networkIngestion?.coverage
-                    ) === 'count_consistent';
-                    const ingestionLifecycle = networkIngestion?.lifecycle;
-                    const hostCoverage = deriveHostCoverage(networkIngestion?.scans ?? [], [], {
-                      identifiedScans: networkIngestion?.identified_scans,
-                      unidentifiedRecords: networkIngestion?.unidentified_records,
-                    });
-                    const receivingScanCount = (networkIngestion?.scans ?? []).filter(
-                      (scan) => scanState(scan, ingestionLifecycle) === 'receiving',
-                    ).length;
-                    const completeScanCount = (networkIngestion?.scans ?? []).filter(
-                      (scan) => scanState(scan, ingestionLifecycle) === 'complete',
-                    ).length;
-                    const assessmentCoverage = existingCase.assessment_source_records
-                      ? `${formatCount(existingCase.timed_assessment_records)} / ${formatCount(existingCase.assessment_source_records)} assessments timed (${(((existingCase.timed_assessment_records || 0) / existingCase.assessment_source_records) * 100).toFixed(1)}%)`
-                      : null;
-                    const receiverBound = receiverBoundCaseName !== ''
-                      && existingCase.name.trim().toLowerCase() === receiverBoundCaseName;
-                    const caseOrigin = networkIngestion
-                      ? {
-                          label: 'Network receiver',
-                          color: 'cyan',
-                          icon: <IconNetwork size={11} />,
-                          description: 'Created from THOR records received through the network receiver.',
-                        }
-                      : {
-                          label: 'File import',
-                          color: 'forensicPurple',
-                          icon: <IconFileImport size={11} />,
-                          description: 'Created from one or more log files imported into THOR Lens.',
-                        };
-                    const networkCaseStatus = ingestionLifecycle === 'open'
-                      ? { label: 'Open for receiving', color: 'cyan' }
-                      : ingestionLifecycle === 'finalizing'
-                        ? { label: 'Sealing', color: 'blue' }
-                        : hostCoverage.state === 'complete'
-                          ? { label: 'Sealed · host coverage complete', color: 'green' }
-                          : hostCoverage.state === 'partial'
-                            ? { label: 'Sealed · partial host coverage', color: 'orange' }
-                            : networkCompletionConfirmed
-                              ? { label: 'Sealed · complete', color: 'green' }
-                              : { label: 'Sealed · partial', color: 'orange' };
-                    const retainedAttemptCount = hostCoverage.retainedIncompleteAttemptCount;
-                    const showRetainedAttemptStatus = Boolean(networkIngestion)
-                      && ingestionLifecycle !== 'open'
-                      && ingestionLifecycle !== 'finalizing'
-                      && hostCoverage.state !== 'unknown'
-                      && retainedAttemptCount > 0;
-                    return (
-                      <Paper
-                        key={existingCase.name}
-                        p="sm"
-                        bg="dark.7"
-                        withBorder
-                        role="listitem"
-                        style={{
-                          minWidth: 0,
-                          overflow: 'hidden',
-                          borderLeft: `3px solid var(--mantine-color-${caseOrigin.color}-6)`,
-                        }}
-                      >
-                        <Group justify="space-between" wrap="nowrap" align="center" style={{ minWidth: 0 }}>
-                          <Box style={{ minWidth: 0, flex: 1 }}>
-                            <Group gap={6} wrap="wrap">
-                              <Tooltip label={caseOrigin.description} withArrow>
-                                <Badge
-                                  size="xs"
-                                  variant="outline"
-                                  color={caseOrigin.color}
-                                  leftSection={caseOrigin.icon}
-                                >
-                                  {caseOrigin.label}
-                                </Badge>
-                              </Tooltip>
-                              {networkIngestion ? (
-                                <Tooltip
-                                  label={hostCoverage.state !== 'unknown'
-                                    ? `${hostCoverage.coveredHostCount}/${hostCoverage.observedHostCount} observed hosts have a completed scan.`
-                                    : undefined}
-                                  disabled={hostCoverage.state === 'unknown'}
-                                  withArrow
-                                >
-                                  <Badge size="xs" variant="light" color={networkCaseStatus.color}>
-                                    {networkCaseStatus.label}
-                                  </Badge>
-                                </Tooltip>
-                              ) : null}
-                              {showRetainedAttemptStatus ? (
-                                <Tooltip
-                                  label={retainedAttemptCount === 1
-                                    ? 'The affected host also has at least one completed scan.'
-                                    : 'Every affected host also has at least one completed scan.'}
-                                  withArrow
-                                >
-                                  <Badge size="xs" variant="light" color="orange">
-                                    {retainedAttemptCount} incomplete {retainedAttemptCount === 1 ? 'attempt' : 'attempts'} retained
-                                  </Badge>
-                                </Tooltip>
-                              ) : null}
-                            </Group>
-                            <Text fw={600} mt={5} truncate title={existingCase.name}>
-                              {existingCase.name}
-                            </Text>
-                            <Group gap="xs" mt={4}>
-                              {assessmentCoverage ? (
-                                <Text size="xs" c="dimmed">{assessmentCoverage}</Text>
-                              ) : existingCase.timeline_timed_rows !== undefined ? (
-                                <Text size="xs" c="dimmed">
-                                  {formatCount(existingCase.source_records ?? existingCase.input_lines ?? 0)} records
-                                  {' → '}
-                                  {formatCount(existingCase.timeline_timed_rows)} timeline points
-                                </Text>
-                              ) : existingCase.timeline_rows !== undefined ? (
-                                <Text size="xs" c="dimmed">
-                                  {formatCount(existingCase.timeline_rows)} evidence rows
-                                </Text>
-                              ) : null}
-                              {existingCase.detection_bearing_source_records !== undefined ? (
-                                <Text size="xs" c="dimmed">
-                                  · {formatCount(existingCase.detection_bearing_source_records)} detection-bearing
-                                </Text>
-                              ) : null}
-                              {(ingestionLifecycle === 'open' || ingestionLifecycle === 'finalizing')
-                                && (receivingScanCount > 0 || completeScanCount > 0) ? (
-                                  <Text size="xs" c="cyan.3">
-                                    · {completeScanCount} complete · {receivingScanCount} receiving
-                                  </Text>
-                                ) : null}
-                              {importTime ? <Text size="xs" c="dimmed">· {importTime}</Text> : null}
-                            </Group>
-                            {existingCase.source_files?.length ? (
-                              <Text size="xs" c="dimmed" mt={3} truncate>
-                                {existingCase.source_files.join(', ')}
-                              </Text>
-                            ) : null}
-                          </Box>
-                          <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
-                            <Button
-                              variant="light"
-                              color="forensicPurple"
-                              style={{ flexShrink: 0 }}
-                              leftSection={<IconFolderOpen size={14} />}
-                              loading={activatingCase === existingCase.name}
-                              disabled={importBlocked || activatingCase !== null || removingCase}
-                              onClick={() => void activateExistingCase(existingCase)}
-                              aria-label={`Open case ${existingCase.name}`}
-                            >
-                              Open
-                            </Button>
-                            <Tooltip
-                              label={receiverBound
-                                ? 'This case belongs to the configured network receiver and cannot be removed while the receiver is bound to it.'
-                                : 'Remove case'}
-                            >
-                              <ActionIcon
-                                variant="light"
-                                color="red"
-                                size={30}
-                                disabled={importBlocked || activatingCase !== null || removingCase || receiverBound}
-                                onClick={() => requestCaseRemoval(existingCase)}
-                                aria-label={receiverBound
-                                  ? `Case ${existingCase.name} is bound to the network receiver and cannot be removed`
-                                  : `Remove case ${existingCase.name}`}
-                              >
-                                <IconTrash size={16} />
-                              </ActionIcon>
-                            </Tooltip>
-                          </Group>
-                        </Group>
-                        <CaseSystemDetails
-                          key={`${existingCase.name}:${existingCase.import_time ?? ''}`}
-                          caseName={existingCase.name}
-                          hostnames={existingCase.hostnames}
-                        />
-                      </Paper>
-                    );
-                  })}
-                </Stack>
-              </ScrollArea.Autosize>
-            )}
-          </Stack>
-      </Paper>
+      <CaseList
+        cases={cases}
+        casesLoading={casesLoading}
+        casesError={casesError}
+        caseRemovalNotice={caseRemovalNotice}
+        caseRemovalNoticeRef={caseRemovalNoticeRef}
+        onRetry={() => void loadCases()}
+        receiverBoundCaseName={receiverBoundCaseName}
+        activatingCase={activatingCase}
+        removingCase={removingCase}
+        importBlocked={importBlocked}
+        onOpenCase={activateExistingCase}
+        onRemoveCase={requestCaseRemoval}
+      />
     );
   }
 
@@ -1853,179 +1342,29 @@ export function SetupPage({
         </Stack>
       </Container>
 
-      <Modal
+      <DeactivateServiceCaseModal
         opened={closeActiveCaseConfirmationOpen}
-        onClose={() => {
-          if (!closingActiveCase) {
-            setCloseActiveCaseConfirmationOpen(false);
-            setCloseActiveCaseTarget(null);
-          }
-        }}
-        title="Deactivate the active service case?"
-        centered
-        closeOnClickOutside={!closingActiveCase}
-        closeOnEscape={!closingActiveCase}
-        withCloseButton={!closingActiveCase}
-      >
-        <Stack gap="md">
-          <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />}>
-            This changes the shared THOR Lens service, not just this Operations page.
-          </Alert>
+        closeActiveCaseTarget={closeActiveCaseTarget}
+        closeTargetStillCurrent={closeTargetStillCurrent}
+        mcpInfo={mcpInfo}
+        closingActiveCase={closingActiveCase}
+        closeActiveCaseError={closeActiveCaseError}
+        refreshingCloseImpact={refreshingCloseImpact}
+        closeImpactRefreshError={closeImpactRefreshError}
+        onCancel={cancelCloseActiveCase}
+        onConfirm={() => void closeActiveCase()}
+      />
 
-          <Box>
-            <Text size="sm" c="dimmed">Active service case</Text>
-            <Text fw={700} mt={4} style={{ overflowWrap: 'anywhere' }}>
-              {closeActiveCaseTarget?.name}
-            </Text>
-          </Box>
-
-          <Text size="sm">
-            MCP will become unavailable for this case, current MCP requests will be interrupted,
-            and running AI workers for this case will be stopped. Other browser tabs will also
-            leave the active analysis.
-          </Text>
-          <Text size="sm" c="dimmed">
-            Case data, AI assessments, tags, comments, bookmarks, and other annotations are
-            preserved. A configured network receiver continues collecting into its fixed
-            destination case. No import will start automatically.
-          </Text>
-
-          {!closeTargetStillCurrent ? (
-            <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} role="alert">
-              The active service case changed after this confirmation opened. Close this dialog,
-              review the current service state, and confirm again.
-            </Alert>
-          ) : null}
-
-          {closeTargetStillCurrent && mcpInfo && (mcpInfo.active_requests !== undefined
-            || mcpInfo.active_agent_runs !== undefined) ? (
-              <Group gap="xs" wrap="wrap" aria-label="Active work that may be interrupted">
-                <Badge color={(mcpInfo.active_requests ?? 0) > 0 ? 'red' : 'gray'} variant="light">
-                  {formatCount(mcpInfo.active_requests ?? 0)} active MCP{' '}
-                  {(mcpInfo.active_requests ?? 0) === 1 ? 'request' : 'requests'}
-                </Badge>
-                <Badge color={(mcpInfo.active_agent_runs ?? 0) > 0 ? 'red' : 'gray'} variant="light">
-                  {formatCount(mcpInfo.active_agent_runs ?? 0)} running AI{' '}
-                  {(mcpInfo.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}
-                </Badge>
-              </Group>
-            ) : null}
-
-          {refreshingCloseImpact ? (
-            <Group gap="xs" role="status" aria-live="polite">
-              <Loader size={14} />
-              <Text size="xs" c="dimmed">Refreshing active MCP requests and AI workers…</Text>
-            </Group>
-          ) : null}
-          {closeImpactRefreshError ? (
-            <Alert color="orange" variant="light" role="status">
-              Current activity counts could not be refreshed. The service impact described above
-              still applies. {closeImpactRefreshError}
-            </Alert>
-          ) : null}
-
-          {closeActiveCaseError ? (
-            <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-              The active case could not be closed: {closeActiveCaseError}
-            </Alert>
-          ) : null}
-
-          <Group justify="flex-end">
-            <Button
-              variant="default"
-              onClick={() => {
-                setCloseActiveCaseConfirmationOpen(false);
-                setCloseActiveCaseTarget(null);
-              }}
-              disabled={closingActiveCase}
-            >
-              Keep service case active
-            </Button>
-            <Button
-              color="red"
-              leftSection={<IconFolderOff size={16} />}
-              loading={closingActiveCase}
-              disabled={!closeTargetStillCurrent || !closeActiveCaseTarget?.activationID || closingActiveCase}
-              onClick={() => void closeActiveCase()}
-            >
-              Deactivate service case
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
-
-      <Modal
-        opened={caseToRemove !== null}
-        onClose={closeRemoveCaseModal}
-        title="Permanently remove case?"
-        centered
-        closeOnClickOutside={!removingCase}
-        closeOnEscape={!removingCase}
-        withCloseButton={!removingCase}
+      <RemoveCaseModal
+        caseToRemove={caseToRemove}
+        removingCase={removingCase}
+        removeCaseError={removeCaseError}
+        importBlocked={importBlocked}
+        activeServiceCase={activeServiceCase}
         returnFocus={!caseRemovalNotice}
-      >
-        <Stack gap="md">
-          <Alert color="red" icon={<IconAlertTriangle size={18} />}>
-            This action cannot be undone.
-          </Alert>
-
-          <Box>
-            <Text size="sm">You are about to permanently remove:</Text>
-            <Text
-              fw={700}
-              mt={4}
-              style={{ overflowWrap: 'anywhere' }}
-            >
-              {caseToRemove?.name}
-            </Text>
-          </Box>
-
-          <Box>
-            <Text size="sm" fw={600} mb={6}>The case folder and all case data will be deleted, including:</Text>
-            <Box component="ul" pl="lg" style={{ fontSize: 'var(--mantine-font-size-sm)' }}>
-              <li>Normalized timeline and event files</li>
-              <li>Import metadata and diagnostics</li>
-              <li>Tags, comments, bookmarks, selections, and exclusion filters</li>
-              <li>Agent run history, traces, logs, and status</li>
-            </Box>
-          </Box>
-
-          <Text size="sm" c="dimmed">
-            The original source log is not removed when it is stored outside the case folder.
-          </Text>
-
-          {removeCaseError ? (
-            <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-              The case could not be removed: {removeCaseError}
-            </Alert>
-          ) : null}
-
-          {importBlocked ? (
-            <Alert color="orange" icon={<IconFolderOpen size={16} />} role="status">
-              Case removal is paused because {activeServiceCase?.name || 'another case'} is active.
-            </Alert>
-          ) : null}
-
-          <Group justify="flex-end" mt="xs">
-            <Button
-              variant="default"
-              onClick={closeRemoveCaseModal}
-              disabled={removingCase}
-            >
-              Cancel
-            </Button>
-            <Button
-              color="red"
-              leftSection={<IconTrash size={16} />}
-              loading={removingCase}
-              disabled={!caseToRemove || removingCase || importBlocked}
-              onClick={() => void confirmCaseRemoval()}
-            >
-              Permanently remove case
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        onClose={closeRemoveCaseModal}
+        onConfirm={() => void confirmCaseRemoval()}
+      />
     </Box>
   );
 }
