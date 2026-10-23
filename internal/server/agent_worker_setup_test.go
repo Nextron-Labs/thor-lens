@@ -125,18 +125,25 @@ func TestAgentWorkerTalksToTheSelectedProvider(t *testing.T) {
 	llmEndpoint, received := newRefusingLLM(t)
 	reliability := config.LLMConfig{TimeoutSeconds: 5, RetryAttempts: 1, StructuredOutputRetries: 1, MaxOutputTokens: 64}
 
+	// An evidence budget far above the default shows that local Ollama sizes
+	// its context window from the configuration.
+	const evidenceBudget = 100000
+
 	tests := []struct {
 		name       string
 		provider   string
 		settings   config.ProviderConfig
+		basePath   string
 		wantPath   string
 		wantAuth   string
 		wantAPIKey string
+		wantNumCtx bool
 	}{
 		{name: "openai", provider: "openai", settings: config.ProviderConfig{APIKey: "sk-openai"}, wantPath: "/openai/chat/completions", wantAuth: "Bearer sk-openai"},
 		{name: "anthropic", provider: "anthropic", settings: config.ProviderConfig{APIKey: "sk-anthropic"}, wantPath: "/anthropic/v1/messages", wantAPIKey: "sk-anthropic"},
 		{name: "openrouter", provider: "openrouter", settings: config.ProviderConfig{APIKey: "sk-openrouter"}, wantPath: "/openrouter/chat/completions", wantAuth: "Bearer sk-openrouter"},
-		{name: "local ollama", provider: "ollama", wantPath: "/ollama/v1/chat/completions"},
+		{name: "local ollama", provider: "ollama", wantPath: "/ollama/api/chat", wantNumCtx: true},
+		{name: "local ollama behind an OpenAI-compatible proxy", provider: "ollama", basePath: "/v1", wantPath: "/ollama/v1/chat/completions"},
 		{name: "ollama cloud", provider: "ollama", settings: config.ProviderConfig{APIKey: "sk-ollama", Cloud: true}, wantPath: "/ollama/chat", wantAuth: "Bearer sk-ollama"},
 	}
 	for i, tt := range tests {
@@ -144,8 +151,9 @@ func TestAgentWorkerTalksToTheSelectedProvider(t *testing.T) {
 			settings := tt.settings
 			settings.Enabled = true
 			settings.Model = tt.provider + "-test-model"
-			settings.BaseURL = llmEndpoint.URL + "/" + tt.provider
+			settings.BaseURL = llmEndpoint.URL + "/" + tt.provider + tt.basePath
 			cfg := &config.Config{DefaultProvider: tt.provider, LLM: reliability}
+			cfg.DefaultLimits.MaxContextTokens = evidenceBudget
 			switch tt.provider {
 			case "openai":
 				cfg.Providers.OpenAI = settings
@@ -189,6 +197,11 @@ func TestAgentWorkerTalksToTheSelectedProvider(t *testing.T) {
 			}
 			if maxTokens != float64(64) {
 				t.Errorf("output token limit = %v, want 64", maxTokens)
+			}
+			options, _ := request.body["options"].(map[string]any)
+			numCtx, hasNumCtx := options["num_ctx"].(float64)
+			if hasNumCtx != tt.wantNumCtx || (tt.wantNumCtx && numCtx <= evidenceBudget) {
+				t.Errorf("options.num_ctx = %v (set %v), want set %v and above the evidence budget %d", options["num_ctx"], hasNumCtx, tt.wantNumCtx, evidenceBudget)
 			}
 
 			run, err := store.GetRun(runID)

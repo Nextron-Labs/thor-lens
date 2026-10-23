@@ -86,7 +86,7 @@ func truncationTestProviders() []truncationTestProvider {
 			name: "ollama-openai-compatible",
 			newClient: func(t *testing.T, maxTokens, structuredRetries int) (Client, *http.Client) {
 				rawClient, err := NewClient(ProviderOllama, ProviderConfig{
-					BaseURL:                 "http://ollama.test",
+					BaseURL:                 "http://ollama.test/v1",
 					MaxTokens:               maxTokens,
 					RetryAttempts:           1,
 					StructuredOutputRetries: structuredRetries,

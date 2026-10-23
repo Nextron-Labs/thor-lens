@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -90,20 +91,49 @@ func TestNewClientConfiguresOpenRouterCompatibilityEndpoint(t *testing.T) {
 	}
 }
 
-func TestNewClientConfiguresOllamaCompatibilityEndpoint(t *testing.T) {
-	client, err := NewClient(ProviderOllama, ProviderConfig{BaseURL: "http://localhost:11434"})
-	if err != nil {
-		t.Fatalf("NewClient(Ollama) error = %v", err)
+func TestNewClientConfiguresLocalOllamaEndpoint(t *testing.T) {
+	tests := []struct {
+		baseURL     string
+		wantBaseURL string
+		wantNative  bool
+	}{
+		{baseURL: "", wantBaseURL: agentconfig.DefaultOllamaBaseURL + "/api", wantNative: true},
+		{baseURL: "http://localhost:11434", wantBaseURL: "http://localhost:11434/api", wantNative: true},
+		{baseURL: "http://localhost:11434/", wantBaseURL: "http://localhost:11434/api", wantNative: true},
+		{baseURL: "http://localhost:11434/api", wantBaseURL: "http://localhost:11434/api", wantNative: true},
+		// A base URL that names /v1 keeps the OpenAI-compatible API, for a
+		// proxy that speaks only that protocol.
+		{baseURL: "http://proxy.test/v1", wantBaseURL: "http://proxy.test/v1"},
+		{baseURL: "http://proxy.test/v1/", wantBaseURL: "http://proxy.test/v1"},
 	}
-	openAIClient, ok := client.(*OpenAIClient)
-	if !ok {
-		t.Fatalf("Ollama client type = %T, want OpenAI-compatible client", client)
-	}
-	if openAIClient.baseURL != "http://localhost:11434/v1" {
-		t.Fatalf("Ollama base URL = %q", openAIClient.baseURL)
-	}
-	if openAIClient.model != agentconfig.DefaultOllamaModel {
-		t.Fatalf("Ollama model = %q, want %q", openAIClient.model, agentconfig.DefaultOllamaModel)
+	for _, tt := range tests {
+		t.Run("base URL "+strconv.Quote(tt.baseURL), func(t *testing.T) {
+			client, err := NewClient(ProviderOllama, ProviderConfig{BaseURL: tt.baseURL})
+			if err != nil {
+				t.Fatalf("NewClient(Ollama) error = %v", err)
+			}
+			var baseURL, model string
+			switch typed := client.(type) {
+			case *OllamaClient:
+				if !tt.wantNative {
+					t.Fatalf("Ollama client type = %T, want the OpenAI-compatible client", client)
+				}
+				baseURL, model = typed.baseURL, typed.model
+			case *OpenAIClient:
+				if tt.wantNative {
+					t.Fatalf("Ollama client type = %T, want the native *OllamaClient", client)
+				}
+				baseURL, model = typed.baseURL, typed.model
+			default:
+				t.Fatalf("Ollama client type = %T", client)
+			}
+			if baseURL != tt.wantBaseURL {
+				t.Fatalf("Ollama base URL = %q, want %q", baseURL, tt.wantBaseURL)
+			}
+			if model != agentconfig.DefaultOllamaModel {
+				t.Fatalf("Ollama model = %q, want %q", model, agentconfig.DefaultOllamaModel)
+			}
+		})
 	}
 }
 
