@@ -292,7 +292,7 @@ function App({
     forceIncludeOutliers,
     setForceIncludeOutliers,
     clearAllTags,
-  } = useAppState();
+  } = useAppState({ timelineActive: viewMode === 'timeline' });
 
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
@@ -545,12 +545,10 @@ function App({
     setViewMode('case');
   }, [setShowDetailPanel, viewMode]);
 
+  // useAppState reloads the Timeline when it is shown again.
   const navigateToTimeline = useCallback(() => {
     setViewMode('timeline');
-    void refreshData().catch((refreshError: unknown) => {
-      console.error('Failed to refresh Timeline data:', refreshError);
-    });
-  }, [refreshData]);
+  }, []);
 
   const navigateToOperations = useCallback(() => {
     setViewMode('operations');

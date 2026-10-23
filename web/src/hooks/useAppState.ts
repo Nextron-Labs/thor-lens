@@ -181,7 +181,12 @@ function calculateAutoBucketSize(availability: BucketSizeAvailability): Concrete
   return CONCRETE_BUCKET_SIZES.find((size) => availability[size]) || 'year';
 }
 
-export function useAppState() {
+export interface AppStateOptions {
+  // False while the Case, Agents or Operations view replaces the Timeline.
+  timelineActive: boolean;
+}
+
+export function useAppState({ timelineActive }: AppStateOptions) {
   const [meta, setMeta] = useState<CaseMeta | null>(null);
   const [uiConfig, setUiConfig] = useState<UIConfig>(DEFAULT_CONFIG);
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
@@ -255,6 +260,7 @@ export function useAppState() {
   const liveDataRevisionRef = useRef<number | undefined>(undefined);
   const liveMetaSignatureRef = useRef<string | undefined>(undefined);
   const eventDetailAbortController = useRef<AbortController | null>(null);
+  const timelineShownRef = useRef(timelineActive);
 
   useEffect(() => () => {
     eventListAbortController.current?.abort();
@@ -987,26 +993,31 @@ export function useAppState() {
     maxDate: effectiveMaxDate,
   });
 
-  // Only load the visible histogram mode. The other mode is fetched when the
+  // The Timeline queries run only while the Timeline is shown. Showing it again
+  // reruns these effects once, so it never displays data from before it was
+  // hidden. Only load the visible histogram mode. The other mode is fetched when the
   // user switches to it, avoiding a second full aggregation on every range change.
   useEffect(() => {
+    if (!timelineActive) return;
     if (histogramMode === 'count') {
       void loadBuckets();
     } else {
       void loadScoreBuckets();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bucketFilterKey, histogramMode]);
+  }, [bucketFilterKey, histogramMode, timelineActive]);
 
   useEffect(() => {
+    if (!timelineActive) return;
     void loadEvents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventFilterKey]);
+  }, [eventFilterKey, timelineActive]);
 
   useEffect(() => {
+    if (!timelineActive) return;
     void loadFilteredCounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countsFilterKey]);
+  }, [countsFilterKey, timelineActive]);
 
   const retryHistogram = useCallback(async () => {
     if (histogramMode === 'count') {
@@ -1032,6 +1043,22 @@ export function useAppState() {
       setAllTags((previous) => (shallowEqual(previous, nextTags) ? previous : nextTags));
     }
   }, []);
+
+  // The other views can change annotations. When the Timeline is shown again,
+  // reload the tag facet and the selected event with the list (unless that
+  // event is already loading because a pivot just selected it).
+  useEffect(() => {
+    const wasShown = timelineShownRef.current;
+    timelineShownRef.current = timelineActive;
+    if (!timelineActive || wasShown) return;
+    void refreshTags().catch((err: unknown) => {
+      console.warn('Failed to refresh Timeline tags:', err);
+    });
+    const selected = selectedEventRef.current;
+    if (selected && !eventDetailAbortController.current) {
+      void loadEventDetail(selected.event_id);
+    }
+  }, [timelineActive, loadEventDetail, refreshTags]);
 
   // Resolves to whether the tag was added; false when the event already had it.
   const addTagToEvent = useCallback(async (eventId: string, tag: string): Promise<boolean> => {
@@ -1181,13 +1208,18 @@ export function useAppState() {
   }, [loadEvents, loadFilteredCounts, histogramMode, loadBuckets, loadScoreBuckets, refreshTags, selectedEvent, loadEventDetail]);
 
   const refreshLiveCaseData = useCallback(async () => {
-    const tasks: Promise<unknown>[] = [loadEvents(), loadFilteredCounts()];
-    tasks.push(histogramMode === 'count' ? loadBuckets(true) : loadScoreBuckets(true));
+    const tasks: Promise<unknown>[] = [];
+    // A hidden Timeline reloads when it is shown again. The selected event
+    // stays current: the Case view shows it in its detail pane.
+    if (timelineActive) {
+      tasks.push(loadEvents(), loadFilteredCounts());
+      tasks.push(histogramMode === 'count' ? loadBuckets(true) : loadScoreBuckets(true));
+    }
     if (selectedEventRef.current) {
       tasks.push(loadEventDetail(selectedEventRef.current.event_id));
     }
     await Promise.all(tasks);
-  }, [histogramMode, loadBuckets, loadEventDetail, loadEvents, loadFilteredCounts, loadScoreBuckets]);
+  }, [histogramMode, loadBuckets, loadEventDetail, loadEvents, loadFilteredCounts, loadScoreBuckets, timelineActive]);
 
   useEffect(() => {
     const lifecycle = meta?.ingestion?.lifecycle;
