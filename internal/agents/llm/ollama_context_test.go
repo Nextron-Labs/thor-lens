@@ -238,6 +238,29 @@ func TestLocalOllamaContextWindowGrowsWithTheRetryOutputLimit(t *testing.T) {
 	assertNativeRequestFits(t, requests[1], 8192)
 }
 
+func TestLocalOllamaContextWindowFollowsTheEvidenceBudget(t *testing.T) {
+	analyze := func(t *testing.T, maxContextTokens, evidenceChars int) fakeOllamaRequest {
+		t.Helper()
+		fake := newFakeOllama(t, answerFitting)
+		client := newLocalOllamaClient(t, ProviderConfig{BaseURL: fake.URL, MaxTokens: 4096, MaxContextTokens: maxContextTokens})
+		event := EventData{EventID: "finding", Details: map[string]interface{}{"blob": strings.Repeat("x", evidenceChars)}}
+		if _, err := client.AnalyzeEvent(context.Background(), event, nil); err != nil {
+			t.Fatalf("AnalyzeEvent() error = %v", err)
+		}
+		return fake.received()[0]
+	}
+
+	unset := analyze(t, 0, 100)
+	if atDefault := analyze(t, 8000, 100); unset.numCtx != atDefault.numCtx {
+		t.Errorf("num_ctx without max_context_tokens = %d, want %d like the default budget of 8000", unset.numCtx, atDefault.numCtx)
+	}
+	larger := analyze(t, 16000, 16000*4-200)
+	assertNativeRequestFits(t, larger, 4096)
+	if larger.numCtx < unset.numCtx+8000 {
+		t.Errorf("num_ctx for a budget of 16000 = %d, want at least %d (8000 more than for the default budget)", larger.numCtx, unset.numCtx+8000)
+	}
+}
+
 // requestWindow is the context window Ollama runs a request with: num_ctx, or
 // its default window when the request sets none.
 func requestWindow(request fakeOllamaRequest) int {

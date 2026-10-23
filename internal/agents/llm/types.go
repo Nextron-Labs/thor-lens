@@ -61,15 +61,22 @@ func NewClient(provider Provider, config ProviderConfig) (Client, error) {
 		if baseURL == "" {
 			baseURL = agentconfig.DefaultOllamaBaseURL
 		}
-		if !strings.HasSuffix(baseURL, "/v1") {
-			baseURL += "/v1"
-		}
-		config.BaseURL = baseURL
-		config.useLegacyMaxTokens = true
 		if strings.TrimSpace(config.Model) == "" {
 			config.Model = agentconfig.DefaultOllamaModel
 		}
-		return newOpenAIClient(config, ProviderOllama), nil
+		if strings.HasSuffix(baseURL, "/v1") {
+			// A base URL that names /v1 selects the OpenAI-compatible API,
+			// for a proxy that speaks only that protocol. That API cannot
+			// set num_ctx, so the server's default context window applies.
+			config.BaseURL = baseURL
+			config.useLegacyMaxTokens = true
+			return newOpenAIClient(config, ProviderOllama), nil
+		}
+		if !strings.HasSuffix(baseURL, "/api") {
+			baseURL += "/api"
+		}
+		config.BaseURL = baseURL
+		return newLocalOllama(config), nil
 	case ProviderGemini:
 		return nil, fmt.Errorf("LLM provider %q is not implemented", provider)
 	default:
