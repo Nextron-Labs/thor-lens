@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -183,6 +184,61 @@ func TestWaitingForFrameAdmissionDoesNotCountAgainstTheSender(t *testing.T) {
 	time.Sleep(time.Until(started.Add(1650 * time.Millisecond)))
 	fmt.Fprintf(waiting, "%s\n", record[half:])
 	waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records == 1 && snapshot.Rejected == 1 })
+}
+
+func TestFrameChargeWaitsForReleasedBudgetAndStopsAtShutdown(t *testing.T) {
+	budget := newFrameBudget(10)
+	shutdown := make(chan struct{})
+	type result struct {
+		waited time.Duration
+		err    error
+	}
+	growAsync := func(charge *frameCharge, n int) <-chan result {
+		done := make(chan result, 1)
+		go func() {
+			waited, err := charge.grow(n)
+			done <- result{waited, err}
+		}()
+		return done
+	}
+
+	first := frameCharge{budget: budget, cancel: shutdown}
+	if waited, err := first.grow(10); waited != 0 || err != nil {
+		t.Fatalf("grow from a free pool = %v, %v", waited, err)
+	}
+	overdrawn := frameCharge{budget: budget, cancel: shutdown}
+	if _, err := overdrawn.grow(5); err != nil || !overdrawn.overdraft {
+		t.Fatalf("grow past an empty pool: overdraft=%v error=%v", overdrawn.overdraft, err)
+	}
+	if waited, err := overdrawn.grow(1 << 20); waited != 0 || err != nil {
+		t.Fatalf("an overdrawn frame must keep growing without waiting: %v, %v", waited, err)
+	}
+
+	waiting := frameCharge{budget: budget, cancel: shutdown}
+	done := growAsync(&waiting, 4)
+	select {
+	case got := <-done:
+		t.Fatalf("grow returned %+v while the pool and the overdraft were taken", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	first.release()
+	if got := <-done; got.err != nil || got.waited <= 0 || waiting.bytes != 4 {
+		t.Fatalf("grow after a release = %+v holding %d bytes, want a positive wait and 4 bytes", got, waiting.bytes)
+	}
+
+	blocked := frameCharge{budget: budget, cancel: shutdown}
+	done = growAsync(&blocked, 7)
+	close(shutdown)
+	if got := <-done; !errors.Is(got.err, ErrClosed) || blocked.bytes != 0 {
+		t.Fatalf("grow at shutdown = %+v holding %d bytes, want ErrClosed and nothing held", got, blocked.bytes)
+	}
+
+	for _, charge := range []*frameCharge{&overdrawn, &waiting, &blocked} {
+		charge.release()
+	}
+	if budget.available != 10 || len(budget.overdraft) != 0 {
+		t.Fatalf("after every release: available=%d overdraft tokens=%d, want 10 and 0", budget.available, len(budget.overdraft))
+	}
 }
 
 func liveHeapBytes() int {

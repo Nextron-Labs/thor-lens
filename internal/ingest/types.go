@@ -57,6 +57,8 @@ type Config struct {
 	AllowedCIDRs      []string
 	MaxRecordBytes    int
 	MaxConnections    int
+	// MaxInFlightFrames bounds the frames that are parsed and stored at once.
+	// Frames being received share MaxInFlightFrames x MaxRecordBytes bytes.
 	MaxInFlightFrames int
 	HandshakeTimeout  time.Duration
 	FrameTimeout      time.Duration

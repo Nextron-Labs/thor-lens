@@ -45,6 +45,7 @@ type Receiver struct {
 	deniedConnections atomic.Int64
 	transportErrors   atomic.Int64
 	framePermits      chan struct{}
+	frameBudget       *frameBudget
 
 	dirtySources   map[string]struct{}
 	dirtyManifest  bool
@@ -101,6 +102,9 @@ func Open(cfg Config) (*Receiver, error) {
 		cfg: normalized, sessionDir: sessionDir, allowedCIDRs: prefixes, lock: lock,
 		state: state, connections: make(map[net.Conn]*connectionState),
 		framePermits: make(chan struct{}, normalized.MaxInFlightFrames),
+		// One record of the MaxInFlightFrames x MaxRecordBytes budget is the
+		// overdraft, see frameBudget.
+		frameBudget:  newFrameBudget((normalized.MaxInFlightFrames - 1) * normalized.MaxRecordBytes),
 		dirtySources: make(map[string]struct{}), flushStop: make(chan struct{}), flushDone: make(chan struct{}),
 		shutdown: make(chan struct{}),
 	}
@@ -430,51 +434,70 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 		}
 	}
 	reader := bufio.NewReaderSize(connection, 4<<10)
-	for {
-		// A quiet THOR module is not transport failure: wait for the next frame
-		// without a deadline.
-		_ = connection.SetReadDeadline(time.Time{})
-		if _, err := reader.Peek(1); err != nil {
-			if !errors.Is(err, io.EOF) {
-				r.recordTransportError()
-			}
-			return
-		}
-		select {
-		case r.framePermits <- struct{}{}:
-		case <-r.shutdown:
-			return
-		}
-		if r.cfg.FrameTimeout > 0 {
-			_ = connection.SetReadDeadline(time.Now().Add(r.cfg.FrameTimeout))
-		}
-		frame, err := readFrame(reader, r.cfg.MaxRecordBytes)
-		if err != nil {
-			if errors.Is(err, io.EOF) && len(frame) == 0 {
-				<-r.framePermits
-				return
-			}
-			if errors.Is(err, errFrameTooLarge) {
-				r.recordUnpersistedRejection()
-			} else if len(frame) > 0 {
-				r.processMu.RLock()
-				r.recordDiagnosticFrame(frame, "invalid or truncated transport frame")
-				r.processMu.RUnlock()
-			} else {
-				r.recordTransportError()
-			}
-			<-r.framePermits
-			return
-		}
-		if len(frame) == 0 {
-			<-r.framePermits
-			continue
-		}
-		r.processMu.RLock()
-		r.processFrameFrom(connection, frame)
-		r.processMu.RUnlock()
-		<-r.framePermits
+	for r.receiveFrame(connection, reader) {
 	}
+}
+
+// receiveFrame reads and processes one frame and reports whether the
+// connection can carry another. The frame buffer is charged to the frame budget
+// as it grows, and the frame permit is taken only once the frame is complete,
+// so a sender that stalls mid-frame holds no permit and only the bytes it sent.
+func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool {
+	// A quiet THOR module is not transport failure: wait for the next frame
+	// without a deadline.
+	_ = connection.SetReadDeadline(time.Time{})
+	if _, err := reader.Peek(1); err != nil {
+		if !errors.Is(err, io.EOF) {
+			r.recordTransportError()
+		}
+		return false
+	}
+	charge := frameCharge{budget: r.frameBudget, cancel: r.shutdown}
+	defer charge.release()
+	var deadline time.Time
+	if r.cfg.FrameTimeout > 0 {
+		deadline = time.Now().Add(r.cfg.FrameTimeout)
+		_ = connection.SetReadDeadline(deadline)
+	}
+	frame, err := readFrame(reader, r.cfg.MaxRecordBytes, func(n int) error {
+		waited, err := charge.grow(n)
+		if waited > 0 && !deadline.IsZero() {
+			// Waiting for the frame budget is the receiver's delay, not the sender's.
+			deadline = deadline.Add(waited)
+			_ = connection.SetReadDeadline(deadline)
+		}
+		return err
+	})
+	switch {
+	case errors.Is(err, errFrameTooLarge):
+		r.recordUnpersistedRejection()
+		// The bare error means readFrame consumed the whole frame, so the next
+		// frame starts at the reader's position.
+		return err == errFrameTooLarge
+	case errors.Is(err, ErrClosed):
+		return false
+	case errors.Is(err, io.EOF) && len(frame) == 0:
+		return false
+	case err != nil && len(frame) == 0:
+		r.recordTransportError()
+		return false
+	case len(frame) == 0:
+		return true
+	}
+	select {
+	case r.framePermits <- struct{}{}:
+	case <-r.shutdown:
+		return false
+	}
+	defer func() { <-r.framePermits }()
+	r.processMu.RLock()
+	defer r.processMu.RUnlock()
+	if err != nil {
+		r.recordDiagnosticFrame(frame, "invalid or truncated transport frame")
+		return false
+	}
+	r.processFrameFrom(connection, frame)
+	return true
 }
 
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
