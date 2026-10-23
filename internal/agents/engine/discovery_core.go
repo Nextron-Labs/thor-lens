@@ -8,8 +8,14 @@ import (
 	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
-	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 )
+
+// Score-shadow candidate harvest and deterministic discovery run the same
+// bounded pipeline before any model call: page search_events for each
+// configured literal query, hydrate the compact list rows, classify them,
+// de-duplicate equivalent rows and interleave the family pools under their
+// quotas. The steps they share live here; classification, ranking and
+// queuing stay with each feature.
 
 const (
 	defaultScoreShadowHarvestPageSize     = 100
@@ -31,8 +37,19 @@ type scoreShadowSearchPage struct {
 	err       error
 }
 
-type deterministicDiscoverySearchResult struct {
-	events    []mcpclient.Event
+// searchHit is one row of a page walk with its zero-based page and its rank
+// in the whole walk.
+type searchHit struct {
+	event mcpclient.Event
+	page  int
+	rank  int
+}
+
+// searchWalk is the bounded result of walking one query's pages. On failure,
+// err is set and hits holds the rows read before it. truncated means the last
+// allowed page still reported more matches.
+type searchWalk struct {
+	hits      []searchHit
 	calls     int
 	truncated bool
 	err       error
@@ -84,83 +101,78 @@ func (e *Engine) searchScoreShadowCandidatePages(
 	return result, nil
 }
 
-func (e *Engine) searchDeterministicDiscoveryPages(
-	ctx context.Context,
-	query scenario.DeterministicDiscoveryQuery,
-	pageSize, maxPages int,
-) (deterministicDiscoverySearchResult, error) {
-	result := deterministicDiscoverySearchResult{events: make([]mcpclient.Event, 0, pageSize)}
-	seen := make(map[string]struct{})
+// walkSearchPages walks up to maxPages pages of pageSize rows for params,
+// which carries the query and its filters. The first page's data and
+// exclusion versions are pinned, so a later page cannot come from another
+// case snapshot. Rows without an event ID or already seen on an earlier page
+// are skipped, and every kept row is cached.
+func (e *Engine) walkSearchPages(ctx context.Context, params mcpclient.SearchParams, pageSize, maxPages int) searchWalk {
+	walk := searchWalk{hits: make([]searchHit, 0, pageSize)}
 	client, ok := e.mcpClient.(versionedSearchClient)
 	if !ok {
-		return result, fmt.Errorf("deterministic discovery requires versioned search pagination")
+		walk.err = fmt.Errorf("search_events pagination requires versioned pages")
+		return walk
 	}
-	pinnedVersion := uint64(0)
-	pinnedExclusionVersion := ""
-	offset := 0
-	for pageIndex := 0; pageIndex < maxPages; pageIndex++ {
+	seen := make(map[string]struct{})
+	params.Limit = pageSize
+	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			walk.err = err
+			return walk
 		}
-		params := mcpclient.SearchParams{
-			Query:            strings.TrimSpace(query.Text),
-			IncludeUntimed:   true,
-			ObjectType:       strings.TrimSpace(query.ObjectType),
-			SortBy:           "discovery",
-			SortDescending:   true,
-			Limit:            pageSize,
-			Offset:           offset,
-			DataVersion:      pinnedVersion,
-			ExclusionVersion: pinnedExclusionVersion,
-		}
-		var events []mcpclient.Event
-		hasMore := false
-		nextOffset := 0
-		page, err := client.SearchEventsPage(ctx, params)
-		result.calls++
+		result, err := client.SearchEventsPage(ctx, params)
+		walk.calls++
 		if err != nil {
-			return result, err
+			walk.err = err
+			return walk
 		}
-		if page == nil || page.DataVersion == 0 || strings.TrimSpace(page.ExclusionVersion) == "" {
-			return result, fmt.Errorf("search_events did not return complete evidence and exclusion versions for stable pagination")
+		if err := pinSearchVersions(&params, result); err != nil {
+			walk.err = err
+			return walk
 		}
-		if pinnedVersion == 0 {
-			pinnedVersion = page.DataVersion
-		} else if page.DataVersion != pinnedVersion {
-			return result, fmt.Errorf("case data changed during deterministic discovery pagination")
-		}
-		if pinnedExclusionVersion == "" {
-			pinnedExclusionVersion = page.ExclusionVersion
-		} else if page.ExclusionVersion != pinnedExclusionVersion {
-			return result, fmt.Errorf("exclusion filters changed during deterministic discovery pagination")
-		}
-		events = page.Events
-		hasMore = page.HasMore
-		nextOffset = page.NextOffset
-		for _, event := range events {
-			eventID := strings.TrimSpace(event.EventID)
-			if eventID == "" {
+		for withinPage, event := range result.Events {
+			eventKey := strings.ToLower(strings.TrimSpace(event.EventID))
+			if eventKey == "" {
 				continue
 			}
-			eventKey := strings.ToLower(eventID)
 			if _, duplicate := seen[eventKey]; duplicate {
 				continue
 			}
 			seen[eventKey] = struct{}{}
-			result.events = append(result.events, event)
+			walk.hits = append(walk.hits, searchHit{event: event, page: page, rank: params.Offset + withinPage})
 			e.cacheEvent(event)
 		}
-		if !hasMore {
-			return result, nil
+		if !result.HasMore {
+			return walk
 		}
-		if nextOffset <= offset {
-			return result, fmt.Errorf("search_events returned a non-advancing pagination offset")
+		if result.NextOffset <= params.Offset {
+			walk.err = fmt.Errorf("search_events returned a non-advancing pagination offset")
+			return walk
 		}
-		offset = nextOffset
+		params.Offset = result.NextOffset
 	}
 	// The last allowed page still reported more matches.
-	result.truncated = true
-	return result, nil
+	walk.truncated = true
+	return walk
+}
+
+// pinSearchVersions pins params to the data and exclusion versions of the
+// first page and rejects a later page from another snapshot.
+func pinSearchVersions(params *mcpclient.SearchParams, page *mcpclient.SearchEventsPage) error {
+	if page == nil || page.DataVersion == 0 || strings.TrimSpace(page.ExclusionVersion) == "" {
+		return fmt.Errorf("search_events did not return complete evidence and exclusion versions for stable pagination")
+	}
+	if params.DataVersion == 0 {
+		params.DataVersion = page.DataVersion
+	} else if page.DataVersion != params.DataVersion {
+		return fmt.Errorf("case data changed during search_events pagination")
+	}
+	if params.ExclusionVersion == "" {
+		params.ExclusionVersion = page.ExclusionVersion
+	} else if page.ExclusionVersion != params.ExclusionVersion {
+		return fmt.Errorf("exclusion filters changed during search_events pagination")
+	}
+	return nil
 }
 
 func (e *Engine) hydrateScoreShadowEvent(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
@@ -179,10 +191,7 @@ func (e *Engine) hydrateScoreShadowEvent(ctx context.Context, event mcpclient.Ev
 	return *detailed, 1, nil
 }
 
-func (e *Engine) hydrateDeterministicDiscoveryEvent(
-	ctx context.Context,
-	event mcpclient.Event,
-) (mcpclient.Event, int, error) {
+func (e *Engine) hydrateIfCompact(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
 	// Search list responses may already contain the raw fields used by the
 	// classifier. Avoid an unnecessary detail call in that case, while still
 	// hydrating compact responses before admitting them.
@@ -204,11 +213,12 @@ func (e *Engine) hydrateDeterministicDiscoveryEvent(
 	return *detailed, 1, nil
 }
 
+// scopedEvidenceKey identifies one artifact within one host and source scan.
 // Equivalent timestamp rows for one artifact within one source scan should
 // not consume a family's quota. When a legacy record has no scan ID, retain
 // its source file as the source scope instead, so separate imports from the
 // same host cannot silently collapse into one occurrence.
-func deterministicDiscoveryEvidenceKey(event mcpclient.Event) string {
+func scopedEvidenceKey(event mcpclient.Event) string {
 	sourceScope := strings.TrimSpace(event.ScanID)
 	if sourceScope != "" {
 		sourceScope = "scan:" + sourceScope
@@ -217,9 +227,9 @@ func deterministicDiscoveryEvidenceKey(event mcpclient.Event) string {
 	} else {
 		sourceScope = "legacy-case"
 	}
-	return deterministicDiscoveryKeyPart(strings.ToLower(strings.TrimSpace(event.Hostname))) +
-		deterministicDiscoveryKeyPart(sourceScope) +
-		deterministicDiscoveryKeyPart(deterministicDiscoveryArtifactKey(event))
+	return evidenceKeyPart(strings.ToLower(strings.TrimSpace(event.Hostname))) +
+		evidenceKeyPart(sourceScope) +
+		evidenceKeyPart(evidenceArtifactKey(event))
 }
 
 // Discovery de-duplication is deliberately case-sensitive for artifact and
@@ -227,17 +237,17 @@ func deterministicDiscoveryEvidenceKey(event mcpclient.Event) string {
 // ObjectID, while lower-casing here would silently merge distinct Linux/macOS
 // paths and mixed-case THOR scan IDs. Length prefixes avoid delimiter-driven
 // collisions without changing the evidence values.
-func deterministicDiscoveryArtifactKey(event mcpclient.Event) string {
+func evidenceArtifactKey(event mcpclient.Event) string {
 	if event.ObjectID != "" {
-		return "object:" + deterministicDiscoveryKeyPart(event.ObjectID)
+		return "object:" + evidenceKeyPart(event.ObjectID)
 	}
 	return "fallback:" +
-		deterministicDiscoveryKeyPart(event.ObjectType) +
-		deterministicDiscoveryKeyPart(event.Title) +
-		deterministicDiscoveryKeyPart(event.Entity)
+		evidenceKeyPart(event.ObjectType) +
+		evidenceKeyPart(event.Title) +
+		evidenceKeyPart(event.Entity)
 }
 
-func deterministicDiscoveryKeyPart(value string) string {
+func evidenceKeyPart(value string) string {
 	return fmt.Sprintf("%d:%s", len(value), value)
 }
 

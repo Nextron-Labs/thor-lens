@@ -852,7 +852,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			if !ok {
 				continue
 			}
-			detailed, hydrateCalls, hydrateErr := e.hydrateDeterministicDiscoveryEvent(ctx, event)
+			detailed, hydrateCalls, hydrateErr := e.hydrateIfCompact(ctx, event)
 			e.incrementMCPCalls(hydrateCalls)
 			if hydrateErr != nil {
 				e.debugLog("Rejected deterministic discovery follow-up event %s: hydration failed: %v", event.EventID, hydrateErr)

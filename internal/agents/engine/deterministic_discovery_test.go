@@ -357,19 +357,19 @@ func TestDeterministicDiscoveryRestartsAfterLiveDataChangesBetweenPages(t *testi
 	})
 	query := scenario.DeterministicDiscoveryQuery{Text: "persistence"}
 
-	if _, err := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2); err == nil {
+	if walk := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2); walk.err == nil {
 		t.Fatal("pagination accepted pages from two live-data versions")
 	}
 	if len(client.searchParams) != 2 || client.searchParams[0].DataVersion != 0 || client.searchParams[1].DataVersion != 1 {
 		t.Fatalf("first pagination versions = %#v, want unpinned first page then version 1", client.searchParams)
 	}
 
-	result, err := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2)
-	if err != nil {
-		t.Fatalf("stable retry error = %v", err)
+	result := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2)
+	if result.err != nil {
+		t.Fatalf("stable retry error = %v", result.err)
 	}
-	if len(result.events) != 3 {
-		t.Fatalf("stable retry events = %d, want all 3", len(result.events))
+	if len(result.hits) != 3 {
+		t.Fatalf("stable retry events = %d, want all 3", len(result.hits))
 	}
 	if len(client.searchParams) != 4 || client.searchParams[2].DataVersion != 0 || client.searchParams[3].DataVersion != 2 {
 		t.Fatalf("retry pagination versions = %#v, want fresh version 2 pin", client.searchParams)
@@ -389,19 +389,19 @@ func TestDeterministicDiscoveryRestartsAfterExclusionFiltersChangeBetweenPages(t
 	})
 	query := scenario.DeterministicDiscoveryQuery{Text: "persistence"}
 
-	if _, err := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2); err == nil {
+	if walk := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2); walk.err == nil {
 		t.Fatal("pagination accepted pages from two exclusion-filter versions")
 	}
 	if len(client.searchParams) != 2 || client.searchParams[0].ExclusionVersion != "" || client.searchParams[1].ExclusionVersion != "filters-1" {
 		t.Fatalf("first pagination exclusion versions = %#v, want unpinned then filters-1", client.searchParams)
 	}
 
-	result, err := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2)
-	if err != nil {
-		t.Fatalf("stable retry error = %v", err)
+	result := engine.searchDeterministicDiscoveryPages(context.Background(), query, 2, 2)
+	if result.err != nil {
+		t.Fatalf("stable retry error = %v", result.err)
 	}
-	if len(result.events) != 3 {
-		t.Fatalf("stable retry events = %d, want all 3", len(result.events))
+	if len(result.hits) != 3 {
+		t.Fatalf("stable retry events = %d, want all 3", len(result.hits))
 	}
 	if len(client.searchParams) != 4 || client.searchParams[2].ExclusionVersion != "" || client.searchParams[3].ExclusionVersion != "filters-2" {
 		t.Fatalf("retry exclusion versions = %#v, want fresh filters-2 pin", client.searchParams)
@@ -545,20 +545,20 @@ func TestDeterministicDiscoveryEvidenceKeyUsesSourceFileWhenScanIDIsMissing(t *t
 	duplicate := first
 	duplicate.EventID = "another-timestamp-row"
 
-	if deterministicDiscoveryEvidenceKey(first) == deterministicDiscoveryEvidenceKey(second) {
+	if scopedEvidenceKey(first) == scopedEvidenceKey(second) {
 		t.Fatal("same artifact from separate source files was collapsed without a scan ID")
 	}
-	if deterministicDiscoveryEvidenceKey(first) != deterministicDiscoveryEvidenceKey(duplicate) {
+	if scopedEvidenceKey(first) != scopedEvidenceKey(duplicate) {
 		t.Fatal("equivalent timestamp rows from one source file were not deduplicated")
 	}
 
 	first.ScanID = "scan-1"
 	second.ScanID = "scan-1"
-	if deterministicDiscoveryEvidenceKey(first) != deterministicDiscoveryEvidenceKey(second) {
+	if scopedEvidenceKey(first) != scopedEvidenceKey(second) {
 		t.Fatal("source file overrode an available shared scan ID")
 	}
 	second.ScanID = "SCAN-1"
-	if deterministicDiscoveryEvidenceKey(first) == deterministicDiscoveryEvidenceKey(second) {
+	if scopedEvidenceKey(first) == scopedEvidenceKey(second) {
 		t.Fatal("mixed-case THOR scan IDs were incorrectly collapsed")
 	}
 
@@ -567,7 +567,7 @@ func TestDeterministicDiscoveryEvidenceKeyUsesSourceFileWhenScanIDIsMissing(t *t
 	upperPath.ObjectID = "File:/etc/systemd/system/Updater.service"
 	lowerPath := upperPath
 	lowerPath.ObjectID = "File:/etc/systemd/system/updater.service"
-	if deterministicDiscoveryEvidenceKey(upperPath) == deterministicDiscoveryEvidenceKey(lowerPath) {
+	if scopedEvidenceKey(upperPath) == scopedEvidenceKey(lowerPath) {
 		t.Fatal("case-distinct Linux persistence paths were incorrectly collapsed")
 	}
 }

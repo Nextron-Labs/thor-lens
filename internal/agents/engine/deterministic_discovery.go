@@ -60,7 +60,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 	// Identical configured queries share one bounded page walk. The cache key
 	// retains the exact literal and object-type filter sent to the MCP server;
 	// it never normalizes different forensic strings into one query.
-	searchCache := make(map[deterministicDiscoverySearchKey]deterministicDiscoverySearchResult)
+	searchCache := make(map[deterministicDiscoverySearchKey]searchWalk)
 	hydrated := make(map[string]mcpclient.Event)
 	familyQueryPools := make([][][]deterministicDiscoveryCandidate, len(policy.Families))
 	totalCalls := 0
@@ -83,7 +83,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 			}
 			result, cached := searchCache[key]
 			if !cached {
-				result, result.err = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
+				result = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
 				searchCache[key] = result
 				totalCalls += result.calls
 			}
@@ -98,7 +98,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 				continue
 			}
 			successfulSearches++
-			totalSearchHits += len(result.events)
+			totalSearchHits += len(result.hits)
 			if result.truncated {
 				truncatedQueries++
 				if !slices.Contains(cappedQueries, key.text) {
@@ -106,8 +106,9 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 				}
 			}
 
-			seenInQuery := make(map[string]struct{}, len(result.events))
-			for _, event := range result.events {
+			seenInQuery := make(map[string]struct{}, len(result.hits))
+			for _, hit := range result.hits {
+				event := hit.event
 				eventID := strings.TrimSpace(event.EventID)
 				if eventID == "" {
 					continue
@@ -122,7 +123,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 				if !exists {
 					var hydrateCalls int
 					var err error
-					detailed, hydrateCalls, err = e.hydrateDeterministicDiscoveryEvent(ctx, event)
+					detailed, hydrateCalls, err = e.hydrateIfCompact(ctx, event)
 					totalCalls += hydrateCalls
 					if err != nil {
 						if ctxErr := ctx.Err(); ctxErr != nil {
@@ -221,6 +222,26 @@ func (e *Engine) deterministicDiscoveryPolicy() *scenario.DeterministicDiscovery
 	return e.scenario.DeterministicDiscovery
 }
 
+// searchDeterministicDiscoveryPages walks one configured literal query in
+// discovery order. Discovery admits candidates from the walk itself, so it
+// needs pinned, versioned pages.
+func (e *Engine) searchDeterministicDiscoveryPages(
+	ctx context.Context,
+	query scenario.DeterministicDiscoveryQuery,
+	pageSize, maxPages int,
+) searchWalk {
+	if _, ok := e.mcpClient.(versionedSearchClient); !ok {
+		return searchWalk{err: fmt.Errorf("deterministic discovery requires versioned search pagination")}
+	}
+	return e.walkSearchPages(ctx, mcpclient.SearchParams{
+		Query:          strings.TrimSpace(query.Text),
+		IncludeUntimed: true,
+		ObjectType:     strings.TrimSpace(query.ObjectType),
+		SortBy:         "discovery",
+		SortDescending: true,
+	}, pageSize, maxPages)
+}
+
 func (e *Engine) incrementMCPCalls(count int) {
 	for range max(count, 0) {
 		e.state.IncrementStat("mcp_calls")
@@ -263,7 +284,7 @@ func interleaveDeterministicDiscoveryCandidates(
 			if !ok {
 				continue
 			}
-			seenEvents[deterministicDiscoveryEvidenceKey(candidate.event)] = struct{}{}
+			seenEvents[scopedEvidenceKey(candidate.event)] = struct{}{}
 			representedHosts[familyIndex][deterministicDiscoveryHostKey(candidate.event)] = struct{}{}
 			selected = append(selected, candidate)
 			selectedByFamily[familyIndex]++
@@ -320,7 +341,7 @@ func nextDeterministicDiscoveryCandidatePass(
 		candidateIndex := -1
 		for index := positions[queryIndex]; index < len(pools[queryIndex]); index++ {
 			candidate := pools[queryIndex][index]
-			if _, duplicate := seenEvents[deterministicDiscoveryEvidenceKey(candidate.event)]; duplicate {
+			if _, duplicate := seenEvents[scopedEvidenceKey(candidate.event)]; duplicate {
 				continue
 			}
 			_, represented := representedHosts[deterministicDiscoveryHostKey(candidate.event)]
@@ -344,7 +365,7 @@ func nextDeterministicDiscoveryCandidatePass(
 		if eventID == "" {
 			continue
 		}
-		if _, duplicate := seenEvents[deterministicDiscoveryEvidenceKey(candidate.event)]; duplicate {
+		if _, duplicate := seenEvents[scopedEvidenceKey(candidate.event)]; duplicate {
 			continue
 		}
 		return candidate, true
