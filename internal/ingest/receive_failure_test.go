@@ -1,0 +1,345 @@
+package ingest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+// receiveFailed is the lifecycle of a receiver that stopped receiving because
+// it could not store or verify received evidence. The value is persisted in
+// the receiver manifest, so the tests spell it out.
+const receiveFailed LifecycleState = "receive_failed"
+
+// A spool that cannot be written stops receipt for every sender. That is a
+// receive failure, not a failed seal: sealing is refused without replacing the
+// first reason, and a restart resumes receiving from the last checkpoint once
+// the spool is writable again.
+func TestReceiveFailureStopsReceivingAndRestartResumes(t *testing.T) {
+	captureLogs(t)
+	cfg := Config{
+		CasesDir: t.TempDir(), CaseName: "receive-failure", ListenAddress: "127.0.0.1:0",
+		Finalize: func(context.Context, FinalizeRequest) error { return nil },
+	}
+	receiver, cancel, serveDone := startTestReceiver(t, cfg)
+	var stopOnce sync.Once
+	stopReceiver := func() {
+		stopOnce.Do(func() {
+			cancel()
+			_ = receiver.Close()
+			<-serveDone
+		})
+	}
+	defer stopReceiver()
+	connection := dialReceiver(t, receiver)
+	defer connection.Close()
+	fmt.Fprintf(connection, "%s\n", v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "one", `{}`))
+	waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records == 1 })
+	receiver.mu.Lock()
+	err := receiver.flushLocked()
+	var spool string
+	for _, source := range receiver.state.Sources {
+		spool, _ = receiver.sourcePath(source.RelativePath)
+	}
+	receiver.mu.Unlock()
+	if err != nil || spool == "" {
+		t.Fatalf("checkpoint first record: spool=%q error=%v", spool, err)
+	}
+
+	// A spool that can no longer be opened for appending stands in for ENOSPC
+	// or EIO. Nothing is pending, so the receiver records why it stopped.
+	restore := makeFileReadOnly(t, spool)
+	fmt.Fprintf(connection, "%s\n", v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "two", `{}`))
+	stopped := waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Lifecycle != LifecycleOpen })
+	if stopped.Lifecycle != receiveFailed || stopped.Transport != TransportClosed ||
+		stopped.Health != HealthFailed || stopped.Error != "could not persist received THOR record" {
+		t.Errorf("after the failed append: lifecycle=%s transport=%s health=%s error=%q, want %s closed failed with the append error",
+			stopped.Lifecycle, stopped.Transport, stopped.Health, stopped.Error, receiveFailed)
+	}
+	if disk := readManifest(t, receiver.sessionDir); disk.Lifecycle != receiveFailed || disk.Records != 1 {
+		t.Errorf("manifest after the failed append: lifecycle=%s records=%d, want %s records=1", disk.Lifecycle, disk.Records, receiveFailed)
+	}
+	if err := receiver.Finalize(context.Background(), true); err == nil {
+		t.Error("sealing after a receive failure succeeded")
+	}
+	if refused := receiver.Snapshot(); refused.Lifecycle != stopped.Lifecycle || refused.Error != stopped.Error {
+		t.Errorf("refused seal changed the receiver: lifecycle=%s error=%q, want %s %q",
+			refused.Lifecycle, refused.Error, stopped.Lifecycle, stopped.Error)
+	}
+
+	restore()
+	stopReceiver()
+	resumed, cancelResumed, resumedDone := startTestReceiver(t, cfg)
+	defer func() {
+		cancelResumed()
+		_ = resumed.Close()
+		<-resumedDone
+	}()
+	snapshot := resumed.Snapshot()
+	if snapshot.Lifecycle != LifecycleOpen || snapshot.Transport == TransportClosed || snapshot.ListenAddress == "" {
+		t.Fatalf("after restart: lifecycle=%s transport=%s listen=%q error=%q, want an open session that listens",
+			snapshot.Lifecycle, snapshot.Transport, snapshot.ListenAddress, snapshot.Error)
+	}
+	// Records sent while receipt was stopped may be missing, so the session
+	// is no longer clean, but it no longer reports a current failure.
+	if snapshot.Health != HealthDegraded || snapshot.Error != "" || snapshot.Records != 1 {
+		t.Errorf("after restart: health=%s error=%q records=%d, want degraded, no error, records=1",
+			snapshot.Health, snapshot.Error, snapshot.Records)
+	}
+	again := dialReceiver(t, resumed)
+	defer again.Close()
+	fmt.Fprintf(again, "%s\n", v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "three", `{}`))
+	waitSnapshot(t, resumed, func(snapshot Snapshot) bool { return snapshot.Records == 2 })
+}
+
+// A case directory that already uses the configured name stops Open. Open
+// checks the destination every time, so the clash must not be recorded in the
+// session: once the directory is gone, the same session receives normally.
+func TestDestinationClashDoesNotStopTheSession(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// evidence receives and checkpoints one record before the clash.
+		evidence bool
+	}{
+		{name: "new session"},
+		{name: "session with evidence", evidence: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			casesDir := t.TempDir()
+			cfg := Config{
+				CasesDir: casesDir, CaseName: "incident", ListenAddress: "127.0.0.1:0",
+				Finalize: func(context.Context, FinalizeRequest) error { return nil },
+			}
+			records := int64(0)
+			if test.evidence {
+				committedTestSession(t, cfg)
+				records = 1
+			}
+			clash := filepath.Join(casesDir, "incident")
+			if err := os.Mkdir(clash, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if receiver, err := Open(cfg); !errors.Is(err, ErrCaseConflict) {
+				if receiver != nil {
+					_ = receiver.Close()
+				}
+				t.Fatalf("Open with a clashing case directory: %v, want ErrCaseConflict", err)
+			}
+			if disk := readManifest(t, filepath.Join(casesDir, ".incoming", "incident")); disk.Lifecycle != LifecycleOpen || disk.Error != "" {
+				t.Errorf("manifest after the clash: lifecycle=%s error=%q, want open without an error", disk.Lifecycle, disk.Error)
+			}
+
+			if err := os.RemoveAll(clash); err != nil {
+				t.Fatal(err)
+			}
+			receiver, cancel, serveDone := startTestReceiver(t, cfg)
+			defer func() {
+				cancel()
+				_ = receiver.Close()
+				<-serveDone
+			}()
+			if snapshot := receiver.Snapshot(); snapshot.Lifecycle != LifecycleOpen || snapshot.Transport == TransportClosed {
+				t.Fatalf("after the clash was removed: lifecycle=%s transport=%s error=%q, want an open session that listens",
+					snapshot.Lifecycle, snapshot.Transport, snapshot.Error)
+			}
+			connection := dialReceiver(t, receiver)
+			fmt.Fprintf(connection, "%s\n", v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "after", `{}`))
+			waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records == records+1 })
+			_ = connection.Close()
+			waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == 0 })
+			if err := receiver.Finalize(context.Background(), true); err != nil {
+				t.Fatalf("seal after the clash was removed: %v", err)
+			}
+		})
+	}
+}
+
+// Every way a session can leave the open state, and what the next Open makes
+// of it. Only a session that never reached the finalizer resumes receiving;
+// one that did is sealed again. Damaged spools keep receipt stopped.
+func TestReceiverLifecycleTransitions(t *testing.T) {
+	finalizedAt := time.Date(2026, 8, 22, 12, 30, 0, 0, time.UTC)
+	persisted := func(lifecycle LifecycleState, health HealthState, message string, sealed bool) func(*manifest) {
+		return func(state *manifest) {
+			state.Lifecycle, state.Health, state.Error = lifecycle, health, message
+			if sealed {
+				state.FinalizedAt = timePointer(finalizedAt)
+			}
+		}
+	}
+	damageSpool := func(t *testing.T, path string) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(path, info.Size()-1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seal := func(t *testing.T, receiver *Receiver, _ string) {
+		if err := receiver.Finalize(context.Background(), true); err == nil {
+			t.Error("seal succeeded")
+		}
+	}
+	for _, test := range []struct {
+		name string
+		// persisted edits the manifest an earlier run left, before Open.
+		persisted func(*manifest)
+		// damage changes the committed spool before Open.
+		damage func(*testing.T, string)
+		// act runs after Open, with the committed spool's path.
+		act     func(*testing.T, *Receiver, string)
+		sealErr error
+
+		want       LifecycleState
+		listening  bool
+		wantHealth HealthState
+		onDisk     LifecycleState
+	}{
+		{
+			name: "open session", want: LifecycleOpen, listening: true, wantHealth: HealthHealthy, onDisk: LifecycleOpen,
+		},
+		{
+			name:      "receive failure resumes",
+			persisted: persisted(receiveFailed, HealthFailed, "could not persist received THOR record", false),
+			want:      LifecycleOpen, listening: true, wantHealth: HealthDegraded, onDisk: LifecycleOpen,
+		},
+		{
+			name:      "receive failure recorded by an older binary resumes",
+			persisted: persisted(LifecycleFinalizationFailed, HealthFailed, "could not persist received THOR record", false),
+			want:      LifecycleOpen, listening: true, wantHealth: HealthDegraded, onDisk: LifecycleOpen,
+		},
+		{
+			name:      "name clash recorded by an older binary resumes",
+			persisted: persisted(LifecycleFinalizationFailed, HealthHealthy, "destination case belongs to a different ingestion session", false),
+			want:      LifecycleOpen, listening: true, wantHealth: HealthHealthy, onDisk: LifecycleOpen,
+		},
+		{
+			name:      "receive failure after a seal attempt is sealed again",
+			persisted: persisted(receiveFailed, HealthFailed, "could not checkpoint received records for finalization", true),
+			want:      LifecycleFinalizationFailed, wantHealth: HealthDegraded, onDisk: LifecycleFinalizationFailed,
+		},
+		{
+			name:      "failed seal stays failed",
+			persisted: persisted(LifecycleFinalizationFailed, HealthHealthy, "case finalization failed", true),
+			want:      LifecycleFinalizationFailed, wantHealth: HealthHealthy, onDisk: LifecycleFinalizationFailed,
+		},
+		{
+			name:      "interrupted seal",
+			persisted: persisted(LifecycleFinalizing, HealthHealthy, "", true),
+			want:      LifecycleFinalizationFailed, wantHealth: HealthHealthy, onDisk: LifecycleFinalizationFailed,
+		},
+		{
+			name:      "receive failure with a damaged spool stays stopped",
+			persisted: persisted(receiveFailed, HealthFailed, "could not persist received THOR record", false),
+			damage:    damageSpool,
+			want:      receiveFailed, wantHealth: HealthFailed, onDisk: receiveFailed,
+		},
+		{
+			name:   "damaged spool stops an open session",
+			damage: damageSpool,
+			want:   receiveFailed, wantHealth: HealthFailed, onDisk: LifecycleOpen,
+		},
+		{
+			name: "seal that finds a damaged spool stops receiving",
+			act: func(t *testing.T, receiver *Receiver, spool string) {
+				damageSpool(t, spool)
+				seal(t, receiver, spool)
+			},
+			want: receiveFailed, wantHealth: HealthFailed, onDisk: receiveFailed,
+		},
+		{
+			name: "failed seal", sealErr: errors.New("injected finalizer failure"), act: seal,
+			want: LifecycleFinalizationFailed, wantHealth: HealthHealthy, onDisk: LifecycleFinalizationFailed,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := Config{
+				CasesDir: t.TempDir(), CaseName: "transitions", ListenAddress: "127.0.0.1:0",
+				Finalize: func(context.Context, FinalizeRequest) error { return test.sealErr },
+			}
+			sessionDir, spool := committedTestSession(t, cfg)
+			if test.persisted != nil {
+				state := readManifest(t, sessionDir)
+				test.persisted(&state)
+				if err := saveManifest(sessionDir, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.damage != nil {
+				test.damage(t, spool)
+			}
+			receiver, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer receiver.Close()
+			if test.act != nil {
+				test.act(t, receiver, spool)
+			}
+			snapshot := receiver.Snapshot()
+			listening := snapshot.Transport != TransportClosed && snapshot.ListenAddress != ""
+			if snapshot.Lifecycle != test.want || listening != test.listening || snapshot.Health != test.wantHealth {
+				t.Errorf("lifecycle=%s listening=%t health=%s error=%q, want %s listening=%t health=%s",
+					snapshot.Lifecycle, listening, snapshot.Health, snapshot.Error, test.want, test.listening, test.wantHealth)
+			}
+			if disk := readManifest(t, sessionDir); disk.Lifecycle != test.onDisk {
+				t.Errorf("manifest lifecycle=%s, want %s", disk.Lifecycle, test.onDisk)
+			}
+		})
+	}
+}
+
+// committedTestSession creates the session for cfg with one checkpointed
+// record and closes it. It returns the session directory and the record's
+// spool.
+func committedTestSession(t *testing.T, cfg Config) (sessionDir, spool string) {
+	t.Helper()
+	receiver, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "committed", `{}`)))
+	receiver.mu.Lock()
+	err = receiver.flushLocked()
+	for _, source := range receiver.state.Sources {
+		spool, _ = receiver.sourcePath(source.RelativePath)
+	}
+	receiver.mu.Unlock()
+	if err != nil || spool == "" {
+		_ = receiver.Close()
+		t.Fatalf("checkpoint the committed record: spool=%q error=%v", spool, err)
+	}
+	if err := receiver.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return receiver.sessionDir, spool
+}
+
+// makeFileReadOnly removes write permission from path and returns a function
+// that restores it. It skips the test where permissions are not enforced
+// (root).
+func makeFileReadOnly(t *testing.T, path string) func() {
+	t.Helper()
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	restore := func() {
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Errorf("restore permissions: %v", err)
+		}
+	}
+	if probe, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0); err == nil {
+		_ = probe.Close()
+		restore()
+		t.Skip("file permissions are not enforced for this user")
+	}
+	return restore
+}

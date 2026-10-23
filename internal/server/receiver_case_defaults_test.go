@@ -28,6 +28,7 @@ func TestAutomaticReceiverCaseResumesDurableSessionAcrossMidnight(t *testing.T) 
 
 func TestAutomaticReceiverCaseResumesRecoverableLifecycleTransitions(t *testing.T) {
 	for _, lifecycle := range []ingest.LifecycleState{
+		ingest.LifecycleReceiveFailed,
 		ingest.LifecycleFinalizing,
 		ingest.LifecycleFinalizationFailed,
 		ingest.LifecyclePublished, // Manifest committed but case publication is missing.

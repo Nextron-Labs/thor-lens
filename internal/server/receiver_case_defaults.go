@@ -176,7 +176,8 @@ func readReceiverManifestIdentity(sessionDir, expectedName string) (receiverMani
 
 func isRecoverableReceiverLifecycle(lifecycle ingest.LifecycleState) bool {
 	switch lifecycle {
-	case ingest.LifecycleOpen, ingest.LifecycleFinalizing, ingest.LifecycleFinalizationFailed, ingest.LifecyclePublished:
+	case ingest.LifecycleOpen, ingest.LifecycleReceiveFailed, ingest.LifecycleFinalizing,
+		ingest.LifecycleFinalizationFailed, ingest.LifecyclePublished:
 		return true
 	default:
 		return false
