@@ -3,6 +3,7 @@ package storage
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRevertAgentAnnotationsRunID(t *testing.T) {
@@ -34,6 +35,45 @@ func TestRevertAgentAnnotationsRunID(t *testing.T) {
 	}
 	if want := (AgentAnnotationRevertResult{RunID: "run-1", TagsRemoved: 1}); result != want {
 		t.Fatalf("RevertAgentAnnotations(%q) = %+v, want %+v", " run-1 ", result, want)
+	}
+}
+
+// A revert that fails changes nothing, so it reports nothing either: the
+// result is zero, not the counts of the work that was rolled back.
+func TestRevertAgentAnnotationsFailureReturnsZeroResult(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	run := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario"}
+	mustAnnotate(t, "AddTagWithProvenance", store.AddTagWithProvenance("event-1", "suspicious", run))
+	mustAnnotate(t, "AddCommentWithProvenance", store.AddCommentWithProvenance("event-1", "agent note", run))
+	mustAnnotate(t, "SetBookmarkWithProvenance", store.SetBookmarkWithProvenance("event-1", "agent label", run))
+	if _, err := store.UpsertAIAssessment(validAIAssessment("event-1", "run-1", "scenario", time.Time{})); err != nil {
+		t.Fatalf("UpsertAIAssessment() error = %v", err)
+	}
+	// Ending the run's provenance records is the revert's last write.
+	if _, err := store.db.Exec(`
+		CREATE TRIGGER fail_revert BEFORE UPDATE OF reverted_at ON annotation_provenance
+		BEGIN SELECT RAISE(ABORT, 'injected revert failure'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	before := dumpAnnotationDatabase(t, store)
+
+	result, err := store.RevertAgentAnnotations("run-1")
+	if err == nil || !strings.Contains(err.Error(), "injected revert failure") {
+		t.Fatalf("RevertAgentAnnotations() error = %v, want the injected failure", err)
+	}
+	if result != (AgentAnnotationRevertResult{}) {
+		t.Fatalf("RevertAgentAnnotations() result = %+v with error %v, want zero", result, err)
+	}
+	for table, rows := range dumpAnnotationDatabase(t, store) {
+		if strings.Join(rows, "\n") != strings.Join(before[table], "\n") {
+			t.Fatalf("failed revert changed table %s:\n got  %s\n want %s",
+				table, strings.Join(rows, "\n      "), strings.Join(before[table], "\n      "))
+		}
 	}
 }
 
