@@ -254,6 +254,7 @@ export function useAppState() {
   const liveMetaAbortController = useRef<AbortController | null>(null);
   const liveDataRevisionRef = useRef<number | undefined>(undefined);
   const liveMetaSignatureRef = useRef<string | undefined>(undefined);
+  const eventDetailAbortController = useRef<AbortController | null>(null);
 
   useEffect(() => () => {
     eventListAbortController.current?.abort();
@@ -261,17 +262,21 @@ export function useAppState() {
     filteredCountsAbortController.current?.abort();
     histogramAbortController.current?.abort();
     liveMetaAbortController.current?.abort();
+    eventDetailAbortController.current?.abort();
     eventListAbortController.current = null;
     eventPageAbortController.current = null;
     filteredCountsAbortController.current = null;
     histogramAbortController.current = null;
     liveMetaAbortController.current = null;
+    eventDetailAbortController.current = null;
     tagRefreshRequestId.current += 1;
   }, []);
 
   const clearSelection = useCallback(() => {
     selectedEventRef.current = null;
     eventDetailRequestId.current += 1;
+    eventDetailAbortController.current?.abort();
+    eventDetailAbortController.current = null;
     setSelectedEvent(null);
     setEventDetail(null);
     setEventDetailLoadError(null);
@@ -838,19 +843,28 @@ export function useAppState() {
   const loadEventDetail = useCallback(async (eventId: string) => {
     const requestId = eventDetailRequestId.current + 1;
     eventDetailRequestId.current = requestId;
+    // A newer load (j/k key repeat, a live refresh) supersedes this one.
+    eventDetailAbortController.current?.abort();
+    const controller = new AbortController();
+    eventDetailAbortController.current = controller;
     setEventDetailLoadError(null);
     try {
-      const data = await api.getEventDetail(eventId);
+      const data = await api.getEventDetail(eventId, controller.signal);
       if (requestId === eventDetailRequestId.current) {
         setEventDetail(data);
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to load event detail:', err);
       if (requestId === eventDetailRequestId.current) {
         setEventDetail(null);
         setEventDetailLoadError(
           err instanceof Error ? err.message : 'Evidence details could not be loaded.',
         );
+      }
+    } finally {
+      if (eventDetailAbortController.current === controller) {
+        eventDetailAbortController.current = null;
       }
     }
   }, []);
