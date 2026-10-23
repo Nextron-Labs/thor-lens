@@ -47,7 +47,6 @@ func (e *Engine) harvestScoreShadowCandidates(
 	}
 	harvest := policy.CandidateHarvest
 	pageSize, maxPages := discoveryPaging(harvest.PageSize, harvest.MaxPagesPerQuery)
-	pageSize = min(pageSize, maxFollowUpResults)
 
 	// Repeated pivots are intentionally shared across families. Cache their
 	// complete bounded page set so deterministic coverage does not multiply MCP
