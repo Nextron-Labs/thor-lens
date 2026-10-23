@@ -2,10 +2,15 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -19,6 +24,63 @@ type apiQuerySnapshot struct {
 	meta       *timeline.CaseMeta
 	scanStates *storage.ScanStateResolver
 	generation uint64
+}
+
+// caseMetaCache keeps the decoded meta.json of a case and the scan-state
+// resolver built from it. A receiver case with thousands of scans has a
+// meta.json of several megabytes, and every case API request needs both. An
+// entry is reused only for the query generation it was loaded in and while
+// meta.json is the same file with the same size and modification time. A live
+// publication advances the generation and replaces meta.json by rename, so the
+// next request reads it again. Requests share the cached values: treat them
+// as read-only.
+type caseMetaCache struct {
+	mu    sync.Mutex
+	entry *caseMetaCacheEntry
+}
+
+type caseMetaCacheEntry struct {
+	generation uint64
+	file       os.FileInfo
+	meta       *timeline.CaseMeta
+	scanStates *storage.ScanStateResolver
+}
+
+// load returns the metadata of caseDir for a caller that holds a lease on
+// generation, decoding meta.json only when the cached entry does not match.
+func (c *caseMetaCache) load(caseDir string, generation uint64) (*timeline.CaseMeta, *storage.ScanStateResolver, error) {
+	file, err := os.Open(filepath.Join(caseDir, "meta.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	// Stat the open file, not the path: the identity compared below then
+	// belongs to the content read below even if a writer replaces meta.json.
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if entry := c.entry; entry != nil && entry.generation == generation && sameMetaFile(entry.file, info) {
+		return entry.meta, entry.scanStates, nil
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	var meta timeline.CaseMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, nil, err
+	}
+	c.entry = &caseMetaCacheEntry{
+		generation: generation, file: info, meta: &meta, scanStates: storage.NewScanStateResolver(meta.Ingestion),
+	}
+	return c.entry.meta, c.entry.scanStates, nil
+}
+
+func sameMetaFile(cached, current os.FileInfo) bool {
+	return os.SameFile(cached, current) && cached.Size() == current.Size() && cached.ModTime().Equal(current.ModTime())
 }
 
 // WithQuerySnapshot pins every delegated case API request to one evidence
@@ -42,14 +104,12 @@ func (h *APIHandler) WithQuerySnapshot(next http.Handler) http.Handler {
 		}
 		defer lease.Release()
 
-		meta, err := timeline.LoadCaseMeta(h.caseDir)
+		meta, scanStates, err := h.metaCache.load(h.caseDir, lease.Generation())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "case metadata is unavailable")
 			return
 		}
-		snapshot := &apiQuerySnapshot{
-			meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion), generation: lease.Generation(),
-		}
+		snapshot := &apiQuerySnapshot{meta: meta, scanStates: scanStates, generation: lease.Generation()}
 		w.Header().Set(dataVersionHeader, strconv.FormatUint(snapshot.generation, 10))
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apiSnapshotContextKey{}, snapshot)))
 	})

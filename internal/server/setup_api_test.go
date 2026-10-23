@@ -46,7 +46,7 @@ func TestSetupImportContractsExposeAssessmentCoverage(t *testing.T) {
 
 	summary := summaryFromMeta("case", &timeline.CaseMeta{
 		AssessmentSourceRecords: 4, TimedAssessmentRecords: 3, DetectionBearingSourceRecords: 2,
-	})
+	}, caseListIngestionLists)
 	if summary.AssessmentSourceRecords != 4 || summary.TimedAssessmentRecords != 3 || summary.DetectionBearingSourceRecords != 2 {
 		t.Fatalf("case summary = %#v, want assessment coverage 4/3/2", summary)
 	}

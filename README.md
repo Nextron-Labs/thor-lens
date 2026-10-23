@@ -847,6 +847,13 @@ Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/exclusion-filters` answers with the saved filter's `id` and `"created": false`;
 a client must not undo such an add by removing that tag or filter.
 
+The web UI polls the case summaries, so they leave out lists that can be large.
+In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per
+THOR scan. `GET /api/app-state` leaves both out of `active_case.ingestion`, and
+`GET /api/meta` and `GET /api/cases` leave out `ingestion.sources`. The counters,
+such as `identified_scans`, stay. Add `include=scans`, `include=sources`, or
+`include=scans,sources` to get the lists.
+
 Deactivating a service case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
 close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`

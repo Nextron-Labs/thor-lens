@@ -24,6 +24,7 @@ type caseRuntime struct {
 	query        *storage.DuckDBEngine
 	annotations  *storage.AnnotationsStore
 	agentService *AgentService
+	api          *APIHandler
 	apiHandler   http.Handler
 	mcpHTTP      http.Handler
 	mcpSSE       http.Handler
@@ -105,6 +106,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	// inference acquires its own short lease around only that DuckDB query.
 	caseMux.HandleFunc("GET /api/operations", api.HandleOperations)
 	caseMux.Handle("/", querySnapshotAPI)
+	runtime.api = api
 	runtime.apiHandler = caseMux
 
 	if cfg.MCPPort != 0 {
@@ -125,6 +127,17 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 
 	cleanupOnError = false
 	return runtime, nil
+}
+
+// loadMeta returns the case metadata for a caller that holds a lease on
+// generation. It shares the case API's cache, so polling the app state does
+// not decode meta.json again while it is unchanged.
+func (r *caseRuntime) loadMeta(generation uint64) (*timeline.CaseMeta, error) {
+	if r.api == nil {
+		return timeline.LoadCaseMeta(r.caseDir)
+	}
+	meta, _, err := r.api.metaCache.load(r.api.caseDir, generation)
+	return meta, err
 }
 
 // acquireRequest keeps the runtime resources alive for the complete request
