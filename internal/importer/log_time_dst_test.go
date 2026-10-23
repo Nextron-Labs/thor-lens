@@ -269,6 +269,65 @@ func TestLiveProjectionResolvesAmbiguousLocalLogTimesLikeTheFileImport(t *testin
 	}
 }
 
+// An ambiguous_local_time diagnostic says how a wall-clock time was read, not
+// that evidence is missing or damaged. A complete scan whose only diagnostic
+// is one keeps its health and its place in population counts, while the
+// record still counts as imported with warnings. Any other diagnostic, here an
+// unreadable observation time, still marks the scan degraded.
+func TestAmbiguousLocalLogTimeKeepsAFileScanHealthyAndEligible(t *testing.T) {
+	logLineFinding := func(observed string) string {
+		return fmt.Sprintf(`{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":%q,"level":"Alert","module":"Logscan","hostname":"HOST-A","scan_id":"scan-a"},"message":"CBS line","subject":{"type":"log line","line_index":75,"line":"2026-10-25 02:30:00, Info CBS Starting TrustedInstaller initialization."}}`, observed)
+	}
+	for _, test := range []struct {
+		name         string
+		finding      string
+		wantKind     string
+		wantHealth   string
+		wantEligible int
+	}{
+		{"ambiguous local time only", logLineFinding("2026-08-22T12:00:00Z"), "ambiguous_local_time", fileScanHealthHealthy, 1},
+		{"another diagnostic", logLineFinding("not a time"), "invalid_timestamp", fileScanHealthDegraded, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lines := completeFileScanLines("HOST-A", "scan-a")
+			lines[1] = test.finding
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "thor.jsonl")
+			writeLiveLines(t, logPath, lines...)
+			caseDir := filepath.Join(dir, "case")
+			result, err := Run(Config{
+				LogPaths: []string{logPath}, CaseName: "dst-scan", CaseDir: caseDir,
+				EventsDir: filepath.Join(caseDir, "events"), Workers: 1, LogTimezone: "Europe/Berlin",
+			})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if outcome := CalculateOutcomeCounts(result); result.Diagnostics != 1 || outcome.ImportedWithWarnings != 1 {
+				t.Errorf("diagnostics=%d outcome=%+v, want one record imported with warnings", result.Diagnostics, outcome)
+			}
+			if records := readImportDiagnosticRecords(t, caseDir); len(records) != 1 || records[0].Kind != test.wantKind {
+				t.Errorf("diagnostic records = %+v, want one %s", records, test.wantKind)
+			}
+			meta, err := timeline.LoadCaseMeta(caseDir)
+			if err != nil {
+				t.Fatalf("LoadCaseMeta() error = %v", err)
+			}
+			ingestion := meta.Ingestion
+			if ingestion == nil || len(ingestion.Scans) != 1 {
+				t.Fatalf("ingestion = %+v, want one scan", ingestion)
+			}
+			if ingestion.Health != test.wantHealth || ingestion.PopulationEligibleScans != test.wantEligible ||
+				ingestion.Scans[0].PopulationEligible != (test.wantEligible == 1) {
+				t.Errorf("health=%q eligible scans=%d scan eligible=%v, want %q and %d",
+					ingestion.Health, ingestion.PopulationEligibleScans, ingestion.Scans[0].PopulationEligible, test.wantHealth, test.wantEligible)
+			}
+			if ingestion.Diagnostics != 1 {
+				t.Errorf("ingestion diagnostics = %d, want 1", ingestion.Diagnostics)
+			}
+		})
+	}
+}
+
 func readImportDiagnosticRecords(t *testing.T, caseDir string) []ImportDiagnosticRecord {
 	t.Helper()
 	file, err := os.Open(filepath.Join(caseDir, importDiagnosticReportName))
