@@ -122,3 +122,37 @@ func (e *DuckDBEngine) GetNearestEventsContext(ctx context.Context, f EventsFilt
 	}
 	return result, nil
 }
+
+// ExclusionPatternsHidingEventContext returns those of patterns that hide the
+// event eventID from the event queries, in the given order. Each pattern is
+// tested with the same predicate the event queries apply.
+func (e *DuckDBEngine) ExclusionPatternsHidingEventContext(ctx context.Context, eventID string, patterns []string) ([]string, error) {
+	hiding := []string{}
+	if len(patterns) == 0 {
+		return hiding, nil
+	}
+	args := []interface{}{eventID}
+	argNum := 2
+	columns := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		var kept string
+		kept, args, argNum = appendNonTemporalEventFilters("TRUE", args, argNum, EventsFilter{ExclusionPatterns: []string{pattern}})
+		// A NULL predicate hides the row as well, as a WHERE clause drops it.
+		columns = append(columns, "NOT COALESCE("+kept+", FALSE)")
+	}
+	query := "SELECT " + strings.Join(columns, ", ") + " FROM events WHERE event_id = $1 LIMIT 1"
+	hidden := make([]bool, len(patterns))
+	targets := make([]interface{}, len(patterns))
+	for i := range hidden {
+		targets[i] = &hidden[i]
+	}
+	if err := e.db.QueryRowContext(ctx, query, args...).Scan(targets...); err != nil {
+		return nil, err
+	}
+	for i, pattern := range patterns {
+		if hidden[i] {
+			hiding = append(hiding, pattern)
+		}
+	}
+	return hiding, nil
+}

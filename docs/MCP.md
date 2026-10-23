@@ -533,7 +533,7 @@ disabled, and the warning explains that absence conclusions are unavailable.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches, each with `has_more`. Reference matches include their match types and whether the relationship is direct; entity matches include their `match_basis`. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
+| `find_related_events` | `event_id`, `{time_window_minutes, limit, respect_exclusions}` | Separate reference, entity, and temporal matches, each with `has_more`. Reference matches include their match types and whether the relationship is direct; entity matches include their `match_basis`. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
 | `summarize_time_range` | `from, to` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
 | `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
@@ -565,6 +565,15 @@ them by distance. Each branch reports `has_more: true` when it found, or may
 have found, more events than it lists: raise `limit`, or list them with
 `search_events`. A branch that was not searched because the reference matches
 filled `limit` reports `has_more: true` with a `reason`.
+
+Entity and temporal matches leave out the events that the saved exclusion
+filters hide, unless `respect_exclusions` is false; `exclusions_applied` says
+whether any filter was applied. Reference matches are never filtered: they
+come from the object IDs and references THOR recorded, not from proximity or
+text. Entity matches ignore a filter that hides the pivot itself, because it
+would usually hide the other events of the pivot's entity and the events that
+mention it too; temporal matches still apply it. `exclusions_hiding_pivot`
+lists such filters and is absent when there are none.
 
 `get_log_line_neighborhood` requires a `log line` event with a valid
 `object.line_index` and a source-origin reference; it is the preferred way to

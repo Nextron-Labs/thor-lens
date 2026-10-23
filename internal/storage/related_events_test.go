@@ -149,3 +149,19 @@ func TestEntitiesFilterAppliesToEventPages(t *testing.T) {
 		t.Fatalf("events = %v (total %d), want only other-entity", got, result.Total)
 	}
 }
+
+func TestExclusionPatternsHidingEventContext(t *testing.T) {
+	engine := newRelatedEventsEngine(t, time.Date(2026, 8, 3, 18, 0, 0, 0, time.UTC))
+	// Entity, title and raw object are matched as case-insensitive substrings.
+	patterns := []string{`\TOOLS\`, "file PIVOT", `"path":"pivot"`, "other-entity", "pivot-not-there"}
+	hiding, err := engine.ExclusionPatternsHidingEventContext(context.Background(), "pivot", patterns)
+	if err != nil {
+		t.Fatalf("ExclusionPatternsHidingEventContext() error = %v", err)
+	}
+	if want := []string{`\TOOLS\`, "file PIVOT", `"path":"pivot"`}; !sameIDs(hiding, want) {
+		t.Fatalf("hiding patterns = %v, want %v", hiding, want)
+	}
+	if none, err := engine.ExclusionPatternsHidingEventContext(context.Background(), "pivot", nil); err != nil || len(none) != 0 {
+		t.Fatalf("without patterns = %v, %v; want none", none, err)
+	}
+}

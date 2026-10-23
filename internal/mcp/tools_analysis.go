@@ -35,6 +35,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to find related events for")),
 		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithBoolean("respect_exclusions", mcp.Description("Leave out entity and temporal matches that the case's saved exclusion filters hide (default true). Reference matches are never filtered, and entity matches ignore a filter that hides the pivot itself.")),
 	), h.handleFindRelatedEvents)
 
 	// get_log_line_neighborhood - Correlate lines from one source file
@@ -377,6 +378,15 @@ func (c relatedCandidates) hasMore(listed map[string]struct{}) bool {
 	return false
 }
 
+// relatedExclusions are the saved exclusion filters for the inferred branches:
+// temporal matches apply all of them, entity matches all but those that hide
+// the pivot itself.
+type relatedExclusions struct {
+	temporal    []string
+	entity      []string
+	hidingPivot []string
+}
+
 // handleFindRelatedEvents handles the find_related_events tool
 func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	eventID := mcp.ParseString(request, "event_id", "")
@@ -396,6 +406,10 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		return eventLookupError(eventID, err), nil
 	}
 	scanFilter, scope := relatedEventScope(sourceEvent)
+	exclusions, failure := h.relatedEventExclusions(ctx, sourceEvent, mcp.ParseBoolean(request, "respect_exclusions", true))
+	if failure != nil {
+		return failure, nil
+	}
 
 	seen := map[string]struct{}{eventID: {}}
 
@@ -414,13 +428,16 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		seen[candidate.event.EventID] = struct{}{}
 	}
 
-	// Entity and temporal matches are inferred: they stay in the pivot's scan.
+	// Entity and temporal matches are inferred: they stay in the pivot's scan
+	// and leave out the events that the saved exclusion filters hide.
 	remaining := limit - len(referenceCandidates)
-	inferredFilter := storage.EventsFilter{Scan: scanFilter}
+	inferredFilter := storage.EventsFilter{Scan: scanFilter, ExclusionPatterns: exclusions.temporal}
 	sourceHasEntity := strings.TrimSpace(sourceEvent.Entity) != ""
 	entityCandidates := relatedCandidates{}
 	if remaining > 0 && sourceHasEntity {
-		entityCandidates, err = h.findEntityRelatedEvents(ctx, sourceEvent, inferredFilter, seen, remaining)
+		entityFilter := inferredFilter
+		entityFilter.ExclusionPatterns = exclusions.entity
+		entityCandidates, err = h.findEntityRelatedEvents(ctx, sourceEvent, entityFilter, seen, remaining)
 		if err != nil {
 			return toolError("Failed to find entity-related events", map[string]interface{}{"details": err.Error()}), nil
 		}
@@ -526,7 +543,7 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 		temporalSummary["reason"] = "source event is untimed"
 	}
 
-	return toolResult(map[string]interface{}{
+	result := map[string]interface{}{
 		"source_event": map[string]interface{}{
 			"event_id":     sourceEvent.EventID,
 			"object_id":    sourceEvent.ObjectID,
@@ -539,12 +556,48 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 			"hostname":     sourceEvent.Hostname,
 			"scan_id":      sourceEvent.ScanID,
 		},
-		"scope":             scope,
-		"reference_matches": referenceSummary,
-		"entity_matches":    entitySummary,
-		"temporal_matches":  temporalSummary,
-		"total_related":     len(referenceMatches) + len(entityMatches) + len(timeMatches),
-	}), nil
+		"scope":              scope,
+		"reference_matches":  referenceSummary,
+		"entity_matches":     entitySummary,
+		"temporal_matches":   temporalSummary,
+		"total_related":      len(referenceMatches) + len(entityMatches) + len(timeMatches),
+		"exclusions_applied": len(exclusions.temporal) > 0,
+	}
+	if len(exclusions.hidingPivot) > 0 {
+		result["exclusions_hiding_pivot"] = exclusions.hidingPivot
+	}
+	return toolResult(result), nil
+}
+
+// relatedEventExclusions returns the saved exclusion filters for the inferred
+// branches. A filter that hides the pivot also hides most of the pivot's
+// entity matches: the other events of its entity, and the events that mention
+// it. The caller asked about this event, so entity matches ignore such a
+// filter, and the result names it. Temporal matches only share the pivot's
+// time, so they apply every filter.
+func (h *Handler) relatedEventExclusions(ctx context.Context, source *storage.EventRow, respect bool) (relatedExclusions, *mcp.CallToolResult) {
+	if !respect {
+		return relatedExclusions{}, nil
+	}
+	patterns, err := h.annotations.GetExclusionPatterns()
+	if err != nil {
+		return relatedExclusions{}, toolError("Failed to load exclusion filters", map[string]interface{}{"details": err.Error()})
+	}
+	hiding, err := h.query.ExclusionPatternsHidingEventContext(ctx, source.EventID, patterns)
+	if err != nil {
+		return relatedExclusions{}, toolError("Failed to check exclusion filters against the event", map[string]interface{}{"details": err.Error()})
+	}
+	hidingSet := make(map[string]struct{}, len(hiding))
+	for _, pattern := range hiding {
+		hidingSet[pattern] = struct{}{}
+	}
+	exclusions := relatedExclusions{temporal: patterns, hidingPivot: hiding}
+	for _, pattern := range patterns {
+		if _, hidesPivot := hidingSet[pattern]; !hidesPivot {
+			exclusions.entity = append(exclusions.entity, pattern)
+		}
+	}
+	return exclusions, nil
 }
 
 // findEntityRelatedEvents returns the events of the pivot's entity, nearest
