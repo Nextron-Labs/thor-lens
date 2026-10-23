@@ -2898,7 +2898,12 @@ func (e *Engine) executeAction(ctx context.Context, action llm.Action, defaultEv
 			return fmt.Errorf("comment action requires string value, got %T", action.Value)
 		}
 		err = e.mcpClient.AddComment(ctx, eventID, commentValue)
-		if err == nil {
+		if errors.Is(err, mcpclient.ErrAnnotationNotApplied) {
+			// An earlier attempt of this run already commented on the event.
+			// That comment stands; this one is neither added nor a failure.
+			e.thinkingLog.AddWithContext(PhaseSkipping, "Comment not added", err.Error(), eventID, "")
+			err = nil
+		} else if err == nil {
 			e.state.IncrementStat("comments_added")
 		}
 	case "bookmark":

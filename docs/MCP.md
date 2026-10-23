@@ -519,7 +519,7 @@ The scope is applied before counting neighbors or applying the result limit.
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it. |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events; invalid or missing IDs are reported. |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
-| `add_comment` | `event_id, comment` | Adds an agent comment. |
+| `add_comment` | `event_id, comment` | Adds an agent comment; the reply's `comment_added` and `status` say whether it did. With run provenance, see [One comment per run and event](#one-comment-per-run-and-event). |
 
 `add_tag` accepts `category: human` for an explicitly human-authored caller;
 ordinary MCP and worker mutations should remain `agent` so the UI can preserve
@@ -560,7 +560,9 @@ case state, not as a harmless display-only preference.
 
 `apply_agent_annotation_bundle` commits one or more agent tags, exactly one
 comment, an optional bookmark, and full provenance in a single transaction. It
-is the fail-closed mutation path for a verified score-shadow child.
+is the fail-closed mutation path for a verified score-shadow child. A run
+applies one bundle per child; see
+[One comment per run and event](#one-comment-per-run-and-event).
 
 Required arguments:
 
@@ -599,6 +601,24 @@ If any provenance is supplied, both `run_id` and `scenario_id` are required.
 Individual mutations must not use `gate_version: score-shadow-v1`; that gate
 requires `apply_agent_annotation_bundle` so tag/comment/bookmark state cannot be
 partially written.
+
+### One comment per run and event
+
+A run adds at most one comment to an event, through `add_comment` with
+provenance or through `apply_agent_annotation_bundle`. This keeps a retried
+call, or a run that analyzes an event again after a failure, from adding a
+second, reworded narrative. The reply says what happened:
+
+| Situation | Reply |
+|---|---|
+| The run had no active comment on the event | Success, `comment_added: true`, `status: "applied"`. |
+| The run sends the call it already applied: the same comment, tags, bookmark and label, seed and parent | Success, `comment_added: false`, `status: "already_applied"`; nothing changes. |
+| The run already commented on the event with anything else, for example another comment or a bundle from a second seed | Tool error with `status: "conflict"` and `comment_added: false`; nothing is written and the earlier comment stays. |
+
+Blanks around values and the order of tags do not make a call different.
+Comments that a run wrote with a version before this check have no recorded
+payload, so any later comment from that run on the same event is a conflict.
+Comments without provenance are always added.
 
 ## Resource
 

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -958,11 +959,14 @@ func TestAgentCommentWithProvenanceIsIdempotentPerEventAndRun(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	provenance := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
-	if err := store.AddCommentWithProvenance("event-1", "first wording", provenance); err != nil {
-		t.Fatalf("AddCommentWithProvenance(first) error = %v", err)
+	if created, err := store.AddCommentWithProvenanceIfMissing("event-1", "first wording", provenance); err != nil || !created {
+		t.Fatalf("AddCommentWithProvenanceIfMissing(first) = %v, %v; want true, nil", created, err)
 	}
-	if err := store.AddCommentWithProvenance("event-1", "retry wording", provenance); err != nil {
-		t.Fatalf("AddCommentWithProvenance(retry) error = %v", err)
+	if created, err := store.AddCommentWithProvenanceIfMissing("event-1", "first wording", provenance); err != nil || created {
+		t.Fatalf("AddCommentWithProvenanceIfMissing(identical retry) = %v, %v; want false, nil", created, err)
+	}
+	if created, err := store.AddCommentWithProvenanceIfMissing("event-1", "retry wording", provenance); !errors.Is(err, ErrAgentAnnotationConflict) || created {
+		t.Fatalf("AddCommentWithProvenanceIfMissing(other wording) = %v, %v; want false, ErrAgentAnnotationConflict", created, err)
 	}
 
 	comments, err := store.GetComments("event-1")
@@ -1203,8 +1207,8 @@ func TestApplyAgentAnnotationBundleIsAtomicAndRoundTripsStructuredProvenance(t *
 		true,
 		"Changed retry label",
 		provenance,
-	); err != nil {
-		t.Fatalf("ApplyAgentAnnotationBundle(retry) error = %v", err)
+	); !errors.Is(err, ErrAgentAnnotationConflict) {
+		t.Fatalf("ApplyAgentAnnotationBundle(retry with other content) error = %v, want ErrAgentAnnotationConflict", err)
 	}
 
 	tags, err := store.GetTags("child-event")
