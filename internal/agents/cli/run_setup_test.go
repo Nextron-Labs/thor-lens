@@ -1,0 +1,528 @@
+package cli
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// These tests pin what `run` does before the engine takes over: which provider
+// it selects, the budget it gives the engine, what it prints, and the debug log
+// it leaves behind. They run the real command in a child process (see runCLI),
+// against fake MCP and model endpoints.
+
+const (
+	// completeEmptyPage is a search_events result that ends discovery cleanly.
+	completeEmptyPage = `{"events":[],"has_more":false,"data_version":1,"exclusion_version":"v1"}`
+	// incompletePage lacks the versions discovery needs for stable pagination,
+	// so the discovery todo fails.
+	incompletePage = `{"events":[]}`
+)
+
+// newFakeLens answers every MCP tool call with a tool result whose text is
+// payload.
+func newFakeLens(t *testing.T, payload string) *httptest.Server {
+	t.Helper()
+	response, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": payload}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(response)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newStalledLens accepts MCP calls and never answers them; only the caller
+// giving up ends a request.
+func newStalledLens(t *testing.T) *httptest.Server {
+	t.Helper()
+	stop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server notices a client that hangs up only after the body is read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(stop) }) // runs first, so Close does not wait for a stalled handler
+	return server
+}
+
+// recordedLLMRequest is one request a model endpoint received.
+type recordedLLMRequest struct {
+	path          string
+	authorization string
+	apiKey        string
+	body          map[string]any
+}
+
+// maxTokens is the output-token limit of the request in whichever field the
+// provider uses for it.
+func (r recordedLLMRequest) maxTokens() any {
+	for _, field := range []string{"max_completion_tokens", "max_tokens"} {
+		if value, ok := r.body[field]; ok {
+			return value
+		}
+	}
+	if options, ok := r.body["options"].(map[string]any); ok {
+		return options["num_predict"]
+	}
+	return nil
+}
+
+// llmRecorder is a model endpoint that records each request and refuses it
+// with a non-retryable status, so the run stops at its first model call.
+type llmRecorder struct {
+	*httptest.Server
+	mu       sync.Mutex
+	requests []recordedLLMRequest
+}
+
+const llmRecorderRefusal = "llm-recorder-refusal"
+
+func newLLMRecorder(t *testing.T) *llmRecorder {
+	t.Helper()
+	recorder := &llmRecorder{}
+	recorder.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		recorder.mu.Lock()
+		recorder.requests = append(recorder.requests, recordedLLMRequest{
+			path:          r.URL.Path,
+			authorization: r.Header.Get("Authorization"),
+			apiKey:        r.Header.Get("x-api-key"),
+			body:          body,
+		})
+		recorder.mu.Unlock()
+		http.Error(w, llmRecorderRefusal, http.StatusBadRequest)
+	}))
+	t.Cleanup(recorder.Close)
+	return recorder
+}
+
+func (r *llmRecorder) first(t *testing.T) recordedLLMRequest {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.requests) == 0 {
+		t.Fatal("the model endpoint received no request")
+	}
+	return r.requests[0]
+}
+
+func writeTestFile(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// discoveryScenario is a mission scenario whose first step is a literal MCP
+// search, so it runs without a model. limits is YAML for the limits section,
+// or empty.
+func discoveryScenario(t *testing.T, limits string) string {
+	t.Helper()
+	return writeTestFile(t, "scenario.yaml", `version: "3"
+id: cli-flow
+name: CLI flow scenario
+description: Hermetic scenario for run setup tests
+goals:
+  - id: services
+    description: Find unusual Windows services
+mission: |
+  Find unusual Windows services.
+  Report only what the data supports.
+`+limits+`deterministic_discovery:
+  page_size: 10
+  max_pages_per_query: 1
+  families:
+    - id: services
+      quota: 1
+      queries:
+        - text: 'Windows service'
+      match_terms:
+        - 'Windows service'
+`)
+}
+
+const allScenarioLimits = `limits:
+  max_runtime: 7m
+  max_llm_calls: 7
+  max_total_actions: 77
+  max_steps: 70
+  max_depth: 3
+  skip_pattern_threshold: 6
+`
+
+// assertInOrder fails unless every fragment occurs in output, each after the
+// previous one.
+func assertInOrder(t *testing.T, output string, fragments ...string) {
+	t.Helper()
+	rest := output
+	for _, fragment := range fragments {
+		index := strings.Index(rest, fragment)
+		if index < 0 {
+			t.Fatalf("%q missing or out of order in output:\n%s", fragment, output)
+		}
+		rest = rest[index+len(fragment):]
+	}
+}
+
+func TestRunPrintsScenarioProgressSummaryAndDebugLog(t *testing.T) {
+	lens := newFakeLens(t, completeEmptyPage)
+	scenarioPath := discoveryScenario(t, allScenarioLimits)
+	workDir := t.TempDir()
+
+	stdout, stderr, exitCode := runCLIIn(t, workDir, "run", "--server", lens.URL+"/mcp",
+		"--config", writeAgentConfig(t, "http://127.0.0.1:1"), "--scenario", scenarioPath, "--debug")
+
+	if exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+	}
+	assertInOrder(t, stdout,
+		"THOR Lens Agent - Scenario Execution",
+		"Server: "+lens.URL+"/mcp",
+		"Loading scenario: "+scenarioPath,
+		"├─ ID: cli-flow",
+		"├─ Name: CLI flow scenario",
+		"├─ Version: 3",
+		"├─ Type: Mission-based (dynamic planning)",
+		"├─ Goals: 1",
+		"│   [1] Find unusual Windows services",
+		"├─ Limits:",
+		"│   ├─ Max runtime: 7m",
+		"│   └─ Max LLM calls: 7",
+		"├─ Mission:",
+		"│   Find unusual Windows services.",
+		"│   Report only what the data supports.",
+		"└─ Description: Hermetic scenario for run setup tests",
+		"MCP Server: "+lens.URL+"/mcp",
+		"Using Ollama provider, model: test-model",
+		"Starting investigation engine...",
+		"Run ID: cli-run-",
+		"[planning] Starting investigation",
+		"[complete] Investigation Summary",
+		"Investigation Complete",
+		"📊 Statistics:",
+		"├─ Events analyzed:  0",
+		"├─ Todos processed:  1",
+		"└─ Todos pending:    0",
+		"Duration: ",
+		"Debug log written to: agent-debug-",
+	)
+	if strings.Contains(stdout, "DRY RUN MODE") {
+		t.Errorf("a run without --dry-run announced a dry run:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "Investigation Partial") {
+		t.Errorf("a complete run was reported as partial:\n%s", stdout)
+	}
+
+	logs, err := filepath.Glob(filepath.Join(workDir, "agent-debug-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("debug logs in the working directory = %v (err %v), want exactly one", logs, err)
+	}
+	debugLog, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertInOrder(t, string(debugLog),
+		"THOR Lens Agent Debug Log",
+		"Run ID: cli-run-",
+		"Server: "+lens.URL+"/mcp",
+		"Scenario: "+scenarioPath,
+		"Scenario ID: cli-flow",
+		"Duration: ",
+		"Statistics:",
+		"Events analyzed: 0",
+		"Todos processed: 1",
+		"Todos pending: 0",
+		"Thinking Log:",
+		"planning: Starting investigation",
+		"complete: Investigation Summary",
+	)
+}
+
+func TestRunReportsPartialOutcomeWithoutDebugLog(t *testing.T) {
+	lens := newFakeLens(t, incompletePage)
+	workDir := t.TempDir()
+
+	stdout, stderr, exitCode := runCLIIn(t, workDir, "run", "--server", lens.URL+"/mcp",
+		"--config", writeAgentConfig(t, "http://127.0.0.1:1"), "--scenario", discoveryScenario(t, ""), "--dry-run")
+
+	if exitCode != 1 {
+		t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+	}
+	assertInOrder(t, stdout,
+		"DRY RUN MODE - annotations will not be changed",
+		"Starting investigation engine...",
+		"[error] Todo failed after retries",
+		"Investigation Partial",
+		"⚠️  1 todo(s) failed",
+		"├─ Todos failed:     1",
+	)
+	if !strings.Contains(stderr, "investigation completed partially: 1 todo(s) failed") {
+		t.Errorf("stderr does not report the partial outcome:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "[DEBUG") || strings.Contains(stdout, "Debug log written") {
+		t.Errorf("debug output without --debug:\n%s", stdout)
+	}
+	if logs, _ := filepath.Glob(filepath.Join(workDir, "agent-debug-*.log")); len(logs) != 0 {
+		t.Errorf("debug log written without --debug: %v", logs)
+	}
+}
+
+// The scenario's max_runtime reaches the engine: a run whose MCP calls never
+// return stops at it and is reported as partial.
+func TestRunStopsAtTheScenarioRuntimeLimit(t *testing.T) {
+	lens := newStalledLens(t)
+
+	stdout, stderr, exitCode := runCLI(t, "run", "--server", lens.URL+"/mcp",
+		"--config", writeAgentConfig(t, "http://127.0.0.1:1"), "--scenario", discoveryScenario(t, "limits:\n  max_runtime: 1s\n"), "--dry-run")
+
+	if exitCode != 1 {
+		t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "Investigation Partial") || !strings.Contains(stderr, "max runtime (1s) reached") {
+		t.Fatalf("the run did not stop at max_runtime 1s\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+}
+
+// The budget the engine gets, as --debug prints it.
+func TestRunResolvesLimitsFromScenarioAndFlags(t *testing.T) {
+	lens := newFakeLens(t, completeEmptyPage)
+	config := writeAgentConfig(t, "http://127.0.0.1:1")
+
+	tests := []struct {
+		name   string
+		limits string
+		flags  []string
+		want   []string
+	}{
+		{
+			name:   "scenario limits",
+			limits: allScenarioLimits,
+			want:   []string{"Engine limits: maxRuntime=7m0s, maxLLMCalls=7, maxActions=77, maxSteps=70, maxDepth=3, patternThreshold=6"},
+		},
+		{
+			name:   "--max-actions wins over the scenario",
+			limits: allScenarioLimits,
+			flags:  []string{"--max-actions", "3"},
+			want:   []string{"Max actions: 3", "Engine limits: maxRuntime=7m0s, maxLLMCalls=7, maxActions=3, maxSteps=70, maxDepth=3, patternThreshold=6"},
+		},
+		{
+			name: "defaults",
+			want: []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, ", ", patternThreshold=5"},
+		},
+		{
+			name:   "unusable values fall back to the defaults",
+			limits: "limits:\n  max_runtime: 0s\n  max_llm_calls: -1\n  max_total_actions: -1\n  skip_pattern_threshold: -1\n",
+			flags:  []string{"--max-actions", "-4"},
+			want:   []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, ", ", patternThreshold=5"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := append([]string{"run", "--server", lens.URL + "/mcp", "--config", config,
+				"--scenario", discoveryScenario(t, tt.limits), "--dry-run", "--debug"}, tt.flags...)
+
+			stdout, stderr, exitCode := runCLI(t, args...)
+
+			if exitCode != 0 {
+				t.Fatalf("exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+			}
+			assertInOrder(t, stdout, tt.want...)
+		})
+	}
+}
+
+func TestRunRejectsScenariosAndConfigsItCannotRun(t *testing.T) {
+	config := writeAgentConfig(t, "http://127.0.0.1:1")
+
+	tests := []struct {
+		name       string
+		config     string
+		scenario   string
+		wantStderr string
+	}{
+		{
+			name:       "step-based scenario",
+			config:     config,
+			scenario:   "version: 1\nid: steps\nname: Steps\nsteps:\n  - name: find\n    type: query\n    mcp_tool: search_events\n    output_var: events\n",
+			wantStderr: "step-based scenarios are not implemented; use a mission-based scenario",
+		},
+		{
+			name:       "invalid scenario",
+			config:     config,
+			scenario:   "version: 1\nid: invalid\nname: Invalid\n",
+			wantStderr: "scenario validation failed: scenario must have either a 'mission' field or 'steps' array",
+		},
+		{
+			name:       "unreadable config",
+			config:     filepath.Join(t.TempDir(), "missing.yaml"),
+			scenario:   "version: 1\nid: ok\nname: OK\nmission: Look around.\n",
+			wantStderr: "failed to load config: failed to read config file",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, stderr, exitCode := runCLI(t, "run", "--server", "http://127.0.0.1:1/mcp",
+				"--config", tt.config, "--scenario", writeTestFile(t, "scenario.yaml", tt.scenario))
+
+			if exitCode != 1 {
+				t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tt.wantStderr) {
+				t.Fatalf("stderr does not contain %q:\n%s", tt.wantStderr, stderr)
+			}
+			if strings.Contains(stdout, "Starting investigation engine") {
+				t.Fatalf("the engine started:\n%s", stdout)
+			}
+		})
+	}
+}
+
+// Provider selection as the CLI sees it. A configuration that LoadConfig
+// rejects never reaches the selection, so its errors come from loading.
+func TestRunProviderSelectionErrors(t *testing.T) {
+	scenarioPath := writeMissionScenario(t)
+	providerConfig := func(body string) string {
+		return writeTestFile(t, "agent_config.yaml", body)
+	}
+
+	tests := []struct {
+		name       string
+		config     string // empty: no --config and no ./config/agent_config.yaml
+		wantStdout string
+		wantStderr string
+	}{
+		{
+			name:       "no configuration at all",
+			wantStdout: "WARNING: No LLM provider enabled!",
+			wantStderr: "no default LLM provider",
+		},
+		{
+			name:       "OpenAI without API key",
+			config:     providerConfig("default_provider: openai\nproviders:\n  openai:\n    enabled: true\n"),
+			wantStdout: "WARNING: OpenAI enabled but no API key configured!",
+			wantStderr: "default LLM provider OpenAI has no API key configured",
+		},
+		{
+			name:       "Anthropic without API key",
+			config:     providerConfig("default_provider: anthropic\nproviders:\n  anthropic:\n    enabled: true\n"),
+			wantStderr: "default LLM provider Anthropic has no API key configured",
+		},
+		{
+			name:       "OpenRouter without API key",
+			config:     providerConfig("default_provider: openrouter\nproviders:\n  openrouter:\n    enabled: true\n"),
+			wantStderr: "default LLM provider OpenRouter has no API key configured",
+		},
+		{
+			name:       "Ollama Cloud without API key",
+			config:     providerConfig("default_provider: ollama\nproviders:\n  ollama:\n    enabled: true\n    cloud: true\n"),
+			wantStderr: "default LLM provider Ollama Cloud has no API key configured",
+		},
+		{
+			name:       "default provider disabled",
+			config:     providerConfig("default_provider: anthropic\nproviders:\n  anthropic:\n    enabled: false\n    api_key: sk-test\n"),
+			wantStderr: `failed to load config: invalid agent config: default_provider "anthropic" is not enabled`,
+		},
+		{
+			name:       "unsupported provider",
+			config:     providerConfig("default_provider: gemini\nproviders:\n  gemini:\n    enabled: true\n    api_key: sk-test\n"),
+			wantStderr: `failed to load config: invalid agent config: default_provider "gemini" is not supported`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"run", "--server", "http://127.0.0.1:1/mcp", "--scenario", scenarioPath}
+			if tt.config != "" {
+				args = append(args, "--config", tt.config)
+			}
+
+			stdout, stderr, exitCode := runCLI(t, args...)
+
+			if exitCode != 1 {
+				t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+			}
+			if !strings.Contains(stdout, tt.wantStdout) {
+				t.Errorf("stdout does not contain %q:\n%s", tt.wantStdout, stdout)
+			}
+			if !strings.Contains(stderr, tt.wantStderr) {
+				t.Errorf("stderr does not contain %q:\n%s", tt.wantStderr, stderr)
+			}
+			if strings.Contains(stdout, "Starting investigation engine") {
+				t.Errorf("the engine started:\n%s", stdout)
+			}
+		})
+	}
+}
+
+// The selected provider is the one the run talks to, with its endpoint, model,
+// key, and the provider-independent output limit.
+func TestRunTalksToTheSelectedProvider(t *testing.T) {
+	scenarioPath := writeMissionScenario(t)
+
+	tests := []struct {
+		name          string
+		provider      string
+		extra         string
+		wantPath      string
+		wantAuth      string
+		wantAPIKeyHdr string
+	}{
+		{name: "openai", provider: "openai", wantPath: "/openai/chat/completions", wantAuth: "Bearer sk-openai"},
+		{name: "anthropic", provider: "anthropic", wantPath: "/anthropic/v1/messages", wantAPIKeyHdr: "sk-anthropic"},
+		{name: "openrouter", provider: "openrouter", wantPath: "/openrouter/chat/completions", wantAuth: "Bearer sk-openrouter"},
+		{name: "local ollama", provider: "ollama", wantPath: "/ollama/v1/chat/completions"},
+		{name: "ollama cloud", provider: "ollama", extra: "    cloud: true\n", wantPath: "/ollama/chat", wantAuth: "Bearer sk-ollama"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			llm := newLLMRecorder(t)
+			apiKey := ""
+			if tt.wantAuth != "" || tt.wantAPIKeyHdr != "" {
+				apiKey = "    api_key: sk-" + tt.provider + "\n"
+			}
+			config := writeTestFile(t, "agent_config.yaml", "default_provider: "+tt.provider+"\nproviders:\n  "+tt.provider+
+				":\n    enabled: true\n    model: "+tt.provider+"-test-model\n    base_url: "+llm.URL+"/"+tt.provider+"\n"+apiKey+tt.extra+
+				"llm:\n  timeout_seconds: 5\n  retry_attempts: 1\n  structured_output_retries: 1\n  max_output_tokens: 64\n")
+
+			_, stderr, exitCode := runCLI(t, "run", "--server", "http://127.0.0.1:1/mcp", "--config", config, "--scenario", scenarioPath, "--dry-run")
+
+			if exitCode != 1 || !strings.Contains(stderr, llmRecorderRefusal) {
+				t.Fatalf("exit code = %d, want 1 with the model's refusal; stderr:\n%s", exitCode, stderr)
+			}
+			request := llm.first(t)
+			if request.path != tt.wantPath {
+				t.Errorf("request path = %q, want %q", request.path, tt.wantPath)
+			}
+			if request.body["model"] != tt.provider+"-test-model" {
+				t.Errorf("request model = %v, want %q", request.body["model"], tt.provider+"-test-model")
+			}
+			if request.authorization != tt.wantAuth || request.apiKey != tt.wantAPIKeyHdr {
+				t.Errorf("credentials = (Authorization %q, x-api-key %q), want (%q, %q)", request.authorization, request.apiKey, tt.wantAuth, tt.wantAPIKeyHdr)
+			}
+			if request.maxTokens() != float64(64) {
+				t.Errorf("output token limit = %v, want 64", request.maxTokens())
+			}
+		})
+	}
+}

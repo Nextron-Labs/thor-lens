@@ -36,11 +36,20 @@ func TestMain(m *testing.M) {
 // wrote to stdout and stderr plus its exit code.
 func runCLI(t *testing.T, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
+	// An empty working directory keeps the default ./config/agent_config.yaml
+	// lookup hermetic.
+	return runCLIIn(t, t.TempDir(), args...)
+}
+
+// runCLIIn is runCLI with dir as the working directory, for tests that look at
+// the files a run leaves there.
+func runCLIIn(t *testing.T, dir string, args ...string) (stdout, stderr string, exitCode int) {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
-	cmd.Dir = t.TempDir() // keeps the default ./config/agent_config.yaml lookup hermetic
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), cliChildEnv+"=1")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
