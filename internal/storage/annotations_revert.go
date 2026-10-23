@@ -30,27 +30,29 @@ type AgentAnnotationRevertResult struct {
 // bookmark directly ends every run's claim on it, so no revert restores it.
 // A tag or bookmark whose records cannot tell whether a run created it is
 // counted as skipped and left as it is, together with the run's claim on it.
+// The revert is all or nothing: on error nothing changed and the result is
+// zero.
 func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotationRevertResult, error) {
 	runID = strings.TrimSpace(runID)
-	result := AgentAnnotationRevertResult{RunID: runID}
 	if runID == "" {
-		return result, fmt.Errorf("run_id is required")
+		return AgentAnnotationRevertResult{}, fmt.Errorf("run_id is required")
 	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return result, err
+		return AgentAnnotationRevertResult{}, err
 	}
 	defer tx.Rollback()
 
 	// Every step decides from the provenance as the run left it: the records a
 	// step dealt with end only after the last step.
+	result := AgentAnnotationRevertResult{RunID: runID}
 	revertedAt := time.Now().UTC().Format(time.RFC3339)
 	var handled []int64
 	for _, step := range []agentRevertStep{revertRunTags, revertRunComments, revertRunBookmarks, revertRunAssessments} {
 		ids, err := step(tx, runID, revertedAt, &result)
 		if err != nil {
-			return result, err
+			return AgentAnnotationRevertResult{}, err
 		}
 		handled = append(handled, ids...)
 	}
@@ -59,10 +61,10 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 		WHERE reverted_at IS NULL AND id IN (SELECT value FROM json_each(?))`,
 		handled, revertedAt,
 	); err != nil {
-		return result, err
+		return AgentAnnotationRevertResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return result, err
+		return AgentAnnotationRevertResult{}, err
 	}
 	return result, nil
 }
