@@ -140,6 +140,49 @@ func TestRunKeepsScanEvidenceOfEachAuditInputSeparate(t *testing.T) {
 	}
 }
 
+// A finish message whose meta.time or end_time parses but lies outside the
+// years 0 to 9999 in UTC is not completion evidence, like one with an
+// unreadable time. Before, it was, and the import failed because meta.json
+// could not encode the time.
+func TestRunTreatsFinishTimeOutsideJSONRangeAsUnreadable(t *testing.T) {
+	const finish = `{"log_version":"v3.0.0","type":"THOR message","meta":{"time":%q,"hostname":"HOST-A","scan_id":"scan-a","level":"Info","module":"Report"},"message":"Thor Scan finished","fields":{"end_time":%q}}`
+	const valid = "2026-08-22T10:00:04Z"
+	for _, test := range []struct{ name, observedAt, endTime string }{
+		{name: "meta.time in year -1", observedAt: "0000-01-01T00:00:00+01:00", endTime: valid},
+		{name: "meta.time in year 10000", observedAt: "9999-12-31T23:59:59-01:00", endTime: valid},
+		{name: "end_time in year -1", observedAt: valid, endTime: "0000-01-01T00:00:00+01:00"},
+		{name: "end_time in year 10000", observedAt: valid, endTime: "9999-12-31T23:59:59-01:00"},
+		{name: "unreadable meta.time", observedAt: "not a time", endTime: valid},
+		{name: "unreadable end_time", observedAt: valid, endTime: "not a time"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			caseDir := runFileScanEvidenceImport(t, []string{
+				`{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:00:00Z","hostname":"HOST-A","scan_id":"scan-a","level":"Alert","module":"NamedPipe"},"message":"assessment","score":80,"subject":{"type":"named pipe","pipe":"test"},"reasons":[{"signature":{"score":80}}]}`,
+				`{"log_version":"v3.0.0","type":"THOR message","meta":{"time":"2026-08-22T10:00:02Z","hostname":"HOST-A","scan_id":"scan-a","level":"Info","module":"Report"},"message":"Assessments","fields":{"assessments":{"alerts":1}}}`,
+				`{"log_version":"v3.0.0","type":"THOR message","meta":{"time":"2026-08-22T10:00:03Z","hostname":"HOST-A","scan_id":"scan-a","level":"Info","module":"Report"},"message":"Messages","fields":{"messages":{"infos":0}}}`,
+				fmt.Sprintf(finish, test.observedAt, test.endTime),
+			})
+			meta, err := timeline.LoadCaseMeta(caseDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ingestion := meta.Ingestion
+			if ingestion == nil || len(ingestion.Scans) != 1 {
+				t.Fatalf("file ingestion evidence = %#v, want one scan", ingestion)
+			}
+			scan := ingestion.Scans[0]
+			if scan.Records != 4 || scan.FinishObserved || scan.CompletionMarkerCount != 0 ||
+				scan.FinishObservedAt != nil || scan.FinishEndTime != nil || scan.PopulationEligible {
+				t.Errorf("scan evidence = %#v, want 4 records and no completion", scan)
+			}
+			if ingestion.Completeness != fileScanCompletenessIncomplete || ingestion.ReportedCompleteScans != 0 {
+				t.Errorf("completeness = %s with %d complete scans, want %s with none",
+					ingestion.Completeness, ingestion.ReportedCompleteScans, fileScanCompletenessIncomplete)
+			}
+		})
+	}
+}
+
 func runFileScanEvidenceImport(t *testing.T, lines []string) string {
 	t.Helper()
 	root := t.TempDir()
