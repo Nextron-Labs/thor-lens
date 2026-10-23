@@ -35,6 +35,9 @@ func TestLiveCaseIsIncrementallyVisibleRecoversAndFinalizesWithoutReopen(t *test
 	if _, err := os.Lstat(caseDir); !os.IsNotExist(err) {
 		t.Fatalf("empty live case was published before its first batch: %v", err)
 	}
+	if lifecycle := live.Lifecycle(); lifecycle != "open" {
+		t.Fatalf("new live case lifecycle = %q, want open", lifecycle)
+	}
 
 	checkpoint := liveTestCheckpoint(t, sessionID, spool, 1, false, "open")
 	first, err := live.Apply(context.Background(), checkpoint)
@@ -90,6 +93,9 @@ func TestLiveCaseIsIncrementallyVisibleRecoversAndFinalizesWithoutReopen(t *test
 	if result.InputLines != 2 || result.TimelineRows != 2 {
 		t.Fatalf("Finalize() result = %#v", result)
 	}
+	if lifecycle := recovered.Lifecycle(); lifecycle != "published" || recovered.Snapshot().Lifecycle != lifecycle {
+		t.Fatalf("finalized live case lifecycle = %q, snapshot %q; want published", lifecycle, recovered.Snapshot().Lifecycle)
+	}
 	meta, err := timeline.LoadCaseMeta(caseDir)
 	if err != nil {
 		t.Fatalf("LoadCaseMeta() error = %v", err)
@@ -107,6 +113,9 @@ func TestLiveCaseIsIncrementallyVisibleRecoversAndFinalizesWithoutReopen(t *test
 	})
 	if err != nil {
 		t.Fatalf("OpenLive(published) error = %v", err)
+	}
+	if lifecycle := published.Lifecycle(); lifecycle != "published" {
+		t.Fatalf("reopened published live case lifecycle = %q, want published", lifecycle)
 	}
 	retried, err := published.Finalize(context.Background(), checkpoint)
 	if err != nil || retried.InputLines != 2 {

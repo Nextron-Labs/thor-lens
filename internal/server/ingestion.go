@@ -46,6 +46,12 @@ type checkpointNetworkIngestionReceiver interface {
 	CommittedCheckpoint() (ingest.Checkpoint, error)
 }
 
+// generationNetworkIngestionReceiver tells an idle projection tick that the
+// committed checkpoint has not changed since it last read it.
+type generationNetworkIngestionReceiver interface {
+	CommittedGeneration() uint64
+}
+
 type mutableNetworkIngestionReceiver interface {
 	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
 	RemoveScan(string) (ingest.ScanRemoval, error)
@@ -77,6 +83,13 @@ type ingestionService struct {
 	projectionStatus string
 	projectionError  string
 	mutationMu       sync.Mutex
+
+	// Guarded by projectionMu: a tick last found the projection current with
+	// checkpoint identity idleCheckpointID at receiver generation
+	// idleGeneration. While both still hold, a tick does not read the
+	// checkpoint again.
+	idleGeneration   uint64
+	idleCheckpointID string
 
 	scanRemovalTokensMu sync.Mutex
 	scanRemovalTokens   map[string]scanRemovalToken
@@ -230,6 +243,20 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 	// checkpoint from before it. CommittedCheckpoint takes no receiver lock.
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
+	// A published live case accepts no further checkpoint.
+	if s.live != nil && s.live.Lifecycle() == string(ingest.LifecyclePublished) {
+		return nil
+	}
+	// Read the generation before the checkpoint: a manifest published after
+	// this point changes it, so the next tick reads the checkpoint again.
+	generations, tracked := s.receiver.(generationNetworkIngestionReceiver)
+	var generation uint64
+	if tracked {
+		generation = generations.CommittedGeneration()
+		if s.checkpointUnchangedLocked(generation) {
+			return nil
+		}
+	}
 	checkpoint, err := receiver.CommittedCheckpoint()
 	if err != nil {
 		s.setProjectionFailure()
@@ -244,19 +271,25 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 		s.setProjectionFailure()
 		return err
 	}
-	projected := s.live.Snapshot()
-	if projected.Lifecycle == string(ingest.LifecyclePublished) {
+	if s.live.Lifecycle() == string(ingest.LifecyclePublished) {
 		return nil
 	}
 	s.statusMu.RLock()
-	alreadyCurrent := checkpointID == s.checkpointID && s.liveSnapshot.CaughtUp
+	currentID := s.checkpointID
+	alreadyCurrent := checkpointID == currentID && s.liveSnapshot.CaughtUp
 	s.statusMu.RUnlock()
 	if alreadyCurrent {
+		if tracked {
+			// Keep the projected identity, not the equal one just encoded:
+			// checkpointUnchangedLocked then compares a string with itself,
+			// which takes constant time.
+			s.idleGeneration, s.idleCheckpointID = generation, currentID
+		}
 		return nil
 	}
 
 	liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
-	if projectionHoldsRemovedSource(projected, checkpoint) {
+	if projectionHoldsRemovedSource(s.live.Snapshot(), checkpoint) {
 		return s.finishInterruptedScanRemovalLocked(ctx, liveCheckpoint, checkpointID)
 	}
 	for {
@@ -285,6 +318,19 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// checkpointUnchangedLocked reports whether the projection is still current
+// with the checkpoint a tick read at this receiver generation: no manifest
+// was published since, and no scan removal or cleanup has replaced the
+// projected checkpoint. Call only under projectionMu.
+func (s *ingestionService) checkpointUnchangedLocked(generation uint64) bool {
+	if s.live == nil || s.idleCheckpointID == "" || generation != s.idleGeneration {
+		return false
+	}
+	s.statusMu.RLock()
+	defer s.statusMu.RUnlock()
+	return s.idleCheckpointID == s.checkpointID && s.liveSnapshot.CaughtUp
 }
 
 // projectionHoldsRemovedSource reports whether the projection still holds a
@@ -461,6 +507,24 @@ func (s *ingestionService) Close() error {
 		s.closeErr = s.receiver.Close()
 	})
 	return s.closeErr
+}
+
+// caseAvailable reports what state reports as the session's CaseAvailable.
+// Once the live case is materialized it answers without a receiver snapshot,
+// which copies every scan under the receiver lock; the projection loop asks
+// after every tick.
+func (s *ingestionService) caseAvailable() bool {
+	if s == nil || s.receiver == nil {
+		return false
+	}
+	s.statusMu.RLock()
+	materialized := s.liveSnapshot.Materialized
+	s.statusMu.RUnlock()
+	if materialized {
+		return true
+	}
+	session := s.state().Session
+	return session != nil && session.CaseAvailable
 }
 
 func (s *ingestionService) state() ingestionServiceDTO {
