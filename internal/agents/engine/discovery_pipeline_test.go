@@ -871,3 +871,29 @@ func TestHarvestAndDiscoveryHydrateTheSameRows(t *testing.T) {
 			discovery.details["compact"], harvest.details["compact"])
 	}
 }
+
+func TestHarvestAndDiscoveryKeepTheSameOccurrencesApart(t *testing.T) {
+	// Paths that differ only in case are two files on Linux, and an import
+	// without a scan ID is scoped by its source file.
+	upper := harvestFile("upper", "/opt/tools/AnyDesk", 0)
+	lower := harvestFile("lower", "/opt/tools/anydesk", 0)
+	firstImport := harvestFile("first-import", "/opt/tools/anydesk.bin", 0)
+	firstImport.ScanID, firstImport.SourceFile = "", "host-a-monday.jsonl"
+	secondImport := firstImport
+	secondImport.EventID, secondImport.SourceFile = "second-import", "host-a-tuesday.jsonl"
+	rows := []mcpclient.Event{upper, lower, firstImport, secondImport}
+	details := make(map[string]mcpclient.Event, len(rows))
+	for _, row := range rows {
+		details[row.EventID] = row
+	}
+	client := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"anydesk": rows}, events: details}
+
+	discovery, harvest := runBothPipelines(t, client, 10, 1, "anydesk")
+
+	if want := []string{"first-import", "lower", "second-import", "upper"}; !slices.Equal(discovery.selected, want) {
+		t.Fatalf("discovery kept %v, want %v", discovery.selected, want)
+	}
+	if !slices.Equal(harvest.selected, discovery.selected) {
+		t.Fatalf("harvest kept %v, want discovery's %v", harvest.selected, discovery.selected)
+	}
+}
