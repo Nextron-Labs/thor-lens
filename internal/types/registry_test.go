@@ -595,6 +595,74 @@ func TestLogLineHandlerReadsOffsetAfterSpace(t *testing.T) {
 	}
 }
 
+// A zone-less wall-clock time that a UTC offset change skips (a gap) or
+// repeats (an overlap) is read with the offset in effect before the change,
+// as RFC 5545 section 3.3.5 does: a skipped time moves forward by the length
+// of the gap, a repeated time is its first occurrence. The expected instants
+// follow from the transitions alone; Go's own choice differs with the sign of
+// the zone offset. Lord Howe shifts by 30 minutes, and 2045 lies beyond the
+// transition table, where the zone's POSIX rule applies.
+func TestLogLineHandlerReadsDSTGapsAndOverlapsWithTheOffsetBeforeTheChange(t *testing.T) {
+	tests := []struct {
+		zone     string
+		wall     string
+		wantTime string
+	}{
+		// Europe/Berlin: 2026-03-29 01:00Z +01:00 -> +02:00, 2026-10-25 01:00Z +02:00 -> +01:00.
+		{"Europe/Berlin", "2026-03-29 01:59:59", "2026-03-29T00:59:59Z"},
+		{"Europe/Berlin", "2026-03-29 02:00:00", "2026-03-29T01:00:00Z"},
+		{"Europe/Berlin", "2026-03-29 02:30:00", "2026-03-29T01:30:00Z"},
+		{"Europe/Berlin", "2026-03-29 03:00:00", "2026-03-29T01:00:00Z"},
+		{"Europe/Berlin", "2026-10-25 01:59:59", "2026-10-24T23:59:59Z"},
+		{"Europe/Berlin", "2026-10-25 02:00:00", "2026-10-25T00:00:00Z"},
+		{"Europe/Berlin", "2026-10-25 02:30:00", "2026-10-25T00:30:00Z"},
+		{"Europe/Berlin", "2026-10-25 02:59:59.250", "2026-10-25T00:59:59.25Z"},
+		{"Europe/Berlin", "2026-10-25 03:00:00", "2026-10-25T02:00:00Z"},
+		{"Europe/Berlin", "2045-03-26 02:30:00", "2045-03-26T01:30:00Z"},
+		{"Europe/Berlin", "2045-10-29 02:30:00", "2045-10-29T00:30:00Z"},
+		// America/New_York: 2026-03-08 07:00Z -05:00 -> -04:00, 2026-11-01 06:00Z -04:00 -> -05:00.
+		{"America/New_York", "2026-03-08 01:59:59", "2026-03-08T06:59:59Z"},
+		{"America/New_York", "2026-03-08 02:30:00", "2026-03-08T07:30:00Z"},
+		{"America/New_York", "2026-03-08 03:00:00", "2026-03-08T07:00:00Z"},
+		{"America/New_York", "2026-11-01 00:59:59", "2026-11-01T04:59:59Z"},
+		{"America/New_York", "2026-11-01 01:30:00", "2026-11-01T05:30:00Z"},
+		{"America/New_York", "2026-11-01 02:00:00", "2026-11-01T07:00:00Z"},
+		{"America/New_York", "2045-03-12 02:30:00", "2045-03-12T07:30:00Z"},
+		{"America/New_York", "2045-11-05 01:30:00", "2045-11-05T05:30:00Z"},
+		// Australia/Lord_Howe: 2026-04-04 15:00Z +11:00 -> +10:30, 2026-10-03 15:30Z +10:30 -> +11:00.
+		{"Australia/Lord_Howe", "2026-04-05 01:29:59", "2026-04-04T14:29:59Z"},
+		{"Australia/Lord_Howe", "2026-04-05 01:45:00", "2026-04-04T14:45:00Z"},
+		{"Australia/Lord_Howe", "2026-04-05 02:00:00", "2026-04-04T15:30:00Z"},
+		{"Australia/Lord_Howe", "2026-10-04 01:59:59", "2026-10-03T15:29:59Z"},
+		{"Australia/Lord_Howe", "2026-10-04 02:15:00", "2026-10-03T15:45:00Z"},
+		{"Australia/Lord_Howe", "2026-10-04 02:30:00", "2026-10-03T15:30:00Z"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.zone+" "+test.wall, func(t *testing.T) {
+			location, err := time.LoadLocation(test.zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := &LogLineHandler{defaultLocation: location}
+			obj, err := json.Marshal(map[string]string{"type": "log line", "line": test.wall + ", Info CBS Starting"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := handler.ExtractTimestamps(obj, nil)
+			if len(got) != 1 {
+				t.Fatalf("ExtractTimestamps() = %#v, want one candidate", got)
+			}
+			if formatted := got[0].Value.Format(time.RFC3339Nano); formatted != test.wantTime {
+				t.Errorf("timestamp = %s, want %s", formatted, test.wantTime)
+			}
+			if want := "object.line.ymd_prefix.configured_" + test.zone; got[0].Source != want {
+				t.Errorf("Source = %q, want %q", got[0].Source, want)
+			}
+		})
+	}
+}
+
 func TestLogLineHandlerRejectsAmbiguousOrInvalidPrefixTimestamps(t *testing.T) {
 	handler := &LogLineHandler{defaultLocation: time.UTC}
 	for _, line := range []string{

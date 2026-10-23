@@ -1188,13 +1188,21 @@ func (s *AnnotationsStore) DeleteTag(eventID, tag string) error {
 
 // DeleteTagWithCategory removes only the tag owned by the given category.
 func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) error {
+	_, err := s.DeleteTagWithCategoryIfPresent(eventID, tag, category)
+	return err
+}
+
+// DeleteTagWithCategoryIfPresent removes a tag like DeleteTagWithCategory and
+// reports whether it did. It returns false when the event carries no such tag
+// in that category.
+func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category string) (bool, error) {
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
-		return err
+		return false, err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	reserved := isReservedCaseDispositionTag(tag)
@@ -1216,15 +1224,15 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 		reserved, CaseDispositionDismissed,
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if category == AnnotationCategoryAgent {
 		if err := closeRemovedAnnotationProvenanceTx(tx, "tag", eventID); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if reserved && rowsAffected == 0 {
@@ -1234,13 +1242,16 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 				SELECT 1 FROM case_dispositions WHERE event_id = ? AND status = ?
 			)`, eventID, CaseDispositionDismissed,
 		).Scan(&dismissed); err != nil {
-			return err
+			return false, err
 		}
 		if dismissed {
-			return ErrReservedCaseDispositionTag
+			return false, ErrReservedCaseDispositionTag
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return rowsAffected > 0, nil
 }
 
 // GetAllTagsWithCounts returns all unique tags with the number of events that
@@ -1671,24 +1682,40 @@ func (s *AnnotationsStore) DeleteBookmark(eventID string) error {
 
 // DeleteBookmarkWithCategory removes a bookmark with the given provenance.
 func (s *AnnotationsStore) DeleteBookmarkWithCategory(eventID, category string) error {
+	_, err := s.DeleteBookmarkWithCategoryIfPresent(eventID, category)
+	return err
+}
+
+// DeleteBookmarkWithCategoryIfPresent removes a bookmark like
+// DeleteBookmarkWithCategory and reports whether it did. It returns false when
+// the event has no bookmark in that category.
+func (s *AnnotationsStore) DeleteBookmarkWithCategoryIfPresent(eventID, category string) (bool, error) {
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
-		return err
+		return false, err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM bookmarks WHERE event_id = ? AND category = ?", eventID, category); err != nil {
-		return err
+	result, err := tx.Exec("DELETE FROM bookmarks WHERE event_id = ? AND category = ?", eventID, category)
+	if err != nil {
+		return false, err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return false, err
 	}
 	if category == AnnotationCategoryAgent {
 		if err := closeRemovedAnnotationProvenanceTx(tx, "bookmark", eventID); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return deleted > 0, nil
 }
 
 // GetEventAnnotations returns merged annotation data for an event
@@ -2005,20 +2032,43 @@ func (s *AnnotationsStore) GetSelectionEvents(selectionID int64) ([]string, erro
 
 // AddToSelection adds an event to a selection
 func (s *AnnotationsStore) AddToSelection(selectionID int64, eventID string) error {
-	_, err := s.db.Exec(
+	_, err := s.AddToSelectionIfMissing(selectionID, eventID)
+	return err
+}
+
+// AddToSelectionIfMissing adds an event to a selection like AddToSelection and
+// reports whether it did. It returns false when the event is already a member.
+func (s *AnnotationsStore) AddToSelectionIfMissing(selectionID int64, eventID string) (bool, error) {
+	result, err := s.db.Exec(
 		"INSERT OR IGNORE INTO selection_events (selection_id, event_id) VALUES (?, ?)",
 		selectionID, eventID,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	inserted, err := result.RowsAffected()
+	return inserted > 0, err
 }
 
 // RemoveFromSelection removes an event from a selection
 func (s *AnnotationsStore) RemoveFromSelection(selectionID int64, eventID string) error {
-	_, err := s.db.Exec(
+	_, err := s.RemoveFromSelectionIfPresent(selectionID, eventID)
+	return err
+}
+
+// RemoveFromSelectionIfPresent removes an event from a selection like
+// RemoveFromSelection and reports whether it did. It returns false when the
+// event is not a member.
+func (s *AnnotationsStore) RemoveFromSelectionIfPresent(selectionID int64, eventID string) (bool, error) {
+	result, err := s.db.Exec(
 		"DELETE FROM selection_events WHERE selection_id = ? AND event_id = ?",
 		selectionID, eventID,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	deleted, err := result.RowsAffected()
+	return deleted > 0, err
 }
 
 // GetEventIDsByTags returns event IDs that have the specified tags
@@ -2653,8 +2703,20 @@ func (s *AnnotationsStore) AddExclusionFilter(pattern, filterType string) (int64
 
 // RemoveExclusionFilter removes an exclusion filter by ID
 func (s *AnnotationsStore) RemoveExclusionFilter(id int64) error {
-	_, err := s.db.Exec("DELETE FROM exclusion_filters WHERE id = ?", id)
+	_, err := s.RemoveExclusionFilterIfPresent(id)
 	return err
+}
+
+// RemoveExclusionFilterIfPresent removes an exclusion filter like
+// RemoveExclusionFilter and reports whether it did. It returns false when no
+// filter has that ID.
+func (s *AnnotationsStore) RemoveExclusionFilterIfPresent(id int64) (bool, error) {
+	result, err := s.db.Exec("DELETE FROM exclusion_filters WHERE id = ?", id)
+	if err != nil {
+		return false, err
+	}
+	deleted, err := result.RowsAffected()
+	return deleted > 0, err
 }
 
 // GetExclusionPatterns returns just the patterns (for use in queries)

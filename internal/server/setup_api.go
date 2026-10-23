@@ -737,18 +737,13 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Refuse before reading the body when no upload could be admitted. The
+	// admission lock is held only for decisions, never while files arrive.
 	h.importAdmission.Lock()
-	defer h.importAdmission.Unlock()
-
-	h.runtimeMu.RLock()
-	hasRuntime := h.runtime != nil
-	h.runtimeMu.RUnlock()
-	if hasRuntime {
-		writeError(w, http.StatusConflict, "a case is already active")
-		return
-	}
-	if h.hasActiveImport() {
-		writeError(w, http.StatusConflict, "a case import is already running")
+	status, message := h.uploadAdmissionConflict()
+	h.importAdmission.Unlock()
+	if status != 0 {
+		writeError(w, status, message)
 		return
 	}
 
@@ -763,6 +758,15 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	stopInterrupting := h.interruptReadsOnShutdown(w)
 	defer stopInterrupting()
 
+	// The upload is reserved from its case_name field until its import is
+	// registered or the request ends, and released after its staging is
+	// removed.
+	reserved := false
+	defer func() {
+		if reserved {
+			h.releaseUploadCase()
+		}
+	}()
 	var uploadDir string
 	keepUpload := false
 	defer func() {
@@ -819,13 +823,13 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 				uploadRoot := filepath.Join(h.casesDir, uploadStagingDir)
 				if err := os.MkdirAll(uploadRoot, 0o700); err != nil {
 					_ = part.Close()
-					writeError(w, http.StatusInternalServerError, "could not create upload directory")
+					h.writeUploadStorageError(w, err, "could not create upload directory")
 					return
 				}
 				uploadDir, err = os.MkdirTemp(uploadRoot, uploadStagingPattern)
 				if err != nil {
 					_ = part.Close()
-					writeError(w, http.StatusInternalServerError, "could not create upload staging directory")
+					h.writeUploadStorageError(w, err, "could not create upload staging directory")
 					return
 				}
 			}
@@ -834,13 +838,17 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 			output, createErr := os.OpenFile(sourcePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 			if createErr != nil {
 				_ = part.Close()
-				writeError(w, http.StatusInternalServerError, "could not stage uploaded file")
+				h.writeUploadStorageError(w, createErr, "could not stage uploaded file")
 				return
 			}
-			sourceBytes, copyErr := io.CopyBuffer(output, part, make([]byte, 1<<20))
-			closeErr := output.Close()
+			sourceBytes, writeErr, readErr := copyUpload(output, part)
+			writeErr = errors.Join(writeErr, output.Close())
 			_ = part.Close()
-			if copyErr != nil || closeErr != nil {
+			if writeErr != nil {
+				h.writeUploadStorageError(w, writeErr, "could not stage uploaded file")
+				return
+			}
+			if readErr != nil {
 				h.writeUploadReadError(w, "upload was interrupted before the file was complete")
 				return
 			}
@@ -872,16 +880,24 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			caseName = strings.TrimSpace(value)
-			if err := validateCaseName(caseName); err != nil {
+			if err := validateNewCaseName(caseName); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if h.reservesIngestionCase(caseName) {
-				writeError(w, http.StatusConflict, "this case name is reserved by the active network ingestion session")
+			// The files follow this field: decide before any of them arrives.
+			if status, message := h.reserveUploadCase(caseName); status != 0 {
+				writeError(w, status, message)
 				return
 			}
+			reserved = true
 			caseNameSet = true
 		case "log_timezone":
+			if strings.TrimSpace(value) != "" {
+				if _, err := time.LoadLocation(value); err != nil {
+					writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid log timezone %q", value))
+					return
+				}
+			}
 			logTimezone = value
 		}
 	}
@@ -897,14 +913,23 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(logTimezone) == "" {
 		logTimezone = importer.DefaultLogTimezone
 	}
-	if _, err := time.LoadLocation(logTimezone); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid log timezone %q", logTimezone))
-		return
-	}
 
 	caseDir, err := h.caseDirForName(caseName)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// Decide again under admission. The reservation kept this process from
+	// activating a case or creating this one while the files arrived, but
+	// another process that shares the cases directory may have created it.
+	h.importAdmission.Lock()
+	defer h.importAdmission.Unlock()
+	h.runtimeMu.RLock()
+	hasRuntime := h.runtime != nil
+	h.runtimeMu.RUnlock()
+	if hasRuntime {
+		writeError(w, http.StatusConflict, "a case is already active")
 		return
 	}
 	if _, err := os.Lstat(caseDir); err == nil {
@@ -946,6 +971,10 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	}
 	h.jobs[jobID] = job
 	h.activeImportID = jobID
+	// The job replaces the reservation in one critical section, so that
+	// hasActiveImport sees one of them at every moment.
+	h.uploadReserved = false
+	reserved = false
 	h.importWorkers.Add(1)
 	h.jobsMu.Unlock()
 	keepUpload = true
@@ -957,6 +986,95 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(job.snapshot())
+}
+
+// uploadAdmissionConflict reports why no browser upload can be admitted now,
+// or returns 0. The caller holds importAdmission.
+func (h *caseHost) uploadAdmissionConflict() (int, string) {
+	h.runtimeMu.RLock()
+	hasRuntime := h.runtime != nil
+	h.runtimeMu.RUnlock()
+	if hasRuntime {
+		return http.StatusConflict, "a case is already active"
+	}
+	if h.hasActiveImport() {
+		return http.StatusConflict, "a case import is already running"
+	}
+	return 0, ""
+}
+
+// reserveUploadCase admits a browser upload for caseName before its files
+// are received. It returns the status and message of a refusal, or 0 once
+// the upload is reserved. The upload's import job replaces the reservation
+// when it is registered; otherwise releaseUploadCase ends it.
+func (h *caseHost) reserveUploadCase(caseName string) (int, string) {
+	h.importAdmission.Lock()
+	defer h.importAdmission.Unlock()
+	if status, message := h.uploadAdmissionConflict(); status != 0 {
+		return status, message
+	}
+	if h.reservesIngestionCase(caseName) {
+		return http.StatusConflict, "this case name is reserved by the active network ingestion session"
+	}
+	caseDir, err := h.caseDirForName(caseName)
+	if err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+	if _, err := os.Lstat(caseDir); err == nil {
+		return http.StatusConflict, "a case with this name already exists"
+	} else if !os.IsNotExist(err) {
+		return http.StatusInternalServerError, "could not inspect destination case"
+	}
+	h.jobsMu.Lock()
+	h.uploadReserved = true
+	h.jobsMu.Unlock()
+	return 0, ""
+}
+
+func (h *caseHost) releaseUploadCase() {
+	h.jobsMu.Lock()
+	h.uploadReserved = false
+	h.jobsMu.Unlock()
+}
+
+// copyUpload copies an uploaded file to its staging file. It reports a failed
+// write, which the cases directory caused, apart from a failed read, which the
+// client caused, so that a full disk is not reported as an interrupted upload.
+func copyUpload(staging io.Writer, upload io.Reader) (written int64, writeErr, readErr error) {
+	tracked := &stagingWriter{Writer: staging}
+	written, err := io.CopyBuffer(tracked, upload, make([]byte, 1<<20))
+	if tracked.err != nil {
+		return written, tracked.err, nil
+	}
+	return written, nil, err
+}
+
+// stagingWriter keeps the first write error.
+type stagingWriter struct {
+	io.Writer
+	err error
+}
+
+func (w *stagingWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if err != nil && w.err == nil {
+		w.err = err
+	}
+	return n, err
+}
+
+// uploadDiskFull answers an upload that the cases directory has no room for.
+const uploadDiskFull = "not enough disk space in the cases directory to store the upload"
+
+// writeUploadStorageError answers an upload that could not be stored in the
+// cases directory. A full disk is named, since only the operator can fix it.
+func (h *caseHost) writeUploadStorageError(w http.ResponseWriter, err error, message string) {
+	log.Error().Err(err).Str("cases_dir", h.casesDir).Msg("Could not store a browser upload")
+	if isDiskFull(err) {
+		writeError(w, http.StatusInsufficientStorage, uploadDiskFull)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, message)
 }
 
 // uploadDiscardedOnShutdown answers an upload that a stopping service cut off.
@@ -1031,8 +1149,13 @@ func newImportJobID() (string, error) {
 	return hex.EncodeToString(bytes[:]), nil
 }
 
+// hasActiveImport reports whether a browser upload is being received or an
+// import has not finished.
 func (h *caseHost) hasActiveImport() bool {
-	return len(h.runningImports()) > 0
+	h.jobsMu.RLock()
+	uploading := h.uploadReserved
+	h.jobsMu.RUnlock()
+	return uploading || len(h.runningImports()) > 0
 }
 
 // runningImports returns the import jobs that have not finished.

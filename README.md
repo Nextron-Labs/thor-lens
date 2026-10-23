@@ -199,6 +199,14 @@ For `import`, `--case` is a case name, not a path. The importer creates the case
 below `--cases-dir`, which defaults to `./cases/`, so `--case investigation1`
 writes to `./cases/investigation1/` unless a different case root is supplied.
 
+The import writes into a hidden staging directory and publishes the case only
+after every file has been written and synced to disk. Ctrl-C or `SIGTERM` stops
+an import that is still running: it deletes the staging directory, creates no
+case, and leaves the case that `--replace` would have replaced as it was. A
+second Ctrl-C or `SIGTERM` exits at once and leaves the staging directory
+behind (see [Hidden directories in the cases directory use disk
+space](#hidden-directories-in-the-cases-directory-use-disk-space)).
+
 Import options:
 
 | Option | Description |
@@ -250,12 +258,33 @@ are honored, also after one space (`2026-07-20 11:41:18 +0200`), known UTC log
 formats are handled as UTC, and other zone-less prefixes use `--log-timezone`
 before being normalized to UTC.
 
+When daylight saving time starts, an hour of local time is skipped; when it
+ends, an hour is repeated. A zone-less time in such an hour is read with the UTC
+offset in effect before the change, as RFC 5545 does. In `Europe/Berlin`, the
+skipped `2026-03-29 02:30` becomes `01:30Z` (03:30 CEST), and the repeated
+`2026-10-25 02:30` becomes its first occurrence, `00:30Z` (02:30 CEST), not
+`01:30Z`. Lines from the second pass through a repeated hour therefore sort an
+hour early. Each such record is imported with an `ambiguous_local_time`
+diagnostic that states the instant used, and counts as imported with warnings.
+Unlike other import diagnostics, it does not lower the health of a THOR v3
+scan, so a completed scan stays eligible for population counts. `meta.json`
+keeps the configured `log_timezone` and adds `log_timezone_resolved`, the zone
+that was used: the IANA name, which for `Local` is the importing machine's zone,
+or the UTC offsets (`UTC+01:00/UTC+02:00`) when that zone has no name, as on
+Windows.
+
 ### Replacing a case
 
 `import` rejects a case name that already exists. With `--replace` it imports
 into a private staging directory and swaps the result in only after every event,
 diagnostic, and metadata write has succeeded; if the import fails, the existing
 case stays exactly as it was.
+
+`--replace` refuses a case that a THOR Lens service has open, before it imports
+anything: close the case in that service, or stop it, and run the import again.
+While the import runs it holds the case lock itself, so a service that tries to
+open the old case meanwhile reports that the case is open in another THOR Lens
+process.
 
 The previous case is kept, not deleted. It is renamed, not copied, to the hidden
 directory `<cases-dir>/.replaced-<name>-<UTC time>`, for example
@@ -353,6 +382,17 @@ case name from the first file without overwriting later user edits. Matching
 plain, `.gz`, `.zst`, and `.zstd` copies cannot be selected together because they
 represent the same logical source. The advanced settings allow a log timezone to be chosen
 for timestamps without an explicit offset.
+
+The case name and timezone are checked before any file is transferred. A name
+that is already taken, an unknown timezone, or a name that is not a valid
+Windows folder name is refused at once: case names must not contain
+`< > : " | ? *`, end with a period, or be a Windows device name such as `CON`,
+`NUL`, `COM1`, or `LPT1`, also with an extension, so that a case folder can be
+moved to any system. Existing cases with such names are still listed and open.
+While an upload is being received, opening or removing a case and starting
+another import are refused instead of waiting for it. When the disk of
+`--cases-dir` is full, the upload ends with `not enough disk space in the cases
+directory to store the upload`.
 
 During the import, the page shows aggregate upload and processing progress as
 well as the current file position. The completion report separates records
@@ -860,6 +900,14 @@ The web UI uses these local API groups:
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
+`POST /api/imports` takes the `case_name` and `log_timezone` fields before the
+`file` parts and refuses as soon as it can, without reading the remaining
+files: `400` for an invalid name or timezone, `409` for a taken name, an
+active case, or another upload or import that is running, and `507` when the
+disk of the cases directory is full. A script that uploads with curl should pass `-H 'Expect:'`;
+with curl's default `Expect: 100-continue`, an early refusal can end in
+`Send failure: Broken pipe` instead of the answer.
+
 Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/event/{id}/tags` then answers `{"status": "ok", "created": false}`, and `POST
 /api/exclusion-filters` answers with the saved filter's `id` and `"created": false`;
@@ -990,8 +1038,10 @@ With `--discard-previous` the previous case is deleted instead.
 
 Imports, browser uploads, and case removals work in hidden directories next to
 the cases: `.uploads/upload-*`, `.<name>.import-*`, and `.thorlens-removing-*`.
-Each is deleted when its work finishes or fails. Stopping `thorlens serve` with
-Ctrl-C ends a browser upload and deletes it. An import that is still running is
+Each is deleted when its work finishes or fails. Ctrl-C or `SIGTERM` stops a
+`thorlens import` and deletes its `.<name>.import-*` directory; a second signal
+exits at once and leaves it. Stopping `thorlens serve` with Ctrl-C ends a
+browser upload and deletes it. A browser import that is still running is
 abandoned: the log reports `Browser import interrupted by shutdown`, and its
 `.<name>.import-*` directory stays. A crash or `kill -9` can leave all three.
 

@@ -19,22 +19,22 @@ func (e *DuckDBEngine) GetSchema() ([]ColumnInfo, error) {
 
 // GetTopEntities returns the most common non-empty entities with optional filters.
 func (e *DuckDBEngine) GetTopEntities(objectType string, minScore float64, limit int) ([]EntityCount, error) {
-	return e.GetTopEntitiesContext(context.Background(), objectType, minScore, limit)
+	return e.GetTopEntitiesContext(context.Background(), objectType, minScore, limit, nil)
 }
 
 // GetObjectTypeCounts returns counts by object type.
 func (e *DuckDBEngine) GetObjectTypeCounts() (map[string]int64, error) {
-	return e.GetObjectTypeCountsContext(context.Background())
+	return e.GetObjectTypeCountsContext(context.Background(), nil)
 }
 
 // GetTimeKindCounts returns counts by time_kind.
 func (e *DuckDBEngine) GetTimeKindCounts() (map[string]int64, error) {
-	return e.GetTimeKindCountsContext(context.Background())
+	return e.GetTimeKindCountsContext(context.Background(), nil)
 }
 
 // GetHostnameCounts returns counts by hostname.
 func (e *DuckDBEngine) GetHostnameCounts() (map[string]int64, error) {
-	return e.GetHostnameCountsContext(context.Background())
+	return e.GetHostnameCountsContext(context.Background(), nil)
 }
 
 // GetEventDetail returns full event detail by ID.
@@ -67,5 +67,5 @@ func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelation(targetIDs []string,
 // GetEventsAroundTimeContext returns the same balanced temporal neighborhood as
 // GetEventsAroundTime and stops when its request context is cancelled.
 func (e *DuckDBEngine) GetEventsAroundTimeContext(ctx context.Context, center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
-	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, nil)
+	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, nil, nil)
 }

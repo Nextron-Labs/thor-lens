@@ -435,6 +435,7 @@ function sessionAnnouncement(snapshot: NetworkIngestSnapshot): string {
     case 'finalizing': return `THOR Lens is sealing the received case${name}.`;
     case 'published': return `The received case${name} is sealed.`;
     case 'finalization_failed': return `THOR Lens could not seal the received case${name}.`;
+    case 'receive_failed': return `THOR Lens stopped receiving${name}.`;
     case 'open':
     default:
       return (snapshot.active_connections ?? 0) > 0
@@ -1973,6 +1974,10 @@ export function NetworkIngestPanel({
                       <Badge color="red" variant="light" leftSection={<IconAlertCircle size={11} />}>
                         Sealing failed
                       </Badge>
+                    ) : state === 'receive_failed' ? (
+                      <Badge color="red" variant="light" leftSection={<IconAlertCircle size={11} />}>
+                        Receiving stopped
+                      </Badge>
                     ) : state === 'open' ? (
                       <Badge
                         color={activeConnections > 0 && !statusOutOfDate ? 'blue' : 'green'}
@@ -2162,6 +2167,19 @@ export function NetworkIngestPanel({
                   {snapshot.finalization_error || snapshot.error
                     ? ` ${snapshot.finalization_error || snapshot.error}`
                     : ''}
+                </Alert>
+              ) : null}
+
+              {state === 'receive_failed' ? (
+                <Alert
+                  color="red"
+                  icon={<IconAlertCircle size={16} />}
+                  role="alert"
+                >
+                  Receiving stopped for all senders because THOR Lens could not store or verify
+                  received data{snapshot.error ? `: ${snapshot.error}` : ''}. The data stored up to
+                  the last checkpoint is kept. Fix the cause, for example free disk space, and
+                  restart THOR Lens to continue this case from that checkpoint.
                 </Alert>
               ) : null}
 

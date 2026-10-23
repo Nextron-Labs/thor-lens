@@ -397,7 +397,7 @@ func TestReceiverRecoveryPreservesUncommittedTailAndFailsShortSpool(t *testing.T
 	}
 	defer short.Close()
 	snapshot := short.Snapshot()
-	if snapshot.Health != HealthFailed || snapshot.Lifecycle != LifecycleFinalizationFailed || snapshot.Transport != TransportClosed {
+	if snapshot.Health != HealthFailed || snapshot.Lifecycle != LifecycleReceiveFailed || snapshot.Transport != TransportClosed {
 		t.Fatalf("short-spool snapshot = %#v", snapshot)
 	}
 }
@@ -722,7 +722,7 @@ func TestManagedIngestionPathsRejectSymlinks(t *testing.T) {
 		waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == 2 })
 		fmt.Fprintf(trigger, "%s\n", v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "one", `{}`))
 		snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
-			return snapshot.Lifecycle == LifecycleFinalizationFailed && snapshot.ActiveConnections == 0
+			return snapshot.Lifecycle == LifecycleReceiveFailed && snapshot.ActiveConnections == 0
 		})
 		_ = trigger.Close()
 		_ = idle.Close()

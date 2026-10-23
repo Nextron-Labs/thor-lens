@@ -32,7 +32,7 @@ func (h *Handler) registerBookmarkTools() {
 
 	// remove_bookmark - Remove a bookmark
 	h.addAnnotationTool(mcp.NewTool("remove_bookmark",
-		mcp.WithDescription("Remove a bookmark from an event."),
+		mcp.WithDescription("Remove the agent bookmark from an event. An analyst's bookmark stays. The reply's removed and status (removed or unchanged) say whether anything was removed."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to unbookmark")),
 	), h.handleRemoveBookmark)
 }
@@ -151,14 +151,14 @@ func (h *Handler) handleRemoveBookmark(ctx context.Context, request mcp.CallTool
 		return toolError("event_id is required"), nil
 	}
 
-	err := h.annotations.DeleteBookmarkWithCategory(eventID, storage.AnnotationCategoryAgent)
+	removed, err := h.annotations.DeleteBookmarkWithCategoryIfPresent(eventID, storage.AnnotationCategoryAgent)
 	if err != nil {
 		return toolError("Failed to remove bookmark", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(map[string]interface{}{
-		"success":  true,
-		"event_id": eventID,
-		"message":  fmt.Sprintf("Bookmark removed from event %s", eventID),
-	}), nil
+	return removeResult(removed,
+		fmt.Sprintf("Bookmark removed from event %s", eventID),
+		fmt.Sprintf("Event %s has no agent bookmark; nothing was removed. remove_bookmark removes only bookmarks set by an agent; an analyst's bookmark stays.", eventID),
+		map[string]interface{}{"event_id": eventID},
+	), nil
 }

@@ -3,12 +3,14 @@ package importer
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/filelock"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
@@ -27,8 +29,11 @@ func ValidateLogTimezone(name string) error {
 
 // Run imports all configured files into a private staging directory and only
 // publishes the case after every event, diagnostic, and metadata write has
-// completed successfully. With Config.Replace, an existing case is moved to a
-// hidden sibling directory and kept, unless Config.DiscardPrevious deletes it.
+// completed successfully and been synced to disk. With Config.Replace, an
+// existing case is moved to a hidden sibling directory and kept, unless
+// Config.DiscardPrevious deletes it; a case that another THOR Lens process has
+// open is refused before the import starts. When Config.Context is cancelled
+// before the case is published, Run removes the staging and publishes nothing.
 func Run(cfg Config) (*Result, error) {
 	return runWithWriterFactory(cfg, func(eventsDir string) (eventWriter, error) {
 		return storage.NewParquetWriter(eventsDir)
@@ -37,6 +42,9 @@ func Run(cfg Config) (*Result, error) {
 
 func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result, error) {
 	if err := validateConfig(cfg); err != nil {
+		return nil, err
+	}
+	if err := importCancelled(cfg.Context); err != nil {
 		return nil, err
 	}
 	// Receiver metadata describes the exact finalized spool snapshot. Take an
@@ -63,6 +71,14 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if caseExists && !cfg.Replace {
 		return nil, fmt.Errorf("%w: %s (use --replace to replace it)", ErrCaseExists, caseDir)
 	}
+	var replacedCaseLock *filelock.Lock
+	if caseExists {
+		replacedCaseLock, err = lockCaseForReplacement(caseDir)
+		if err != nil {
+			return nil, err
+		}
+		defer replacedCaseLock.Close()
+	}
 
 	stageDir, err := os.MkdirTemp(parentDir, "."+filepath.Base(caseDir)+".import-*")
 	if err != nil {
@@ -84,8 +100,18 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if err != nil {
 		return nil, err
 	}
+	if err := syncStagedCase(stageDir); err != nil {
+		return nil, fmt.Errorf("sync imported case to disk: %w", err)
+	}
+	// Publishing is the commit point: a cancellation after it is ignored.
+	if err := importCancelled(cfg.Context); err != nil {
+		return nil, err
+	}
 
 	progress.report(result.progress(ProgressPhasePublishing, len(cfg.LogPaths)), true)
+	// Windows cannot rename a directory while a file in it is open, so the
+	// lock is released right before the case is renamed away.
+	_ = replacedCaseLock.Close()
 	keptDir, err := publishStagedCase(stageDir, caseDir, caseExists, cfg.DiscardPrevious)
 	if err != nil {
 		return nil, err
@@ -200,6 +226,7 @@ func publishStagedCase(stageDir, caseDir string, replacing, discardPrevious bool
 		if err := os.Rename(stageDir, caseDir); err != nil {
 			return "", fmt.Errorf("publish imported case: %w", err)
 		}
+		syncPublication(filepath.Dir(caseDir))
 		return "", nil
 	}
 
@@ -217,6 +244,7 @@ func publishStagedCase(stageDir, caseDir string, replacing, discardPrevious bool
 		}
 		return "", fmt.Errorf("publish replacement: %w", err)
 	}
+	syncPublication(filepath.Dir(caseDir))
 
 	if !discardPrevious {
 		return previousDir, nil
@@ -225,4 +253,82 @@ func publishStagedCase(stageDir, caseDir string, replacing, discardPrevious bool
 		log.Warn().Err(err).Str("backup_dir", previousDir).Msg("Imported case published but old case backup could not be removed")
 	}
 	return "", nil
+}
+
+// caseLockFileName is the lock that a THOR Lens service holds in a case
+// directory for as long as it has the case open (see lockCase in
+// internal/server).
+const caseLockFileName = ".thorlens.lock"
+
+// lockCaseForReplacement takes, without waiting, the case lock of the case
+// that a replacing import is going to rename away. A case that another THOR
+// Lens process has open is refused before anything is imported: the service
+// would go on with the evidence of the new case and the annotation stores of
+// the old one. The caller holds the lock while it imports, so no service opens
+// the case meanwhile. Like the service's lockCase, it locks nothing, and
+// returns a nil lock that is safe to Close, for a directory without meta.json
+// (no service can have it open) and when the lock cannot be taken for another
+// reason, which is logged.
+func lockCaseForReplacement(caseDir string) (*filelock.Lock, error) {
+	if _, err := os.Stat(filepath.Join(caseDir, "meta.json")); err != nil {
+		return nil, nil
+	}
+	lockPath := filepath.Join(caseDir, caseLockFileName)
+	lock, err := filelock.Acquire(lockPath)
+	switch {
+	case err == nil:
+		return lock, nil
+	case errors.Is(err, filelock.ErrLocked):
+		return nil, fmt.Errorf("case %s is open in another THOR Lens process; close the case there or stop that process before replacing it", caseDir)
+	default:
+		log.Warn().Err(err).Str("lock_file", lockPath).
+			Msg("Could not take the case lock; a THOR Lens process that has the case open is not detected")
+		return nil, nil
+	}
+}
+
+// syncStagedCase flushes every file and directory of the staged case to disk
+// before the case is published. The Parquet files, meta.json and the import
+// diagnostics are written without a sync, and a crash soon after the
+// publishing rename could otherwise leave a published case with empty or
+// truncated files. Directories are synced where the platform supports it (see
+// syncLiveImportDirectory).
+func syncStagedCase(stageDir string) error {
+	return filepath.WalkDir(stageDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		switch {
+		case walkErr != nil:
+			return walkErr
+		case entry.IsDir():
+			return syncLiveImportDirectory(path)
+		case entry.Type().IsRegular():
+			return syncFile(path)
+		default:
+			return nil
+		}
+	})
+}
+
+// syncFile flushes the file at path to disk. It opens the file for writing
+// because Windows flushes only files opened that way.
+func syncFile(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+// syncPublication makes the renames that published a case durable by syncing
+// parentDir, the directory that holds the case. The case is published at that
+// point either way, so a failure is logged rather than returned.
+func syncPublication(parentDir string) {
+	if err := syncLiveImportDirectory(parentDir); err != nil {
+		log.Warn().Err(err).Str("dir", parentDir).
+			Msg("Imported case published, but the directory that holds it could not be synced to disk")
+	}
 }

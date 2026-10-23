@@ -54,16 +54,18 @@ func (h *Handler) registerQueryTools() {
 
 	// get_events_around_time - Get events within a time window
 	h.addTool(mcp.NewTool("get_events_around_time",
-		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation."),
+		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation. Saved exclusion filters hide neighbors, never the event_id pivot."),
 		mcp.WithString("timestamp", mcp.Description("Center timestamp (ISO 8601 format)")),
 		mcp.WithString("event_id", mcp.Description("Event ID to use as the center timestamp")),
 		mcp.WithNumber("window_minutes", mcp.Description("Time window in minutes in each direction (default 30, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetEventsAroundTime)
 
 	// get_hostname_counts - Get event counts by hostname
 	h.addTool(mcp.NewTool("get_hostname_counts",
 		mcp.WithDescription("Get timeline-row counts grouped by hostname, with population_context warning that incomplete scans are not negative evidence."),
+		respectExclusionsArgument(),
 	), h.handleGetHostnameCounts)
 
 	// get_high_score_events - Get events with high detection scores
@@ -72,6 +74,7 @@ func (h *Handler) registerQueryTools() {
 		mcp.WithNumber("min_score", mcp.Description("Minimum score threshold (default 50)"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
+		respectExclusionsArgument(),
 	), h.handleGetHighScoreEvents)
 }
 
@@ -328,12 +331,16 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 		return toolError("window_minutes must be greater than zero"), nil
 	}
 	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Calculate time range
 	from := ts.Add(-time.Duration(windowMinutes) * time.Minute)
 	to := ts.Add(time.Duration(windowMinutes) * time.Minute)
 
-	result, err := h.query.GetEventsAroundTimeContext(ctx, ts, from, to, eventID, limit)
+	result, err := h.query.GetEventsAroundTimeExcludingContext(ctx, ts, from, to, eventID, limit, patterns)
 	if err != nil {
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -347,14 +354,15 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	}
 
 	return toolResult(map[string]interface{}{
-		"events":         events,
-		"count":          len(events),
-		"total":          result.Total,
-		"has_more":       result.HasMore,
-		"center":         timestamp,
-		"window_minutes": windowMinutes,
-		"from":           from.Format(time.RFC3339Nano),
-		"to":             to.Format(time.RFC3339Nano),
+		"events":             events,
+		"count":              len(events),
+		"total":              result.Total,
+		"has_more":           result.HasMore,
+		"center":             timestamp,
+		"window_minutes":     windowMinutes,
+		"from":               from.Format(time.RFC3339Nano),
+		"to":                 to.Format(time.RFC3339Nano),
+		"exclusions_applied": len(patterns) > 0,
 	}), nil
 }
 
@@ -369,13 +377,18 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 	if offset < 0 {
 		return toolError("offset must be zero or greater"), nil
 	}
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	filter := storage.EventsFilter{
-		MinScore:       minScore,
-		SortBy:         "score",
-		SortDescending: true,
-		Limit:          limit + 1,
-		Offset:         offset,
+		MinScore:          minScore,
+		ExclusionPatterns: patterns,
+		SortBy:            "score",
+		SortDescending:    true,
+		Limit:             limit + 1,
+		Offset:            offset,
 	}
 
 	result, err := h.query.GetEventsContext(ctx, filter)
@@ -397,12 +410,13 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 	}
 
 	response := map[string]interface{}{
-		"events":    events,
-		"count":     len(events),
-		"min_score": minScore,
-		"offset":    offset,
-		"limit":     limit,
-		"has_more":  hasMore,
+		"events":             events,
+		"count":              len(events),
+		"min_score":          minScore,
+		"offset":             offset,
+		"limit":              limit,
+		"has_more":           hasMore,
+		"exclusions_applied": len(patterns) > 0,
 	}
 	if hasMore {
 		response["next_offset"] = offset + len(events)
@@ -413,7 +427,11 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 
 // handleGetHostnameCounts handles the get_hostname_counts tool
 func (h *Handler) handleGetHostnameCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	counts, err := h.query.GetHostnameCountsContext(ctx)
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+	counts, err := h.query.GetHostnameCountsContext(ctx, patterns)
 	if err != nil {
 		return toolError("Failed to get hostname counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -423,6 +441,7 @@ func (h *Handler) handleGetHostnameCounts(ctx context.Context, request mcp.CallT
 		"total_hostnames":    len(counts),
 		"count_basis":        "timeline_rows",
 		"population_note":    "These are timeline-row counts, not host prevalence or completed-scan denominators.",
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }

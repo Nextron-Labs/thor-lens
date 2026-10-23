@@ -36,6 +36,7 @@ export interface CaseMeta {
 
 export type IngestTransportState =
   | 'open'
+  | 'receive_failed'
   | 'finalizing'
   | 'published'
   | 'finalization_failed';
