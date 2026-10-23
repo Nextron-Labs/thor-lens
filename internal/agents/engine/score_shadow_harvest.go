@@ -106,7 +106,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 					queryIndex: queryIndex, pageIndex: hit.page, searchRank: hit.rank,
 					timeDistance: time.Duration(1<<63 - 1),
 				}
-				group := scopedEventGroupKey(candidate)
+				group := scopedEvidenceKey(candidate)
 				if existing, exists := pool[group]; !exists || scoreShadowHarvestProbeLess(candidateHit, existing) {
 					pool[group] = candidateHit
 				}
@@ -142,7 +142,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 			assignment.queryIndex = probe.queryIndex
 			assignment.pageIndex = probe.pageIndex
 			assignment.searchRank = probe.searchRank
-			group := scopedEventGroupKey(hydrated)
+			group := scopedEvidenceKey(hydrated)
 			if existing, exists := eligible[group]; !exists || scoreShadowHarvestLess(assignment, existing) {
 				eligible[group] = assignment
 			}
@@ -194,7 +194,7 @@ func interleaveScoreShadowFamilies(
 		for positions[family] < len(pool) {
 			candidate := pool[positions[family]]
 			positions[family]++
-			group := scopedEventGroupKey(candidate.Event)
+			group := scopedEvidenceKey(candidate.Event)
 			if _, duplicate := seenGroups[group]; duplicate {
 				continue
 			}
