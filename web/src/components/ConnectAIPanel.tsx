@@ -216,7 +216,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
     <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
       <Group gap="sm" wrap="nowrap" align="flex-start">
         <ThemeIcon variant="light" color="forensicPurple" size="lg">
-          <IconRobot size={19} />
+          <IconRobot size={18} />
         </ThemeIcon>
         <Box>
           <Title order={2} size="h3">Connect an AI assistant</Title>
@@ -286,7 +286,11 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
           </Alert>
         ) : null}
 
-        <SimpleGrid cols={{ base: 1, sm: 2, lg: 5 }} spacing="sm">
+        <SimpleGrid
+          type="container"
+          cols={{ base: 1, '360px': 2, '560px': 3, '820px': 5 }}
+          spacing="sm"
+        >
           <Paper p="sm" bg="dark.8" withBorder>
             <Text size="xs" c="dimmed">MCP data source</Text>
             <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No active case'}>
@@ -401,7 +405,6 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             type="button"
             variant="subtle"
             color="forensicBlue"
-            px={0}
             leftSection={<IconTerminal2 size={16} />}
             rightSection={(
               <IconChevronDown
@@ -571,7 +574,6 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             type="button"
             variant="subtle"
             color="gray"
-            px={0}
             leftSection={<IconPlugConnected size={15} />}
             rightSection={(
               <IconChevronDown

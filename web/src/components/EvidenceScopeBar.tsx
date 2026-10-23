@@ -92,7 +92,7 @@ export function EvidenceScopeBar({
       }}
     >
       <Group justify="space-between" gap="xs" wrap="nowrap">
-        <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, overflow: 'hidden' }}>
+        <Group gap="xs" wrap="wrap" style={{ minWidth: 0, rowGap: 2 }}>
           {compact ? (
             <ActionIcon
               variant="light"

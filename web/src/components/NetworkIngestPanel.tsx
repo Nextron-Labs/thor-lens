@@ -1246,7 +1246,7 @@ export function NetworkIngestPanel({
 
   if (ingestResponse && !ingestResponse.enabled) {
     return (
-      <Paper component="section" p="md" withBorder shadow="xs">
+      <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
         <Group justify="space-between" align="center" gap="md" wrap="wrap">
           <Group gap="sm" wrap="nowrap">
             <ThemeIcon variant="light" color="gray" size="lg">
@@ -1256,7 +1256,7 @@ export function NetworkIngestPanel({
               <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
                 Additional input method
               </Text>
-              <Title order={2} size="h4" mt={2}>Network receiving</Title>
+              <Title order={2} size="h3" mt={2}>Network receiving</Title>
               <Text size="xs" c="dimmed" mt={2}>
                 Optionally receive THOR JSON or SYSLOGJSON over TCP or TCP-TLS.
               </Text>
@@ -1268,7 +1268,7 @@ export function NetworkIngestPanel({
               type="button"
               variant="subtle"
               color="gray"
-              size="compact-sm"
+              size="xs"
               rightSection={(
                 <IconChevronDown
                   size={14}
@@ -1592,7 +1592,7 @@ export function NetworkIngestPanel({
     && Boolean(removalPreview.confirmation_token);
 
   return (
-    <Paper component="section" p="md" withBorder shadow="sm">
+    <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
       <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
       <Stack gap="lg">
         <Group gap="sm" wrap="nowrap">
@@ -1603,7 +1603,7 @@ export function NetworkIngestPanel({
             <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
               Additional input method
             </Text>
-            <Title order={2} size="h4" mt={2}>Network receiving</Title>
+            <Title order={2} size="h3" mt={2}>Network receiving</Title>
             <Text size="xs" c="dimmed" mt={2}>
               Receive additional THOR evidence directly over TCP or TCP-TLS.
             </Text>
@@ -1784,7 +1784,7 @@ export function NetworkIngestPanel({
                   type="button"
                   variant="subtle"
                   color="gray"
-                  size="compact-sm"
+                  size="xs"
                   rightSection={(
                     <IconChevronDown
                       size={14}
@@ -2352,7 +2352,7 @@ export function NetworkIngestPanel({
                     type="button"
                     variant="subtle"
                     color="gray"
-                    size="compact-sm"
+                    size="xs"
                     disabled={finalizePending || cleanupPreviewsPending}
                     onClick={toggleAllCleanupCandidates}
                   >

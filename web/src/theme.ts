@@ -121,18 +121,54 @@ export const theme = createTheme({
       },
     },
     SegmentedControl: {
+      defaultProps: {
+        size: 'xs',
+      },
       styles: {
         root: {
+          // 3px padding + 1px border + a 22px label gives the same 30px
+          // control height as xs buttons and inputs, so toolbar rows align.
+          padding: 3,
           backgroundColor: 'var(--mantine-color-dark-8)',
           border: '1px solid var(--mantine-color-dark-5)',
           boxShadow: 'inset 0 0 18px rgba(0, 184, 230, 0.08)',
+        },
+        label: {
+          lineHeight: '16px',
         },
         indicator: {
           boxShadow: '0 0 18px rgba(255, 189, 0, 0.26)',
         },
       },
     },
+    // Every text-entry control shares the xs scale (30px, 12px) so mixed
+    // forms and toolbars do not alternate between 30px and 36px fields.
     TextInput: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    PasswordInput: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    NumberInput: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    Textarea: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    MultiSelect: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    DateInput: {
       defaultProps: {
         size: 'xs',
       },
@@ -143,6 +179,21 @@ export const theme = createTheme({
       },
     },
     Checkbox: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    Radio: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    RadioGroup: {
+      defaultProps: {
+        size: 'xs',
+      },
+    },
+    Switch: {
       defaultProps: {
         size: 'xs',
       },

@@ -1280,7 +1280,6 @@ export function SetupPage({
                   type="button"
                   variant="subtle"
                   color="gray"
-                  px={0}
                   disabled={importBlocked}
                   rightSection={(
                     <IconChevronDown
@@ -1568,7 +1567,7 @@ export function SetupPage({
                               <ActionIcon
                                 variant="light"
                                 color="red"
-                                size="lg"
+                                size={30}
                                 disabled={importBlocked || activatingCase !== null || removingCase || receiverBound}
                                 onClick={() => requestCaseRemoval(existingCase)}
                                 aria-label={receiverBound

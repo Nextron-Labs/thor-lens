@@ -1494,7 +1494,7 @@ export function TimelineHistogram({
                 <Popover.Target>
                   <Button
                     variant="default"
-                    size="compact-sm"
+                    size="xs"
                     onClick={() => setHostComparisonOpened((opened) => !opened)}
                     aria-label={`Choose hosts for breakdown. ${effectiveComparedHostnames.length} of ${availableHostnames.length} hosts selected.`}
                     aria-expanded={hostComparisonOpened}
@@ -1609,7 +1609,7 @@ export function TimelineHistogram({
             <Tooltip label="Back to previous selection" withArrow>
               <ActionIcon
                 variant="subtle"
-                size="lg"
+                size={30}
                 color="gray"
                 disabled={!canNavigateSelectionBack}
                 onClick={onNavigateSelectionBack}
@@ -1621,7 +1621,7 @@ export function TimelineHistogram({
             <Tooltip label="Forward to next selection" withArrow>
               <ActionIcon
                 variant="subtle"
-                size="lg"
+                size={30}
                 color="gray"
                 disabled={!canNavigateSelectionForward}
                 onClick={onNavigateSelectionForward}

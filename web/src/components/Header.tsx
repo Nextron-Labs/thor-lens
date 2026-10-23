@@ -136,7 +136,8 @@ export function Header({
               <Menu.Target>
                 <Button
                   variant="light"
-                  size="compact-xs"
+                  size="xs"
+                  px="xs"
                   color="gray"
                   rightSection={<IconChevronDown size={12} aria-hidden="true" />}
                   aria-label={`Active service case ${caseName}. Open case actions`}
@@ -144,6 +145,8 @@ export function Header({
                   maw={{ base: 104, xs: 160, sm: 200, md: 260, lg: 360 }}
                   styles={{
                     label: {
+                      display: 'block',
+                      height: 'auto',
                       minWidth: 0,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -222,7 +225,7 @@ export function Header({
           <ActionIcon
             variant="subtle"
             color="gray"
-            size="sm"
+            size={30}
             onClick={onSettingsClick}
             title="Settings"
             aria-label="Settings"
