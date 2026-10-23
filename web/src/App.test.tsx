@@ -1,0 +1,924 @@
+// @vitest-environment jsdom
+import type { ComponentProps } from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MantineProvider } from '@mantine/core';
+import { DatesProvider } from '@mantine/dates';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App';
+import RootApp from './RootApp';
+import { theme } from './theme';
+import type {
+  CaseIngestionMeta,
+  CaseMeta,
+  EventSummary,
+  ExclusionFilter,
+  FilteredCounts,
+  MCPInfo,
+  ServerAppState,
+} from './api/types';
+
+// These tests render the whole App against a fake API and pin each view's
+// page structure, the case warnings and the filter presets. They query by
+// role and text so that moving markup between components keeps them green.
+
+const CASE_NAME = 'case1';
+const SORT_STORAGE_KEY = `thor-lens:event-sort:v2:${CASE_NAME}`;
+
+const MCP_INFO: MCPInfo = {
+  enabled: true,
+  available: true,
+  endpoint: 'http://127.0.0.1:8080/mcp',
+  transport: 'http',
+  local_only: true,
+  authentication: 'none',
+  server_name: 'thor-lens',
+  version: '1',
+  tool_count: 1,
+  resource_count: 0,
+  active_case: CASE_NAME,
+  case_activation_id: 'act-1',
+  binding_mode: 'manual',
+};
+
+function makeEvents(count: number): EventSummary[] {
+  return Array.from({ length: count }, (_, index) => ({
+    event_id: index.toString(16).padStart(16, '0'),
+    ts: new Date(Date.UTC(2024, 0, 10, 12, index)).toISOString(),
+    ts_precision: 'second',
+    object_type: 'file',
+    time_kind: 'MODIFIED',
+    title: `Event ${index} title`,
+    entity: `C:\\Users\\Admin\\file${index}.exe`,
+    score: 50 + index,
+    hostname: 'host1',
+  }));
+}
+
+function caseMeta(overrides: Partial<CaseMeta> = {}): CaseMeta {
+  return {
+    case_name: CASE_NAME,
+    source_file: 'audit.jsonl',
+    import_time: '2026-01-01T00:00:00Z',
+    tool_version: '11.0.0',
+    input_lines: 3,
+    parse_errors: 0,
+    timeline_rows: 3,
+    timeline_timed_rows: 3,
+    min_ts: '2024-01-01T00:00:00Z',
+    max_ts: '2024-02-01T00:00:00Z',
+    object_type_counts: { file: 3 },
+    hostnames: ['host1'],
+    source_format: 'audit_trail',
+    ...overrides,
+  };
+}
+
+interface FakeServer {
+  appState: ServerAppState;
+  meta: CaseMeta;
+  // Holds /api/meta back until it resolves.
+  metaGate: Promise<void> | null;
+  events: EventSummary[];
+  hiddenByTimeRange: number;
+  eventsFail: boolean;
+  filteredCounts: FilteredCounts;
+  exclusionFilters: ExclusionFilter[];
+  requests: Array<{ method: string; url: URL }>;
+}
+
+let server: FakeServer;
+
+function json(body: unknown, status = 200, statusText = 'OK'): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function respond(method: string, url: URL): Promise<Response> {
+  const path = url.pathname;
+  if (method === 'GET') {
+    switch (path) {
+      case '/api/app-state':
+        return json(server.appState);
+      case '/api/meta':
+        if (server.metaGate) await server.metaGate;
+        return json(server.meta);
+      case '/api/config':
+        return json({ timeline_min_date: '2000-01-01T00:00:00Z', timeline_future_days: 7 });
+      case '/api/tags':
+        return json({});
+      case '/api/exclusion-filters':
+        return json(server.exclusionFilters);
+      case '/api/hostname-counts':
+        return json({ host1: server.events.length });
+      case '/api/filtered-counts':
+        return json(server.filteredCounts);
+      case '/api/buckets-by-type':
+      case '/api/buckets-by-score':
+        return json([]);
+      case '/api/events': {
+        if (server.eventsFail) {
+          return json({ error: 'database is locked' }, 500, 'Internal Server Error');
+        }
+        const offset = Number(url.searchParams.get('offset') || 0);
+        const limit = Number(url.searchParams.get('limit') || 100);
+        return json({
+          events: server.events.slice(offset, offset + limit),
+          total: server.events.length,
+          hidden_by_time_range: server.hiddenByTimeRange,
+          has_more: offset + limit < server.events.length,
+          offset,
+        });
+      }
+      case '/api/case-events':
+        return json({
+          events: [],
+          total: 0,
+          has_more: false,
+          offset: 0,
+          lane_totals: { actionable: 0, needs_review: 0, ai_cleared: 0, dismissed: 0 },
+        });
+      case '/api/operations':
+        return json({
+          case_name: CASE_NAME,
+          case_storage_bytes: 1024,
+          input_bytes: 2048,
+          measured_at: '2026-01-01T00:00:00Z',
+        });
+      case '/api/agents/runs':
+        return json([]);
+    }
+    const detail = path.match(/^\/api\/event\/([0-9a-f]{16})$/);
+    if (detail) {
+      const event = server.events.find((candidate) => candidate.event_id === detail[1]);
+      if (event) {
+        return json({
+          ...event,
+          object_id: `object-${event.event_id}`,
+          raw_object: '{}',
+          raw_reasons: '[]',
+          raw_references: '[]',
+        });
+      }
+    }
+  }
+  if (/^\/api\/event\/[0-9a-f]{16}\/bookmark$/.test(path)) {
+    return json({ status: 'ok' });
+  }
+  if (method === 'POST' && path === '/api/config') return json({ status: 'ok' });
+  if (method === 'DELETE' && path === '/api/tags') return json({ status: 'ok' });
+  const exclusion = path.match(/^\/api\/exclusion-filters\/(\d+)$/);
+  if (method === 'DELETE' && exclusion) {
+    server.exclusionFilters = server.exclusionFilters.filter((filter) => filter.id !== Number(exclusion[1]));
+    return json({ status: 'ok' });
+  }
+  return json({ error: `API endpoint not found: ${path}` }, 404, 'Not Found');
+}
+
+beforeAll(() => {
+  // jsdom has no layout: Mantine and the timeline need these to mount.
+  window.matchMedia = (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  });
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  Element.prototype.scrollIntoView = () => {};
+  Element.prototype.scrollTo = () => {};
+});
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  server = {
+    appState: { mode: 'ready', active_case: { name: CASE_NAME }, mcp: MCP_INFO },
+    meta: caseMeta(),
+    metaGate: null,
+    events: makeEvents(3),
+    hiddenByTimeRange: 0,
+    eventsFail: false,
+    filteredCounts: { object_types: { file: 3 }, time_kinds: { MODIFIED: 3 } },
+    exclusionFilters: [],
+    requests: [],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+    const method = (init?.method || 'GET').toUpperCase();
+    server.requests.push({ method, url });
+    const abortIfRequested = () => {
+      if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    };
+    abortIfRequested();
+    const response = await respond(method, url);
+    abortIfRequested();
+    return response;
+  }));
+  // Failed requests are logged by the app; keep the test output readable.
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its own
+  // cleanup. Unmount first so no request outlives the fake API.
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function renderApp(props: Partial<ComponentProps<typeof App>> = {}) {
+  return render(
+    <MantineProvider theme={theme} defaultColorScheme="dark">
+      <DatesProvider settings={{ firstDayOfWeek: 1, timezone: 'UTC' }}>
+        <App
+          activeCaseName={CASE_NAME}
+          caseActivationID="act-1"
+          onCloseCase={async () => {}}
+          onServiceCaseChanged={() => {}}
+          {...props}
+        />
+      </DatesProvider>
+    </MantineProvider>,
+  );
+}
+
+async function renderTimeline() {
+  renderApp();
+  await screen.findByText('Event 0 title');
+}
+
+type ViewName = 'Timeline' | 'Case' | 'Agents' | 'Operations';
+
+const navButton = (view: ViewName) => screen.getByRole('button', { name: view });
+
+async function navigate(view: ViewName) {
+  fireEvent.click(navButton(view));
+  await waitFor(() => expect(navButton(view).getAttribute('aria-current')).toBe('page'));
+}
+
+function currentViews(): ViewName[] {
+  return (['Timeline', 'Case', 'Agents', 'Operations'] as const)
+    .filter((view) => navButton(view).getAttribute('aria-current') === 'page');
+}
+
+// The Timeline is the only view with the histogram, the filters panel, the
+// event table and the keyboard hints.
+function timelineParts() {
+  return {
+    histogram: Boolean(screen.queryByRole('button', { name: 'Back to previous selection' })),
+    filters: Boolean(screen.queryByLabelText('Search evidence')),
+    table: screen.queryAllByLabelText('Sort evidence').length > 0,
+    keyboardHints: Boolean(screen.queryByRole('button', { name: 'Collapse keyboard shortcuts' })),
+  };
+}
+
+const NO_TIMELINE_PARTS = { histogram: false, filters: false, table: false, keyboardHints: false };
+const ALL_TIMELINE_PARTS = { histogram: true, filters: true, table: true, keyboardHints: true };
+
+async function openSettings() {
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  return screen.findByRole('dialog', { name: 'Settings' });
+}
+
+async function closeSettings() {
+  fireEvent.click(screen.getByRole('button', { name: 'Close settings' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull());
+}
+
+async function showUndoToast() {
+  fireEvent.click(screen.getByText('Event 0 title'));
+  await screen.findByRole('button', { name: 'Close evidence details' });
+  fireEvent.keyDown(document.body, { key: 'b' });
+  return screen.findByText('Analyst bookmark added');
+}
+
+// The text a reader sees: block elements (paragraphs, buttons, layout boxes)
+// are separated by a space, inline elements are not.
+const INLINE_TAGS = new Set(['A', 'B', 'EM', 'I', 'SPAN', 'STRONG']);
+
+function readableText(node: Node | null): string {
+  const collect = (current: Node): string => {
+    if (current.nodeType === Node.TEXT_NODE) return current.textContent || '';
+    const inner = [...current.childNodes].map(collect).join('');
+    return current instanceof Element && !INLINE_TAGS.has(current.tagName) ? ` ${inner} ` : inner;
+  };
+  return node ? collect(node).replace(/\s+/g, ' ').trim() : '';
+}
+
+function alertWithTitle(title: string): HTMLElement | null {
+  return screen.queryByRole('alert', { name: title });
+}
+
+const requestsTo = (method: string, path: string) => server.requests
+  .filter((request) => request.method === method && request.url.pathname === path);
+
+function eventQueries(): Array<Record<string, string>> {
+  return server.requests
+    .filter(({ url }) => url.pathname === '/api/events' && !url.searchParams.has('offset'))
+    .map(({ url }) => Object.fromEntries(url.searchParams));
+}
+
+// max_date is left out: it follows the clock (today plus the future days).
+// min_date is set exactly when max_date is.
+const FILTER_PARAMS = [
+  'from',
+  'to',
+  'min_date',
+  'include_untimed',
+  'object_types',
+  'object_type_mode',
+  'time_kinds',
+  'time_kind_mode',
+  'record_kinds',
+  'detection_bearing',
+  'q',
+  'sort_by',
+  'sort_direction',
+];
+
+// The filter, date window and sort parameters of the newest event list query.
+function latestEventQuery(): Record<string, string> {
+  const queries = eventQueries();
+  const query = queries[queries.length - 1] || {};
+  return Object.fromEntries(FILTER_PARAMS.filter((key) => key in query).map((key) => [key, query[key]]));
+}
+
+describe('App page shell', () => {
+  it('shows the Timeline inside the shared header', async () => {
+    await renderTimeline();
+
+    expect(currentViews()).toEqual(['Timeline']);
+    expect(screen.getByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy();
+    expect(timelineParts()).toEqual(ALL_TIMELINE_PARTS);
+    expect(screen.getByText('3 table results')).toBeTruthy();
+    // A case without network ingestion has no live status bar.
+    expect(screen.queryByRole('region', { name: 'Live case status' })).toBeNull();
+  });
+
+  it('shows the Case view without the Timeline parts', async () => {
+    await renderTimeline();
+    await navigate('Case');
+
+    expect(await screen.findByRole('button', { name: 'Refresh case view' })).toBeTruthy();
+    expect(screen.getByLabelText('Case assessment lane')).toBeTruthy();
+    expect(currentViews()).toEqual(['Case']);
+    expect(timelineParts()).toEqual(NO_TIMELINE_PARTS);
+  });
+
+  it('shows the Agents view without the Timeline parts', async () => {
+    await renderTimeline();
+    await navigate('Agents');
+
+    expect(await screen.findByText('Agent Management')).toBeTruthy();
+    expect(timelineParts()).toEqual(NO_TIMELINE_PARTS);
+  });
+
+  it('shows the Operations view without the Timeline parts', async () => {
+    await renderTimeline();
+    await navigate('Operations');
+
+    expect(await screen.findByRole('heading', { name: 'Operations' })).toBeTruthy();
+    expect(timelineParts()).toEqual(NO_TIMELINE_PARTS);
+  });
+
+  it('opens on the Operations view when asked to', async () => {
+    renderApp({ initialView: 'operations' });
+
+    expect(await screen.findByRole('heading', { name: 'Operations' })).toBeTruthy();
+    expect(currentViews()).toEqual(['Operations']);
+    expect(timelineParts()).toEqual(NO_TIMELINE_PARTS);
+    expect(server.requests.some(({ url }) => url.pathname === '/api/events')).toBe(false);
+  });
+
+  it('returns to the Timeline from every view', async () => {
+    await renderTimeline();
+    for (const view of ['Case', 'Agents', 'Operations'] as const) {
+      await navigate(view);
+      await navigate('Timeline');
+      expect(await screen.findByText('Event 0 title')).toBeTruthy();
+      expect(timelineParts()).toEqual(ALL_TIMELINE_PARTS);
+    }
+  });
+
+  it('closes the evidence details when the Case view opens', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByText('Event 0 title'));
+    await screen.findByRole('button', { name: 'Close evidence details' });
+
+    await navigate('Case');
+    expect(screen.queryByRole('button', { name: 'Close evidence details' })).toBeNull();
+  });
+
+  it('shows a loading case name until the metadata arrives', async () => {
+    let releaseMeta = () => {};
+    server.metaGate = new Promise((resolve) => { releaseMeta = resolve; });
+    renderApp();
+
+    const caseButton = await screen.findByRole('button', { name: 'Active service case Loading.... Open case actions' });
+    expect(caseButton.hasAttribute('disabled')).toBe(true);
+
+    releaseMeta();
+    const loadedButton = await screen.findByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` });
+    expect(loadedButton.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('keeps the header mounted across view switches', async () => {
+    await renderTimeline();
+    const settingsButton = screen.getByRole('button', { name: 'Settings' });
+
+    for (const view of ['Case', 'Agents', 'Operations', 'Timeline'] as const) {
+      await navigate(view);
+      expect(screen.getByRole('button', { name: 'Settings' })).toBe(settingsButton);
+    }
+  });
+
+  it('opens the settings from the header in every view', async () => {
+    await renderTimeline();
+
+    for (const view of ['Timeline', 'Case', 'Agents', 'Operations'] as const) {
+      await navigate(view);
+      const dialog = await openSettings();
+      expect(dialog.textContent).toContain('General');
+      await closeSettings();
+    }
+  });
+
+  it('saves the settings from every view', async () => {
+    await renderTimeline();
+
+    for (const [index, view] of (['Timeline', 'Case', 'Agents', 'Operations'] as const).entries()) {
+      await navigate(view);
+      await openSettings();
+      fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull());
+      expect(requestsTo('POST', '/api/config')).toHaveLength(index + 1);
+    }
+  });
+
+  it('removes exclusions and clears tags from the settings outside the Timeline', async () => {
+    server.exclusionFilters = [
+      { id: 7, pattern: 'C:\\Temp\\', filter_type: 'path', created_at: '2026-01-01T00:00:00Z' },
+    ];
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await renderTimeline();
+    await navigate('Agents');
+    await openSettings();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear human tags' }));
+    await waitFor(() => expect(requestsTo('DELETE', '/api/tags')).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('tab', { name: /Exclusions/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove exclusion C:\\Temp\\' }));
+    await waitFor(() => expect(requestsTo('DELETE', '/api/exclusion-filters/7')).toHaveLength(1));
+    expect(await screen.findByText('Exclusion removed')).toBeTruthy();
+  });
+
+  it('keeps the live case status in every view and opens Operations from it', async () => {
+    const ingestion: CaseIngestionMeta = { network_received: true, lifecycle: 'open' };
+    server.meta = caseMeta({ ingestion });
+    await renderTimeline();
+    const liveStatus = await screen.findByRole('region', { name: 'Live case status' });
+
+    for (const view of ['Case', 'Agents', 'Timeline'] as const) {
+      await navigate(view);
+      expect(screen.getByRole('region', { name: 'Live case status' })).toBe(liveStatus);
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Receiver operations' }));
+    await waitFor(() => expect(currentViews()).toEqual(['Operations']));
+  });
+
+  it('keeps the undo toast visible across a view switch', async () => {
+    await renderTimeline();
+    await showUndoToast();
+
+    await navigate('Case');
+    expect(screen.getByText('Analyst bookmark added')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }));
+    expect(screen.queryByText('Analyst bookmark added')).toBeNull();
+  });
+
+  // Each view used to return its own copy of the shell, so the elements after
+  // the view content sat at different positions and React remounted them.
+  it.fails('keeps the undo toast mounted across a view switch', async () => {
+    await renderTimeline();
+    const toast = await showUndoToast();
+
+    await navigate('Case');
+    expect(screen.getByText('Analyst bookmark added')).toBe(toast);
+  });
+
+  it.fails('keeps the settings tab across a view switch', async () => {
+    await renderTimeline();
+    await openSettings();
+    fireEvent.click(screen.getByRole('tab', { name: 'Shortcuts' }));
+    await closeSettings();
+
+    await navigate('Case');
+    await openSettings();
+    expect(screen.getByRole('tab', { name: 'Shortcuts' }).getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('RootApp', () => {
+  function renderRoot() {
+    return render(
+      <MantineProvider theme={theme} defaultColorScheme="dark">
+        <RootApp />
+      </MantineProvider>,
+    );
+  }
+
+  it('shows the setup page and no case shell without an active case', async () => {
+    server.appState = { mode: 'setup', mcp: MCP_INFO };
+    renderRoot();
+
+    expect(await screen.findByRole('tablist')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Timeline' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
+  });
+
+  it('shows the case shell for an active case', async () => {
+    renderRoot();
+
+    expect(await screen.findByText('Event 0 title')).toBeTruthy();
+    expect(currentViews()).toEqual(['Timeline']);
+  });
+});
+
+describe('App case warnings', () => {
+  const NETWORK_TITLE = 'Network receiver diagnostics need review';
+  const IMPORT_TITLE = 'Import completed with warnings';
+  const LEGACY_TITLE = 'This legacy import may have lost source records';
+  const SKIPPED_TEXT = /input file\(s\) were skipped/;
+
+  it('shows no warning for a clean case', async () => {
+    await renderTimeline();
+
+    expect(alertWithTitle(NETWORK_TITLE)).toBeNull();
+    expect(alertWithTitle(IMPORT_TITLE)).toBeNull();
+    expect(alertWithTitle(LEGACY_TITLE)).toBeNull();
+    expect(screen.queryByText(SKIPPED_TEXT)).toBeNull();
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+  });
+
+  it.each<[string, CaseIngestionMeta, string | null]>([
+    [
+      'a degraded receiver with rejected records',
+      { network_received: true, lifecycle: 'published', ingestion_health: 'degraded', rejected_records: 3 },
+      'Some received records need attention. 3 received records need review.',
+    ],
+    [
+      'a failed receiver (legacy field names)',
+      { network_received: true, lifecycle: 'published', health: 'failed', rejected: 1 },
+      'THOR Lens recorded a receiver error while collecting this case. 1 received record needs review.',
+    ],
+    [
+      'rejected records without a health value',
+      { network_received: true, lifecycle: 'receive_failed', rejected_records: 2 },
+      'Receiver health could not be verified. 2 received records need review.',
+    ],
+    [
+      'a healthy receiver with rejected records',
+      { network_received: true, lifecycle: 'published', ingestion_health: 'healthy', rejected_records: 4 },
+      '4 received records need review.',
+    ],
+    [
+      'a healthy receiver without rejected records',
+      { network_received: true, lifecycle: 'published', ingestion_health: 'healthy', rejected_records: 0 },
+      null,
+    ],
+    [
+      'an open receiver',
+      { network_received: true, lifecycle: 'open', ingestion_health: 'failed', rejected_records: 5 },
+      null,
+    ],
+    [
+      'an imported case',
+      { network_received: false, lifecycle: 'published', ingestion_health: 'failed', rejected_records: 5 },
+      null,
+    ],
+  ])('network receiver warning for %s', async (_, ingestion, expectedText) => {
+    server.meta = caseMeta({ ingestion });
+    await renderTimeline();
+
+    const alert = alertWithTitle(NETWORK_TITLE);
+    if (expectedText === null) {
+      expect(alert).toBeNull();
+      return;
+    }
+    expect(readableText(alert)).toBe(`${NETWORK_TITLE} ${expectedText}`);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss network ingestion warning' }));
+    await waitFor(() => expect(alertWithTitle(NETWORK_TITLE)).toBeNull());
+  });
+
+  it.each<[string, Partial<CaseMeta>, string]>([
+    [
+      'unparsed records and records with warnings',
+      { fallback_lines: 2, import_diagnostics: 5, parse_error_report: 'import_diagnostics.jsonl' },
+      '5 records need review. 2 records could not be parsed, but their raw content was preserved as “Unparsed input records”. 3 records were imported with missing or invalid fields. No source records were discarded. Review import_diagnostics.jsonl for details.',
+    ],
+    [
+      'one unparsed record',
+      { fallback_lines: 1 },
+      '1 record needs review. 1 record could not be parsed, but its raw content was preserved as an “Unparsed input record”. No source records were discarded. Review import_diagnostics.jsonl for details.',
+    ],
+    [
+      'one record with warnings',
+      { import_diagnostics: 1, parse_error_report: 'diag.jsonl' },
+      '1 record needs review. 1 record was imported with missing or invalid fields. No source records were discarded. Review diag.jsonl for details.',
+    ],
+  ])('import warning for %s', async (_, metaOverrides, expectedText) => {
+    server.meta = caseMeta(metaOverrides);
+    await renderTimeline();
+
+    const alert = alertWithTitle(IMPORT_TITLE);
+    const hasUnparsed = Boolean(metaOverrides.fallback_lines);
+    expect(readableText(alert)).toBe(
+      `${IMPORT_TITLE} ${expectedText}${hasUnparsed ? ' Show unparsed records' : ''}`,
+    );
+    expect(Boolean(screen.queryByRole('button', { name: 'Show unparsed records' }))).toBe(hasUnparsed);
+    expect(alertWithTitle(LEGACY_TITLE)).toBeNull();
+  });
+
+  it.each<[Partial<CaseMeta>, string]>([
+    [{ parse_errors: 4 }, '4 source records were not imported or preserved. Review parse_errors.jsonl before relying on this legacy case.'],
+    [{ parse_errors: 1, parse_error_report: 'errors.jsonl' }, '1 source record was not imported or preserved. Review errors.jsonl before relying on this legacy case.'],
+  ])('legacy import warning for %j', async (metaOverrides, expectedText) => {
+    server.meta = caseMeta(metaOverrides);
+    await renderTimeline();
+
+    expect(readableText(alertWithTitle(LEGACY_TITLE))).toBe(`${LEGACY_TITLE} ${expectedText}`);
+    expect(alertWithTitle(IMPORT_TITLE)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss legacy import warning' }));
+    await waitFor(() => expect(alertWithTitle(LEGACY_TITLE)).toBeNull());
+  });
+
+  it('prefers the import warning over the legacy warning', async () => {
+    server.meta = caseMeta({ parse_errors: 4, import_diagnostics: 2 });
+    await renderTimeline();
+
+    expect(alertWithTitle(IMPORT_TITLE)).not.toBeNull();
+    expect(alertWithTitle(LEGACY_TITLE)).toBeNull();
+  });
+
+  it('lists skipped input files', async () => {
+    server.meta = caseMeta({ skipped_files: ['a.bin', 'b.bin'] });
+    await renderTimeline();
+
+    expect(readableText(screen.getByText(SKIPPED_TEXT).closest('[role="alert"]'))).toBe(
+      '2 input file(s) were skipped because their format could not be detected.',
+    );
+  });
+
+  it('keeps the case warnings in order above the evidence', async () => {
+    server.meta = caseMeta({
+      ingestion: { network_received: true, lifecycle: 'published', ingestion_health: 'degraded' },
+      import_diagnostics: 2,
+      skipped_files: ['a.bin'],
+    });
+    server.hiddenByTimeRange = 2;
+    await renderTimeline();
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts.map((alert) => readableText(alert).slice(0, 40))).toEqual([
+      'Network receiver diagnostics need review',
+      'Import completed with warnings 2 records',
+      '1 input file(s) were skipped because the',
+      '2 evidence row(s) match your search but ',
+    ]);
+    const scopeBar = screen.getByText('3 table results');
+    for (const alert of alerts) {
+      expect(alert.compareDocumentPosition(scopeBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  it('keeps dismissed warnings dismissed across view switches', async () => {
+    server.meta = caseMeta({
+      ingestion: { network_received: true, lifecycle: 'published', ingestion_health: 'degraded' },
+      import_diagnostics: 2,
+    });
+    await renderTimeline();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss import warning' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss network ingestion warning' }));
+    await waitFor(() => expect(alertWithTitle(IMPORT_TITLE)).toBeNull());
+    await waitFor(() => expect(alertWithTitle(NETWORK_TITLE)).toBeNull());
+
+    await navigate('Case');
+    await navigate('Timeline');
+    await screen.findByText('Event 0 title');
+    expect(alertWithTitle(IMPORT_TITLE)).toBeNull();
+    expect(alertWithTitle(NETWORK_TITLE)).toBeNull();
+  });
+
+  it('shows an event load error', async () => {
+    server.eventsFail = true;
+    renderApp();
+
+    const message = await screen.findByText('API error: 500 Internal Server Error: database is locked');
+    expect(message.closest('[role="alert"]')).not.toBeNull();
+  });
+
+  it('offers the hidden events and the settings when the date window hides results', async () => {
+    server.hiddenByTimeRange = 7;
+    await renderTimeline();
+
+    const alert = screen.getByText(/match your search but are hidden/).closest('[role="alert"]');
+    expect(readableText(alert)).toBe(
+      '7 evidence row(s) match your search but are hidden due to time range settings. Show These Events Change Settings',
+    );
+    expect(latestEventQuery().min_date).toBe('2000-01-01T00:00:00Z');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show These Events' }));
+    await waitFor(() => expect(latestEventQuery().min_date).toBeUndefined());
+    expect(screen.getByRole('button', { name: 'Back to previous selection' }).hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change Settings' }));
+    expect(await screen.findByRole('dialog', { name: 'Settings' })).toBeTruthy();
+  });
+});
+
+describe('App filter presets', () => {
+  const PRESET_META = caseMeta({
+    record_kind_counts: { assessment: 10, message: 5 },
+    assessment_source_records: 10,
+    timed_assessment_records: 6,
+    detection_bearing_source_records: 3,
+    observation_only_rows: 5,
+    fully_untimed_rows: 4,
+    fallback_lines: 2,
+    import_diagnostics: 2,
+  });
+
+  // A pivot from the context menu sets a date range, a brush selection, a
+  // selection history entry and the full case range. Every preset starts
+  // from the default filters, without a brush (which also leaves the full
+  // case range for the configured date window) and with a fresh history.
+  async function pivotToEventTime() {
+    await renderTimeline();
+    fireEvent.contextMenu(screen.getByText('Event 0 title'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Based on time' }));
+    await waitFor(() => expect(latestEventQuery().from).toBe('2024-01-10T11:30:00'));
+    expect(screen.getByRole('button', { name: 'Clear Selection' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Back to previous selection' }).hasAttribute('disabled')).toBe(false);
+  }
+
+  async function expectPresetApplied(expectedQuery: Record<string, string>, expectedSort: string) {
+    await waitFor(() => expect(latestEventQuery()).toEqual(expectedQuery));
+    expect(screen.queryByRole('button', { name: 'Clear Selection' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Back to previous selection' }).hasAttribute('disabled')).toBe(true);
+    expect(JSON.parse(window.localStorage.getItem(SORT_STORAGE_KEY) || 'null')).toBe(expectedSort);
+  }
+
+  beforeEach(() => {
+    server.meta = PRESET_META;
+    window.localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify('score-asc'));
+  });
+
+  it('starts from the stored sort and pivots to the event time', async () => {
+    await pivotToEventTime();
+
+    expect(latestEventQuery()).toEqual({
+      from: '2024-01-10T11:30:00',
+      to: '2024-01-10T12:30:00',
+      sort_by: 'score',
+      sort_direction: 'asc',
+    });
+    expect(eventQueries()[0]).toMatchObject({ sort_by: 'score', sort_direction: 'asc', min_date: '2000-01-01T00:00:00Z' });
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    [
+      '10 assessments',
+      { min_date: '2000-01-01T00:00:00Z', include_untimed: 'true', record_kinds: 'assessment', sort_by: 'timestamp', sort_direction: 'desc' },
+      'time-desc',
+    ],
+    [
+      '3 detection-bearing',
+      { include_untimed: 'true', record_kinds: 'assessment', detection_bearing: 'true', sort_by: 'score', sort_direction: 'desc' },
+      'score-desc',
+    ],
+    [
+      '4 no timeline time',
+      { include_untimed: 'true', time_kinds: 'UNTIMED', time_kind_mode: 'include', record_kinds: 'assessment', sort_by: 'observation', sort_direction: 'desc' },
+      'observed-desc',
+    ],
+    [
+      '5 scan messages',
+      { include_untimed: 'true', record_kinds: 'message', sort_by: 'observation', sort_direction: 'desc' },
+      'observed-desc',
+    ],
+    [
+      'Show unparsed records',
+      { include_untimed: 'true', object_types: 'unparsed record', object_type_mode: 'include', time_kinds: 'UNTIMED', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'asc' },
+      'score-asc',
+    ],
+    [
+      'Reset table filters',
+      { min_date: '2000-01-01T00:00:00Z', include_untimed: 'true', sort_by: 'score', sort_direction: 'asc' },
+      'score-asc',
+    ],
+  ])('"%s" applies its filters and sort', async (buttonName, expectedQuery, expectedSort) => {
+    await pivotToEventTime();
+
+    fireEvent.click(screen.getByRole('button', { name: buttonName }));
+    await expectPresetApplied(expectedQuery, expectedSort);
+  });
+
+  it('"Reset table filters" leaves an observation sort for the time sort', async () => {
+    window.localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify('observed-asc'));
+    await pivotToEventTime();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset table filters' }));
+    await expectPresetApplied(
+      { min_date: '2000-01-01T00:00:00Z', include_untimed: 'true', sort_by: 'timestamp', sort_direction: 'desc' },
+      'time-desc',
+    );
+  });
+
+  it('untimed evidence without record roles or observation times sorts by score', async () => {
+    server.meta = caseMeta({ fully_untimed_rows: 4 });
+    await pivotToEventTime();
+
+    fireEvent.click(screen.getByRole('button', { name: '4 no timeline time' }));
+    await expectPresetApplied(
+      { include_untimed: 'true', time_kinds: 'UNTIMED', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'desc' },
+      'score-desc',
+    );
+  });
+});
+
+describe('App facet semantics', () => {
+  // App shows the assessment presets and the Time Basis column when the case
+  // metadata or the filtered counts carry a meaningful record role or time
+  // basis; FiltersPanel shows "Timeline meaning" from the filtered counts
+  // or an assessment role in the metadata.
+  it.each<[
+    string,
+    Partial<CaseMeta>,
+    Partial<FilteredCounts>,
+    { assessments: boolean; timeBasisColumn: boolean; timelineMeaning: boolean },
+  ]>([
+    ['no record roles or time bases', {}, {}, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+    ['only the untimed basis', { time_basis_counts: { none: 5 } }, {}, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+    ['the untimed basis in another spelling', { time_basis_counts: { ' NONE ': 5 } }, {}, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+    [
+      'placeholder values only',
+      { time_basis_counts: { '': 1, '(empty)': 1, '(unknown)': 1, legacy: 1, ' Unknown ': 1 }, record_kind_counts: { legacy: 2, unknown: 1 } },
+      {},
+      { assessments: false, timeBasisColumn: false, timelineMeaning: false },
+    ],
+    ['a zero count', { time_basis_counts: { modified: 0 } }, {}, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+    [
+      'a time basis in the metadata only',
+      { time_basis_counts: { modified: 2 } },
+      { time_bases: {} },
+      { assessments: false, timeBasisColumn: true, timelineMeaning: false },
+    ],
+    ['a time basis in the filtered counts', {}, { time_bases: { modified: 2 } }, { assessments: false, timeBasisColumn: true, timelineMeaning: true }],
+    ['the untimed basis in the filtered counts', {}, { time_bases: { none: 4 } }, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+    [
+      'a message role in the metadata only',
+      { record_kind_counts: { message: 5 } },
+      { record_kinds: {} },
+      { assessments: true, timeBasisColumn: false, timelineMeaning: false },
+    ],
+    [
+      'an assessment role in the metadata only',
+      { record_kind_counts: { assessment: 5 } },
+      { record_kinds: {} },
+      { assessments: true, timeBasisColumn: false, timelineMeaning: true },
+    ],
+    ['a record role in the filtered counts', {}, { record_kinds: { message: 2 } }, { assessments: true, timeBasisColumn: false, timelineMeaning: true }],
+    ['a placeholder role in the filtered counts', {}, { record_kinds: { '(unknown)': 2 } }, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+  ])('%s', async (_, metaOverrides, countOverrides, expected) => {
+    server.meta = caseMeta({ assessment_source_records: 5, ...metaOverrides });
+    server.filteredCounts = { ...server.filteredCounts, ...countOverrides };
+    await renderTimeline();
+    // The filtered counts have answered once the type facet shows its count.
+    await waitFor(() => expect(screen.queryByLabelText('Loading object type counts')).toBeNull());
+
+    expect({
+      assessments: Boolean(screen.queryByRole('button', { name: '5 assessments' })),
+      timeBasisColumn: Boolean(screen.queryByRole('columnheader', { name: /Time Basis/ })),
+      timelineMeaning: Boolean(screen.queryByText('Timeline meaning')),
+    }).toEqual(expected);
+  });
+});
