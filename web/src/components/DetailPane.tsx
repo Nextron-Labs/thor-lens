@@ -1015,7 +1015,7 @@ export function DetailPane({
             <ActionIcon
               variant={humanBookmarked ? 'filled' : 'subtle'}
               color={humanBookmarked ? 'forensicGreen' : 'gray'}
-              size="md"
+              size={30}
               onClick={onToggleBookmark}
               aria-label={humanBookmarked ? 'Remove human bookmark' : 'Add human bookmark'}
             >

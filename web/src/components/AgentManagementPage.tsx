@@ -207,28 +207,28 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
           </Box>
           <Group gap="xs">
             <Button
-              leftSection={<IconRefresh size={16} />}
+              leftSection={<IconRefresh size={14} />}
               variant="subtle"
               color="gray"
-              size="sm"
+              size="xs"
               onClick={loadRuns}
               loading={loading}
             >
               Refresh
             </Button>
             <Button
-              leftSection={<IconSettings size={16} />}
+              leftSection={<IconSettings size={14} />}
               variant="subtle"
               color="gray"
-              size="sm"
+              size="xs"
               onClick={() => setConfigModalOpen(true)}
             >
               Configure LLM
             </Button>
             <Button
-              leftSection={<IconPlayerPlay size={16} />}
+              leftSection={<IconPlayerPlay size={14} />}
               color="forensicBlue"
-              size="sm"
+              size="xs"
               onClick={() => setTaskModalOpen(true)}
             >
               Start Agent

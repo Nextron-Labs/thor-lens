@@ -281,7 +281,6 @@ export function SettingsModal({
                 placeholder="Select date"
                 clearable
                 valueFormat="YYYY-MM-DD"
-                size="sm"
               />
             </Box>
 
@@ -300,10 +299,9 @@ export function SettingsModal({
                 min={0}
                 max={365}
                 placeholder="Days"
-                size="sm"
                 suffix=" days"
                 styles={{
-                  input: { width: 120 },
+                  root: { width: 120 },
                 }}
               />
             </Box>

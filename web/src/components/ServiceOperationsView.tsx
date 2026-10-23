@@ -620,7 +620,7 @@ export function ServiceOperationsView({
       style={{ flex: 1, minHeight: 0, overflow: 'auto' }}
       aria-labelledby="service-operations-title"
     >
-      <Stack gap="md" p={{ base: 'sm', md: 'lg' }} maw={1480} mx="auto">
+      <Stack gap="md" p={{ base: 'sm', md: 'md' }} maw={1480} mx="auto">
         <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
           <Group align="flex-start" gap="sm" wrap="nowrap">
             <ThemeIcon color="forensicBlue" variant="light" size={42}>
@@ -628,7 +628,7 @@ export function ServiceOperationsView({
             </ThemeIcon>
             <Box style={{ minWidth: 0 }}>
               <Group gap="xs" wrap="wrap">
-                <Title id="service-operations-title" order={2}>Operations</Title>
+                <Title id="service-operations-title" order={2} size="lg" fw={600}>Operations</Title>
                 <Badge color={meta ? 'green' : 'gray'} variant="light" leftSection={meta ? <IconCheck size={11} /> : undefined}>
                   {meta ? 'Active' : 'No active case'}
                 </Badge>
@@ -646,6 +646,7 @@ export function ServiceOperationsView({
               <ActionIcon
                 variant="light"
                 color="gray"
+                size={30}
                 loading={refreshing}
                 disabled={initialLoading}
                 onClick={() => void loadDashboard(false, true)}

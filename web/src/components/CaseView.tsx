@@ -351,6 +351,13 @@ function snapshotValue(value: string | undefined): string {
   return value?.trim() || '—';
 }
 
+interface SnapshotField {
+  label: string;
+  value: string;
+  color?: string;
+  wide?: boolean;
+}
+
 function EventSnapshot({
   event,
   comments,
@@ -363,7 +370,7 @@ function EventSnapshot({
   onSelectRelatedEvent: (event: EventDetail) => void;
 }) {
   const objectTypeColor = getObjectTypeColor(event.object_type);
-  const fields = [
+  const fields: SnapshotField[] = [
     { label: 'Type', value: snapshotValue(event.object_type), color: objectTypeColor },
     { label: 'Timeline time', value: formatEventTime(event, true) },
     { label: 'Time kind', value: snapshotValue(event.time_kind) },
@@ -383,9 +390,13 @@ function EventSnapshot({
           wide: true,
         }]
       : []),
-    { label: 'Entity', value: snapshotValue(event.entity) },
+    { label: 'Entity', value: snapshotValue(event.entity), wide: true },
     { label: 'Object ID', value: snapshotValue(event.object_id), wide: true },
   ];
+  // An odd number of two-column fields would leave an empty cell and a ragged
+  // grid edge, so the last short field takes the full row instead.
+  const shortFields = fields.filter((field) => !field.wide);
+  if (shortFields.length % 2 === 1) shortFields[shortFields.length - 1].wide = true;
   const evidenceComments = comments.filter(
     (comment) => comment.category === 'agent' && comment.provenance,
   );
@@ -1046,7 +1057,7 @@ export function CaseView({
             <Button
               variant={categories.includes('human') ? 'light' : 'subtle'}
               color="forensicGreen"
-              leftSection={<IconUser size={13} />}
+              leftSection={<IconUser size={14} />}
               onClick={() => toggleCategory('human')}
               aria-pressed={categories.includes('human')}
             >
@@ -1055,7 +1066,7 @@ export function CaseView({
             <Button
               variant={categories.includes('agent') ? 'light' : 'subtle'}
               color="forensicBlue"
-              leftSection={<IconRobot size={13} />}
+              leftSection={<IconRobot size={14} />}
               onClick={() => toggleCategory('agent')}
               aria-pressed={categories.includes('agent')}
             >
@@ -1091,11 +1102,11 @@ export function CaseView({
             <Button
               variant="subtle"
               color="gray"
-              size="compact-sm"
-              px={6}
+              size="xs"
+              px="xs"
               rightSection={sortDirection === 'desc'
-                ? <IconArrowDown size={13} />
-                : <IconArrowUp size={13} />}
+                ? <IconArrowDown size={14} />
+                : <IconArrowUp size={14} />}
               aria-label="Sort case events oldest first"
               aria-pressed={sortDirection === 'asc'}
               onClick={toggleSortDirection}
@@ -1108,7 +1119,7 @@ export function CaseView({
               <Button
                 variant="light"
                 color="forensicBlue"
-                size="compact-sm"
+                size="xs"
                 leftSection={<IconDownload size={14} />}
                 rightSection={<IconChevronDown size={12} />}
                 loading={exportingFormat !== null}
