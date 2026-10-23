@@ -183,12 +183,15 @@ function calculateAutoBucketSize(availability: BucketSizeAvailability): Concrete
 }
 
 export interface AppStateOptions {
+  // The active case's directory name. It is known before /api/meta answers.
+  caseName: string;
   // False while the Case, Agents or Operations view replaces the Timeline.
   timelineActive: boolean;
 }
 
-export function useAppState({ timelineActive }: AppStateOptions) {
+export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [meta, setMeta] = useState<CaseMeta | null>(null);
+  const [initialMetaSettled, setInitialMetaSettled] = useState(false);
   const [uiConfig, setUiConfig] = useState<UIConfig>(DEFAULT_CONFIG);
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
   const [scoreBuckets, setScoreBuckets] = useState<ScoreBucket[]>([]);
@@ -213,7 +216,9 @@ export function useAppState({ timelineActive }: AppStateOptions) {
   const [histogramLoadError, setHistogramLoadError] = useState<string | null>(null);
   const [loadedHistogramRangeKey, setLoadedHistogramRangeKey] = useState<string | null>(null);
   const [facetCountsLoadError, setFacetCountsLoadError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  // No list has loaded yet: show the loader, not an empty result, until the
+  // first query (which can wait for metadata, see sortModeSettled) answers.
+  const [loading, setLoading] = useState(true);
   const [histogramLoading, setHistogramLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
@@ -221,10 +226,14 @@ export function useAppState({ timelineActive }: AppStateOptions) {
   const [showSettings, setShowSettings] = useState(false);
   const [showDetailPanel, setShowDetailPanel] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
-  const sortStorageScope = encodeURIComponent(meta?.case_name || 'loading');
+  // Read the stored sort before the first query. Metadata names the same case
+  // as the directory unless it was renamed, so the key normally stays the same
+  // when /api/meta answers.
+  const sortStorageScope = encodeURIComponent(meta?.case_name || caseName);
   const [storedSortMode, setSortMode] = useLocalStorage<EventSortMode>({
     key: `thor-lens:event-sort:v2:${sortStorageScope}`,
     defaultValue: 'time-desc',
+    getInitialValueInEffect: false,
   });
   const observationTimeAvailable = Boolean(
     meta
@@ -242,6 +251,9 @@ export function useAppState({ timelineActive }: AppStateOptions) {
     && !observationTimeAvailable
     ? 'time-desc'
     : storedSortMode;
+  // Until /api/meta has answered, a stored observation sort is not known to be
+  // usable. The event list waits for it instead of querying the time order first.
+  const sortModeSettled = initialMetaSettled || !storedSortMode.startsWith('observed');
   // The search text every query uses. Typing applies after a pause; Enter,
   // filter resets and search pivots apply theirs at once (submitSearch,
   // resetFilters, applySearch), so no query pairs a stale search with the
@@ -467,6 +479,8 @@ export function useAppState({ timelineActive }: AppStateOptions) {
         setHostnameCounts(hostnameData || {});
       } catch (err) {
         console.error('Failed to load initial data:', err);
+      } finally {
+        setInitialMetaSettled(true);
       }
     }
     init();
@@ -1019,10 +1033,10 @@ export function useAppState({ timelineActive }: AppStateOptions) {
   }, [bucketFilterKey, histogramMode, timelineActive]);
 
   useEffect(() => {
-    if (!timelineActive) return;
+    if (!timelineActive || !sortModeSettled) return;
     void loadEvents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventFilterKey, timelineActive]);
+  }, [eventFilterKey, timelineActive, sortModeSettled]);
 
   useEffect(() => {
     if (!timelineActive) return;

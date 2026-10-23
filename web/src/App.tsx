@@ -294,7 +294,7 @@ function App({
     forceIncludeOutliers,
     setForceIncludeOutliers,
     clearAllTags,
-  } = useAppState({ timelineActive: viewMode === 'timeline' });
+  } = useAppState({ caseName: activeCaseName, timelineActive: viewMode === 'timeline' });
 
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
