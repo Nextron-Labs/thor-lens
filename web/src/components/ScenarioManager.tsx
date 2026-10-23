@@ -204,13 +204,32 @@ export function ScenarioManager() {
           </Button>
         </Group>
 
-        {validationErrors.length > 0 ? (
-          <Alert color="orange" variant="light" mx="sm" mb="sm" icon={<IconAlertCircle size={16} />}>
-            {validationErrors.length} scenario file(s) failed validation.
-          </Alert>
-        ) : null}
-
         <ScrollArea style={{ flex: 1 }} p="sm" pt={0}>
+          {validationErrors.length > 0 ? (
+            <Alert
+              color="orange"
+              variant="light"
+              mb="sm"
+              icon={<IconAlertCircle size={16} />}
+              title={`${validationErrors.length} scenario file(s) failed validation.`}
+            >
+              <Stack gap={6}>
+                {validationErrors.map((message, index) => (
+                  <Text
+                    key={index}
+                    size="xs"
+                    ff="monospace"
+                    style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+                  >
+                    {message}
+                  </Text>
+                ))}
+              </Stack>
+              <Text size="xs" c="dimmed" mt="xs">
+                Invalid files cannot be opened here. Fix them on disk, then select Refresh.
+              </Text>
+            </Alert>
+          ) : null}
           {loadingList && scenarios.length === 0 ? (
             <Group justify="center" py="xl"><Loader size="sm" /></Group>
           ) : (
