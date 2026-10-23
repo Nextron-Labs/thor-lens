@@ -468,8 +468,10 @@ func superviseServers(ctx context.Context, web boundHTTPServer, ingestion *inges
 	// http.Server.Shutdown waits for them rather than cancelling them. Begin the
 	// runtime close phase first, without changing which case is activated; the
 	// deferred host.Close still owns deactivation and resource disposal.
+	// Browser uploads still being received are cut off for the same reason.
 	if host != nil {
 		host.cancelActiveCaseRequests()
+		host.beginShutdown()
 	}
 	if ingestion != nil {
 		if err := ingestion.Close(); err != nil && !errors.Is(err, ingest.ErrClosed) {
@@ -477,10 +479,10 @@ func superviseServers(ctx context.Context, web boundHTTPServer, ingestion *inges
 		}
 	}
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	shutdownErr := web.server.Shutdown(shutdownCtx)
+	shutdownErr := shutdownHTTPServer(shutdownCtx, "web", web.server)
 	var mcpShutdownErr error
 	if mcp != nil {
-		mcpShutdownErr = mcp.server.Shutdown(shutdownCtx)
+		mcpShutdownErr = shutdownHTTPServer(shutdownCtx, "MCP", mcp.server)
 	}
 	shutdownCancel()
 
@@ -500,6 +502,19 @@ func superviseServers(ctx context.Context, web boundHTTPServer, ingestion *inges
 		return fmt.Errorf("%s service stopped unexpectedly", primary.name)
 	}
 	return fmt.Errorf("%s service failed: %w", primary.name, primary.err)
+}
+
+// shutdownHTTPServer stops server gracefully. Connections whose requests are
+// still running when ctx ends are closed: a stop has to end, and that is not a
+// failure of the stop. Other errors are returned.
+func shutdownHTTPServer(ctx context.Context, name string, server *http.Server) error {
+	err := server.Shutdown(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	log.Warn().Str("server", name).Msg("Requests were still running when the shutdown timeout ran out; closing their connections")
+	_ = server.Close()
+	return nil
 }
 
 // getStaticHandler returns the React build embedded in the release binary.

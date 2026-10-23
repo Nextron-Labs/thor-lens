@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/rs/zerolog/log"
@@ -32,6 +34,15 @@ type caseHost struct {
 	jobs            map[string]*importJobState
 	activeImportID  string
 	importAdmission sync.Mutex
+	// importWorkers counts the browser imports running in the background.
+	// Imports are added under jobsMu, and only until shutdown begins.
+	importWorkers sync.WaitGroup
+
+	// shutdownCtx is done once the service begins to stop; see
+	// shutdownContext and beginShutdown.
+	shutdownOnce   sync.Once
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
 
 	removalTokensMu sync.Mutex
 	removalTokens   map[string]caseRemovalToken
@@ -52,6 +63,7 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 			return nil, fmt.Errorf("create cases directory: %w", err)
 		}
 	}
+	sweepStaleStaging(casesDir, time.Now())
 	host := &caseHost{
 		cfg:           cfg,
 		casesDir:      casesDir,
@@ -71,10 +83,69 @@ func (h *caseHost) Close() {
 	if h == nil {
 		return
 	}
+	h.beginShutdown()
 	if h.ingestion != nil {
 		_ = h.ingestion.Close()
 	}
+	h.waitForImports(importShutdownGrace)
 	h.deactivateCase()
+}
+
+// shutdownContext returns a context that is done once the service begins to
+// stop.
+func (h *caseHost) shutdownContext() context.Context {
+	h.shutdownOnce.Do(func() {
+		h.shutdownCtx, h.shutdownCancel = context.WithCancel(context.Background())
+	})
+	return h.shutdownCtx
+}
+
+// beginShutdown cuts off the uploads that are still being received and keeps
+// new browser imports from starting. It holds jobsMu, under which an import is
+// added to importWorkers, so every import is either counted before shutdown
+// begins or refused.
+func (h *caseHost) beginShutdown() {
+	h.shutdownContext()
+	h.jobsMu.Lock()
+	h.shutdownCancel()
+	h.jobsMu.Unlock()
+}
+
+// importShutdownGrace is how long a stopping service waits for the browser
+// imports that are still running. An import cannot be cancelled, so one that
+// needs longer ends with the process.
+const importShutdownGrace = 2 * time.Second
+
+// waitForImports waits up to grace for the browser imports running in the
+// background. An import that is still running afterwards is reported as
+// interrupted and its upload is removed. Its case staging (.<case>.import-*)
+// is still being written to and is left to sweepStaleStaging.
+func (h *caseHost) waitForImports(grace time.Duration) {
+	finished := make(chan struct{})
+	go func() {
+		h.importWorkers.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		return
+	case <-time.After(grace):
+	}
+	for _, job := range h.runningImports() {
+		snapshot := job.snapshot()
+		event := log.Warn().Str("case", snapshot.CaseName).Str("phase", snapshot.Phase)
+		if snapshot.Status == "activating" {
+			event.Msg("Shutdown interrupted opening a browser-imported case; the case was imported and can be opened from the case list")
+		} else {
+			staging := filepath.Join(filepath.Dir(job.caseDir), "."+filepath.Base(job.caseDir)+".import-*")
+			event.Str("staging", staging).
+				Msg("Browser import interrupted by shutdown; the case was not created and has to be imported again")
+		}
+		if err := os.RemoveAll(job.uploadDir); err != nil {
+			log.Warn().Err(err).Str("upload_dir", job.uploadDir).
+				Msg("Could not remove the upload of an interrupted import; a start removes it once it has been unused for a day")
+		}
+	}
 }
 
 // cancelActiveCaseRequests starts the runtime's close phase without detaching

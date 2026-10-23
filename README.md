@@ -961,6 +961,22 @@ import summary prints its path. [Replacing a case](#replacing-a-case) describes
 how to copy the notes into the new case and how to delete the old directory.
 With `--discard-previous` the previous case is deleted instead.
 
+### Hidden directories in the cases directory use disk space
+
+Imports, browser uploads, and case removals work in hidden directories next to
+the cases: `.uploads/upload-*`, `.<name>.import-*`, and `.thorlens-removing-*`.
+Each is deleted when its work finishes or fails. Stopping `thorlens serve` with
+Ctrl-C ends a browser upload and deletes it. An import that is still running is
+abandoned: the log reports `Browser import interrupted by shutdown`, and its
+`.<name>.import-*` directory stays. A crash or `kill -9` can leave all three.
+
+`thorlens serve` deletes these directories when it starts, once nothing has
+written to them for 24 hours. It waits that long because another THOR Lens
+service or a `thorlens import` may be using the same cases directory. To free the
+space sooner, stop every THOR Lens process that uses the cases directory and
+delete them. Do not delete `.replaced-<name>-<UTC time>` directories this way:
+they are cases kept by `import --replace`.
+
 ### MCP client cannot connect
 
 Check the configured endpoint:
