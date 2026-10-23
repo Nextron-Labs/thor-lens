@@ -86,15 +86,13 @@ func DetectFormat(path string) (LogFormat, error) {
 	if hasUTF16ByteOrderMark(head) {
 		return FormatUnknown, ErrUnsupportedUTF16
 	}
-	firstLine := true
+	// The import's line reader removes the UTF-8 byte order mark and does not
+	// load a line over the import line limit.
+	lines := newImportLineReader(lineReader, maxImportLineBytes)
 	firstNonEmpty := true
 	for {
-		line, err := lineReader.ReadString('\n')
-		if firstLine {
-			firstLine = false
-			line = strings.TrimPrefix(line, utf8ByteOrderMark)
-		}
-		if len(line) > 0 {
+		line, oversize, read, err := lines.next()
+		if read {
 			line = strings.TrimSpace(line)
 			if line == "" {
 				if err == io.EOF {
@@ -111,6 +109,12 @@ func DetectFormat(path string) (LogFormat, error) {
 				if line == "{" || strings.HasPrefix(line, "[") {
 					return FormatUnknown, ErrUnsupportedJSONDocument
 				}
+			}
+
+			// Of an oversize line only its start and end were kept, which is
+			// not the record; the import stores the line as an unparsed row.
+			if oversize != nil {
+				continue
 			}
 
 			var probe formatProbe
