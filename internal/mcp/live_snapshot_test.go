@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"net/http"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,6 +51,104 @@ func TestMCPToolSnapshotReadsFreshMetadataAndReturnsVersion(t *testing.T) {
 	result, err = tool.Handler(context.Background(), request)
 	if err != nil || result == nil || !result.IsError {
 		t.Fatalf("stale MCP request result/error = %#v / %v", result, err)
+	}
+}
+
+// TestPopulationContextReadsFreshMetadataWithinAGeneration pins that
+// population_context merges the current meta.json on every call. A receiver
+// rewrites meta.json, for example when a scan finishes, without advancing the
+// query generation that the scan evidence is shared by.
+func TestPopulationContextReadsFreshMetadataWithinAGeneration(t *testing.T) {
+	handler := newContractHandler(t)
+	tool := handler.server.GetTool("get_case_info")
+	if tool == nil {
+		t.Fatal("get_case_info tool is not registered")
+	}
+	population := func() populationContext {
+		t.Helper()
+		result, err := tool.Handler(context.Background(), callArgs(nil))
+		var info CaseInfoResponse
+		decodeToolResult(t, mustCall(t, result, err), &info)
+		return info.PopulationContext
+	}
+	before := population()
+	if before.ScanEvidenceStatus != "queryable" || before.TrackedScans != 0 || before.ObservedScans == 0 {
+		t.Fatalf("population context without receiver metadata = %#v", before)
+	}
+
+	meta, err := timeline.LoadCaseMeta(handler.caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.Ingestion = &timeline.IngestionMeta{Lifecycle: "open", Scans: []timeline.IngestionScanMeta{{
+		Hostname: "HOST1", ScanID: "scan-1", FinishObserved: true, PopulationEligible: true, Records: 1,
+	}}}
+	if err := meta.Save(handler.caseDir); err != nil {
+		t.Fatal(err)
+	}
+	after := population()
+	if after.DataVersion != before.DataVersion {
+		t.Fatalf("data version changed from %d to %d without a publication", before.DataVersion, after.DataVersion)
+	}
+	if after.TrackedScans != 1 || after.PopulationEligibleScans != 1 || after.ScanStates[string(storage.ScanStateComplete)] != 1 ||
+		after.ObservedScans != before.ObservedScans || after.IngestionLifecycle != "open" || !after.DatasetChanging {
+		t.Fatalf("population context after a meta.json change = %#v, before it %#v", after, before)
+	}
+}
+
+// TestConcurrentToolCallsReportOnePopulationContext runs tools that attach
+// population_context in parallel with publications; CI runs it under -race
+// to check the scan evidence they share.
+func TestConcurrentToolCallsReportOnePopulationContext(t *testing.T) {
+	handler := newContractHandler(t)
+	names := []string{"get_case_info", "get_object_type_counts", "get_hostname_counts", "get_filtered_counts"}
+	type call struct {
+		result *mcpgo.CallToolResult
+		err    error
+	}
+	const rounds = 4
+	calls := make([]call, rounds*len(names))
+	var wg sync.WaitGroup
+	for round := range rounds {
+		for index, name := range names {
+			tool := handler.server.GetTool(name)
+			if tool == nil {
+				t.Fatalf("%s tool is not registered", name)
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				result, err := tool.Handler(context.Background(), callArgs(nil))
+				calls[round*len(names)+index] = call{result, err}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := handler.query.CommitQueryGeneration(nil); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	var want *populationContext
+	for index, call := range calls {
+		var response struct {
+			PopulationContext populationContext `json:"population_context"`
+		}
+		decodeToolResult(t, mustCall(t, call.result, call.err), &response)
+		got := response.PopulationContext
+		if got.ScanEvidenceStatus != "queryable" {
+			t.Fatalf("%s: population context = %#v", names[index%len(names)], got)
+		}
+		// The publications advance the data version and change nothing else.
+		got.DataVersion = 0
+		if want == nil {
+			want = &got
+		} else if !reflect.DeepEqual(got, *want) {
+			t.Fatalf("%s: population context = %#v, want %#v", names[index%len(names)], got, *want)
+		}
 	}
 }
 
