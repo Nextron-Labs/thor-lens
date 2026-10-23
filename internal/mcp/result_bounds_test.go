@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -175,4 +176,44 @@ func scanCount(info caseInfoForBoundsTest) int {
 		return 0
 	}
 	return len(info.Ingestion.Scans)
+}
+
+func requireCompactJSON(t *testing.T, call, text string) {
+	t.Helper()
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(text)); err != nil {
+		t.Fatalf("%s returned invalid JSON %q: %v", call, text, err)
+	}
+	if compact.String() != text {
+		t.Errorf("%s returned indented JSON (%d bytes, %d compact): %.120q", call, len(text), compact.Len(), text)
+	}
+}
+
+func TestToolResultsAreCompactJSON(t *testing.T) {
+	handler := newContractHandler(t)
+	fileID := eventIDForObject(t, handler, `file:C:\Temp\evil.exe`)
+	for _, call := range []struct {
+		tool      string
+		arguments map[string]any
+		wantError bool
+	}{
+		{tool: "get_case_info"},
+		{tool: "get_object_type_counts"},
+		{tool: "search_events", arguments: map[string]any{"limit": 10}},
+		{tool: "get_event", arguments: map[string]any{"event_id": fileID}},
+		{tool: "get_event", arguments: map[string]any{"event_id": "0000000000000000"}, wantError: true},
+	} {
+		result := dispatchTool(t, handler, call.tool, call.arguments)
+		if result.IsError != call.wantError || result.RPCError != "" {
+			t.Fatalf("%s(%v) = %#v, want error %v", call.tool, call.arguments, result, call.wantError)
+		}
+		requireCompactJSON(t, call.tool, result.Text)
+	}
+
+	population := newPopulationContractHandler(t)
+	result := dispatchTool(t, population, "list_scans", nil)
+	if result.IsError || result.RPCError != "" {
+		t.Fatalf("list_scans = %#v", result)
+	}
+	requireCompactJSON(t, "list_scans", result.Text)
 }
