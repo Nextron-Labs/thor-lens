@@ -233,6 +233,12 @@ character (U+FFFD) in every text column, including `raw_record`, so a stray byte
 cannot make a case unreadable. `source_file` and `source_line` still identify the
 original record.
 
+A line longer than 64 MiB is not loaded into memory. The importer reads past it
+and stores it as one unparsed record that keeps the SHA-256 of the whole line and
+its first and last 1 KiB, with an `oversize_line` import diagnostic that gives the
+line's length. Format detection skips such a line. The other lines keep their
+line numbers and event IDs.
+
 Each input must be a regular file or a symbolic link to one. Named pipes,
 `/dev/stdin`, process substitution such as `<(...)`, and devices are rejected,
 because the importer opens every input twice: once to detect its format and once

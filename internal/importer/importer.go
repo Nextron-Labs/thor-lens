@@ -1,7 +1,6 @@
 package importer
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -389,7 +388,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 					Preserved:  true,
 					Fallback:   parsed.fallback,
 					EventID:    eventID,
-					RawSHA256:  sha256Hex(parsed.work.line),
+					RawSHA256:  parsed.work.rawSHA256(),
 					RawLine:    parsed.work.line,
 				}
 				if err := run.parseReporter.Record(record); err != nil {
@@ -454,7 +453,9 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 			if !lineWritten {
 				continue
 			}
-			run.scanEvidence.Record(file.format, file.index, parsed.work.lineNum, parsed.work.line)
+			if parsed.work.oversize == nil {
+				run.scanEvidence.Record(file.format, file.index, parsed.work.lineNum, parsed.work.line)
+			}
 			counts.SourceRecords++
 			if len(parsed.events) > 0 {
 				run.sourceObjectTypeCounts[parsed.events[0].ObjectType]++
@@ -511,19 +512,17 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 
 	// Read file line by line without Scanner's token-size ceiling. THOR JSONL
 	// records can contain large raw objects, and overlong lines must be counted
-	// and reported rather than failing invisibly.
-	lineReader := bufio.NewReaderSize(reader, 1024*1024)
+	// and reported rather than failing invisibly. A line over the line limit is
+	// not loaded: it reaches the workers as its preview and hash and becomes an
+	// unparsed row.
+	lineReader := newImportLineReader(reader, maxImportLineBytes)
 	var lineNum int64
 	var readErr error
 	var auditIdentity auditSourceIdentity
 	for {
-		line, err := lineReader.ReadString('\n')
-		if len(line) > 0 {
+		line, oversize, read, err := lineReader.next()
+		if read {
 			lineNum++
-			line = strings.TrimRight(line, "\r\n")
-			if lineNum == 1 {
-				line = strings.TrimPrefix(line, utf8ByteOrderMark)
-			}
 			inputLines++
 			if lineNum%50000 == 0 {
 				log.Info().Int64("lines", lineNum).Str("file", filepath.Base(file.path)).Msg("Progress")
@@ -531,14 +530,14 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 
 			// A blank line is not a record. It still counts in the line
 			// numbering, so every record keeps the source line it has in the file.
-			if strings.TrimSpace(line) == "" {
+			if oversize == nil && strings.TrimSpace(line) == "" {
 				blankLines++
 			} else {
-				if file.format == FormatAuditTrail {
+				if file.format == FormatAuditTrail && oversize == nil {
 					auditIdentity.Observe(line)
 				}
 				lineChan <- lineWork{
-					lineNum: lineNum, line: line, sourceFile: file.path,
+					lineNum: lineNum, line: line, oversize: oversize, sourceFile: file.path,
 					sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
 					auditIdentity: auditIdentity,
 				}
@@ -641,9 +640,19 @@ func sha256Hex(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// rawSHA256 is the hex SHA-256 of the whole input line, which the preview of
+// an oversize line does not hold.
+func (work lineWork) rawSHA256() string {
+	if work.oversize != nil {
+		return work.oversize.sha256
+	}
+	return sha256Hex(work.line)
+}
+
 type lineWork struct {
 	lineNum          int64
-	line             string
+	line             string // the input line, or the preview of an oversize line
+	oversize         *oversizeLine
 	sourceFile       string
 	sourceIdentity   string
 	sourceProvenance string
@@ -656,6 +665,7 @@ const (
 	diagnosticNoEvents          = "no_events"
 	diagnosticInvalidTimestamp  = "invalid_timestamp"
 	diagnosticMissingField      = "missing_field"
+	diagnosticOversizeLine      = "oversize_line"
 )
 
 var errUnsupportedRecordSchema = errors.New("unsupported record schema")
@@ -673,6 +683,16 @@ type parsedLine struct {
 }
 
 func parseInputLine(caseName string, format LogFormat, work lineWork, registry *types.Registry) parsedLine {
+	if work.oversize != nil {
+		diagnostic := work.oversize.diagnostic()
+		return parsedLine{
+			work:       work,
+			events:     []timeline.Event{fallbackEvent(caseName, work, diagnostic)},
+			diagnostic: diagnostic,
+			fallback:   true,
+		}
+	}
+
 	var (
 		events     []timeline.Event
 		diagnostic *lineDiagnostic
@@ -728,7 +748,7 @@ func classifyDiagnostic(err error) string {
 }
 
 func fallbackEvent(caseName string, work lineWork, diagnostic *lineDiagnostic) timeline.Event {
-	rawHash := sha256Hex(work.line)
+	rawHash := work.rawSHA256()
 	sourceName := sourceIdentityForWork(work)
 	objectID := fmt.Sprintf("unparsed:%s:%d:%s", sourceName, work.lineNum, rawHash[:16])
 	reasons, _ := json.Marshal(map[string]interface{}{
@@ -762,7 +782,7 @@ func fallbackEvent(caseName string, work lineWork, diagnostic *lineDiagnostic) t
 }
 
 func assignSourceEventIDs(caseName string, work lineWork, events []timeline.Event) {
-	rawHash := sha256Hex(work.line)
+	rawHash := work.rawSHA256()
 	sourceName := sourceIdentityForWork(work)
 	duplicateCounts := make(map[string]int, len(events))
 	for i := range events {
