@@ -198,15 +198,16 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		progress.report(result.fileProgress(ProgressPhaseProcessing, fileCount, fileIndex, logPath), true)
 	}
 
-	if len(result.FileResults) == 0 || result.InputLines == 0 {
+	if len(result.FileResults) == 0 || result.InputLines == result.BlankLines {
 		return nil, fmt.Errorf("no input records found")
 	}
-	if result.InputLines != result.NormalizedLines+result.FallbackLines {
+	if result.InputLines != result.NormalizedLines+result.FallbackLines+result.BlankLines {
 		return nil, fmt.Errorf(
-			"input accounting mismatch: input=%d normalized=%d fallback=%d",
+			"input accounting mismatch: input=%d normalized=%d fallback=%d blank=%d",
 			result.InputLines,
 			result.NormalizedLines,
 			result.FallbackLines,
+			result.BlankLines,
 		)
 	}
 
@@ -337,11 +338,11 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	}
 	defer closeReader()
 
-	// Statistics. The reading loop counts inputLines; counts belongs to the
-	// collector goroutine and is read elsewhere only after it has finished.
-	// Progress snapshots start from baseCounters, the counters of the files
-	// imported before this one.
-	var inputLines int64
+	// Statistics. The reading loop counts inputLines and blankLines; counts
+	// belongs to the collector goroutine and is read elsewhere only after it
+	// has finished. Progress snapshots start from baseCounters, the counters
+	// of the files imported before this one.
+	var inputLines, blankLines int64
 	var counts Counters
 	baseCounters := run.totals.Counters
 
@@ -520,19 +521,27 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		if len(line) > 0 {
 			lineNum++
 			line = strings.TrimRight(line, "\r\n")
-			inputLines++
-			if file.format == FormatAuditTrail {
-				auditIdentity.Observe(line)
+			if lineNum == 1 {
+				line = strings.TrimPrefix(line, utf8ByteOrderMark)
 			}
-
+			inputLines++
 			if lineNum%50000 == 0 {
 				log.Info().Int64("lines", lineNum).Str("file", filepath.Base(file.path)).Msg("Progress")
 			}
 
-			lineChan <- lineWork{
-				lineNum: lineNum, line: line, sourceFile: file.path,
-				sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
-				auditIdentity: auditIdentity,
+			// A blank line is not a record. It still counts in the line
+			// numbering, so every record keeps the source line it has in the file.
+			if strings.TrimSpace(line) == "" {
+				blankLines++
+			} else {
+				if file.format == FormatAuditTrail {
+					auditIdentity.Observe(line)
+				}
+				lineChan <- lineWork{
+					lineNum: lineNum, line: line, sourceFile: file.path,
+					sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
+					auditIdentity: auditIdentity,
+				}
 			}
 		}
 		if err == io.EOF {
@@ -557,6 +566,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	}
 
 	counts.InputLines = inputLines
+	counts.BlankLines = blankLines
 	counts.InputBytes = stat.Size()
 	fr := &FileResult{
 		Path:     file.path,
@@ -571,6 +581,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		Str("file", filepath.Base(file.path)).
 		Str("format", file.format.String()).
 		Int64("lines", inputLines).
+		Int64("blank_lines", blankLines).
 		Int64("normalized", counts.NormalizedLines).
 		Int64("fallback", counts.FallbackLines).
 		Int64("events", counts.TimelineRows).

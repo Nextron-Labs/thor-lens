@@ -17,6 +17,7 @@ type CaseMeta struct {
 	InputBytes                    int64            `json:"input_bytes"`
 	NormalizedLines               int64            `json:"normalized_lines,omitempty"`
 	FallbackLines                 int64            `json:"fallback_lines,omitempty"`
+	BlankLines                    int64            `json:"blank_lines,omitempty"`
 	ParseErrors                   int64            `json:"parse_errors"`
 	TimestampErrors               int64            `json:"timestamp_errors,omitempty"`
 	ImportDiagnostics             int64            `json:"import_diagnostics,omitempty"`

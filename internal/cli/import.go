@@ -185,6 +185,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 
 	log.Info().
 		Int64("input_lines", result.InputLines).
+		Int64("blank_lines", result.BlankLines).
 		Int64("normalized_lines", result.NormalizedLines).
 		Int64("fallback_lines", result.FallbackLines).
 		Int64("timeline_rows", result.TimelineRows).
@@ -230,7 +231,7 @@ func printImportSummary(
 	counts := calculateImportOutcomeCounts(result)
 	sourceRecords := result.SourceRecords
 	if sourceRecords == 0 && result.InputLines > 0 {
-		sourceRecords = result.InputLines
+		sourceRecords = result.InputLines - result.BlankLines
 	}
 	timelineTimedRows := result.TimelineTimedRows
 	fullyUntimedRows := result.FullyUntimedRows
@@ -263,15 +264,21 @@ func printImportSummary(
 		if fr.FallbackLines > 0 {
 			suffixes = append(suffixes, fmt.Sprintf("%d unparsed", fr.FallbackLines))
 		}
+		if fr.BlankLines > 0 {
+			suffixes = append(suffixes, fmt.Sprintf("%d blank lines skipped", fr.BlankLines))
+		}
 		suffix := ""
 		if len(suffixes) > 0 {
 			suffix = " (" + strings.Join(suffixes, ", ") + ")"
 		}
 		fmt.Fprintf(w, "    %-40s  %s  %d source records -> %d stored rows%s\n",
-			filepath.Base(fr.Path), fr.Format.String(), fr.InputLines, fr.TimelineRows, suffix)
+			filepath.Base(fr.Path), fr.Format.String(), fr.InputLines-fr.BlankLines, fr.TimelineRows, suffix)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "  Source records read:             %d\n", sourceRecords)
+	if result.BlankLines > 0 {
+		fmt.Fprintf(w, "  Blank lines skipped:             %d\n", result.BlankLines)
+	}
 	fmt.Fprintf(w, "  Records imported normally:       %d\n", counts.ImportedNormally)
 	fmt.Fprintf(w, "  Records imported with warnings:  %d\n", counts.ImportedWithWarnings)
 	fmt.Fprintf(w, "  Records that could not be parsed: %d\n", counts.Unparsed)

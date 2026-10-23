@@ -176,6 +176,48 @@ func TestPrintImportSummaryUsesSuccessHeadingForCleanImport(t *testing.T) {
 	}
 }
 
+// A Notepad-style file: a UTF-8 byte order mark before the first record and
+// blank lines between and after the records.
+func TestRunImportSkipsByteOrderMarkAndBlankLinesWithoutWarnings(t *testing.T) {
+	resetImportFlags := captureImportFlags()
+	defer resetImportFlags()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "notepad.jsonl")
+	content := "\xef\xbb\xbf" + replaceTestAuditLine + "\r\n\r\n   \r\n" + replaceTestAuditLine + "\r\n\t\r\n"
+	if err := os.WriteFile(logPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	importLogPaths = []string{logPath}
+	importLogDir = ""
+	importCase = "notepad"
+	importCasesDir = filepath.Join(dir, "cases")
+	importWorkers = 1
+	importLogTimezone = "UTC"
+	importReplace = false
+	importDiscardPrevious = false
+
+	stdout, stderr, err := runImportCommand(t)
+	if err != nil {
+		t.Fatalf("runImport() error = %v", err)
+	}
+	if strings.Contains(stderr, "WARNINGS") {
+		t.Fatalf("import reported warnings:\n%s", stderr)
+	}
+	for _, want := range []string{
+		"IMPORT COMPLETED SUCCESSFULLY",
+		"audit_trail  2 source records -> 2 stored rows",
+		"Source records read:             2",
+		"Blank lines skipped:             3",
+		"Records that could not be parsed: 0",
+		"Records lost:                     0",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("summary does not contain %q:\n%s", want, stdout)
+		}
+	}
+}
+
 func captureImportFlags() func() {
 	oldPaths := importLogPaths
 	oldDir := importLogDir

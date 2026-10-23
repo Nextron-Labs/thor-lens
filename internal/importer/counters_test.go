@@ -51,6 +51,7 @@ var countersNotInProgress = map[string]bool{
 	"ExtractedLogTimes": true,
 	"ParseErrors":       true,
 	"TimestampErrors":   true,
+	"BlankLines":        true,
 }
 
 func TestCountersProgressReportsEveryCounterProgressCarries(t *testing.T) {

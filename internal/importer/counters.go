@@ -32,6 +32,11 @@ type Counters struct {
 	ParseErrors                   int64
 	TimestampErrors               int64
 	Diagnostics                   int64
+	// BlankLines counts the empty and whitespace-only input lines, which are
+	// not records: InputLines = NormalizedLines + FallbackLines + BlankLines.
+	// The key is omitted when zero. Live sources never hold a blank line, so
+	// live batch metadata, whose encoding is hashed, does not change.
+	BlankLines int64 `json:",omitempty"`
 }
 
 // Add accumulates other into c.
@@ -53,6 +58,7 @@ func (c *Counters) Add(other Counters) {
 	c.ParseErrors += other.ParseErrors
 	c.TimestampErrors += other.TimestampErrors
 	c.Diagnostics += other.Diagnostics
+	c.BlankLines += other.BlankLines
 }
 
 // progress returns the case-wide snapshot of c for phase. InputBytes is
@@ -103,6 +109,7 @@ func (c Counters) fillMeta(meta *timeline.CaseMeta) {
 	meta.TimedAssessmentRecords = c.TimedAssessmentRecords
 	meta.DetectionBearingSourceRecords = c.DetectionBearingSourceRecords
 	meta.ExtractedLogTimes = c.ExtractedLogTimes
+	meta.BlankLines = c.BlankLines
 }
 
 // MarshalJSON keeps the key order Result had before its counters moved into
@@ -122,16 +129,17 @@ func (r Result) MarshalJSON() ([]byte, error) {
 		ParseErrors:            r.ParseErrors,
 		TimestampErrors:        r.TimestampErrors,
 		Diagnostics:            r.Diagnostics,
+		BlankLines:             r.BlankLines,
 		ParseErrorReport:       r.ParseErrorReport,
 		SkippedFiles:           r.SkippedFiles,
 		FileResults:            r.FileResults,
 	})
 }
 
-// resultJSON is the encoding of Result. Declaring the last four counters
+// resultJSON is the encoding of Result. Declaring the last five counters
 // again shadows the embedded ones, so encoding/json writes them where the
 // outer fields are declared (after the maps) instead of with the rest of
-// Counters.
+// Counters. BlankLines thus follows Diagnostics here as it does in FileResult.
 type resultJSON struct {
 	Counters
 	SourceObjectTypeCounts map[string]int64
@@ -141,6 +149,7 @@ type resultJSON struct {
 	ParseErrors            int64
 	TimestampErrors        int64
 	Diagnostics            int64
+	BlankLines             int64 `json:",omitempty"`
 	ParseErrorReport       string
 	SkippedFiles           []string
 	FileResults            []FileResult
