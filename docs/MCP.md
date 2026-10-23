@@ -587,11 +587,42 @@ right mutation path for score-shadow findings.
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_exclusion_filters` | none | Saved patterns and IDs. |
-| `add_exclusion_filter` | `pattern`, `{filter_type}` | Adds an `entity` filter (default) or `path` filter. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
+| `add_exclusion_filter` | `pattern`, `{filter_type}` | Saves a filter and reports how many timeline rows it hides. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
 | `remove_exclusion_filter` | `id` | Removes a saved filter. |
 
-Exclusion filters hide matching evidence from ordinary searches. Treat them as
-case state, not as a harmless display-only preference.
+A pattern hides every event whose entity, title, or raw object JSON contains
+it as a case-insensitive substring. There are no wildcards: `*.tmp` hides only
+events that contain the literal text `*.tmp`, such as a shim database entry
+that names it, and no `.tmp` file, while `.tmp` hides every row that mentions
+`.tmp` in one of those fields. A short fragment reaches far: `System32` hides
+every event that mentions `System32`, such as every file under
+`C:\Windows\System32`, including a score-90 finding like
+`C:\Windows\System32\backdoor.dll`. Use the most specific text that covers
+only the noise.
+
+`filter_type` (`entity`, the default, or `path`) is stored with the filter and
+returned by `list_exclusion_filters`, but no query reads it: both types match
+the same way.
+
+The `add_exclusion_filter` reply previews the effect:
+
+| Field | Meaning |
+|---|---|
+| `hidden_events` | Timeline rows the pattern hides in the whole case, whether or not another saved filter already hides them. |
+| `total_events` | All timeline rows of the case, timed and untimed. |
+| `hidden_max_score` | Highest score among the hidden rows; `null` when the pattern hides none. |
+| `count_basis` | `timeline_rows`. |
+
+The count runs before the filter is saved; if it fails, nothing is saved. If
+the filter hides more than intended, remove it with the returned `id`.
+
+Saved filters apply to `search_events`; to `get_event_statistics`,
+`find_hosts`, and `get_host` unless `respect_exclusions` is false; and to the
+web UI event list, facet counts, and histograms. Other read tools, such as
+`get_high_score_events`, `get_events_around_time`, `find_related_events`, and
+the count and bucket aggregations, do not apply them, so their results can
+include events the analyst hid. Treat exclusion filters as case state, not as
+a harmless display-only preference.
 
 ### Atomic agent annotation bundle
 
