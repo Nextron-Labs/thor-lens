@@ -295,3 +295,189 @@ func TestRevertPassesOverBookmarkAlreadyRemoved(t *testing.T) {
 		t.Fatalf("run-1 provenance after the revert = %#v, err = %v; want the record ended", records, err)
 	}
 }
+
+// A tag or comment row deleted without ending its provenance, as older
+// versions and direct database edits did, is passed over like a removed
+// bookmark: nothing is counted and the run's record ends. A comment record
+// without a row ID names no comment, so no comment is removed for it.
+func TestRevertPassesOverTagAndCommentAlreadyRemoved(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	run := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario"}
+	mustAnnotate(t, "AddTagWithProvenance", store.AddTagWithProvenance("event-1", "suspicious", run))
+	mustAnnotate(t, "AddCommentWithProvenance", store.AddCommentWithProvenance("event-1", "agent note", run))
+	mustAnnotate(t, "AddCommentWithCategory(agent)", store.AddCommentWithCategory("event-1", "unattributed note", AnnotationCategoryAgent))
+	for _, statement := range []string{
+		"DELETE FROM tags WHERE event_id = 'event-1'",
+		"DELETE FROM comments WHERE comment = 'agent note'",
+		`INSERT INTO annotation_provenance (annotation_type, event_id, value, category, run_id, scenario_id, mutation_recorded, mutation_created)
+		 VALUES ('comment', 'event-1', 'unattributed note', 'agent', 'run-1', 'scenario', 1, 1)`,
+	} {
+		if _, err := store.db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	result, err := store.RevertAgentAnnotations("run-1")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations() error = %v", err)
+	}
+	if want := (AgentAnnotationRevertResult{RunID: "run-1"}); result != want {
+		t.Fatalf("revert = %+v, want %+v", result, want)
+	}
+	comments, err := store.GetComments("event-1")
+	if err != nil || len(comments) != 1 || comments[0].Comment != "unattributed note" {
+		t.Fatalf("comments after the revert = %#v, err = %v; want the comment without a recorded row kept", comments, err)
+	}
+	requireRunProvenanceEnded(t, store, "run-1", 3)
+}
+
+// A run that added the same tag twice or relabelled its own bookmark has
+// several records for one annotation. The revert counts the annotation once,
+// decides by all of its records and ends every one of them.
+func TestRevertCountsAnAnnotationWithSeveralRecordsOnce(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	run := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario"}
+	mustAnnotate(t, "AddTagWithProvenance", store.AddTagWithProvenance("event-1", "suspicious", run))
+	mustAnnotate(t, "AddTagWithProvenance(again)", store.AddTagWithProvenance("event-1", "suspicious", run))
+	mustAnnotate(t, "SetBookmarkWithProvenance", store.SetBookmarkWithProvenance("event-1", "first", run))
+	mustAnnotate(t, "SetBookmarkWithProvenance(relabel)", store.SetBookmarkWithProvenance("event-1", "second", run))
+
+	result, err := store.RevertAgentAnnotations("run-1")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations() error = %v", err)
+	}
+	if want := (AgentAnnotationRevertResult{RunID: "run-1", TagsRemoved: 1, BookmarksRemoved: 1}); result != want {
+		t.Fatalf("revert = %+v, want %+v", result, want)
+	}
+	if got := describeEventAnnotations(t, store, "event-1"); got != "" {
+		t.Fatalf("event-1 after the revert = %q, want no annotations", got)
+	}
+	requireRunProvenanceEnded(t, store, "run-1", 4)
+}
+
+// Undoing a run whose label another run replaced and which then relabelled
+// the bookmark again falls back to the other run's label. Undoing the other
+// run afterwards removes the bookmark: the run that created it is undone.
+func TestRevertFallsBackToTheLabelOfAnotherRunInBetween(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	runA := AnnotationProvenance{RunID: "run-A", ScenarioID: "scenario"}
+	runB := AnnotationProvenance{RunID: "run-B", ScenarioID: "scenario"}
+	mustAnnotate(t, "SetBookmarkWithProvenance(A)", store.SetBookmarkWithProvenance("event-1", "X from A", runA))
+	mustAnnotate(t, "SetBookmarkWithProvenance(B)", store.SetBookmarkWithProvenance("event-1", "Y from B", runB))
+	mustAnnotate(t, "SetBookmarkWithProvenance(A again)", store.SetBookmarkWithProvenance("event-1", "Z from A", runA))
+
+	result, err := store.RevertAgentAnnotations("run-A")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations(run-A) error = %v", err)
+	}
+	if want := (AgentAnnotationRevertResult{RunID: "run-A", BookmarksRestored: 1}); result != want {
+		t.Fatalf("revert run-A = %+v, want %+v", result, want)
+	}
+	bookmarks, err := store.GetBookmarks("event-1")
+	if err != nil || len(bookmarks) != 1 || bookmarks[0].Label != "Y from B" || bookmarks[0].Provenance == nil || bookmarks[0].Provenance.RunID != "run-B" {
+		t.Fatalf("bookmarks after undoing run A = %#v, err = %v; want run B's label", bookmarks, err)
+	}
+
+	result, err = store.RevertAgentAnnotations("run-B")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations(run-B) error = %v", err)
+	}
+	if want := (AgentAnnotationRevertResult{RunID: "run-B", BookmarksRemoved: 1}); result != want {
+		t.Fatalf("revert run-B = %+v, want %+v", result, want)
+	}
+	if got := describeEventAnnotations(t, store, "event-1"); got != "" {
+		t.Fatalf("event-1 after undoing both runs = %q, want no annotations", got)
+	}
+}
+
+// Undoing a run changes only that run's annotations and records: the same tag
+// on another event, another run's annotations, the analyst's annotations and
+// agent annotations without provenance stay as they were.
+func TestRevertLeavesOtherEventsAndRunsAlone(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	run1 := AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario"}
+	run2 := AnnotationProvenance{RunID: "run-2", ScenarioID: "scenario"}
+	mustAnnotate(t, "AddTag(human)", store.AddTag("event-1", "T", AnnotationCategoryHuman))
+	mustAnnotate(t, "AddTagWithProvenance(1)", store.AddTagWithProvenance("event-1", "T", run1))
+	mustAnnotate(t, "AddCommentWithProvenance(1)", store.AddCommentWithProvenance("event-1", "run-1 note", run1))
+	mustAnnotate(t, "SetBookmarkWithProvenance(1)", store.SetBookmarkWithProvenance("event-1", "run-1 label", run1))
+	mustAnnotate(t, "AddTagWithProvenance(2)", store.AddTagWithProvenance("event-2", "T", run2))
+	mustAnnotate(t, "AddCommentWithProvenance(2)", store.AddCommentWithProvenance("event-2", "run-2 note", run2))
+	mustAnnotate(t, "SetBookmarkWithProvenance(2)", store.SetBookmarkWithProvenance("event-2", "run-2 label", run2))
+	mustAnnotate(t, "AddTag(agent)", store.AddTag("event-3", "T", AnnotationCategoryAgent))
+	mustAnnotate(t, "AddComment(human)", store.AddComment("event-3", "analyst note"))
+	mustAnnotate(t, "SetBookmarkWithCategory(agent)", store.SetBookmarkWithCategory("event-3", "unattributed", AnnotationCategoryAgent))
+	before := dumpAnnotationDatabase(t, store)
+
+	result, err := store.RevertAgentAnnotations("run-1")
+	if err != nil {
+		t.Fatalf("RevertAgentAnnotations(run-1) error = %v", err)
+	}
+	if want := (AgentAnnotationRevertResult{RunID: "run-1", TagsRemoved: 1, CommentsRemoved: 1, BookmarksRemoved: 1}); result != want {
+		t.Fatalf("revert run-1 = %+v, want %+v", result, want)
+	}
+	if got := describeEventAnnotations(t, store, "event-1"); got != "tags=[T] bookmarks=[]" {
+		t.Fatalf("event-1 after undoing run-1 = %q, want only the analyst's tag", got)
+	}
+	// Every row that does not belong to event-1 or to run-1 is unchanged.
+	after := dumpAnnotationDatabase(t, store)
+	for _, table := range []string{"tags", "comments", "bookmarks", "annotation_provenance"} {
+		if got, want := rowsWithout(after[table], "event-1", "run-1"), rowsWithout(before[table], "event-1", "run-1"); got != want {
+			t.Fatalf("undoing run-1 changed other rows of %s:\n got  %s\n want %s", table, got, want)
+		}
+	}
+	current, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{RunID: "run-2", CurrentOnly: true})
+	if err != nil || len(current) != 3 {
+		t.Fatalf("current run-2 provenance = %#v, err = %v; want all three records", current, err)
+	}
+}
+
+// rowsWithout joins the dumped rows that mention none of the given values.
+func rowsWithout(rows []string, values ...string) string {
+	kept := make([]string, 0, len(rows))
+next:
+	for _, row := range rows {
+		for _, value := range values {
+			if strings.Contains(row, `"`+value+`"`) {
+				continue next
+			}
+		}
+		kept = append(kept, row)
+	}
+	return strings.Join(kept, "\n      ")
+}
+
+// requireRunProvenanceEnded checks that the run has the given number of
+// provenance records and that none of them is open.
+func requireRunProvenanceEnded(t *testing.T, store *AnnotationsStore, runID string, records int) {
+	t.Helper()
+	got, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{RunID: runID})
+	if err != nil || len(got) != records {
+		t.Fatalf("%s provenance = %#v, err = %v; want %d records", runID, got, err, records)
+	}
+	for _, record := range got {
+		if record.RevertedAt == nil {
+			t.Fatalf("%s %s record %q is still open after the revert", runID, record.AnnotationType, record.Value)
+		}
+	}
+}
