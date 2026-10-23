@@ -2,10 +2,15 @@ package mcp
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 type relatedEventsToolResponse struct {
@@ -180,6 +185,127 @@ func TestFindRelatedEventsScopesInferredBranchesToPivotScan(t *testing.T) {
 		if event.Hostname != "HOST-A" || event.ScanID != "scan-a" {
 			t.Fatalf("cross-scan inferred match leaked into response: %#v", event)
 		}
+	}
+}
+
+// Scan IDs are not unique across hosts: the pivot's scope is the composite
+// hostname and scan ID. Entity and temporal matches stay inside it even when
+// another host reports the same scan ID, the same entity, and rows at the
+// pivot's time. Explicit references (source target, reverse) still cross it;
+// a shared object ID or a shared reference target does not.
+func TestFindRelatedEventsKeepsInferredMatchesInsideTheCompositeScanIdentity(t *testing.T) {
+	center := time.Date(2026, 1, 13, 10, 0, 0, 0, time.UTC)
+	const sharedPath = `C:\Cases\shared.exe`
+	row := func(objectID, hostname, scanID, path string, offset time.Duration, references string) timeline.Event {
+		ts := center.Add(offset)
+		rawObject := fmt.Sprintf(`{"type":"file","path":%q}`, path)
+		return timeline.Event{
+			EventID:  timeline.GenerateEventID("composite-scope", objectID+"|"+hostname+"|"+scanID, "file", "MODIFIED", ts),
+			ObjectID: objectID, Ts: ts, TsPrecision: "second", TimeKind: "MODIFIED", TimeBasis: timeline.TimeBasisArtifact,
+			ObjectType: "file", Title: path, Entity: path, RawObject: rawObject, RawRecord: rawObject, RawReferences: references,
+			Hostname: hostname, ScanID: scanID, RecordKind: "assessment",
+		}
+	}
+	events := []timeline.Event{
+		row("pivot-object", "HOST-A", "shared-scan", sharedPath, 0, `[{"target_id":"a-target"},{"target_id":"b-target"}]`),
+		row("a-entity", "HOST-A", "shared-scan", sharedPath, 30*time.Second, ""),
+		row("a-temporal", "HOST-A", "shared-scan", `C:\Cases\local.bin`, time.Second, ""),
+		row("a-target", "HOST-A", "shared-scan", `C:\Cases\a-target.bin`, 2*time.Minute, ""),
+		// HOST-A in another scan.
+		row("a-other-scan", "HOST-A", "other-scan", sharedPath, time.Second, ""),
+		// HOST-B reuses the scan ID.
+		row("b-entity", "HOST-B", "shared-scan", sharedPath, 0, ""),
+		row("b-temporal", "HOST-B", "shared-scan", `C:\Cases\remote.bin`, -time.Second, ""),
+		row("pivot-object", "HOST-B", "shared-scan", sharedPath, 2*time.Second, ""),
+		row("b-cotarget", "HOST-B", "shared-scan", `C:\Cases\b-cotarget.bin`, time.Minute, `[{"target_id":"a-target"}]`),
+		row("b-target", "HOST-B", "shared-scan", `C:\Cases\b-target.bin`, 3*time.Minute, ""),
+		row("b-reverse", "HOST-B", "shared-scan", `C:\Cases\b-reverse.bin`, 4*time.Minute, `[{"target_id":"pivot-object"}]`),
+	}
+	caseDir := filepath.Join(t.TempDir(), "case")
+	writer, err := storage.NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if err := writer.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	meta := &timeline.CaseMeta{
+		CaseName: "composite-scope", SourceFile: "fixture", ImportTime: center, ToolVersion: "test",
+		TimelineRows: int64(len(events)), Hostnames: []string{"HOST-A", "HOST-B"},
+	}
+	if err := meta.Save(caseDir); err != nil {
+		t.Fatal(err)
+	}
+	query, err := storage.NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = query.Close() })
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+	handler, err := NewHandler(query, annotations, caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	relatedTo := func(pivot timeline.Event) relatedEventsToolResponse {
+		t.Helper()
+		var response relatedEventsToolResponse
+		result, callErr := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+			"event_id": pivot.EventID, "time_window_minutes": 5, "limit": 20,
+		}))
+		decodeToolResult(t, mustCall(t, result, callErr), &response)
+		return response
+	}
+
+	response := relatedTo(events[0])
+	if response.Scope.Mode != "source_scan" || response.Scope.Hostname != "HOST-A" || response.Scope.ScanID != "shared-scan" {
+		t.Fatalf("scope = %#v, want HOST-A / shared-scan", response.Scope)
+	}
+	if got := objectIDs(response.EntityMatches.Events); !equalStrings(got, []string{"a-entity"}) {
+		t.Errorf("entity matches = %v, want only a-entity from HOST-A / shared-scan", got)
+	}
+	if got := objectIDs(response.TemporalMatches.Events); !equalStrings(got, []string{"a-temporal"}) {
+		t.Errorf("temporal matches = %v, want only a-temporal from HOST-A / shared-scan", got)
+	}
+	for _, match := range append(response.EntityMatches.Events, response.TemporalMatches.Events...) {
+		if match.Hostname != "HOST-A" || match.ScanID != "shared-scan" {
+			t.Errorf("inferred match %s from %s / %s is outside the pivot's scan", match.ObjectID, match.Hostname, match.ScanID)
+		}
+	}
+	type referenceMatch struct {
+		objectID, hostname string
+		matchTypes         []string
+	}
+	gotReferences := make([]referenceMatch, 0, len(response.ReferenceMatches.Events))
+	for _, match := range response.ReferenceMatches.Events {
+		gotReferences = append(gotReferences, referenceMatch{match.ObjectID, match.Hostname, match.MatchTypes})
+	}
+	wantReferences := []referenceMatch{
+		{"a-target", "HOST-A", []string{referenceSourceTarget}},
+		{"b-target", "HOST-B", []string{referenceSourceTarget}},
+		{"b-reverse", "HOST-B", []string{referenceReverse}},
+	}
+	if !reflect.DeepEqual(gotReferences, wantReferences) {
+		t.Errorf("reference matches = %v, want %v: explicit references cross the scan, the HOST-B shared object ID and shared target do not", gotReferences, wantReferences)
+	}
+
+	// The HOST-B rows are visible from a HOST-B pivot, so the scope, not the
+	// fixture, keeps them out above.
+	response = relatedTo(events[5]) // b-entity
+	if got := objectIDs(response.EntityMatches.Events); !equalStrings(got, []string{"pivot-object"}) {
+		t.Errorf("HOST-B pivot entity matches = %v, want the HOST-B row of the shared entity", got)
+	}
+	if got := objectIDs(response.TemporalMatches.Events); !equalStrings(got, []string{"b-temporal", "b-cotarget", "b-target", "b-reverse"}) {
+		t.Errorf("HOST-B pivot temporal matches = %v, want the HOST-B rows by distance", got)
 	}
 }
 
