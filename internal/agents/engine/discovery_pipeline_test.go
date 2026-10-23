@@ -603,3 +603,135 @@ func TestScoreShadowSeedsAreHydratedBeforeTheHarvest(t *testing.T) {
 		t.Fatalf("MCP calls = %d, want 4", got)
 	}
 }
+
+func traceEntries(engine *Engine, kind string) []ThinkingEntry {
+	var entries []ThinkingEntry
+	for _, entry := range engine.thinkingLog.GetAll() {
+		if entry.Kind == kind {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func TestScoreShadowHarvestReportsSearchAndHydrationFailures(t *testing.T) {
+	good := harvestFile("good", "/mnt/wp2shell/anydesk-good.exe", 0)
+	broken := harvestFile("broken-detail", "/mnt/wp2shell/anydesk-broken.exe", 0)
+	missing := harvestFile("missing-detail", "/mnt/wp2shell/anydesk-missing.exe", 0)
+	client := &deterministicDiscoveryForensicClient{
+		searchResults:  map[string][]mcpclient.Event{"anydesk": {compactRow(good), compactRow(broken), compactRow(missing)}},
+		searchErrors:   map[string]error{"anydesk-broken": errors.New("receiver snapshot unavailable")},
+		events:         map[string]mcpclient.Event{"good": good},
+		getEventErrors: map[string]error{"broken-detail": errors.New("detail unavailable")},
+	}
+	engine := newScoreShadowTestEngine(client)
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk", "anydesk-broken")
+
+	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	if err == nil || !strings.Contains(err.Error(), "1 search failure(s), 2 hydration failure(s)") {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v, want the failed search and both failed details reported", err)
+	}
+	if got := selectedEventIDs(selected); got != "good" {
+		t.Fatalf("selected = %s, want the surviving candidate kept", got)
+	}
+	if calls != 5 {
+		t.Fatalf("calls = %d, want two searches and three details", calls)
+	}
+	entries := traceEntries(engine, "candidate_harvest")
+	if len(entries) != 1 || entries[0].Metadata["search_failures"] != 1 || entries[0].Metadata["hydration_failures"] != 2 {
+		t.Fatalf("candidate_harvest entries = %#v, want the family's failures in its metadata", entries)
+	}
+}
+
+func TestScoreShadowHarvestReportsEverySearchFailing(t *testing.T) {
+	client := &deterministicDiscoveryForensicClient{
+		searchErrors: map[string]error{"anydesk": errors.New("receiver snapshot unavailable")},
+	}
+	engine := newScoreShadowTestEngine(client)
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk")
+
+	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	if err == nil || !strings.Contains(err.Error(), "all score-shadow candidate harvest searches failed") || len(selected) != 0 || calls != 1 {
+		t.Fatalf("harvestScoreShadowCandidates() = %d candidates, %d calls, error %v; want the total search failure reported",
+			len(selected), calls, err)
+	}
+}
+
+func TestScoreShadowHarvestFailureLeavesTheRunPartial(t *testing.T) {
+	seed := harvestSeed()
+	child := harvestFile("child", "/mnt/wp2shell/anydesk.exe", 0)
+	inner := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"anydesk": {compactRow(child)}},
+		searchErrors:  map[string]error{"anydesk-broken": errors.New("receiver snapshot unavailable")},
+		events:        map[string]mcpclient.Event{"seed": seed, "child": child},
+	}
+	engine := newScoreShadowTestEngine(seedingClient{forensicClient: inner, seeds: []mcpclient.Event{compactRow(seed)}})
+	engine.llmClient = &lineageRecordingLLM{}
+	engine.limits.maxSteps = 100
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk", "anydesk-broken")
+	if !engine.addTodo(TodoItem{
+		ID: "seeds", Type: "query", Source: "mission", Description: "seed query",
+		Metadata: map[string]interface{}{"query": "get_high_score_events(min_score=60, limit=100)"},
+	}) {
+		t.Fatal("could not queue the seed query")
+	}
+
+	if err := engine.investigationLoop(context.Background()); err != nil {
+		t.Fatalf("investigationLoop() error = %v", err)
+	}
+	if !engine.HasIncompleteWork() || engine.state.GetStats().TodosFailed != 1 {
+		t.Fatalf("partial harvest status = incomplete %v, stats %#v; want the seed query failed after retries",
+			engine.HasIncompleteWork(), engine.state.GetStats())
+	}
+	if !engine.state.IsEventProcessed(seed.EventID) || !engine.state.IsEventProcessed(child.EventID) {
+		t.Fatal("the seed and the surviving candidate were not analyzed before the partial run completed")
+	}
+}
+
+func TestDeterministicDiscoveryReportsQueriesCutAtThePageCap(t *testing.T) {
+	many := make([]mcpclient.Event, 0, 20)
+	for index := range 20 {
+		many = append(many, withRawObject(registryHit(fmt.Sprintf("many%02d", index))))
+	}
+	exact := make([]mcpclient.Event, 0, 10)
+	for index := range 10 {
+		exact = append(exact, withRawObject(registryHit(fmt.Sprintf("exact%02d", index))))
+	}
+	client := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"many": many, "exact": exact}}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(5, 2, "many", "exact"))
+
+	if err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"}); err != nil {
+		t.Fatalf("executeDeterministicDiscovery() error = %v, want a page cap reported, not failed", err)
+	}
+	entries := traceEntries(engine, "deterministic_discovery")
+	if len(entries) != 1 || entries[0].Metadata["truncated_queries"] != 1 {
+		t.Fatalf("deterministic_discovery entries = %#v, want truncated_queries 1", entries)
+	}
+	caps := traceEntries(engine, "search_page_cap")
+	if len(caps) != 1 || !strings.Contains(caps[0].Details, `"many"`) || strings.Contains(caps[0].Details, `"exact"`) {
+		t.Fatalf("search_page_cap entries = %#v, want one naming only the query with more matches", caps)
+	}
+}
+
+func TestScoreShadowHarvestReportsQueriesCutAtThePageCap(t *testing.T) {
+	hits := make([]mcpclient.Event, 0, 20)
+	for index := range 20 {
+		hits = append(hits, harvestFile(fmt.Sprintf("child%02d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%02d.exe", index), 0))
+	}
+	engine := newScoreShadowTestEngine(offsetOnlyClient{&deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"anydesk": hits},
+	}})
+	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(5, 2, 3, "anydesk")
+
+	if _, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()}); err != nil {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v, want a page cap reported, not failed", err)
+	}
+	entries := traceEntries(engine, "candidate_harvest")
+	if len(entries) != 1 || entries[0].Metadata["truncated_queries"] != 1 {
+		t.Fatalf("candidate_harvest entries = %#v, want truncated_queries 1", entries)
+	}
+	caps := traceEntries(engine, "search_page_cap")
+	if len(caps) != 1 || !strings.Contains(caps[0].Details, `"anydesk"`) {
+		t.Fatalf("search_page_cap entries = %#v, want one naming the capped query", caps)
+	}
+}
