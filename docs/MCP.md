@@ -396,6 +396,28 @@ the eligible denominator, and exclusions. It must be used before drawing a
 prevalence or absence conclusion; `hostname_counts` and bucket counts alone are
 not host-prevalence denominators.
 
+### Rows outside the time buckets
+
+`get_time_buckets`, `get_buckets_by_type`, and `get_buckets_by_score` place
+only timed rows dated on or after `2000-01-01T00:00:00Z`. Each result counts
+what it leaves out in `excluded`:
+
+```json
+"excluded": {"untimed_rows": 12815, "before_min_date_rows": 237857, "min_date": "2000-01-01T00:00:00Z"}
+```
+
+- `untimed_rows`: rows without timeline time (`time_kind: UNTIMED` or
+  `ts_precision: none`). A `from` or `to` already limits the scope to timed
+  rows, so the count is 0 then.
+- `before_min_date_rows`: timed rows dated before `min_date`. Besides epoch
+  and other sentinel stamps, these include genuinely old or timestomped files;
+  `search_events` with a range before `min_date` lists them.
+- `min_date`: the lower bound of the buckets.
+
+The bucket rows plus both counts equal the rows `get_filtered_counts` counts
+for the same `from` and `to`; for `get_time_buckets` with `object_type`, they
+equal that type's entry.
+
 ### Multi-host population analysis
 
 | Tool | Parameters | Result |
@@ -496,10 +518,17 @@ disabled, and the warning explains that absence conclusions are unavailable.
 |---|---|---|
 | `find_related_events` | `event_id`, `{time_window_minutes, limit}` | Separate reference, entity, and temporal matches. Reference matches include their match types and whether the relationship is direct. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. |
-| `summarize_time_range` | `from, to` | Counts, score statistics, and notable events in a time range. |
+| `summarize_time_range` | `from, to` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
 | `get_file_activity` | `{query, from, to, min_score, limit}` | File-event search. |
 | `get_process_activity` | `{query, from, to, min_score, limit}` | Process and process-start search. |
 | `get_registry_activity` | `{query, from, to, min_score, limit}` | Registry-key and registry-value search. |
+
+`summarize_time_range` counts the timed rows in the range by object type and
+time kind. `high_score_count` is the number of those rows with a score of 50 or
+more; `high_score_events` lists the ten highest of them. `peak_activity` is the
+hour with the most rows, with its row `count` and its maximum and summed score;
+ties go to the higher maximum score, then to the earlier hour. Like the time
+buckets, `peak_activity` considers only rows dated from `2000-01-01` on.
 
 `find_related_events` can correlate references for untimed evidence. It
 searches at most 64 of the pivot's distinct reference target IDs, the first 64

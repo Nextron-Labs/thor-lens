@@ -202,7 +202,7 @@ func (h *Handler) handleGetTimeKindCounts(ctx context.Context, request mcp.CallT
 func (h *Handler) registerAggregationTools() {
 	// get_time_buckets - Time-bucketed event counts
 	h.addTool(mcp.NewTool("get_time_buckets",
-		mcp.WithDescription("Get timeline-row counts bucketed by time, with population_context warning about incomplete scans."),
+		mcp.WithDescription("Get timeline-row counts bucketed by time, with population_context warning about incomplete scans. excluded counts the untimed rows and rows dated before 2000-01-01 that no bucket holds."),
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
@@ -211,7 +211,7 @@ func (h *Handler) registerAggregationTools() {
 
 	// get_buckets_by_type - Time buckets with per-type breakdown
 	h.addTool(mcp.NewTool("get_buckets_by_type",
-		mcp.WithDescription("Get time-bucketed timeline-row counts grouped by object type, with population_context warning about incomplete scans."),
+		mcp.WithDescription("Get time-bucketed timeline-row counts grouped by object type, with population_context warning about incomplete scans. excluded counts the untimed rows and rows dated before 2000-01-01 that no bucket holds."),
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
@@ -219,7 +219,7 @@ func (h *Handler) registerAggregationTools() {
 
 	// get_buckets_by_score - Time buckets with score aggregations
 	h.addTool(mcp.NewTool("get_buckets_by_score",
-		mcp.WithDescription("Get time-bucketed score aggregations, with population_context warning about incomplete scans."),
+		mcp.WithDescription("Get time-bucketed score aggregations, with population_context warning about incomplete scans. excluded counts the untimed rows and rows dated before 2000-01-01 that no bucket holds."),
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
@@ -247,11 +247,14 @@ func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallTool
 	to := mcp.ParseString(request, "to", "")
 	objectType := mcp.ParseString(request, "object_type", "")
 
-	buckets, err := h.query.GetBucketsWithFilterContext(ctx, bucket, storage.EventsFilter{
-		From: from, To: to, ObjectType: objectType,
-	})
+	filter := storage.EventsFilter{From: from, To: to, ObjectType: objectType}
+	buckets, err := h.query.GetBucketsWithFilterContext(ctx, bucket, filter)
 	if err != nil {
 		return toolError("Failed to get time buckets", map[string]interface{}{"details": err.Error()}), nil
+	}
+	excluded, errResult := h.bucketExclusions(ctx, filter)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	return toolResult(map[string]interface{}{
@@ -259,6 +262,7 @@ func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallTool
 		"bucket_size":        bucket,
 		"total_buckets":      len(buckets),
 		"count_basis":        "timeline_rows",
+		"excluded":           excluded,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -273,12 +277,17 @@ func (h *Handler) handleGetBucketsByType(ctx context.Context, request mcp.CallTo
 	if err != nil {
 		return toolError("Failed to get buckets by type", map[string]interface{}{"details": err.Error()}), nil
 	}
+	excluded, errResult := h.bucketExclusions(ctx, storage.EventsFilter{From: from, To: to})
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	return toolResult(map[string]interface{}{
 		"buckets":            buckets,
 		"bucket_size":        bucket,
 		"total_buckets":      len(buckets),
 		"count_basis":        "timeline_rows",
+		"excluded":           excluded,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -293,14 +302,30 @@ func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallT
 	if err != nil {
 		return toolError("Failed to get buckets by score", map[string]interface{}{"details": err.Error()}), nil
 	}
+	excluded, errResult := h.bucketExclusions(ctx, storage.EventsFilter{From: from, To: to})
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	return toolResult(map[string]interface{}{
 		"buckets":            buckets,
 		"bucket_size":        bucket,
 		"total_buckets":      len(buckets),
 		"count_basis":        "timeline_rows",
+		"excluded":           excluded,
 		"population_context": h.populationContext(ctx),
 	}), nil
+}
+
+// bucketExclusions counts the rows a bucket tool leaves out for filter:
+// untimed rows and rows dated before the storage minimum date. With them the
+// bucket totals reconcile with get_filtered_counts for the same range.
+func (h *Handler) bucketExclusions(ctx context.Context, filter storage.EventsFilter) (*storage.BucketExclusions, *mcp.CallToolResult) {
+	excluded, err := h.query.CountBucketExclusionsContext(ctx, filter)
+	if err != nil {
+		return nil, toolError("Failed to count rows outside the time buckets", map[string]interface{}{"details": err.Error()})
+	}
+	return excluded, nil
 }
 
 // handleGetFilteredCounts handles the get_filtered_counts tool
