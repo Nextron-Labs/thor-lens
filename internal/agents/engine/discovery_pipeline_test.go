@@ -850,3 +850,24 @@ func TestScoreShadowHarvestHonorsPageSizeUpTo500(t *testing.T) {
 		t.Fatalf("search requests = %#v, want one page of the configured 500 rows", client.searchParams)
 	}
 }
+
+func TestHarvestAndDiscoveryHydrateTheSameRows(t *testing.T) {
+	rawRecordOnly := harvestFile("raw-record-only", "/mnt/wp2shell/anydesk-record.exe", 0)
+	rawRecordOnly.RawRecord, rawRecordOnly.RawObject = `{"path":"/mnt/wp2shell/anydesk-record.exe"}`, ""
+	compact := harvestFile("compact", "/mnt/wp2shell/anydesk-compact.exe", 0)
+	client := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{"anydesk": {rawRecordOnly, compactRow(compact)}},
+		events:        map[string]mcpclient.Event{"raw-record-only": rawRecordOnly, "compact": compact},
+	}
+
+	discovery, harvest := runBothPipelines(t, client, 10, 1, "anydesk")
+
+	if discovery.details["raw-record-only"] != 0 || harvest.details["raw-record-only"] != 0 {
+		t.Errorf("detail calls for a row that carries a raw field: discovery %d, harvest %d; want none",
+			discovery.details["raw-record-only"], harvest.details["raw-record-only"])
+	}
+	if discovery.details["compact"] != 1 || harvest.details["compact"] != 1 {
+		t.Errorf("detail calls for a compact row: discovery %d, harvest %d; want one each",
+			discovery.details["compact"], harvest.details["compact"])
+	}
+}
