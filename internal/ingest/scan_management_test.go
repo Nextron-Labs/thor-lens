@@ -99,8 +99,8 @@ func TestScanConnectionIdentityTracksMixedConnectionsAndReconnects(t *testing.T)
 		t.Fatalf("mixed connection snapshot = %#v", snapshot.Scans)
 	}
 	refA := scanRefByID(t, snapshot, "scan-a")
-	if _, err := receiver.RemoveScan(refA); !errors.Is(err, ErrScanConnected) {
-		t.Fatalf("RemoveScan connected error = %v", err)
+	if _, err := removeScan(receiver, refA); !errors.Is(err, ErrScanConnected) {
+		t.Fatalf("removeScan connected error = %v", err)
 	}
 
 	second := dialReceiver(t, receiver)
@@ -133,9 +133,9 @@ func TestRemoveScanFiltersCheckpointTombstonesReconnectAndDiscardsSource(t *test
 	if err != nil || preview.Records != 2 || preview.Connected || preview.Source.Path == "" {
 		t.Fatalf("preview = %#v, error=%v", preview, err)
 	}
-	removal, err := receiver.RemoveScan(refA)
+	removal, err := removeScan(receiver, refA)
 	if err != nil {
-		t.Fatalf("RemoveScan: %v", err)
+		t.Fatalf("removeScan: %v", err)
 	}
 	if removal.RemovedAt == nil {
 		t.Fatalf("removal = %#v", removal)
@@ -161,8 +161,8 @@ func TestRemoveScanFiltersCheckpointTombstonesReconnectAndDiscardsSource(t *test
 	if got := receiver.Snapshot(); got.Records != 1 || scanByID(got, "scan-a") != nil {
 		t.Fatalf("tombstoned frame recreated scan: %#v", got)
 	}
-	if err := receiver.RestoreScan(removal); !errors.Is(err, ErrScanRemovalConflict) {
-		t.Fatalf("RestoreScan after ignored frame error = %v", err)
+	if err := receiver.RestoreScans([]ScanRemoval{removal}); !errors.Is(err, ErrScanRemovalConflict) {
+		t.Fatalf("RestoreScans after ignored frame error = %v", err)
 	}
 	if err := receiver.Close(); err != nil {
 		t.Fatal(err)
@@ -207,12 +207,12 @@ func TestRestoreScanReinstatesExactCommittedSource(t *testing.T) {
 	receiver.processFrame([]byte(v3Record("THOR assessment", "Warning", "Files", "HOST", "scan", "finding", `{}`)))
 	before := receiver.Snapshot()
 	ref := scanRefByID(t, before, "scan")
-	removal, err := receiver.RemoveScan(ref)
+	removal, err := removeScan(receiver, ref)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := receiver.RestoreScan(removal); err != nil {
-		t.Fatalf("RestoreScan: %v", err)
+	if err := receiver.RestoreScans([]ScanRemoval{removal}); err != nil {
+		t.Fatalf("RestoreScans: %v", err)
 	}
 	after := receiver.Snapshot()
 	if after.Records != before.Records || after.Bytes != before.Bytes || len(after.Scans) != 1 || after.Scans[0].ScanRef != ref {
@@ -287,9 +287,9 @@ func TestRemoveScanAllowsDisconnectedCompleteScanAndUpdatesCheckpoint(t *testing
 	}
 
 	refA := scanRefByID(t, before, "complete-a")
-	removal, err := receiver.RemoveScan(refA)
+	removal, err := removeScan(receiver, refA)
 	if err != nil {
-		t.Fatalf("RemoveScan completed scan: %v", err)
+		t.Fatalf("removeScan completed scan: %v", err)
 	}
 	if !removal.FinishObserved || removal.RemovedAt == nil {
 		t.Fatalf("completed scan removal = %#v", removal)
@@ -324,7 +324,7 @@ func TestRemoveScanAllowsDisconnectedCompleteScanAndUpdatesCheckpoint(t *testing
 	if _, err := os.Stat(removal.Source.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("discarded completed source stat error = %v", err)
 	}
-	if _, err := receiver.RemoveScan("scan-does-not-exist"); !errors.Is(err, ErrScanNotFound) {
+	if _, err := removeScan(receiver, "scan-does-not-exist"); !errors.Is(err, ErrScanNotFound) {
 		t.Fatalf("missing removal error = %v", err)
 	}
 	refB := scanRefByID(t, receiver.Snapshot(), "complete-b")
@@ -352,20 +352,34 @@ func TestRemoveScanRejectsConnectedCompleteScan(t *testing.T) {
 		return snapshot.Records == 5 && snapshot.ReportedCompleteScans == 1 && snapshot.ActiveConnections == 1
 	})
 	ref := scanRefByID(t, snapshot, "complete")
-	if _, err := receiver.RemoveScan(ref); !errors.Is(err, ErrScanConnected) {
+	if _, err := removeScan(receiver, ref); !errors.Is(err, ErrScanConnected) {
 		t.Fatalf("connected completed removal error = %v", err)
 	}
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)
 	}
 	waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == 0 })
-	removal, err := receiver.RemoveScan(ref)
+	removal, err := removeScan(receiver, ref)
 	if err != nil {
-		t.Fatalf("RemoveScan after completed sender disconnected: %v", err)
+		t.Fatalf("removeScan after completed sender disconnected: %v", err)
 	}
 	if err := receiver.DiscardRemovedScanSource(removal.ScanRef); err != nil {
 		t.Fatalf("DiscardRemovedScanSource: %v", err)
 	}
+}
+
+// removeScan removes one scan as the server does: it previews the removal
+// and removes exactly the previewed version.
+func removeScan(receiver *Receiver, scanRef string) (ScanRemoval, error) {
+	preview, err := receiver.PreviewScanRemoval(scanRef)
+	if err != nil {
+		return ScanRemoval{}, err
+	}
+	removed, err := receiver.RemoveScansIfUnchanged([]ScanRemoval{preview})
+	if err != nil {
+		return ScanRemoval{}, err
+	}
+	return removed[0], nil
 }
 
 func scanByID(snapshot Snapshot, scanID string) *ScanSummary {

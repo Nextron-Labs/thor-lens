@@ -21,11 +21,6 @@ type pausingScanRemovalReceiver struct {
 	beforeRemove func()
 }
 
-func (r *pausingScanRemovalReceiver) RemoveScan(ref string) (ingest.ScanRemoval, error) {
-	r.beforeRemove()
-	return r.Receiver.RemoveScan(ref)
-}
-
 func (r *pausingScanRemovalReceiver) RemoveScansIfUnchanged(expected []ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
 	r.beforeRemove()
 	return r.Receiver.RemoveScansIfUnchanged(expected)

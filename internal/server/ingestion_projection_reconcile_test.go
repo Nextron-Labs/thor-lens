@@ -263,9 +263,7 @@ var errSimulatedCrash = errors.New("simulated process crash")
 // interruptedScanRemovalReceiver interposes on a scan removal after a removal
 // preview (afterPreview, once), after the receiver tombstone is durable
 // (afterRemove) and before a rollback (beforeRestore). A committedCheckpoint
-// set by then replaces the next committed checkpoint read. The single and the
-// batch receiver calls are interposed alike, so a test can drive either
-// removal path.
+// set by then replaces the next committed checkpoint read.
 type interruptedScanRemovalReceiver struct {
 	*ingest.Receiver
 	afterPreview        func()
@@ -283,27 +281,12 @@ func (r *interruptedScanRemovalReceiver) PreviewScanRemoval(scanRef string) (ing
 	return removal, err
 }
 
-func (r *interruptedScanRemovalReceiver) RemoveScan(scanRef string) (ingest.ScanRemoval, error) {
-	removal, err := r.Receiver.RemoveScan(scanRef)
-	if err == nil && r.afterRemove != nil {
-		r.afterRemove()
-	}
-	return removal, err
-}
-
 func (r *interruptedScanRemovalReceiver) RemoveScansIfUnchanged(expected []ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
 	removed, err := r.Receiver.RemoveScansIfUnchanged(expected)
 	if err == nil && r.afterRemove != nil {
 		r.afterRemove()
 	}
 	return removed, err
-}
-
-func (r *interruptedScanRemovalReceiver) RestoreScan(removal ingest.ScanRemoval) error {
-	if r.beforeRestore != nil {
-		r.beforeRestore()
-	}
-	return r.Receiver.RestoreScan(removal)
 }
 
 func (r *interruptedScanRemovalReceiver) RestoreScans(removals []ingest.ScanRemoval) error {

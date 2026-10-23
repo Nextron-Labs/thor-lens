@@ -54,8 +54,6 @@ type generationNetworkIngestionReceiver interface {
 
 type mutableNetworkIngestionReceiver interface {
 	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
-	RemoveScan(string) (ingest.ScanRemoval, error)
-	RestoreScan(ingest.ScanRemoval) error
 	DiscardRemovedScanSource(string) error
 }
 

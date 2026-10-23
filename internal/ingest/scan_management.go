@@ -28,72 +28,6 @@ func (r *Receiver) PreviewScanRemoval(scanRef string) (ScanRemoval, error) {
 	return r.scanRemovalLocked(key, scan, nil)
 }
 
-// RemoveScan atomically checkpoints all current spools, persists a tombstone,
-// and removes one disconnected scan from the committed active source set. The
-// protected spool is deliberately retained until the caller
-// has rebuilt and published its live case from the returned filtered
-// CommittedCheckpoint.
-func (r *Receiver) RemoveScan(scanRef string) (ScanRemoval, error) {
-	r.finalizeMu.Lock()
-	defer r.finalizeMu.Unlock()
-	r.processMu.Lock()
-	defer r.processMu.Unlock()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.scanMutationStateErrorLocked(); err != nil {
-		return ScanRemoval{}, err
-	}
-	key, scan := scanKeyForRef(r.state, scanRef)
-	if scan == nil {
-		if removedScanForRef(r.state, scanRef) != nil {
-			return ScanRemoval{}, ErrScanRemoved
-		}
-		return ScanRemoval{}, ErrScanNotFound
-	}
-	connectionCounts := r.scanConnectionCountsLocked()
-	if connectionCounts[key] > 0 {
-		return ScanRemoval{}, ErrScanConnected
-	}
-	r.checkpointTransportLocked()
-	r.dirtyManifest = true
-	if err := r.flushLocked(); err != nil {
-		r.failLocked("could not checkpoint received records before scan removal", err)
-		return ScanRemoval{}, fmt.Errorf("checkpoint received scan before removal")
-	}
-	removal, err := r.scanRemovalLocked(key, scan, connectionCounts)
-	if err != nil {
-		return ScanRemoval{}, err
-	}
-	next, err := cloneManifest(r.state)
-	if err != nil {
-		return ScanRemoval{}, fmt.Errorf("prepare received scan removal")
-	}
-	source := next.Sources[key]
-	if source == nil {
-		return ScanRemoval{}, ErrScanNotFound
-	}
-	now := time.Now().UTC()
-	next.RemovedScans[key] = &manifestRemovedScan{
-		Key: key, ScanRef: scan.ScanRef, Hostname: scan.Hostname, ScanID: scan.ScanID,
-		Records: scan.Records, Bytes: source.Bytes,
-		FirstReceivedAt: copyTime(scan.FirstReceivedAt), LastReceivedAt: copyTime(scan.LastReceivedAt),
-		RemovedAt: timePointer(now), SourceName: source.Name, SourceRelativePath: source.RelativePath,
-	}
-	delete(next.Scans, key)
-	delete(next.Sources, key)
-	next.Records = subtractFloor(next.Records, source.Records)
-	next.Bytes = subtractFloor(next.Bytes, source.Bytes)
-	if err := saveManifest(r.sessionDir, next); err != nil {
-		return ScanRemoval{}, fmt.Errorf("persist received scan removal: %w", err)
-	}
-	removal.RemovedAt = timePointer(now)
-	removal.restoreKey = key
-	removal.restoreScan = cloneManifestScan(scan)
-	removal.restoreSource = *source
-	r.state = next
-	return removal, nil
-}
-
 // RemoveScansIfUnchanged removes a set of scans in one durable manifest
 // transition. Each expected value must come from PreviewScanRemoval. The
 // operation fails before changing the manifest if any scan changed, became
@@ -189,66 +123,10 @@ func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval
 	return current, nil
 }
 
-// RestoreScan aborts a logical removal after a live-case rebuild failed. It is
-// safe only while the retained spool is unchanged and no later frame for the
-// tombstoned identity has been ignored.
-func (r *Receiver) RestoreScan(removal ScanRemoval) error {
-	r.finalizeMu.Lock()
-	defer r.finalizeMu.Unlock()
-	r.processMu.Lock()
-	defer r.processMu.Unlock()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.scanMutationStateErrorLocked(); err != nil {
-		return err
-	}
-	key := removal.restoreKey
-	if key == "" || removal.restoreScan.ScanRef != removal.ScanRef || removal.restoreSource.Key != key {
-		return ErrScanRemovalConflict
-	}
-	tombstone := r.state.RemovedScans[key]
-	if tombstone == nil || tombstone.ScanRef != removal.ScanRef || tombstone.SourceDiscarded ||
-		tombstone.IgnoredRecords != 0 {
-		return ErrScanRemovalConflict
-	}
-	if r.state.Scans[key] != nil || r.state.Sources[key] != nil {
-		return ErrScanRemovalConflict
-	}
-	path, err := r.sourcePath(removal.restoreSource.RelativePath)
-	if err != nil {
-		return ErrScanRemovalConflict
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != removal.restoreSource.Bytes {
-		return ErrScanRemovalConflict
-	}
-	r.checkpointTransportLocked()
-	r.dirtyManifest = true
-	if err := r.flushLocked(); err != nil {
-		r.failLocked("could not checkpoint receiver before restoring scan removal", err)
-		return fmt.Errorf("checkpoint receiver before restoring scan removal")
-	}
-	next, err := cloneManifest(r.state)
-	if err != nil {
-		return fmt.Errorf("prepare received scan removal restore")
-	}
-	restoredScan := cloneManifestScan(&removal.restoreScan)
-	restoredSource := removal.restoreSource
-	next.Scans[key] = &restoredScan
-	next.Sources[key] = &restoredSource
-	delete(next.RemovedScans, key)
-	next.Records += restoredSource.Records
-	next.Bytes += restoredSource.Bytes
-	if err := saveManifest(r.sessionDir, next); err != nil {
-		return fmt.Errorf("persist received scan removal restore: %w", err)
-	}
-	r.state = next
-	return nil
-}
-
-// RestoreScans aborts a batch removal in one durable manifest transition. It
-// is safe only while every retained spool is unchanged and no records for any
-// tombstoned identity have been ignored since removal.
+// RestoreScans aborts a removal by RemoveScansIfUnchanged after a live-case
+// rebuild failed, in one durable manifest transition. It is safe only while
+// every retained spool is unchanged and no records for any tombstoned
+// identity have been ignored since removal.
 func (r *Receiver) RestoreScans(removals []ScanRemoval) error {
 	if len(removals) == 0 {
 		return nil
