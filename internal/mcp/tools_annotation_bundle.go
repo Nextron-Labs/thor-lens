@@ -49,10 +49,8 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 	if !hasProvenance {
 		return toolError("complete score-shadow-v1 provenance is required"), nil
 	}
-	for _, evidenceEventID := range provenance.EvidenceEventIDs {
-		if errResult := h.validateEventID(ctx, evidenceEventID); errResult != nil {
-			return errResult, nil
-		}
+	if errResult := h.validateEventIDs(ctx, "evidence_event_ids", provenance.EvidenceEventIDs); errResult != nil {
+		return errResult, nil
 	}
 
 	created, err := h.annotations.ApplyAgentAnnotationBundleIfMissing(

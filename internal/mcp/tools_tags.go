@@ -33,7 +33,7 @@ func (h *Handler) registerTagTools() {
 
 	// remove_tag - Remove a tag from an event
 	h.addAnnotationTool(mcp.NewTool("remove_tag",
-		mcp.WithDescription("Remove a tag from an event."),
+		mcp.WithDescription("Remove an agent tag from an event. A tag an analyst added stays. The reply's removed and status (removed or unchanged) say whether anything was removed."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to remove")),
 	), h.handleRemoveTag)
@@ -49,7 +49,7 @@ func (h *Handler) registerTagTools() {
 
 	// bulk_add_tag - Add a tag to multiple events
 	h.addTool(mcp.NewTool("bulk_add_tag",
-		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request."),
+		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request. The reply lists every distinct event ID under results with its status: applied, unchanged, failed (with the reason in error), not_found, or invalid."),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag"), mcp.WithStringItems()),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add")),
 		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
@@ -174,17 +174,16 @@ func (h *Handler) handleRemoveTag(ctx context.Context, request mcp.CallToolReque
 		return toolError("tag is required"), nil
 	}
 
-	err := h.annotations.DeleteTagWithCategory(eventID, tag, storage.AnnotationCategoryAgent)
+	removed, err := h.annotations.DeleteTagWithCategoryIfPresent(eventID, tag, storage.AnnotationCategoryAgent)
 	if err != nil {
 		return toolError("Failed to remove tag", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(map[string]interface{}{
-		"success":  true,
-		"event_id": eventID,
-		"tag":      tag,
-		"message":  fmt.Sprintf("Tag '%s' removed from event %s", tag, eventID),
-	}), nil
+	return removeResult(removed,
+		fmt.Sprintf("Tag '%s' removed from event %s", tag, eventID),
+		fmt.Sprintf("Event %s has no agent tag '%s'; nothing was removed. remove_tag removes only tags added by an agent; an analyst's tag stays.", eventID, tag),
+		map[string]interface{}{"event_id": eventID, "tag": tag},
+	), nil
 }
 
 // handleGetEventsByTags handles the get_events_by_tags tool
@@ -274,76 +273,13 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 		category = storage.AnnotationCategoryAgent
 	}
 
-	// Validate all event IDs first
-	var invalidIDs []string
-	var notFoundIDs []string
-	var validIDs []string
-
-	for _, eventID := range eventIDs {
-		if !validEventIDPattern.MatchString(eventID) {
-			invalidIDs = append(invalidIDs, eventID)
-			continue
-		}
-		exists, err := h.query.EventExistsContext(ctx, eventID)
-		if err != nil {
-			// A failed check is not evidence that the event is missing, and
-			// nothing has been written yet.
-			return toolError("Failed to verify event_id", map[string]interface{}{"event_id": eventID, "details": err.Error()}), nil
-		}
-		if !exists {
-			notFoundIDs = append(notFoundIDs, eventID)
-			continue
-		}
-		validIDs = append(validIDs, eventID)
+	outcome, err := h.writeEach(ctx, eventIDs, func(eventID string) (bool, error) {
+		return h.annotations.AddTagIfMissing(eventID, tag, category)
+	})
+	if err != nil {
+		// A failed check is not evidence that an event is missing, and nothing
+		// has been written yet.
+		return toolError("Failed to verify event_ids; nothing was tagged", map[string]interface{}{"details": err.Error()}), nil
 	}
-
-	if len(invalidIDs) > 0 || len(notFoundIDs) > 0 {
-		details := map[string]interface{}{
-			"hint": "Event IDs are 16-character lowercase hex strings. Use the exact event_id values returned by search_events, get_high_score_events, or other query tools.",
-		}
-		if len(invalidIDs) > 0 {
-			details["invalid_ids"] = invalidIDs
-		}
-		if len(notFoundIDs) > 0 {
-			details["not_found_ids"] = notFoundIDs
-		}
-		if len(validIDs) == 0 {
-			return toolError(fmt.Sprintf("None of the %d event IDs are valid", len(eventIDs)), details), nil
-		}
-		// Partial success: continue with valid IDs but report problems
-		details["warning"] = fmt.Sprintf("%d of %d event IDs were invalid or not found and were skipped", len(invalidIDs)+len(notFoundIDs), len(eventIDs))
-	}
-
-	successCount := 0
-	failedIDs := make([]string, 0)
-
-	for _, eventID := range validIDs {
-		err := h.annotations.AddTag(eventID, tag, category)
-		if err != nil {
-			failedIDs = append(failedIDs, eventID)
-		} else {
-			successCount++
-		}
-	}
-
-	response := map[string]interface{}{
-		"tag":           tag,
-		"success_count": successCount,
-		"total":         len(eventIDs),
-	}
-
-	if len(failedIDs) > 0 {
-		response["failed_ids"] = failedIDs
-	}
-	if len(invalidIDs) > 0 {
-		response["invalid_ids"] = invalidIDs
-	}
-	if len(notFoundIDs) > 0 {
-		response["not_found_ids"] = notFoundIDs
-	}
-	if len(invalidIDs) > 0 || len(notFoundIDs) > 0 {
-		response["hint"] = "Event IDs are 16-character lowercase hex strings. Use the exact event_id values returned by search_events, get_high_score_events, or other query tools."
-	}
-
-	return toolResult(response), nil
+	return outcome.toolResult(fmt.Sprintf("Tag '%s' was not added to any of the events", tag), map[string]interface{}{"tag": tag}), nil
 }

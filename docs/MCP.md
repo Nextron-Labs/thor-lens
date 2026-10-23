@@ -595,8 +595,8 @@ The scope is applied before counting neighbors or applying the result limit.
 | `list_tags` | none | All tag names, each with the number of events that carry it. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
-| `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it. |
-| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events; invalid or missing IDs are reported. |
+| `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
+| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
 | `add_comment` | `event_id, comment` | Adds an agent comment; the reply's `comment_added` and `status` say whether it did. With run provenance, see [One comment per run and event](#one-comment-per-run-and-event). |
 
@@ -605,13 +605,56 @@ ordinary MCP and worker mutations should remain `agent` so the UI can preserve
 attribution. `bulk_add_tag` does not accept structured provenance and is not the
 right mutation path for score-shadow findings.
 
+### Bulk write results
+
+`bulk_add_tag` and `bulk_add_to_selection` check all their event IDs with one
+query, then write each distinct stored event. `results` holds one entry per
+distinct ID, in request order:
+
+| `status` | Meaning |
+|---|---|
+| `applied` | This call wrote the annotation. |
+| `unchanged` | The event already carried it. |
+| `failed` | The store refused or failed the write; `error` gives the reason, for example `case:not-relevant is managed by the case disposition action`, or `human case disposition blocks agent annotations: ...` for an event an analyst dismissed. |
+| `not_found` | No event has this ID. |
+| `invalid` | Not a 16-character lowercase hexadecimal event ID. |
+
+The reply also carries `success_count` (events that carry the annotation
+afterwards: `applied_count` plus `unchanged_count`), `total` (distinct IDs),
+`failed_ids`, `not_found_ids` and `invalid_ids` (each only when it is not
+empty), `hint` when an ID is invalid or not found, and `duplicate_ids` when the
+request repeats an ID: a repeated ID is written and counted once. A call after
+which no event carries the annotation is a tool error with the same fields. If
+the existence check itself fails, nothing is written and the error names the
+cause in `details`.
+
+Earlier versions counted a repeated ID twice in `success_count` and `total`,
+listed `failed_ids` without a reason, and returned success when every write
+was refused.
+
+### Remove results
+
+`remove_tag`, `remove_bookmark`, `remove_from_selection`, and
+`remove_exclusion_filter` say whether they removed anything:
+
+| Situation | Reply |
+|---|---|
+| The tag, bookmark, member, or filter was there | `success: true`, `removed: true`, `status: "removed"`. |
+| Nothing to remove, for example a tag or bookmark only an analyst added, an event that is not a member, or an unknown filter `id` | Not a tool error: `success: false`, `removed: false`, `status: "unchanged"`, and a `message` saying why. |
+
+An unknown `selection_id` is a tool error. The event ID is not checked, so a
+selection member that an earlier version stored under a malformed ID can still
+be removed. Earlier versions answered `success: true` with a "removed" message
+in every case, also for a tag that only an analyst added and that therefore
+stayed.
+
 ### Bookmarks
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_bookmarks` | none | Bookmarked event IDs. |
 | `set_bookmark` | `event_id`, `{label}` | Adds or updates an agent bookmark. |
-| `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it. |
+| `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 
 ### Selections
 
@@ -620,9 +663,14 @@ right mutation path for score-shadow findings.
 | `list_selections` | none | Named selections and their IDs. |
 | `create_selection` | `name` | Creates a uniquely named selection. |
 | `get_selection_events` | `selection_id` | Event IDs in a selection. |
-| `add_to_selection` | `selection_id, event_id` | Adds one event. |
-| `remove_from_selection` | `selection_id, event_id` | Removes one event. |
-| `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events. |
+| `add_to_selection` | `selection_id, event_id` | Adds one event. The reply's `added` and `status` (`applied` or `unchanged`) say whether it was already a member. |
+| `remove_from_selection` | `selection_id, event_id` | Removes one event; see [Remove results](#remove-results). |
+| `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
+
+Every selection tool fails with `Selection <id> not found` when `selection_id`
+names no selection, and the add tools accept only event IDs that match an
+event, as the HTTP API does. Earlier versions stored any string as an event ID
+and answered an unknown `selection_id` with an empty or successful result.
 
 ### Exclusion filters
 
@@ -630,7 +678,7 @@ right mutation path for score-shadow findings.
 |---|---|---|
 | `list_exclusion_filters` | none | Saved patterns and IDs. |
 | `add_exclusion_filter` | `pattern`, `{filter_type}` | Saves a filter and reports how many timeline rows it hides. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
-| `remove_exclusion_filter` | `id` | Removes a saved filter. |
+| `remove_exclusion_filter` | `id` | Removes a saved filter; see [Remove results](#remove-results). |
 
 A pattern hides every event whose entity, title, or raw object JSON contains
 it as a case-insensitive substring. There are no wildcards: `*.tmp` hides only
@@ -705,7 +753,7 @@ Required arguments:
 | `run_id`, `scenario_id` | Durable worker attribution. |
 | `seed_event_id`, `parent_event_id` | Root seed and immediate lineage parent. |
 | `relationship`, `relation_type` | Verified factual relationship and its machine-readable type. |
-| `evidence_event_ids[]` | Must include the child, seed, and parent IDs. |
+| `evidence_event_ids[]` | Must include the child, seed, and parent IDs. All of them are checked with one query; the error for a malformed or unknown ID lists it under `invalid_ids` or `not_found_ids`. |
 | `candidate_family` | Candidate-harvest family. |
 | `severity` | `medium`, `high`, or `critical`. |
 | `disposition` | `suspicious` or `malicious`. |

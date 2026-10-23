@@ -105,14 +105,14 @@ func (h *Handler) handleRemoveExclusionFilter(ctx context.Context, request mcp.C
 		return toolError("id is required"), nil
 	}
 
-	err := h.annotations.RemoveExclusionFilter(id)
+	removed, err := h.annotations.RemoveExclusionFilterIfPresent(id)
 	if err != nil {
 		return toolError("Failed to remove exclusion filter", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(map[string]interface{}{
-		"success": true,
-		"id":      id,
-		"message": fmt.Sprintf("Exclusion filter %d removed", id),
-	}), nil
+	return removeResult(removed,
+		fmt.Sprintf("Exclusion filter %d removed", id),
+		fmt.Sprintf("No exclusion filter has ID %d; nothing was removed. list_exclusion_filters returns the saved filters and their IDs.", id),
+		map[string]interface{}{"id": id},
+	), nil
 }
