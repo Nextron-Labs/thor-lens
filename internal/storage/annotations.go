@@ -1444,13 +1444,19 @@ func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment st
 // activeAgentCommentForRunQuery counts the run's active agent comments on the
 // event and those of them written by one payload. Its parameters are the
 // payload digest, the event ID, the run ID and the agent category.
+//
+// The unary + keeps SQLite, which has no statistics here, from searching
+// idx_annotation_provenance_run: that visits every record of the run, so each
+// comment of a large run would cost more than the one before. The event's
+// records, found through idx_annotation_provenance_event, are few. The + does
+// not change the comparison: both sides are text.
 const activeAgentCommentForRunQuery = `
 		SELECT COUNT(*), COUNT(CASE WHEN p.payload_digest = ? THEN 1 END)
 		FROM annotation_provenance p
 		JOIN comments c ON c.id = p.annotation_row_id
 		WHERE p.annotation_type = 'comment'
 		  AND p.event_id = ?
-		  AND p.run_id = ?
+		  AND +p.run_id = ?
 		  AND p.reverted_at IS NULL
 		  AND c.category = ?`
 
