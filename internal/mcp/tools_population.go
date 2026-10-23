@@ -453,7 +453,7 @@ func (h *Handler) handleListScans(ctx context.Context, request mcp.CallToolReque
 }
 
 func populationToolResult[T any](value T) *mcp.CallToolResult {
-	fallback, err := json.MarshalIndent(value, "", "  ")
+	fallback, err := json.Marshal(value)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal population tool response: %v", err))
 	}

@@ -22,18 +22,19 @@ const (
 	MaxEventIDs  = 50
 )
 
-// toJSON converts a value to a JSON string
+// toJSON converts a value to a compact JSON string
 func toJSON(v interface{}) string {
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Sprintf(`{"error": "failed to marshal response: %v"}`, err)
 	}
 	return string(data)
 }
 
-// toolResult creates a successful tool result from any value
+// toolResult creates a successful tool result from any value. The text is
+// compact JSON: indentation adds 20 to 40 percent to what a client reads.
 func toolResult(v interface{}) *mcp.CallToolResult {
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := json.Marshal(v)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal tool response: %v", err))
 	}
@@ -50,7 +51,7 @@ func toolError(message string, details ...map[string]interface{}) *mcp.CallToolR
 			resp[k] = v
 		}
 	}
-	data, err := json.MarshalIndent(resp, "", "  ")
+	data, err := json.Marshal(resp)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("%s: failed to marshal error details: %v", message, err))
 	}
