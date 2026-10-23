@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -334,5 +335,46 @@ func mustAddAgentComment(t *testing.T, store *AnnotationsStore, eventID, comment
 	t.Helper()
 	if created, err := store.AddCommentWithProvenanceIfMissing(eventID, comment, provenance); err != nil || !created {
 		t.Fatalf("AddCommentWithProvenanceIfMissing(%q, %q) = %v, %v; want true, nil", eventID, comment, created, err)
+	}
+}
+
+// The check before every agent comment must search the event's records, which
+// are few. Searched through the run's index, it visited every record of the
+// run, so each comment of a large run cost more than the one before (about
+// 2 ms at 20,000 comments, see BenchmarkAddAgentCommentToLargeRun). SQLite has
+// no statistics here, so the plan is pinned.
+func TestAgentCommentCheckSearchesTheEventIndex(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	rows, err := store.db.Query(
+		"EXPLAIN QUERY PLAN "+activeAgentCommentForRunQuery,
+		"digest", "event-1", "run-1", AnnotationCategoryAgent,
+	)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN error = %v", err)
+	}
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("scan plan row: %v", err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read plan: %v", err)
+	}
+	// The outer loop comes first: the event's comment records, then each
+	// record's comment row by its ID.
+	if len(details) != 2 ||
+		!strings.HasPrefix(details[0], "SEARCH p USING INDEX idx_annotation_provenance_event (event_id=? AND annotation_type=?)") ||
+		!strings.HasPrefix(details[1], "SEARCH c USING INTEGER PRIMARY KEY") {
+		t.Fatalf("plan = %q, want a search of idx_annotation_provenance_event, then comments by ID", details)
 	}
 }
