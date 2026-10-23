@@ -24,6 +24,10 @@ const (
 
 // ThinkingEntry represents a single thinking/reasoning entry
 type ThinkingEntry struct {
+	// Sequence is the entry's position in its ThinkingLog, starting at 1. The
+	// log assigns it when the entry is added, so a listener that was skipped
+	// while its buffer was full can tell exactly which entries it missed.
+	Sequence    int64          `json:"sequence,omitempty"`
 	Timestamp   time.Time      `json:"timestamp"`
 	Phase       ThinkingPhase  `json:"phase"`
 	Kind        string         `json:"kind,omitempty"`
@@ -42,12 +46,13 @@ type ThinkingEntry struct {
 
 // ThinkingLog captures and streams agent reasoning
 type ThinkingLog struct {
-	entries    []ThinkingEntry
-	listeners  map[int]chan ThinkingEntry
-	listenerID int
-	debugMode  bool
-	maxEntries int
-	mu         sync.RWMutex
+	entries      []ThinkingEntry
+	listeners    map[int]chan ThinkingEntry
+	listenerID   int
+	debugMode    bool
+	maxEntries   int
+	lastSequence int64
+	mu           sync.RWMutex
 }
 
 // NewThinkingLog creates a new thinking log
@@ -91,6 +96,9 @@ func (tl *ThinkingLog) AddStructured(entry ThinkingEntry) {
 func (tl *ThinkingLog) addEntry(entry ThinkingEntry) {
 	tl.mu.Lock()
 
+	tl.lastSequence++
+	entry.Sequence = tl.lastSequence
+
 	// Add to entries
 	tl.entries = append(tl.entries, entry)
 
@@ -105,7 +113,7 @@ func (tl *ThinkingLog) addEntry(entry ThinkingEntry) {
 		select {
 		case ch <- entry:
 		default:
-			// Channel full, skip
+			// Channel full, skip. The listener sees the gap in Sequence.
 		}
 	}
 	tl.mu.Unlock()

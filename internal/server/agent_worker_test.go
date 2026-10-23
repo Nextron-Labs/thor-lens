@@ -417,7 +417,7 @@ func TestPersistInvestigationTracePreservesAbsoluteTailSequences(t *testing.T) {
 	}
 
 	worker := &AgentWorker{runID: runID, statusStore: store}
-	if err := worker.persistInvestigationTrace(eng, totalEntries); err != nil {
+	if err := worker.persistInvestigationTrace(eng, incrementalTrace{nextSequence: totalEntries + 1}); err != nil {
 		t.Fatalf("persistInvestigationTrace() error = %v", err)
 	}
 	trace, err := store.GetInvestigationTrace(runID, 5000)
