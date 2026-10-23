@@ -356,6 +356,56 @@ func TestScanRemovalFinishesWhenTheRetainedSpoolCannotBeDiscarded(t *testing.T) 
 	}
 }
 
+// The checkpoint of a removal can only fail to encode (as the projection's
+// checkpoint identity) with a time outside the years 0 to 9999. The receiver
+// never writes such a manifest itself: a record time it cannot encode stops
+// receipt at the next checkpoint instead. A manifest edited by hand reaches
+// it, here with a kept scan's error time at year 0 with a UTC offset. The
+// rebuild encodes the same times, so the removal fails before anything is
+// published and changes nothing: the receiver keeps both scans and the
+// projection is not rebuilt.
+func TestScanRemovalWithAnUnencodableCheckpointChangesNothing(t *testing.T) {
+	for _, path := range scanRemovalPaths {
+		t.Run(path.name, func(t *testing.T) {
+			casesDir := filepath.Join(t.TempDir(), "cases")
+			first := openProjectionReconcileStack(t, casesDir, nil)
+			removedRef := first.receiveAndProjectTwoScans(t)
+			first.stop()
+
+			manifestPath := filepath.Join(casesDir, ".incoming", projectionReconcileCase, "manifest.json")
+			data, err := os.ReadFile(manifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest map[string]any
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			edited := 0
+			for _, raw := range manifest["scans"].(map[string]any) {
+				if scan := raw.(map[string]any); scan["scan_id"] == "scan-kept" {
+					scan["last_error_at"] = "0000-01-01T00:30:00+01:00"
+					edited++
+				}
+			}
+			if data, err = json.MarshalIndent(manifest, "", "  "); err != nil || edited != 1 {
+				t.Fatalf("edit manifest: edited %d scans, %v", edited, err)
+			}
+			if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			second := openProjectionReconcileStack(t, casesDir, nil)
+			token := second.confirmRemoval(t, removedRef)
+			_, err = path.remove(context.Background(), second.service, removedRef, token)
+			if err == nil || !strings.Contains(err.Error(), "year outside of range") {
+				t.Fatalf("removal with an unencodable checkpoint = %v", err)
+			}
+			second.requireRemovalRolledBack(t)
+		})
+	}
+}
+
 // A record of the scan can arrive after the removal checked its confirmation
 // and before the receiver removes the scan. That record was in no preview the
 // analyst confirmed, so the removal is refused as changed, and nothing is
