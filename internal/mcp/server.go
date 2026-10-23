@@ -41,8 +41,6 @@ type Handler struct {
 	annotations      *storage.AnnotationsStore
 	caseDir          string
 	caseActivationID string
-	toolCount        int
-	resourceCount    int
 	// toolTimeout bounds one tool call; zero selects defaultToolTimeout. Tests
 	// shorten it.
 	toolTimeout time.Duration
@@ -162,14 +160,7 @@ func (h *Handler) registerResources() {
 		"Case/population metadata including source files and format, hostnames, time range, event counts, and scan completeness context",
 		mcp.WithMIMEType("application/json"),
 	), h.handleCaseInfoResource)
-	h.resourceCount++
 }
-
-// ToolCount reports the number of tools registered by this handler.
-func (h *Handler) ToolCount() int { return h.toolCount }
-
-// ResourceCount reports the number of resources registered by this handler.
-func (h *Handler) ResourceCount() int { return h.resourceCount }
 
 // handleCaseInfoResource returns case metadata as a resource
 func (h *Handler) handleCaseInfoResource(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
