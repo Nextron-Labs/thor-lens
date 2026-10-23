@@ -56,28 +56,6 @@ export interface Filters {
   selectedScanStates: ScanState[];
 }
 
-export interface AppState {
-  // Data
-  meta: CaseMeta | null;
-  uiConfig: UIConfig;
-  buckets: TimeBucket[];
-  events: EventSummary[];
-  selectedEvent: EventSummary | null;
-  eventDetail: EventDetail | null;
-  allTags: Record<string, number>;
-  allTimeKinds: Record<string, number>;
-  hiddenEventsCount: number;
-  eventLoadError: string | null;
-  
-  // UI state
-  loading: boolean;
-  showSettings: boolean;
-  showDetailPanel: boolean;
-  
-  // Filters
-  filters: Filters;
-}
-
 const DEFAULT_CONFIG: UIConfig = {
   timeline_min_date: '2000-01-01T00:00:00Z',
   timeline_future_days: 7,
@@ -888,16 +866,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     await refreshTags();
   }, [loadEventDetail, refreshTags]);
 
-  const addTag = useCallback(async (tag: string) => {
-    if (!selectedEvent) return;
-    await addTagToEvent(selectedEvent.event_id, tag);
-  }, [selectedEvent, addTagToEvent]);
-
-  const removeTag = useCallback(async (tag: string) => {
-    if (!selectedEvent) return;
-    await removeTagFromEvent(selectedEvent.event_id, tag);
-  }, [selectedEvent, removeTagFromEvent]);
-
   const clearAllTags = useCallback(async () => {
     const hadTagFilter = filters.selectedTags.length > 0 || filters.taggedBy.length > 0;
     await api.clearAllTags();
@@ -920,13 +888,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       loadEvents(listFilter);
     }
   }, [filters.selectedTags, filters.taggedBy, selectedEvent, loadEventDetail, loadEvents, listFilter, refreshTags]);
-
-  // Comment operations
-  const addComment = useCallback(async (comment: string) => {
-    if (!selectedEvent || !comment.trim()) return;
-    await api.addComment(selectedEvent.event_id, comment.trim());
-    await loadEventDetail(selectedEvent.event_id);
-  }, [selectedEvent, loadEventDetail]);
 
   // Exclusion filter operations
   // Resolves to the filter this call created, or undefined when the pattern was
@@ -990,17 +951,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       nextState: !previousState,
     };
   }, [selectedEvent, eventDetail, setHumanBookmark]);
-
-  // Set date range from bucket click
-  const resetDateRange = useCallback(() => {
-    setFilters(f => ({ ...f, from: null, to: null }));
-    setBrushSelection(null);
-  }, [setBrushSelection]);
-
-  // Clear brush selection
-  const clearBrushSelection = useCallback(() => {
-    setBrushSelection(null);
-  }, [setBrushSelection]);
 
   // Resets and pivots set a complete search text: apply it at once, together
   // with the other filters.
@@ -1188,14 +1138,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     sortMode,
     setSortMode,
     observationTimeAvailable,
-    effectiveMinDate,
-    effectiveMaxDate,
-    includeOutliers,
     
     // Brush selection
     brushSelection,
     setBrushSelection,
-    clearBrushSelection,
 
     // Outlier handling
     forceIncludeOutliers,
@@ -1208,10 +1154,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     
     // Actions
     selectEvent,
-    clearSelection,
     selectNext,
     selectPrev,
-    loadEvents,
     refreshTags,
     refreshData,
     retryHistogram,
@@ -1219,14 +1163,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     loadMoreEvents,
     loadEventDetail,
     saveSettings,
-    addTag,
-    removeTag,
     addTagToEvent,
     removeTagFromEvent,
     clearAllTags,
-    addComment,
     toggleBookmark,
     setHumanBookmark,
-    resetDateRange,
   };
 }
