@@ -6,7 +6,23 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync/atomic"
 )
+
+// manifestPublications counts saveManifest calls in this process. Each call
+// adds one when it returns, after it has replaced the manifest file or failed
+// to, so a new manifest is in place before the count announces it.
+var manifestPublications atomic.Uint64
+
+// CommittedGeneration returns a number that changes whenever a receiver in
+// this process has published a manifest. A caller that reads it before
+// CommittedCheckpoint and later reads the same number knows that no
+// publication has returned in between, so it may keep that checkpoint instead
+// of reading it again; the first read after a publication returns sees a new
+// number. Changes to source spools by anything but the receiver go unnoticed.
+func (r *Receiver) CommittedGeneration() uint64 {
+	return manifestPublications.Load()
+}
 
 // CommittedCheckpoint reads the last atomically published receiver manifest
 // and resolves its sources after the read. It never takes a Receiver lock and

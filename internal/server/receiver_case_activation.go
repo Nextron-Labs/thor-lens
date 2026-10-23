@@ -47,8 +47,7 @@ func (h *caseHost) maybeActivateReceiverCase() {
 		h.setReceiverBindingStatus(mcpStatusDeactivated)
 		return
 	}
-	state := h.ingestion.state()
-	if state.Session == nil || !state.Session.CaseAvailable {
+	if !h.ingestion.caseAvailable() {
 		h.setReceiverBindingStatus(mcpStatusWaitingForFirstBatch)
 		return
 	}

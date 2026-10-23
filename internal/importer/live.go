@@ -308,6 +308,14 @@ func (l *LiveCase) Snapshot() LiveSnapshot {
 	return l.snapshotLocked(l.caughtUp)
 }
 
+// Lifecycle returns the projection lifecycle ("open" or "published") without
+// the copy of the whole projection state that Snapshot makes.
+func (l *LiveCase) Lifecycle() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state.Lifecycle
+}
+
 func (l *LiveCase) snapshotLocked(caughtUp bool) LiveSnapshot {
 	state, err := cloneLiveProjectionState(l.state)
 	if err != nil {

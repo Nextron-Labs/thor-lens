@@ -14,9 +14,14 @@ func (r *Receiver) Snapshot() Snapshot {
 	r.mu.RLock()
 	summary := r.summaryLocked()
 	connectionCounts := r.scanConnectionCountsLocked()
+	keyByRef := make(map[string]string, len(r.state.Scans))
+	for key, scan := range r.state.Scans {
+		if scan != nil {
+			keyByRef[scan.ScanRef] = key
+		}
+	}
 	for index := range summary.Scans {
-		key, _ := scanKeyForRef(r.state, summary.Scans[index].ScanRef)
-		count := connectionCounts[key]
+		count := connectionCounts[keyByRef[summary.Scans[index].ScanRef]]
 		summary.Scans[index].ActiveConnections = count
 		summary.Scans[index].Connected = count > 0
 	}

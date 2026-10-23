@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 )
@@ -143,5 +144,75 @@ func TestScanSummaryTracksLocalFirstAndLastReceipt(t *testing.T) {
 	if !summary.Scans[0].FirstReceivedAt.Equal(first) || !summary.Scans[0].LastReceivedAt.Equal(last) {
 		t.Fatalf("receipt range = %v..%v, want %v..%v",
 			summary.Scans[0].FirstReceivedAt, summary.Scans[0].LastReceivedAt, first, last)
+	}
+}
+
+// Every manifest publication changes the committed generation before it
+// returns, and never before the new manifest is in place: a reader whose
+// generation is at least the one seen after publication k reads a checkpoint
+// that includes publication k. The projection skips a tick on this basis.
+func TestCommittedGenerationAnnouncesOnlyPublishedManifests(t *testing.T) {
+	receiver := openReceiverWithScans(t, 1, true)
+	type observation struct {
+		generation uint64
+		records    int64
+		err        error
+	}
+	stop := make(chan struct{})
+	observed := make(chan []observation, 1)
+	go func() {
+		var seen []observation
+		for {
+			select {
+			case <-stop:
+				observed <- seen
+				return
+			default:
+			}
+			generation := receiver.CommittedGeneration()
+			checkpoint, err := receiver.CommittedCheckpoint()
+			seen = append(seen, observation{generation: generation, records: checkpoint.Summary.Records, err: err})
+		}
+	}()
+	finish := func() []observation {
+		close(stop)
+		return <-observed
+	}
+
+	const publications = 200
+	// after[k] is the generation once publication k has returned; publication
+	// k commits 1+k records.
+	after := make([]uint64, publications+1)
+	after[0] = receiver.CommittedGeneration()
+	for k := 1; k <= publications; k++ {
+		receiver.mu.Lock()
+		receiver.state.Records = int64(1 + k)
+		receiver.dirtyManifest = true
+		err := receiver.flushLocked()
+		receiver.mu.Unlock()
+		if err != nil {
+			finish()
+			t.Fatal(err)
+		}
+		after[k] = receiver.CommittedGeneration()
+		if after[k] == after[k-1] {
+			finish()
+			t.Fatalf("publication %d did not change the committed generation", k)
+		}
+	}
+	seen := finish()
+	if len(seen) < publications {
+		t.Fatalf("reader made only %d observations during %d publications", len(seen), publications)
+	}
+	for _, observation := range seen {
+		if observation.err != nil {
+			t.Fatalf("CommittedCheckpoint during publications: %v", observation.err)
+		}
+		// The newest publication that the observed generation announces.
+		k := sort.Search(len(after), func(index int) bool { return after[index] > observation.generation }) - 1
+		if k >= 1 && observation.records < int64(1+k) {
+			t.Fatalf("generation %d announced publication %d, but the checkpoint read after it has %d records, want at least %d",
+				observation.generation, k, observation.records, 1+k)
+		}
 	}
 }
