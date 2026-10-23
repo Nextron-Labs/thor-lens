@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -507,9 +508,20 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	event, err := h.query.GetEventDetail(eventID)
+	// Only a missing row means that the event does not exist. Any other error
+	// (a closed engine, an unreadable Parquet file) says nothing about the
+	// event and is reported as the failure it is.
+	event, err := h.query.GetEventDetailContext(r.Context(), eventID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "Event not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "Event not found")
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event")
+		writeError(w, http.StatusInternalServerError, "Failed to load event: "+err.Error())
 		return
 	}
 
