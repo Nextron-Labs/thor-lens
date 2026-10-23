@@ -9,6 +9,7 @@ import type {
   TimeBucket,
   ScoreBucket,
   ExclusionFilter,
+  EventsFilter,
   AnnotationCategory,
   ScanState,
 } from '../api/types';
@@ -109,6 +110,7 @@ const TIMESTAMP_NS_SAFE_MIN_DATE = '1678-01-01T00:00:00Z';
 const DEFAULT_HISTOGRAM_MAX_BUCKETS = 400;
 const LIVE_CASE_REFRESH_INTERVAL_MS = 5_000;
 const SEARCH_DEBOUNCE_MS = 300;
+const PAGE_SIZE = 100;
 const CONCRETE_BUCKET_SIZES: ConcreteBucketSize[] = [
   'minute',
   'hour',
@@ -117,6 +119,26 @@ const CONCRETE_BUCKET_SIZES: ConcreteBucketSize[] = [
   'month',
   'year',
 ];
+
+// What one histogram load requests.
+interface HistogramQuery {
+  mode: HistogramMode;
+  filter: EventsFilter;
+  // The unfiltered totals the filtered bars are drawn against, while any
+  // filter is active.
+  baseline: EventsFilter | null;
+  bucketSize: ConcreteBucketSize;
+  minDate: string;
+  // Marks the loaded histogram as the one for this range (histogramRangeReady).
+  rangeKey: string;
+}
+
+// Returns the same object while the value's JSON stays the same, so an effect
+// that depends on a query reruns when the request changes, and only then.
+function useStableValue<T>(value: T): T {
+  const key = JSON.stringify(value);
+  return useMemo(() => JSON.parse(key) as T, [key]);
+}
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
@@ -277,6 +299,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const liveMetaAbortController = useRef<AbortController | null>(null);
   const liveDataRevisionRef = useRef<number | undefined>(undefined);
   const liveMetaSignatureRef = useRef<string | undefined>(undefined);
+  // The facet counts fall back to the metadata's totals. They read it here: a
+  // metadata update alone must not reload them.
+  const metaRef = useRef<CaseMeta | null>(null);
   const eventDetailAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
 
@@ -454,21 +479,38 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   });
   const histogramRangeReady = loadedHistogramRangeKey === histogramRangeKey;
 
-  // The filters the queries send. Typed search text applies after a pause.
+  // The requests the Timeline sends. Typed search text applies after a pause.
   // The histogram covers the filter range; the event list and the facet
   // counts cover the brush selection when there is one.
-  const histogramFilter = useMemo(() => buildEventsFilter(
-    { ...filters, search: debouncedSearch },
-    { from: filters.from || undefined, to: filters.to || histogramMaxDate },
-  ), [filters, debouncedSearch, histogramMaxDate]);
-  const listFilter = useMemo(() => {
-    const from = brushSelection?.from || filters.from || undefined;
-    const to = brushSelection?.to || filters.to || undefined;
-    return buildEventsFilter(
-      { ...filters, search: debouncedSearch },
-      { from, to, minDate: effectiveMinDate, maxDate: effectiveMaxDate, includeUntimed: !from && !to },
-    );
-  }, [filters, debouncedSearch, brushSelection, effectiveMinDate, effectiveMaxDate]);
+  const queryFilters = { ...filters, search: debouncedSearch };
+  const histogramFilter = buildEventsFilter(queryFilters, {
+    from: filters.from || undefined,
+    to: filters.to || histogramMaxDate,
+  });
+  const histogramQuery = useStableValue<HistogramQuery>({
+    mode: histogramMode,
+    filter: histogramFilter,
+    baseline: histogramFiltersActive ? { from: histogramFilter.from, to: histogramFilter.to } : null,
+    bucketSize,
+    minDate: histogramMinDate,
+    rangeKey: histogramRangeKey,
+  });
+  const listFrom = brushSelection?.from || filters.from || undefined;
+  const listTo = brushSelection?.to || filters.to || undefined;
+  const countsFilter = useStableValue(buildEventsFilter(queryFilters, {
+    from: listFrom,
+    to: listTo,
+    minDate: effectiveMinDate,
+    maxDate: effectiveMaxDate,
+    includeUntimed: !listFrom && !listTo,
+  }));
+  const listFilter = useStableValue<EventsFilter>({
+    ...countsFilter,
+    sortBy: sortMode.startsWith('score')
+      ? 'score'
+      : sortMode.startsWith('observed') ? 'observation' : 'timestamp',
+    sortDescending: sortMode.endsWith('desc'),
+  });
 
   useEffect(() => {
     if (!bucketSizeOverrideIsValid) {
@@ -489,6 +531,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         ]);
         liveDataRevisionRef.current = metaData.ingestion?.data_revision ?? metaData.data_version;
         liveMetaSignatureRef.current = liveMetaSignature(metaData);
+        metaRef.current = metaData;
         setMeta(metaData);
         setUiConfig(configData);
         setAllTags(tagsData || {});
@@ -504,7 +547,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, []);
 
   // Load buckets
-  const loadBuckets = useCallback(async (preserveExisting = false) => {
+  const loadBuckets = useCallback(async (query: HistogramQuery, preserveExisting = false) => {
     histogramAbortController.current?.abort();
     const controller = new AbortController();
     histogramAbortController.current = controller;
@@ -516,20 +559,15 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
     try {
       const [data, baseline] = await Promise.all([
-        api.getBucketsByType(histogramFilter, bucketSize, histogramMinDate, controller.signal),
-        histogramFiltersActive
-          ? api.getBucketsByType(
-              { from: histogramFilter.from, to: histogramFilter.to },
-              bucketSize,
-              histogramMinDate,
-              controller.signal,
-            )
+        api.getBucketsByType(query.filter, query.bucketSize, query.minDate, controller.signal),
+        query.baseline
+          ? api.getBucketsByType(query.baseline, query.bucketSize, query.minDate, controller.signal)
           : Promise.resolve([]),
       ]);
       if (controller.signal.aborted) return;
       setBuckets(data || []);
       setBaselineBuckets(baseline || []);
-      setLoadedHistogramRangeKey(histogramRangeKey);
+      setLoadedHistogramRangeKey(query.rangeKey);
     } catch (err) {
       if (isAbortError(err)) return;
       if (histogramAbortController.current !== controller) return;
@@ -547,10 +585,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         setHistogramLoading(false);
       }
     }
-  }, [histogramFilter, bucketSize, histogramMinDate, histogramFiltersActive, histogramRangeKey]);
+  }, []);
 
   // Load score buckets
-  const loadScoreBuckets = useCallback(async (preserveExisting = false) => {
+  const loadScoreBuckets = useCallback(async (query: HistogramQuery, preserveExisting = false) => {
     histogramAbortController.current?.abort();
     const controller = new AbortController();
     histogramAbortController.current = controller;
@@ -562,20 +600,15 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
     try {
       const [data, baseline] = await Promise.all([
-        api.getBucketsByScore(histogramFilter, bucketSize, histogramMinDate, controller.signal),
-        histogramFiltersActive
-          ? api.getBucketsByScore(
-              { from: histogramFilter.from, to: histogramFilter.to },
-              bucketSize,
-              histogramMinDate,
-              controller.signal,
-            )
+        api.getBucketsByScore(query.filter, query.bucketSize, query.minDate, controller.signal),
+        query.baseline
+          ? api.getBucketsByScore(query.baseline, query.bucketSize, query.minDate, controller.signal)
           : Promise.resolve([]),
       ]);
       if (controller.signal.aborted) return;
       setScoreBuckets(data || []);
       setBaselineScoreBuckets(baseline || []);
-      setLoadedHistogramRangeKey(histogramRangeKey);
+      setLoadedHistogramRangeKey(query.rangeKey);
     } catch (err) {
       if (isAbortError(err)) return;
       if (histogramAbortController.current !== controller) return;
@@ -593,22 +626,22 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         setHistogramLoading(false);
       }
     }
-  }, [histogramFilter, bucketSize, histogramMinDate, histogramFiltersActive, histogramRangeKey]);
+  }, []);
 
   // Load filtered counts (uses brushSelection if set, otherwise main filters)
-  const loadFilteredCounts = useCallback(async () => {
+  const loadFilteredCounts = useCallback(async (filter: EventsFilter) => {
     filteredCountsAbortController.current?.abort();
     const controller = new AbortController();
     filteredCountsAbortController.current = controller;
     setObjectTypeCountsReady(false);
     
     try {
-      const data = await api.getFilteredCounts(listFilter, controller.signal);
+      const data = await api.getFilteredCounts(filter, controller.signal);
       if (controller.signal.aborted) return;
       setObjectTypeCounts(data.object_types || {});
       setAllTimeKinds(data.time_kinds || {});
-      setAllTimeBases(data.time_bases || meta?.time_basis_counts || {});
-      setAllRecordKinds(data.record_kinds || meta?.record_kind_counts || {});
+      setAllTimeBases(data.time_bases || metaRef.current?.time_basis_counts || {});
+      setAllRecordKinds(data.record_kinds || metaRef.current?.record_kind_counts || {});
       setHostnameCounts(data.hostnames || {});
       setScanStateCounts(data.scan_states || {});
       setFacetCountsLoadError(null);
@@ -633,12 +666,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         setObjectTypeCountsReady(true);
       }
     }
-  }, [listFilter, meta?.time_basis_counts, meta?.record_kind_counts]);
-
-  const PAGE_SIZE = 100;
+  }, []);
 
   // Load events (initial load) - uses brushSelection if set
-  const loadEvents = useCallback(async () => {
+  const loadEvents = useCallback(async (filter: EventsFilter) => {
     const selectedEventForFilter = selectedEventRef.current;
     const selectedEventId = selectedEventForFilter?.event_id;
     
@@ -653,13 +684,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setCurrentOffset(0);
     try {
       const data = await api.getEvents({
-        ...listFilter,
+        ...filter,
         selectedEventId,
         selectedEventTs: selectedEventForFilter?.ts,
-        sortBy: sortMode.startsWith('score')
-          ? 'score'
-          : sortMode.startsWith('observed') ? 'observation' : 'timestamp',
-        sortDescending: sortMode.endsWith('desc'),
         limit: PAGE_SIZE,
         offset: 0,
       }, controller.signal);
@@ -701,7 +728,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         setLoading(false);
       }
     }
-  }, [listFilter, sortMode, clearSelection]);
+  }, [clearSelection]);
 
   // Load more events (infinite scroll) - uses brushSelection if set
   const loadMoreEvents = useCallback(async () => {
@@ -716,10 +743,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     try {
       const data = await api.getEvents({
         ...listFilter,
-        sortBy: sortMode.startsWith('score')
-          ? 'score'
-          : sortMode.startsWith('observed') ? 'observation' : 'timestamp',
-        sortDescending: sortMode.endsWith('desc'),
         limit: PAGE_SIZE,
         offset: currentOffset,
       }, controller.signal);
@@ -741,7 +764,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         setLoadingMore(false);
       }
     }
-  }, [listFilter, sortMode, currentOffset, loadingMore, hasMore]);
+  }, [listFilter, currentOffset, loadingMore, hasMore]);
 
   // Load event detail
   const loadEventDetail = useCallback(async (eventId: string) => {
@@ -805,129 +828,41 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setShowSettings(false);
   }, []);
 
-  // Reload data when filters/config change
-  // Using a stable dependency to prevent infinite loops
-  // Buckets use main filters only (not affected by brush selection)
-  const bucketFilterKey = JSON.stringify({
-    exclusions: exclusionFilterKey,
-    from: filters.from,
-    to: filters.to,
-    histogramMinDate,
-    histogramMaxDate,
-    bucketSize,
-    search: debouncedSearch,
-    selectedTypes: filters.selectedTypes,
-    objectTypeMode: filters.objectTypeMode,
-    selectedTimeKinds: filters.selectedTimeKinds,
-    timeKindMode: filters.timeKindMode,
-    selectedTimeBases: filters.selectedTimeBases,
-    timeBasisMode: filters.timeBasisMode,
-    selectedRecordKinds: filters.selectedRecordKinds,
-    detectionBearing: filters.detectionBearing,
-    selectedTags: filters.selectedTags,
-    tagLogic: filters.tagLogic,
-    bookmarkedBy: filters.bookmarkedBy,
-    taggedBy: filters.taggedBy,
-    commentedBy: filters.commentedBy,
-    minScore: filters.minScore,
-    selectedHostnames: filters.selectedHostnames,
-    selectedScanStates: filters.selectedScanStates,
-  });
-
-  // Events and counts use brush selection when active
-  const eventFilterKey = JSON.stringify({
-    exclusions: exclusionFilterKey,
-    from: filters.from,
-    to: filters.to,
-    brushFrom: brushSelection?.from,
-    brushTo: brushSelection?.to,
-    search: debouncedSearch,
-    selectedTypes: filters.selectedTypes,
-    objectTypeMode: filters.objectTypeMode,
-    selectedTimeKinds: filters.selectedTimeKinds,
-    timeKindMode: filters.timeKindMode,
-    selectedTimeBases: filters.selectedTimeBases,
-    timeBasisMode: filters.timeBasisMode,
-    selectedRecordKinds: filters.selectedRecordKinds,
-    detectionBearing: filters.detectionBearing,
-    selectedTags: filters.selectedTags,
-    tagLogic: filters.tagLogic,
-    bookmarkedBy: filters.bookmarkedBy,
-    taggedBy: filters.taggedBy,
-    commentedBy: filters.commentedBy,
-    minScore: filters.minScore,
-    selectedHostnames: filters.selectedHostnames,
-    selectedScanStates: filters.selectedScanStates,
-    sortMode,
-    includeOutliers,
-    minDate: effectiveMinDate,
-    maxDate: effectiveMaxDate,
-  });
-
-  const countsFilterKey = JSON.stringify({
-    exclusions: exclusionFilterKey,
-    from: filters.from,
-    to: filters.to,
-    brushFrom: brushSelection?.from,
-    brushTo: brushSelection?.to,
-    selectedTimeKinds: filters.selectedTimeKinds,
-    timeKindMode: filters.timeKindMode,
-    selectedTimeBases: filters.selectedTimeBases,
-    timeBasisMode: filters.timeBasisMode,
-    selectedRecordKinds: filters.selectedRecordKinds,
-    detectionBearing: filters.detectionBearing,
-    selectedTypes: filters.selectedTypes,
-    objectTypeMode: filters.objectTypeMode,
-    search: debouncedSearch,
-    selectedTags: filters.selectedTags,
-    tagLogic: filters.tagLogic,
-    minScore: filters.minScore,
-    selectedHostnames: filters.selectedHostnames,
-    selectedScanStates: filters.selectedScanStates,
-    bookmarkedBy: filters.bookmarkedBy,
-    taggedBy: filters.taggedBy,
-    commentedBy: filters.commentedBy,
-    minDate: effectiveMinDate,
-    maxDate: effectiveMaxDate,
-  });
-
   // The Timeline queries run only while the Timeline is shown. Showing it again
   // reruns these effects once, so it never displays data from before it was
   // hidden. Only load the visible histogram mode. The other mode is fetched when the
   // user switches to it, avoiding a second full aggregation on every range change.
+  // Saved exclusions apply on the server: a change reloads the same requests.
   useEffect(() => {
     if (!timelineActive) return;
-    if (histogramMode === 'count') {
-      void loadBuckets();
+    if (histogramQuery.mode === 'count') {
+      void loadBuckets(histogramQuery);
     } else {
-      void loadScoreBuckets();
+      void loadScoreBuckets(histogramQuery);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bucketFilterKey, histogramMode, timelineActive]);
+  }, [histogramQuery, exclusionFilterKey, timelineActive, loadBuckets, loadScoreBuckets]);
 
   useEffect(() => {
     if (!timelineActive || !sortModeSettled) return;
-    void loadEvents();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventFilterKey, timelineActive, sortModeSettled]);
+    void loadEvents(listFilter);
+  }, [listFilter, exclusionFilterKey, timelineActive, sortModeSettled, loadEvents]);
 
   useEffect(() => {
     if (!timelineActive) return;
-    void loadFilteredCounts();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countsFilterKey, timelineActive]);
+    void loadFilteredCounts(countsFilter);
+  }, [countsFilter, exclusionFilterKey, timelineActive, loadFilteredCounts]);
 
   const retryHistogram = useCallback(async () => {
-    if (histogramMode === 'count') {
-      await loadBuckets();
+    if (histogramQuery.mode === 'count') {
+      await loadBuckets(histogramQuery);
     } else {
-      await loadScoreBuckets();
+      await loadScoreBuckets(histogramQuery);
     }
-  }, [histogramMode, loadBuckets, loadScoreBuckets]);
+  }, [histogramQuery, loadBuckets, loadScoreBuckets]);
 
   const retryFacetCounts = useCallback(async () => {
-    await loadFilteredCounts();
-  }, [loadFilteredCounts]);
+    await loadFilteredCounts(countsFilter);
+  }, [countsFilter, loadFilteredCounts]);
 
   // Tag operations
   const refreshTags = useCallback(async () => {
@@ -1002,14 +937,14 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     if (selectedEvent) {
       await loadEventDetail(selectedEvent.event_id);
     }
-    // Dropping an active tag filter changes eventFilterKey, so the effect
-    // reloads the list with the new filters. This closure still holds the old
-    // ones: calling it then would abort that reload and refetch with the tag
+    // Dropping an active tag filter changes listFilter, so the effect reloads
+    // the list with the new filters. This closure still holds the old ones:
+    // loading them then would abort that reload and refetch with the tag
     // filter. Without a tag filter nothing else reloads the rows' tags.
     if (!hadTagFilter) {
-      loadEvents();
+      loadEvents(listFilter);
     }
-  }, [filters.selectedTags, filters.taggedBy, selectedEvent, loadEventDetail, loadEvents, refreshTags]);
+  }, [filters.selectedTags, filters.taggedBy, selectedEvent, loadEventDetail, loadEvents, listFilter, refreshTags]);
 
   // Comment operations
   const addComment = useCallback(async (comment: string) => {
@@ -1112,35 +1047,58 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       setDebouncedSearch(filters.search);
       return;
     }
-    void loadEvents();
-  }, [debouncedSearch, filters.search, loadEvents]);
+    void loadEvents(listFilter);
+  }, [debouncedSearch, filters.search, loadEvents, listFilter]);
 
   const refreshData = useCallback(async () => {
     const tasks: Promise<unknown>[] = [
-      loadEvents(),
-      loadFilteredCounts(),
-      histogramMode === 'count' ? loadBuckets() : loadScoreBuckets(),
+      loadEvents(listFilter),
+      loadFilteredCounts(countsFilter),
+      histogramQuery.mode === 'count' ? loadBuckets(histogramQuery) : loadScoreBuckets(histogramQuery),
       refreshTags(),
     ];
     if (selectedEvent) {
       tasks.push(loadEventDetail(selectedEvent.event_id));
     }
     await Promise.all(tasks);
-  }, [loadEvents, loadFilteredCounts, histogramMode, loadBuckets, loadScoreBuckets, refreshTags, selectedEvent, loadEventDetail]);
+  }, [
+    listFilter,
+    countsFilter,
+    histogramQuery,
+    loadEvents,
+    loadFilteredCounts,
+    loadBuckets,
+    loadScoreBuckets,
+    refreshTags,
+    selectedEvent,
+    loadEventDetail,
+  ]);
 
   const refreshLiveCaseData = useCallback(async () => {
     const tasks: Promise<unknown>[] = [];
     // A hidden Timeline reloads when it is shown again. The selected event
     // stays current: the Case view shows it in its detail pane.
     if (timelineActive) {
-      tasks.push(loadEvents(), loadFilteredCounts());
-      tasks.push(histogramMode === 'count' ? loadBuckets(true) : loadScoreBuckets(true));
+      tasks.push(loadEvents(listFilter), loadFilteredCounts(countsFilter));
+      tasks.push(histogramQuery.mode === 'count'
+        ? loadBuckets(histogramQuery, true)
+        : loadScoreBuckets(histogramQuery, true));
     }
     if (selectedEventRef.current) {
       tasks.push(loadEventDetail(selectedEventRef.current.event_id));
     }
     await Promise.all(tasks);
-  }, [histogramMode, loadBuckets, loadEventDetail, loadEvents, loadFilteredCounts, loadScoreBuckets, timelineActive]);
+  }, [
+    listFilter,
+    countsFilter,
+    histogramQuery,
+    loadBuckets,
+    loadEventDetail,
+    loadEvents,
+    loadFilteredCounts,
+    loadScoreBuckets,
+    timelineActive,
+  ]);
 
   useEffect(() => {
     const lifecycle = meta?.ingestion?.lifecycle;
@@ -1169,6 +1127,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         const nextSignature = liveMetaSignature(nextMeta);
         if (nextSignature !== liveMetaSignatureRef.current) {
           liveMetaSignatureRef.current = nextSignature;
+          metaRef.current = nextMeta;
           setMeta(nextMeta);
         }
         if (revisionChanged) {

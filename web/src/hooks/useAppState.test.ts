@@ -685,6 +685,24 @@ describe('useAppState requests', () => {
       ]);
     });
 
+    it('resends only the requests a change reaches', async () => {
+      const { result } = await mount();
+      const brush = { from: '2026-05-03T00:00:00', to: '2026-05-04T00:00:00' };
+      await run(() => result.current.setBrushSelection(brush));
+      server.take();
+
+      // The brush sets the window of the list and the counts: a new filter
+      // range changes the histogram alone.
+      await run(() => result.current.setFilters((current) => ({
+        ...current,
+        from: '2026-05-01T00:00:00',
+        to: '2026-05-08T00:00:00',
+      })));
+      expect(server.take()).toEqual([
+        histogram({ bucket: 'hour', from: '2026-05-01T00:00:00', to: '2026-05-08T00:00:00', min_date: MIN_DATE }),
+      ]);
+    });
+
     it('sends nothing for a filter update that changes no query', async () => {
       const { result } = await mount();
       server.take();
