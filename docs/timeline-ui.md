@@ -147,7 +147,8 @@ the remainder instead of relying on color alone.
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
 year interval. Drag across the plot to select a range, click a bucket to zoom,
-or use the preset range buttons. Back and forward controls traverse recent
+or use the preset range buttons, which select whole UTC days ending on the day
+of the latest evidence in the last bar. Back and forward controls traverse recent
 selections, and **Clear selection** returns to the current case range. The
 histogram height is also resizable.
 

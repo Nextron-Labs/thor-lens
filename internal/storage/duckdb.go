@@ -66,6 +66,8 @@ type Bucket struct {
 	Count          int64            `json:"count"`
 	MaxScore       float64          `json:"max_score"`
 	HostnameCounts map[string]int64 `json:"hostname_counts,omitempty"`
+	// LatestTs is the latest timestamp inside the bucket after the filters.
+	LatestTs time.Time `json:"latest_ts"`
 }
 
 // BucketByType represents a time-bucket with per-type counts for stacked histogram
@@ -75,6 +77,8 @@ type BucketByType struct {
 	HostnameCounts map[string]int64 `json:"hostname_counts,omitempty"`
 	Total          int64            `json:"total"`
 	MaxScore       float64          `json:"max_score"`
+	// LatestTs is the latest timestamp inside the bucket after the filters.
+	LatestTs time.Time `json:"latest_ts"`
 }
 
 // ScoreBucket represents a time-bucket with aggregated score
@@ -84,6 +88,8 @@ type ScoreBucket struct {
 	SumScore       float64          `json:"sum_score"`
 	Count          int64            `json:"count"`
 	HostnameCounts map[string]int64 `json:"hostname_counts,omitempty"`
+	// LatestTs is the latest timestamp inside the bucket after the filters.
+	LatestTs time.Time `json:"latest_ts"`
 }
 
 // ColumnInfo describes a column exposed by the normalized events view.
@@ -717,7 +723,7 @@ func (e *DuckDBEngine) GetBucketsWithFilterContext(ctx context.Context, bucket s
 	query := `
 		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket,
 		       COALESCE(hostname, '') AS hostname,
-		       COUNT(*) as count, MAX(score) as max_score
+		       COUNT(*) as count, MAX(score) as max_score, MAX(ts) as latest_ts
 		FROM events
 		WHERE 1=1
 	`
@@ -742,11 +748,11 @@ func (e *DuckDBEngine) GetBucketsWithFilterContext(ctx context.Context, bucket s
 
 	var buckets []Bucket
 	for rows.Next() {
-		var ts time.Time
+		var ts, latestTs time.Time
 		var hostname string
 		var count int64
 		var maxScore float64
-		if err := rows.Scan(&ts, &hostname, &count, &maxScore); err != nil {
+		if err := rows.Scan(&ts, &hostname, &count, &maxScore, &latestTs); err != nil {
 			return nil, err
 		}
 		bucketKey := ts.Format(time.RFC3339)
@@ -759,6 +765,9 @@ func (e *DuckDBEngine) GetBucketsWithFilterContext(ctx context.Context, bucket s
 		current.Count += count
 		if maxScore > current.MaxScore {
 			current.MaxScore = maxScore
+		}
+		if latestTs.After(current.LatestTs) {
+			current.LatestTs = latestTs.UTC()
 		}
 		current.HostnameCounts[displayHostname(hostname)] += count
 	}
@@ -789,7 +798,7 @@ func (e *DuckDBEngine) GetBucketsByTypeWithFilterContext(ctx context.Context, bu
 	query := `
 		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket, object_type,
 		       COALESCE(hostname, '') AS hostname,
-		       COUNT(*) as count, MAX(score) as max_score
+		       COUNT(*) as count, MAX(score) as max_score, MAX(ts) as latest_ts
 		FROM events
 		WHERE 1=1
 	`
@@ -817,11 +826,11 @@ func (e *DuckDBEngine) GetBucketsByTypeWithFilterContext(ctx context.Context, bu
 	// Collect results into a map keyed by bucket
 	bucketMap := make(map[string]*BucketByType)
 	for rows.Next() {
-		var ts time.Time
+		var ts, latestTs time.Time
 		var objectType, hostname string
 		var count int64
 		var maxScore float64
-		if err := rows.Scan(&ts, &objectType, &hostname, &count, &maxScore); err != nil {
+		if err := rows.Scan(&ts, &objectType, &hostname, &count, &maxScore, &latestTs); err != nil {
 			return nil, err
 		}
 		bucketKey := ts.Format(time.RFC3339)
@@ -837,6 +846,9 @@ func (e *DuckDBEngine) GetBucketsByTypeWithFilterContext(ctx context.Context, bu
 		bucketMap[bucketKey].Total += count
 		if maxScore > bucketMap[bucketKey].MaxScore {
 			bucketMap[bucketKey].MaxScore = maxScore
+		}
+		if latestTs.After(bucketMap[bucketKey].LatestTs) {
+			bucketMap[bucketKey].LatestTs = latestTs.UTC()
 		}
 	}
 
@@ -1955,7 +1967,8 @@ func (e *DuckDBEngine) GetBucketsByScoreWithFilterContext(ctx context.Context, b
 		       COALESCE(hostname, '') AS hostname,
 		       MAX(score) as max_score,
 		       SUM(score) as sum_score,
-		       COUNT(*) as count
+		       COUNT(*) as count,
+		       MAX(ts) as latest_ts
 		FROM events
 		WHERE 1=1
 	`
@@ -1982,11 +1995,11 @@ func (e *DuckDBEngine) GetBucketsByScoreWithFilterContext(ctx context.Context, b
 
 	var buckets []ScoreBucket
 	for rows.Next() {
-		var ts time.Time
+		var ts, latestTs time.Time
 		var hostname string
 		var maxScore, sumScore float64
 		var count int64
-		if err := rows.Scan(&ts, &hostname, &maxScore, &sumScore, &count); err != nil {
+		if err := rows.Scan(&ts, &hostname, &maxScore, &sumScore, &count, &latestTs); err != nil {
 			return nil, err
 		}
 		bucketKey := ts.Format(time.RFC3339)
@@ -2001,6 +2014,9 @@ func (e *DuckDBEngine) GetBucketsByScoreWithFilterContext(ctx context.Context, b
 		}
 		current.SumScore += sumScore
 		current.Count += count
+		if latestTs.After(current.LatestTs) {
+			current.LatestTs = latestTs.UTC()
+		}
 		current.HostnameCounts[displayHostname(hostname)] += count
 	}
 
