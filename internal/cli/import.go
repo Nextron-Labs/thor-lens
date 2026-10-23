@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
@@ -38,8 +41,9 @@ Multiple files can be imported into a single case, enabling cross-host analysis.
 Supports uncompressed (.jsonl, .json, .log), Gzip (.gz), and Zstandard (.zst, .zstd) files.
 
 Imports are staged and published only after all evidence and diagnostics are
-written successfully. Existing cases are rejected unless --replace is used, and
---replace refuses a case that a THOR Lens service has open.
+written successfully. Ctrl-C or SIGTERM stops an import and deletes what it
+staged; nothing is published. Existing cases are rejected unless --replace is
+used, and --replace refuses a case that a THOR Lens service has open.
 
 --replace keeps the previous case, with its tags, comments, bookmarks, and agent
 runs, in a hidden .replaced-<case>-<time> directory next to the new case. It is
@@ -163,6 +167,13 @@ func runImport(cmd *cobra.Command, args []string) error {
 		Str("log_timezone", importLogTimezone).
 		Msg("Starting import")
 
+	parent := cmd.Context()
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, stopInterrupts := interruptContext(parent)
+	defer stopInterrupts()
+
 	// Run the importer
 	var previousCaseDir string
 	cfg := importer.Config{
@@ -175,6 +186,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 		DiscardPrevious:    importDiscardPrevious,
 		LogTimezone:        importLogTimezone,
 		OnPreviousCaseKept: func(dir string) { previousCaseDir = dir },
+		Context:            ctx,
 	}
 
 	result, err := importer.Run(cfg)
@@ -212,6 +224,36 @@ func runImport(cmd *cobra.Command, args []string) error {
 	printPreviousCaseKept(summaryWriter, previousCaseDir)
 
 	return nil
+}
+
+// interruptContext returns a context that the first SIGINT or SIGTERM cancels,
+// which makes the importer stop and remove what it has staged, and a function
+// that ends the signal handling. The first signal also ends it, so a second
+// signal stops the process at once, as it would without the handling. A
+// signal that the process was started with ignored (SIGINT for a background
+// job of a script, for example) stays ignored.
+func interruptContext(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	signals := make(chan os.Signal, 1)
+	for _, interrupt := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		if !signal.Ignored(interrupt) {
+			signal.Notify(signals, interrupt)
+		}
+	}
+	go func() {
+		select {
+		case received := <-signals:
+			signal.Stop(signals)
+			log.Warn().Str("signal", received.String()).
+				Msg("Interrupted: stopping the import and removing what it has written; interrupt again to exit at once")
+			cancel(fmt.Errorf("interrupted by signal: %v", received))
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		signal.Stop(signals)
+		cancel(nil)
+	}
 }
 
 type importOutcomeCounts = importer.OutcomeSummary

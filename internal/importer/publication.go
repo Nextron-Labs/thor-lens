@@ -31,7 +31,8 @@ func ValidateLogTimezone(name string) error {
 // completed successfully. With Config.Replace, an existing case is moved to a
 // hidden sibling directory and kept, unless Config.DiscardPrevious deletes it;
 // a case that another THOR Lens process has open is refused before the import
-// starts.
+// starts. When Config.Context is cancelled before the case is published, Run
+// removes the staging and publishes nothing.
 func Run(cfg Config) (*Result, error) {
 	return runWithWriterFactory(cfg, func(eventsDir string) (eventWriter, error) {
 		return storage.NewParquetWriter(eventsDir)
@@ -40,6 +41,9 @@ func Run(cfg Config) (*Result, error) {
 
 func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result, error) {
 	if err := validateConfig(cfg); err != nil {
+		return nil, err
+	}
+	if err := importCancelled(cfg.Context); err != nil {
 		return nil, err
 	}
 	// Receiver metadata describes the exact finalized spool snapshot. Take an
@@ -93,6 +97,10 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 
 	result, err := runIntoCase(stageCfg, writerFactory)
 	if err != nil {
+		return nil, err
+	}
+	// Publishing is the commit point: a cancellation after it is ignored.
+	if err := importCancelled(cfg.Context); err != nil {
 		return nil, err
 	}
 

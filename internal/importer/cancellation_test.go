@@ -2,12 +2,15 @@ package importer
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/NextronSystems/thor-lens/internal/filelock"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -102,4 +105,92 @@ func TestRunStopsReadingAfterEventWriteFailure(t *testing.T) {
 		t.Errorf("the reader read all %d lines after the first event write failed", readerProgressLines)
 	}
 	requireNothingStaged(t, dir, "write-failure")
+}
+
+// cancellingWriter cancels the import at its first event write, as a signal
+// that arrives while the import reads does. Its writes succeed.
+type cancellingWriter struct {
+	stubEventWriter
+	cancel context.CancelFunc
+}
+
+func (w *cancellingWriter) Write(event timeline.Event) error {
+	w.cancel()
+	return w.stubEventWriter.Write(event)
+}
+
+func TestRunStopsReadingAndRemovesStagingWhenCancelled(t *testing.T) {
+	dir := t.TempDir()
+	logPath := writeReaderProgressInput(t, dir)
+	logs := captureImportLog(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	caseDir := filepath.Join(dir, "case")
+
+	_, err := runWithWriterFactory(Config{
+		LogPaths:  []string{logPath},
+		CaseName:  "case",
+		CaseDir:   caseDir,
+		EventsDir: filepath.Join(caseDir, "events"),
+		Workers:   1,
+		Context:   ctx,
+	}, func(string) (eventWriter, error) {
+		return &cancellingWriter{cancel: cancel}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runWithWriterFactory() error = %v, want the import cancelled", err)
+	}
+	if readAllOfTheInput(logs) {
+		t.Errorf("the reader read all %d lines after the import was cancelled", readerProgressLines)
+	}
+	requireNothingStaged(t, dir, "case")
+}
+
+func TestRunWithCancelledContextImportsNothing(t *testing.T) {
+	fx := newReplaceFixture(t)
+	before := snapshotTree(t, fx.caseDir)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := fx.config()
+	cfg.Context = ctx
+
+	importStarted := false
+	_, err := runWithWriterFactory(cfg, func(string) (eventWriter, error) {
+		importStarted = true
+		return &stubEventWriter{}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runWithWriterFactory() error = %v, want the import cancelled", err)
+	}
+	if importStarted {
+		t.Error("a cancelled import started")
+	}
+	requireSameTree(t, "previous case", before, snapshotTree(t, fx.caseDir))
+	requireDirEntries(t, fx.dir, "case", "input.jsonl")
+}
+
+// A replacement cancelled while it imports leaves the previous case where and
+// as it was, and lets go of the case lock.
+func TestRunCancelledReplacementLeavesPreviousCaseUntouched(t *testing.T) {
+	fx := newReplaceFixture(t)
+	before := snapshotTree(t, fx.caseDir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := fx.config()
+	cfg.Context = ctx
+
+	_, err := runWithWriterFactory(cfg, func(string) (eventWriter, error) {
+		return &cancellingWriter{cancel: cancel}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runWithWriterFactory() error = %v, want the import cancelled", err)
+	}
+	requireSameTree(t, "previous case", before, snapshotTree(t, fx.caseDir))
+	requireAnalystWork(t, fx.caseDir)
+	requireDirEntries(t, fx.dir, "case", "input.jsonl")
+	lock, err := filelock.Acquire(filepath.Join(fx.caseDir, caseLockFileName))
+	if err != nil {
+		t.Fatalf("the cancelled replacement still holds the case lock: %v", err)
+	}
+	_ = lock.Close()
 }
