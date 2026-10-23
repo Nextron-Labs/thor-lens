@@ -1,8 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,22 +21,45 @@ import (
 
 // scanRemovalPath removes one previewed scan with its confirmation token, as
 // DELETE /api/ingest/scans/{scanRef} does or as the cleanup step of a seal
-// does. Only the single removal reports a warning.
+// does. Only the single removal reports a warning. request builds the HTTP
+// request a browser sends for it.
 type scanRemovalPath struct {
-	name   string
-	remove func(ctx context.Context, service *ingestionService, scanRef, token string) (warning string, err error)
+	name    string
+	remove  func(ctx context.Context, service *ingestionService, scanRef, token string) (warning string, err error)
+	request func(scanRef, token string) *http.Request
 }
 
 var scanRemovalPaths = []scanRemovalPath{
-	{name: "single", remove: func(ctx context.Context, service *ingestionService, scanRef, token string) (string, error) {
-		_, warning, err := service.removeScan(ctx, scanRef, token)
-		return warning, err
-	}},
-	{name: "finalize-cleanup", remove: func(ctx context.Context, service *ingestionService, scanRef, token string) (string, error) {
-		return "", service.cleanupScansForFinalize(ctx, []finalizeScanCleanupRequest{
-			{ScanRef: scanRef, ConfirmationToken: token},
-		})
-	}},
+	{
+		name: "single",
+		remove: func(ctx context.Context, service *ingestionService, scanRef, token string) (string, error) {
+			_, warning, err := service.removeScan(ctx, scanRef, token)
+			return warning, err
+		},
+		request: func(scanRef, token string) *http.Request {
+			request := httptest.NewRequest(http.MethodDelete, "/api/ingest/scans/"+url.PathEscape(scanRef), nil)
+			request.Header.Set(setupRequestHeader, "1")
+			request.Header.Set("If-Match", fmt.Sprintf("%q", token))
+			return request
+		},
+	},
+	{
+		name: "finalize-cleanup",
+		remove: func(ctx context.Context, service *ingestionService, scanRef, token string) (string, error) {
+			return "", service.cleanupScansForFinalize(ctx, []finalizeScanCleanupRequest{
+				{ScanRef: scanRef, ConfirmationToken: token},
+			})
+		},
+		request: func(scanRef, token string) *http.Request {
+			body, _ := json.Marshal(finalizeIngestionRequest{
+				AllowPartial: boolPointer(false),
+				CleanupScans: []finalizeScanCleanupRequest{{ScanRef: scanRef, ConfirmationToken: token}},
+			})
+			request := httptest.NewRequest(http.MethodPost, "/api/ingest/finalize", bytes.NewReader(body))
+			request.Header.Set(setupRequestHeader, "1")
+			return request
+		},
+	},
 }
 
 var errInjectedCheckpointRead = errors.New("injected committed checkpoint read failure")
@@ -323,6 +352,56 @@ func TestScanRemovalFinishesWhenTheRetainedSpoolCannotBeDiscarded(t *testing.T) 
 			if _, err := os.Stat(removedSpool); err != nil {
 				t.Fatalf("undeletable spool: %v", err)
 			}
+		})
+	}
+}
+
+// A record of the scan can arrive after the removal checked its confirmation
+// and before the receiver removes the scan. That record was in no preview the
+// analyst confirmed, so the removal is refused as changed, and nothing is
+// removed. A fresh confirmation then removes the scan with the new record.
+func TestScanRemovalRefusesAScanThatChangedAfterItsCheckedPreview(t *testing.T) {
+	for _, path := range scanRemovalPaths {
+		t.Run(path.name, func(t *testing.T) {
+			var interposed *interruptedScanRemovalReceiver
+			stack := openProjectionReconcileStack(t, filepath.Join(t.TempDir(), "cases"),
+				func(receiver *ingest.Receiver) networkIngestionReceiver {
+					interposed = &interruptedScanRemovalReceiver{Receiver: receiver}
+					return interposed
+				})
+			removedRef := stack.receiveAndProjectTwoScans(t)
+			token := stack.confirmRemoval(t, removedRef)
+			mux := http.NewServeMux()
+			stack.host.registerRoutes(mux)
+
+			// The removal's own preview still matches the confirmation; the
+			// sender of the scan delivers one more record right after it.
+			interposed.afterPreview = func() {
+				sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress, []string{
+					receivedScanTestRecord("THOR message", "Info", "Files", "RUNE", "scan-removed", "Late record", `{}`),
+				})
+				stack.waitForCommittedRecords(t, 8)
+			}
+			response := serveSetupRequest(mux, path.request(removedRef, token))
+			if response.Code != http.StatusPreconditionFailed {
+				t.Fatalf("removal of a scan that changed after its checked preview = %d %s, want 412",
+					response.Code, response.Body.String())
+			}
+			snapshot := stack.receiver.Snapshot()
+			if snapshot.Lifecycle != ingest.LifecycleOpen || len(snapshot.Scans) != 2 || snapshot.Records != 8 {
+				t.Fatalf("receiver after the refused removal: lifecycle=%s scans=%d records=%d, want both scans with the late record",
+					snapshot.Lifecycle, len(snapshot.Scans), snapshot.Records)
+			}
+			if sources := stack.projectedSources(); len(sources) != 2 {
+				t.Fatalf("projection after the refused removal = %v, want both sources", sources)
+			}
+
+			removedSpool := stack.committedSpool(t, "scan-removed")
+			fresh := stack.confirmRemoval(t, removedRef)
+			if _, err := path.remove(context.Background(), stack.service, removedRef, fresh); err != nil {
+				t.Fatalf("removal with a fresh confirmation: %v", err)
+			}
+			stack.requireRemovalFinished(t, removedSpool)
 		})
 	}
 }

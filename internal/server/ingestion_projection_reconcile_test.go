@@ -260,16 +260,27 @@ func TestProjectionTickWaitingBehindScanRemovalAppliesCurrentCheckpoint(t *testi
 
 var errSimulatedCrash = errors.New("simulated process crash")
 
-// interruptedScanRemovalReceiver interposes on a scan removal after the
-// receiver tombstone is durable (afterRemove) and before a rollback
-// (beforeRestore). A committedCheckpoint set by then replaces the next
-// committed checkpoint read. The single and the batch receiver calls are
-// interposed alike, so a test can drive either removal path.
+// interruptedScanRemovalReceiver interposes on a scan removal after a removal
+// preview (afterPreview, once), after the receiver tombstone is durable
+// (afterRemove) and before a rollback (beforeRestore). A committedCheckpoint
+// set by then replaces the next committed checkpoint read. The single and the
+// batch receiver calls are interposed alike, so a test can drive either
+// removal path.
 type interruptedScanRemovalReceiver struct {
 	*ingest.Receiver
+	afterPreview        func()
 	afterRemove         func()
 	beforeRestore       func()
 	committedCheckpoint func() (ingest.Checkpoint, error)
+}
+
+func (r *interruptedScanRemovalReceiver) PreviewScanRemoval(scanRef string) (ingest.ScanRemoval, error) {
+	removal, err := r.Receiver.PreviewScanRemoval(scanRef)
+	if after := r.afterPreview; after != nil {
+		r.afterPreview = nil
+		after()
+	}
+	return removal, err
 }
 
 func (r *interruptedScanRemovalReceiver) RemoveScan(scanRef string) (ingest.ScanRemoval, error) {
