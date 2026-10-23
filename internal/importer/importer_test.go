@@ -369,33 +369,6 @@ func TestParserErrors(t *testing.T) {
 	}
 }
 
-func TestRunPreservesFilesWithUnknownFormat(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "input.log")
-	if err := os.WriteFile(logPath, []byte("not json\nalso not json\n"), 0644); err != nil {
-		t.Fatalf("write unsupported log: %v", err)
-	}
-
-	result, err := Run(Config{
-		LogPaths:  []string{logPath},
-		CaseName:  "unsupported",
-		CaseDir:   filepath.Join(dir, "case"),
-		EventsDir: filepath.Join(dir, "case", "events"),
-		Workers:   1,
-	})
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if result.InputLines != 2 || result.FallbackLines != 2 || result.TimelineRows != 2 {
-		t.Fatalf(
-			"result lines=%d fallback=%d events=%d, want 2, 2, 2",
-			result.InputLines,
-			result.FallbackLines,
-			result.TimelineRows,
-		)
-	}
-}
-
 func TestRunPreservesUnknownFilesAlongsideSupportedInputs(t *testing.T) {
 	dir := t.TempDir()
 	caseDir := filepath.Join(dir, "case")

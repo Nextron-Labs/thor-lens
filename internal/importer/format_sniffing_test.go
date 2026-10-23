@@ -195,6 +195,47 @@ func TestTruncatedGzipImportNamesFileAndLine(t *testing.T) {
 	requireNothingStaged(t, parent, "sniffing")
 }
 
+// A text log line that starts with a bracket does not open a JSON document.
+func TestDetectFormatTextLogStartingWithBracketIsNotJSONDocument(t *testing.T) {
+	for _, line := range []string{
+		"[2026-01-08 14:05:07] INFO scan started",
+		"[INFO] scan started",
+		"[ 12.345678] kernel: message",
+	} {
+		t.Run(line, func(t *testing.T) {
+			got, err := DetectFormat(writeLogFile(t, "input.log", line+"\n"))
+			if err != nil || got != FormatUnknown {
+				t.Fatalf("DetectFormat() = %s, %v; want %s, no error", got, err, FormatUnknown)
+			}
+		})
+	}
+}
+
+// An import in which no line is a THOR record would publish a case of
+// unparsed rows alone. It fails instead and names the files. The rule covers
+// the whole import: a file without records next to one with records is still
+// kept as unparsed rows (TestRunPreservesUnknownFilesAlongsideSupportedInputs).
+func TestRunFailsWhenNoLineIsATHORRecord(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{"text log", "syslog.log", "Jan  8 14:05:07 host1 sshd[123]: Accepted password\nJan  8 14:05:08 host1 sshd[123]: session opened\n"},
+		{"other JSON objects", "other.jsonl", `{"foo":1}` + "\n" + `{"bar":2}` + "\n"},
+		{"one-line JSON object document", "document.json", `{"events":[` + auditTrailLine + `]}` + "\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeLogFile(t, test.file, test.content)
+			parent, _, err := runSniffingImport(t, path)
+			if err == nil || !strings.Contains(err.Error(), "no THOR records found") || !strings.Contains(err.Error(), path) {
+				t.Fatalf("Run() error = %v; want no THOR records found in %s", err, path)
+			}
+			requireNothingStaged(t, parent, "sniffing")
+		})
+	}
+}
+
 // Damaged Gzip data under a plain name is decoded as Gzip, and the decoder's
 // error names the file, instead of binary lines becoming unparsed rows.
 func TestImportOfDamagedGzipUnderPlainNameNamesTheFile(t *testing.T) {
@@ -204,4 +245,18 @@ func TestImportOfDamagedGzipUnderPlainNameNamesTheFile(t *testing.T) {
 		t.Fatalf("Run() error = %v; want the Gzip decoder's error for %s", err, path)
 	}
 	requireNothingStaged(t, parent, "sniffing")
+}
+
+// A receiver session in which every frame was rejected is finalized from its
+// receiver-diagnostics spool alone. Its records are THOR Lens audit trail
+// records, so the rule above never refuses that case.
+func TestRunPublishesReceiverDiagnosticsAlone(t *testing.T) {
+	diagnostic := `{"id":"receiver-diagnostic:1:0011223344556677","object":{"type":"receiver ingestion diagnostic","reason":"unsupported THOR JSON Log version","raw_base64":"e30=","raw_bytes":2,"sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}}`
+	_, result, err := runSniffingImport(t, writeLogFile(t, "receiver-diagnostics.jsonl", diagnostic+"\n"))
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.NormalizedLines != 1 || result.FallbackLines != 0 {
+		t.Fatalf("normalized=%d fallback=%d; want 1, 0", result.NormalizedLines, result.FallbackLines)
+	}
 }
