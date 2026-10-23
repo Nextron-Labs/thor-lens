@@ -21,7 +21,7 @@ import { LiveCaseStatus } from './components/LiveCaseStatus';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
-import { useAppState, DEFAULT_FILTERS, type Filters } from './hooks/useAppState';
+import { useAppState } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 
@@ -266,6 +266,9 @@ function App({
     setShowDetailPanel: setDetailPanelVisible,
     filters,
     setFilters,
+    resetFilters,
+    applySearch,
+    submitSearch,
     sortMode,
     setSortMode,
     observationTimeAvailable,
@@ -277,7 +280,6 @@ function App({
     selectEvent: selectTimelineEvent,
     selectNext: selectNextTimelineEvent,
     selectPrev: selectPrevTimelineEvent,
-    loadEvents,
     refreshTags,
     refreshData,
     retryHistogram,
@@ -576,13 +578,6 @@ function App({
     setImportWarningDismissed(false);
   }, [meta?.case_name, meta?.import_time]);
 
-  const resetFilters = useCallback(
-    (overrides: Partial<Filters> = {}) => {
-      setFilters({ ...DEFAULT_FILTERS, ...overrides });
-    },
-    [setFilters]
-  );
-
   const revealInspectedEvent = useCallback((
     event: EventDetail,
     referenceTarget?: string,
@@ -832,8 +827,8 @@ function App({
 
   // Clear search
   const clearSearch = useCallback(() => {
-    setFilters((f) => ({ ...f, search: '' }));
-  }, [setFilters]);
+    applySearch('');
+  }, [applySearch]);
 
   // Keyboard handlers
   const keyboardHandlers = useMemo(
@@ -1088,7 +1083,7 @@ function App({
       exclusionFilters={exclusionFilters}
       searchInputRef={searchInputRef}
       onFiltersChange={setFilters}
-      onSearch={loadEvents}
+      onSearch={submitSearch}
       onRefresh={refreshData}
       onRetryFacetCounts={() => void retryFacetCounts()}
       refreshing={loading}
@@ -1413,7 +1408,7 @@ function App({
         <TextSelectionMenu
           onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
           onSearchFor={(text) => {
-            setFilters((current) => ({ ...current, search: text }));
+            applySearch(text);
             setViewMode('timeline');
           }}
         />
@@ -1642,7 +1637,7 @@ function App({
       {/* Text selection context menu */}
       <TextSelectionMenu
         onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
-        onSearchFor={(text) => setFilters((f) => ({ ...f, search: text }))}
+        onSearchFor={applySearch}
       />
 
       <EventContextMenu

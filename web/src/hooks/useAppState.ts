@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useDebouncedValue, useLocalStorage } from '@mantine/hooks';
+import { useLocalStorage } from '@mantine/hooks';
 import * as api from '../api/client';
 import type {
   CaseMeta,
@@ -107,6 +107,7 @@ const OUTLIER_MIN_DATE = '1970-01-01T00:00:00Z';
 const TIMESTAMP_NS_SAFE_MIN_DATE = '1678-01-01T00:00:00Z';
 const DEFAULT_HISTOGRAM_MAX_BUCKETS = 400;
 const LIVE_CASE_REFRESH_INTERVAL_MS = 5_000;
+const SEARCH_DEBOUNCE_MS = 300;
 const CONCRETE_BUCKET_SIZES: ConcreteBucketSize[] = [
   'minute',
   'hour',
@@ -241,7 +242,11 @@ export function useAppState({ timelineActive }: AppStateOptions) {
     && !observationTimeAvailable
     ? 'time-desc'
     : storedSortMode;
-  const [debouncedSearch] = useDebouncedValue(filters.search, 300);
+  // The search text every query uses. Typing applies after a pause; Enter,
+  // filter resets and search pivots apply theirs at once (submitSearch,
+  // resetFilters, applySearch), so no query pairs a stale search with the
+  // current filters or another search's date window.
+  const [debouncedSearch, setDebouncedSearch] = useState(DEFAULT_FILTERS.search);
   const [bucketSizeOverride, setBucketSizeOverride] = useState<BucketSizeOption>('auto');
   const [histogramMaxBuckets, setHistogramMaxBuckets] = useState(DEFAULT_HISTOGRAM_MAX_BUCKETS);
   const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
@@ -261,6 +266,12 @@ export function useAppState({ timelineActive }: AppStateOptions) {
   const liveMetaSignatureRef = useRef<string | undefined>(undefined);
   const eventDetailAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
+
+  useEffect(() => {
+    if (filters.search === debouncedSearch) return undefined;
+    const timer = window.setTimeout(() => setDebouncedSearch(filters.search), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [filters.search, debouncedSearch]);
 
   useEffect(() => () => {
     eventListAbortController.current?.abort();
@@ -305,7 +316,7 @@ export function useAppState({ timelineActive }: AppStateOptions) {
   }, [uiConfig.timeline_future_days]);
 
   const includeOutliers = useMemo(() => {
-    const hasSearch = filters.search.trim().length > 0;
+    const hasSearch = debouncedSearch.trim().length > 0;
     const hasTags = filters.selectedTags.length > 0;
     const hasPinned =
       filters.bookmarkedBy.length > 0 ||
@@ -326,7 +337,7 @@ export function useAppState({ timelineActive }: AppStateOptions) {
       || hasNonTimelineBasisFilter
       || forceIncludeOutliers;
   }, [
-    filters.search,
+    debouncedSearch,
     filters.selectedTags,
     filters.bookmarkedBy,
     filters.taggedBy,
@@ -722,7 +733,7 @@ export function useAppState({ timelineActive }: AppStateOptions) {
         timeBasisMode: filters.timeBasisMode,
         recordKinds: filters.selectedRecordKinds.length > 0 ? filters.selectedRecordKinds : undefined,
         detectionBearing: filters.detectionBearing || undefined,
-        search: filters.search || undefined,
+        search: debouncedSearch || undefined,
         tags: filters.selectedTags.length > 0 ? filters.selectedTags : undefined,
         tagLogic: filters.tagLogic,
         bookmarkedBy: filters.bookmarkedBy,
@@ -778,7 +789,7 @@ export function useAppState({ timelineActive }: AppStateOptions) {
         setLoading(false);
       }
     }
-  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, sortMode, clearSelection]);
+  }, [filters, debouncedSearch, brushSelection, effectiveMinDate, effectiveMaxDate, sortMode, clearSelection]);
 
   // Load more events (infinite scroll) - uses brushSelection if set
   const loadMoreEvents = useCallback(async () => {
@@ -809,7 +820,7 @@ export function useAppState({ timelineActive }: AppStateOptions) {
         timeBasisMode: filters.timeBasisMode,
         recordKinds: filters.selectedRecordKinds.length > 0 ? filters.selectedRecordKinds : undefined,
         detectionBearing: filters.detectionBearing || undefined,
-        search: filters.search || undefined,
+        search: debouncedSearch || undefined,
         tags: filters.selectedTags.length > 0 ? filters.selectedTags : undefined,
         tagLogic: filters.tagLogic,
         bookmarkedBy: filters.bookmarkedBy,
@@ -843,7 +854,7 @@ export function useAppState({ timelineActive }: AppStateOptions) {
         setLoadingMore(false);
       }
     }
-  }, [filters, brushSelection, effectiveMinDate, effectiveMaxDate, sortMode, currentOffset, loadingMore, hasMore]);
+  }, [filters, debouncedSearch, brushSelection, effectiveMinDate, effectiveMaxDate, sortMode, currentOffset, loadingMore, hasMore]);
 
   // Load event detail
   const loadEventDetail = useCallback(async (eventId: string) => {
@@ -1194,6 +1205,29 @@ export function useAppState({ timelineActive }: AppStateOptions) {
     setBrushSelection(null);
   }, [setBrushSelection]);
 
+  // Resets and pivots set a complete search text: apply it at once, together
+  // with the other filters.
+  const resetFilters = useCallback((overrides: Partial<Filters> = {}) => {
+    const next = { ...DEFAULT_FILTERS, ...overrides };
+    setFilters(next);
+    setDebouncedSearch(next.search);
+  }, []);
+
+  const applySearch = useCallback((search: string) => {
+    setFilters((current) => ({ ...current, search }));
+    setDebouncedSearch(search);
+  }, []);
+
+  // Enter in the search box applies the typed text without waiting. With
+  // nothing pending it reruns the event query, as before.
+  const submitSearch = useCallback(() => {
+    if (filters.search !== debouncedSearch) {
+      setDebouncedSearch(filters.search);
+      return;
+    }
+    void loadEvents();
+  }, [debouncedSearch, filters.search, loadEvents]);
+
   const refreshData = useCallback(async () => {
     const tasks: Promise<unknown>[] = [
       loadEvents(),
@@ -1331,6 +1365,9 @@ export function useAppState({ timelineActive }: AppStateOptions) {
     // Filters
     filters,
     setFilters,
+    resetFilters,
+    applySearch,
+    submitSearch,
     sortMode,
     setSortMode,
     observationTimeAvailable,
