@@ -74,6 +74,10 @@ func (e *Engine) harvestScoreShadowCandidates(
 	// traffic. Search hits classify candidates; they never constitute a verified
 	// relationship proof by themselves.
 	searchCache := make(map[string]scoreShadowSearchPage)
+	seedFeatures := make([]scoreShadowEventFeatures, len(seeds))
+	for index := range seeds {
+		seedFeatures[index] = newScoreShadowEventFeatures(&seeds[index])
+	}
 	familyPools := make([][]scoreShadowHarvestCandidate, len(harvest.Families))
 	totalCalls := 0
 	for familyIndex, family := range harvest.Families {
@@ -146,7 +150,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 			if matchIndex < 0 {
 				continue
 			}
-			assignment, ok := bestScoreShadowSeed(hydrated, seeds, family, matchIndex)
+			assignment, ok := bestScoreShadowSeed(hydrated, seeds, seedFeatures, family, matchIndex)
 			if !ok {
 				continue
 			}
@@ -538,15 +542,30 @@ func scoreShadowFamilyMatchIndex(event mcpclient.Event, family scenario.ScoreSha
 	return -1
 }
 
+// scoreShadowEventFeatures holds what a seed assignment derives from one
+// event. A harvest compares every probed candidate with every seed, so it
+// derives them once per event instead of once per pair.
+type scoreShadowEventFeatures struct {
+	searchText string
+	proof      scoreShadowProofFeatures
+}
+
+func newScoreShadowEventFeatures(event *mcpclient.Event) scoreShadowEventFeatures {
+	return scoreShadowEventFeatures{searchText: scoreShadowEventSearchText(*event), proof: newScoreShadowProofFeatures(event)}
+}
+
+// bestScoreShadowSeed takes seedFeatures[i] as the features of seeds[i].
 func bestScoreShadowSeed(
 	candidate mcpclient.Event,
 	seeds []mcpclient.Event,
+	seedFeatures []scoreShadowEventFeatures,
 	family scenario.ScoreShadowCandidateFamily,
 	matchTermIndex int,
 ) (scoreShadowHarvestCandidate, bool) {
+	candidateFeatures := newScoreShadowEventFeatures(&candidate)
 	assignments := make([]scoreShadowHarvestCandidate, 0, len(seeds))
-	for _, seed := range seeds {
-		assignment, ok := scoreShadowSeedAssignment(candidate, seed, family, matchTermIndex)
+	for index, seed := range seeds {
+		assignment, ok := scoreShadowSeedAssignment(candidate, seed, candidateFeatures, seedFeatures[index], family, matchTermIndex)
 		if !ok {
 			continue
 		}
@@ -587,25 +606,24 @@ func selectAvailableScoreShadowSeed(
 
 func scoreShadowSeedAssignment(
 	candidate, seed mcpclient.Event,
+	candidateFeatures, seedFeatures scoreShadowEventFeatures,
 	family scenario.ScoreShadowCandidateFamily,
 	matchTermIndex int,
 ) (scoreShadowHarvestCandidate, bool) {
 	if candidate.EventID == "" || seed.EventID == "" || candidate.EventID == seed.EventID {
 		return scoreShadowHarvestCandidate{}, false
 	}
-	candidateText := scoreShadowEventSearchText(candidate)
-	seedText := scoreShadowEventSearchText(seed)
-	proof := buildScoreShadowLineageProof(&seed, &seed, &candidate, family)
+	proof := buildScoreShadowLineageProofWithFeatures(&seed, &seed, &candidate, family, seedFeatures.proof, candidateFeatures.proof)
 	score := proof.Strength
 	if proof.Verified {
 		score += 10000
 	}
 	for _, term := range family.SeedTerms {
 		if normalized := normalizeForensicSearchText(term); normalized != "" {
-			if strings.Contains(seedText, normalized) {
+			if strings.Contains(seedFeatures.searchText, normalized) {
 				score += 80
 			}
-			if strings.Contains(candidateText, normalized) {
+			if strings.Contains(candidateFeatures.searchText, normalized) {
 				score += 20
 			}
 		}

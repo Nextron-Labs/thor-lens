@@ -112,6 +112,27 @@ func buildScoreShadowLineageProof(
 	seed, parent, candidate *mcpclient.Event,
 	family scenario.ScoreShadowCandidateFamily,
 ) scoreShadowLineageProof {
+	return buildScoreShadowLineageProofWithFeatures(seed, parent, candidate, family,
+		newScoreShadowProofFeatures(seed), newScoreShadowProofFeatures(candidate))
+}
+
+// scoreShadowProofFeatures holds what a lineage proof extracts from one
+// event. A candidate harvest compares every candidate with every seed, so it
+// extracts them once per event instead of once per pair.
+type scoreShadowProofFeatures struct {
+	paths       []string
+	identifiers map[string]struct{}
+}
+
+func newScoreShadowProofFeatures(event *mcpclient.Event) scoreShadowProofFeatures {
+	return scoreShadowProofFeatures{paths: forensicPaths(event), identifiers: forensicRareStructuredIdentifiers(event)}
+}
+
+func buildScoreShadowLineageProofWithFeatures(
+	seed, parent, candidate *mcpclient.Event,
+	family scenario.ScoreShadowCandidateFamily,
+	seedFeatures, candidateFeatures scoreShadowProofFeatures,
+) scoreShadowLineageProof {
 	proof := scoreShadowLineageProof{
 		RelationType: scoreShadowRelationFamilyMatch,
 		Relationship: "candidate matched deterministic family " + family.ID + "; relationship requires verification",
@@ -156,7 +177,7 @@ func buildScoreShadowLineageProof(
 		proof.Strength = 600
 		return proof
 	}
-	if path, ok := sharedSpecificArtifactPath(seed, candidate); ok {
+	if path, ok := sharedSpecificArtifactPath(seedFeatures.paths, candidateFeatures.paths); ok {
 		proof.RelationType = scoreShadowRelationSharedArtifact
 		proof.Relationship = fmt.Sprintf("shared specific artifact path %s with seed %s", path, seed.EventID)
 		proof.Verified = true
@@ -172,7 +193,7 @@ func buildScoreShadowLineageProof(
 	}
 	if !strings.EqualFold(seed.ObjectType, candidate.ObjectType) {
 		distance := contextTimeDistance(seed, candidate)
-		if artifact, ok := sharedStructuredToolArtifact(seed, candidate); ok && distance <= maxScoreShadowToolArtifactDistance {
+		if artifact, ok := sharedStructuredToolArtifact(seedFeatures, candidateFeatures); ok && distance <= maxScoreShadowToolArtifactDistance {
 			proof.RelationType = scoreShadowRelationToolArtifact
 			proof.Relationship = fmt.Sprintf("shared structured tool artifact %s with seed %s across distinct evidence types within %s", artifact, seed.EventID, distance.Round(time.Second))
 			proof.Verified = true
@@ -303,9 +324,7 @@ func forensicOriginReferences(event *mcpclient.Event) map[string]struct{} {
 	return result
 }
 
-func sharedSpecificArtifactPath(left, right *mcpclient.Event) (string, bool) {
-	leftPaths := forensicPaths(left)
-	rightPaths := forensicPaths(right)
+func sharedSpecificArtifactPath(leftPaths, rightPaths []string) (string, bool) {
 	best := ""
 	for _, leftPath := range leftPaths {
 		for _, rightPath := range rightPaths {
@@ -392,19 +411,19 @@ func isSpecificArtifactPath(value string) bool {
 	return strings.Contains(leaf, ".") || strings.Contains(leaf, "_") || strings.Contains(leaf, "-") || len(leaf) >= 10
 }
 
-func sharedStructuredToolArtifact(left, right *mcpclient.Event) (string, bool) {
-	if namespace, ok := sharedSpecificPathNamespace(left, right); ok {
+func sharedStructuredToolArtifact(left, right scoreShadowProofFeatures) (string, bool) {
+	if namespace, ok := sharedSpecificPathNamespace(left.paths, right.paths); ok {
 		return "path namespace " + namespace, true
 	}
-	if identifier, ok := sharedRareStructuredIdentifier(left, right); ok {
+	if identifier, ok := sharedRareStructuredIdentifier(left.identifiers, right.identifiers); ok {
 		return "identifier " + identifier, true
 	}
 	return "", false
 }
 
-func sharedSpecificPathNamespace(left, right *mcpclient.Event) (string, bool) {
-	rightNamespaces := forensicPathNamespaces(right)
-	for _, namespace := range sortedStringSetValues(forensicPathNamespaces(left)) {
+func sharedSpecificPathNamespace(leftPaths, rightPaths []string) (string, bool) {
+	rightNamespaces := forensicPathNamespaces(rightPaths)
+	for _, namespace := range sortedStringSetValues(forensicPathNamespaces(leftPaths)) {
 		if _, shared := rightNamespaces[namespace]; shared {
 			return namespace, true
 		}
@@ -412,9 +431,9 @@ func sharedSpecificPathNamespace(left, right *mcpclient.Event) (string, bool) {
 	return "", false
 }
 
-func forensicPathNamespaces(event *mcpclient.Event) map[string]struct{} {
+func forensicPathNamespaces(paths []string) map[string]struct{} {
 	result := make(map[string]struct{})
-	for _, forensicPath := range forensicPaths(event) {
+	for _, forensicPath := range paths {
 		parts := pathParts(forensicPath)
 		for index, part := range parts {
 			if index > 0 && isUserHomePathSegment(parts[index-1]) {
@@ -501,9 +520,8 @@ func isGenericArtifactBasename(value string) bool {
 	}
 }
 
-func sharedRareStructuredIdentifier(left, right *mcpclient.Event) (string, bool) {
-	rightIdentifiers := forensicRareStructuredIdentifiers(right)
-	for _, identifier := range sortedStringSetValues(forensicRareStructuredIdentifiers(left)) {
+func sharedRareStructuredIdentifier(leftIdentifiers, rightIdentifiers map[string]struct{}) (string, bool) {
+	for _, identifier := range sortedStringSetValues(leftIdentifiers) {
 		if _, shared := rightIdentifiers[identifier]; shared {
 			return identifier, true
 		}

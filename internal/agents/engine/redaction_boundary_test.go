@@ -162,7 +162,7 @@ func TestScoreShadowRedactedClaimsRemainExactAndPreserveRawProof(t *testing.T) {
 
 func TestNormalizedWindowsUsernamesAreRedactedWithoutHidingPath(t *testing.T) {
 	for _, path := range []string{`c:/users/alice/secret.exe`, `C:\Users\alice\secret.exe`} {
-		got := redactString("shared path "+path, "", agentconfig.RedactionConfig{StripUsernames: true})
+		got := newHostnameRedactor(agentconfig.RedactionConfig{StripUsernames: true}).redactString("shared path " + path)
 		if strings.Contains(got, "alice") || !strings.Contains(got, "secret.exe") || !strings.Contains(got, "[REDACTED_USER]") {
 			t.Fatalf("username-only redaction = %q", got)
 		}
