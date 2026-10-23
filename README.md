@@ -228,6 +228,17 @@ uncompressed file and compressed copies share the same path before the
 compression suffix, THOR Lens keeps the uncompressed path. If only compressed
 copies are present, it keeps the first selected copy and imports that source once.
 
+The content, not the name, decides whether a file is decompressed: Gzip and
+Zstandard data are recognized by their signature, so a Gzip file named `.jsonl`
+or a Zstandard file named `.gz` imports normally. A file named `.gz`, `.zst`,
+or `.zstd` whose content has no compression signature is rejected with `the
+name ends in .gz, but the content is not Gzip data`; rename it if it is plain
+text. A Gzip file may hold several members, and zero bytes after the last
+member, as tape and block-device copies add, are ignored. Any other data after
+the last member, or a truncated file, fails the import with the file and the
+line, for example `read audit.jsonl.gz line 1037: gzip data is truncated:
+unexpected EOF`.
+
 Input is read as UTF-8. A file that starts with a UTF-16 byte order mark, such as
 the output of a Windows PowerShell `>` redirect, is rejected; convert it first.
 A UTF-8 byte order mark at the start of a file, as Notepad and `Out-File` write
@@ -236,6 +247,10 @@ skips them, reports them as blank lines in the import summary and as
 `blank_lines` in `meta.json`, and still counts them in the line numbering, so
 `source_line` matches the file. An import in which no input has a non-blank line
 fails with `no input records found`, like an import of empty files.
+A line that is not a THOR record is kept as an unparsed record, but an import in
+which no line is a THOR record fails with `no THOR records found` and the files
+it read, and publishes nothing: such input is not a THOR log. Next to an input
+with THOR records, a file without any is imported as unparsed records.
 Other bytes that are not valid UTF-8 are stored as the Unicode replacement
 character (U+FFFD) in every text column, including `raw_record`, so a stray byte
 cannot make a case unreadable. `source_file` and `source_line` still identify the
@@ -1016,7 +1031,20 @@ the previous interface.
 
 ### Import rejects a JSON file
 
-THOR Lens expects newline-delimited JSON objects, not a single pretty-printed JSON object or JSON array.
+THOR Lens expects newline-delimited JSON objects, one record per line, not a
+single pretty-printed JSON object or a JSON array. A file whose first non-blank
+line is `{` alone or opens an array (`[`, `[{`, `[]`) fails the import with
+`detect format for <file>: unsupported JSON document format: expected
+newline-delimited JSON objects`, also when other files are imported with it.
+Convert an array of records first, for example with
+`jq -c '.[]' in.json > out.jsonl`.
+
+### Import fails with `no THOR records found`
+
+No line of the selected files is a THOR audit trail or THOR JSON log record,
+for example a THOR text log, an HTML report, or a CSV export. The error lists
+each file with its number of lines and the detected format. Import the JSON or
+JSONL output of THOR instead.
 
 ### Import rejects a UTF-16 file
 
