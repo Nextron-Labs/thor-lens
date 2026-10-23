@@ -43,6 +43,12 @@ import {
   formatCount,
   formatRelativeTime,
 } from '../utils/format';
+import {
+  scanCompletion,
+  scanIsComplete,
+  scanIsConnected,
+  scanRowKey,
+} from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 
 const POLL_INTERVAL_MS = 5_000;
@@ -79,27 +85,6 @@ function snapshotCaseName(
   return snapshot?.case_name ?? response?.case_name;
 }
 
-function scanIsConnected(scan: IngestScanSummary): boolean {
-  return scan.connected === true || (scan.active_connections ?? 0) > 0;
-}
-
-function scanIsComplete(scan: IngestScanSummary): boolean {
-  return scan.state === 'complete'
-    || scan.scan_state === 'complete'
-    || scan.finish_observed === true
-    || scan.completion_evidence === 'reported_complete'
-    || scan.source_status === 'reported_complete';
-}
-
-function scanCompletion(scan: IngestScanSummary): StatusPresentation {
-  if (scanIsConnected(scan)) return { color: 'blue', label: 'Receiving' };
-  if (scanIsComplete(scan)) return { color: 'green', label: 'Complete' };
-  if (scan.state === 'partial' || scan.scan_state === 'partial') {
-    return { color: 'orange', label: 'Incomplete' };
-  }
-  return { color: 'gray', label: 'Not confirmed' };
-}
-
 function scanHealth(scan: IngestScanSummary): StatusPresentation {
   const coverage = scan.coverage_status ?? scan.coverage;
   if (scan.last_error_message) return { color: 'red', label: 'Error' };
@@ -116,11 +101,6 @@ function scanHealth(scan: IngestScanSummary): StatusPresentation {
 
 function scanRecords(scan: IngestScanSummary): number | undefined {
   return finiteNumber(scan.received_records, scan.records);
-}
-
-function scanRowKey(scan: IngestScanSummary, index: number): string {
-  return scan.scan_ref
-    || `${scan.hostname || 'unknown'}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
 }
 
 function sortedScans(scans: IngestScanSummary[]): IngestScanSummary[] {

@@ -58,6 +58,7 @@ import type {
 } from '../api/types';
 import { formatBytes, formatCount } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
+import { scanState } from '../utils/ingestScan';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
@@ -1414,12 +1415,10 @@ export function SetupPage({
                       unidentifiedRecords: networkIngestion?.unidentified_records,
                     });
                     const receivingScanCount = (networkIngestion?.scans ?? []).filter(
-                      (scan) => (scan.state ?? scan.scan_state
-                        ?? (scan.finish_observed ? 'complete' : ingestionLifecycle === 'open' ? 'receiving' : 'partial')) === 'receiving',
+                      (scan) => scanState(scan, ingestionLifecycle) === 'receiving',
                     ).length;
                     const completeScanCount = (networkIngestion?.scans ?? []).filter(
-                      (scan) => (scan.state ?? scan.scan_state
-                        ?? (scan.finish_observed ? 'complete' : ingestionLifecycle === 'open' ? 'receiving' : 'partial')) === 'complete',
+                      (scan) => scanState(scan, ingestionLifecycle) === 'complete',
                     ).length;
                     const assessmentCoverage = existingCase.assessment_source_records
                       ? `${formatCount(existingCase.timed_assessment_records)} / ${formatCount(existingCase.assessment_source_records)} assessments timed (${(((existingCase.timed_assessment_records || 0) / existingCase.assessment_source_records) * 100).toFixed(1)}%)`

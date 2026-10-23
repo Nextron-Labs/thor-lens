@@ -1,4 +1,5 @@
 import type { IngestScanSummary } from '../api/types';
+import { scanIsComplete } from './ingestScan';
 
 export type HostCoverageState = 'complete' | 'partial' | 'unknown';
 
@@ -32,14 +33,6 @@ export function normalizeHostname(value: string | undefined): string {
   return value?.trim().toLocaleLowerCase() ?? '';
 }
 
-function scanReportsCompletion(scan: IngestScanSummary): boolean {
-  const state = scan.state ?? scan.scan_state;
-  return state === 'complete'
-    || scan.finish_observed === true
-    || scan.completion_evidence === 'reported_complete'
-    || scan.source_status === 'reported_complete';
-}
-
 /**
  * A scan can provide completed host coverage only when the receiver explicitly
  * marked it population eligible. Older case metadata did not expose that flag,
@@ -47,7 +40,7 @@ function scanReportsCompletion(scan: IngestScanSummary): boolean {
  */
 export function scanProvidesHostCoverage(scan: IngestScanSummary): boolean {
   if (scan.population_eligible !== undefined) return scan.population_eligible;
-  return scanReportsCompletion(scan);
+  return scanIsComplete(scan);
 }
 
 /**

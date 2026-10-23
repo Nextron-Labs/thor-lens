@@ -69,6 +69,13 @@ import {
   normalizeHostname,
   scanProvidesHostCoverage,
 } from '../utils/hostCoverage';
+import {
+  scanIsComplete,
+  scanIsConnected,
+  scanRowKey,
+  scanStatus,
+  stableScanOrder,
+} from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 
 const ACTIVE_POLL_INTERVAL_MS = 2_000;
@@ -467,23 +474,6 @@ function Metric({
   );
 }
 
-function scanIsConnected(scan: IngestScanSummary): boolean {
-  return scan.connected === true || (scan.active_connections ?? 0) > 0;
-}
-
-function scanIsComplete(scan: IngestScanSummary): boolean {
-  const state = scan.scan_state ?? scan.state;
-  return state === 'complete'
-    || scan.finish_observed === true
-    || scan.completion_evidence === 'reported_complete'
-    || scan.source_status === 'reported_complete';
-}
-
-function scanIdentity(scan: IngestScanSummary, index = 0): string {
-  return scan.scan_ref
-    || `${normalizeHostname(scan.hostname) || 'unknown'}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
-}
-
 function scanStartedAt(scan: IngestScanSummary): number | undefined {
   const value = Date.parse(scan.startup_observed_at || scan.first_received_at || '');
   return Number.isFinite(value) ? value : undefined;
@@ -502,7 +492,7 @@ function buildHostScanReviews(
   scans.forEach((scan, index) => {
     const hostname = scan.hostname?.trim() || 'Unknown host';
     const normalized = normalizeHostname(scan.hostname);
-    const key = normalized || `unknown:${scanIdentity(scan, index)}`;
+    const key = normalized || `unknown:${scanRowKey(scan, index)}`;
     const group = groups.get(key) ?? { hostname, scans: [] };
     group.scans.push(scan);
     groups.set(key, group);
@@ -538,37 +528,11 @@ function scanRemovalBlockReason(scan: IngestScanSummary): string | undefined {
   return undefined;
 }
 
-function scanStatus(scan: IngestScanSummary): {
-  color: string;
-  label: string;
-} {
-  if (scanIsConnected(scan)) return { color: 'blue', label: 'Receiving' };
-  if (scanIsComplete(scan)) return { color: 'green', label: 'Complete' };
-  if (scan.last_error_message) return { color: 'red', label: 'Error' };
-  const state = scan.scan_state ?? scan.state;
-  if (state === 'partial') return { color: 'orange', label: 'Incomplete' };
-  if (state === 'receiving') return { color: 'orange', label: 'Completion not observed' };
-  return { color: 'gray', label: 'Completion not observed' };
-}
-
 function scanStartBasis(scan: IngestScanSummary): string {
   if (!scan.startup_observed_at) return 'First record received';
   const basis = scan.startup_time_basis ?? scan.start_time_basis;
   if (basis === 'thor_startup_record_meta_time') return 'THOR startup record';
   return basis ? `THOR startup · ${basis.replace(/_/g, ' ')}` : 'THOR startup observed';
-}
-
-function stableScanOrder(left: IngestScanSummary, right: IngestScanSummary): number {
-  const leftTime = Date.parse(left.first_received_at || left.startup_observed_at || '');
-  const rightTime = Date.parse(right.first_received_at || right.startup_observed_at || '');
-  const normalizedLeftTime = Number.isFinite(leftTime) ? leftTime : Number.MAX_SAFE_INTEGER;
-  const normalizedRightTime = Number.isFinite(rightTime) ? rightTime : Number.MAX_SAFE_INTEGER;
-  if (normalizedLeftTime !== normalizedRightTime) return normalizedLeftTime - normalizedRightTime;
-  const leftIdentity = left.scan_ref
-    || `${left.hostname || ''}\u0000${left.scan_id || ''}`;
-  const rightIdentity = right.scan_ref
-    || `${right.hostname || ''}\u0000${right.scan_id || ''}`;
-  return leftIdentity.localeCompare(rightIdentity);
 }
 
 function ScanTime({ value }: { value?: string }) {
@@ -723,19 +687,14 @@ const ScanRowsTable = memo(function ScanRowsTable({
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
-        {scans.map((scan, index) => {
-          const hostname = scan.hostname?.trim() || 'Unknown host';
-          const rowKey = scan.scan_ref
-            || `${hostname}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
-          return (
-            <ScanRow
-              key={rowKey}
-              scan={scan}
-              removalDisabledReason={removalDisabledReason}
-              onRequestRemoval={onRequestRemoval}
-            />
-          );
-        })}
+        {scans.map((scan, index) => (
+          <ScanRow
+            key={scanRowKey(scan, index)}
+            scan={scan}
+            removalDisabledReason={removalDisabledReason}
+            onRequestRemoval={onRequestRemoval}
+          />
+        ))}
       </Table.Tbody>
     </Table>
   );
@@ -910,7 +869,7 @@ function SealScanReview({
                       : scanRef
                         ? undefined
                         : 'This attempt has no stable scan reference and cannot be removed.';
-                const attemptKey = scanIdentity(attempt, index);
+                const attemptKey = scanRowKey(attempt, index);
                 return (
                   <Paper key={attemptKey} p="xs" bg="dark.7" withBorder>
                     <Group align="flex-start" gap="sm" wrap="nowrap">

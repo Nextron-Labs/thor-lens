@@ -4,14 +4,7 @@ import { useState } from 'react';
 import type { CaseMeta, IngestScanSummary, ScanState } from '../api/types';
 import { formatAbsoluteTime, formatCount, formatRelativeTime } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
-
-function scanState(scan: IngestScanSummary, lifecycle?: string): ScanState {
-  if (scan.state || scan.scan_state) return scan.state ?? scan.scan_state ?? 'unknown';
-  if (scan.finish_observed) return 'complete';
-  if (lifecycle === 'open') return 'receiving';
-  if (lifecycle === 'finalizing' || lifecycle === 'published') return 'partial';
-  return 'unknown';
-}
+import { scanState } from '../utils/ingestScan';
 
 function countScans(scans: IngestScanSummary[], state: ScanState, lifecycle?: string): number {
   return scans.filter((scan) => scanState(scan, lifecycle) === state).length;
