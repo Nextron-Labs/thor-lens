@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -106,7 +105,7 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 		Config       *agentconfig.Config `json:"config,omitempty"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
@@ -167,7 +166,7 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 		Config        *agentconfig.Config `json:"config,omitempty"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
