@@ -46,8 +46,10 @@ type scoreShadowSearchHit struct {
 }
 
 type scoreShadowSearchPage struct {
-	hits  []scoreShadowSearchHit
-	calls int
+	hits      []scoreShadowSearchHit
+	calls     int
+	truncated bool
+	err       error
 }
 
 func (e *Engine) harvestScoreShadowCandidates(
@@ -79,8 +81,9 @@ func (e *Engine) harvestScoreShadowCandidates(
 		seedFeatures[index] = newScoreShadowEventFeatures(&seeds[index])
 	}
 	familyPools := make([][]scoreShadowHarvestCandidate, len(harvest.Families))
-	totalCalls := 0
+	var stats discoveryStats
 	for familyIndex, family := range harvest.Families {
+		before := stats
 		queries := scoreShadowFamilyQueries(seeds, family)
 		pool := make(map[string]scoreShadowHarvestCandidate)
 		for queryIndex, query := range queries {
@@ -92,11 +95,12 @@ func (e *Engine) harvestScoreShadowCandidates(
 			if !cached {
 				var searchErr error
 				page, searchErr = e.searchScoreShadowCandidatePages(ctx, query, policy.ChildMaxScore, pageSize, maxPages)
+				page.err = searchErr
 				searchCache[cacheKey] = page
-				totalCalls += page.calls
+				stats.calls += page.calls
 				if searchErr != nil {
 					if ctx.Err() != nil {
-						return nil, totalCalls, ctx.Err()
+						return nil, stats.calls, ctx.Err()
 					}
 					e.thinkingLog.AddStructured(ThinkingEntry{
 						Phase: PhaseError, Kind: "candidate_harvest_query_error",
@@ -106,6 +110,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 					})
 				}
 			}
+			stats.searched(cacheKey, len(page.hits), page.truncated, page.err)
 
 			for _, hit := range page.hits {
 				candidate := hit.event
@@ -139,11 +144,13 @@ func (e *Engine) harvestScoreShadowCandidates(
 		eligible := make(map[string]scoreShadowHarvestCandidate)
 		for _, probe := range probes {
 			hydrated, calls, hydrateErr := e.hydrateScoreShadowEvent(ctx, probe.Event)
-			totalCalls += calls
+			stats.calls += calls
+			stats.hydration(hydrateErr)
 			if hydrateErr != nil {
 				if ctx.Err() != nil {
-					return nil, totalCalls, ctx.Err()
+					return nil, stats.calls, ctx.Err()
 				}
+				e.debugLog("Candidate harvest could not hydrate event %s: %v", probe.Event.EventID, hydrateErr)
 				continue
 			}
 			matchIndex := scoreShadowFamilyMatchIndex(hydrated, family)
@@ -176,9 +183,13 @@ func (e *Engine) harvestScoreShadowCandidates(
 				"search_candidates":   len(pool),
 				"eligible_candidates": len(ordered),
 				"verified_candidates": countVerifiedScoreShadowCandidates(ordered),
+				"search_failures":     stats.searchFailures - before.searchFailures,
+				"hydration_failures":  stats.hydrationFailures - before.hydrationFailures,
+				"truncated_queries":   stats.truncatedQueries - before.truncatedQueries,
 			},
 		})
 	}
+	e.logSearchPageCap("score-shadow candidate harvest", stats.cappedQueries, pageSize, maxPages, "")
 
 	// Interleave families and de-duplicate event IDs globally. Skipped global
 	// duplicates automatically refill from the affected family's ordered pool.
@@ -221,7 +232,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 			break
 		}
 	}
-	return selected, totalCalls, nil
+	return selected, stats.calls, stats.err("score-shadow candidate harvest", len(selected))
 }
 
 func (e *Engine) hydrateScoreShadowEvent(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
@@ -297,9 +308,11 @@ func (e *Engine) searchScoreShadowCandidatePages(
 			e.cacheEvent(event)
 		}
 		if len(events) < pageSize {
-			break
+			return result, nil
 		}
 	}
+	// Every allowed page was full, so more matches may remain.
+	result.truncated = true
 	return result, nil
 }
 

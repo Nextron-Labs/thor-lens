@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,9 +34,10 @@ type deterministicDiscoverySearchKey struct {
 }
 
 type deterministicDiscoverySearchResult struct {
-	events []mcpclient.Event
-	calls  int
-	err    error
+	events    []mcpclient.Event
+	calls     int
+	truncated bool
+	err       error
 }
 
 // executeDeterministicDiscovery performs the trusted, bounded discovery phase
@@ -76,6 +78,8 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 	searchFailures := 0
 	successfulSearches := 0
 	hydrationFailures := 0
+	truncatedQueries := 0
+	var cappedQueries []string
 	var lastSearchError error
 	var lastHydrationError error
 
@@ -104,6 +108,12 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 			}
 			successfulSearches++
 			totalSearchHits += len(result.events)
+			if result.truncated {
+				truncatedQueries++
+				if !slices.Contains(cappedQueries, key.text) {
+					cappedQueries = append(cappedQueries, key.text)
+				}
+			}
 
 			seenInQuery := make(map[string]struct{}, len(result.events))
 			for _, event := range result.events {
@@ -154,6 +164,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 		}
 	}
 	e.incrementMCPCalls(totalCalls)
+	e.logSearchPageCap("deterministic discovery", cappedQueries, pageSize, maxPages, todo.ID)
 	if successfulSearches == 0 && searchFailures > 0 {
 		return fmt.Errorf("all deterministic discovery searches failed; last error: %w", lastSearchError)
 	}
@@ -198,6 +209,7 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 			"mcp_calls":             totalCalls,
 			"search_failures":       searchFailures,
 			"hydration_failures":    hydrationFailures,
+			"truncated_queries":     truncatedQueries,
 		},
 	})
 	if searchFailures > 0 || hydrationFailures > 0 {
@@ -285,13 +297,15 @@ func (e *Engine) searchDeterministicDiscoveryPages(
 			e.cacheEvent(event)
 		}
 		if !hasMore {
-			break
+			return result, nil
 		}
 		if nextOffset <= offset {
 			return result, fmt.Errorf("search_events returned a non-advancing pagination offset")
 		}
 		offset = nextOffset
 	}
+	// The last allowed page still reported more matches.
+	result.truncated = true
 	return result, nil
 }
 

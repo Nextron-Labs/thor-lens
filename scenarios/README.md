@@ -184,7 +184,10 @@ authority.
 
 Search or detail-hydration failures are never converted into a clean zero-hit
 result. Successfully retrieved candidates continue through analysis, but a
-persistent partial discovery failure leaves the run explicitly partial.
+persistent partial discovery failure leaves the run explicitly partial. A query
+whose matches continue past `max_pages_per_query` pages is named in a
+`search_page_cap` trace entry and counted as `truncated_queries`; that cap alone
+does not make the run partial.
 
 This policy changes scenario orchestration, not the ordinary MCP contract:
 interactive and model-issued `search_events` queries remain literal substring
@@ -238,6 +241,13 @@ Validated ranges:
 | `family.seed_terms` | At most `64` non-empty strings; required when `derive_seed_queries: true` |
 | `family.derive_seed_queries` | Boolean `true` or `false` |
 | `family.max_derived_seed_queries` | Integer `0..32` |
+
+Candidate-harvest search and detail-hydration failures are reported like
+deterministic discovery's: the surviving candidates and every seed are still
+queued, but the seed query fails after its retry and the run ends partial. Each
+family's `candidate_harvest` trace entry counts its `search_failures`,
+`hydration_failures` and `truncated_queries`, and queries cut off at
+`max_pages_per_query` pages are named in a `search_page_cap` entry.
 
 ## Compatibility-only fields
 
