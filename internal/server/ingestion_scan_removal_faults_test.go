@@ -1,0 +1,328 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/importer"
+	"github.com/NextronSystems/thor-lens/internal/ingest"
+)
+
+// scanRemovalPath removes one previewed scan with its confirmation token, as
+// DELETE /api/ingest/scans/{scanRef} does or as the cleanup step of a seal
+// does. Only the single removal reports a warning.
+type scanRemovalPath struct {
+	name   string
+	remove func(ctx context.Context, service *ingestionService, scanRef, token string) (warning string, err error)
+}
+
+var scanRemovalPaths = []scanRemovalPath{
+	{name: "single", remove: func(ctx context.Context, service *ingestionService, scanRef, token string) (string, error) {
+		_, warning, err := service.removeScan(ctx, scanRef, token)
+		return warning, err
+	}},
+	{name: "finalize-cleanup", remove: func(ctx context.Context, service *ingestionService, scanRef, token string) (string, error) {
+		return "", service.cleanupScansForFinalize(ctx, []finalizeScanCleanupRequest{
+			{ScanRef: scanRef, ConfirmationToken: token},
+		})
+	}},
+}
+
+var errInjectedCheckpointRead = errors.New("injected committed checkpoint read failure")
+
+// confirmRemoval previews the removal of a scan and returns its confirmation
+// token.
+func (s *projectionReconcileStack) confirmRemoval(t *testing.T, scanRef string) string {
+	t.Helper()
+	preview, err := s.service.previewScanRemoval(context.Background(), scanRef, true)
+	if err != nil || !preview.Removable || preview.ConfirmationToken == "" {
+		t.Fatalf("removal preview = %#v, %v", preview, err)
+	}
+	return preview.ConfirmationToken
+}
+
+// committedSpool returns the spool path of a committed receiver source.
+func (s *projectionReconcileStack) committedSpool(t *testing.T, scanID string) string {
+	t.Helper()
+	checkpoint, err := s.receiver.CommittedCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range checkpoint.Sources {
+		if source.ScanID == scanID {
+			return source.Path
+		}
+	}
+	t.Fatalf("committed checkpoint has no source for %s: %#v", scanID, checkpoint.Sources)
+	return ""
+}
+
+// requireReceiverKeepsBothScans checks that the receiver and its committed
+// checkpoint still hold both scans and their 7 records.
+func (s *projectionReconcileStack) requireReceiverKeepsBothScans(t *testing.T) {
+	t.Helper()
+	snapshot := s.receiver.Snapshot()
+	checkpoint, err := s.receiver.CommittedCheckpoint()
+	if err != nil {
+		t.Fatalf("committed checkpoint after the failed removal: %v", err)
+	}
+	if len(snapshot.Scans) != 2 || snapshot.Records != 7 || len(checkpoint.Sources) != 2 || checkpoint.Summary.Records != 7 {
+		t.Fatalf("receiver after the failed removal: scans=%d records=%d, checkpoint sources=%d records=%d; want both scans",
+			len(snapshot.Scans), snapshot.Records, len(checkpoint.Sources), checkpoint.Summary.Records)
+	}
+}
+
+// requireRemovalRolledBack checks that a failed removal left the receiver and
+// the projection with both scans.
+func (s *projectionReconcileStack) requireRemovalRolledBack(t *testing.T) {
+	t.Helper()
+	s.requireReceiverKeepsBothScans(t)
+	if sources := s.projectedSources(); len(sources) != 2 {
+		t.Fatalf("projection after the failed removal = %v, want both sources", sources)
+	}
+}
+
+// requireRemovalFinished checks that the removed scan is gone from the
+// receiver and the projection and that its retained spool was discarded.
+func (s *projectionReconcileStack) requireRemovalFinished(t *testing.T, removedSpool string) {
+	t.Helper()
+	if scans := s.receiver.Snapshot().Scans; len(scans) != 1 || scans[0].ScanID != "scan-kept" {
+		t.Fatalf("receiver scans after the removal = %#v", scans)
+	}
+	s.requireOnlyKeptScanProjected(t, 2)
+	if _, err := os.Stat(removedSpool); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retained spool of the removed scan: stat error = %v, want it discarded", err)
+	}
+}
+
+// A removal that fails before the rebuilt case is published puts the
+// receiver scan back and leaves the projection untouched. The confirmation
+// stays valid: the same removal succeeds once the fault is gone.
+func TestScanRemovalRollsBackWhenItFailsBeforePublication(t *testing.T) {
+	faults := []struct {
+		name string
+		// inject arms the fault and returns what clears it.
+		inject func(t *testing.T, stack *projectionReconcileStack, faults *interruptedScanRemovalReceiver) (clear func())
+		check  func(error) bool
+	}{
+		{
+			name: "checkpoint-read-fails",
+			inject: func(_ *testing.T, _ *projectionReconcileStack, faults *interruptedScanRemovalReceiver) func() {
+				faults.afterRemove = func() {
+					faults.committedCheckpoint = func() (ingest.Checkpoint, error) {
+						return ingest.Checkpoint{}, errInjectedCheckpointRead
+					}
+				}
+				return func() { faults.afterRemove = nil }
+			},
+			check: func(err error) bool { return errors.Is(err, errInjectedCheckpointRead) },
+		},
+		{
+			name: "checkpoint-still-lists-removed-scan",
+			inject: func(t *testing.T, stack *projectionReconcileStack, faults *interruptedScanRemovalReceiver) func() {
+				stale, err := stack.receiver.CommittedCheckpoint()
+				if err != nil {
+					t.Fatal(err)
+				}
+				faults.afterRemove = func() {
+					faults.committedCheckpoint = func() (ingest.Checkpoint, error) { return stale, nil }
+				}
+				return func() { faults.afterRemove = nil }
+			},
+			check: func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), "removed scan remained in committed checkpoint")
+			},
+		},
+		{
+			// A leftover staging directory makes the rebuild refuse to start;
+			// reopening the projection discards it and finds the unchanged
+			// generation, which still holds the removed source.
+			name: "rebuild-fails-and-reopen-finds-source",
+			inject: func(t *testing.T, stack *projectionReconcileStack, _ *interruptedScanRemovalReceiver) func() {
+				stage := filepath.Join(stack.service.caseDir, ".live", "rebuild-stage")
+				if err := os.Mkdir(stage, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("reopening the projection did not discard the leftover stage: %v", err)
+					}
+				}
+			},
+			check: func(err error) bool { return errors.Is(err, importer.ErrLiveProjectionFail) },
+		},
+		{
+			// An unreadable rebuild journal makes both the rebuild and the
+			// reopen fail.
+			name: "rebuild-and-reopen-fail",
+			inject: func(t *testing.T, stack *projectionReconcileStack, _ *interruptedScanRemovalReceiver) func() {
+				journal := filepath.Join(stack.service.caseDir, ".live", "rebuild.json")
+				if err := os.WriteFile(journal, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					if err := os.Remove(journal); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			check: func(err error) bool {
+				return errors.Is(err, importer.ErrLiveProjectionFail) && errors.Is(err, importer.ErrLiveStateCorrupt)
+			},
+		},
+	}
+	for _, path := range scanRemovalPaths {
+		for _, fault := range faults {
+			t.Run(path.name+"/"+fault.name, func(t *testing.T) {
+				ctx := context.Background()
+				var interposed *interruptedScanRemovalReceiver
+				stack := openProjectionReconcileStack(t, filepath.Join(t.TempDir(), "cases"),
+					func(receiver *ingest.Receiver) networkIngestionReceiver {
+						interposed = &interruptedScanRemovalReceiver{Receiver: receiver}
+						return interposed
+					})
+				removedRef := stack.receiveAndProjectTwoScans(t)
+				removedSpool := stack.committedSpool(t, "scan-removed")
+				token := stack.confirmRemoval(t, removedRef)
+
+				clear := fault.inject(t, stack, interposed)
+				_, err := path.remove(ctx, stack.service, removedRef, token)
+				if !fault.check(err) {
+					t.Fatalf("failed removal error = %v", err)
+				}
+				stack.requireRemovalRolledBack(t)
+
+				clear()
+				if warning, err := path.remove(ctx, stack.service, removedRef, token); err != nil || warning != "" {
+					t.Fatalf("removal after the fault cleared = %q, %v", warning, err)
+				}
+				stack.requireRemovalFinished(t, removedSpool)
+			})
+		}
+	}
+}
+
+// The live projection cannot be opened when a removal starts: after a
+// restart, an unreadable rebuild journal keeps it closed. The removal is
+// rolled back before the receiver tombstone could leave the projection
+// behind, and the projection catches up once the journal is gone.
+func TestScanRemovalRollsBackWhenTheProjectionCannotBeOpened(t *testing.T) {
+	for _, path := range scanRemovalPaths {
+		t.Run(path.name, func(t *testing.T) {
+			ctx := context.Background()
+			casesDir := filepath.Join(t.TempDir(), "cases")
+			first := openProjectionReconcileStack(t, casesDir, nil)
+			removedRef := first.receiveAndProjectTwoScans(t)
+			first.stop()
+			journal := filepath.Join(casesDir, projectionReconcileCase, ".live", "rebuild.json")
+			if err := os.WriteFile(journal, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			second := openProjectionReconcileStack(t, casesDir, nil)
+			token := second.confirmRemoval(t, removedRef)
+			if _, err := path.remove(ctx, second.service, removedRef, token); !errors.Is(err, importer.ErrLiveStateCorrupt) {
+				t.Fatalf("removal without an open projection = %v", err)
+			}
+			second.requireReceiverKeepsBothScans(t)
+
+			if err := os.Remove(journal); err != nil {
+				t.Fatal(err)
+			}
+			if err := second.service.projectCommitted(ctx); err != nil {
+				t.Fatalf("projection after the journal is gone: %v", err)
+			}
+			if sources := second.projectedSources(); len(sources) != 2 {
+				t.Fatalf("projection after the rolled-back removal = %v, want both sources", sources)
+			}
+			if session := second.service.state().Session; session == nil || session.ProjectionStatus != "current" ||
+				session.MaterializedRecords != 7 {
+				t.Fatalf("projection state after the rolled-back removal = %#v", session)
+			}
+		})
+	}
+}
+
+// A rebuild can fail after its replacement generation was committed. The
+// removal reopens the projection, finds the removed source gone and finishes
+// instead of putting back a scan whose evidence is no longer projected.
+func TestScanRemovalAdoptsARebuildThatCommittedBeforeItFailed(t *testing.T) {
+	for _, path := range scanRemovalPaths {
+		t.Run(path.name, func(t *testing.T) {
+			var interposed *interruptedScanRemovalReceiver
+			stack := openProjectionReconcileStack(t, filepath.Join(t.TempDir(), "cases"),
+				func(receiver *ingest.Receiver) networkIngestionReceiver {
+					interposed = &interruptedScanRemovalReceiver{Receiver: receiver}
+					return interposed
+				})
+			removedRef := stack.receiveAndProjectTwoScans(t)
+			removedSpool := stack.committedSpool(t, "scan-removed")
+			token := stack.confirmRemoval(t, removedRef)
+
+			// Commit the filtered generation on disk, then end the removal's
+			// time budget so that its own rebuild fails.
+			removalCtx, endRemoval := context.WithCancel(context.Background())
+			defer endRemoval()
+			interposed.afterRemove = func() {
+				checkpoint, err := stack.receiver.CommittedCheckpoint()
+				if err != nil {
+					t.Errorf("filtered checkpoint: %v", err)
+					return
+				}
+				committer, err := importer.OpenLive(stack.service.liveConfig)
+				if err != nil {
+					t.Errorf("open a second live case: %v", err)
+					return
+				}
+				if _, err := committer.Rebuild(context.Background(), liveCheckpointFromReceiver(checkpoint, false)); err != nil {
+					t.Errorf("commit the filtered generation: %v", err)
+				}
+				endRemoval()
+			}
+			if warning, err := path.remove(removalCtx, stack.service, removedRef, token); err != nil || warning != "" {
+				t.Fatalf("removal whose rebuild committed before it failed = %q, %v", warning, err)
+			}
+			stack.requireRemovalFinished(t, removedSpool)
+		})
+	}
+}
+
+// A retained spool that cannot be discarded does not fail the removal: the
+// tombstone and the rebuilt case are already durable. Only the single
+// removal reports it.
+func TestScanRemovalFinishesWhenTheRetainedSpoolCannotBeDiscarded(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions cannot make spool deletion fail here")
+	}
+	for _, path := range scanRemovalPaths {
+		t.Run(path.name, func(t *testing.T) {
+			casesDir := filepath.Join(t.TempDir(), "cases")
+			stack := openProjectionReconcileStack(t, casesDir, nil)
+			removedRef := stack.receiveAndProjectTwoScans(t)
+			removedSpool := stack.committedSpool(t, "scan-removed")
+			token := stack.confirmRemoval(t, removedRef)
+			sources := filepath.Dir(removedSpool)
+			if err := os.Chmod(sources, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(sources, 0o700) })
+
+			warning, err := path.remove(context.Background(), stack.service, removedRef, token)
+			if err != nil || (warning != "") != (path.name == "single") {
+				t.Fatalf("removal with an undeletable spool = %q, %v", warning, err)
+			}
+			if scans := stack.receiver.Snapshot().Scans; len(scans) != 1 || scans[0].ScanID != "scan-kept" {
+				t.Fatalf("receiver scans after the removal = %#v", scans)
+			}
+			stack.requireOnlyKeptScanProjected(t, 2)
+			if _, err := os.Stat(removedSpool); err != nil {
+				t.Fatalf("undeletable spool: %v", err)
+			}
+		})
+	}
+}

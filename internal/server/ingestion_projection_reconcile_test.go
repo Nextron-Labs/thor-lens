@@ -262,11 +262,14 @@ var errSimulatedCrash = errors.New("simulated process crash")
 
 // interruptedScanRemovalReceiver interposes on a scan removal after the
 // receiver tombstone is durable (afterRemove) and before a rollback
-// (beforeRestore).
+// (beforeRestore). A committedCheckpoint set by then replaces the next
+// committed checkpoint read. The single and the batch receiver calls are
+// interposed alike, so a test can drive either removal path.
 type interruptedScanRemovalReceiver struct {
 	*ingest.Receiver
-	afterRemove   func()
-	beforeRestore func()
+	afterRemove         func()
+	beforeRestore       func()
+	committedCheckpoint func() (ingest.Checkpoint, error)
 }
 
 func (r *interruptedScanRemovalReceiver) RemoveScan(scanRef string) (ingest.ScanRemoval, error) {
@@ -277,11 +280,34 @@ func (r *interruptedScanRemovalReceiver) RemoveScan(scanRef string) (ingest.Scan
 	return removal, err
 }
 
+func (r *interruptedScanRemovalReceiver) RemoveScansIfUnchanged(expected []ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
+	removed, err := r.Receiver.RemoveScansIfUnchanged(expected)
+	if err == nil && r.afterRemove != nil {
+		r.afterRemove()
+	}
+	return removed, err
+}
+
 func (r *interruptedScanRemovalReceiver) RestoreScan(removal ingest.ScanRemoval) error {
 	if r.beforeRestore != nil {
 		r.beforeRestore()
 	}
 	return r.Receiver.RestoreScan(removal)
+}
+
+func (r *interruptedScanRemovalReceiver) RestoreScans(removals []ingest.ScanRemoval) error {
+	if r.beforeRestore != nil {
+		r.beforeRestore()
+	}
+	return r.Receiver.RestoreScans(removals)
+}
+
+func (r *interruptedScanRemovalReceiver) CommittedCheckpoint() (ingest.Checkpoint, error) {
+	if read := r.committedCheckpoint; read != nil {
+		r.committedCheckpoint = nil
+		return read()
+	}
+	return r.Receiver.CommittedCheckpoint()
 }
 
 // The process dies after the removal tombstone is durable and before the
@@ -372,53 +398,57 @@ func TestInterruptedScanRemovalIsReconciledAfterRestart(t *testing.T) {
 // the removed scan's sender retried meanwhile. The tombstone stays durable, so
 // the next projection tick must finish the removal.
 func TestScanRemovalWithFailedRollbackIsReconciledByNextProjection(t *testing.T) {
-	casesDir := filepath.Join(t.TempDir(), "cases")
-	ctx := context.Background()
-	var interrupted *interruptedScanRemovalReceiver
-	stack := openProjectionReconcileStack(t, casesDir, func(receiver *ingest.Receiver) networkIngestionReceiver {
-		interrupted = &interruptedScanRemovalReceiver{Receiver: receiver}
-		return interrupted
-	})
-	removedRef := stack.receiveAndProjectTwoScans(t)
-	preview, err := stack.service.previewScanRemoval(ctx, removedRef, true)
-	if err != nil || !preview.Removable || preview.ConfirmationToken == "" {
-		t.Fatalf("removal preview = %#v, %v", preview, err)
-	}
-
-	// The removal's time budget ends before the rebuild starts.
-	removalCtx, endRemoval := context.WithCancel(ctx)
-	defer endRemoval()
-	interrupted.afterRemove = endRemoval
-	interrupted.beforeRestore = func() {
-		accepted := stack.receiver.Snapshot().ConnectionsAccepted
-		sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress,
-			receivedCompleteScanTestRecords("RUNE", "scan-removed")[:1])
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			snapshot := stack.receiver.Snapshot()
-			if snapshot.ConnectionsAccepted > accepted && snapshot.ActiveConnections == 0 {
-				return
+	for _, path := range scanRemovalPaths {
+		t.Run(path.name, func(t *testing.T) {
+			casesDir := filepath.Join(t.TempDir(), "cases")
+			ctx := context.Background()
+			var interrupted *interruptedScanRemovalReceiver
+			stack := openProjectionReconcileStack(t, casesDir, func(receiver *ingest.Receiver) networkIngestionReceiver {
+				interrupted = &interruptedScanRemovalReceiver{Receiver: receiver}
+				return interrupted
+			})
+			removedRef := stack.receiveAndProjectTwoScans(t)
+			preview, err := stack.service.previewScanRemoval(ctx, removedRef, true)
+			if err != nil || !preview.Removable || preview.ConfirmationToken == "" {
+				t.Fatalf("removal preview = %#v, %v", preview, err)
 			}
-			if time.Now().After(deadline) {
-				t.Errorf("retried sender was not handled: %#v", snapshot)
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	_, _, err = stack.service.removeScan(removalCtx, removedRef, preview.ConfirmationToken)
-	if !errors.Is(err, context.Canceled) || !errors.Is(err, ingest.ErrScanRemovalConflict) {
-		t.Fatalf("interrupted removal error = %v, want a canceled rebuild and a refused rollback", err)
-	}
-	if scans := stack.receiver.Snapshot().Scans; len(scans) != 1 || scans[0].ScanID != "scan-kept" {
-		t.Fatalf("receiver scans after the refused rollback = %#v", scans)
-	}
-	if sources := stack.projectedSources(); len(sources) != 2 {
-		t.Fatalf("projection after the failed removal = %v, want the unrebuilt projection", sources)
-	}
 
-	if err := stack.service.projectCommitted(ctx); err != nil {
-		t.Fatalf("next projection tick: %v", err)
+			// The removal's time budget ends before the rebuild starts.
+			removalCtx, endRemoval := context.WithCancel(ctx)
+			defer endRemoval()
+			interrupted.afterRemove = endRemoval
+			interrupted.beforeRestore = func() {
+				accepted := stack.receiver.Snapshot().ConnectionsAccepted
+				sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress,
+					receivedCompleteScanTestRecords("RUNE", "scan-removed")[:1])
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					snapshot := stack.receiver.Snapshot()
+					if snapshot.ConnectionsAccepted > accepted && snapshot.ActiveConnections == 0 {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Errorf("retried sender was not handled: %#v", snapshot)
+						return
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			_, err = path.remove(removalCtx, stack.service, removedRef, preview.ConfirmationToken)
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, ingest.ErrScanRemovalConflict) {
+				t.Fatalf("interrupted removal error = %v, want a canceled rebuild and a refused rollback", err)
+			}
+			if scans := stack.receiver.Snapshot().Scans; len(scans) != 1 || scans[0].ScanID != "scan-kept" {
+				t.Fatalf("receiver scans after the refused rollback = %#v", scans)
+			}
+			if sources := stack.projectedSources(); len(sources) != 2 {
+				t.Fatalf("projection after the failed removal = %v, want the unrebuilt projection", sources)
+			}
+
+			if err := stack.service.projectCommitted(ctx); err != nil {
+				t.Fatalf("next projection tick: %v", err)
+			}
+			stack.requireOnlyKeptScanProjected(t, 2)
+		})
 	}
-	stack.requireOnlyKeptScanProjected(t, 2)
 }
