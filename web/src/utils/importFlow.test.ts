@@ -1,0 +1,280 @@
+import { describe, expect, it } from 'vitest';
+import type { ImportDiagnosticsResponse, ImportJob, ImportStatus } from '../api/types';
+import {
+  importFlowJob,
+  importFlowReducer,
+  importFormErrors,
+  initialImportFlow,
+  type DiagnosticsPreview,
+  type ImportFlowAction,
+  type ImportFlowPhase,
+  type ImportFlowState,
+} from './importFlow';
+
+function job(status: ImportStatus, overrides: Partial<ImportJob> = {}): ImportJob {
+  return {
+    id: 'job-1',
+    status,
+    phase: '',
+    case_name: 'case',
+    file_name: 'a.jsonl',
+    total_bytes: 1000,
+    processed_bytes: 0,
+    input_lines: 0,
+    timeline_rows: 0,
+    diagnostics: 0,
+    ...overrides,
+  };
+}
+
+const diagnostics: ImportDiagnosticsResponse = { total: 0, items: [] };
+const formErrors = { submitError: 'refused', caseNameError: 'taken', logTimezoneError: 'unknown zone' };
+
+// One state of every phase, with data in every field.
+const states: Record<ImportFlowPhase, ImportFlowState> = {
+  idle: { phase: 'idle', ...formErrors },
+  checking: { phase: 'checking', ...formErrors },
+  uploading: { phase: 'uploading', progress: { loaded: 10, total: 100 } },
+  processing: { phase: 'processing', job: job('importing'), pollError: 'poll failed' },
+  completed: { phase: 'completed', job: job('completed', { diagnostics: 3 }), diagnostics: { status: 'loading' } },
+  failed: { phase: 'failed', job: job('failed', { error: 'bad input' }) },
+};
+
+// One action of every type.
+const actions: ImportFlowAction[] = [
+  { type: 'submitRejected', message: 'Choose at least one THOR log file first.' },
+  { type: 'formErrorCleared', error: 'caseNameError' },
+  { type: 'checkStarted' },
+  { type: 'checkBlocked' },
+  { type: 'checkFailed', message: 'could not verify' },
+  { type: 'uploadStarted', total: 500 },
+  { type: 'uploadProgressed', loaded: 250, total: 500 },
+  { type: 'uploadSucceeded', job: job('queued') },
+  { type: 'uploadFailed', errors: { submitError: 'disk full' } },
+  { type: 'jobUpdated', job: job('activating') },
+  { type: 'pollFailed', message: 'poll failed again' },
+  { type: 'diagnosticsRequested' },
+  { type: 'diagnosticsLoaded', diagnostics },
+  { type: 'diagnosticsFailed', message: 'preview failed' },
+  { type: 'reset' },
+];
+
+// The actions each phase accepts; every other action leaves it unchanged.
+const accepted: Record<ImportFlowPhase, ImportFlowAction['type'][]> = {
+  idle: ['submitRejected', 'formErrorCleared', 'checkStarted'],
+  checking: ['formErrorCleared', 'checkBlocked', 'checkFailed', 'uploadStarted'],
+  uploading: ['uploadProgressed', 'uploadSucceeded', 'uploadFailed'],
+  processing: ['jobUpdated', 'pollFailed'],
+  completed: ['diagnosticsRequested', 'diagnosticsLoaded', 'diagnosticsFailed'],
+  failed: ['reset'],
+};
+
+// The fields each phase may hold, at run time.
+const fieldsOf: Record<ImportFlowPhase, string[]> = {
+  idle: ['caseNameError', 'logTimezoneError', 'phase', 'submitError'],
+  checking: ['caseNameError', 'logTimezoneError', 'phase', 'submitError'],
+  uploading: ['phase', 'progress'],
+  processing: ['job', 'phase', 'pollError'],
+  completed: ['diagnostics', 'job', 'phase'],
+  failed: ['job', 'phase'],
+};
+
+const phases = Object.keys(states) as ImportFlowPhase[];
+
+describe('importFlowReducer', () => {
+  describe.each(phases)('in %s', (phase) => {
+    it.each(actions.filter((action) => !accepted[phase].includes(action.type)))(
+      'ignores $type',
+      (action) => {
+        expect(importFlowReducer(states[phase], action)).toBe(states[phase]);
+      },
+    );
+
+    it('builds only states of a known phase with that phase\'s fields', () => {
+      actions.forEach((action) => {
+        const next = importFlowReducer(states[phase], action);
+        expect(Object.keys(fieldsOf)).toContain(next.phase);
+        expect(Object.keys(next).sort()).toEqual(fieldsOf[next.phase]);
+      });
+    });
+  });
+
+  describe('idle', () => {
+    const idle = initialImportFlow();
+
+    it('is where a page without an import starts', () => {
+      expect(idle).toEqual({ phase: 'idle', submitError: null, caseNameError: null, logTimezoneError: null });
+    });
+
+    it('shows a refused selection and keeps the field errors', () => {
+      expect(importFlowReducer(states.idle, { type: 'submitRejected', message: 'Enter a name for the case.' }))
+        .toEqual({ ...states.idle, submitError: 'Enter a name for the case.' });
+    });
+
+    it('clears one error at a time, and only once', () => {
+      const cleared = importFlowReducer(states.idle, { type: 'formErrorCleared', error: 'logTimezoneError' });
+      expect(cleared).toEqual({ ...states.idle, logTimezoneError: null });
+      expect(importFlowReducer(cleared, { type: 'formErrorCleared', error: 'logTimezoneError' })).toBe(cleared);
+    });
+
+    it('starts the availability check with the errors still on screen', () => {
+      expect(importFlowReducer(states.idle, { type: 'checkStarted' })).toEqual({ ...states.checking });
+    });
+  });
+
+  describe('checking', () => {
+    it('keeps the field errors when a case is active, without an alert', () => {
+      expect(importFlowReducer(states.checking, { type: 'checkBlocked' }))
+        .toEqual({ ...states.idle, submitError: null });
+    });
+
+    it('returns to the form with the reason the check failed', () => {
+      expect(importFlowReducer(states.checking, { type: 'checkFailed', message: 'could not verify' }))
+        .toEqual({ ...states.idle, submitError: 'could not verify' });
+    });
+
+    it('lets the analyst clear an error while it waits', () => {
+      expect(importFlowReducer(states.checking, { type: 'formErrorCleared', error: 'submitError' }))
+        .toEqual({ ...states.checking, submitError: null });
+    });
+
+    it('starts the upload at zero bytes and drops the previous errors', () => {
+      expect(importFlowReducer(states.checking, { type: 'uploadStarted', total: 500 }))
+        .toEqual({ phase: 'uploading', progress: { loaded: 0, total: 500 } });
+    });
+  });
+
+  describe('uploading', () => {
+    it('follows the bytes sent', () => {
+      expect(importFlowReducer(states.uploading, { type: 'uploadProgressed', loaded: 250, total: 500 }))
+        .toEqual({ phase: 'uploading', progress: { loaded: 250, total: 500 } });
+    });
+
+    it.each([
+      ['queued', 'processing'],
+      ['importing', 'processing'],
+      ['activating', 'processing'],
+      ['completed', 'completed'],
+      ['failed', 'failed'],
+    ] as const)('goes on with an accepted job that is %s', (status, phase) => {
+      const accepted = job(status);
+      const next = importFlowReducer(states.uploading, { type: 'uploadSucceeded', job: accepted });
+      expect(next.phase).toBe(phase);
+      expect(importFlowJob(next)).toBe(accepted);
+    });
+
+    it.each([
+      [{ caseNameError: 'A case with this name already exists.' }],
+      [{ logTimezoneError: 'Invalid log timezone "Mars/Base".' }],
+      [{ submitError: 'The upload could not reach the THOR Lens server.' }],
+      [{}],
+    ])('returns to the form with only the refusal %j', (errors) => {
+      expect(importFlowReducer(states.uploading, { type: 'uploadFailed', errors }))
+        .toEqual({ phase: 'idle', submitError: null, caseNameError: null, logTimezoneError: null, ...errors });
+    });
+  });
+
+  describe('processing', () => {
+    it('follows the job and clears a poll error', () => {
+      const next = importFlowReducer(states.processing, { type: 'jobUpdated', job: job('activating') });
+      expect(next).toEqual({ phase: 'processing', job: job('activating'), pollError: null });
+    });
+
+    it('keeps the job when a poll fails', () => {
+      expect(importFlowReducer(states.processing, { type: 'pollFailed', message: 'offline' }))
+        .toEqual({ ...states.processing, pollError: 'offline' });
+    });
+
+    it('ends with the summary, its preview not yet requested', () => {
+      const completed = job('completed', { diagnostics: 2 });
+      expect(importFlowReducer(states.processing, { type: 'jobUpdated', job: completed }))
+        .toEqual({ phase: 'completed', job: completed, diagnostics: { status: 'idle' } });
+    });
+
+    it('ends with the failure', () => {
+      const failed = job('failed', { error: 'bad input' });
+      expect(importFlowReducer(states.processing, { type: 'jobUpdated', job: failed }))
+        .toEqual({ phase: 'failed', job: failed });
+    });
+  });
+
+  describe('completed', () => {
+    it('loads the diagnostic preview', () => {
+      const loading = importFlowReducer(states.completed, { type: 'diagnosticsRequested' });
+      expect(loading).toEqual({ ...states.completed, diagnostics: { status: 'loading' } });
+      expect(importFlowReducer(loading, { type: 'diagnosticsLoaded', diagnostics }))
+        .toEqual({ ...states.completed, diagnostics: { status: 'loaded', diagnostics } });
+      expect(importFlowReducer(loading, { type: 'diagnosticsFailed', message: 'preview failed' }))
+        .toEqual({ ...states.completed, diagnostics: { status: 'failed', error: 'preview failed' } });
+    });
+  });
+
+  describe('failed', () => {
+    it('goes back to an empty form', () => {
+      expect(importFlowReducer(states.failed, { type: 'reset' })).toEqual(initialImportFlow());
+    });
+  });
+});
+
+describe('initialImportFlow', () => {
+  it.each([
+    ['queued', 'processing'],
+    ['importing', 'processing'],
+    ['activating', 'processing'],
+    ['completed', 'completed'],
+    ['failed', 'failed'],
+  ] as const)('resumes a %s import in %s', (status, phase) => {
+    const resumed = initialImportFlow(job(status));
+    expect(resumed.phase).toBe(phase);
+    expect(importFlowJob(resumed)).toEqual(job(status));
+  });
+
+  it('ends an import with a status the server does not send like a failed one', () => {
+    const unknown = job('paused' as ImportStatus);
+    expect(initialImportFlow(unknown)).toEqual({ phase: 'failed', job: unknown });
+  });
+});
+
+describe('selectors', () => {
+  it('give the job only in the phases that have one', () => {
+    expect(phases.filter((phase) => importFlowJob(states[phase]) !== null))
+      .toEqual(['processing', 'completed', 'failed']);
+  });
+
+  it('give the form errors only in the form phases', () => {
+    expect(importFormErrors(states.idle)).toEqual(formErrors);
+    expect(importFormErrors(states.checking)).toEqual(formErrors);
+    (['uploading', 'processing', 'completed', 'failed'] as const).forEach((phase) => {
+      expect(importFormErrors(states[phase])).toEqual({ submitError: null, caseNameError: null, logTimezoneError: null });
+    });
+  });
+});
+
+describe('ImportFlowState', () => {
+  it('cannot express a state that mixes phases', () => {
+    const failedJob = job('failed');
+    const impossible: ImportFlowState[] = [
+      // @ts-expect-error an upload has no job yet
+      { phase: 'uploading', progress: { loaded: 0, total: 1 }, job: failedJob },
+      // @ts-expect-error a poll error belongs to a running import
+      { phase: 'completed', job: failedJob, diagnostics: { status: 'idle' }, pollError: 'offline' },
+      // @ts-expect-error form errors belong to the form
+      { phase: 'processing', job: failedJob, pollError: null, submitError: 'refused' },
+      // @ts-expect-error the summary and the failure need their job
+      { phase: 'failed' },
+      // @ts-expect-error the form has no upload progress
+      { phase: 'checking', submitError: null, caseNameError: null, logTimezoneError: null, progress: { loaded: 0, total: 1 } },
+    ];
+    // Each of these fails to compile (tsc -b checks this file); at run time
+    // they carry fields their phase does not have.
+    impossible.forEach((state) => {
+      expect(Object.keys(state).sort()).not.toEqual(fieldsOf[state.phase]);
+    });
+  });
+
+  it('cannot express a loaded preview without its diagnostics', () => {
+    // @ts-expect-error a loaded preview has its diagnostics
+    const loadedWithoutData: DiagnosticsPreview = { status: 'loaded' };
+    expect(loadedWithoutData).not.toHaveProperty('diagnostics');
+  });
+});
