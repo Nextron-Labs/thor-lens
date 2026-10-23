@@ -332,7 +332,9 @@ function appendEventsFilterParams(params: URLSearchParams, filter: EventsFilter)
   }
   if (filter.search) params.set('q', filter.search);
   if (filter.tags?.length) {
-    params.set('tags', filter.tags.join(','));
+    // One tag parameter per tag: a tag name may contain a comma, which the
+    // comma-separated tags parameter would split.
+    for (const tag of filter.tags) params.append('tag', tag);
     params.set('tag_logic', filter.tagLogic || 'or');
   }
   if (filter.bookmarkedBy?.length) params.set('bookmarked_by', filter.bookmarkedBy.join(','));

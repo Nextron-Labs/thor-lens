@@ -141,6 +141,14 @@ func parseAnnotationScope(r *http.Request) (annotationScope, error) {
 		tags:     splitTrimmed(queryValues.Get("tags"), ","),
 		tagLogic: queryValues.Get("tag_logic"),
 	}
+	// A tag name may contain a comma, which the comma-separated tags parameter
+	// splits. tag is repeated once per tag instead and is what the UI sends.
+	if tags := queryList(r, "tag"); len(tags) > 0 {
+		if len(scope.tags) > 0 {
+			return scope, errors.New("tag and tags cannot be combined")
+		}
+		scope.tags = tags
+	}
 	if scope.tagLogic == "" {
 		scope.tagLogic = "or"
 	}

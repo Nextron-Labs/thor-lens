@@ -38,6 +38,19 @@ func splitQueryList(r *http.Request, names ...string) []string {
 	return nil
 }
 
+// queryList returns every value of a repeatable parameter, trimmed, without
+// blank values. Unlike splitTrimmed it never splits: a value may contain a
+// comma.
+func queryList(r *http.Request, name string) []string {
+	var result []string
+	for _, value := range r.URL.Query()[name] {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
+}
+
 // APIHandler handles all API requests
 type APIHandler struct {
 	query        *storage.DuckDBEngine

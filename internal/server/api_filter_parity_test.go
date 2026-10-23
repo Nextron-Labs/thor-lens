@@ -388,3 +388,39 @@ func TestEventFilterParityHonorsExclusionFilters(t *testing.T) {
 		})
 	}
 }
+
+// A tag name may contain a comma. The UI sends one tag parameter per selected
+// tag, so "C2, beacon" stays one tag under both tag logics. The
+// comma-separated tags parameter keeps its meaning for existing callers, so it
+// still reads that name as the two tags "C2" and "beacon".
+func TestTagFilterWithComma(t *testing.T) {
+	handler, ids := newParityHandler(t)
+	for _, tag := range []struct {
+		name   string
+		events []int
+	}{{"C2, beacon", []int{0, 1, 7}}, {"C2", []int{3}}, {"beacon", []int{8}}} {
+		for _, event := range tag.events {
+			if err := handler.annotations.AddTag(ids[event], tag.name, storage.AnnotationCategoryHuman); err != nil {
+				t.Fatalf("AddTag(%s, %q) error = %v", ids[event], tag.name, err)
+			}
+		}
+	}
+	// alpha is on events 1, 2 and 4 (see parityEvents).
+	for _, test := range []struct {
+		name  string
+		query string
+		want  int64
+	}{
+		{"one tag with a comma", "tag=C2%2C+beacon", 3},
+		{"with or", "tag=C2%2C+beacon&tag=alpha&tag_logic=or", 5},
+		{"with and", "tag=C2%2C+beacon&tag=alpha&tag_logic=and", 1},
+		{"and with a part of the name", "tag=C2%2C+beacon&tag=C2&tag_logic=and", 0},
+		{"blank values are ignored", "tag=C2%2C+beacon&tag=+&tag_logic=and", 3},
+		{"tags stays comma-separated", "tags=C2%2C+beacon", 2},
+		{"tags stays comma-separated with and", "tags=C2%2C+beacon&tag_logic=and", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requireEventViews(t, handler, test.query, test.want)
+		})
+	}
+}
