@@ -290,6 +290,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   // The facet counts fall back to the metadata's totals. They read it here: a
   // metadata update alone must not reload them.
   const metaRef = useRef<CaseMeta | null>(null);
+  // Set once a facet counts answer has applied. The case-wide hostname counts
+  // of the case load only stand in until then.
+  const facetCountsAppliedRef = useRef(false);
   const eventDetailAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
 
@@ -533,7 +536,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       if (configResult.status === 'fulfilled') setUiConfig(configResult.value);
       if (tagsResult.status === 'fulfilled') setAllTags(tagsResult.value || {});
       if (exclusionsResult.status === 'fulfilled') setExclusionFilters(exclusionsResult.value || []);
-      if (hostnameResult.status === 'fulfilled') setHostnameCounts(hostnameResult.value || {});
+      if (hostnameResult.status === 'fulfilled' && !facetCountsAppliedRef.current) {
+        setHostnameCounts(hostnameResult.value || {});
+      }
 
       for (const result of [metaResult, configResult, tagsResult, exclusionsResult, hostnameResult]) {
         if (result.status === 'rejected') console.error('Failed to load initial data:', result.reason);
@@ -661,6 +666,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       );
     } finally {
       if (filteredCountsAbortController.current === controller) {
+        facetCountsAppliedRef.current = true;
         setObjectTypeCountsReady(true);
       }
     }
