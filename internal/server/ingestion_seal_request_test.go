@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,5 +107,21 @@ func TestSealRequestContextIsDetachedAndBounded(t *testing.T) {
 	if response.Code != http.StatusOK || receiver.contextErr != nil || !receiver.deadline {
 		t.Fatalf("seal context: status=%d err=%v deadline=%t, want 200, not cancelled, with a deadline",
 			response.Code, receiver.contextErr, receiver.deadline)
+	}
+}
+
+// After a receive failure the receiver refuses to seal until a restart; the
+// API says so instead of reporting an internal error.
+func TestSealRequestAfterAReceiveFailureIsAConflict(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	host.ingestion = &ingestionService{
+		receiver: &stubNetworkIngestionReceiver{finalizeErr: ingest.ErrReceiveFailed},
+		caseName: "incoming", listenAddress: "127.0.0.1:9443", transport: "tcp",
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/ingest/finalize", bytes.NewBufferString(`{"allow_partial":true}`))
+	request.Header.Set(setupRequestHeader, "1")
+	response := serveSetupRequest(handler, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "restart THOR Lens") {
+		t.Fatalf("seal after a receive failure = %d %s, want 409 that asks for a restart", response.Code, response.Body.String())
 	}
 }

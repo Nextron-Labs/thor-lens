@@ -225,6 +225,13 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 		r.mu.Unlock()
 		r.processMu.Unlock()
 		return ErrFinalizing
+	case LifecycleReceiveFailed:
+		// The receiver cannot trust its in-memory state after a persistence
+		// failure (see failLocked), and a spool that failed validation fails
+		// it again. Reopening continues from the last checkpoint.
+		r.mu.Unlock()
+		r.processMu.Unlock()
+		return ErrReceiveFailed
 	}
 	if r.activeConnectionsLocked() > 0 {
 		r.mu.Unlock()
@@ -253,10 +260,9 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 		return ErrIncomplete
 	}
 	if err := r.validateCommittedSpoolsLocked(); err != nil {
-		r.state.Health = HealthFailed
-		r.state.Lifecycle = LifecycleFinalizationFailed
-		r.state.Error = "one or more durable source spools failed finalization validation"
-		_ = saveManifest(r.sessionDir, r.state)
+		// Sealing again would fail the same check. Stop receipt; a restart
+		// validates the spools again.
+		r.failLocked("one or more durable source spools failed finalization validation", err)
 		r.mu.Unlock()
 		r.processMu.Unlock()
 		return err

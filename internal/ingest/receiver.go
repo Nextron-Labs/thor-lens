@@ -113,7 +113,8 @@ func Open(cfg Config) (*Receiver, error) {
 	}
 	receiver.deniedConnections.Store(state.DeniedConnections)
 	receiver.transportErrors.Store(state.TransportErrors)
-	if err := receiver.recoverSpools(); err != nil {
+	spoolsValid, err := receiver.recoverSpools()
+	if err != nil {
 		return nil, err
 	}
 	caseSession, caseInspectErr := inspectPublishedCaseSession(normalized.CasesDir, normalized.CaseName)
@@ -121,9 +122,8 @@ func Open(cfg Config) (*Receiver, error) {
 		return nil, caseInspectErr
 	}
 	if caseSession.Exists && caseSession.SessionID != receiver.state.SessionID {
-		receiver.state.Lifecycle = LifecycleFinalizationFailed
-		receiver.state.Error = "destination case belongs to a different ingestion session"
-		_ = saveManifest(sessionDir, receiver.state)
+		// Every Open checks the destination, so the clash is not recorded in
+		// the session: once the clashing case is gone, the session continues.
 		return nil, ErrCaseConflict
 	}
 	if normalized.CaseNameAutomatic && caseSession.Exists &&
@@ -141,6 +141,11 @@ func Open(cfg Config) (*Receiver, error) {
 		// publishing. Retain the spools and make the retry state explicit.
 		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		receiver.state.Error = "finalization was interrupted and must be retried"
+		if err := saveManifest(sessionDir, receiver.state); err != nil {
+			return nil, err
+		}
+	} else if spoolsValid && receiptStopped(receiver.state) {
+		resumeStoppedReceipt(&receiver.state)
 		if err := saveManifest(sessionDir, receiver.state); err != nil {
 			return nil, err
 		}
@@ -165,6 +170,35 @@ func Open(cfg Config) (*Receiver, error) {
 	go receiver.flushLoop()
 	releaseOnError = false
 	return receiver, nil
+}
+
+// receiptStopped reports whether an earlier run stopped receipt. Older
+// binaries recorded such a stop, and a destination name clash, as
+// finalization_failed. Finalize sets FinalizedAt just before it hands the
+// sources to the finalizer, so finalization_failed without it means that no
+// seal got that far.
+func receiptStopped(state manifest) bool {
+	return state.Lifecycle == LifecycleReceiveFailed ||
+		(state.Lifecycle == LifecycleFinalizationFailed && state.FinalizedAt == nil)
+}
+
+// resumeStoppedReceipt continues a stopped session whose spools validated
+// again. A session that never reached the finalizer receives again; one that
+// did must be sealed again. Records sent while receipt was stopped may be
+// missing, so a failed session stays degraded.
+func resumeStoppedReceipt(state *manifest) {
+	log.Warn().Str("case", state.CaseName).Str("lifecycle", string(state.Lifecycle)).Str("reason", state.Error).
+		Msg("Network ingestion continues a session whose receipt stopped in an earlier run")
+	if state.Health == HealthFailed {
+		state.Health = HealthDegraded
+	}
+	if state.FinalizedAt == nil {
+		state.Lifecycle = LifecycleOpen
+		state.Error = ""
+		return
+	}
+	state.Lifecycle = LifecycleFinalizationFailed
+	state.Error = "finalization did not complete and must be retried"
 }
 
 type caseSessionInspection struct {
@@ -810,12 +844,12 @@ func (r *Receiver) checkpointTransportLocked() {
 	r.state.TransportErrors = r.transportErrors.Load()
 }
 
-// failLocked stops the receiver after a persistence failure. message is the
+// failLocked stops receipt after a persistence failure. message is the
 // redacted public error; cause is only logged, because it can name local paths.
 func (r *Receiver) failLocked(message string, cause error) {
 	log.Error().Err(cause).Str("case", r.cfg.CaseName).Msg("Network ingestion persistence failed: " + message)
 	r.state.Health = HealthFailed
-	r.state.Lifecycle = LifecycleFinalizationFailed
+	r.state.Lifecycle = LifecycleReceiveFailed
 	r.state.Error = message
 	// Never checkpoint live offsets after an append/fsync/checkpoint failure.
 	// The previous manifest remains the recovery boundary and any surviving

@@ -401,10 +401,12 @@ func ensureManagedDirectory(path string, mode os.FileMode) error {
 	return nil
 }
 
-func (r *Receiver) recoverSpools() error {
+// recoverSpools replays the spool tails beyond the last checkpoint. valid is
+// false when a spool does not match the checkpoint; receipt then stays stopped.
+func (r *Receiver) recoverSpools() (valid bool, err error) {
 	original, err := cloneManifest(r.state)
 	if err != nil {
-		return fmt.Errorf("prepare transactional spool recovery")
+		return false, fmt.Errorf("prepare transactional spool recovery")
 	}
 	failed := false
 	changed := false
@@ -498,26 +500,26 @@ func (r *Receiver) recoverSpools() error {
 	}
 	for _, source := range r.state.Sources {
 		if err := recoverSource(source, false); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := recoverSource(r.state.Diagnostic, true); err != nil {
-		return err
+		return false, err
 	}
 	if failed {
 		r.state = original
 		r.state.Health = HealthFailed
-		r.state.Lifecycle = LifecycleFinalizationFailed
+		r.state.Lifecycle = LifecycleReceiveFailed
 		r.state.Error = "one or more durable source spools failed recovery validation"
 		// Do not overwrite the last checkpoint after a partial replay failure.
 		// A later restart must replay from the same durable offsets without
 		// double-counting lines already reduced in this failed attempt.
-		return nil
+		return false, nil
 	}
 	if changed {
-		return saveManifest(r.sessionDir, r.state)
+		return true, saveManifest(r.sessionDir, r.state)
 	}
-	return nil
+	return true, nil
 }
 
 func cloneManifest(input manifest) (manifest, error) {
