@@ -730,7 +730,8 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		return errTodoSkipped
 	}
 
-	events, mcpCalls, groupSeedCandidates, err := e.executeToolRequest(ctx, request, todo)
+	result, err := e.executeToolRequest(ctx, request, todo)
+	events, mcpCalls, groupSeedCandidates := result.Events, result.MCPCalls, result.SeedQuery
 	encodedArguments, _ := json.Marshal(request.Arguments)
 	resultCount := len(events)
 

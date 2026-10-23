@@ -610,7 +610,8 @@ func TestTemporalAndRelatedFollowUpsApplyMaxScoreCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalize around-time request: %v", err)
 	}
-	events, _, _, err := engine.executeToolRequest(context.Background(), around, todo)
+	result, err := engine.executeToolRequest(context.Background(), around, todo)
+	events := result.Events
 	if err != nil {
 		t.Fatalf("execute around-time request: %v", err)
 	}
@@ -624,7 +625,8 @@ func TestTemporalAndRelatedFollowUpsApplyMaxScoreCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalize related request: %v", err)
 	}
-	events, _, _, err = engine.executeToolRequest(context.Background(), related, todo)
+	result, err = engine.executeToolRequest(context.Background(), related, todo)
+	events = result.Events
 	if err != nil {
 		t.Fatalf("execute related request: %v", err)
 	}
@@ -648,7 +650,7 @@ func TestRelatedFollowUpPreservesRequestedTimeWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "child", SeedEventID: "seed"}); err != nil {
+	if _, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "child", SeedEventID: "seed"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(client.relatedWindows) != 1 || client.relatedWindows[0] != 5 {
@@ -667,7 +669,8 @@ func TestLogLineNeighborhoodAppliesScoreShadowChildCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events, _, _, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "pivot", SeedEventID: "seed"})
+	result, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "pivot", SeedEventID: "seed"})
+	events := result.Events
 	if err != nil {
 		t.Fatal(err)
 	}

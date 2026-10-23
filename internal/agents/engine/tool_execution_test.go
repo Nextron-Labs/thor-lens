@@ -106,8 +106,8 @@ type toolOutcome struct {
 }
 
 func executeTool(engine *Engine, request llm.ToolRequest, todo *TodoItem) toolOutcome {
-	events, mcpCalls, seedQuery, err := engine.executeToolRequest(context.Background(), request, todo)
-	return toolOutcome{events: events, mcpCalls: mcpCalls, seedQuery: seedQuery, err: err}
+	result, err := engine.executeToolRequest(context.Background(), request, todo)
+	return toolOutcome{events: result.Events, mcpCalls: result.MCPCalls, seedQuery: result.SeedQuery, err: err}
 }
 
 func eventIDs(events []mcpclient.Event) []string {

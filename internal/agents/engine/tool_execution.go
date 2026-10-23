@@ -97,101 +97,134 @@ func (e *Engine) checkToolRequest(request llm.ToolRequest, todo *TodoItem) error
 	return nil
 }
 
-func (e *Engine) executeToolRequest(ctx context.Context, request llm.ToolRequest, todo *TodoItem) ([]mcpclient.Event, int, bool, error) {
+// toolResult is what one executed tool request produced. A failed request
+// still reports the events it received.
+type toolResult struct {
+	Events []mcpclient.Event
+	// MCPCalls is the number of MCP requests the tool made.
+	MCPCalls int
+	// SeedQuery marks high-score seed results: executeQuery clusters and
+	// stratifies them and queues each as the root of its own branch.
+	SeedQuery bool
+}
+
+// executeToolRequest runs a normalized, allow-listed request for todo.
+func (e *Engine) executeToolRequest(ctx context.Context, request llm.ToolRequest, todo *TodoItem) (toolResult, error) {
 	switch request.Tool {
 	case "get_high_score_events":
-		minScore := toolIntArgument(request, "min_score", 70)
-		if policy := e.scoreShadowPolicy(); policy != nil && (todo == nil || todo.Source == "mission") {
-			minScore = policy.SeedMinScore
-		}
-		minScore = max(0, min(100, minScore))
-		pageSize := max(boundedToolLimit(request, defaultHighScorePageSize), defaultHighScorePageSize)
-		pageSize = min(pageSize, highScoreSeedCap)
-		e.debugLog("Calling paginated MCP high-score query (min_score=%d, page_size=%d, cap=%d)", minScore, pageSize, highScoreSeedCap)
-		result, err := e.getHighScoreSeeds(ctx, minScore, pageSize)
-		if result == nil {
-			return nil, 1, true, err
-		}
-		if result.HasMore {
-			e.thinkingLog.AddWithContext(PhaseQuerying,
-				fmt.Sprintf("Seed retrieval capped at %d events", len(result.Events)),
-				fmt.Sprintf("Additional score >= %d candidates exist beyond the safe %d-event cap", minScore, highScoreSeedCap), "", todo.ID)
-		}
-		return result.Events, max(1, result.Pages), true, err
-
+		return e.executeGetHighScoreEvents(ctx, request, todo)
 	case "search_events":
-		params, err := e.searchEventsParams(request, todo)
-		if err != nil {
-			return nil, 0, false, err
-		}
-		e.debugLog("Calling MCP SearchEvents (query='%s', object_type='%s', limit=%d)", params.Query, params.ObjectType, params.Limit)
-		events, err := e.mcpClient.SearchEvents(ctx, params)
-		if params.MaxScore != nil {
-			events = filterEventsByMaxScore(events, *params.MaxScore)
-		}
-		return events, 1, false, err
-
+		return e.executeSearchEvents(ctx, request, todo)
 	case "get_event":
-		event, err := e.mcpClient.GetEvent(ctx, toolStringArgument(request, "event_id", ""))
-		if event == nil {
-			return nil, 1, false, err
-		}
-		return []mcpclient.Event{*event}, 1, false, err
-
+		return e.executeGetEvent(ctx, request)
 	case "get_events_around_time":
-		eventID := toolStringArgument(request, "event_id", "")
-		window := max(1, min(60, toolIntArgument(request, "window_minutes", 5)))
-		limit := boundedToolLimit(request, 50)
-		events, err := e.getTemporalContext(ctx, eventID, window, limit)
-		if maxScore, requested := e.requestMaxScore(request, todo); requested {
-			events = filterEventsByMaxScore(events, maxScore)
-		}
-		return events, 1, false, err
-
+		return e.executeGetEventsAroundTime(ctx, request, todo)
 	case "find_related_events":
-		eventID := toolStringArgument(request, "event_id", "")
-		timeWindowMinutes := max(1, min(60, toolIntArgument(request, "time_window_minutes", 60)))
-		limit := boundedToolLimit(request, 50)
-		var events []mcpclient.Event
-		var err error
-		if client, ok := e.mcpClient.(windowedRelatedClient); ok {
-			events, err = client.FindRelatedEventsWithWindow(ctx, eventID, timeWindowMinutes, limit)
-		} else {
-			// Compatibility for older clients and test doubles. They cannot express
-			// arbitrary windows, so only the historical 60-minute behavior is exact.
-			events, err = e.mcpClient.FindRelatedEvents(ctx, eventID, "time", limit)
-		}
-		if maxScore, requested := e.requestMaxScore(request, todo); requested {
-			events = filterEventsByMaxScore(events, maxScore)
-		}
-		return events, 1, false, err
-
+		return e.executeFindRelatedEvents(ctx, request, todo)
 	case "get_log_line_neighborhood":
-		client, ok := e.mcpClient.(logLineNeighborhoodClient)
-		if !ok {
-			return nil, 0, false, fmt.Errorf("get_log_line_neighborhood is unavailable from this MCP client")
-		}
-		radius := max(1, min(100, toolIntArgument(request, "radius", 10)))
-		result, err := client.GetLogLineNeighborhood(ctx, toolStringArgument(request, "event_id", ""), radius, boundedToolLimit(request, 50))
-		if result == nil {
-			return nil, 1, false, err
-		}
-		events := result.Events
-		if maxScore, requested := e.requestMaxScore(request, todo); requested {
-			events = filterEventsByMaxScore(events, maxScore)
-		}
-		return events, 1, false, err
-
+		return e.executeGetLogLineNeighborhood(ctx, request, todo)
 	case "get_case_info":
-		client, ok := e.mcpClient.(caseInfoClient)
-		if !ok {
-			return nil, 0, false, fmt.Errorf("get_case_info is unavailable from this MCP client")
-		}
-		_, err := client.GetCaseInfo(ctx)
-		return nil, 1, false, err
+		return e.executeGetCaseInfo(ctx)
 	default:
-		return nil, 0, false, fmt.Errorf("tool %q is not allow-listed", request.Tool)
+		return toolResult{}, fmt.Errorf("tool %q is not allow-listed", request.Tool)
 	}
+}
+
+func (e *Engine) executeGetHighScoreEvents(ctx context.Context, request llm.ToolRequest, todo *TodoItem) (toolResult, error) {
+	minScore := toolIntArgument(request, "min_score", 70)
+	if policy := e.scoreShadowPolicy(); policy != nil && (todo == nil || todo.Source == "mission") {
+		minScore = policy.SeedMinScore
+	}
+	minScore = max(0, min(100, minScore))
+	pageSize := max(boundedToolLimit(request, defaultHighScorePageSize), defaultHighScorePageSize)
+	pageSize = min(pageSize, highScoreSeedCap)
+	e.debugLog("Calling paginated MCP high-score query (min_score=%d, page_size=%d, cap=%d)", minScore, pageSize, highScoreSeedCap)
+	result, err := e.getHighScoreSeeds(ctx, minScore, pageSize)
+	if result == nil {
+		return toolResult{MCPCalls: 1, SeedQuery: true}, err
+	}
+	if result.HasMore {
+		e.thinkingLog.AddWithContext(PhaseQuerying,
+			fmt.Sprintf("Seed retrieval capped at %d events", len(result.Events)),
+			fmt.Sprintf("Additional score >= %d candidates exist beyond the safe %d-event cap", minScore, highScoreSeedCap), "", todo.ID)
+	}
+	return toolResult{Events: result.Events, MCPCalls: max(1, result.Pages), SeedQuery: true}, err
+}
+
+func (e *Engine) executeSearchEvents(ctx context.Context, request llm.ToolRequest, todo *TodoItem) (toolResult, error) {
+	params, err := e.searchEventsParams(request, todo)
+	if err != nil {
+		return toolResult{}, err
+	}
+	e.debugLog("Calling MCP SearchEvents (query='%s', object_type='%s', limit=%d)", params.Query, params.ObjectType, params.Limit)
+	events, err := e.mcpClient.SearchEvents(ctx, params)
+	if params.MaxScore != nil {
+		events = filterEventsByMaxScore(events, *params.MaxScore)
+	}
+	return toolResult{Events: events, MCPCalls: 1}, err
+}
+
+func (e *Engine) executeGetEvent(ctx context.Context, request llm.ToolRequest) (toolResult, error) {
+	event, err := e.mcpClient.GetEvent(ctx, toolStringArgument(request, "event_id", ""))
+	if event == nil {
+		return toolResult{MCPCalls: 1}, err
+	}
+	return toolResult{Events: []mcpclient.Event{*event}, MCPCalls: 1}, err
+}
+
+func (e *Engine) executeGetEventsAroundTime(ctx context.Context, request llm.ToolRequest, todo *TodoItem) (toolResult, error) {
+	eventID := toolStringArgument(request, "event_id", "")
+	window := max(1, min(60, toolIntArgument(request, "window_minutes", 5)))
+	limit := boundedToolLimit(request, 50)
+	events, err := e.getTemporalContext(ctx, eventID, window, limit)
+	return toolResult{Events: e.applyRequestMaxScore(request, todo, events), MCPCalls: 1}, err
+}
+
+func (e *Engine) executeFindRelatedEvents(ctx context.Context, request llm.ToolRequest, todo *TodoItem) (toolResult, error) {
+	eventID := toolStringArgument(request, "event_id", "")
+	timeWindowMinutes := max(1, min(60, toolIntArgument(request, "time_window_minutes", 60)))
+	limit := boundedToolLimit(request, 50)
+	var events []mcpclient.Event
+	var err error
+	if client, ok := e.mcpClient.(windowedRelatedClient); ok {
+		events, err = client.FindRelatedEventsWithWindow(ctx, eventID, timeWindowMinutes, limit)
+	} else {
+		// Compatibility for older clients and test doubles. They cannot express
+		// arbitrary windows, so only the historical 60-minute behavior is exact.
+		events, err = e.mcpClient.FindRelatedEvents(ctx, eventID, "time", limit)
+	}
+	return toolResult{Events: e.applyRequestMaxScore(request, todo, events), MCPCalls: 1}, err
+}
+
+func (e *Engine) executeGetLogLineNeighborhood(ctx context.Context, request llm.ToolRequest, todo *TodoItem) (toolResult, error) {
+	client, ok := e.mcpClient.(logLineNeighborhoodClient)
+	if !ok {
+		return toolResult{}, fmt.Errorf("get_log_line_neighborhood is unavailable from this MCP client")
+	}
+	radius := max(1, min(100, toolIntArgument(request, "radius", 10)))
+	result, err := client.GetLogLineNeighborhood(ctx, toolStringArgument(request, "event_id", ""), radius, boundedToolLimit(request, 50))
+	if result == nil {
+		return toolResult{MCPCalls: 1}, err
+	}
+	return toolResult{Events: e.applyRequestMaxScore(request, todo, result.Events), MCPCalls: 1}, err
+}
+
+func (e *Engine) executeGetCaseInfo(ctx context.Context) (toolResult, error) {
+	client, ok := e.mcpClient.(caseInfoClient)
+	if !ok {
+		return toolResult{}, fmt.Errorf("get_case_info is unavailable from this MCP client")
+	}
+	_, err := client.GetCaseInfo(ctx)
+	return toolResult{MCPCalls: 1}, err
+}
+
+// applyRequestMaxScore drops the events above the request's score ceiling,
+// if it has one (see requestMaxScore).
+func (e *Engine) applyRequestMaxScore(request llm.ToolRequest, todo *TodoItem, events []mcpclient.Event) []mcpclient.Event {
+	if maxScore, requested := e.requestMaxScore(request, todo); requested {
+		return filterEventsByMaxScore(events, maxScore)
+	}
+	return events
 }
 
 func (e *Engine) getHighScoreSeeds(ctx context.Context, minScore, pageSize int) (*mcpclient.HighScoreEventsResult, error) {
