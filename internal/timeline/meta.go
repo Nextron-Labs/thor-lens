@@ -33,6 +33,7 @@ type CaseMeta struct {
 	DetectionBearingSourceRecords int64            `json:"detection_bearing_source_records,omitempty"`
 	ExtractedLogTimes             int64            `json:"extracted_log_times,omitempty"`
 	LogTimezone                   string           `json:"log_timezone,omitempty"`
+	LogTimezoneResolved           string           `json:"log_timezone_resolved,omitempty"`
 	ObjectTypeCounts              map[string]int64 `json:"object_type_counts"`
 	SourceObjectTypeCounts        map[string]int64 `json:"source_object_type_counts,omitempty"`
 	TimeBasisCounts               map[string]int64 `json:"time_basis_counts,omitempty"`
