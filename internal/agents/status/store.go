@@ -256,7 +256,15 @@ func (s *StatusStore) CreateRunWithScenarioID(runID, scenarioID, scenarioName, s
 // budget so the UI can compare live and historical usage against the exact
 // limits that governed that run.
 func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scenarioPath string, dryRun bool, limits AgentRunLimits) error {
-	_, err := s.db.Exec(
+	// The run and its stats row are created in one transaction, so a failure
+	// between the two inserts cannot leave a run without stats behind.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin run creation: %w", err)
+	}
+	defer tx.Rollback()
+
+	_, err = tx.Exec(
 		`INSERT INTO agent_runs (
 			run_id, scenario_id, scenario_name, scenario_path, status, dry_run,
 			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth
@@ -269,7 +277,7 @@ func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scena
 	}
 
 	// Initialize stats
-	_, err = s.db.Exec(
+	_, err = tx.Exec(
 		"INSERT INTO agent_stats (run_id) VALUES (?)",
 		runID,
 	)
@@ -277,6 +285,9 @@ func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scena
 		return fmt.Errorf("failed to initialize stats: %w", err)
 	}
 
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit run creation: %w", err)
+	}
 	return nil
 }
 
@@ -587,10 +598,14 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 			r.started_at, r.completed_at, r.error_message, r.dry_run,
 			r.annotations_reverted_at, r.annotation_revert_status,
 			r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
-			s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
-			s.steps_taken, s.max_depth_reached
+			COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
+			COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
+			COALESCE(s.llm_calls, 0), COALESCE(s.http_requests, 0),
+			COALESCE(s.input_tokens, 0), COALESCE(s.output_tokens, 0),
+			COALESCE(s.total_tokens, 0), COALESCE(s.mcp_calls, 0),
+			COALESCE(s.todos_processed, 0), COALESCE(s.todos_skipped, 0),
+			COALESCE(s.todos_failed, 0), COALESCE(s.steps_taken, 0),
+			COALESCE(s.max_depth_reached, 0)
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.run_id = ?`,
@@ -651,10 +666,14 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 				r.started_at, r.completed_at, r.error_message, r.dry_run,
 				r.annotations_reverted_at, r.annotation_revert_status,
 				r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
-				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
-			s.steps_taken, s.max_depth_reached
+			COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
+			COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
+			COALESCE(s.llm_calls, 0), COALESCE(s.http_requests, 0),
+			COALESCE(s.input_tokens, 0), COALESCE(s.output_tokens, 0),
+			COALESCE(s.total_tokens, 0), COALESCE(s.mcp_calls, 0),
+			COALESCE(s.todos_processed, 0), COALESCE(s.todos_skipped, 0),
+			COALESCE(s.todos_failed, 0), COALESCE(s.steps_taken, 0),
+			COALESCE(s.max_depth_reached, 0)
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?`
@@ -665,10 +684,14 @@ func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, erro
 				r.started_at, r.completed_at, r.error_message, r.dry_run,
 				r.annotations_reverted_at, r.annotation_revert_status,
 				r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
-				s.events_analyzed, s.tags_applied, s.comments_added, s.bookmarks_set,
-			s.llm_calls, s.http_requests, s.input_tokens, s.output_tokens, s.total_tokens,
-			s.mcp_calls, s.todos_processed, s.todos_skipped, s.todos_failed,
-			s.steps_taken, s.max_depth_reached
+			COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
+			COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
+			COALESCE(s.llm_calls, 0), COALESCE(s.http_requests, 0),
+			COALESCE(s.input_tokens, 0), COALESCE(s.output_tokens, 0),
+			COALESCE(s.total_tokens, 0), COALESCE(s.mcp_calls, 0),
+			COALESCE(s.todos_processed, 0), COALESCE(s.todos_skipped, 0),
+			COALESCE(s.todos_failed, 0), COALESCE(s.steps_taken, 0),
+			COALESCE(s.max_depth_reached, 0)
 		FROM agent_runs r
 		LEFT JOIN agent_stats s ON r.run_id = s.run_id
 		ORDER BY r.started_at DESC LIMIT ?`
