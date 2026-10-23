@@ -236,7 +236,14 @@ func printRunTarget() {
 	if runDryRun {
 		fmt.Println("🔍 DRY RUN MODE - annotations will not be changed")
 		fmt.Println()
+		return
 	}
+
+	// The assessment store is deliberately not reachable over MCP, which is
+	// all the CLI has (see docs/agents/scenarios.md).
+	fmt.Println("ℹ️  CLI runs do not store structured AI assessments (the verdicts Case review")
+	fmt.Println("   uses). Start the run from Agent Management to keep them.")
+	fmt.Println()
 }
 
 // newRunEngine creates the engine for a run of sc with the shared run setup:

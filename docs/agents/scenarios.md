@@ -98,8 +98,10 @@ lists the behavior of each tool.
 
 ## Structured assessment lifecycle
 
-Every completed non-dry-run decision is stored as a structured assessment,
-separately from free-form tags, comments, and bookmarks. Its schema contains:
+Every completed non-dry-run decision of a run started from Agent Management is
+stored as a structured assessment, separately from free-form tags, comments,
+and bookmarks (runs of the standalone CLI store none; see
+[Standalone CLI](#standalone-cli)). The assessment schema contains:
 
 - a verdict of `malicious`, `suspicious`, `benign`, or `unknown`;
 - confidence from `0` to `1` and a non-empty summary;
@@ -303,7 +305,17 @@ Start the main server first, then run the optional CLI:
 ```
 
 `--max-actions` overrides the scenario's total annotation-action limit for that
-run.
+run. Provider selection and the run limits are the same as for a run started
+from Agent Management.
+
+The CLI reaches the case only through MCP, and MCP deliberately offers no way to
+write structured assessments, so a CLI run stores none and says so before it
+starts. Its decisions therefore do not appear as assessments in Case review,
+and the cross-run comment suppression described in
+[Structured assessment lifecycle](#structured-assessment-lifecycle) does not
+apply to it: it may add a supporting comment although an earlier run reached
+the same decision. Exact duplicate annotations are still skipped. Start the run
+from Agent Management to keep its assessments.
 
 ## Evaluating an agent run
 
