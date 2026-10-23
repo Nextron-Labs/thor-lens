@@ -278,7 +278,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const exclusionFilterKey = JSON.stringify(exclusionFilters);
   const eventListRequestId = useRef(0);
   const eventDetailRequestId = useRef(0);
-  const tagRefreshRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
   const eventListAbortController = useRef<AbortController | null>(null);
   const eventPageAbortController = useRef<AbortController | null>(null);
@@ -294,6 +293,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   // of the case load only stand in until then.
   const facetCountsAppliedRef = useRef(false);
   const eventDetailAbortController = useRef<AbortController | null>(null);
+  const tagRefreshAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
 
   useEffect(() => {
@@ -309,13 +309,14 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     histogramAbortController.current?.abort();
     liveMetaAbortController.current?.abort();
     eventDetailAbortController.current?.abort();
+    tagRefreshAbortController.current?.abort();
     eventListAbortController.current = null;
     eventPageAbortController.current = null;
     filteredCountsAbortController.current = null;
     histogramAbortController.current = null;
     liveMetaAbortController.current = null;
     eventDetailAbortController.current = null;
-    tagRefreshRequestId.current += 1;
+    tagRefreshAbortController.current = null;
   }, []);
 
   const clearSelection = useCallback(() => {
@@ -861,15 +862,27 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, [countsFilter, loadFilteredCounts]);
 
   // Tag operations
+  // Reloads the tag facet; a newer reload aborts this one. A failure keeps the
+  // current counts and only logs: the reload runs after tag writes that
+  // succeeded and from the Refresh button, and neither should fail because of it.
   const refreshTags = useCallback(async () => {
-    const requestId = tagRefreshRequestId.current + 1;
-    tagRefreshRequestId.current = requestId;
-    const tags = await api.getAllTags();
-    if (requestId === tagRefreshRequestId.current) {
+    tagRefreshAbortController.current?.abort();
+    const controller = new AbortController();
+    tagRefreshAbortController.current = controller;
+    try {
+      const tags = await api.getAllTags(controller.signal);
+      if (controller.signal.aborted) return;
       // The Timeline polls tags every 5 s: keep the previous object when the
       // counts are unchanged so the poll does not re-render the whole tree.
       const nextTags = tags || {};
       setAllTags((previous) => (shallowEqual(previous, nextTags) ? previous : nextTags));
+    } catch (err) {
+      if (isAbortError(err)) return;
+      console.warn('Failed to refresh Timeline tags:', err);
+    } finally {
+      if (tagRefreshAbortController.current === controller) {
+        tagRefreshAbortController.current = null;
+      }
     }
   }, []);
 
@@ -880,9 +893,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     const wasShown = timelineShownRef.current;
     timelineShownRef.current = timelineActive;
     if (!timelineActive || wasShown) return;
-    void refreshTags().catch((err: unknown) => {
-      console.warn('Failed to refresh Timeline tags:', err);
-    });
+    void refreshTags();
     const selected = selectedEventRef.current;
     if (selected && !eventDetailAbortController.current) {
       void loadEventDetail(selected.event_id);
