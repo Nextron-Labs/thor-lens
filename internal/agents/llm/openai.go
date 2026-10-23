@@ -105,18 +105,19 @@ func (c *OpenAIClient) Chat(ctx context.Context, systemPrompt, userMessage strin
 		{Role: "user", Content: userMessage},
 	}
 
-	return c.doChat(ctx, messages, false)
+	completion, err := c.doChat(ctx, messages, false, c.maxTokens)
+	return completion.Text, err
 }
 
-func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, structured bool) (string, error) {
+func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, structured bool, maxTokens int) (chatCompletion, error) {
 	req := chatRequest{
 		Model:    c.model,
 		Messages: messages,
 	}
 	if c.useLegacyMaxTokens {
-		req.MaxTokens = c.maxTokens
+		req.MaxTokens = maxTokens
 	} else {
-		req.MaxCompletionTokens = c.maxTokens
+		req.MaxCompletionTokens = maxTokens
 	}
 	if structured {
 		req.ResponseFormat = &chatResponseFormat{Type: "json_object"}
@@ -124,7 +125,7 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat/completions", body, c.requestAttempts, func(req *http.Request) {
@@ -134,16 +135,16 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 		}
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
 	}
 
 	if statusCode != http.StatusOK {
-		return "", fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
+		return chatCompletion{}, fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
 	}
 
 	var chatResp chatResponse
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 	if chatResp.Usage != nil {
 		inputTokens := chatResp.Usage.PromptTokens
@@ -160,22 +161,23 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 	}
 
 	if chatResp.Error != nil {
-		return "", fmt.Errorf("API error: %s", chatResp.Error.Message)
+		return chatCompletion{}, fmt.Errorf("API error: %s", chatResp.Error.Message)
 	}
 
 	if len(chatResp.Choices) == 0 {
-		return "", emptyResponseError("no response choices returned")
+		return chatCompletion{}, emptyResponseError("no response choices returned")
 	}
 
 	choice := chatResp.Choices[0]
 	if choice.Error != nil {
-		return "", fmt.Errorf("API choice error: %s", choice.Error.Message)
+		return chatCompletion{}, fmt.Errorf("API choice error: %s", choice.Error.Message)
 	}
+	truncated := choice.FinishReason == "length"
 	if strings.TrimSpace(choice.Message.Content) == "" {
-		return "", emptyResponseError(openAIEmptyChoiceDiagnostic(choice.FinishReason, choice.NativeFinishReason))
+		return chatCompletion{Truncated: truncated}, emptyResponseError(openAIEmptyChoiceDiagnostic(choice.FinishReason, choice.NativeFinishReason))
 	}
 
-	return choice.Message.Content, nil
+	return chatCompletion{Text: choice.Message.Content, Truncated: truncated}, nil
 }
 
 // Telemetry returns cumulative transport attempts and provider-reported usage.
@@ -205,12 +207,13 @@ func (c *OpenAIClient) ChatStructured(ctx context.Context, systemPrompt, userMes
 		userMessage,
 		schema,
 		c.structuredOutputRetries,
-		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string) (string, error) {
+		c.maxTokens,
+		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
 			messages := []chatMessage{
 				{Role: "system", Content: structuredSystemPrompt},
 				{Role: "user", Content: structuredUserMessage},
 			}
-			return c.doChat(ctx, messages, true)
+			return c.doChat(ctx, messages, true, maxTokens)
 		},
 	)
 }

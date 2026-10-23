@@ -63,7 +63,7 @@ func TestOllamaChatStructuredRequestsJSONModeAndCorrectsEmptyOutput(t *testing.T
 
 	var requests []ollamaChatRequest
 	responses := []string{
-		`{"model":"ollama-resolved-1","message":{"role":"assistant","content":""},"done":true,"done_reason":"length","prompt_eval_count":12,"eval_count":2}`,
+		`{"model":"ollama-resolved-1","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":2}`,
 		`{"model":"ollama-resolved-2","message":{"role":"assistant","content":"{\"ok\":true}"},"done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":5}`,
 	}
 	client.httpClient.Transport = testRoundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -142,12 +142,13 @@ func TestStructuredResponseErrorsUseBoundedExcerpts(t *testing.T) {
 		"user",
 		&output,
 		1,
-		func(_ context.Context, _, userMessage string) (string, error) {
+		4096,
+		func(_ context.Context, _, userMessage string, _ int) (chatCompletion, error) {
 			calls++
 			if calls == 2 {
 				secondMessage = userMessage
 			}
-			return longResponse, nil
+			return chatCompletion{Text: longResponse}, nil
 		},
 	)
 	if err == nil {

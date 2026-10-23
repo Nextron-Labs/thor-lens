@@ -84,10 +84,11 @@ type ollamaChatResponse struct {
 
 // Chat sends a generic chat message and returns the response.
 func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	return c.doChat(ctx, systemPrompt, userMessage, false)
+	completion, err := c.doChat(ctx, systemPrompt, userMessage, false, c.maxTokens)
+	return completion.Text, err
 }
 
-func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage string, structured bool) (string, error) {
+func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
 	messages := []ollamaMessage{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		messages = append(messages, ollamaMessage{Role: "system", Content: systemPrompt})
@@ -98,7 +99,7 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 		Model:    c.model,
 		Messages: messages,
 		Stream:   false,
-		Options:  &ollamaOptions{NumPredict: c.maxTokens},
+		Options:  &ollamaOptions{NumPredict: maxTokens},
 	}
 	if structured {
 		req.Format = "json"
@@ -106,7 +107,7 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat", body, c.requestAttempts, func(req *http.Request) {
@@ -116,30 +117,31 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 		}
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
 	}
 
 	if statusCode != http.StatusOK {
-		return "", fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
+		return chatCompletion{}, fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
 	}
 
 	var chatResp ollamaChatResponse
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return chatCompletion{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 	c.telemetry.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0)
 	if chatResp.Error != "" {
-		return "", fmt.Errorf("API error: %s", chatResp.Error)
+		return chatCompletion{}, fmt.Errorf("API error: %s", chatResp.Error)
 	}
+	truncated := chatResp.DoneReason == "length"
 	if strings.TrimSpace(chatResp.Message.Content) == "" {
 		diagnostic := "no message content returned"
 		if chatResp.DoneReason != "" {
 			diagnostic += fmt.Sprintf(" (done_reason=%q)", chatResp.DoneReason)
 		}
-		return "", emptyResponseError(diagnostic)
+		return chatCompletion{Truncated: truncated}, emptyResponseError(diagnostic)
 	}
 
-	return chatResp.Message.Content, nil
+	return chatCompletion{Text: chatResp.Message.Content, Truncated: truncated}, nil
 }
 
 // Telemetry returns cumulative transport attempts and provider-reported usage.
@@ -155,8 +157,9 @@ func (c *OllamaClient) ChatStructured(ctx context.Context, systemPrompt, userMes
 		userMessage,
 		schema,
 		c.structuredOutputRetries,
-		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string) (string, error) {
-			return c.doChat(ctx, structuredSystemPrompt, structuredUserMessage, true)
+		c.maxTokens,
+		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
+			return c.doChat(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
 		},
 	)
 }
