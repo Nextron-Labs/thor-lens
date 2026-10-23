@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -871,8 +872,11 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	return result, nil
 }
 
-// generateRunID generates a unique run ID
+// generateRunID returns a new run ID: the start time and a random suffix. The
+// suffix keeps IDs apart when the wall clock is coarser than the time between
+// two starts (microseconds on macOS, up to milliseconds on Windows).
 func generateRunID() string {
-	// Simple implementation - in production, use UUID
-	return fmt.Sprintf("run-%d", time.Now().UnixNano())
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:]) // crypto/rand.Read never returns an error
+	return fmt.Sprintf("run-%d-%x", time.Now().UnixNano(), suffix)
 }
