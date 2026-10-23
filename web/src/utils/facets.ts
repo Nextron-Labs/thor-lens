@@ -1,6 +1,6 @@
 // Record roles and time bases are facet values. Placeholders written for
 // missing data carry no meaning: a facet made of them alone hides its filters
-// and columns.
+// and columns. App and FiltersPanel share this check so they always agree.
 const NON_MEANINGFUL_FACET_VALUES = new Set([
   '',
   '(empty)',
