@@ -452,7 +452,24 @@ func (h *DefaultHandler) ExtractEntity(obj json.RawMessage) string {
 			return v
 		}
 	}
-	return ""
+	// Kinds without a dedicated handler name their subject in kind-specific
+	// fields: USN entries (filename), Windows mutexes and events, DNS cache and
+	// hosts file entries (host, ip) and prefetch info (executable.path). They
+	// come last so the fields above keep their precedence. There is no generic
+	// first-value fallback: this handler also reads complete JSON log v1/v2
+	// lines and THOR messages, whose first value is envelope metadata.
+	for _, field := range []string{"filename", "mutex", "event"} {
+		if v := getStringField(obj, field); v != "" {
+			return v
+		}
+	}
+	if host := getStringField(obj, "host"); host != "" {
+		if ip := getStringField(obj, "ip"); ip != "" {
+			return host + " → " + ip
+		}
+		return host
+	}
+	return getStringField(obj, "executable.path")
 }
 
 // FileHandler handles "file" objects
@@ -768,7 +785,55 @@ func (h *EventlogHandler) ExtractEntity(obj json.RawMessage) string {
 	if data != "" {
 		return data
 	}
-	return firstScalarField(obj, "entry.Computer", "computer")
+	if computer := firstScalarField(obj, "entry.Computer", "computer"); computer != "" {
+		return computer
+	}
+	return firstDescriptiveEventlogField(getMapField(obj, "entry"))
+}
+
+// nonDescriptiveEventlogValue matches payload values that do not tell event-log
+// entries apart: numbers, hex handles and flags, GUIDs, booleans, "-", and
+// unresolved message-table placeholders such as "%%1937".
+var nonDescriptiveEventlogValue = regexp.MustCompile(`(?i)^(?:[-+]?\d+(?:\.\d+)?|0x[0-9a-f]+|\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?|true|false|-|%%\d+)$`)
+
+// firstDescriptiveEventlogField labels an event-log entry that has neither
+// message data nor a computer name, such as an ETW record read from an .etl
+// file. It returns "Field=value" for the first payload field, in byte order of
+// the field names, whose value is descriptive text. System header fields and
+// non-descriptive values are skipped; an entry with nothing else stays empty
+// rather than being labelled "ByteLength=512".
+func firstDescriptiveEventlogField(entry map[string]interface{}) string {
+	keys := make([]string, 0, len(entry))
+	for key := range entry {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		if isEventlogSystemField(key) {
+			continue
+		}
+		value := normalizeEntityText(scalarValue(entry[key]))
+		if value == "" || nonDescriptiveEventlogValue.MatchString(value) {
+			continue
+		}
+		return truncateEntityText(key+"="+value, matchedEntityMaxLength)
+	}
+	return ""
+}
+
+// isEventlogSystemField reports fields of the event's System header, which THOR
+// flattens next to the provider payload.
+func isEventlogSystemField(field string) bool {
+	if isEventlogMetadataMatchField(field) {
+		return true
+	}
+	for _, prefix := range []string{"Correlation_", "Execution_", "Provider_", "Security_", "TimeCreated_"} {
+		if strings.HasPrefix(field, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ExtractEntityWithReasons builds a compact finding summary for event-log
