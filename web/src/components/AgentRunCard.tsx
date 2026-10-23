@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import {
+  Alert,
   Box,
   Card,
   Group,
@@ -154,6 +155,7 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const [thinkingTruncated, setThinkingTruncated] = useState(false);
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
 
   const statusColor = getStatusColor(run.status);
@@ -243,14 +245,22 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
     setThinkingExpanded(false);
   }, [run.run_id]);
 
+  // A failed stop, pause or resume leaves the run as it was; show the failure
+  // on the card instead of only logging it.
+  const reportControlError = (action: 'stop' | 'pause' | 'resume', err: unknown) => {
+    console.error(`Failed to ${action} agent:`, err);
+    setControlError(`Could not ${action} the agent: ${err instanceof Error ? err.message : String(err)}`);
+  };
+
   const handleStop = async () => {
     if (stopping) return;
     setStopping(true);
+    setControlError(null);
     try {
       await stopAgentRun(run.run_id);
       onStop?.();
     } catch (err) {
-      console.error('Failed to stop agent:', err);
+      reportControlError('stop', err);
     } finally {
       setStopping(false);
     }
@@ -259,11 +269,12 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const handlePause = async () => {
     if (pausing || !isRunning) return;
     setPausing(true);
+    setControlError(null);
     try {
       await pauseAgentRun(run.run_id);
       setIsPaused(true);
     } catch (err) {
-      console.error('Failed to pause agent:', err);
+      reportControlError('pause', err);
     } finally {
       setPausing(false);
     }
@@ -272,11 +283,12 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const handleResume = async () => {
     if (resuming) return;
     setResuming(true);
+    setControlError(null);
     try {
       await resumeAgentRun(run.run_id);
       setIsPaused(false);
     } catch (err) {
-      console.error('Failed to resume agent:', err);
+      reportControlError('resume', err);
     } finally {
       setResuming(false);
     }
@@ -486,6 +498,19 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
             </ActionIcon>
           </Group>
         </Group>
+
+        {controlError && (
+          <Alert
+            color="forensicRed"
+            variant="light"
+            p="xs"
+            withCloseButton
+            closeButtonLabel="Dismiss error"
+            onClose={() => setControlError(null)}
+          >
+            <Text size="xs">{controlError}</Text>
+          </Alert>
+        )}
 
         {/* Effective per-run budgets captured when the worker started. */}
         {run.limits && (

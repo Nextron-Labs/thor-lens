@@ -195,13 +195,15 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 	}
 
 	// Use background context since agents run asynchronously after HTTP response
-	runIDs, err := h.agentService.StartBatchRuns(context.Background(), req.ScenarioPaths, agentConfig, req.DryRun, req.MaxActions)
+	runIDs, failed, err := h.agentService.StartBatchRuns(context.Background(), req.ScenarioPaths, agentConfig, req.DryRun, req.MaxActions)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	writeJSON(w, map[string]interface{}{"run_ids": runIDs})
+	// "failed" lists the scenarios that did not start, so a partly started
+	// batch is not reported as a complete one.
+	writeJSON(w, map[string]interface{}{"run_ids": runIDs, "failed": failed})
 }
 
 // HandleStopAgentRun stops a running agent
