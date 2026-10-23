@@ -246,7 +246,8 @@ func TestToolResultOverTheBoundFailsWithANarrowingHint(t *testing.T) {
 		eventIDForObject(t, handler, `file:C:\Temp\large-3.bin`),
 	}
 
-	result := dispatchTool(t, handler, "get_events_by_ids", map[string]any{"event_ids": ids})
+	// Complete raw fields: three events of about 200 KiB each.
+	result := dispatchTool(t, handler, "get_events_by_ids", map[string]any{"event_ids": ids, "max_raw_bytes": 0})
 	if !result.IsError || result.RPCError != "" {
 		t.Fatalf("get_events_by_ids over the bound returned %d bytes without an error", len(result.Text))
 	}
@@ -275,7 +276,7 @@ func TestToolResultOverTheBoundFailsWithANarrowingHint(t *testing.T) {
 	// The same tool still returns a result under the bound, unchanged. Each of
 	// these events is about 200 KiB: raw_object and raw_record both carry the
 	// content.
-	result = dispatchTool(t, handler, "get_events_by_ids", map[string]any{"event_ids": ids[:1]})
+	result = dispatchTool(t, handler, "get_events_by_ids", map[string]any{"event_ids": ids[:1], "max_raw_bytes": 0})
 	if result.IsError || result.RPCError != "" {
 		t.Fatalf("get_events_by_ids under the bound = %.200q", result.Text)
 	}
@@ -291,14 +292,15 @@ func TestToolResultOverTheBoundFailsWithANarrowingHint(t *testing.T) {
 	}
 }
 
-// get_event has no argument that makes one event smaller, so a single event
-// above the bound must stay readable until it gets one.
+// The built-in agents ask get_event for complete raw fields (max_raw_bytes 0)
+// because they decode them, so a single event above the bound must stay
+// readable that way.
 func TestGetEventReturnsOneEventLargerThanTheBound(t *testing.T) {
 	const contentBytes = 300 * 1024
 	handler := newContractHandlerFromContent(t, largeAuditTrailLine("huge.bin", contentBytes)+"\n", "")
 	eventID := eventIDForObject(t, handler, `file:C:\Temp\huge.bin`)
 
-	result := dispatchTool(t, handler, "get_event", map[string]any{"event_id": eventID})
+	result := dispatchTool(t, handler, "get_event", map[string]any{"event_id": eventID, "max_raw_bytes": 0})
 	if result.IsError || result.RPCError != "" {
 		t.Fatalf("get_event for a %d-byte event failed: %.300q", contentBytes, result.Text)
 	}
@@ -367,8 +369,8 @@ func TestBuiltInEngineRequestsAreNotCutByTheResultBound(t *testing.T) {
 		{"get_high_score_events", map[string]any{"min_score": 50, "limit": 500}},
 		{"get_events_around_time", map[string]any{"event_id": pivot, "window_minutes": 10, "limit": 500}},
 		{"find_related_events", map[string]any{"event_id": pivot, "time_window_minutes": 60, "limit": 100}},
-		{"get_log_line_neighborhood", map[string]any{"event_id": line, "radius": 100, "limit": 100}},
-		{"get_event", map[string]any{"event_id": huge}},
+		{"get_log_line_neighborhood", map[string]any{"event_id": line, "radius": 100, "limit": 100, "max_raw_bytes": 0}},
+		{"get_event", map[string]any{"event_id": huge, "max_raw_bytes": 0}},
 	} {
 		result := dispatchTool(t, handler, call.tool, call.arguments)
 		if result.IsError || result.RPCError != "" || len(result.Text) <= toolResultBoundBytes {

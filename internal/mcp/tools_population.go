@@ -2,12 +2,10 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -544,20 +542,11 @@ func boundPopulationEvidence(distributions []storage.PopulationDistribution, sam
 }
 
 func boundPopulationDisplayString(value string, bounds *populationOutputBounds) string {
-	if len(value) <= maxPopulationDisplayStringBytes {
-		return value
+	bounded, truncated := truncateWithMarker(value, maxPopulationDisplayStringBytes)
+	if truncated {
+		bounds.TruncatedValues++
 	}
-	digest := sha256.Sum256([]byte(value))
-	marker := fmt.Sprintf("...[truncated sha256=%x bytes=%d]", digest, len(value))
-	prefixBytes := maxPopulationDisplayStringBytes - len(marker)
-	if prefixBytes < 0 {
-		prefixBytes = 0
-	}
-	for prefixBytes > 0 && !utf8.ValidString(value[:prefixBytes]) {
-		prefixBytes--
-	}
-	bounds.TruncatedValues++
-	return value[:prefixBytes] + marker
+	return bounded
 }
 
 func populationOutputWarnings(warnings []string, bounds populationOutputBounds) []string {

@@ -204,13 +204,14 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 }
 
 // toEventDetailResponse converts a storage.EventRow to a full EventDetailResponse
-func toEventDetailResponse(row *storage.EventRow) EventDetailResponse {
+// whose raw_* fields are cut to maxRawBytes each (0 keeps them complete).
+func toEventDetailResponse(row *storage.EventRow, maxRawBytes int) EventDetailResponse {
 	return EventDetailResponse{
 		EventResponse: toEventResponse(row),
-		RawObject:     row.RawObject,
-		RawReasons:    row.RawReasons,
-		RawReferences: row.RawReferences,
-		RawRecord:     row.RawRecord,
+		RawObject:     boundRawField(row.RawObject, maxRawBytes),
+		RawReasons:    boundRawField(row.RawReasons, maxRawBytes),
+		RawReferences: boundRawField(row.RawReferences, maxRawBytes),
+		RawRecord:     boundRawField(row.RawRecord, maxRawBytes),
 		Comments:      row.Comments,
 	}
 }

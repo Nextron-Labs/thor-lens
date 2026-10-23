@@ -27,6 +27,11 @@ const (
 	// maxErrorBodyBytes caps response bodies embedded in returned errors, which
 	// end up in CLI output and run records.
 	maxErrorBodyBytes = 256
+	// completeRawFields is the max_raw_bytes value that asks get_event and
+	// get_log_line_neighborhood for complete raw_* fields. The server cuts
+	// each field to 32 KiB by default, and a cut field is no longer the JSON
+	// the engine decodes.
+	completeRawFields = 0
 )
 
 // Client is an MCP client that communicates with THOR Lens MCP server
@@ -555,7 +560,8 @@ func (c *Client) GetHighScoreEventsUpTo(ctx context.Context, minScore, pageSize,
 // GetEvent gets a single event by ID
 func (c *Client) GetEvent(ctx context.Context, eventID string) (*Event, error) {
 	args := map[string]interface{}{
-		"event_id": eventID,
+		"event_id":      eventID,
+		"max_raw_bytes": completeRawFields,
 	}
 
 	result, err := c.CallTool(ctx, "get_event", args)
@@ -854,6 +860,7 @@ func (c *Client) GetLogLineNeighborhood(ctx context.Context, eventID string, rad
 		"event_id":      eventID,
 		"radius":        radius,
 		"include_pivot": false,
+		"max_raw_bytes": completeRawFields,
 	}
 	if limit > 0 {
 		args["limit"] = limit
