@@ -892,6 +892,7 @@ type EventsFilter struct {
 	RecordKinds           []string // Filter by record_kind values
 	RecordKindMode        string   // "include" or "exclude"
 	Search                string
+	Entities              []string // Exact entity values, compared trimmed and case-insensitively
 	EventIDs              []string // Filter to only these event IDs (for tag/bookmark filtering)
 	MinScore              float64  // Filter events with score >= MinScore
 	MaxScore              *float64 // Optional inclusive maximum score; pointer preserves max_score=0
@@ -1016,6 +1017,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(record_kind, '')", f.RecordKinds, f.RecordKindMode, true)
 
 	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
+	query, args, argNum = appendEntityFilter(query, args, argNum, f.Entities)
 
 	// Filter by minimum score
 	if f.MinScore > 0 {
@@ -1569,6 +1571,7 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 	query, args, argNum = appendListFilter(query, args, argNum, "COALESCE(record_kind, '')", f.RecordKinds, f.RecordKindMode, true)
 
 	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
+	query, args, argNum = appendEntityFilter(query, args, argNum, f.Entities)
 
 	if f.MinScore > 0 {
 		query += fmt.Sprintf(" AND score >= $%d", argNum)
@@ -1673,6 +1676,7 @@ func appendFacetEventFilters(query string, args []interface{}, argNum int, f Eve
 func appendNonTemporalEventFilters(query string, args []interface{}, argNum int, f EventsFilter) (string, []interface{}, int) {
 	query, args, argNum = appendFacetEventFilters(query, args, argNum, f, eventFacetNone)
 	query, args, argNum = appendSearchFilter(query, args, argNum, f.Search)
+	query, args, argNum = appendEntityFilter(query, args, argNum, f.Entities)
 
 	if f.MinScore > 0 {
 		query += fmt.Sprintf(" AND score >= $%d", argNum)
