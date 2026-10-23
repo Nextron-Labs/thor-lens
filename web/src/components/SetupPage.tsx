@@ -55,6 +55,7 @@ import type {
   MCPInfo,
   NetworkIngestResponse,
 } from '../api/types';
+import { useLauncherState } from '../hooks/useLauncherState';
 import { formatBytes, formatCount } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import { scanState } from '../utils/ingestScan';
@@ -82,7 +83,6 @@ import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseSystemDetails } from './CaseSystemDetails';
 
-const SETUP_APP_STATE_POLL_INTERVAL_MS = 5_000;
 export type SetupTab = 'import' | 'cases' | 'receiver' | 'mcp';
 
 interface SetupPageProps {
@@ -364,8 +364,6 @@ export function SetupPage({
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
-  const readyTransitionReportedRef = useRef(false);
-  const jobStatusRef = useRef(initialImport?.status);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const caseNameInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
@@ -393,12 +391,6 @@ export function SetupPage({
   const [removingCase, setRemovingCase] = useState(false);
   const [removeCaseError, setRemoveCaseError] = useState<string | null>(null);
   const [caseRemovalNotice, setCaseRemovalNotice] = useState<CaseRemovalNotice | null>(null);
-  const [activeServiceCase, setActiveServiceCase] = useState<CaseSummary | null>(
-    initialActiveCase ?? null,
-  );
-  const [ingestionInfo, setIngestionInfo] = useState<NetworkIngestResponse | undefined>(initialIngestion);
-  const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>(initialMCP);
-  const [launcherStateError, setLauncherStateError] = useState<string | null>(null);
   const [checkingImportAvailability, setCheckingImportAvailability] = useState(false);
   const [closeActiveCaseConfirmationOpen, setCloseActiveCaseConfirmationOpen] = useState(false);
   const [closeActiveCaseTarget, setCloseActiveCaseTarget] = useState<ServiceCaseCloseTarget | null>(null);
@@ -407,6 +399,22 @@ export function SetupPage({
   const [refreshingCloseImpact, setRefreshingCloseImpact] = useState(false);
   const [closeImpactRefreshError, setCloseImpactRefreshError] = useState<string | null>(null);
   const caseRemovalNoticeRef = useRef<HTMLDivElement>(null);
+  const {
+    activeServiceCase,
+    ingestionInfo,
+    mcpInfo,
+    launcherStateError,
+    setLauncherStateError,
+    applyAppState,
+    refreshLauncherState,
+    reportReady,
+  } = useLauncherState({
+    initialActiveCase,
+    initialIngestion,
+    initialMCP,
+    importStatus: job?.status,
+    onReady,
+  });
   const currentJobId = job?.id;
   const currentJobStatus = job?.status;
   const currentDiagnosticCount = job?.diagnostics;
@@ -423,87 +431,9 @@ export function SetupPage({
   const tooManyFiles = files.length > MAX_IMPORT_FILES;
   const importBlocked = activeServiceCase !== null;
 
-  const reportReady = useCallback((
-    activeCaseName: string,
-    initialView: 'timeline' | 'operations' = 'timeline',
-  ) => {
-    if (readyTransitionReportedRef.current) return;
-    readyTransitionReportedRef.current = true;
-    onReady(activeCaseName, initialView);
-  }, [onReady]);
-
-  useEffect(() => {
-    jobStatusRef.current = currentJobStatus;
-  }, [currentJobStatus]);
-
   useEffect(() => {
     pageRef.current?.scrollTo({ top: 0 });
   }, [contentMode]);
-
-  const refreshLauncherState = useCallback(async (signal?: AbortSignal) => {
-    const appState = await api.getAppState(signal);
-    api.bindCaseAPIToAppState(appState);
-    const nextActiveCase = appState.mode === 'ready'
-      ? appState.active_case ?? null
-      : null;
-    setActiveServiceCase(nextActiveCase);
-    setIngestionInfo(appState.ingestion);
-    setMCPInfo(appState.mcp);
-    setLauncherStateError(null);
-    return appState;
-  }, []);
-
-  useEffect(() => {
-    let stopped = false;
-    let requestInFlight = false;
-    let controller: AbortController | null = null;
-
-    const refresh = async () => {
-      if (stopped || requestInFlight || document.hidden) return;
-      requestInFlight = true;
-      controller = new AbortController();
-      try {
-        const appState = await refreshLauncherState(controller.signal);
-        const activeCaseName = appState.active_case?.name;
-        if (appState.mode === 'ready' && activeCaseName) {
-          // A finished import activates its case, so mode is already "ready"
-          // while its summary is on screen. Do not navigate away from an import
-          // this page owns; "Open Timeline" and "Back to import" are its exits.
-          if (jobStatusRef.current) return;
-          reportReady(
-            activeCaseName,
-            appState.mcp?.binding_mode === 'receiver' ? 'operations' : 'timeline',
-          );
-        } else {
-          readyTransitionReportedRef.current = false;
-        }
-      } catch (error: unknown) {
-        if (!stopped && !(error instanceof DOMException && error.name === 'AbortError')) {
-          setLauncherStateError(readableError(error));
-        }
-      } finally {
-        requestInFlight = false;
-        controller = null;
-      }
-    };
-
-    const handleFocus = () => void refresh();
-    const handleVisibilityChange = () => {
-      if (!document.hidden) void refresh();
-    };
-
-    void refresh();
-    const interval = window.setInterval(() => void refresh(), SETUP_APP_STATE_POLL_INTERVAL_MS);
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      stopped = true;
-      controller?.abort();
-      window.clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [refreshLauncherState, reportReady]);
 
   const loadCases = useCallback(async (signal?: AbortSignal) => {
     setCasesLoading(true);
@@ -769,9 +699,7 @@ export function SetupPage({
       if (appState.mode !== 'setup') {
         throw new Error('THOR Lens did not release the active case.');
       }
-      setActiveServiceCase(null);
-      setIngestionInfo(appState.ingestion);
-      setMCPInfo(appState.mcp);
+      applyAppState(appState);
       setCloseActiveCaseConfirmationOpen(false);
       setCloseActiveCaseTarget(null);
       setSubmitError(null);
