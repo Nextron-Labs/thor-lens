@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -123,7 +125,7 @@ func TestListToolsFailWhenAnnotationsCannotBeLoaded(t *testing.T) {
 		{"get_log_line_neighborhood", map[string]any{"event_id": lineID}},
 	}
 	for _, test := range tests {
-		if live := dispatchTool(t, handler, test.tool, test.args); live.IsError || !strings.Contains(live.Text, `"name": "`+probe+`"`) {
+		if live := dispatchTool(t, handler, test.tool, test.args); live.IsError || !strings.Contains(compactJSONText(t, live.Text), `"name":"`+probe+`"`) {
 			t.Fatalf("%s %v with a working store: want rows carrying the %q tag, got %#v", test.tool, test.args, probe, live)
 		}
 	}
@@ -141,4 +143,15 @@ func TestListToolsFailWhenAnnotationsCannotBeLoaded(t *testing.T) {
 			t.Errorf("%s %v: error does not name the failure: %s", test.tool, test.args, result.Text)
 		}
 	}
+}
+
+// compactJSONText removes the insignificant whitespace from a tool's JSON
+// text, so a check does not depend on how the result is indented.
+func compactJSONText(t *testing.T, text string) string {
+	t.Helper()
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(text)); err != nil {
+		t.Fatalf("tool result is not JSON: %v: %s", err, text)
+	}
+	return compact.String()
 }
