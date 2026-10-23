@@ -369,8 +369,9 @@ func (e *DuckDBEngine) GetSchemaContext(ctx context.Context) ([]ColumnInfo, erro
 }
 
 // GetTopEntitiesContext returns the most common non-empty entities with
-// optional filters and stops when its request context is cancelled.
-func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType string, minScore float64, limit int) ([]EntityCount, error) {
+// optional filters, leaving out the rows that match one of exclusionPatterns,
+// and stops when its request context is cancelled.
+func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType string, minScore float64, limit int, exclusionPatterns []string) ([]EntityCount, error) {
 	if limit <= 0 {
 		limit = 25
 	}
@@ -397,6 +398,7 @@ func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType str
 		args = append(args, minScore)
 		argNum++
 	}
+	query, args, argNum = appendExclusionFilter(query, args, argNum, exclusionPatterns)
 
 	query += fmt.Sprintf(`
 		GROUP BY entity, object_type
@@ -426,15 +428,18 @@ func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType str
 	return entities, rows.Err()
 }
 
-// GetObjectTypeCountsContext returns counts by object type and stops when its
-// request context is cancelled.
-func (e *DuckDBEngine) GetObjectTypeCountsContext(ctx context.Context) (map[string]int64, error) {
-	rows, err := e.db.QueryContext(ctx, `
+// GetObjectTypeCountsContext returns counts by object type, leaving out the
+// rows that match one of exclusionPatterns, and stops when its request context
+// is cancelled.
+func (e *DuckDBEngine) GetObjectTypeCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
+	query, args, _ := appendExclusionFilter(`
 		SELECT object_type, COUNT(*) as count
 		FROM events
+		WHERE TRUE`, nil, 1, exclusionPatterns)
+	rows, err := e.db.QueryContext(ctx, query+`
 		GROUP BY object_type
 		ORDER BY count DESC
-	`)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -453,15 +458,18 @@ func (e *DuckDBEngine) GetObjectTypeCountsContext(ctx context.Context) (map[stri
 	return counts, rows.Err()
 }
 
-// GetTimeKindCountsContext returns counts by time_kind and stops when its
-// request context is cancelled.
-func (e *DuckDBEngine) GetTimeKindCountsContext(ctx context.Context) (map[string]int64, error) {
-	rows, err := e.db.QueryContext(ctx, `
+// GetTimeKindCountsContext returns counts by time_kind, leaving out the rows
+// that match one of exclusionPatterns, and stops when its request context is
+// cancelled.
+func (e *DuckDBEngine) GetTimeKindCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
+	query, args, _ := appendExclusionFilter(`
 		SELECT COALESCE(time_kind, '') as time_kind, COUNT(*) as count
 		FROM events
+		WHERE TRUE`, nil, 1, exclusionPatterns)
+	rows, err := e.db.QueryContext(ctx, query+`
 		GROUP BY time_kind
 		ORDER BY count DESC
-	`)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -778,14 +786,6 @@ func (e *DuckDBEngine) GetBucketsWithFilterContext(ctx context.Context, bucket s
 // GetBucketsByType returns time-bucketed event counts grouped by object type (for stacked histogram)
 func (e *DuckDBEngine) GetBucketsByType(from, to, bucket, minDate string) ([]BucketByType, error) {
 	return e.GetBucketsByTypeWithFilterContext(context.Background(), bucket, EventsFilter{
-		From: from, To: to, MinDate: minDate,
-	})
-}
-
-// GetBucketsByTypeContext returns count histogram buckets and supports
-// cancellation when a newer UI request supersedes the current one.
-func (e *DuckDBEngine) GetBucketsByTypeContext(ctx context.Context, from, to, bucket, minDate string) ([]BucketByType, error) {
-	return e.GetBucketsByTypeWithFilterContext(ctx, bucket, EventsFilter{
 		From: from, To: to, MinDate: minDate,
 	})
 }
@@ -1355,7 +1355,21 @@ func (e *DuckDBEngine) GetEventsAroundTimeInScan(
 	limit int,
 	identity ScanIdentity,
 ) (*EventsAroundTimeResult, error) {
-	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, &identity)
+	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, &identity, nil)
+}
+
+// GetEventsAroundTimeExcludingContext returns the same balanced temporal
+// neighborhood as GetEventsAroundTime, leaving out the events that match one
+// of exclusionPatterns, the saved exclusion filters. The pivot stays even when
+// a pattern matches it, because the caller named it.
+func (e *DuckDBEngine) GetEventsAroundTimeExcludingContext(
+	ctx context.Context,
+	center, from, to time.Time,
+	pivotEventID string,
+	limit int,
+	exclusionPatterns []string,
+) (*EventsAroundTimeResult, error) {
+	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, nil, exclusionPatterns)
 }
 
 func (e *DuckDBEngine) getEventsAroundTime(
@@ -1364,6 +1378,7 @@ func (e *DuckDBEngine) getEventsAroundTime(
 	pivotEventID string,
 	limit int,
 	identity *ScanIdentity,
+	exclusionPatterns []string,
 ) (*EventsAroundTimeResult, error) {
 	if limit <= 0 {
 		limit = 100
@@ -1382,6 +1397,11 @@ func (e *DuckDBEngine) getEventsAroundTime(
 			len(args)+2,
 		)
 		args = append(args, strings.ToLower(strings.TrimSpace(identity.Hostname)), strings.TrimSpace(identity.ScanID))
+	}
+	if len(exclusionPatterns) > 0 {
+		var kept string
+		kept, args, _ = appendExclusionFilter("TRUE", args, len(args)+1, exclusionPatterns)
+		scopeClause += " AND (event_id = $4 OR (" + kept + "))"
 	}
 	limitArg := len(args) + 1
 	args = append(args, limit)
@@ -1841,15 +1861,18 @@ func storedHostnameFilterValue(hostname string) string {
 	return hostname
 }
 
-// GetHostnameCountsContext returns counts by hostname and stops when its
-// request context is cancelled.
-func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context) (map[string]int64, error) {
-	rows, err := e.db.QueryContext(ctx, `
+// GetHostnameCountsContext returns counts by hostname, leaving out the rows
+// that match one of exclusionPatterns, and stops when its request context is
+// cancelled.
+func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
+	query, args, _ := appendExclusionFilter(`
 		SELECT hostname, COUNT(*) as count
 		FROM events
+		WHERE TRUE`, nil, 1, exclusionPatterns)
+	rows, err := e.db.QueryContext(ctx, query+`
 		GROUP BY hostname
 		ORDER BY count DESC
-	`)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1951,14 +1974,6 @@ func (e *DuckDBEngine) EventExistsContext(ctx context.Context, eventID string) (
 // GetBucketsByScore returns time-bucketed max scores for score-based histogram
 func (e *DuckDBEngine) GetBucketsByScore(from, to, bucket, minDate string) ([]ScoreBucket, error) {
 	return e.GetBucketsByScoreWithFilterContext(context.Background(), bucket, EventsFilter{
-		From: from, To: to, MinDate: minDate,
-	})
-}
-
-// GetBucketsByScoreContext returns score histogram buckets and supports
-// cancellation when a newer UI request supersedes the current one.
-func (e *DuckDBEngine) GetBucketsByScoreContext(ctx context.Context, from, to, bucket, minDate string) ([]ScoreBucket, error) {
-	return e.GetBucketsByScoreWithFilterContext(ctx, bucket, EventsFilter{
 		From: from, To: to, MinDate: minDate,
 	})
 }

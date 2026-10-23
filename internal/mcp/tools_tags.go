@@ -44,6 +44,7 @@ func (h *Handler) registerTagTools() {
 		mcp.WithArray("tags", mcp.Required(), mcp.Description("Array of tags to search for"), mcp.WithStringItems()),
 		mcp.WithString("logic", mcp.Description("Tag matching logic: 'or' (any tag) or 'and' (all tags). Default: 'or'"), mcp.Enum("or", "and")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetEventsByTags)
 
 	// bulk_add_tag - Add a tag to multiple events
@@ -199,6 +200,10 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 	}
 
 	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get event IDs matching the tags
 	eventIDs, err := h.annotations.GetEventIDsByTags(tags, logic)
@@ -208,24 +213,21 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 
 	if len(eventIDs) == 0 {
 		return toolResult(map[string]interface{}{
-			"events":        []interface{}{},
-			"count":         0,
-			"tags":          tags,
-			"logic":         logic,
-			"total_matches": 0,
+			"events":             []interface{}{},
+			"count":              0,
+			"tags":               tags,
+			"logic":              logic,
+			"total_matches":      0,
+			"exclusions_applied": len(patterns) > 0,
 		}), nil
 	}
 
-	// Limit the number of event IDs we query
-	totalMatches := len(eventIDs)
-	if len(eventIDs) > limit {
-		eventIDs = eventIDs[:limit]
-	}
-
-	// Get full event details
+	// Query every tagged event, so the saved exclusion filters apply before
+	// the limit and the total counts only the events that remain.
 	filter := storage.EventsFilter{
-		EventIDs: eventIDs,
-		Limit:    limit,
+		EventIDs:          eventIDs,
+		ExclusionPatterns: patterns,
+		Limit:             limit,
 	}
 
 	result, err := h.query.GetEventsContext(ctx, filter)
@@ -242,12 +244,13 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 	}
 
 	return toolResult(map[string]interface{}{
-		"events":        events,
-		"count":         len(events),
-		"tags":          tags,
-		"logic":         logic,
-		"total_matches": totalMatches,
-		"has_more":      totalMatches > limit,
+		"events":             events,
+		"count":              len(events),
+		"tags":               tags,
+		"logic":              logic,
+		"total_matches":      result.Total,
+		"has_more":           result.HasMore,
+		"exclusions_applied": len(patterns) > 0,
 	}), nil
 }
 

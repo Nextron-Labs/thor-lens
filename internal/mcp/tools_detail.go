@@ -84,11 +84,13 @@ func (h *Handler) registerCaseInfoTools() {
 	// get_object_type_counts - Get event counts by object type
 	h.addTool(mcp.NewTool("get_object_type_counts",
 		mcp.WithDescription("Get timeline-row counts grouped by object type, with population_context explaining incomplete scans and denominator eligibility."),
+		respectExclusionsArgument(),
 	), h.handleGetObjectTypeCounts)
 
 	// get_time_kind_counts - Get event counts by time_kind
 	h.addTool(mcp.NewTool("get_time_kind_counts",
 		mcp.WithDescription("Get timeline-row counts grouped by time_kind, with population_context explaining incomplete scans and denominator eligibility."),
+		respectExclusionsArgument(),
 	), h.handleGetTimeKindCounts)
 }
 
@@ -194,7 +196,11 @@ func (h *Handler) handleGetCaseInfo(ctx context.Context, request mcp.CallToolReq
 
 // handleGetObjectTypeCounts handles the get_object_type_counts tool
 func (h *Handler) handleGetObjectTypeCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	counts, err := h.query.GetObjectTypeCountsContext(ctx)
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+	counts, err := h.query.GetObjectTypeCountsContext(ctx, patterns)
 	if err != nil {
 		return toolError("Failed to get object type counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -223,13 +229,18 @@ func (h *Handler) handleGetObjectTypeCounts(ctx context.Context, request mcp.Cal
 		"counts":             result,
 		"total_types":        len(result),
 		"count_basis":        "timeline_rows",
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
 
 // handleGetTimeKindCounts handles the get_time_kind_counts tool
 func (h *Handler) handleGetTimeKindCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	counts, err := h.query.GetTimeKindCountsContext(ctx)
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+	counts, err := h.query.GetTimeKindCountsContext(ctx, patterns)
 	if err != nil {
 		return toolError("Failed to get time kind counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -258,6 +269,7 @@ func (h *Handler) handleGetTimeKindCounts(ctx context.Context, request mcp.CallT
 		"counts":             result,
 		"total_kinds":        len(result),
 		"count_basis":        "timeline_rows",
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -271,6 +283,7 @@ func (h *Handler) registerAggregationTools() {
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithString("object_type", mcp.Description("Filter by object type")),
+		respectExclusionsArgument(),
 	), h.handleGetTimeBuckets)
 
 	// get_buckets_by_type - Time buckets with per-type breakdown
@@ -279,6 +292,7 @@ func (h *Handler) registerAggregationTools() {
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
+		respectExclusionsArgument(),
 	), h.handleGetBucketsByType)
 
 	// get_buckets_by_score - Time buckets with score aggregations
@@ -287,6 +301,7 @@ func (h *Handler) registerAggregationTools() {
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
+		respectExclusionsArgument(),
 	), h.handleGetBucketsByScore)
 
 	// get_filtered_counts - Object type and time kind counts for a time range
@@ -294,6 +309,7 @@ func (h *Handler) registerAggregationTools() {
 		mcp.WithDescription("Get filtered timeline-row facets with population_context explaining incomplete scans and denominator eligibility."),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
+		respectExclusionsArgument(),
 	), h.handleGetFilteredCounts)
 }
 
@@ -310,8 +326,12 @@ func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallTool
 	from := mcp.ParseString(request, "from", "")
 	to := mcp.ParseString(request, "to", "")
 	objectType := mcp.ParseString(request, "object_type", "")
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	filter := storage.EventsFilter{From: from, To: to, ObjectType: objectType}
+	filter := storage.EventsFilter{From: from, To: to, ObjectType: objectType, ExclusionPatterns: patterns}
 	buckets, err := h.query.GetBucketsWithFilterContext(ctx, bucket, filter)
 	if err != nil {
 		return toolError("Failed to get time buckets", map[string]interface{}{"details": err.Error()}), nil
@@ -327,6 +347,7 @@ func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallTool
 		"total_buckets":      len(buckets),
 		"count_basis":        "timeline_rows",
 		"excluded":           excluded,
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -336,12 +357,17 @@ func (h *Handler) handleGetBucketsByType(ctx context.Context, request mcp.CallTo
 	bucket := mcp.ParseString(request, "bucket", "hour")
 	from := mcp.ParseString(request, "from", "")
 	to := mcp.ParseString(request, "to", "")
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	buckets, err := h.query.GetBucketsByTypeContext(ctx, from, to, bucket, "")
+	filter := storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns}
+	buckets, err := h.query.GetBucketsByTypeWithFilterContext(ctx, bucket, filter)
 	if err != nil {
 		return toolError("Failed to get buckets by type", map[string]interface{}{"details": err.Error()}), nil
 	}
-	excluded, errResult := h.bucketExclusions(ctx, storage.EventsFilter{From: from, To: to})
+	excluded, errResult := h.bucketExclusions(ctx, filter)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -352,6 +378,7 @@ func (h *Handler) handleGetBucketsByType(ctx context.Context, request mcp.CallTo
 		"total_buckets":      len(buckets),
 		"count_basis":        "timeline_rows",
 		"excluded":           excluded,
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -361,12 +388,17 @@ func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallT
 	bucket := mcp.ParseString(request, "bucket", "hour")
 	from := mcp.ParseString(request, "from", "")
 	to := mcp.ParseString(request, "to", "")
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	buckets, err := h.query.GetBucketsByScoreContext(ctx, from, to, bucket, "")
+	filter := storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns}
+	buckets, err := h.query.GetBucketsByScoreWithFilterContext(ctx, bucket, filter)
 	if err != nil {
 		return toolError("Failed to get buckets by score", map[string]interface{}{"details": err.Error()}), nil
 	}
-	excluded, errResult := h.bucketExclusions(ctx, storage.EventsFilter{From: from, To: to})
+	excluded, errResult := h.bucketExclusions(ctx, filter)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -377,6 +409,7 @@ func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallT
 		"total_buckets":      len(buckets),
 		"count_basis":        "timeline_rows",
 		"excluded":           excluded,
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -396,8 +429,12 @@ func (h *Handler) bucketExclusions(ctx context.Context, filter storage.EventsFil
 func (h *Handler) handleGetFilteredCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	from := mcp.ParseString(request, "from", "")
 	to := mcp.ParseString(request, "to", "")
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	result, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to})
+	result, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns})
 	if err != nil {
 		return toolError("Failed to get filtered counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -405,10 +442,12 @@ func (h *Handler) handleGetFilteredCounts(ctx context.Context, request mcp.CallT
 	return toolResult(struct {
 		*storage.FilteredCountsResult
 		CountBasis        string            `json:"count_basis"`
+		ExclusionsApplied bool              `json:"exclusions_applied"`
 		PopulationContext populationContext `json:"population_context"`
 	}{
 		FilteredCountsResult: result,
 		CountBasis:           "timeline_rows",
+		ExclusionsApplied:    len(patterns) > 0,
 		PopulationContext:    h.populationContext(ctx),
 	}), nil
 }

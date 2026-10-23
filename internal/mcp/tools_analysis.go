@@ -27,6 +27,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("object_type", mcp.Description("Optional object type filter (e.g., file, process, registry value)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 25, max 200)"), integerArgument(), mcp.Min(1), mcp.Max(maxTopEntitiesLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetTopEntities)
 
 	// find_related_events - Find events related to a given event
@@ -52,6 +53,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithDescription("Get a summary of timeline events in a time range, with population_context warning about incomplete scans."),
 		mcp.WithString("from", mcp.Required(), mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("End timestamp (ISO 8601)")),
+		respectExclusionsArgument(),
 	), h.handleSummarizeTimeRange)
 
 	h.addTool(mcp.NewTool("get_file_activity",
@@ -61,6 +63,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetFileActivity)
 
 	h.addTool(mcp.NewTool("get_process_activity",
@@ -70,6 +73,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetProcessActivity)
 
 	h.addTool(mcp.NewTool("get_registry_activity",
@@ -79,6 +83,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		respectExclusionsArgument(),
 	), h.handleGetRegistryActivity)
 }
 
@@ -234,8 +239,12 @@ func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallTool
 	objectType := mcp.ParseString(request, "object_type", "")
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
 	limit := mcp.ParseInt(request, "limit", 25)
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	entities, err := h.query.GetTopEntitiesContext(ctx, objectType, minScore, limit)
+	entities, err := h.query.GetTopEntitiesContext(ctx, objectType, minScore, limit, patterns)
 	if err != nil {
 		return toolError("Failed to get top entities", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -244,6 +253,7 @@ func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallTool
 		"entities":           entities,
 		"count":              len(entities),
 		"count_basis":        "timeline_rows",
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}), nil
 }
@@ -266,14 +276,19 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
 	}
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	filter := storage.EventsFilter{
-		From:           mcp.ParseString(request, "from", ""),
-		To:             mcp.ParseString(request, "to", ""),
-		ObjectTypes:    objectTypes,
-		ObjectTypeMode: "include",
-		Search:         mcp.ParseString(request, "query", ""),
-		MinScore:       minScore,
-		Limit:          limit + 1,
+		From:              mcp.ParseString(request, "from", ""),
+		To:                mcp.ParseString(request, "to", ""),
+		ObjectTypes:       objectTypes,
+		ObjectTypeMode:    "include",
+		Search:            mcp.ParseString(request, "query", ""),
+		MinScore:          minScore,
+		ExclusionPatterns: patterns,
+		Limit:             limit + 1,
 	}
 
 	result, err := h.query.GetEventsContext(ctx, filter)
@@ -295,10 +310,11 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 	}
 
 	return toolResult(map[string]interface{}{
-		"events":       events,
-		"count":        len(events),
-		"object_types": objectTypes,
-		"has_more":     hasMore,
+		"events":             events,
+		"count":              len(events),
+		"object_types":       objectTypes,
+		"has_more":           hasMore,
+		"exclusions_applied": len(patterns) > 0,
 	}), nil
 }
 
@@ -1097,9 +1113,13 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	if fromTime.After(toTime) {
 		return toolError("from must be before or equal to to"), nil
 	}
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get filtered counts for the time range
-	counts, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to})
+	counts, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns})
 	if err != nil {
 		return toolError("Failed to get summary", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -1108,12 +1128,13 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	// Total counts every row at or above the threshold.
 	const highScoreMinimum = 50
 	highScoreFilter := storage.EventsFilter{
-		From:           from,
-		To:             to,
-		MinScore:       highScoreMinimum,
-		SortBy:         "score",
-		SortDescending: true,
-		Limit:          10,
+		From:              from,
+		To:                to,
+		MinScore:          highScoreMinimum,
+		ExclusionPatterns: patterns,
+		SortBy:            "score",
+		SortDescending:    true,
+		Limit:             10,
 	}
 	highScoreResult, err := h.query.GetEventsContext(ctx, highScoreFilter)
 	if err != nil {
@@ -1138,7 +1159,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 	}
 
 	// Get score buckets to find peak activity
-	scoreBuckets, err := h.query.GetBucketsByScoreContext(ctx, from, to, "hour", "")
+	scoreBuckets, err := h.query.GetBucketsByScoreWithFilterContext(ctx, "hour", storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns})
 	if err != nil {
 		return toolError("Failed to get score buckets for summary", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -1164,6 +1185,7 @@ func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.Call
 		"time_kinds":         counts.TimeKinds,
 		"has_results":        totalEvents > 0,
 		"count_basis":        "timeline_rows",
+		"exclusions_applied": len(patterns) > 0,
 		"population_context": h.populationContext(ctx),
 	}
 

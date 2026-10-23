@@ -36,6 +36,7 @@ func TestToolArgumentNullOrEmptyMeansOmitted(t *testing.T) {
 		{"search_events", nil, "include_untimed"},
 		{"search_events", nil, "sort_by"},
 		{"get_high_score_events", nil, "min_score"},
+		{"get_high_score_events", nil, "respect_exclusions"},
 		{"get_log_line_neighborhood", map[string]any{"event_id": fixture.line}, "radius"},
 		{"get_log_line_neighborhood", map[string]any{"event_id": fixture.line}, "limit"},
 		{"get_events_around_time", map[string]any{"event_id": fixture.evil}, "window_minutes"},
@@ -151,7 +152,8 @@ func TestToolArgumentEnumsAreCaseInsensitive(t *testing.T) {
 		})
 	}
 
-	if and := decodeJSONObject(t, dispatchTool(t, fixture.handler, "get_events_by_tags", map[string]any{"tags": []any{"a", "b"}, "logic": "AND"}).Text); and["logic"] != "and" || and["count"] != 1.0 {
+	// Only backdoor.dll carries both tags; the fixture's saved filter hides it.
+	if and := decodeJSONObject(t, dispatchTool(t, fixture.handler, "get_events_by_tags", map[string]any{"tags": []any{"a", "b"}, "logic": "AND", "respect_exclusions": false}).Text); and["logic"] != "and" || and["count"] != 1.0 {
 		t.Errorf("get_events_by_tags logic=AND ran as logic=%v with %v events, want and with 1", and["logic"], and["count"])
 	}
 	added := dispatchTool(t, fixture.handler, "add_exclusion_filter", map[string]any{"pattern": "Temp", "filter_type": "Path"})
