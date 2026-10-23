@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -733,5 +734,102 @@ func TestScoreShadowHarvestReportsQueriesCutAtThePageCap(t *testing.T) {
 	caps := traceEntries(engine, "search_page_cap")
 	if len(caps) != 1 || !strings.Contains(caps[0].Details, `"anydesk"`) {
 		t.Fatalf("search_page_cap entries = %#v, want one naming the capped query", caps)
+	}
+}
+
+// pipelineRun is what one pipeline did with a client: its search requests
+// per query, its detail calls, its MCP call count, its error and the event
+// IDs it kept.
+type pipelineRun struct {
+	searches  map[string][]mcpclient.SearchParams
+	details   map[string]int
+	calls     int
+	err       error
+	selected  []string
+	truncated int
+}
+
+func recordPipelineRun(client *deterministicDiscoveryForensicClient, calls int, err error, selected []string, truncated int) pipelineRun {
+	run := pipelineRun{
+		searches: make(map[string][]mcpclient.SearchParams), details: client.getEventCalls,
+		calls: calls, err: err, selected: selected, truncated: truncated,
+	}
+	for _, params := range client.searchParams {
+		run.searches[params.Query] = append(run.searches[params.Query], params)
+	}
+	client.searchParams, client.getEventCalls = nil, nil
+	return run
+}
+
+// runBothPipelines runs deterministic discovery and score-shadow candidate
+// harvest over the same queries, match term and client, one after the other.
+func runBothPipelines(t *testing.T, client *deterministicDiscoveryForensicClient, pageSize, maxPages int, queries ...string) (discovery, harvest pipelineRun) {
+	t.Helper()
+	policy := registryDiscoveryPolicy(pageSize, maxPages, queries...)
+	policy.Families[0].MatchTerms = []string{"anydesk"}
+	discoveryEngine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, policy)
+	err := discoveryEngine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"})
+	truncated := 0
+	if entries := traceEntries(discoveryEngine, "deterministic_discovery"); len(entries) == 1 {
+		truncated, _ = entries[0].Metadata["truncated_queries"].(int)
+	}
+	ids := queuedEventIDs(discoveryEngine)
+	slices.Sort(ids)
+	discovery = recordPipelineRun(client, discoveryEngine.state.GetStats().MCPCalls, err, ids, truncated)
+
+	harvestEngine := newScoreShadowTestEngine(client)
+	harvestEngine.scenario.ScoreShadow.MaxChildrenPerSeed = 50
+	harvestEngine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(pageSize, maxPages, 50, queries...)
+	selected, calls, err := harvestEngine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
+	truncated = 0
+	if entries := traceEntries(harvestEngine, "candidate_harvest"); len(entries) == 1 {
+		truncated, _ = entries[0].Metadata["truncated_queries"].(int)
+	}
+	ids = strings.Split(selectedEventIDs(selected), ",")
+	slices.Sort(ids)
+	harvest = recordPipelineRun(client, calls, err, ids, truncated)
+	return discovery, harvest
+}
+
+func pagingOf(params []mcpclient.SearchParams) string {
+	var pages []string
+	for _, page := range params {
+		pages = append(pages, fmt.Sprintf("limit=%d offset=%d data=%d filters=%q", page.Limit, page.Offset, page.DataVersion, page.ExclusionVersion))
+	}
+	return strings.Join(pages, "; ")
+}
+
+func TestHarvestAndDiscoveryWalkAndReportOneQueryAlike(t *testing.T) {
+	hits := make([]mcpclient.Event, 0, 10)
+	details := make(map[string]mcpclient.Event, 10)
+	for index := range 10 {
+		hit := harvestFile(fmt.Sprintf("child%d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%d.exe", index), 0)
+		hits = append(hits, compactRow(hit))
+		details[hit.EventID] = hit
+	}
+	client := &deterministicDiscoveryForensicClient{
+		searchResults:  map[string][]mcpclient.Event{"anydesk": hits},
+		searchErrors:   map[string]error{"anydesk-broken": errors.New("receiver snapshot unavailable")},
+		events:         details,
+		getEventErrors: map[string]error{"child3": errors.New("detail unavailable")},
+	}
+
+	// Exactly two full pages: a versioned walk knows nothing is left.
+	discovery, harvest := runBothPipelines(t, client, 5, 2, "anydesk", "anydesk-broken")
+
+	if got, want := pagingOf(harvest.searches["anydesk"]), pagingOf(discovery.searches["anydesk"]); got != want {
+		t.Errorf("harvest paging = %s\nwant discovery's %s", got, want)
+	}
+	if harvest.truncated != 0 || discovery.truncated != 0 {
+		t.Errorf("truncated queries: harvest %d, discovery %d; want 0 for a walk that read every match", harvest.truncated, discovery.truncated)
+	}
+	if totalGetEventCalls(harvest.details) != totalGetEventCalls(discovery.details) || harvest.calls != discovery.calls {
+		t.Errorf("calls: harvest %d (%d details), discovery %d (%d details); want the same",
+			harvest.calls, totalGetEventCalls(harvest.details), discovery.calls, totalGetEventCalls(discovery.details))
+	}
+	const wantFailures = "1 search failure(s), 1 hydration failure(s)"
+	if harvest.err == nil || discovery.err == nil ||
+		!strings.Contains(harvest.err.Error(), wantFailures) || !strings.Contains(discovery.err.Error(), wantFailures) {
+		t.Errorf("errors: harvest %v, discovery %v; want both to report %q", harvest.err, discovery.err, wantFailures)
 	}
 }
