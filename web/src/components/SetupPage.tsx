@@ -55,15 +55,13 @@ import type {
   MCPInfo,
   NetworkIngestResponse,
 } from '../api/types';
+import { useImportJob } from '../hooks/useImportJob';
 import { useLauncherState } from '../hooks/useLauncherState';
 import { formatBytes, formatCount } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import { scanState } from '../utils/ingestScan';
 import {
   ACTIVE_IMPORT_STATUSES,
-  CASE_NAME_REJECTION,
-  DIAGNOSTIC_PREVIEW_LIMIT,
-  LOG_TIMEZONE_REJECTION,
   MAX_IMPORT_FILES,
   deriveCaseName,
   displayPhase,
@@ -72,7 +70,6 @@ import {
   formatDuration,
   formatImportTime,
   importProgress,
-  importRejectionMessage,
   isActiveCaseConflict,
   readableError,
 } from '../utils/setupImport';
@@ -373,16 +370,6 @@ export function SetupPage({
   const [logTimezone, setLogTimezone] = useState('Local');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState({ loaded: 0, total: 0 });
-  const [job, setJob] = useState<ImportJob | null>(initialImport || null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [caseNameError, setCaseNameError] = useState<string | null>(null);
-  const [logTimezoneError, setLogTimezoneError] = useState<string | null>(null);
-  const [pollError, setPollError] = useState<string | null>(null);
-  const [diagnostics, setDiagnostics] = useState<ImportDiagnosticsResponse | null>(null);
-  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
-  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [casesLoading, setCasesLoading] = useState(true);
   const [casesError, setCasesError] = useState<string | null>(null);
@@ -391,7 +378,6 @@ export function SetupPage({
   const [removingCase, setRemovingCase] = useState(false);
   const [removeCaseError, setRemoveCaseError] = useState<string | null>(null);
   const [caseRemovalNotice, setCaseRemovalNotice] = useState<CaseRemovalNotice | null>(null);
-  const [checkingImportAvailability, setCheckingImportAvailability] = useState(false);
   const [closeActiveCaseConfirmationOpen, setCloseActiveCaseConfirmationOpen] = useState(false);
   const [closeActiveCaseTarget, setCloseActiveCaseTarget] = useState<ServiceCaseCloseTarget | null>(null);
   const [closingActiveCase, setClosingActiveCase] = useState(false);
@@ -399,6 +385,19 @@ export function SetupPage({
   const [refreshingCloseImpact, setRefreshingCloseImpact] = useState(false);
   const [closeImpactRefreshError, setCloseImpactRefreshError] = useState<string | null>(null);
   const caseRemovalNoticeRef = useRef<HTMLDivElement>(null);
+  const {
+    state: importState,
+    job,
+    formErrors: { submitError, caseNameError, logTimezoneError },
+    submit: submitImport,
+    rejectSubmission,
+    clearFormError,
+    reset: resetImport,
+  } = useImportJob(initialImport);
+  const uploading = importState.phase === 'uploading';
+  const checkingImportAvailability = importState.phase === 'checking';
+  const uploadProgress = importState.phase === 'uploading' ? importState.progress : { loaded: 0, total: 0 };
+  const pollError = importState.phase === 'processing' ? importState.pollError : null;
   const {
     activeServiceCase,
     ingestionInfo,
@@ -415,9 +414,7 @@ export function SetupPage({
     importStatus: job?.status,
     onReady,
   });
-  const currentJobId = job?.id;
   const currentJobStatus = job?.status;
-  const currentDiagnosticCount = job?.diagnostics;
   const contentMode = uploading ? 'uploading' : currentJobStatus || 'setup';
   const selectedBytes = files.reduce((total, file) => total + file.size, 0);
   const receiverBoundCaseName = (
@@ -455,167 +452,67 @@ export function SetupPage({
     return () => controller.abort();
   }, [loadCases]);
 
-  useEffect(() => {
-    if (!currentJobId || !currentJobStatus || !ACTIVE_IMPORT_STATUSES.has(currentJobStatus)) return;
-
-    const controller = new AbortController();
-    let requestInFlight = false;
-
-    const refreshJob = async () => {
-      if (requestInFlight) return;
-      requestInFlight = true;
-      try {
-        const nextJob = await api.getImportJob(currentJobId, controller.signal);
-        setJob(nextJob);
-        setPollError(null);
-      } catch (error: unknown) {
-        if (!(error instanceof DOMException && error.name === 'AbortError')) {
-          setPollError(readableError(error));
-        }
-      } finally {
-        requestInFlight = false;
-      }
-    };
-
-    void refreshJob();
-    const interval = window.setInterval(() => void refreshJob(), 750);
-    return () => {
-      controller.abort();
-      window.clearInterval(interval);
-    };
-  }, [currentJobId, currentJobStatus]);
-
-  useEffect(() => {
-    if (!currentJobId || currentJobStatus !== 'completed' || !currentDiagnosticCount) return;
-
-    const controller = new AbortController();
-    setDiagnosticsLoading(true);
-    setDiagnosticsError(null);
-    void api.getImportDiagnostics(currentJobId, DIAGNOSTIC_PREVIEW_LIMIT, controller.signal)
-      .then(setDiagnostics)
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
-        setDiagnosticsError(readableError(error));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setDiagnosticsLoading(false);
-      });
-
-    return () => controller.abort();
-  }, [currentDiagnosticCount, currentJobId, currentJobStatus]);
-
   const addFiles = useCallback((nextFiles: FileList | File[]) => {
     if (activeServiceCase) return;
     const addedFiles = Array.from(nextFiles);
     if (addedFiles.length === 0) return;
     if (files.length === 0 && !caseNameEdited) {
       setCaseName(deriveCaseName(addedFiles[0].name));
-      setCaseNameError(null);
+      clearFormError('caseNameError');
     }
     setFiles((selectedFiles) => [...selectedFiles, ...addedFiles]);
-    setSubmitError(null);
-  }, [activeServiceCase, caseNameEdited, files.length]);
+    clearFormError('submitError');
+  }, [activeServiceCase, caseNameEdited, clearFormError, files.length]);
 
   const removeFile = (indexToRemove: number) => {
     if (importBlocked) return;
     setFiles((selectedFiles) => (
       selectedFiles.filter((_, index) => index !== indexToRemove)
     ));
-    setSubmitError(null);
+    clearFormError('submitError');
   };
 
   const clearFiles = () => {
     if (importBlocked) return;
     setFiles([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
-    setSubmitError(null);
+    clearFormError('submitError');
   };
 
   const startImport = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmedCaseName = caseName.trim();
     if (files.length === 0) {
-      setSubmitError('Choose at least one THOR log file first.');
+      rejectSubmission('Choose at least one THOR log file first.');
       return;
     }
     if (emptyFiles.length > 0) {
-      setSubmitError('Remove empty files before starting the import.');
+      rejectSubmission('Remove empty files before starting the import.');
       return;
     }
     if (duplicateSourceGroups.length > 0) {
-      setSubmitError('Remove duplicate logical sources before starting the import.');
+      rejectSubmission('Remove duplicate logical sources before starting the import.');
       return;
     }
     if (tooManyFiles) {
-      setSubmitError(`Select no more than ${MAX_IMPORT_FILES} files for one browser import.`);
+      rejectSubmission(`Select no more than ${MAX_IMPORT_FILES} files for one browser import.`);
       return;
     }
     if (!trimmedCaseName) {
-      setSubmitError('Enter a name for the case.');
+      rejectSubmission('Enter a name for the case.');
       return;
     }
 
-    setCheckingImportAvailability(true);
-    try {
-      const appState = await refreshLauncherState();
-      if (appState.mode === 'ready') {
-        setSubmitError(null);
-        return;
-      }
-    } catch (error: unknown) {
-      setLauncherStateError(readableError(error));
-      setSubmitError('THOR Lens could not verify that imports are available. No file was uploaded. Refresh the service state and try again.');
-      return;
-    } finally {
-      setCheckingImportAvailability(false);
-    }
-
-    setSubmitError(null);
-    setCaseNameError(null);
-    setLogTimezoneError(null);
-    setPollError(null);
-    setDiagnostics(null);
-    setDiagnosticsError(null);
-    const importFiles = [...files];
-    const importBytes = importFiles.reduce((total, file) => total + file.size, 0);
-    setUploadProgress({ loaded: 0, total: importBytes });
-    setUploading(true);
-    try {
-      const importJob = await api.createImport({
-        files: importFiles,
+    const refusal = await submitImport(
+      {
+        files: [...files],
         caseName: trimmedCaseName,
         logTimezone: logTimezone.trim() || 'Local',
-        onProgress: (loaded, total) => setUploadProgress({ loaded, total }),
-      });
-      setJob(importJob);
-      setUploadProgress({ loaded: importBytes, total: importBytes });
-    } catch (error: unknown) {
-      if (isActiveCaseConflict(error)) {
-        try {
-          const appState = await refreshLauncherState();
-          if (appState.mode !== 'ready') {
-            setSubmitError('Another case became active before the import was admitted. No import was started. Review the service state and submit again when no case is open.');
-          } else {
-            setSubmitError(null);
-          }
-        } catch (refreshError: unknown) {
-          setLauncherStateError(readableError(refreshError));
-          setSubmitError('Another case became active before the import was admitted. No import was started. Refresh the service state and try again.');
-        }
-      } else {
-        const message = importRejectionMessage(error);
-        if (CASE_NAME_REJECTION.test(message)) {
-          setCaseNameError(message);
-        } else if (LOG_TIMEZONE_REJECTION.test(message)) {
-          setLogTimezoneError(message);
-          setAdvancedOpen(true);
-        } else {
-          setSubmitError(message);
-        }
-      }
-    } finally {
-      setUploading(false);
-    }
+      },
+      { refreshLauncherState, setLauncherStateError },
+    );
+    // A refused timezone is in the advanced settings: show them.
+    if (refusal?.logTimezoneError) setAdvancedOpen(true);
   };
 
   // A refused name is fixed in its field: return the focus there once the
@@ -702,7 +599,7 @@ export function SetupPage({
       applyAppState(appState);
       setCloseActiveCaseConfirmationOpen(false);
       setCloseActiveCaseTarget(null);
-      setSubmitError(null);
+      clearFormError('submitError');
     } catch (error: unknown) {
       setCloseActiveCaseError(readableError(error));
     } finally {
@@ -809,10 +706,7 @@ export function SetupPage({
   }, [caseRemovalNotice]);
 
   const resetFailedImport = () => {
-    setJob(null);
-    setPollError(null);
-    setDiagnostics(null);
-    setDiagnosticsError(null);
+    resetImport();
     void loadCases();
   };
 
@@ -824,17 +718,18 @@ export function SetupPage({
   let pageContent: React.ReactNode;
   let casesContent: React.ReactNode = null;
 
-  if (job?.status === 'completed') {
+  if (importState.phase === 'completed') {
+    const { job: completedJob, diagnostics: preview } = importState;
     pageContent = (
       <ImportSummary
-        job={job}
-        diagnostics={diagnostics}
-        diagnosticsError={diagnosticsError}
-        diagnosticsLoading={diagnosticsLoading}
-        onOpenTimeline={() => reportReady(job.case_name)}
+        job={completedJob}
+        diagnostics={preview.status === 'loaded' ? preview.diagnostics : null}
+        diagnosticsError={preview.status === 'failed' ? preview.error : null}
+        diagnosticsLoading={preview.status === 'loading'}
+        onOpenTimeline={() => reportReady(completedJob.case_name)}
       />
     );
-  } else if (job?.status === 'failed') {
+  } else if (importState.phase === 'failed') {
     pageContent = (
       <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
         <Stack gap="lg">
@@ -850,7 +745,7 @@ export function SetupPage({
             </Box>
           </Group>
           <Alert color="red" icon={<IconAlertCircle size={17} />} role="alert">
-            {job.error || 'The import stopped before it could be completed.'}
+            {importState.job.error || 'The import stopped before it could be completed.'}
           </Alert>
           <Group justify="flex-end">
             <Button
@@ -1143,7 +1038,7 @@ export function SetupPage({
                 onChange={(event) => {
                   setCaseName(event.currentTarget.value);
                   setCaseNameEdited(true);
-                  setCaseNameError(null);
+                  clearFormError('caseNameError');
                 }}
                 error={caseNameError}
                 placeholder="investigation-name"
@@ -1179,7 +1074,7 @@ export function SetupPage({
                       value={logTimezone}
                       onChange={(event) => {
                         setLogTimezone(event.currentTarget.value);
-                        setLogTimezoneError(null);
+                        clearFormError('logTimezoneError');
                       }}
                       error={logTimezoneError}
                       required
