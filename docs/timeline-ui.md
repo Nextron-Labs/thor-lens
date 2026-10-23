@@ -91,7 +91,9 @@ commands and security notes.
 
 The Timeline combines a histogram, an evidence table, a filter panel, and a
 detail inspector. On narrower screens, filters and details move into drawers
-instead of using the desktop resizable columns.
+instead of using the desktop resizable columns. The details drawer keeps
+keyboard focus inside it; `Esc` closes it unless focus is in a text field or an
+open menu.
 
 ### Filters
 
@@ -167,7 +169,9 @@ Selecting useful text also offers quick search/filter actions.
 The inspector can follow resolvable references into another event while keeping
 a bounded back stack. Use **Reveal in timeline** to reset incompatible filters,
 select the inspected event in the table, and retain a reference-target search
-when one was used.
+when one was used. An unsent comment or tag stays with the event it was typed
+for: a referenced event starts with its own fields, and **Back** restores the
+text. Closing the details or selecting another table row discards unsent text.
 
 Detail tabs are:
 
