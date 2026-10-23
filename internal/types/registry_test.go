@@ -641,6 +641,150 @@ func TestDefaultHandler(t *testing.T) {
 	}
 }
 
+// The samples are object shapes from real audit trails whose entity used to be
+// empty: kinds without a dedicated handler, and event-log entries (such as ETW
+// records read from .etl files) that carry neither message data nor a computer.
+func TestEntityFallbacksForKindsWithoutHandler(t *testing.T) {
+	registry := NewRegistry()
+	tests := []struct {
+		name       string
+		object     string
+		wantEntity string
+	}{
+		{
+			name:       "USN entry file name",
+			object:     `{"type":"USN entry","event_time":"2026-08-03T11:09:20.5158635+02:00","filename":"FailoverCluster-Package~31bf3856ad364e35~amd64.cat","reasons":["CLOSE","FILE_DELETE"]}`,
+			wantEntity: "FailoverCluster-Package~31bf3856ad364e35~amd64.cat",
+		},
+		{
+			name:       "mutex name",
+			object:     `{"type":"mutex","mutex":"\\PendingRenameMutex"}`,
+			wantEntity: `\PendingRenameMutex`,
+		},
+		{
+			name:       "event object name",
+			object:     `{"type":"event","event":"\\BaseNamedObjects\\WkssvcToAgentStopEvent"}`,
+			wantEntity: `\BaseNamedObjects\WkssvcToAgentStopEvent`,
+		},
+		{
+			name:       "DNS cache entry host and address",
+			object:     `{"type":"DNS cache entry","host":"ts-frontend.trafficmanager.net","ip":"72.145.35.144"}`,
+			wantEntity: "ts-frontend.trafficmanager.net → 72.145.35.144",
+		},
+		{
+			name:       "hosts file entry host and address",
+			object:     `{"type":"hosts file entry","host":"zerokelvinac.com","ip":"192.168.56.101"}`,
+			wantEntity: "zerokelvinac.com → 192.168.56.101",
+		},
+		{
+			name:       "host without address",
+			object:     `{"type":"DNS cache entry","host":"intranet.example"}`,
+			wantEntity: "intranet.example",
+		},
+		{
+			name:       "prefetch info executable path",
+			object:     `{"type":"prefetch info","executable":{"type":"file","path":"C:\\PROGRAM FILES\\7-ZIP\\7ZG.EXE","exists":"yes"},"execution_count":1,"execution_times":["2025-03-03T04:13:25-08:00"]}`,
+			wantEntity: `C:\PROGRAM FILES\7-ZIP\7ZG.EXE`,
+		},
+		{
+			name:       "ETW image load payload field",
+			object:     `{"type":"eventlog entry","entry":{"EventID":"0","Provider_Guid":"{2CB15D1D-5FC1-11D2-ABE1-00A0C911F518}","Version":"3","Level":"0","Task":"0","Opcode":"3","Keywords":"0x0","TimeCreated_SystemTime":"2025-03-03T04:32:12.6302002-08:00","Correlation_ActivityID":"{00000000-0000-0000-0000-000000000000}","Execution_ProcessID":"4","Execution_ThreadID":"112","DefaultBase":"0x0","FileName":"\\SystemRoot\\system32\\ntoskrnl.exe","ImageBase":"0xFFFFF8020C800000","ImageSize":"0x1046000","ProcessId":"0","SignatureLevel":"0"}}`,
+			wantEntity: `FileName=\SystemRoot\system32\ntoskrnl.exe`,
+		},
+		{
+			name:       "ETW payload text is whitespace-normalized",
+			object:     `{"type":"eventlog entry","entry":{"EventID":"1","Provider_Guid":"{00000000-0000-0000-0000-000000000001}","Security_UserID":"S-1-5-18","Status":"0x0","msg":"GetCost failed\n   (hr:0x800704C6)"}}`,
+			wantEntity: "msg=GetCost failed (hr:0x800704C6)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			object := json.RawMessage(tt.object)
+			handler := registry.Get(getStringField(object, "type"))
+			if got := handler.ExtractEntity(object); got != tt.wantEntity {
+				t.Fatalf("ExtractEntity() = %q, want %q", got, tt.wantEntity)
+			}
+			if reasonAware, ok := handler.(ReasonAwareTypeHandler); ok {
+				if got := reasonAware.ExtractEntityWithReasons(object, json.RawMessage(`null`)); got != tt.wantEntity {
+					t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, tt.wantEntity)
+				}
+			}
+		})
+	}
+}
+
+// Entities that are already set must not change, and the generic handler must
+// not label whole log records: read paths re-derive the entity from raw_object,
+// which holds the complete line for JSON log v1/v2 and THOR messages, and a
+// non-empty derived value replaces the stored one.
+func TestEntityFallbacksKeepExistingEntities(t *testing.T) {
+	registry := NewRegistry()
+	tests := []struct {
+		name       string
+		objectType string
+		object     string
+		wantEntity string
+	}{
+		{
+			name:       "generic path keeps precedence over file name",
+			objectType: "MFT entry",
+			object:     `{"type":"MFT entry","path":"C:\\$AttrDef","size":2560,"dir":false,"filename":"$AttrDef","flags":1}`,
+			wantEntity: `C:\$AttrDef`,
+		},
+		{
+			name:       "systemd service keeps command",
+			objectType: "systemd service",
+			object:     `{"type":"systemd service","command":"/usr/sbin/plymouthd --mode=reboot","run_as_user":"root","unit":{"type":"file","path":"/usr/lib/systemd/system/plymouth-reboot.service"}}`,
+			wantEntity: "/usr/sbin/plymouthd --mode=reboot",
+		},
+		{
+			name:       "event-log computer keeps precedence over payload",
+			objectType: "eventlog entry",
+			object:     `{"type":"eventlog entry","entry":{"Computer":"HOST-1","EventID":"4688","CommandLine":"cmd.exe /c whoami"}}`,
+			wantEntity: "HOST-1",
+		},
+		{
+			name:       "ETW record with only numbers, handles and GUIDs stays empty",
+			objectType: "eventlog entry",
+			object:     `{"type":"eventlog entry","entry":{"EventID":"12","Provider_Guid":"{2A274310-42D5-4019-B816-E4B8C7ABE95C}","Version":"2","Level":"4","Keywords":"0x8000000000000020","Execution_ProcessID":"4","ByteOffset":"0x0","FileKey":"0x0","ProcessKey":"0xFFFFD58BA869C044","ByteLength":"512","Flags":"0x40","StartTime":"7230277","Enabled":"true","Placeholder":"%%1937","Unknown":"-"}}`,
+			wantEntity: "",
+		},
+		{
+			name:       "JSON log v3 message line",
+			objectType: "message",
+			object:     `{"type":"THOR message","meta":{"time":"2026-02-10T07:58:00.1625223Z","level":"Info","module":"Startup","scan_id":"S-Fu0gxxYhzM0","hostname":"EC2AMAZ-7OF8JSO"},"message":"Thor Version: 10.8.0","fields":{},"log_version":"v3.0.0"}`,
+			wantEntity: "",
+		},
+		{
+			name:       "JSON log v1 hosts line with an address but no host field",
+			objectType: "Hosts",
+			object:     `{"time":"2026-03-27T23:26:49Z","hostname":"rune","level":"Info","module":"Hosts","message":"Hosts entry","scanid":"S-zLvlFFhWwmY","entry":"localhost","ip":"127.0.0.1","log_version":"v1.0.0"}`,
+			wantEntity: "",
+		},
+		{
+			name:       "JSON log v1 service line with a string executable",
+			objectType: "ServiceCheck",
+			object:     `{"time":"2026-03-27T23:36:43Z","hostname":"rune","level":"Info","module":"ServiceCheck","message":"Service entry","scanid":"S-tyBKvXTB7cw","unit":"sshd-keygen@","executable":"/usr/libexec/openssh/sshd-keygen","log_version":"v2.0.0"}`,
+			wantEntity: "",
+		},
+		{
+			name:       "audit system information record",
+			objectType: "system information",
+			object:     `{"type":"system information","hostname":"hetzner","domain":"","uptime":13226163000000000,"cpu_count":4,"timezone":"UTC","language":"en_US","system_type":"Server"}`,
+			wantEntity: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := registry.Get(tt.objectType).ExtractEntity(json.RawMessage(tt.object)); got != tt.wantEntity {
+				t.Fatalf("ExtractEntity() = %q, want %q", got, tt.wantEntity)
+			}
+		})
+	}
+}
+
 func TestEntityExtractionByObjectType(t *testing.T) {
 	registry := NewRegistry()
 	tests := []struct {
