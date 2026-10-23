@@ -468,6 +468,46 @@ describe('SetupPage import flow', () => {
     expect(requestsTo('GET /api/cases')).toHaveLength(caseListReads + 1);
   });
 
+  it('ends with "Back to import" when the service no longer knows the job', async () => {
+    route('GET /api/imports/job-1', () => apiFailure(404, 'Not Found', 'import job not found'));
+    const { onReady } = renderSetupPage({ initialImport: importJob({ status: 'importing', processed_bytes: 400 }) });
+
+    await screen.findByRole('heading', { name: 'Import status unknown' });
+    expect(screen.getByText('The service no longer knows the import of case “host-a”, most likely because it restarted.')).toBeTruthy();
+    expect(alertTexts()).toEqual([
+      'A restart stops an import that is still running, without creating its case. If “host-a” is listed under Open case, the import finished before the restart; otherwise, import the files again.',
+    ]);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    // The job does not come back: no further polls.
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    await settle();
+    expect(requestsTo('GET /api/imports/job-1')).toHaveLength(1);
+
+    // A case the restarted service opened does not replace the explanation.
+    route('GET /api/app-state', () => json(readyState('other')));
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await settle();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Import status unknown' })).toBeTruthy();
+
+    route('GET /api/app-state', () => json(setupState));
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await settle();
+    const caseListReads = requestsTo('GET /api/cases').length;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to import' }));
+    expect(screen.getByRole('heading', { name: 'Import THOR evidence' })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('tab', { name: /Open case/ }).disabled).toBe(false);
+    await settle();
+    expect(requestsTo('GET /api/cases')).toHaveLength(caseListReads + 1);
+  });
+
   it('does not leave a completed import that the page resumed', async () => {
     route('GET /api/app-state', () => json(readyState('host-a')));
     const { onReady } = renderSetupPage({ initialImport: importJob({ status: 'completed' }) });
