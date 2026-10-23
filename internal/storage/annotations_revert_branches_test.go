@@ -215,9 +215,10 @@ func TestRevertRemovesSharedTagOnlyWhenARunCreatedIt(t *testing.T) {
 
 // Provenance written before the store recorded what each change did
 // (mutation_recorded = 0) cannot tell whether the run created the annotation.
-// A revert keeps such annotations and counts them as skipped. The run's claim
-// on a kept tag ends; its claim on a kept bookmark stays open, so the bookmark
-// keeps its attribution and every later revert of the run skips it again.
+// A revert leaves such a tag or bookmark exactly as it is and counts it as
+// skipped: the annotation stays and so does the run's claim on it, so it keeps
+// its attribution for the manual review the skip asks for, and every later
+// revert of the run skips it again.
 func TestRevertSkipsAnnotationsWithLegacyProvenance(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {
@@ -250,15 +251,19 @@ func TestRevertSkipsAnnotationsWithLegacyProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAnnotationProvenance(current) error = %v", err)
 	}
-	if got := provenanceKeys(open); len(got) != 1 || got[0] != "run-1 bookmark event-1 legacy label" {
-		t.Fatalf("current run-1 provenance after the revert = %q, want the bookmark's only", got)
+	if got := strings.Join(provenanceKeys(open), ", "); got != "run-1 tag event-1 legacy, run-1 bookmark event-1 legacy label" {
+		t.Fatalf("current run-1 provenance after the revert = %q, want the tag's and the bookmark's", got)
+	}
+	tags, err := store.GetTags("event-1")
+	if err != nil || len(tags) != 1 || tags[0].Provenance == nil || tags[0].Provenance.RunID != "run-1" {
+		t.Fatalf("tags after the revert = %#v, err = %v; want the legacy tag still attributed to run-1", tags, err)
 	}
 
 	result, err = store.RevertAgentAnnotations("run-1")
 	if err != nil {
 		t.Fatalf("second RevertAgentAnnotations() error = %v", err)
 	}
-	if want := (AgentAnnotationRevertResult{RunID: "run-1", BookmarksPreserved: 1, Skipped: 1}); result != want {
+	if want := (AgentAnnotationRevertResult{RunID: "run-1", TagsPreserved: 1, BookmarksPreserved: 1, Skipped: 2}); result != want {
 		t.Fatalf("second revert = %+v, want %+v", result, want)
 	}
 }
