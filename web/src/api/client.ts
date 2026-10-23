@@ -62,7 +62,10 @@ async function apiResponseError(res: Response): Promise<Error> {
   return new Error(`API error: ${detail}`);
 }
 
-async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+// The request helpers of the API modules. Both send the case binding and turn
+// an error answer into an Error with the server's message; fetchJSON also
+// reads the JSON body and repeats a GET once after a network error.
+export async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   const response = await fetchWithCaseBinding(input, options);
   if (!response.ok) {
     throw await apiResponseError(response);
@@ -70,7 +73,7 @@ async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise
   return response;
 }
 
-async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const method = (options?.method || 'GET').toUpperCase();
   let res: Response;
   try {

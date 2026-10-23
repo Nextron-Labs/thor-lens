@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAgentRun, listAgentRuns, saveAgentConfig, stopAgentRun } from './agents';
+import { getAgentRun, listAgentRuns, saveAgentConfig, startAgentRun, stopAgentRun } from './agents';
 import { bindCaseAPIToAppState } from './client';
 import type { AgentConfig, AgentRun, MCPInfo, ServerAppState } from './types';
 
@@ -64,6 +64,22 @@ describe('agents API client', () => {
     expect(sent.map(({ method, url }) => `${method} ${url}`)).toEqual([
       'POST /api/agents/runs/r1/stop',
       'POST /api/agents/runs/r1/stop',
+    ]);
+  });
+
+  it('repeats a GET once after a network error, and nothing else', async () => {
+    vi.useFakeTimers();
+    answers.push(new TypeError('Failed to fetch'), json([]));
+    const runs = listAgentRuns();
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(runs).resolves.toEqual([]);
+
+    answers.push(new TypeError('Failed to fetch'));
+    await expect(startAgentRun({ scenario_path: 'triage.yaml' })).rejects.toThrow('Failed to fetch');
+    expect(sent.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'GET /api/agents/runs',
+      'GET /api/agents/runs',
+      'POST /api/agents/runs',
     ]);
   });
 

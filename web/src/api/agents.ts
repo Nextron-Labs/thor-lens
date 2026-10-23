@@ -6,42 +6,9 @@ import type {
   ScenarioDocument,
   ScenariosResponse,
 } from './types';
-import { fetchWithCaseBinding } from './client';
+import { fetchJSON, fetchOK } from './client';
 
 const API_BASE = '/api';
-
-async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetchWithCaseBinding(url, options);
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (body?.error) {
-        detail = `${detail}: ${body.error}`;
-      }
-    } catch {
-      // Ignore non-JSON error bodies.
-    }
-    throw new Error(`API error: ${detail}`);
-  }
-  return res.json();
-}
-
-async function fetchVoid(url: string, options?: RequestInit): Promise<void> {
-  const res = await fetchWithCaseBinding(url, options);
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (body?.error) {
-        detail = `${detail}: ${body.error}`;
-      }
-    } catch {
-      // Ignore non-JSON error bodies.
-    }
-    throw new Error(`API error: ${detail}`);
-  }
-}
 
 // List all agent runs
 export async function listAgentRuns(statusFilter?: string): Promise<AgentRun[]> {
@@ -112,28 +79,28 @@ export async function startMultipleAgentRuns(request: {
 
 // Stop a running agent
 export async function stopAgentRun(runId: string): Promise<void> {
-  await fetchVoid(`${API_BASE}/agents/runs/${runId}/stop`, {
+  await fetchOK(`${API_BASE}/agents/runs/${runId}/stop`, {
     method: 'POST',
   });
 }
 
 // Pause a running agent
 export async function pauseAgentRun(runId: string): Promise<void> {
-  await fetchVoid(`${API_BASE}/agents/runs/${runId}/pause`, {
+  await fetchOK(`${API_BASE}/agents/runs/${runId}/pause`, {
     method: 'POST',
   });
 }
 
 // Resume a paused agent
 export async function resumeAgentRun(runId: string): Promise<void> {
-  await fetchVoid(`${API_BASE}/agents/runs/${runId}/resume`, {
+  await fetchOK(`${API_BASE}/agents/runs/${runId}/resume`, {
     method: 'POST',
   });
 }
 
 // Delete an agent run
 export async function deleteAgentRun(runId: string): Promise<void> {
-  await fetchVoid(`${API_BASE}/agents/runs/${runId}`, {
+  await fetchOK(`${API_BASE}/agents/runs/${runId}`, {
     method: 'DELETE',
   });
 }
