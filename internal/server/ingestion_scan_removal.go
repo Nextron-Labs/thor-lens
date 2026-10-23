@@ -463,72 +463,13 @@ func (s *ingestionService) removeScanWithLease(
 		return ingest.ScanSummary{}, "", err
 	}
 	removed := removedScans[0]
-	checkpoint, err := s.receiver.(checkpointNetworkIngestionReceiver).CommittedCheckpoint()
+	discarded, err := s.applyScanRemovalsLocked(ctx, receiver, removedScans)
 	if err != nil {
-		if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
-			return ingest.ScanSummary{}, "", errors.Join(err, restoreErr)
-		}
 		return ingest.ScanSummary{}, "", err
 	}
-	if checkpointContainsSource(checkpoint, removed.Source.Name) {
-		restoreErr := receiver.RestoreScan(removed)
-		return ingest.ScanSummary{}, "", errors.Join(fmt.Errorf("removed scan remained in committed checkpoint"), restoreErr)
-	}
-
-	if err := s.ensureLiveProjectionLocked(); err != nil {
-		if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
-			return ingest.ScanSummary{}, "", errors.Join(err, restoreErr)
-		}
-		return ingest.ScanSummary{}, "", err
-	}
-	wasProjected := liveSnapshotContainsSource(s.live.Snapshot(), removed.Source.Name)
-	if wasProjected {
-		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
-		var next importer.LiveSnapshot
-		var rebuildErr error
-		recoveryErr := func() error {
-			next, rebuildErr = s.live.Rebuild(ctx, liveCheckpoint)
-			if rebuildErr == nil {
-				return nil
-			}
-			// Reopen resolves an interrupted atomic swap. If the removed source is
-			// absent afterwards, publish that recovered generation instead of
-			// restoring a receiver source that is no longer projected.
-			recovered, recoveryErr := importer.OpenLive(s.liveConfig)
-			if recoveryErr == nil {
-				s.live = recovered
-				next = recovered.Snapshot()
-				if !liveSnapshotContainsSource(next, removed.Source.Name) {
-					rebuildErr = nil
-					return nil
-				}
-			}
-			return errors.Join(rebuildErr, recoveryErr)
-		}()
-		if recoveryErr != nil || rebuildErr != nil {
-			mutationErr := errors.Join(recoveryErr, rebuildErr)
-			if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
-				return ingest.ScanSummary{}, "", errors.Join(mutationErr, restoreErr)
-			}
-			return ingest.ScanSummary{}, "", mutationErr
-		}
-		checkpointID, identityErr := liveCheckpointIdentity(checkpoint)
-		if identityErr != nil {
-			return ingest.ScanSummary{}, "", identityErr
-		}
-		s.statusMu.Lock()
-		s.liveSnapshot = next
-		s.checkpointID = checkpointID
-		s.projectionStatus = "current"
-		s.projectionError = ""
-		s.statusMu.Unlock()
-	}
-
-	s.invalidateScanRemovalTokens(scanRef)
 	warning := ""
-	if discardErr := receiver.DiscardRemovedScanSource(scanRef); discardErr != nil {
+	if !discarded {
 		warning = "The scan was removed from analysis, but its protected receiver spool could not be cleaned up automatically."
-		log.Warn().Err(discardErr).Str("scan_ref", scanRef).Msg("Removed scan spool cleanup will require attention")
 	}
 	log.Info().Str("scan_ref", scanRef).Str("hostname", removed.Hostname).Str("scan_id", removed.ScanID).
 		Int64("records", removed.Records).Msg("Received scan removed and live case rebuilt")
