@@ -940,6 +940,33 @@ describe('useAppState requests', () => {
       ]);
     });
 
+    it('reloads nothing for a live metadata update without new data', async () => {
+      let received = '2026-06-10T12:00:00Z';
+      let timeBases = { event: 3 };
+      server.route('GET /api/meta', () => ({
+        ...META,
+        time_basis_counts: timeBases,
+        record_kind_counts: { finding: 3 },
+        ingestion: { network_received: true, lifecycle: 'open', data_revision: 1, last_received_at: received },
+      }));
+      const { result } = await mount();
+      // Counts without these facets (older servers) fall back to the metadata.
+      await run(() => result.current.retryFacetCounts());
+      expect(result.current.allTimeBases).toEqual({ event: 3 });
+      expect(result.current.allRecordKinds).toEqual({ finding: 3 });
+      server.take();
+
+      received = '2026-06-10T12:00:05Z';
+      timeBases = { event: 4 };
+      await advance(5_000);
+      expect(result.current.meta?.ingestion?.last_received_at).toBe(received);
+      expect(server.take()).toEqual([get('/api/meta')]);
+
+      // The next counts load falls back to the updated metadata.
+      await run(() => result.current.retryFacetCounts());
+      expect(result.current.allTimeBases).toEqual({ event: 4 });
+    });
+
     it('reloads a live case when its data revision changes and keeps the histogram on screen', async () => {
       let revision = 1;
       server.route('GET /api/meta', () => ({
