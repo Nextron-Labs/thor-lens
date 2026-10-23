@@ -25,6 +25,9 @@ import type {
 
 const API_BASE = '/api';
 const GET_NETWORK_RETRY_DELAY_MS = 150;
+// Firefox and Safari can read a download's blob URL after click() returns;
+// FileSaver.js keeps it for 40 s.
+const DOWNLOAD_URL_LIFETIME_MS = 40_000;
 const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
 const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
 
@@ -446,7 +449,7 @@ export async function downloadCaseExport(
     link.download = filename;
     link.click();
   } finally {
-    window.setTimeout(() => URL.revokeObjectURL(objectURL), 0);
+    window.setTimeout(() => URL.revokeObjectURL(objectURL), DOWNLOAD_URL_LIFETIME_MS);
   }
 }
 
