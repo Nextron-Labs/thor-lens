@@ -203,6 +203,7 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithOutputSchema[hostPopulationResponse](),
+		withNullableScanEligibility(),
 	), h.handleGetHost)
 
 	h.addTool(mcp.NewTool("list_scans",
@@ -218,7 +219,25 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithOutputSchema[listScansResponse](),
+		withNullableScanEligibility(),
 	), h.handleListScans)
+}
+
+// withNullableScanEligibility publishes scans[].population_eligible as boolean
+// or null: an event-only scan has no lifecycle metadata, so its eligibility is
+// unknown rather than false. The schema generator cannot emit a type list, so
+// this option must follow WithOutputSchema. If the path moves, the null no
+// longer validates and TestPopulationToolResultsConformToTheirOutputSchema fails.
+func withNullableScanEligibility() mcp.ToolOption {
+	return func(tool *mcp.Tool) {
+		scans, _ := tool.OutputSchema.Properties["scans"].(map[string]any)
+		items, _ := scans["items"].(map[string]any)
+		properties, _ := items["properties"].(map[string]any)
+		if eligible, ok := properties["population_eligible"].(map[string]any); ok {
+			eligible["type"] = []any{"boolean", "null"}
+			eligible["description"] = "Whether the scan counts toward the prevalence denominator; null for an event-only scan, whose eligibility is unknown"
+		}
+	}
 }
 
 func populationReadOnlyToolOptions() []mcp.ToolOption {
@@ -497,10 +516,12 @@ func boundPopulationEvidence(distributions []storage.PopulationDistribution, sam
 		MarkerFormat: "<prefix>...[truncated sha256=<full-value-sha256> bytes=<original-bytes>]",
 	}
 
+	// Lists the output schema requires start non-nil: a nil slice encodes as
+	// null, which a validating client rejects where the schema says array.
 	boundedDistributions := make([]storage.PopulationDistribution, len(distributions))
 	for index, distribution := range distributions {
 		boundedDistributions[index] = distribution
-		boundedDistributions[index].Values = append([]storage.PopulationDistributionValue(nil), distribution.Values...)
+		boundedDistributions[index].Values = append(make([]storage.PopulationDistributionValue, 0, len(distribution.Values)), distribution.Values...)
 		boundedDistributions[index].RareValues = append([]storage.PopulationDistributionValue(nil), distribution.RareValues...)
 		if distribution.Dimension != "title" && distribution.Dimension != "entity" && distribution.Dimension != "path" {
 			continue
@@ -513,7 +534,7 @@ func boundPopulationEvidence(distributions []storage.PopulationDistribution, sam
 		}
 	}
 
-	boundedSamples := append([]storage.PopulationRepresentative(nil), samples...)
+	boundedSamples := append(make([]storage.PopulationRepresentative, 0, len(samples)), samples...)
 	for index := range boundedSamples {
 		boundedSamples[index].Title = boundPopulationDisplayString(boundedSamples[index].Title, &bounds)
 		boundedSamples[index].Entity = boundPopulationDisplayString(boundedSamples[index].Entity, &bounds)
@@ -540,7 +561,7 @@ func boundPopulationDisplayString(value string, bounds *populationOutputBounds) 
 }
 
 func populationOutputWarnings(warnings []string, bounds populationOutputBounds) []string {
-	result := append([]string(nil), warnings...)
+	result := append(make([]string, 0, len(warnings)+1), warnings...)
 	if bounds.TruncatedValues > 0 {
 		result = append(result, fmt.Sprintf("%d long title/entity/path/source-file value(s) were truncated for MCP output. Each marker includes the SHA-256 and original byte length; use a representative event_id with get_event to retrieve full event evidence.", bounds.TruncatedValues))
 	}

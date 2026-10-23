@@ -521,6 +521,13 @@ only the active THOR Lens case and do not contact external systems. A response
 that would exceed the 256 KiB safety bound fails with a narrowing hint instead
 of flooding an autonomous client's context.
 
+The payload validates against the published output schema, which clients such
+as the MCP TypeScript SDK enforce. A list with no entries
+(`important_findings`, `representative_samples`, `dominant_values`) is `[]`,
+never `null`. `scans[].population_eligible` is the one nullable field: its
+schema type is boolean or `null`, and `null` means an event-only scan whose
+eligibility is unknown, which is not the same as `false`.
+
 Title, entity, path, and sample source-file strings in distributions and
 representative/sample records are individually capped at 512 bytes. Truncated values contain an
 explicit marker with the full value's SHA-256 and original byte length, and
