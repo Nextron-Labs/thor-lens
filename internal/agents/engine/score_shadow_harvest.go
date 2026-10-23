@@ -119,33 +119,9 @@ func (e *Engine) harvestScoreShadowCandidates(
 		probeLimit := max(family.Quota*16, len(queries)*maxPages*4)
 		probeLimit = min(probeLimit, maxScoreShadowHydrationProbes)
 		probes := selectScoreShadowFamilyCandidates(pool, family, probeLimit)
-		eligible := make(map[string]scoreShadowHarvestCandidate)
-		for _, probe := range probes {
-			hydrated, calls, hydrateErr := e.hydrateIfCompact(ctx, probe.Event)
-			stats.calls += calls
-			stats.hydration(hydrateErr)
-			if hydrateErr != nil {
-				if ctx.Err() != nil {
-					return nil, stats.calls, ctx.Err()
-				}
-				e.debugLog("Candidate harvest could not hydrate event %s: %v", probe.Event.EventID, hydrateErr)
-				continue
-			}
-			matchIndex := scoreShadowFamilyMatchIndex(hydrated, family)
-			if matchIndex < 0 {
-				continue
-			}
-			assignment, ok := bestScoreShadowSeed(hydrated, seeds, seedFeatures, family, matchIndex)
-			if !ok {
-				continue
-			}
-			assignment.queryIndex = probe.queryIndex
-			assignment.pageIndex = probe.pageIndex
-			assignment.searchRank = probe.searchRank
-			group := scopedEvidenceKey(hydrated)
-			if existing, exists := eligible[group]; !exists || scoreShadowHarvestLess(assignment, existing) {
-				eligible[group] = assignment
-			}
+		eligible, err := e.assignScoreShadowProbes(ctx, probes, seeds, seedFeatures, family, &stats)
+		if err != nil {
+			return nil, stats.calls, err
 		}
 
 		ordered := selectScoreShadowFamilyCandidates(eligible, family, max(family.Quota*4, family.Quota))
@@ -171,6 +147,48 @@ func (e *Engine) harvestScoreShadowCandidates(
 
 	selected := interleaveScoreShadowFamilies(familyPools, harvest.Families, scoreShadowChildCap(policy))
 	return selected, stats.calls, stats.err("score-shadow candidate harvest", len(selected))
+}
+
+// assignScoreShadowProbes hydrates a family's probes and, per source object,
+// keeps the best seed assignment among those that still match the family
+// once hydrated. Only a cancelled run ends it early.
+func (e *Engine) assignScoreShadowProbes(
+	ctx context.Context,
+	probes []scoreShadowHarvestCandidate,
+	seeds []mcpclient.Event,
+	seedFeatures []scoreShadowEventFeatures,
+	family scenario.ScoreShadowCandidateFamily,
+	stats *discoveryStats,
+) (map[string]scoreShadowHarvestCandidate, error) {
+	eligible := make(map[string]scoreShadowHarvestCandidate)
+	for _, probe := range probes {
+		hydrated, calls, err := e.hydrateIfCompact(ctx, probe.Event)
+		stats.calls += calls
+		stats.hydration(err)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			e.debugLog("Candidate harvest could not hydrate event %s: %v", probe.Event.EventID, err)
+			continue
+		}
+		matchIndex := scoreShadowFamilyMatchIndex(hydrated, family)
+		if matchIndex < 0 {
+			continue
+		}
+		assignment, ok := bestScoreShadowSeed(hydrated, seeds, seedFeatures, family, matchIndex)
+		if !ok {
+			continue
+		}
+		assignment.queryIndex = probe.queryIndex
+		assignment.pageIndex = probe.pageIndex
+		assignment.searchRank = probe.searchRank
+		group := scopedEvidenceKey(hydrated)
+		if existing, exists := eligible[group]; !exists || scoreShadowHarvestLess(assignment, existing) {
+			eligible[group] = assignment
+		}
+	}
+	return eligible, nil
 }
 
 // interleaveScoreShadowFamilies admits each family's ordered candidates under
