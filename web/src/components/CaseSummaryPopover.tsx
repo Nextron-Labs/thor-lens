@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Box, Divider, Group, Popover, Stack, Text, Tooltip } from '@mantine/core';
+import { ActionIcon, Badge, Box, Divider, Group, Popover, ScrollArea, Stack, Text, Tooltip } from '@mantine/core';
 import { IconInfoCircle } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 import { getHostnameColor } from '../theme';
@@ -55,8 +55,17 @@ export function CaseSummaryPopover({
     || scan.finish_observed === true
   )).length;
 
+  // The size middleware caps the dropdown at the viewport space next to the
+  // trigger. The inner stack scrolls instead of the dropdown so the arrow, which
+  // sits outside the dropdown box, is not clipped.
   return (
-    <Popover width={360} position="bottom-start" shadow="md" withArrow>
+    <Popover
+      width={360}
+      position="bottom-start"
+      shadow="md"
+      withArrow
+      middlewares={{ flip: true, shift: true, size: { padding: 8 } }}
+    >
       <Popover.Target>
         <Tooltip label="Case summary" withArrow>
           <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Open case summary">
@@ -64,8 +73,8 @@ export function CaseSummaryPopover({
           </ActionIcon>
         </Tooltip>
       </Popover.Target>
-      <Popover.Dropdown>
-        <Stack gap="xs">
+      <Popover.Dropdown style={{ display: 'flex', flexDirection: 'column' }}>
+        <Stack gap="xs" style={{ minHeight: 0, overflowY: 'auto' }}>
           <Box>
             <Group justify="space-between" gap="xs" wrap="nowrap">
               <Text size="sm" fw={700} truncate>{meta.case_name}</Text>
@@ -141,28 +150,33 @@ export function CaseSummaryPopover({
           {hosts.length > 0 ? (
             <Box>
               <Text size="xs" c="dimmed" mb={4}>Hosts ({hosts.length})</Text>
-              <Stack gap={3}>
-                {hosts.map((hostname) => (
-                <Group key={hostname} gap={6} wrap="nowrap">
-                  <Box
-                    aria-hidden="true"
-                    style={{ width: 8, height: 8, borderRadius: 2, background: getHostnameColor(hostname), flexShrink: 0 }}
-                  />
-                  <Text size="xs" ff="monospace" truncate>{hostname}</Text>
-                </Group>
-                ))}
-              </Stack>
+              {/* Not ScrollArea.Autosize: its flex wrapper grows to the longest name and defeats truncate. */}
+              <ScrollArea type="auto" scrollbars="y" offsetScrollbars="present" styles={{ viewport: { maxHeight: 180 } }}>
+                <Stack gap={3}>
+                  {hosts.map((hostname) => (
+                    <Group key={hostname} gap={6} wrap="nowrap">
+                      <Box
+                        aria-hidden="true"
+                        style={{ width: 8, height: 8, borderRadius: 2, background: getHostnameColor(hostname), flexShrink: 0 }}
+                      />
+                      <Text size="xs" ff="monospace" truncate>{hostname}</Text>
+                    </Group>
+                  ))}
+                </Stack>
+              </ScrollArea>
             </Box>
           ) : null}
           <Box>
             <Text size="xs" c="dimmed" mb={4}>Sources ({sources.length})</Text>
-            <Stack gap={2}>
-              {sources.map((source) => (
-                <Text key={source} size="xs" ff="monospace" truncate title={source}>
-                  {sourceName(source)}
-                </Text>
-              ))}
-            </Stack>
+            <ScrollArea type="auto" scrollbars="y" offsetScrollbars="present" styles={{ viewport: { maxHeight: 120 } }}>
+              <Stack gap={2}>
+                {sources.map((source) => (
+                  <Text key={source} size="xs" ff="monospace" truncate title={source}>
+                    {sourceName(source)}
+                  </Text>
+                ))}
+              </Stack>
+            </ScrollArea>
           </Box>
         </Stack>
       </Popover.Dropdown>
