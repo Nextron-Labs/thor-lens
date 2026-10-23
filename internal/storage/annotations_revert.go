@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -42,290 +43,439 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 	}
 	defer tx.Rollback()
 
-	type annotationKey struct {
-		eventID  string
-		value    string
-		category string
-	}
-
-	tagRows, err := tx.Query(`
-		SELECT DISTINCT event_id, value, category
-		FROM annotation_provenance
-		WHERE run_id = ? AND annotation_type = 'tag' AND reverted_at IS NULL`, runID)
-	if err != nil {
-		return result, err
-	}
-	tagKeys := make([]annotationKey, 0)
-	for tagRows.Next() {
-		var key annotationKey
-		if err := tagRows.Scan(&key.eventID, &key.value, &key.category); err != nil {
-			tagRows.Close()
-			return result, err
-		}
-		tagKeys = append(tagKeys, key)
-	}
-	if err := tagRows.Err(); err != nil {
-		tagRows.Close()
-		return result, err
-	}
-	if err := tagRows.Close(); err != nil {
-		return result, err
-	}
-
-	skippedTagKeys := make([]annotationKey, 0)
-	for _, key := range tagKeys {
-		var otherActive bool
-		if err := tx.QueryRow(`
-			SELECT EXISTS(
-				SELECT 1 FROM annotation_provenance
-				WHERE annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?
-				  AND run_id <> ? AND reverted_at IS NULL
-			)`, key.eventID, key.value, key.category, runID).Scan(&otherActive); err != nil {
-			return result, err
-		}
-		if otherActive {
-			result.TagsPreserved++
-			continue
-		}
-
-		var mutationRecorded, provenanceCreated bool
-		if err := tx.QueryRow(`
-			SELECT COALESCE(MAX(mutation_recorded), 0),
-			       COALESCE(MAX(CASE WHEN mutation_recorded = 1 AND mutation_created = 1 THEN 1 ELSE 0 END), 0)
-			FROM annotation_provenance
-			WHERE annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?`,
-			key.eventID, key.value, key.category,
-		).Scan(&mutationRecorded, &provenanceCreated); err != nil {
-			return result, err
-		}
-		if !provenanceCreated {
-			result.TagsPreserved++
-			if !mutationRecorded {
-				result.Skipped++
-				skippedTagKeys = append(skippedTagKeys, key)
-			}
-			continue
-		}
-		deleteResult, err := tx.Exec(
-			"DELETE FROM tags WHERE event_id = ? AND tag = ? AND category = ?",
-			key.eventID, key.value, key.category,
-		)
-		if err != nil {
-			return result, err
-		}
-		removed, err := deleteResult.RowsAffected()
-		if err != nil {
-			return result, err
-		}
-		result.TagsRemoved += int(removed)
-	}
-
-	commentRows, err := tx.Query(`
-		SELECT DISTINCT annotation_row_id
-		FROM annotation_provenance
-		WHERE run_id = ? AND annotation_type = 'comment'
-		  AND annotation_row_id IS NOT NULL AND reverted_at IS NULL`, runID)
-	if err != nil {
-		return result, err
-	}
-	commentIDs := make([]int64, 0)
-	for commentRows.Next() {
-		var commentID int64
-		if err := commentRows.Scan(&commentID); err != nil {
-			commentRows.Close()
-			return result, err
-		}
-		commentIDs = append(commentIDs, commentID)
-	}
-	if err := commentRows.Err(); err != nil {
-		commentRows.Close()
-		return result, err
-	}
-	if err := commentRows.Close(); err != nil {
-		return result, err
-	}
-	for _, commentID := range commentIDs {
-		deleteResult, err := tx.Exec(
-			"DELETE FROM comments WHERE id = ? AND category = ?",
-			commentID, AnnotationCategoryAgent,
-		)
-		if err != nil {
-			return result, err
-		}
-		removed, err := deleteResult.RowsAffected()
-		if err != nil {
-			return result, err
-		}
-		result.CommentsRemoved += int(removed)
-	}
-
-	bookmarkRows, err := tx.Query(`
-		SELECT DISTINCT event_id, category
-		FROM annotation_provenance
-		WHERE run_id = ? AND annotation_type = 'bookmark' AND reverted_at IS NULL`, runID)
-	if err != nil {
-		return result, err
-	}
-	bookmarkKeys := make([]annotationKey, 0)
-	skippedBookmarkKeys := make([]annotationKey, 0)
-	for bookmarkRows.Next() {
-		var key annotationKey
-		if err := bookmarkRows.Scan(&key.eventID, &key.category); err != nil {
-			bookmarkRows.Close()
-			return result, err
-		}
-		bookmarkKeys = append(bookmarkKeys, key)
-	}
-	if err := bookmarkRows.Err(); err != nil {
-		bookmarkRows.Close()
-		return result, err
-	}
-	if err := bookmarkRows.Close(); err != nil {
-		return result, err
-	}
-
-	for _, key := range bookmarkKeys {
-		var currentValue string
-		if err := tx.QueryRow(
-			"SELECT COALESCE(label, '') FROM bookmarks WHERE event_id = ? AND category = ?",
-			key.eventID, key.category,
-		).Scan(&currentValue); err != nil {
-			if err == sql.ErrNoRows {
-				continue
-			}
-			return result, err
-		}
-
-		var latestRunID, latestValue string
-		if err := tx.QueryRow(`
-			SELECT run_id, value FROM annotation_provenance
-			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
-			  AND reverted_at IS NULL
-			ORDER BY id DESC LIMIT 1`, key.eventID, key.category,
-		).Scan(&latestRunID, &latestValue); err != nil {
-			if err == sql.ErrNoRows {
-				result.BookmarksPreserved++
-				continue
-			}
-			return result, err
-		}
-		if latestRunID != runID || currentValue != latestValue {
-			result.BookmarksPreserved++
-			continue
-		}
-
-		var fallbackValue string
-		fallbackErr := tx.QueryRow(`
-			SELECT value FROM annotation_provenance
-			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
-			  AND run_id <> ? AND reverted_at IS NULL
-			ORDER BY id DESC LIMIT 1`, key.eventID, key.category, runID,
-		).Scan(&fallbackValue)
-		if fallbackErr == nil {
-			if _, err := tx.Exec(
-				"UPDATE bookmarks SET label = ? WHERE event_id = ? AND category = ?",
-				fallbackValue, key.eventID, key.category,
-			); err != nil {
-				return result, err
-			}
-			result.BookmarksRestored++
-			continue
-		}
-		if fallbackErr != sql.ErrNoRows {
-			return result, fallbackErr
-		}
-
-		// The baseline is the state before the first recorded change since a
-		// record last created the bookmark. Older records describe a bookmark
-		// that was removed before it was created again.
-		var previousExists bool
-		var previousValue sql.NullString
-		baselineErr := tx.QueryRow(`
-			SELECT previous_exists, previous_value
-			FROM annotation_provenance
-			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
-			  AND mutation_recorded = 1
-			  AND id >= COALESCE((
-				SELECT MAX(id) FROM annotation_provenance
-				WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
-				  AND mutation_recorded = 1 AND mutation_created = 1
-			  ), 0)
-			ORDER BY id ASC LIMIT 1`, key.eventID, key.category, key.eventID, key.category,
-		).Scan(&previousExists, &previousValue)
-		if baselineErr == sql.ErrNoRows {
-			result.BookmarksPreserved++
-			result.Skipped++
-			skippedBookmarkKeys = append(skippedBookmarkKeys, key)
-			continue
-		}
-		if baselineErr != nil {
-			return result, baselineErr
-		}
-		if previousExists {
-			if _, err := tx.Exec(
-				"UPDATE bookmarks SET label = ? WHERE event_id = ? AND category = ?",
-				previousValue.String, key.eventID, key.category,
-			); err != nil {
-				return result, err
-			}
-			result.BookmarksRestored++
-		} else {
-			deleteResult, err := tx.Exec(
-				"DELETE FROM bookmarks WHERE event_id = ? AND category = ?",
-				key.eventID, key.category,
-			)
-			if err != nil {
-				return result, err
-			}
-			removed, err := deleteResult.RowsAffected()
-			if err != nil {
-				return result, err
-			}
-			result.BookmarksRemoved += int(removed)
-		}
-	}
-
+	// Every step decides from the provenance as the run left it: the records a
+	// step dealt with end only after the last step.
 	revertedAt := time.Now().UTC().Format(time.RFC3339)
-	assessmentResult, err := tx.Exec(
-		"UPDATE ai_assessments SET reverted_at = ? WHERE run_id = ? AND reverted_at IS NULL",
-		revertedAt, runID,
-	)
-	if err != nil {
-		return result, err
-	}
-	assessmentsReverted, err := assessmentResult.RowsAffected()
-	if err != nil {
-		return result, err
-	}
-	result.AssessmentsReverted = int(assessmentsReverted)
-
-	if _, err := tx.Exec(
-		"UPDATE annotation_provenance SET reverted_at = ? WHERE run_id = ? AND reverted_at IS NULL",
-		revertedAt, runID,
-	); err != nil {
-		return result, err
-	}
-	// A skipped tag or bookmark is left as it is, including the run's claim.
-	for _, key := range skippedTagKeys {
-		if _, err := tx.Exec(`
-			UPDATE annotation_provenance SET reverted_at = NULL
-			WHERE run_id = ? AND annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?`,
-			runID, key.eventID, key.value, key.category,
-		); err != nil {
+	var handled []int64
+	for _, step := range []agentRevertStep{revertRunTags, revertRunComments, revertRunBookmarks, revertRunAssessments} {
+		ids, err := step(tx, runID, revertedAt, &result)
+		if err != nil {
 			return result, err
 		}
+		handled = append(handled, ids...)
 	}
-	for _, key := range skippedBookmarkKeys {
-		if _, err := tx.Exec(`
-			UPDATE annotation_provenance SET reverted_at = NULL
-			WHERE run_id = ? AND annotation_type = 'bookmark' AND event_id = ? AND category = ?`,
-			runID, key.eventID, key.category,
-		); err != nil {
-			return result, err
-		}
+	if err := endProvenanceRecords(tx, revertedAt, handled); err != nil {
+		return result, err
 	}
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}
 	return result, nil
+}
+
+// agentRevertStep undoes one kind of change of the run, adds what it did to
+// result and returns the IDs of the run's open provenance records it dealt
+// with. RevertAgentAnnotations ends those records; a record a step leaves out
+// keeps the run's claim on its annotation.
+type agentRevertStep func(tx *sql.Tx, runID, revertedAt string, result *AgentAnnotationRevertResult) ([]int64, error)
+
+// runProvenanceRecord is an open provenance record of the run being reverted.
+type runProvenanceRecord struct {
+	id       int64
+	eventID  string
+	value    string
+	category string
+	rowID    sql.NullInt64
+}
+
+// openRunProvenanceTx lists the run's open provenance records of one
+// annotation type in the order they were written.
+func openRunProvenanceTx(tx *sql.Tx, runID, annotationType string) ([]runProvenanceRecord, error) {
+	rows, err := tx.Query(`
+		SELECT id, event_id, value, category, annotation_row_id
+		FROM annotation_provenance
+		WHERE run_id = ? AND annotation_type = ? AND reverted_at IS NULL
+		ORDER BY id`, runID, annotationType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	records := make([]runProvenanceRecord, 0)
+	for rows.Next() {
+		var record runProvenanceRecord
+		if err := rows.Scan(&record.id, &record.eventID, &record.value, &record.category, &record.rowID); err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
+}
+
+// groupRunProvenance groups records by the annotation they name, in the order
+// each annotation first appears.
+func groupRunProvenance[K comparable](records []runProvenanceRecord, keyOf func(runProvenanceRecord) K) ([]K, map[K][]int64) {
+	keys := make([]K, 0)
+	ids := make(map[K][]int64)
+	for _, record := range records {
+		key := keyOf(record)
+		if _, seen := ids[key]; !seen {
+			keys = append(keys, key)
+		}
+		ids[key] = append(ids[key], record.id)
+	}
+	return keys, ids
+}
+
+// endProvenanceRecords marks the given provenance records reverted: their
+// runs no longer claim the annotations they name.
+func endProvenanceRecords(tx *sql.Tx, revertedAt string, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`
+		UPDATE annotation_provenance SET reverted_at = ?
+		WHERE reverted_at IS NULL AND id IN (SELECT value FROM json_each(?))`,
+		revertedAt, string(encoded))
+	return err
+}
+
+// tagKey names one tag row.
+type tagKey struct {
+	eventID  string
+	value    string
+	category string
+}
+
+// tagRevertFacts is what the provenance of a tag the run claims says.
+type tagRevertFacts struct {
+	// otherRunClaims: another run's record of the tag is open.
+	otherRunClaims bool
+	// created: a recorded change, of any run and reverted or not, created the
+	// tag.
+	created bool
+	// recorded: some record of the tag says what its change did. Records
+	// written before the store recorded that do not.
+	recorded bool
+}
+
+type tagRevertAction int
+
+const (
+	// tagRemove deletes the tag: a run created it and no other run claims it.
+	tagRemove tagRevertAction = iota
+	// tagPreserve keeps the tag: another run claims it, or it existed before
+	// any run claimed it.
+	tagPreserve
+	// tagSkip keeps the tag and the run's claim on it: no record says whether
+	// a run created it.
+	tagSkip
+)
+
+// decideTagRevert decides what undoing the run does to one tag it claims.
+func decideTagRevert(facts tagRevertFacts) tagRevertAction {
+	switch {
+	case facts.otherRunClaims:
+		return tagPreserve
+	case facts.created:
+		return tagRemove
+	case facts.recorded:
+		return tagPreserve
+	default:
+		return tagSkip
+	}
+}
+
+// revertRunTags removes the agent tags the run claims unless another run
+// claims them too or no run created them. A human tag with the same text is a
+// different row and never changes.
+func revertRunTags(tx *sql.Tx, runID, _ string, result *AgentAnnotationRevertResult) ([]int64, error) {
+	records, err := openRunProvenanceTx(tx, runID, "tag")
+	if err != nil {
+		return nil, err
+	}
+	keys, recordIDs := groupRunProvenance(records, func(record runProvenanceRecord) tagKey {
+		return tagKey{eventID: record.eventID, value: record.value, category: record.category}
+	})
+	handled := make([]int64, 0, len(records))
+	for _, key := range keys {
+		facts, err := tagRevertFactsTx(tx, runID, key)
+		if err != nil {
+			return nil, err
+		}
+		switch decideTagRevert(facts) {
+		case tagSkip:
+			result.TagsPreserved++
+			result.Skipped++
+			continue
+		case tagPreserve:
+			result.TagsPreserved++
+		case tagRemove:
+			deleteResult, err := tx.Exec(
+				"DELETE FROM tags WHERE event_id = ? AND tag = ? AND category = ?",
+				key.eventID, key.value, key.category,
+			)
+			if err != nil {
+				return nil, err
+			}
+			removed, err := deleteResult.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			result.TagsRemoved += int(removed)
+		}
+		handled = append(handled, recordIDs[key]...)
+	}
+	return handled, nil
+}
+
+func tagRevertFactsTx(tx *sql.Tx, runID string, key tagKey) (tagRevertFacts, error) {
+	var facts tagRevertFacts
+	if err := tx.QueryRow(`
+		SELECT EXISTS(
+			SELECT 1 FROM annotation_provenance
+			WHERE annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?
+			  AND run_id <> ? AND reverted_at IS NULL
+		)`, key.eventID, key.value, key.category, runID).Scan(&facts.otherRunClaims); err != nil {
+		return facts, err
+	}
+	if err := tx.QueryRow(`
+		SELECT COALESCE(MAX(mutation_recorded), 0),
+		       COALESCE(MAX(CASE WHEN mutation_recorded = 1 AND mutation_created = 1 THEN 1 ELSE 0 END), 0)
+		FROM annotation_provenance
+		WHERE annotation_type = 'tag' AND event_id = ? AND value = ? AND category = ?`,
+		key.eventID, key.value, key.category,
+	).Scan(&facts.recorded, &facts.created); err != nil {
+		return facts, err
+	}
+	return facts, nil
+}
+
+// revertRunComments removes the agent comments the run wrote. Each comment
+// belongs to exactly one record, so no other run can claim it.
+func revertRunComments(tx *sql.Tx, runID, _ string, result *AgentAnnotationRevertResult) ([]int64, error) {
+	records, err := openRunProvenanceTx(tx, runID, "comment")
+	if err != nil {
+		return nil, err
+	}
+	handled := make([]int64, 0, len(records))
+	removedRows := make(map[int64]bool)
+	for _, record := range records {
+		handled = append(handled, record.id)
+		if !record.rowID.Valid || removedRows[record.rowID.Int64] {
+			continue
+		}
+		removedRows[record.rowID.Int64] = true
+		deleteResult, err := tx.Exec(
+			"DELETE FROM comments WHERE id = ? AND category = ?",
+			record.rowID.Int64, AnnotationCategoryAgent,
+		)
+		if err != nil {
+			return nil, err
+		}
+		removed, err := deleteResult.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		result.CommentsRemoved += int(removed)
+	}
+	return handled, nil
+}
+
+// bookmarkKey names one bookmark row.
+type bookmarkKey struct {
+	eventID  string
+	category string
+}
+
+// bookmarkRevertFacts is the state of a bookmark the run claims and what its
+// provenance says.
+type bookmarkRevertFacts struct {
+	// exists and label describe the bookmark row.
+	exists bool
+	label  string
+	// latestRunID and latestValue come from the newest open record of any
+	// run; latestRunID is empty when no record is open.
+	latestRunID string
+	latestValue string
+	// otherRunLabel is the value of the newest open record of another run.
+	otherRunLabel *string
+	// baseline is the state before the first recorded change since a record
+	// last created the bookmark (older records describe a bookmark that was
+	// removed before it was created again); nil when no change was recorded.
+	baseline *bookmarkBaseline
+}
+
+type bookmarkBaseline struct {
+	exists bool
+	label  string
+}
+
+type bookmarkRevertAction int
+
+const (
+	// bookmarkPassOver leaves a bookmark that no longer exists alone.
+	bookmarkPassOver bookmarkRevertAction = iota
+	// bookmarkPreserve keeps the current label: it is not the run's, because
+	// another run relabelled the bookmark later or it was relabelled without
+	// attribution.
+	bookmarkPreserve
+	// bookmarkRestore puts back another run's label or the label from before
+	// the run's changes.
+	bookmarkRestore
+	// bookmarkRemove deletes the bookmark: it did not exist before the changes.
+	bookmarkRemove
+	// bookmarkSkip keeps the bookmark and the run's claim on it: no record
+	// says what existed before.
+	bookmarkSkip
+)
+
+type bookmarkRevert struct {
+	action bookmarkRevertAction
+	label  string // the label bookmarkRestore puts back
+}
+
+// decideBookmarkRevert decides what undoing the run does to one bookmark it
+// claims.
+func decideBookmarkRevert(runID string, facts bookmarkRevertFacts) bookmarkRevert {
+	switch {
+	case !facts.exists:
+		return bookmarkRevert{action: bookmarkPassOver}
+	case facts.latestRunID != runID || facts.label != facts.latestValue:
+		return bookmarkRevert{action: bookmarkPreserve}
+	case facts.otherRunLabel != nil:
+		return bookmarkRevert{action: bookmarkRestore, label: *facts.otherRunLabel}
+	case facts.baseline == nil:
+		return bookmarkRevert{action: bookmarkSkip}
+	case facts.baseline.exists:
+		return bookmarkRevert{action: bookmarkRestore, label: facts.baseline.label}
+	default:
+		return bookmarkRevert{action: bookmarkRemove}
+	}
+}
+
+// revertRunBookmarks returns the agent bookmarks the run set to the label of
+// the newest other run that still claims them, else to the label from before
+// the run's changes, or removes them when there was none.
+func revertRunBookmarks(tx *sql.Tx, runID, _ string, result *AgentAnnotationRevertResult) ([]int64, error) {
+	records, err := openRunProvenanceTx(tx, runID, "bookmark")
+	if err != nil {
+		return nil, err
+	}
+	keys, recordIDs := groupRunProvenance(records, func(record runProvenanceRecord) bookmarkKey {
+		return bookmarkKey{eventID: record.eventID, category: record.category}
+	})
+	handled := make([]int64, 0, len(records))
+	for _, key := range keys {
+		facts, err := bookmarkRevertFactsTx(tx, runID, key)
+		if err != nil {
+			return nil, err
+		}
+		decision := decideBookmarkRevert(runID, facts)
+		switch decision.action {
+		case bookmarkPassOver:
+		case bookmarkPreserve:
+			result.BookmarksPreserved++
+		case bookmarkSkip:
+			result.BookmarksPreserved++
+			result.Skipped++
+			continue
+		case bookmarkRestore:
+			if _, err := tx.Exec(
+				"UPDATE bookmarks SET label = ? WHERE event_id = ? AND category = ?",
+				decision.label, key.eventID, key.category,
+			); err != nil {
+				return nil, err
+			}
+			result.BookmarksRestored++
+		case bookmarkRemove:
+			deleteResult, err := tx.Exec(
+				"DELETE FROM bookmarks WHERE event_id = ? AND category = ?",
+				key.eventID, key.category,
+			)
+			if err != nil {
+				return nil, err
+			}
+			removed, err := deleteResult.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			result.BookmarksRemoved += int(removed)
+		}
+		handled = append(handled, recordIDs[key]...)
+	}
+	return handled, nil
+}
+
+func bookmarkRevertFactsTx(tx *sql.Tx, runID string, key bookmarkKey) (bookmarkRevertFacts, error) {
+	var facts bookmarkRevertFacts
+	err := tx.QueryRow(
+		"SELECT COALESCE(label, '') FROM bookmarks WHERE event_id = ? AND category = ?",
+		key.eventID, key.category,
+	).Scan(&facts.label)
+	switch {
+	case err == sql.ErrNoRows:
+		return facts, nil
+	case err != nil:
+		return facts, err
+	}
+	facts.exists = true
+
+	err = tx.QueryRow(`
+		SELECT run_id, value FROM annotation_provenance
+		WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+		  AND reverted_at IS NULL
+		ORDER BY id DESC LIMIT 1`, key.eventID, key.category,
+	).Scan(&facts.latestRunID, &facts.latestValue)
+	if err != nil && err != sql.ErrNoRows {
+		return facts, err
+	}
+
+	var otherRunLabel string
+	err = tx.QueryRow(`
+		SELECT value FROM annotation_provenance
+		WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+		  AND run_id <> ? AND reverted_at IS NULL
+		ORDER BY id DESC LIMIT 1`, key.eventID, key.category, runID,
+	).Scan(&otherRunLabel)
+	switch {
+	case err == nil:
+		facts.otherRunLabel = &otherRunLabel
+	case err != sql.ErrNoRows:
+		return facts, err
+	}
+
+	var baseline bookmarkBaseline
+	var previousValue sql.NullString
+	err = tx.QueryRow(`
+		SELECT previous_exists, previous_value
+		FROM annotation_provenance
+		WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+		  AND mutation_recorded = 1
+		  AND id >= COALESCE((
+			SELECT MAX(id) FROM annotation_provenance
+			WHERE annotation_type = 'bookmark' AND event_id = ? AND category = ?
+			  AND mutation_recorded = 1 AND mutation_created = 1
+		  ), 0)
+		ORDER BY id ASC LIMIT 1`, key.eventID, key.category, key.eventID, key.category,
+	).Scan(&baseline.exists, &previousValue)
+	switch {
+	case err == nil:
+		baseline.label = previousValue.String
+		facts.baseline = &baseline
+	case err != sql.ErrNoRows:
+		return facts, err
+	}
+	return facts, nil
+}
+
+// revertRunAssessments marks the run's AI assessments reverted. They keep
+// their rows for audit.
+func revertRunAssessments(tx *sql.Tx, runID, revertedAt string, result *AgentAnnotationRevertResult) ([]int64, error) {
+	updateResult, err := tx.Exec(
+		"UPDATE ai_assessments SET reverted_at = ? WHERE run_id = ? AND reverted_at IS NULL",
+		revertedAt, runID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	reverted, err := updateResult.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	result.AssessmentsReverted = int(reverted)
+	return nil, nil
 }

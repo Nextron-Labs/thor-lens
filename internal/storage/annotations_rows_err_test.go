@@ -180,8 +180,7 @@ func TestStoreReadsReportRowIterationFailures(t *testing.T) {
 	})
 
 	// A truncated list of the run's annotations must abort the revert. Carrying
-	// on would end in the bulk update that marks every provenance row of the run
-	// reverted, so annotations the loop never saw would lose their only record.
+	// on would commit a revert that undid only the annotations it read.
 	t.Run("revert agent annotations", func(t *testing.T) {
 		requireRowsFailuresSurface(t, seed, func(store *AnnotationsStore) error {
 			_, err := store.RevertAgentAnnotations("run-1")
