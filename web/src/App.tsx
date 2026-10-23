@@ -18,7 +18,7 @@ import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
-import { useAppState } from './hooks/useAppState';
+import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 
@@ -33,6 +33,12 @@ type TimelineSelectionSnapshot = {
 type InspectorEntry = {
   event: EventDetail;
   referenceTarget?: string;
+};
+
+type FilterPreset = {
+  filters?: Partial<Filters>;
+  // Leaves the sort order unchanged when undefined.
+  sort?: EventSortMode;
 };
 
 const CONFIGURED_TIMELINE_SELECTION: TimelineSelectionSnapshot = {
@@ -936,86 +942,71 @@ function App({
     || hasMeaningfulFacetValue(allTimeBases, 'none');
   const standardLog = meta?.source_format === 'thor_log' || meta?.source_format === 'mixed';
 
-  const clearAllEvidenceFilters = useCallback(() => {
-    resetFilters();
-    if (sortMode.startsWith('observed')) setSortMode('time-desc');
+  // A preset replaces every filter, clears the brush selection (which also
+  // leaves the full case range) and starts a new selection history.
+  const applyFilterPreset = useCallback(({ filters: presetFilters = {}, sort }: FilterPreset) => {
+    resetFilters(presetFilters);
+    if (sort) setSortMode(sort);
     setBrushSelection(null);
     setTimelineSelectionHistory({
       entries: [CONFIGURED_TIMELINE_SELECTION],
       index: 0,
     });
-  }, [resetFilters, setBrushSelection, setSortMode, sortMode]);
+  }, [resetFilters, setBrushSelection, setSortMode]);
+
+  const clearAllEvidenceFilters = useCallback(() => {
+    applyFilterPreset({
+      sort: sortMode.startsWith('observed') ? 'time-desc' : undefined,
+    });
+  }, [applyFilterPreset, sortMode]);
 
   const showUntimedEvidence = useCallback(() => {
-    resetFilters({
-      selectedTimeKinds: ['UNTIMED'],
-      timeKindMode: 'include',
-      ...(recordRoleSemanticsAvailable
-        ? { selectedRecordKinds: ['assessment'] }
-        : {}),
+    applyFilterPreset({
+      filters: {
+        selectedTimeKinds: ['UNTIMED'],
+        timeKindMode: 'include',
+        ...(recordRoleSemanticsAvailable
+          ? { selectedRecordKinds: ['assessment'] }
+          : {}),
+      },
+      sort: observationTimeAvailable ? 'observed-desc' : 'score-desc',
     });
-    setSortMode(observationTimeAvailable ? 'observed-desc' : 'score-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [
-    observationTimeAvailable,
-    recordRoleSemanticsAvailable,
-    resetFilters,
-    setBrushSelection,
-    setSortMode,
-  ]);
+  }, [applyFilterPreset, observationTimeAvailable, recordRoleSemanticsAvailable]);
 
   const showAssessmentEvidence = useCallback(() => {
-    resetFilters({ selectedRecordKinds: ['assessment'] });
-    setSortMode('time-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
+    applyFilterPreset({
+      filters: { selectedRecordKinds: ['assessment'] },
+      sort: 'time-desc',
     });
-  }, [resetFilters, setBrushSelection, setSortMode]);
+  }, [applyFilterPreset]);
 
   const showDetectionBearingEvidence = useCallback(() => {
-    resetFilters({
-      selectedRecordKinds: ['assessment'],
-      detectionBearing: true,
+    applyFilterPreset({
+      filters: {
+        selectedRecordKinds: ['assessment'],
+        detectionBearing: true,
+      },
+      sort: 'score-desc',
     });
-    setSortMode('score-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [resetFilters, setBrushSelection, setSortMode]);
+  }, [applyFilterPreset]);
 
   const showScanActivity = useCallback(() => {
-    resetFilters({
-      selectedRecordKinds: ['message'],
+    applyFilterPreset({
+      filters: { selectedRecordKinds: ['message'] },
+      sort: 'observed-desc',
     });
-    setSortMode('observed-desc');
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [resetFilters, setBrushSelection, setSortMode]);
+  }, [applyFilterPreset]);
 
   const showUnparsedEvidence = useCallback(() => {
-    resetFilters({
-      selectedTypes: ['unparsed record'],
-      objectTypeMode: 'include',
-      selectedTimeKinds: ['UNTIMED'],
-      timeKindMode: 'include',
+    applyFilterPreset({
+      filters: {
+        selectedTypes: ['unparsed record'],
+        objectTypeMode: 'include',
+        selectedTimeKinds: ['UNTIMED'],
+        timeKindMode: 'include',
+      },
     });
-    setBrushSelection(null);
-    setTimelineSelectionHistory({
-      entries: [CONFIGURED_TIMELINE_SELECTION],
-      index: 0,
-    });
-  }, [resetFilters, setBrushSelection]);
+  }, [applyFilterPreset]);
 
   const unparsedImportRecords = meta?.fallback_lines || 0;
   const importRecordsNeedingReview = Math.max(
