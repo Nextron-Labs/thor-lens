@@ -388,7 +388,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	physicalReader := &countingReader{reader: logFile}
 	reader, closeReader, err := decompressedLogReader(file.path, physicalReader)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read %s: %w", sourceLabel, err)
 	}
 	defer closeReader()
 
@@ -608,7 +608,13 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 			break
 		}
 		if err != nil {
-			readErr = err
+			// The error cut line lineNum short if part of it was read, else
+			// it came before the line after it.
+			failedLine := lineNum
+			if !read {
+				failedLine++
+			}
+			readErr = fmt.Errorf("read %s line %d: %w", sourceLabel, failedLine, err)
 			break
 		}
 	}
