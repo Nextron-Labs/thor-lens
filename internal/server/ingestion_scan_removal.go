@@ -399,7 +399,7 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
-	receiver, ok := s.receiver.(mutableNetworkIngestionReceiver)
+	receiver, ok := s.receiver.(batchMutableNetworkIngestionReceiver)
 	if !ok {
 		return ingest.ScanSummary{}, "", fmt.Errorf("%w: receiver does not support scan management", errScanRemovalBlocked)
 	}
@@ -433,7 +433,7 @@ func (s *ingestionService) removeScan(ctx context.Context, scanRef, token string
 // reference validation, receiver mutation and evidence rebuild indivisible to
 // API/MCP annotations and new built-in agent runs.
 func (s *ingestionService) removeScanWithLease(
-	ctx context.Context, receiver mutableNetworkIngestionReceiver, scanRef, token string,
+	ctx context.Context, receiver batchMutableNetworkIngestionReceiver, scanRef, token string,
 	runtime *caseRuntime, lease *storage.QueryGenerationLease,
 ) (ingest.ScanSummary, string, error) {
 	removal, err := receiver.PreviewScanRemoval(scanRef)
@@ -453,10 +453,16 @@ func (s *ingestionService) removeScanWithLease(
 		return ingest.ScanSummary{}, "", fmt.Errorf("%w: refresh the scan list and confirm removal again", errScanRemovalTokenChanged)
 	}
 
-	removed, err := receiver.RemoveScan(scanRef)
+	// Remove exactly the scan version just checked against the confirmation:
+	// a record received since then was in no preview the analyst confirmed.
+	removedScans, err := receiver.RemoveScansIfUnchanged([]ingest.ScanRemoval{removal})
+	if errors.Is(err, ingest.ErrScanRemovalConflict) {
+		return ingest.ScanSummary{}, "", fmt.Errorf("%w: refresh the scan list and confirm removal again", errScanRemovalTokenChanged)
+	}
 	if err != nil {
 		return ingest.ScanSummary{}, "", err
 	}
+	removed := removedScans[0]
 	checkpoint, err := s.receiver.(checkpointNetworkIngestionReceiver).CommittedCheckpoint()
 	if err != nil {
 		if restoreErr := receiver.RestoreScan(removed); restoreErr != nil {
