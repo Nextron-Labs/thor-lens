@@ -513,36 +513,9 @@ func (s *ingestionService) applyScanRemovalsLocked(ctx context.Context, removed 
 			return false, restore(err)
 		}
 		liveCheckpoint := liveCheckpointFromReceiver(checkpoint, s.transport == "tls")
-		var next importer.LiveSnapshot
-		var rebuildErr error
-		recoveryErr := func() error {
-			next, rebuildErr = s.live.Rebuild(ctx, liveCheckpoint)
-			if rebuildErr == nil {
-				return nil
-			}
-			// Reopen resolves a rebuild whose atomic swap committed before a later
-			// state write failed. If every removed source is absent, that filtered
-			// generation is authoritative and the removal succeeded.
-			recovered, recoveryErr := importer.OpenLive(s.liveConfig)
-			if recoveryErr == nil {
-				s.live = recovered
-				next = recovered.Snapshot()
-				allAbsent := true
-				for _, removal := range removed {
-					if liveSnapshotContainsSource(next, removal.Source.Name) {
-						allAbsent = false
-						break
-					}
-				}
-				if allAbsent {
-					rebuildErr = nil
-					return nil
-				}
-			}
-			return errors.Join(rebuildErr, recoveryErr)
-		}()
-		if recoveryErr != nil || rebuildErr != nil {
-			return false, restore(errors.Join(recoveryErr, rebuildErr))
+		next, err := s.rebuildWithoutSourcesLocked(ctx, liveCheckpoint, removed)
+		if err != nil {
+			return false, restore(err)
 		}
 		s.statusMu.Lock()
 		s.liveSnapshot = next
@@ -564,6 +537,33 @@ func (s *ingestionService) applyScanRemovalsLocked(ctx context.Context, removed 
 		}
 	}
 	return discarded, nil
+}
+
+// rebuildWithoutSourcesLocked rebuilds the live projection from a checkpoint
+// that omits the removed sources. When the rebuild fails, reopening the
+// projection resolves a rebuild whose atomic swap committed before a later
+// state write failed: if every removed source is absent, that filtered
+// generation is authoritative and the rebuild succeeded. Call only under
+// projectionMu.
+func (s *ingestionService) rebuildWithoutSourcesLocked(
+	ctx context.Context, checkpoint importer.LiveCheckpoint, removed []ingest.ScanRemoval,
+) (importer.LiveSnapshot, error) {
+	next, rebuildErr := s.live.Rebuild(ctx, checkpoint)
+	if rebuildErr == nil {
+		return next, nil
+	}
+	recovered, recoveryErr := importer.OpenLive(s.liveConfig)
+	if recoveryErr != nil {
+		return importer.LiveSnapshot{}, errors.Join(rebuildErr, recoveryErr)
+	}
+	s.live = recovered
+	next = recovered.Snapshot()
+	for _, removal := range removed {
+		if liveSnapshotContainsSource(next, removal.Source.Name) {
+			return importer.LiveSnapshot{}, rebuildErr
+		}
+	}
+	return next, nil
 }
 
 func checkpointContainsSource(checkpoint ingest.Checkpoint, name string) bool {
