@@ -142,18 +142,10 @@ func (s *ingestionService) cleanupScansForFinalizeWithLease(
 	if err != nil {
 		return fmt.Errorf("remove confirmed scans before finalization: %w", err)
 	}
-	if err := s.applyScanRemovalsLocked(ctx, receiver, removed); err != nil {
+	if _, err := s.applyScanRemovalsLocked(ctx, receiver, removed); err != nil {
 		return err
 	}
-
 	for _, removal := range removed {
-		s.invalidateScanRemovalTokens(removal.ScanRef)
-		if discardErr := receiver.DiscardRemovedScanSource(removal.ScanRef); discardErr != nil {
-			// The tombstone and filtered projection are already durable. Retaining
-			// the protected spool consumes space but cannot restore queryable data.
-			log.Warn().Err(discardErr).Str("scan_ref", removal.ScanRef).
-				Msg("Finalization cleanup spool could not be discarded automatically")
-		}
 		log.Info().Str("scan_ref", removal.ScanRef).Str("hostname", removal.Hostname).
 			Str("scan_id", removal.ScanID).Int64("records", removal.Records).
 			Msg("Received scan removed during pre-seal cleanup")
