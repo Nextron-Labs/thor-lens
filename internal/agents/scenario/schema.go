@@ -214,6 +214,26 @@ type ScenarioInfo struct {
 	Description string `json:"description"`
 	Version     string `json:"version"`
 	Steps       int    `json:"steps"`
+	GoalCount   int    `json:"goal_count"`
+	// AnnotationContext is the effective value: "all" when the file omits it.
+	AnnotationContext string `json:"annotation_context"`
+	// Limits holds the limits the file declares, nil without a limits
+	// section. Missing, zero, or negative values use the runtime default.
+	Limits *ScenarioLimits `json:"limits,omitempty"`
+}
+
+// Info returns the API metadata of a parsed scenario stored at path.
+func (s *Scenario) Info(path string) ScenarioInfo {
+	return ScenarioInfo{
+		Path:              path,
+		Name:              s.Name,
+		Description:       s.Description,
+		Version:           s.Version,
+		Steps:             len(s.Steps),
+		GoalCount:         len(s.Goals),
+		AnnotationContext: s.EffectiveAnnotationContext(),
+		Limits:            s.Limits,
+	}
 }
 
 // LoadScenario loads a scenario from a YAML file
