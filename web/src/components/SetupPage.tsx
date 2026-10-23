@@ -10,7 +10,6 @@ import {
   Divider,
   Group,
   Loader,
-  Modal,
   Paper,
   Progress,
   ScrollArea,
@@ -73,6 +72,7 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
+import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseList, type CaseRemovalNotice } from './CaseList';
@@ -92,11 +92,6 @@ interface SummaryMetricProps {
   label: string;
   value: number | string;
   color?: string;
-}
-
-interface ServiceCaseCloseTarget {
-  name: string;
-  activationID: string;
 }
 
 function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricProps) {
@@ -573,6 +568,11 @@ export function SetupPage({
         setCloseImpactRefreshError(readableError(error));
       })
       .finally(() => setRefreshingCloseImpact(false));
+  };
+
+  const cancelCloseActiveCase = () => {
+    setCloseActiveCaseConfirmationOpen(false);
+    setCloseActiveCaseTarget(null);
   };
 
   const closeActiveCase = async () => {
@@ -1342,106 +1342,18 @@ export function SetupPage({
         </Stack>
       </Container>
 
-      <Modal
+      <DeactivateServiceCaseModal
         opened={closeActiveCaseConfirmationOpen}
-        onClose={() => {
-          if (!closingActiveCase) {
-            setCloseActiveCaseConfirmationOpen(false);
-            setCloseActiveCaseTarget(null);
-          }
-        }}
-        title="Deactivate the active service case?"
-        centered
-        closeOnClickOutside={!closingActiveCase}
-        closeOnEscape={!closingActiveCase}
-        withCloseButton={!closingActiveCase}
-      >
-        <Stack gap="md">
-          <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />}>
-            This changes the shared THOR Lens service, not just this Operations page.
-          </Alert>
-
-          <Box>
-            <Text size="sm" c="dimmed">Active service case</Text>
-            <Text fw={700} mt={4} style={{ overflowWrap: 'anywhere' }}>
-              {closeActiveCaseTarget?.name}
-            </Text>
-          </Box>
-
-          <Text size="sm">
-            MCP will become unavailable for this case, current MCP requests will be interrupted,
-            and running AI workers for this case will be stopped. Other browser tabs will also
-            leave the active analysis.
-          </Text>
-          <Text size="sm" c="dimmed">
-            Case data, AI assessments, tags, comments, bookmarks, and other annotations are
-            preserved. A configured network receiver continues collecting into its fixed
-            destination case. No import will start automatically.
-          </Text>
-
-          {!closeTargetStillCurrent ? (
-            <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} role="alert">
-              The active service case changed after this confirmation opened. Close this dialog,
-              review the current service state, and confirm again.
-            </Alert>
-          ) : null}
-
-          {closeTargetStillCurrent && mcpInfo && (mcpInfo.active_requests !== undefined
-            || mcpInfo.active_agent_runs !== undefined) ? (
-              <Group gap="xs" wrap="wrap" aria-label="Active work that may be interrupted">
-                <Badge color={(mcpInfo.active_requests ?? 0) > 0 ? 'red' : 'gray'} variant="light">
-                  {formatCount(mcpInfo.active_requests ?? 0)} active MCP{' '}
-                  {(mcpInfo.active_requests ?? 0) === 1 ? 'request' : 'requests'}
-                </Badge>
-                <Badge color={(mcpInfo.active_agent_runs ?? 0) > 0 ? 'red' : 'gray'} variant="light">
-                  {formatCount(mcpInfo.active_agent_runs ?? 0)} running AI{' '}
-                  {(mcpInfo.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}
-                </Badge>
-              </Group>
-            ) : null}
-
-          {refreshingCloseImpact ? (
-            <Group gap="xs" role="status" aria-live="polite">
-              <Loader size={14} />
-              <Text size="xs" c="dimmed">Refreshing active MCP requests and AI workers…</Text>
-            </Group>
-          ) : null}
-          {closeImpactRefreshError ? (
-            <Alert color="orange" variant="light" role="status">
-              Current activity counts could not be refreshed. The service impact described above
-              still applies. {closeImpactRefreshError}
-            </Alert>
-          ) : null}
-
-          {closeActiveCaseError ? (
-            <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-              The active case could not be closed: {closeActiveCaseError}
-            </Alert>
-          ) : null}
-
-          <Group justify="flex-end">
-            <Button
-              variant="default"
-              onClick={() => {
-                setCloseActiveCaseConfirmationOpen(false);
-                setCloseActiveCaseTarget(null);
-              }}
-              disabled={closingActiveCase}
-            >
-              Keep service case active
-            </Button>
-            <Button
-              color="red"
-              leftSection={<IconFolderOff size={16} />}
-              loading={closingActiveCase}
-              disabled={!closeTargetStillCurrent || !closeActiveCaseTarget?.activationID || closingActiveCase}
-              onClick={() => void closeActiveCase()}
-            >
-              Deactivate service case
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        closeActiveCaseTarget={closeActiveCaseTarget}
+        closeTargetStillCurrent={closeTargetStillCurrent}
+        mcpInfo={mcpInfo}
+        closingActiveCase={closingActiveCase}
+        closeActiveCaseError={closeActiveCaseError}
+        refreshingCloseImpact={refreshingCloseImpact}
+        closeImpactRefreshError={closeImpactRefreshError}
+        onCancel={cancelCloseActiveCase}
+        onConfirm={() => void closeActiveCase()}
+      />
 
       <RemoveCaseModal
         caseToRemove={caseToRemove}
