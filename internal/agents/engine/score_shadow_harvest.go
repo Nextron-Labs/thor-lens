@@ -121,7 +121,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 		probes := selectScoreShadowFamilyCandidates(pool, family, probeLimit)
 		eligible := make(map[string]scoreShadowHarvestCandidate)
 		for _, probe := range probes {
-			hydrated, calls, hydrateErr := e.hydrateScoreShadowEvent(ctx, probe.Event)
+			hydrated, calls, hydrateErr := e.hydrateIfCompact(ctx, probe.Event)
 			stats.calls += calls
 			stats.hydration(hydrateErr)
 			if hydrateErr != nil {
@@ -214,7 +214,7 @@ func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclien
 	hydrated := make([]mcpclient.Event, 0, len(events))
 	calls := 0
 	for _, event := range events {
-		detailed, eventCalls, err := e.hydrateScoreShadowEvent(ctx, event)
+		detailed, eventCalls, err := e.hydrateIfCompact(ctx, event)
 		calls += eventCalls
 		if err != nil {
 			e.thinkingLog.AddStructured(ThinkingEntry{

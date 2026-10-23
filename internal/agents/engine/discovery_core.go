@@ -139,26 +139,11 @@ func pinSearchVersions(params *mcpclient.SearchParams, page *mcpclient.SearchEve
 	return nil
 }
 
-func (e *Engine) hydrateScoreShadowEvent(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
-	if strings.TrimSpace(event.RawObject) != "" {
-		e.cacheEvent(event)
-		return event, 0, nil
-	}
-	detailed, err := e.mcpClient.GetEvent(ctx, event.EventID)
-	if err != nil {
-		return event, 1, err
-	}
-	if detailed == nil {
-		return event, 1, fmt.Errorf("event %s was not found during score-shadow hydration", event.EventID)
-	}
-	e.cacheEvent(*detailed)
-	return *detailed, 1, nil
-}
-
+// hydrateIfCompact returns event's detail row and the MCP calls it took.
+// Search list rows omit the raw fields that classification and lineage
+// proofs read. A row that already carries one came from a detail response,
+// so it is returned as it is instead of being fetched again.
 func (e *Engine) hydrateIfCompact(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
-	// Search list responses may already contain the raw fields used by the
-	// classifier. Avoid an unnecessary detail call in that case, while still
-	// hydrating compact responses before admitting them.
 	if strings.TrimSpace(event.RawObject) != "" ||
 		strings.TrimSpace(event.RawReasons) != "" ||
 		strings.TrimSpace(event.RawReferences) != "" ||
@@ -171,7 +156,7 @@ func (e *Engine) hydrateIfCompact(ctx context.Context, event mcpclient.Event) (m
 		return event, 1, err
 	}
 	if detailed == nil {
-		return event, 1, fmt.Errorf("event was not found")
+		return event, 1, fmt.Errorf("event %s was not found", event.EventID)
 	}
 	e.cacheEvent(*detailed)
 	return *detailed, 1, nil
