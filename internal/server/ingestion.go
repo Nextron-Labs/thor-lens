@@ -677,7 +677,12 @@ func (h *caseHost) handleFinalizeIngestion(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	err := h.ingestion.cleanupAndFinalize(r.Context(), *request.AllowPartial, request.CleanupScans)
+	// Sealing stops receipt before it publishes the case. Finish the seal even
+	// if the browser tab reloads, which would otherwise fail it halfway, with
+	// the bound a scan removal has (a seal can include cleanup removals).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), scanRemovalTimeout)
+	defer cancel()
+	err := h.ingestion.cleanupAndFinalize(ctx, *request.AllowPartial, request.CleanupScans)
 	if err != nil {
 		switch {
 		case errors.Is(err, errFinalizeCleanupInvalid):
