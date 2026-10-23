@@ -571,7 +571,7 @@ The scope is applied before counting neighbors or applying the result limit.
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it. |
-| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events; invalid or missing IDs are reported. |
+| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
 | `add_comment` | `event_id, comment` | Adds an agent comment; the reply's `comment_added` and `status` say whether it did. With run provenance, see [One comment per run and event](#one-comment-per-run-and-event). |
 
@@ -579,6 +579,33 @@ The scope is applied before counting neighbors or applying the result limit.
 ordinary MCP and worker mutations should remain `agent` so the UI can preserve
 attribution. `bulk_add_tag` does not accept structured provenance and is not the
 right mutation path for score-shadow findings.
+
+### Bulk write results
+
+`bulk_add_tag` checks all its event IDs with one query, then writes each
+distinct stored event. `results` holds one entry per distinct ID, in request
+order:
+
+| `status` | Meaning |
+|---|---|
+| `applied` | This call wrote the annotation. |
+| `unchanged` | The event already carried it. |
+| `failed` | The store refused or failed the write; `error` gives the reason, for example `case:not-relevant is managed by the case disposition action`, or `human case disposition blocks agent annotations: ...` for an event an analyst dismissed. |
+| `not_found` | No event has this ID. |
+| `invalid` | Not a 16-character lowercase hexadecimal event ID. |
+
+The reply also carries `success_count` (events that carry the annotation
+afterwards: `applied_count` plus `unchanged_count`), `total` (distinct IDs),
+`failed_ids`, `not_found_ids` and `invalid_ids` (each only when it is not
+empty), `hint` when an ID is invalid or not found, and `duplicate_ids` when the
+request repeats an ID: a repeated ID is written and counted once. A call after
+which no event carries the annotation is a tool error with the same fields. If
+the existence check itself fails, nothing is written and the error names the
+cause in `details`.
+
+Earlier versions counted a repeated ID twice in `success_count` and `total`,
+listed `failed_ids` without a reason, and returned success when every write
+was refused.
 
 ### Bookmarks
 
@@ -659,7 +686,7 @@ Required arguments:
 | `run_id`, `scenario_id` | Durable worker attribution. |
 | `seed_event_id`, `parent_event_id` | Root seed and immediate lineage parent. |
 | `relationship`, `relation_type` | Verified factual relationship and its machine-readable type. |
-| `evidence_event_ids[]` | Must include the child, seed, and parent IDs. |
+| `evidence_event_ids[]` | Must include the child, seed, and parent IDs. All of them are checked with one query; the error for a malformed or unknown ID lists it under `invalid_ids` or `not_found_ids`. |
 | `candidate_family` | Candidate-harvest family. |
 | `severity` | `medium`, `high`, or `critical`. |
 | `disposition` | `suspicious` or `malicious`. |
