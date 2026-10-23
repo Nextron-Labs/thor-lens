@@ -27,7 +27,7 @@ Starting `./thorlens serve` without `--case` opens the setup page. It can:
   completion results;
 - set the case name and timezone for zone-less log-line timestamps;
 - show aggregate upload progress, the current file, processing outcomes, and
-  diagnostics;
+  diagnostics, and cancel an upload until its last byte is sent;
 - open a valid case below the configured `--cases-dir`;
 - display receiver configuration, live received-scan state, and scan controls;
 - show MCP availability, client-specific setup snippets, and remote connection
