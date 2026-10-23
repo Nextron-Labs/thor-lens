@@ -44,7 +44,11 @@ go test ./internal/...
 cd web
 npm run build
 npm run lint
+npm test
 ```
+
+Frontend tests are Vitest files next to the code (`*.test.ts(x)`). They run
+in Node; a test that needs the DOM starts with `// @vitest-environment jsdom`.
 
 `make build` rebuilds the frontend before compiling it into `./thorlens`.
 Restart a running server after rebuilding because its embedded frontend does

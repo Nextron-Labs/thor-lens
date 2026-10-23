@@ -616,7 +616,12 @@ go test ./internal/...
 cd web
 npm run build
 npm run lint
+npm test
 ```
+
+`npm test` runs the Vitest unit tests (`*.test.ts(x)` next to the code) once;
+`npm run test:watch` reruns them on every change. The tests need Node.js
+`^22.13.0`, `^24.0.0` or `>=26.0.0`.
 
 ## Case Layout
 
