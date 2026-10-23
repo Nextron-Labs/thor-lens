@@ -12,14 +12,15 @@ import (
 func (h *Handler) registerExclusionTools() {
 	// list_exclusion_filters - List all exclusion patterns
 	h.addAnnotationTool(mcp.NewTool("list_exclusion_filters",
-		mcp.WithDescription("List all exclusion filter patterns. These patterns hide matching events from search results."),
+		mcp.WithDescription("List the saved exclusion filters and their IDs. A filter hides every event whose entity, title, or raw object contains its pattern (case-insensitive substring, no wildcards). search_events, the web UI timeline, and get_event_statistics, find_hosts and get_host (unless respect_exclusions is false) apply saved filters; other read tools do not."),
 	), h.handleListExclusionFilters)
 
-	// add_exclusion_filter - Add an exclusion pattern
-	h.addAnnotationTool(mcp.NewTool("add_exclusion_filter",
-		mcp.WithDescription("Add an exclusion filter pattern. Events matching this pattern will be hidden from search results."),
-		mcp.WithString("pattern", mcp.Required(), mcp.Description("The pattern to exclude (e.g., '*.tmp', 'System32')")),
-		mcp.WithString("filter_type", mcp.Description("Filter type: 'entity' (default) or 'path'"), mcp.Enum("entity", "path")),
+	// add_exclusion_filter - Add an exclusion pattern. It counts the rows the
+	// pattern hides, which reads DuckDB, so it takes a generation lease.
+	h.addTool(mcp.NewTool("add_exclusion_filter",
+		mcp.WithDescription("Save an exclusion filter for the case. It hides every event whose entity, title, or raw object contains the pattern as a case-insensitive substring. There are no wildcards, and a short fragment such as a folder name also hides high-score findings that mention it, so use the most specific text that covers only the noise. search_events, the analyst's web UI timeline, and get_event_statistics, find_hosts and get_host (unless respect_exclusions is false) apply saved filters; other read tools do not. The reply reports hidden_events (timeline rows the pattern hides, regardless of other filters), total_events and hidden_max_score; if that is more than intended, remove the filter with remove_exclusion_filter and the returned id. A pattern that is already saved is left unchanged and reported with created: false."),
+		mcp.WithString("pattern", mcp.Required(), mcp.Description("Text to hide, matched as a case-insensitive substring of the event's entity, title, and raw object. '*' and '?' match only themselves.")),
+		mcp.WithString("filter_type", mcp.Description("Label stored with the filter: 'entity' (default) or 'path'. It does not change what the pattern matches."), mcp.Enum("entity", "path")),
 	), h.handleAddExclusionFilter)
 
 	// remove_exclusion_filter - Remove an exclusion filter
@@ -61,6 +62,12 @@ func (h *Handler) handleAddExclusionFilter(ctx context.Context, request mcp.Call
 		filterType = "entity"
 	}
 
+	// Count before saving, so a failed count leaves the case unchanged.
+	matches, err := h.query.CountExclusionMatchesContext(ctx, pattern)
+	if err != nil {
+		return toolError("Failed to count the events the pattern hides; the filter was not saved", map[string]interface{}{"details": err.Error()}), nil
+	}
+
 	id, created, err := h.annotations.AddExclusionFilter(pattern, filterType)
 	if err != nil {
 		return toolError("Failed to add exclusion filter", map[string]interface{}{
@@ -72,14 +79,22 @@ func (h *Handler) handleAddExclusionFilter(ctx context.Context, request mcp.Call
 	if !created {
 		message = fmt.Sprintf("Exclusion filter '%s' already exists with ID %d and was left unchanged", pattern, id)
 	}
+	message += fmt.Sprintf("; it hides %d of %d timeline rows", matches.HiddenRows, matches.TotalRows)
+	if matches.MaxHiddenScore != nil {
+		message += fmt.Sprintf(" (highest score %g)", *matches.MaxHiddenScore)
+	}
 
 	return toolResult(map[string]interface{}{
-		"success":     true,
-		"id":          id,
-		"created":     created,
-		"pattern":     pattern,
-		"filter_type": filterType,
-		"message":     message,
+		"success":          true,
+		"id":               id,
+		"created":          created,
+		"pattern":          pattern,
+		"filter_type":      filterType,
+		"hidden_events":    matches.HiddenRows,
+		"total_events":     matches.TotalRows,
+		"hidden_max_score": matches.MaxHiddenScore,
+		"count_basis":      "timeline_rows",
+		"message":          message,
 	}), nil
 }
 

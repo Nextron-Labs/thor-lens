@@ -25,8 +25,9 @@ type toolCall struct {
 
 // annotationOnlyToolNames are the tools that only read or delete rows of the
 // SQLite annotation sidecar and are registered with addAnnotationTool.
+// add_exclusion_filter is not one: it counts the events the pattern hides.
 var annotationOnlyToolNames = []string{
-	"add_exclusion_filter", "create_selection", "get_event_comments", "get_event_tags",
+	"create_selection", "get_event_comments", "get_event_tags",
 	"get_selection_events", "list_bookmarks", "list_exclusion_filters", "list_selections",
 	"list_tags", "remove_bookmark", "remove_exclusion_filter", "remove_from_selection", "remove_tag",
 }
@@ -59,7 +60,6 @@ func annotationOnlyToolCalls(t *testing.T, handler *Handler) []toolCall {
 		{"get_selection_events", map[string]any{"selection_id": selectionID}},
 		{"remove_from_selection", map[string]any{"selection_id": selectionID, "event_id": fileID}},
 		{"list_exclusion_filters", nil},
-		{"add_exclusion_filter", map[string]any{"pattern": "*.second-probe"}},
 		{"remove_exclusion_filter", map[string]any{"id": filterID}},
 	}
 }
@@ -186,7 +186,7 @@ func TestAnnotationOnlyToolsStillPinTheActiveCase(t *testing.T) {
 	rejected := make(chan rpcResult, 1)
 	go func() {
 		rejected <- sendRPC(context.Background(), handler, "tools/call", map[string]any{
-			"name": "add_exclusion_filter", "arguments": map[string]any{"pattern": "*.stale"},
+			"name": "create_selection", "arguments": map[string]any{"name": "stale"},
 			"_meta": map[string]any{"thor_lens_case_activation_id": "previous-activation"},
 		})
 	}()
@@ -199,8 +199,8 @@ func TestAnnotationOnlyToolsStillPinTheActiveCase(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the stale-activation rejection is waiting behind a pending publication")
 	}
-	if filters, err := handler.annotations.GetExclusionFilters(); err != nil || len(filters) != 1 {
-		t.Fatalf("exclusion filters after a rejected call = %#v, err = %v; want only the fixture filter", filters, err)
+	if selections, err := handler.annotations.ListSelections(); err != nil || len(selections) != 1 {
+		t.Fatalf("selections after a rejected call = %#v, err = %v; want only the fixture selection", selections, err)
 	}
 
 	// Once the case is being deactivated, no annotation tool may run.
