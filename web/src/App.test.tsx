@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
 import { DatesProvider } from '@mantine/dates';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,7 @@ interface FakeServer {
   meta: CaseMeta;
   // Holds /api/meta back until it resolves.
   metaGate: Promise<void> | null;
+  metaFails: boolean;
   events: EventSummary[];
   hiddenByTimeRange: number;
   eventsFail: boolean;
@@ -104,6 +105,9 @@ async function respond(method: string, url: URL): Promise<Response> {
         return json(server.appState);
       case '/api/meta':
         if (server.metaGate) await server.metaGate;
+        if (server.metaFails) {
+          return json({ error: 'database is locked' }, 500, 'Internal Server Error');
+        }
         return json(server.meta);
       case '/api/config':
         return json({ timeline_min_date: '2000-01-01T00:00:00Z', timeline_future_days: 7 });
@@ -205,6 +209,7 @@ beforeEach(() => {
     appState: { mode: 'ready', active_case: { name: CASE_NAME }, mcp: MCP_INFO },
     meta: caseMeta(),
     metaGate: null,
+    metaFails: false,
     events: makeEvents(3),
     hiddenByTimeRange: 0,
     eventsFail: false,
@@ -432,6 +437,24 @@ describe('App page shell', () => {
     releaseMeta();
     const loadedButton = await screen.findByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` });
     expect(loadedButton.hasAttribute('disabled')).toBe(false);
+  });
+
+  it.each<[ViewName, Partial<ComponentProps<typeof App>>]>([
+    ['Timeline', {}],
+    ['Operations', { initialView: 'operations' }],
+  ])('reports case metadata that did not load in the %s view and loads it on retry', async (_, props) => {
+    server.metaFails = true;
+    renderApp(props);
+
+    const alert = await screen.findByRole('alert', { name: 'Case details could not be loaded' });
+    expect(readableText(alert)).toContain('API error: 500 Internal Server Error: database is locked');
+    expect(screen.getByRole('button', { name: 'Active service case Loading.... Open case actions' })).toBeTruthy();
+
+    server.metaFails = false;
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    const loadedButton = await screen.findByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` });
+    expect(loadedButton.hasAttribute('disabled')).toBe(false);
+    expect(alertWithTitle('Case details could not be loaded')).toBeNull();
   });
 
   it('keeps the header mounted across view switches', async () => {
