@@ -363,7 +363,7 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 |---|---|---|
 | `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
 | `get_event` | `event_id` | Full event detail, raw object/reason/reference/record JSON, attributed tags and comments, bookmarks, and current human case disposition. |
-| `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs plus a `not_found` list. |
+| `get_events_by_ids` | `event_ids[]` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. |
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit}` | A balanced chronological neighborhood around a timestamp. An event pivot is included and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_high_score_events` | `{min_score, limit, offset}` | Paginated events at or above the threshold. Default threshold: 50. |
 | `get_events_by_tags` | `tags[]`, `{logic, limit}` | Events matching any (`or`, default) or all (`and`) supplied tags. |

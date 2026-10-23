@@ -1867,62 +1867,8 @@ func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context) (map[string
 // GetEventDetailContext returns full event detail by ID and stops when its
 // request context is cancelled.
 func (e *DuckDBEngine) GetEventDetailContext(ctx context.Context, eventID string) (*EventRow, error) {
-	query := `
-		SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,
-		       title, entity, raw_object, raw_reasons, raw_references, raw_record,
-		       score, hostname, level, observed_at, time_basis, module, scan_id,
-		       record_kind, source_file, source_line
-		FROM events
-		WHERE event_id = $1
-		LIMIT 1
-	`
-
-	var evt EventRow
-	var rawReasons, rawReferences, rawRecord sql.NullString
-	var observedAt sql.NullTime
-
-	err := e.db.QueryRowContext(ctx, query, eventID).Scan(
-		&evt.EventID,
-		&evt.ObjectID,
-		&evt.Ts,
-		&evt.TsPrecision,
-		&evt.TimeKind,
-		&evt.ObjectType,
-		&evt.Title,
-		&evt.Entity,
-		&evt.RawObject,
-		&rawReasons,
-		&rawReferences,
-		&rawRecord,
-		&evt.Score,
-		&evt.Hostname,
-		&evt.Level,
-		&observedAt,
-		&evt.TimeBasis,
-		&evt.Module,
-		&evt.ScanID,
-		&evt.RecordKind,
-		&evt.SourceFile,
-		&evt.SourceLine,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if rawReasons.Valid {
-		evt.RawReasons = rawReasons.String
-	}
-	if rawReferences.Valid {
-		evt.RawReferences = rawReferences.String
-	}
-	if rawRecord.Valid {
-		evt.RawRecord = rawRecord.String
-	}
-	setObservedAt(&evt, observedAt)
-	evt.StoredEntity = evt.Entity
-	evt.Entity = canonicalEntity(evt.Entity, evt.ObjectType, evt.RawObject, evt.RawReasons)
-
-	return &evt, nil
+	query := "SELECT " + eventDetailColumns + " FROM events WHERE event_id = $1 LIMIT 1"
+	return scanEventDetail(e.db.QueryRowContext(ctx, query, eventID))
 }
 
 func setObservedAt(event *EventRow, value sql.NullTime) {

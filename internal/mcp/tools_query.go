@@ -3,9 +3,7 @@ package mcp
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -245,16 +243,24 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 		return toolError(fmt.Sprintf("Maximum %d event IDs allowed per request", MaxEventIDs)), nil
 	}
 
-	events := make([]EventDetailResponse, 0, len(eventIDs))
-	notFound := make([]string, 0)
+	// One statement reads every requested event. A failed read is not
+	// evidence that the events are missing.
+	details, err := h.query.GetEventDetailsContext(ctx, eventIDs)
+	if err != nil {
+		return toolError("Failed to load events", map[string]interface{}{"details": err.Error()}), nil
+	}
 
+	// Answer in request order, each event and each missing ID once.
+	events := make([]EventDetailResponse, 0, len(details))
+	notFound := make([]string, 0)
+	listed := make(map[string]bool, len(eventIDs))
 	for _, id := range eventIDs {
-		event, err := h.query.GetEventDetailContext(ctx, id)
-		if err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				// A failed lookup is not evidence that the event is missing.
-				return eventLookupError(id, err), nil
-			}
+		if listed[id] {
+			continue
+		}
+		listed[id] = true
+		event, ok := details[id]
+		if !ok {
 			notFound = append(notFound, id)
 			continue
 		}
