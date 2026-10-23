@@ -11,7 +11,7 @@ import (
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/engine"
-	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+	agentruntime "github.com/NextronSystems/thor-lens/internal/agents/runtime"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -176,17 +176,12 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		return "cancelled", w.cancellationMessage(), nil
 	}
 
-	provider, providerConfig, err := w.getLLMProviderConfig()
+	provider, err := agentruntime.ResolveProvider(w.config)
 	if err != nil {
 		if w.isStopRequested() {
 			return "cancelled", w.cancellationMessage(), nil
 		}
 		return "", "", err
-	}
-
-	patternThreshold := 5
-	if w.scenario.Limits != nil && w.scenario.Limits.SkipPatternThreshold > 0 {
-		patternThreshold = w.scenario.Limits.SkipPatternThreshold
 	}
 
 	var assessmentRecorder engine.AssessmentRecorder
@@ -216,20 +211,11 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 		}
 	}
 
-	cfg := engine.EngineConfig{
+	cfg := agentruntime.BuildEngineConfig(w.config, provider, w.engineLimits(), agentruntime.EngineOptions{
 		MCPServerURL:       w.mcpServerURL,
-		LLMProvider:        provider,
-		LLMConfig:          providerConfig,
-		AgentConfig:        w.config,
-		MaxRuntime:         time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
-		MaxLLMCalls:        w.limits.MaxLLMCalls,
-		MaxActions:         w.limits.MaxActions,
-		MaxSteps:           w.limits.MaxSteps,
-		MaxDepth:           w.limits.MaxDepth,
-		PatternThreshold:   patternThreshold,
 		DryRun:             w.dryRun,
 		AssessmentRecorder: assessmentRecorder,
-	}
+	})
 
 	// Create engine
 	eng, err := engine.NewEngine(cfg)
@@ -605,92 +591,32 @@ func classifyEngineTerminalState(controlState engine.ControlState, todosFailed, 
 	return "partial", "Investigation completed with incomplete work: " + strings.Join(details, "; ")
 }
 
+// effectiveRunLimits is the budget recorded with a run started from Agent
+// Management. The record keeps whole seconds and the worker runs exactly the
+// recorded budget (engineLimits), so a fractional max_runtime is rounded down
+// here; a CLI run keeps the exact duration.
 func effectiveRunLimits(sc *scenario.Scenario, requestedMaxActions int) status.AgentRunLimits {
-	limits := status.AgentRunLimits{
-		MaxRuntimeSeconds: int64((30 * time.Minute) / time.Second),
-		MaxLLMCalls:       100,
-		MaxActions:        requestedMaxActions,
-		MaxSteps:          1000,
-		MaxDepth:          4,
-	}
-	if sc != nil && sc.Limits != nil {
-		if runtime, err := sc.Limits.ParseMaxRuntime(); err == nil && runtime > 0 {
-			limits.MaxRuntimeSeconds = int64(runtime / time.Second)
-		}
-		if sc.Limits.MaxLLMCalls > 0 {
-			limits.MaxLLMCalls = sc.Limits.MaxLLMCalls
-		}
-		if limits.MaxActions <= 0 && sc.Limits.MaxTotalActions > 0 {
-			limits.MaxActions = sc.Limits.MaxTotalActions
-		}
-		if sc.Limits.MaxSteps > 0 {
-			limits.MaxSteps = sc.Limits.MaxSteps
-		}
-		if sc.Limits.MaxDepth > 0 {
-			limits.MaxDepth = sc.Limits.MaxDepth
-		}
-	}
-	if limits.MaxActions <= 0 {
-		limits.MaxActions = 500
-	}
-	return limits
-}
-
-func (w *AgentWorker) getLLMProviderConfig() (llm.Provider, llm.ProviderConfig, error) {
-	if w.config == nil {
-		return "", llm.ProviderConfig{}, fmt.Errorf("LLM configuration is missing")
-	}
-
-	switch w.config.DefaultProvider {
-	case "openai":
-		if !w.config.Providers.OpenAI.Enabled {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenAI is not enabled")
-		}
-		if w.config.Providers.OpenAI.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenAI has no API key configured")
-		}
-		return llm.ProviderOpenAI, w.providerConfig(w.config.Providers.OpenAI), nil
-	case "anthropic":
-		if !w.config.Providers.Anthropic.Enabled {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Anthropic is not enabled")
-		}
-		if w.config.Providers.Anthropic.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Anthropic has no API key configured")
-		}
-		return llm.ProviderAnthropic, w.providerConfig(w.config.Providers.Anthropic), nil
-	case "openrouter":
-		if !w.config.Providers.OpenRouter.Enabled {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenRouter is not enabled")
-		}
-		if w.config.Providers.OpenRouter.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider OpenRouter has no API key configured")
-		}
-		return llm.ProviderOpenRouter, w.providerConfig(w.config.Providers.OpenRouter), nil
-	case "ollama":
-		if !w.config.Providers.Ollama.Enabled {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Ollama is not enabled")
-		}
-		if w.config.Providers.Ollama.Cloud && w.config.Providers.Ollama.APIKey == "" {
-			return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider Ollama Cloud has no API key configured")
-		}
-		return llm.ProviderOllama, w.providerConfig(w.config.Providers.Ollama), nil
-	case "":
-		return "", llm.ProviderConfig{}, fmt.Errorf("no default LLM provider is configured")
-	default:
-		return "", llm.ProviderConfig{}, fmt.Errorf("default LLM provider %q is not supported", w.config.DefaultProvider)
+	limits := agentruntime.ResolveLimits(sc, requestedMaxActions)
+	return status.AgentRunLimits{
+		MaxRuntimeSeconds: int64(limits.MaxRuntime / time.Second),
+		MaxLLMCalls:       limits.MaxLLMCalls,
+		MaxActions:        limits.MaxActions,
+		MaxSteps:          limits.MaxSteps,
+		MaxDepth:          limits.MaxDepth,
 	}
 }
 
-func (w *AgentWorker) providerConfig(provider config.ProviderConfig) llm.ProviderConfig {
-	return llm.ProviderConfig{
-		APIKey:                  provider.APIKey,
-		Model:                   provider.Model,
-		BaseURL:                 provider.BaseURL,
-		MaxTokens:               w.config.LLM.MaxOutputTokens,
-		Cloud:                   provider.Cloud,
-		TimeoutSeconds:          w.config.LLM.TimeoutSeconds,
-		RetryAttempts:           w.config.LLM.RetryAttempts,
-		StructuredOutputRetries: w.config.LLM.StructuredOutputRetries,
+// engineLimits is the budget the engine runs with: the one recorded with the
+// run, plus the scenario's skip-pattern threshold, which the record does not
+// hold.
+func (w *AgentWorker) engineLimits() agentruntime.Limits {
+	return agentruntime.Limits{
+		MaxRuntime:       time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
+		MaxLLMCalls:      w.limits.MaxLLMCalls,
+		MaxActions:       w.limits.MaxActions,
+		MaxSteps:         w.limits.MaxSteps,
+		MaxDepth:         w.limits.MaxDepth,
+		PatternThreshold: agentruntime.ResolveLimits(w.scenario, 0).PatternThreshold,
 	}
 }
 

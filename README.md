@@ -681,9 +681,10 @@ Keyboard shortcuts:
 
 THOR Lens includes an agent system that can run YAML investigation scenarios
 against the active case. Agents use the MCP server, an LLM provider, and
-case-specific scenarios to inspect events. Non-dry runs persist a structured
-assessment for every completed decision and may add tags, comments, or
-bookmarks only when the engine's mutation policy permits it.
+case-specific scenarios to inspect events. Non-dry runs started from Agent
+Management persist a structured assessment for every completed decision (runs
+of the standalone CLI do not) and may add tags, comments, or bookmarks only
+when the engine's mutation policy permits it.
 
 Agents support:
 
@@ -707,7 +708,9 @@ Agents support:
 - Subject-of-assessment guidance that treats prior THOR reports, rule
   repositories, regression fixtures, and security-tool artifacts as evidence
   containers unless independent evidence concerns the container itself.
-- CLI execution through the separate `thorlens-agents` binary.
+- CLI execution through the separate `thorlens-agents` binary, with the same
+  provider selection and run limits but without structured-assessment storage
+  (see [Standalone CLI](docs/agents/scenarios.md#standalone-cli)).
 
 ### Choosing a Model
 
