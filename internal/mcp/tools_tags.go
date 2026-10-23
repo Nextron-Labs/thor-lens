@@ -33,7 +33,7 @@ func (h *Handler) registerTagTools() {
 
 	// remove_tag - Remove a tag from an event
 	h.addAnnotationTool(mcp.NewTool("remove_tag",
-		mcp.WithDescription("Remove a tag from an event."),
+		mcp.WithDescription("Remove an agent tag from an event. A tag an analyst added stays. The reply's removed and status (removed or unchanged) say whether anything was removed."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to remove")),
 	), h.handleRemoveTag)
@@ -173,17 +173,16 @@ func (h *Handler) handleRemoveTag(ctx context.Context, request mcp.CallToolReque
 		return toolError("tag is required"), nil
 	}
 
-	err := h.annotations.DeleteTagWithCategory(eventID, tag, storage.AnnotationCategoryAgent)
+	removed, err := h.annotations.DeleteTagWithCategoryIfPresent(eventID, tag, storage.AnnotationCategoryAgent)
 	if err != nil {
 		return toolError("Failed to remove tag", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(map[string]interface{}{
-		"success":  true,
-		"event_id": eventID,
-		"tag":      tag,
-		"message":  fmt.Sprintf("Tag '%s' removed from event %s", tag, eventID),
-	}), nil
+	return removeResult(removed,
+		fmt.Sprintf("Tag '%s' removed from event %s", tag, eventID),
+		fmt.Sprintf("Event %s has no agent tag '%s'; nothing was removed. remove_tag removes only tags added by an agent; an analyst's tag stays.", eventID, tag),
+		map[string]interface{}{"event_id": eventID, "tag": tag},
+	), nil
 }
 
 // handleGetEventsByTags handles the get_events_by_tags tool

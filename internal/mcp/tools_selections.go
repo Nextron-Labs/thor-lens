@@ -170,17 +170,16 @@ func (h *Handler) handleRemoveFromSelection(ctx context.Context, request mcp.Cal
 		return errResult, nil
 	}
 
-	err := h.annotations.RemoveFromSelection(selectionID, eventID)
+	removed, err := h.annotations.RemoveFromSelectionIfPresent(selectionID, eventID)
 	if err != nil {
 		return toolError("Failed to remove from selection", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(map[string]interface{}{
-		"success":      true,
-		"selection_id": selectionID,
-		"event_id":     eventID,
-		"message":      fmt.Sprintf("Event %s removed from selection %d", eventID, selectionID),
-	}), nil
+	return removeResult(removed,
+		fmt.Sprintf("Event %s removed from selection %d", eventID, selectionID),
+		fmt.Sprintf("Event %s is not in selection %d; nothing was removed", eventID, selectionID),
+		map[string]interface{}{"selection_id": selectionID, "event_id": eventID},
+	), nil
 }
 
 // handleBulkAddToSelection handles the bulk_add_to_selection tool
