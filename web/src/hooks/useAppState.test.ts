@@ -215,8 +215,9 @@ const META = {
   object_type_counts: {},
 } satisfies CaseMeta;
 
-// The default queries: 2000-01-01 .. MAX_DATE fits 400 buckets by month.
-const HISTOGRAM_SCOPE = { bucket: 'month', to: MAX_DATE, min_date: MIN_DATE };
+// The default queries: the case's evidence (May 2026) inside the configured
+// window fits 400 buckets by day.
+const HISTOGRAM_SCOPE = { bucket: 'day', to: MAX_DATE, min_date: MIN_DATE };
 const LIST_SCOPE = { min_date: MIN_DATE, max_date: MAX_DATE, include_untimed: 'true' };
 const SORT = { sort_by: 'timestamp', sort_direction: 'desc', limit: '100' };
 
@@ -333,19 +334,19 @@ describe('useAppState requests', () => {
   });
 
   describe('opening a case', () => {
-    it('loads the case, then the histogram, the event list and the facet counts', async () => {
+    it('loads the case, the event list and the facet counts, then the histogram', async () => {
       const { result } = await mount();
 
       expect(server.take()).toEqual([
         ...BOOTSTRAP,
-        histogram(HISTOGRAM_SCOPE),
         list({ ...LIST_SCOPE, ...SORT }),
         counts(LIST_SCOPE),
+        histogram(HISTOGRAM_SCOPE),
       ]);
       expect(result.current.meta).toEqual(META);
       expect(result.current.loading).toBe(false);
       expect(result.current.histogramRangeReady).toBe(true);
-      expect(result.current.bucketSize).toBe('month');
+      expect(result.current.bucketSize).toBe('day');
     });
 
     it.each([
@@ -355,13 +356,13 @@ describe('useAppState requests', () => {
       server.route('GET /api/config', () => config);
       await mount();
 
+      // The histogram waits for the configured window.
       const window = { min_date: minDate, max_date: maxDate };
       expect(server.take()).toEqual([
         ...BOOTSTRAP,
-        histogram(HISTOGRAM_SCOPE),
         list({ ...LIST_SCOPE, ...SORT }),
         counts(LIST_SCOPE),
-        histogram({ bucket: 'month', to: maxDate, min_date: minDate }),
+        histogram({ bucket: 'day', to: maxDate, min_date: minDate }),
         list({ ...window, include_untimed: 'true', ...SORT }),
         counts({ ...window, include_untimed: 'true' }),
       ]);
@@ -375,11 +376,11 @@ describe('useAppState requests', () => {
       server.hold('GET /api/meta');
       const { result } = await mount();
 
-      expect(server.take()).toEqual([...BOOTSTRAP, histogram(HISTOGRAM_SCOPE), counts(LIST_SCOPE)]);
+      expect(server.take()).toEqual([...BOOTSTRAP, counts(LIST_SCOPE)]);
       expect(result.current.loading).toBe(true);
 
       await answer(server.pending('GET /api/meta')[0], { ...META, source_format: sourceFormat });
-      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, sort_by: sortBy })]);
+      expect(server.take()).toEqual([histogram(HISTOGRAM_SCOPE), list({ ...LIST_SCOPE, ...SORT, sort_by: sortBy })]);
       expect(result.current.loading).toBe(false);
     });
 
@@ -799,7 +800,7 @@ describe('useAppState requests', () => {
       expect(server.take()).toEqual([histogram(HISTOGRAM_SCOPE)]);
 
       await run(() => result.current.setHistogramMaxBuckets(10_000));
-      expect(server.take()).toEqual([histogram({ ...HISTOGRAM_SCOPE, bucket: 'day' })]);
+      expect(server.take()).toEqual([histogram({ ...HISTOGRAM_SCOPE, bucket: 'hour' })]);
     });
 
     it('loads the score histogram only while it is shown', async () => {
@@ -849,15 +850,16 @@ describe('useAppState requests', () => {
       await answer(server.pending('GET /api/buckets-by-type')[0], []);
       expect(result.current.histogramRangeReady).toBe(true);
 
-      // A start date excludes the untimed rows.
+      // A start date excludes the untimed rows. 2010 .. the end of the
+      // evidence fits 400 buckets by month.
       const before = { from, min_date: MIN_DATE, max_date: MAX_DATE };
       const after = { ...before, min_date: config.timeline_min_date };
       expect(server.take()).toEqual([
-        histogram({ ...HISTOGRAM_SCOPE, from }),
+        histogram({ ...HISTOGRAM_SCOPE, bucket: 'month', from }),
         list({ ...before, ...SORT }),
         counts(before),
         { method: 'POST', path: '/api/config', params: {}, body: config },
-        histogram({ ...HISTOGRAM_SCOPE, from, min_date: config.timeline_min_date }),
+        histogram({ ...HISTOGRAM_SCOPE, bucket: 'month', from, min_date: config.timeline_min_date }),
         list({ ...after, ...SORT }),
         counts(after),
       ]);

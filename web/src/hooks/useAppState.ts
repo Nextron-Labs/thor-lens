@@ -14,6 +14,7 @@ import type {
   ScanState,
 } from '../api/types';
 import { buildEventsFilter } from '../utils/eventsFilter';
+import { parseAsUtc } from '../utils/eventTime';
 import { shallowEqual } from '../utils/shallowEqual';
 
 export type ConcreteBucketSize = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
@@ -172,6 +173,24 @@ export function estimateBucketCount(from: string, to: string, bucketSize: Concre
   }
 }
 
+function boundTime(value: string | undefined): number {
+  return value ? parseAsUtc(value).getTime() : Number.NaN;
+}
+
+// The earlier or the later of two range bounds. A missing or unreadable bound
+// gives way to the other one.
+function earlierBound(left: string | undefined, right: string | undefined): string | undefined {
+  if (!Number.isFinite(boundTime(right))) return left;
+  if (!Number.isFinite(boundTime(left))) return right;
+  return boundTime(right) < boundTime(left) ? right : left;
+}
+
+function laterBound(left: string | undefined, right: string | undefined): string | undefined {
+  if (!Number.isFinite(boundTime(right))) return left;
+  if (!Number.isFinite(boundTime(left))) return right;
+  return boundTime(right) > boundTime(left) ? right : left;
+}
+
 export function calculateBucketSizeAvailability(
   from: string | undefined,
   to: string | undefined,
@@ -229,7 +248,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   // No list has loaded yet: show the loader, not an empty result, until the
   // first query (which can wait for metadata, see sortModeSettled) answers.
   const [loading, setLoading] = useState(true);
-  const [histogramLoading, setHistogramLoading] = useState(false);
+  // The first histogram waits for the case load, which sizes its bars.
+  const [histogramLoading, setHistogramLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [currentOffset, setCurrentOffset] = useState(0);
@@ -414,8 +434,21 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const histogramMaxDate = forceIncludeOutliers
     ? caseRangeMaxDate
     : uiConfig.timeline_future_days < 0 ? undefined : maxDate;
-  const histogramRangeFrom = filters.from || histogramMinDate || meta?.min_ts || undefined;
-  const histogramRangeTo = filters.to || histogramMaxDate || meta?.max_ts || undefined;
+  // The bar size fits the range the bars can cover: an open side of the range
+  // ends at the case's evidence inside the configured window, so a short case
+  // opens with day or hour bars instead of the window's months or years. The
+  // request keeps the window. Without metadata, or when no evidence lies in
+  // the range, the window sizes the bars.
+  const evidenceRangeFrom = filters.from
+    || laterBound(histogramMinDate, meta?.min_ts ? caseRangeMinDate : undefined);
+  const evidenceRangeTo = filters.to || earlierBound(histogramMaxDate, caseRangeMaxDate);
+  const evidenceInRange = !(boundTime(evidenceRangeFrom) > boundTime(evidenceRangeTo));
+  const histogramRangeFrom = (evidenceInRange
+    ? evidenceRangeFrom
+    : filters.from || histogramMinDate) || undefined;
+  const histogramRangeTo = (evidenceInRange
+    ? evidenceRangeTo
+    : filters.to || histogramMaxDate || caseRangeMaxDate) || undefined;
   const histogramFiltersActive = Boolean(
     debouncedSearch
       || filters.selectedTypes.length
@@ -837,10 +870,12 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   // hidden. Only load the visible histogram mode. The other mode is fetched when the
   // user switches to it, avoiding a second full aggregation on every range change.
   // Saved exclusions apply on the server: a change reloads the same requests.
+  // The histogram waits for the case load: the case's evidence range sizes
+  // its bars, and the window size would be loaded only to be replaced.
   useEffect(() => {
-    if (!timelineActive) return;
+    if (!timelineActive || !initialMetaSettled) return;
     void loadHistogram(histogramQuery);
-  }, [histogramQuery, exclusionFilterKey, timelineActive, loadHistogram]);
+  }, [histogramQuery, exclusionFilterKey, timelineActive, initialMetaSettled, loadHistogram]);
 
   useEffect(() => {
     if (!timelineActive || !sortModeSettled) return;
