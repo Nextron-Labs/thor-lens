@@ -63,9 +63,10 @@ const TEXT_ENTRY_OR_MODAL_SELECTOR =
   'input, textarea, select, [contenteditable="true"], .mantine-Modal-root';
 
 // A focused widget owns Enter, Escape and the arrow keys: they activate,
-// dismiss or resize it, so the shortcuts below must not act on them.
+// dismiss, move within or resize it (a timeline bucket is a role=button),
+// so the shortcuts below must not act on them.
 const WIDGET_SELECTOR =
-  'button, a[href], summary, [role="tab"], [role="menuitem"], [role="slider"], [role="separator"]';
+  'button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="slider"], [role="separator"]';
 
 export function useKeyboard(
   handlers: KeyboardHandlers,

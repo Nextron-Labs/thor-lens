@@ -646,7 +646,7 @@ export function DetailPane({
       const target = keyboardEvent.target as HTMLElement | null;
       if (
         target?.closest(
-          'input, textarea, select, button, a, [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"]',
+          'input, textarea, select, button, a, [role="button"], [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"]',
         )
       ) {
         return;
