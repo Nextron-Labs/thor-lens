@@ -961,6 +961,84 @@ describe('SetupPage case list', () => {
     ]);
     expect(requestsTo('GET /api/cases')).toHaveLength(2);
   });
+
+  // The receiver fills a case while no service case is active. Each launcher
+  // poll that brings a new data revision reloads the case list.
+  function receivingState(dataRevision: number): ServerAppState {
+    return {
+      ...setupState,
+      ingestion: {
+        enabled: true,
+        case_name: 'live',
+        session: { lifecycle: 'open', data_revision: dataRevision, materialized_records: 10 * dataRevision },
+      },
+    };
+  }
+
+  async function pollLauncher(appState: ServerAppState) {
+    route('GET /api/app-state', () => json(appState));
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    await settle();
+  }
+
+  it('keeps the listed cases on screen while receiver data reloads them', async () => {
+    const host: CaseSummary = { name: 'host', removal_token: 'token-host', hostnames: ['ws01'] };
+    route('GET /api/cases/host/system-info', () => json({ hostname: 'ws01', system: { hostname: 'ws01', domain: 'corp' } }));
+    await renderCaseList([host, bravo]);
+    const openButton = screen.getByRole('button', { name: 'Open case host' });
+    openButton.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'System and scan details for host' }));
+    await screen.findByText('corp');
+
+    const reload = heldReply();
+    route('GET /api/cases', () => reload.promise);
+    await pollLauncher(receivingState(1));
+    expect(requestsTo('GET /api/cases')).toHaveLength(2);
+
+    // While the list reloads, the rows stay: no spinner, the focus and the
+    // open details are kept, and the tab still counts the listed cases.
+    expect(screen.queryByText('Loading cases…')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open case host' })).toBe(openButton);
+    expect(document.activeElement).toBe(openButton);
+    expect(screen.getByRole('tab', { name: /Open case/ }).textContent).toContain('2');
+
+    await act(async () => {
+      reload.resolve(json([host, bravo, { name: 'charlie', removal_token: 'token-charlie' }]));
+    });
+    await settle();
+    const rows = within(screen.getByRole('list', { name: 'Available cases' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    expect(screen.getByRole('button', { name: 'Open case host' })).toBe(openButton);
+    expect(document.activeElement).toBe(openButton);
+    expect(screen.getByRole('button', { name: 'System and scan details for host' }).getAttribute('aria-expanded'))
+      .toBe('true');
+    expect(requestsTo('GET /api/cases/host/system-info')).toHaveLength(1);
+  });
+
+  it('shows the newest case list when two reloads answer out of order', async () => {
+    await renderCaseList([alpha, bravo]);
+    const older = heldReply();
+    const newer = heldReply();
+    routeSequence('GET /api/cases', () => older.promise, () => newer.promise);
+    await pollLauncher(receivingState(1));
+    await pollLauncher(receivingState(2));
+    expect(requestsTo('GET /api/cases')).toHaveLength(3);
+
+    await act(async () => {
+      newer.resolve(json([alpha, bravo, { name: 'charlie', removal_token: 'token-charlie' }]));
+    });
+    await settle();
+    await act(async () => {
+      older.resolve(json([alpha]));
+    });
+    await settle();
+
+    const rows = within(screen.getByRole('list', { name: 'Available cases' })).getAllByRole('listitem');
+    expect(rows.map((row) => within(row).getByRole('button', { name: /^Open case/ }).getAttribute('aria-label')))
+      .toEqual(['Open case alpha', 'Open case bravo', 'Open case charlie']);
+  });
 });
 
 describe('SetupPage active service case', () => {
