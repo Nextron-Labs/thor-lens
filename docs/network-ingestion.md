@@ -283,13 +283,16 @@ not automatic.
 
 Spool data and its manifest use grouped durable checkpoints (after 256 records
 or on a 100 ms cadence). Finalization and orderly shutdown force a checkpoint.
+A new scan is added to the manifest by the next checkpoint, like its records.
 After an interruption, Lens replays complete spool records beyond the last
-manifest checkpoint and preserves incomplete tail bytes as diagnostic evidence;
-it never truncates that tail silently.
+manifest checkpoint, including the spools of scans that started after it (the
+first record of such a spool names its scan), and preserves incomplete tail
+bytes as diagnostic evidence; it never truncates that tail silently.
 
-If Lens cannot store received data (a full or failing disk) or a spool no
-longer matches its checkpoint, it stops receiving from all senders and the
-setup page shows **Receiving stopped** (lifecycle `receive_failed`). The data
+If Lens cannot store received data (a full or failing disk), a spool no longer
+matches its checkpoint, or a spool that the checkpoint does not list cannot be
+attributed to the scan it is named after, it stops receiving from all senders
+and the setup page shows **Receiving stopped** (lifecycle `receive_failed`). The data
 up to the last checkpoint is kept, and sealing is refused in this state because
 the process can no longer checkpoint safely. Fix the cause and restart the
 service: if the spools validate, the session receives again from its last

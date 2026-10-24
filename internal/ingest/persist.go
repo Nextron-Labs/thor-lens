@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/rs/zerolog/log"
 )
 
 const (
@@ -403,8 +405,9 @@ func ensureManagedDirectory(path string, mode os.FileMode) error {
 	return nil
 }
 
-// recoverSpools replays the spool tails beyond the last checkpoint. valid is
-// false when a spool does not match the checkpoint; receipt then stays stopped.
+// recoverSpools replays the spool tails beyond the last checkpoint, including
+// the spools of sources created after it. valid is false when a spool does not
+// match the checkpoint or cannot be attributed; receipt then stays stopped.
 func (r *Receiver) recoverSpools() (valid bool, err error) {
 	original, err := cloneManifest(r.state)
 	if err != nil {
@@ -508,6 +511,17 @@ func (r *Receiver) recoverSpools() (valid bool, err error) {
 	if err := recoverSource(r.state.Diagnostic, true); err != nil {
 		return false, err
 	}
+	unlisted, attributed := r.unlistedSpools()
+	if !attributed {
+		failed = true
+	}
+	for _, source := range unlisted {
+		// Created after the last checkpoint, so all of the spool is a tail.
+		r.state.Sources[source.Key] = source
+		if err := recoverSource(source, false); err != nil {
+			return false, err
+		}
+	}
 	if failed {
 		r.state = original
 		r.state.Health = HealthFailed
@@ -522,6 +536,134 @@ func (r *Receiver) recoverSpools() (valid bool, err error) {
 		return true, saveManifest(r.sessionDir, r.state)
 	}
 	return true, nil
+}
+
+// unlistedSpools returns a source for each spool in sources/ that the
+// manifest does not list. A new source's records reach its spool at once, but
+// only the next group checkpoint lists the source, so a crash in between
+// leaves the spool unlisted. Spools retained for removed scans are skipped.
+// attributed is false when an unlisted spool that holds bytes cannot be
+// attributed (see unlistedSpoolSource): recovery must not leave it for a later
+// record of a scan to append to.
+func (r *Receiver) unlistedSpools() (sources []*manifestSource, attributed bool) {
+	directory := filepath.Join(r.sessionDir, "sources")
+	info, err := os.Lstat(directory)
+	if os.IsNotExist(err) {
+		return nil, true
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, false
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil, false
+	}
+	known := make(map[string]bool, len(r.state.Sources)+len(r.state.RemovedScans))
+	for _, source := range r.state.Sources {
+		if source != nil {
+			known[filepath.Clean(source.RelativePath)] = true
+		}
+	}
+	for _, removed := range r.state.RemovedScans {
+		if removed != nil && removed.SourceRelativePath != "" {
+			known[filepath.Clean(removed.SourceRelativePath)] = true
+		}
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		relative := filepath.Join("sources", name)
+		if known[relative] || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		source, attributed := r.unlistedSpoolSource(relative)
+		if !attributed {
+			log.Error().Str("case", r.cfg.CaseName).Str("spool", relative).
+				Msg("Network ingestion recovery cannot attribute an unlisted spool to the scan it is named after")
+			return nil, false
+		}
+		if source != nil {
+			sources = append(sources, source)
+		}
+	}
+	return sources, true
+}
+
+// unlistedSpoolSource returns the source that a spool not in the manifest
+// belongs to: the scan of its first record, which the receiver names the spool
+// after. A crash can cut that record off; its scan is then read from the
+// record's meta object, if that was written in full. source is nil for an
+// empty spool and for one of a removed scan.
+func (r *Receiver) unlistedSpoolSource(relative string) (source *manifestSource, attributed bool) {
+	path, err := r.sourcePath(relative)
+	if err != nil {
+		return nil, false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	first, err := bufio.NewReader(io.LimitReader(file, int64(r.cfg.MaxRecordBytes)+1)).ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	if len(first) == 0 {
+		return nil, true
+	}
+	if ambiguous := sourceForIdentity("ambiguous", "", "", true); relative == ambiguous.RelativePath {
+		// Replay counts each line that is not an ambiguous record as a diagnostic.
+		return ambiguous, true
+	}
+	record, complete := bytes.CutSuffix(first, []byte{'\n'})
+	hostname, scanID, identified := spoolRecordIdentity(record, complete)
+	if !identified {
+		return nil, false
+	}
+	key, hostname, scanID, ambiguous := canonicalIdentity(hostname, scanID)
+	if r.state.RemovedScans[key] != nil {
+		return nil, true
+	}
+	source = sourceForIdentity(key, hostname, scanID, ambiguous)
+	if source.RelativePath != relative || r.state.Sources[key] != nil {
+		return nil, false
+	}
+	return source, true
+}
+
+// spoolRecordIdentity returns the hostname and scan ID of a spooled record.
+// When the record is not complete, they come from its meta object, which must
+// be complete.
+func spoolRecordIdentity(record []byte, complete bool) (hostname, scanID string, identified bool) {
+	if complete {
+		_, envelope, err := parseRecord(record)
+		return envelope.Meta.Hostname, envelope.Meta.ScanID, err == nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(record))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return "", "", false
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return "", "", false
+		}
+		if name, _ := token.(string); !strings.EqualFold(name, "meta") {
+			var skipped json.RawMessage
+			if err := decoder.Decode(&skipped); err != nil {
+				return "", "", false
+			}
+			continue
+		}
+		var meta struct {
+			Hostname string `json:"hostname"`
+			ScanID   string `json:"scan_id"`
+		}
+		if err := decoder.Decode(&meta); err != nil {
+			return "", "", false
+		}
+		return meta.Hostname, meta.ScanID, true
+	}
+	return "", "", false
 }
 
 func cloneManifest(input manifest) (manifest, error) {
