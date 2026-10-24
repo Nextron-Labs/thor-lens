@@ -136,8 +136,10 @@ func (e *Engine) executeGetHighScoreEvents(ctx context.Context, request llm.Tool
 		minScore = policy.SeedMinScore
 	}
 	minScore = max(0, min(100, minScore))
-	pageSize := max(boundedToolLimit(request, defaultHighScorePageSize), defaultHighScorePageSize)
-	pageSize = min(pageSize, highScoreSeedCap)
+	// Seeds are retrieved in pages of defaultHighScorePageSize up to
+	// highScoreSeedCap whatever the request's limit, which the tool accepts but
+	// does not apply (docs/agents/scenarios.md).
+	pageSize := defaultHighScorePageSize
 	e.debugLog("Calling paginated MCP high-score query (min_score=%d, page_size=%d, cap=%d)", minScore, pageSize, highScoreSeedCap)
 	result, err := e.getHighScoreSeeds(ctx, minScore, pageSize)
 	if result == nil {
