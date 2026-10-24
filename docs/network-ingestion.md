@@ -287,11 +287,15 @@ A new scan is added to the manifest by the next checkpoint, like its records.
 After an interruption, Lens replays complete spool records beyond the last
 manifest checkpoint, including the spools of scans that started after it (the
 first record of such a spool names its scan), and preserves incomplete tail
-bytes as diagnostic evidence; it never truncates that tail silently.
+bytes as diagnostic evidence; it never truncates that tail silently. A new
+spool that holds only the cut-off start of its first record, from which no scan
+can be read, is renamed to `<spool>.cut-<id>` next to the spools and counted as
+a diagnostic; the scan's next record starts a new spool. The receiver sends no
+acknowledgement, so a sender never resends records that a crash lost.
 
 If Lens cannot store received data (a full or failing disk), a spool no longer
-matches its checkpoint, or a spool that the checkpoint does not list cannot be
-attributed to the scan it is named after, it stops receiving from all senders
+matches its checkpoint, or a spool that the checkpoint does not list does not
+start with a record of the scan it is named after, it stops receiving from all senders
 and the setup page shows **Receiving stopped** (lifecycle `receive_failed`). The data
 up to the last checkpoint is kept, and sealing is refused in this state because
 the process can no longer checkpoint safely. Fix the cause and restart the
