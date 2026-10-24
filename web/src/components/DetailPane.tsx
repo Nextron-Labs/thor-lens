@@ -391,7 +391,6 @@ function getDetailContent(event: EventDetail, tab: string): string {
           ? assessment.confidence * 100
           : assessment.confidence;
         const assessedAt = assessment.assessed_at
-          || assessment.updated_at
           || assessment.created_at;
         return [
           `Verdict: ${assessment.verdict}`,

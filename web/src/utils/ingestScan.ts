@@ -14,19 +14,14 @@ export function scanIsConnected(scan: IngestScanSummary): boolean {
 }
 
 export function scanIsComplete(scan: IngestScanSummary): boolean {
-  return (scan.state ?? scan.scan_state) === 'complete'
-    || scan.finish_observed === true
-    || scan.completion_evidence === 'reported_complete'
-    || scan.source_status === 'reported_complete';
+  return scan.finish_observed === true;
 }
 
 /**
- * The scan state counted by case-level summaries. Without a reported state,
- * the receive lifecycle decides: a scan without a completion marker is still
- * receiving in an open case and partial in a sealed one.
+ * The scan state counted by case-level summaries. A scan without a completion
+ * marker is still receiving in an open case and partial in a sealed one.
  */
 export function scanState(scan: IngestScanSummary, lifecycle?: string): ScanState {
-  if (scan.state || scan.scan_state) return scan.state ?? scan.scan_state ?? 'unknown';
   if (scan.finish_observed) return 'complete';
   if (lifecycle === 'open') return 'receiving';
   if (lifecycle === 'finalizing' || lifecycle === 'published') return 'partial';
@@ -37,9 +32,6 @@ export function scanState(scan: IngestScanSummary, lifecycle?: string): ScanStat
 export function scanCompletion(scan: IngestScanSummary): ScanStatusPresentation {
   if (scanIsConnected(scan)) return { color: 'blue', label: 'Receiving' };
   if (scanIsComplete(scan)) return { color: 'green', label: 'Complete' };
-  const state = scan.state ?? scan.scan_state;
-  if (state === 'partial') return { color: 'orange', label: 'Incomplete' };
-  if (state === 'receiving') return { color: 'orange', label: 'Completion not observed' };
   return { color: 'gray', label: 'Completion not observed' };
 }
 

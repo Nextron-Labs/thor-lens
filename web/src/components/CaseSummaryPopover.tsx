@@ -43,17 +43,13 @@ export function CaseSummaryPopover({
     ? `${timedAssessments.toLocaleString()} / ${assessments.toLocaleString()} (${((timedAssessments / assessments) * 100).toFixed(1)}%)`
     : null;
   const ingestion = meta.ingestion?.network_received ? meta.ingestion : null;
-  const ingestionCompletion = ingestion?.source_status ?? ingestion?.completeness;
-  const ingestionCoverage = ingestion?.coverage_status ?? ingestion?.coverage;
-  const ingestionHealth = ingestion?.ingestion_health ?? ingestion?.health;
+  const ingestionCompletion = ingestion?.completeness;
+  const ingestionCoverage = ingestion?.coverage;
+  const ingestionHealth = ingestion?.health;
   const completionConfirmed = ingestionCompletion === 'reported_complete'
     && ingestionCoverage === 'count_consistent';
   const scans = ingestion?.scans || [];
-  const scansReportedComplete = scans.filter((scan) => (
-    scan.source_status === 'reported_complete'
-    || scan.completion_evidence === 'reported_complete'
-    || scan.finish_observed === true
-  )).length;
+  const scansReportedComplete = scans.filter((scan) => scan.finish_observed === true).length;
 
   // The size middleware caps the dropdown at the viewport space next to the
   // trigger. The inner stack scrolls instead of the dropdown so the arrow, which

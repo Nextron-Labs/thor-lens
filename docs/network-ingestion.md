@@ -328,6 +328,12 @@ but pauses receiver auto-activation for the rest of the process. A case can
 still be opened manually to restore MCP access; restarting restores automatic
 receiver binding.
 
+If Lens cannot process a committed checkpoint into the case, it keeps the
+received data and retries. Until a retry succeeds, the **Network receiver** tab
+shows **Newly received records are not ready for analysis** below its
+counters, `GET /api/ingest` reports `projection_status: "retrying"` with an
+explanation in `projection_error`, and the service log names the cause.
+
 Finalizing stops that session from accepting more data, projects any remaining
 committed records, and seals the existing case metadata. It does not re-import
 or replace the case, and an already open timeline does not need to be reopened.

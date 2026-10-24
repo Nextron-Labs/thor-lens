@@ -47,11 +47,10 @@ export function LiveCaseStatus({
     ?? meta?.input_lines
     ?? 0;
   const live = lifecycle === 'open' || lifecycle === 'finalizing';
-  const completion = ingestion.source_status ?? ingestion.completeness;
-  const coverage = ingestion.coverage_status ?? ingestion.coverage;
+  const completion = ingestion.completeness;
+  const coverage = ingestion.coverage;
   const aggregateSealedPartial = (
-    ingestion.allow_partial === true
-    || ingestion.finalization?.allow_partial === true
+    ingestion.finalization?.allow_partial === true
     || partialScans > 0
     || unknownScans > 0
     || completion !== 'reported_complete'

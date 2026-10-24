@@ -24,14 +24,8 @@ describe('scanIsConnected', () => {
 describe('scanIsComplete', () => {
   it.each<[IngestScanSummary, boolean]>([
     [{}, false],
-    [{ state: 'complete' }, true],
-    [{ scan_state: 'complete' }, true],
-    // `state` wins over `scan_state`.
-    [{ state: 'partial', scan_state: 'complete' }, false],
-    [{ state: 'partial', finish_observed: true }, true],
-    [{ completion_evidence: 'reported_complete' }, true],
-    [{ source_status: 'reported_complete' }, true],
-    [{ completion_evidence: 'partial_unknown', source_status: 'completion_not_observed' }, false],
+    [{ finish_observed: false }, false],
+    [{ finish_observed: true }, true],
   ])('%j -> %s', (scan, expected) => {
     expect(scanIsComplete(scan)).toBe(expected);
   });
@@ -39,11 +33,7 @@ describe('scanIsComplete', () => {
 
 describe('scanState', () => {
   it.each<[IngestScanSummary, string | undefined, string]>([
-    // A reported state wins over the lifecycle and the completion marker.
-    [{ state: 'partial', finish_observed: true }, 'open', 'partial'],
-    [{ scan_state: 'receiving' }, 'published', 'receiving'],
-    [{ state: 'complete', scan_state: 'partial' }, undefined, 'complete'],
-    // Without one, the completion marker and then the lifecycle decide.
+    // The completion marker and then the lifecycle decide.
     [{ finish_observed: true }, 'open', 'complete'],
     [{}, 'open', 'receiving'],
     [{}, 'finalizing', 'partial'],
@@ -59,8 +49,6 @@ describe('scanCompletion and scanStatus', () => {
   it.each<[IngestScanSummary, string, string]>([
     [{ connected: true, finish_observed: true }, 'blue', 'Receiving'],
     [{ finish_observed: true }, 'green', 'Complete'],
-    [{ state: 'partial' }, 'orange', 'Incomplete'],
-    [{ state: 'receiving' }, 'orange', 'Completion not observed'],
     [{}, 'gray', 'Completion not observed'],
   ])('%j -> %s %j', (scan, color, label) => {
     expect(scanCompletion(scan)).toEqual({ color, label });
@@ -68,10 +56,10 @@ describe('scanCompletion and scanStatus', () => {
   });
 
   it('reads an unfinished, disconnected scan with an error as Error', () => {
-    expect(scanStatus({ state: 'partial', last_error_message: 'connection reset' }))
+    expect(scanStatus({ last_error_message: 'connection reset' }))
       .toEqual({ color: 'red', label: 'Error' });
-    expect(scanCompletion({ state: 'partial', last_error_message: 'connection reset' }))
-      .toEqual({ color: 'orange', label: 'Incomplete' });
+    expect(scanCompletion({ last_error_message: 'connection reset' }))
+      .toEqual({ color: 'gray', label: 'Completion not observed' });
   });
 
   it('keeps the completion badge for a connected or complete scan with an error', () => {
