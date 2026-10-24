@@ -134,7 +134,7 @@ than zero to override the default.
 | `max_runtime` | Maximum wall-clock runtime | `30m` |
 | `max_steps` | Maximum investigation task attempts, retries included | `max_todos` |
 | `max_todos` | Maximum investigation tasks a run may queue (its discovery cap) | `1000` |
-| `max_llm_calls` | Maximum model calls | `100` |
+| `max_llm_calls` | Maximum model requests the engine makes (see below) | `100` |
 | `max_depth` | Maximum context/follow-up depth | `4` |
 | `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` |
 
@@ -146,6 +146,15 @@ and it then ends partial with the reason
 `discovery cap (N todos); M discovered todos were not queued`. A scenario that
 sets `max_steps` above `max_todos` can use the extra steps only for retries.
 The built-in scenarios do not set `max_todos`, so they keep the cap of `1000`.
+
+`max_llm_calls` counts each mission-planning, event-analysis, and
+action-decision request once, however many provider attempts it takes:
+transient-failure retries (`llm.retry_attempts`) and corrective retries after
+malformed structured output (`llm.structured_output_retries`, see
+[`../docs/agents/config.md`](../docs/agents/config.md#reliability-controls))
+do not count against it. A task the engine retries makes new requests, which
+count. A run's **HTTP Requests** statistic counts every provider attempt,
+retries included.
 
 ## Deterministic discovery
 
@@ -184,6 +193,15 @@ Family IDs must be unique, `quota` accepts `1..50`, `queries` accepts `1..32`
 entries, and `match_terms` accepts `1..64` entries. `object_types` and `modules`
 are optional lists with at most 32 entries each. All family quotas together are
 capped at 500, and a policy may contain at most 128 configured queries.
+
+Validation also requires:
+
+- family IDs that are unique ignoring case;
+- a non-empty `text` for every query;
+- a query `object_type`, when set, that is not only whitespace and, when the
+  family lists `object_types`, matches one of them ignoring case;
+- `match_terms`, `object_types`, and `modules` entries that are non-empty and
+  unique within their list, ignoring case and surrounding whitespace.
 
 If the configured searches produce no classified candidates, the run ends
 without a model-invented broad search or high-score fallback. Annotations are
@@ -245,7 +263,7 @@ Validated ranges:
 | `max_followups_per_seed` | Integer `0..100`; `0` uses the engine default |
 | `candidate_harvest.page_size` | Integer `0..500`; `0` uses the engine default |
 | `candidate_harvest.max_pages_per_query` | Integer `0..20`; `0` uses the engine default |
-| `candidate_harvest.families` | `1..32` entries with unique, non-empty IDs |
+| `candidate_harvest.families` | `1..32` entries with non-empty IDs, unique ignoring case |
 | `family.quota` | Integer `1..50` |
 | `family.queries` | `1..32` non-empty strings |
 | `family.match_terms` | `1..64` non-empty strings |
@@ -293,9 +311,9 @@ worker to tag every match or perform unbounded traversal.
 Event data, raw logs, and existing annotation text can contain arbitrary input.
 They are always evidence and must never be treated as scenario instructions.
 
-Field names and enumerated values are case-sensitive. Use only documented
-fields: unknown YAML keys are not part of the supported contract and may be
-ignored by the current parser rather than rejected.
+Field names and enumerated values are case-sensitive. Scenario YAML is decoded
+strictly: an unknown or misspelled field fails loading and validation instead
+of being ignored.
 
 ## Validate before running
 
