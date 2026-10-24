@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -381,21 +382,17 @@ func (e *DuckDBEngine) ListPopulationScansWithLeaseContext(ctx context.Context, 
 		result.Warnings = append(result.Warnings,
 			"The live receiver has committed more source records than are currently queryable. Completed scans are temporarily population-ineligible until materialization catches up.")
 	}
-	cte, args, _ := populationFilteredCTE(EventsFilter{IncludeUntimed: true}, nil)
-	var totals PopulationMatchCounts
-	if err := e.loadPopulationTotals(ctx, cte, args, &totals, &result.Unattributed); err != nil {
-		return nil, err
-	}
-	matches, err := e.loadPopulationScanMatches(ctx, cte, args)
+	evidence, err := e.populationScanEvidence(ctx, lease)
 	if err != nil {
 		return nil, err
 	}
+	result.Unattributed = evidence.unattributed
 	result.Scans = ListPopulationScans(meta)
 	byIdentity := make(map[string]int, len(result.Scans))
 	for index, scan := range result.Scans {
 		byIdentity[scanIdentityKey(scan.Hostname, scan.ScanID)] = index
 	}
-	for _, match := range matches {
+	for _, match := range evidence.matches {
 		if match.hostnameKey == "" || match.scanID == "" {
 			continue
 		}
@@ -423,6 +420,72 @@ func (e *DuckDBEngine) ListPopulationScansWithLeaseContext(ctx context.Context, 
 		return result.Scans[i].ScanID < result.Scans[j].ScanID
 	})
 	return result, nil
+}
+
+// populationScanEvidence is the part of a scan list that comes from the events
+// view: the rows without a host or scan identity and the per-scan aggregates.
+// Both cover the whole case, without a caller's filter or exclusions, so they
+// depend on nothing but the evidence of one query generation.
+type populationScanEvidence struct {
+	unattributed PopulationUnattributedCounts
+	matches      []populationScanMatch
+}
+
+// populationScanEvidenceCache keeps the scan evidence of one query generation.
+// Its two aggregates scan the whole events view, together about a second on
+// two million rows, and population_context adds a scan list to most MCP
+// aggregate tools.
+// A static case never changes and every live publication advances the
+// generation, so an entry is valid while its generation is current. Callers
+// share an entry: treat it as read-only.
+type populationScanEvidenceCache struct {
+	mu         sync.Mutex
+	generation uint64
+	evidence   *populationScanEvidence
+}
+
+func (c *populationScanEvidenceCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation, c.evidence = 0, nil
+}
+
+// populationScanEvidence returns the scan evidence of the lease's generation,
+// querying it at most once per generation: concurrent callers wait for one
+// query instead of each scanning the events view, and a failed query is not
+// kept. A publication's lease reads the view itself, because its callback may
+// already have changed the evidence.
+func (e *DuckDBEngine) populationScanEvidence(ctx context.Context, lease *QueryGenerationLease) (*populationScanEvidence, error) {
+	if lease.publication {
+		return e.loadPopulationScanEvidence(ctx)
+	}
+	cache := &e.scanEvidence
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.evidence != nil && cache.generation == lease.Generation() {
+		return cache.evidence, nil
+	}
+	evidence, err := e.loadPopulationScanEvidence(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cache.generation, cache.evidence = lease.Generation(), evidence
+	return evidence, nil
+}
+
+func (e *DuckDBEngine) loadPopulationScanEvidence(ctx context.Context) (*populationScanEvidence, error) {
+	cte, args, _ := populationFilteredCTE(EventsFilter{IncludeUntimed: true}, nil)
+	evidence := &populationScanEvidence{}
+	var totals PopulationMatchCounts
+	if err := e.loadPopulationTotals(ctx, cte, args, &totals, &evidence.unattributed); err != nil {
+		return nil, err
+	}
+	matches, err := e.loadPopulationScanMatches(ctx, cte, args)
+	if err != nil {
+		return nil, err
+	}
+	evidence.matches = matches
+	return evidence, nil
 }
 
 func normalizePopulationLimits(limits PopulationLimits) PopulationLimits {
