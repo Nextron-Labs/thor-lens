@@ -14,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	sqlite3 "github.com/mattn/go-sqlite3"
+	"github.com/rs/zerolog/log"
 )
 
 // AnnotationProvenance identifies the agent investigation that produced an
@@ -218,7 +219,19 @@ func (s *AnnotationsStore) migrate() error {
 			}
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
-			return fmt.Errorf("record annotations schema version %d: %w", version, err)
+			if !isReadOnlyDatabase(err) {
+				return fmt.Errorf("record annotations schema version %d: %w", version, err)
+			}
+			// SQLite refuses every write to a read-only file or folder, so the
+			// migrations that just ran changed nothing: the database already has
+			// this schema and only cannot record its version. Keep a case on
+			// read-only storage viewable; the next writable opening records it.
+			// A lock timeout does not count: it fails the Begin, before the
+			// migrations could show that nothing needs changing.
+			_ = tx.Rollback()
+			log.Warn().Int("schema_version", version).
+				Msg("Opened a read-only annotations.sqlite without recording its schema version; the next writable opening records it")
+			return closeStaleAgentProvenance(s.db)
 		}
 	}
 	if err := closeStaleAgentProvenance(tx); err != nil {
@@ -246,6 +259,13 @@ func readAnnotationSchemaVersion(db sqlExecutor) (int, error) {
 		)
 	}
 	return version, nil
+}
+
+// isReadOnlyDatabase reports whether err is SQLite refusing to write a
+// database it can only read.
+func isReadOnlyDatabase(err error) bool {
+	var sqliteErr sqlite3.Error
+	return errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrReadonly
 }
 
 // sqlExecutor is the part of *sql.DB and *sql.Tx the schema checks use.

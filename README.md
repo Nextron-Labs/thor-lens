@@ -1096,7 +1096,11 @@ the cause, for example `upgrade annotations schema: database is locked` while
 another program writes to the file, or `attempt to write a readonly database`.
 The file is left as it was. Fix the cause and open the case again. A read-only
 `annotations.sqlite` makes SQLite create its `-wal` and `-shm` files read-only
-too, so make all three writable.
+too, so make all three writable. A case on read-only storage whose annotations
+already have the current schema still opens for viewing, with
+`Opened a read-only annotations.sqlite without recording its schema version` in
+the log; changes to its annotations fail, and the next opening with write
+access records the version.
 
 A THOR Lens build refuses a case whose annotations a newer build wrote, with
 `annotations.sqlite has schema version N, but this THOR Lens build supports
