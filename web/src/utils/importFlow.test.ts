@@ -5,6 +5,7 @@ import {
   importFlowReducer,
   importFormErrors,
   initialImportFlow,
+  uploadCancellable,
   type DiagnosticsPreview,
   type ImportFlowAction,
   type ImportFlowPhase,
@@ -38,6 +39,7 @@ const states: Record<ImportFlowPhase, ImportFlowState> = {
   processing: { phase: 'processing', job: job('importing'), pollError: 'poll failed' },
   completed: { phase: 'completed', job: job('completed', { diagnostics: 3 }), diagnostics: { status: 'loading' } },
   failed: { phase: 'failed', job: job('failed', { error: 'bad input' }) },
+  lost: { phase: 'lost', job: job('importing', { processed_bytes: 400 }) },
 };
 
 // One action of every type.
@@ -51,8 +53,10 @@ const actions: ImportFlowAction[] = [
   { type: 'uploadProgressed', loaded: 250, total: 500 },
   { type: 'uploadSucceeded', job: job('queued') },
   { type: 'uploadFailed', errors: { submitError: 'disk full' } },
+  { type: 'uploadCancelled' },
   { type: 'jobUpdated', job: job('activating') },
   { type: 'pollFailed', message: 'poll failed again' },
+  { type: 'jobLost' },
   { type: 'diagnosticsRequested' },
   { type: 'diagnosticsLoaded', diagnostics },
   { type: 'diagnosticsFailed', message: 'preview failed' },
@@ -63,10 +67,11 @@ const actions: ImportFlowAction[] = [
 const accepted: Record<ImportFlowPhase, ImportFlowAction['type'][]> = {
   idle: ['submitRejected', 'formErrorCleared', 'checkStarted'],
   checking: ['formErrorCleared', 'checkBlocked', 'checkFailed', 'uploadStarted'],
-  uploading: ['uploadProgressed', 'uploadSucceeded', 'uploadFailed'],
-  processing: ['jobUpdated', 'pollFailed'],
+  uploading: ['uploadProgressed', 'uploadSucceeded', 'uploadFailed', 'uploadCancelled'],
+  processing: ['jobUpdated', 'pollFailed', 'jobLost'],
   completed: ['diagnosticsRequested', 'diagnosticsLoaded', 'diagnosticsFailed'],
   failed: ['reset'],
+  lost: ['reset'],
 };
 
 // The fields each phase may hold, at run time.
@@ -77,6 +82,7 @@ const fieldsOf: Record<ImportFlowPhase, string[]> = {
   processing: ['job', 'phase', 'pollError'],
   completed: ['diagnostics', 'job', 'phase'],
   failed: ['job', 'phase'],
+  lost: ['job', 'phase'],
 };
 
 const phases = Object.keys(states) as ImportFlowPhase[];
@@ -172,6 +178,10 @@ describe('importFlowReducer', () => {
       expect(importFlowReducer(states.uploading, { type: 'uploadFailed', errors }))
         .toEqual({ phase: 'idle', submitError: null, caseNameError: null, logTimezoneError: null, ...errors });
     });
+
+    it('returns to the form without an error when cancelled', () => {
+      expect(importFlowReducer(states.uploading, { type: 'uploadCancelled' })).toEqual(initialImportFlow());
+    });
   });
 
   describe('processing', () => {
@@ -196,6 +206,12 @@ describe('importFlowReducer', () => {
       expect(importFlowReducer(states.processing, { type: 'jobUpdated', job: failed }))
         .toEqual({ phase: 'failed', job: failed });
     });
+
+    it('ends with the job last seen when the service no longer knows it', () => {
+      const lastSeen = job('importing', { processed_bytes: 400 });
+      expect(importFlowReducer({ phase: 'processing', job: lastSeen, pollError: 'offline' }, { type: 'jobLost' }))
+        .toEqual({ phase: 'lost', job: lastSeen });
+    });
   });
 
   describe('completed', () => {
@@ -209,9 +225,9 @@ describe('importFlowReducer', () => {
     });
   });
 
-  describe('failed', () => {
+  describe.each(['failed', 'lost'] as const)('%s', (phase) => {
     it('goes back to an empty form', () => {
-      expect(importFlowReducer(states.failed, { type: 'reset' })).toEqual(initialImportFlow());
+      expect(importFlowReducer(states[phase], { type: 'reset' })).toEqual(initialImportFlow());
     });
   });
 });
@@ -238,13 +254,20 @@ describe('initialImportFlow', () => {
 describe('selectors', () => {
   it('give the job only in the phases that have one', () => {
     expect(phases.filter((phase) => importFlowJob(states[phase]) !== null))
-      .toEqual(['processing', 'completed', 'failed']);
+      .toEqual(['processing', 'completed', 'failed', 'lost']);
+  });
+
+  it('let an upload be cancelled until its last byte is sent', () => {
+    expect(phases.filter((phase) => uploadCancellable(states[phase]))).toEqual(['uploading']);
+    expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 0, total: 100 } })).toBe(true);
+    expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 99, total: 100 } })).toBe(true);
+    expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 100, total: 100 } })).toBe(false);
   });
 
   it('give the form errors only in the form phases', () => {
     expect(importFormErrors(states.idle)).toEqual(formErrors);
     expect(importFormErrors(states.checking)).toEqual(formErrors);
-    (['uploading', 'processing', 'completed', 'failed'] as const).forEach((phase) => {
+    (['uploading', 'processing', 'completed', 'failed', 'lost'] as const).forEach((phase) => {
       expect(importFormErrors(states[phase])).toEqual({ submitError: null, caseNameError: null, logTimezoneError: null });
     });
   });

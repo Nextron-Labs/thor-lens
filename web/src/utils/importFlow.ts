@@ -7,8 +7,10 @@ import { ACTIVE_IMPORT_STATUSES } from './setupImport';
 //   checking --checkBlocked | checkFailed--> idle
 //   uploading --uploadSucceeded--> processing | completed | failed
 //   uploading --uploadFailed--> idle (with the refusal)
+//   uploading --uploadCancelled--> idle
 //   processing --jobUpdated--> processing | completed | failed
-//   failed --reset--> idle
+//   processing --jobLost--> lost
+//   failed | lost --reset--> idle
 //
 // Each phase carries only the data it can show, so an upload with a job, a
 // poll error outside processing or a form error during an import cannot be
@@ -39,7 +41,9 @@ export type ImportFlowState =
   | { phase: 'uploading'; progress: UploadProgress }
   | { phase: 'processing'; job: ImportJob; pollError: string | null }
   | { phase: 'completed'; job: ImportJob; diagnostics: DiagnosticsPreview }
-  | { phase: 'failed'; job: ImportJob };
+  | { phase: 'failed'; job: ImportJob }
+  // The service no longer knows the job; it keeps the last state polled.
+  | { phase: 'lost'; job: ImportJob };
 
 export type ImportFlowPhase = ImportFlowState['phase'];
 
@@ -56,8 +60,12 @@ export type ImportFlowAction =
   | { type: 'uploadProgressed'; loaded: number; total: number }
   | { type: 'uploadSucceeded'; job: ImportJob }
   | { type: 'uploadFailed'; errors: Partial<ImportFormErrors> }
+  // uploading: the analyst cancelled the upload; the selection stays.
+  | { type: 'uploadCancelled' }
   | { type: 'jobUpdated'; job: ImportJob }
   | { type: 'pollFailed'; message: string }
+  // processing: the service no longer knows the job, as after a restart.
+  | { type: 'jobLost' }
   | { type: 'diagnosticsRequested' }
   | { type: 'diagnosticsLoaded'; diagnostics: ImportDiagnosticsResponse }
   | { type: 'diagnosticsFailed'; message: string }
@@ -118,6 +126,8 @@ export function importFlowReducer(state: ImportFlowState, action: ImportFlowActi
           return stateForJob(action.job);
         case 'uploadFailed':
           return { phase: 'idle', ...NO_FORM_ERRORS, ...action.errors };
+        case 'uploadCancelled':
+          return IDLE;
         default:
           return state;
       }
@@ -127,6 +137,8 @@ export function importFlowReducer(state: ImportFlowState, action: ImportFlowActi
           return stateForJob(action.job);
         case 'pollFailed':
           return { ...state, pollError: action.message };
+        case 'jobLost':
+          return { phase: 'lost', job: state.job };
         default:
           return state;
       }
@@ -142,15 +154,29 @@ export function importFlowReducer(state: ImportFlowState, action: ImportFlowActi
           return state;
       }
     case 'failed':
+    case 'lost':
       return action.type === 'reset' ? IDLE : state;
   }
 }
 
 /** The job of an import the server accepted, if the page shows one. */
 export function importFlowJob(state: ImportFlowState): ImportJob | null {
-  return state.phase === 'processing' || state.phase === 'completed' || state.phase === 'failed'
+  return state.phase === 'processing'
+    || state.phase === 'completed'
+    || state.phase === 'failed'
+    || state.phase === 'lost'
     ? state.job
     : null;
+}
+
+/**
+ * Whether the running upload can still be cancelled: until its last byte is
+ * sent. The service may start the import as soon as it has every byte, even
+ * if the browser goes away, so a later cancel could leave that import running
+ * unseen.
+ */
+export function uploadCancellable(state: ImportFlowState): boolean {
+  return state.phase === 'uploading' && state.progress.loaded < state.progress.total;
 }
 
 /** The errors the import form shows; none while an import runs. */

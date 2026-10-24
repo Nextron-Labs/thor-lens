@@ -416,7 +416,13 @@ another import are refused instead of waiting for it. When the disk of
 directory to store the upload`.
 
 During the import, the page shows aggregate upload and processing progress as
-well as the current file position. The completion report separates records
+well as the current file position. **Cancel upload** ends a transfer that is
+still running: the service deletes what it received, and the selected files
+and settings stay for another attempt. Once the last byte is sent, the service
+may already be importing, so the button is disabled; a running import cannot be
+cancelled. When the service no longer knows the import, for example after a
+restart, the page says so and offers **Back to import**; the case exists only if
+the import finished before the restart. The completion report separates records
 imported normally, records imported with warnings, unparsed records, records
 lost, and the total requiring review, with an additional per-file breakdown.
 When diagnostics exist, their source file, line, error, and preserved raw preview

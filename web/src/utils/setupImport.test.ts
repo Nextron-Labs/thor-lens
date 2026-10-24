@@ -14,6 +14,7 @@ import {
   importProgress,
   importRejectionMessage,
   isActiveCaseConflict,
+  isUnknownImportJob,
   readableError,
 } from './setupImport';
 
@@ -193,6 +194,17 @@ describe('server refusals', () => {
 
   it('does not take a non-error for an active-case conflict', () => {
     expect(isActiveCaseConflict('a case is already active')).toBe(false);
+  });
+
+  it.each([
+    ['API error: 404 Not Found: import job not found', true],
+    ['API error: 404 Not Found', true],
+    ['import job not found', true],
+    ['API error: 500 Internal Server Error: job store unavailable', false],
+    ['API error: 409 Conflict: import diagnostics are available after the import finishes', false],
+    ['Failed to fetch', false],
+  ])('%j is an unknown import job: %s', (message, expected) => {
+    expect(isUnknownImportJob(new Error(message))).toBe(expected);
   });
 
   it.each([

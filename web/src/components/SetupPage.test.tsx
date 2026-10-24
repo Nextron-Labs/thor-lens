@@ -154,6 +154,14 @@ class FakeXMLHttpRequest extends EventTarget {
   failToConnect() {
     this.dispatchEvent(new Event('error'));
   }
+
+  aborted = false;
+
+  // Like the browser's, an abort ends the request at once.
+  abort() {
+    this.aborted = true;
+    this.dispatchEvent(new Event('abort'));
+  }
 }
 
 function lastUpload(): FakeXMLHttpRequest {
@@ -460,6 +468,46 @@ describe('SetupPage import flow', () => {
     expect(requestsTo('GET /api/cases')).toHaveLength(caseListReads + 1);
   });
 
+  it('ends with "Back to import" when the service no longer knows the job', async () => {
+    route('GET /api/imports/job-1', () => apiFailure(404, 'Not Found', 'import job not found'));
+    const { onReady } = renderSetupPage({ initialImport: importJob({ status: 'importing', processed_bytes: 400 }) });
+
+    await screen.findByRole('heading', { name: 'Import status unknown' });
+    expect(screen.getByText('The service no longer knows the import of case “host-a”, most likely because it restarted.')).toBeTruthy();
+    expect(alertTexts()).toEqual([
+      'A restart stops an import that is still running, without creating its case. If “host-a” is listed under Open case, the import finished before the restart; otherwise, import the files again.',
+    ]);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    // The job does not come back: no further polls.
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    await settle();
+    expect(requestsTo('GET /api/imports/job-1')).toHaveLength(1);
+
+    // A case the restarted service opened does not replace the explanation.
+    route('GET /api/app-state', () => json(readyState('other')));
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await settle();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Import status unknown' })).toBeTruthy();
+
+    route('GET /api/app-state', () => json(setupState));
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await settle();
+    const caseListReads = requestsTo('GET /api/cases').length;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to import' }));
+    expect(screen.getByRole('heading', { name: 'Import THOR evidence' })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('tab', { name: /Open case/ }).disabled).toBe(false);
+    await settle();
+    expect(requestsTo('GET /api/cases')).toHaveLength(caseListReads + 1);
+  });
+
   it('does not leave a completed import that the page resumed', async () => {
     route('GET /api/app-state', () => json(readyState('host-a')));
     const { onReady } = renderSetupPage({ initialImport: importJob({ status: 'completed' }) });
@@ -545,6 +593,45 @@ describe('SetupPage import flow', () => {
     expect(caseNameInput().getAttribute('aria-invalid')).toBe('false');
     expect(screen.getByText('1 file selected')).toBeTruthy();
     expect(importButton().disabled).toBe(false);
+  });
+
+  it('cancels a running upload and keeps the selection for the next attempt', async () => {
+    renderSetupPage();
+    const upload = await startUpload();
+    act(() => upload.progress(250, 1000));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+    await screen.findByRole('heading', { name: 'Import THOR evidence' });
+    expect(upload.aborted).toBe(true);
+    expect(alertTexts()).toEqual([]);
+    expect(screen.getByText('1 file selected')).toBeTruthy();
+    expect(caseNameInput().value).toBe('host-a');
+    expect(importButton().disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('tab', { name: /Open case/ }).disabled).toBe(false);
+
+    // The same selection is sent again.
+    fireEvent.click(importButton());
+    await screen.findByRole('heading', { name: 'Uploading host-a.jsonl.gz' });
+    expect(FakeXMLHttpRequest.sent).toHaveLength(2);
+    expect(lastUpload().body?.get('case_name')).toBe('host-a');
+    expect(lastUpload().body?.getAll('file').map((file) => (file as File).name)).toEqual(['host-a.jsonl.gz']);
+  });
+
+  it('offers no cancel once every byte is sent, when the service may have started the import', async () => {
+    route('GET /api/imports/job-1', () => json(importJob({ status: 'importing' })));
+    renderSetupPage();
+    const upload = await startUpload();
+    const cancel = screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel upload' });
+    expect(cancel.disabled).toBe(false);
+
+    act(() => upload.progress(1000, 1000));
+    expect(cancel.disabled).toBe(true);
+    fireEvent.click(cancel);
+    expect(upload.aborted).toBe(false);
+
+    await act(async () => upload.respond(202, 'Accepted', importJob()));
+    await screen.findByRole('heading', { name: 'Importing host-a.jsonl.gz' });
+    expect(screen.queryByRole('button', { name: 'Cancel upload' })).toBeNull();
   });
 
   it.each([
