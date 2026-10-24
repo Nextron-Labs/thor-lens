@@ -440,7 +440,7 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 | Tool | Parameters | Result |
 |---|---|---|
 | `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
-| `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmarks, and current human case disposition. |
+| `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmark state (`bookmarked` and `bookmark_categories`), and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]`, `{max_raw_bytes}` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. Raw fields are cut as for `get_event`. |
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_high_score_events` | `{min_score, limit, offset, respect_exclusions}` | Paginated events at or above the threshold. Default threshold: 50. |
@@ -736,7 +736,7 @@ stayed.
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_bookmarks` | none | Bookmarked event IDs. |
-| `set_bookmark` | `event_id`, `{label}` | Adds or updates an agent bookmark. |
+| `set_bookmark` | `event_id`, `{label}` | Adds the agent bookmark, or replaces its label. The label is stored, but no MCP tool returns it. |
 | `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 
 ### Selections
