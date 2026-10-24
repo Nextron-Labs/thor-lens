@@ -205,11 +205,13 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
   const currentStep = run.steps?.find((s) => s.status === 'running');
   const stepProgress = totalSteps > 0 ? (completedSteps / totalSteps) * 100 : 0;
 
-  // Poll for thinking log and progress when running
+  // Poll for thinking log and progress when running. A hidden page skips the
+  // poll and fetches once when it is shown again.
   useEffect(() => {
     if (!isRunning) return;
 
     const fetchData = async () => {
+      if (document.hidden) return;
       try {
         const [thinkingData, progressData] = await Promise.all([
           getAgentThinking(run.run_id, 20),
@@ -227,10 +229,16 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void fetchData();
+    };
+
     fetchData();
     const interval = setInterval(fetchData, 2000);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       // Force one durable-trace refresh if this active run becomes terminal.
       setThinkingLoaded(false);
     };
