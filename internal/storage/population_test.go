@@ -397,6 +397,35 @@ func TestAnalyzePopulationHostnameScopeIsCaseInsensitiveAndTrimmed(t *testing.T)
 	}
 }
 
+// TestAnalyzePopulationRunsThreeStatements pins the statement count of one
+// analysis. Every statement scans the whole events view, about a quarter of a
+// second on two million rows even when the condition matches a few rows, and
+// the analysis used to run fourteen.
+func TestAnalyzePopulationRunsThreeStatements(t *testing.T) {
+	engine, _ := newPopulationCacheEngine(t)
+	statement := &statementCountingContext{Context: context.Background()}
+	rows, err := engine.db.QueryContext(statement, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	perStatement := statement.calls.Load()
+
+	analysis := &statementCountingContext{Context: context.Background()}
+	if _, err := engine.AnalyzePopulationContext(analysis, PopulationQuery{
+		Filter: EventsFilter{IncludeUntimed: true}, Meta: receivingPopulationCacheMeta(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := analysis.calls.Load(); perStatement == 0 || got != 3*perStatement {
+		t.Fatalf("analysis made %d context checks, want %d: three statements of %d checks each", got, 3*perStatement, perStatement)
+	}
+}
+
 func TestAnalyzePopulationRequiresMatchingGenerationLease(t *testing.T) {
 	left := &DuckDBEngine{}
 	left.gate.generation = 1

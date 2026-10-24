@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -302,7 +303,9 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	}
 	result.Condition.ExactPredicates = normalizedPredicates
 
-	// The per-scan groups also yield the totals and the host summaries.
+	// Three statements, each scanning the events view once, answer the whole
+	// analysis: the per-scan groups, which also yield the totals and the host
+	// summaries, the distributions, and the samples.
 	cte, args, argNum := populationFilteredCTE(query.Filter, normalizedPredicates)
 	matchedScans, err := e.loadPopulationScanMatches(ctx, cte, args)
 	if err != nil {
@@ -1013,74 +1016,6 @@ func populationHostsFromScanMatches(matches []populationScanMatch, limit, offset
 	return result, hasMore
 }
 
-func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistribution, error) {
-	result := make([]PopulationDistribution, 0, 9)
-	for _, dimension := range []struct{ name, expression string }{
-		{"object_type", "COALESCE(NULLIF(TRIM(object_type), ''), '(unknown)')"},
-		{"module", "COALESCE(NULLIF(TRIM(module), ''), '(unknown)')"},
-		{"entity", "NULLIF(TRIM(entity), '')"},
-		{"title", "NULLIF(TRIM(title), '')"},
-	} {
-		values, err := e.loadSimplePopulationDistribution(ctx, cte, args, argNum, limit, dimension.expression, false)
-		if err != nil {
-			return nil, err
-		}
-		rare, err := e.loadSimplePopulationDistribution(ctx, cte, args, argNum, limit*2, dimension.expression, true)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, PopulationDistribution{
-			Dimension: dimension.name, CountBasis: "source_records", Values: values,
-			RareValues: nonOverlappingPopulationValues(values, rare, limit),
-		})
-	}
-
-	scoreValues, err := e.loadScoreBandPopulationDistribution(ctx, cte, args, argNum, limit)
-	if err != nil {
-		return nil, err
-	}
-	result = append(result, PopulationDistribution{Dimension: "score_band", CountBasis: "source_records", Values: scoreValues})
-
-	artifacts, err := e.loadArtifactPopulationDistributions(ctx, cte, args, argNum, limit)
-	if err != nil {
-		return nil, err
-	}
-	result = append(result, artifacts...)
-	return result, nil
-}
-
-func (e *DuckDBEngine) loadSimplePopulationDistribution(ctx context.Context, cte string, args []interface{}, argNum, limit int, expression string, rare bool) ([]PopulationDistributionValue, error) {
-	order := "COUNT(*) DESC, COALESCE(MAX(score), 0) DESC, value"
-	if rare {
-		order = "COUNT(*) ASC, COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END) ASC, COALESCE(MAX(score), 0) DESC, value"
-	}
-	query := cte + fmt.Sprintf(`
-		SELECT %s AS value, COUNT(*),
-			COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END),
-			COUNT(*) FILTER (WHERE population_detection_bearing), COALESCE(MAX(score), 0)
-		FROM source_records
-		WHERE %s IS NOT NULL
-		GROUP BY value
-		ORDER BY %s
-		LIMIT $%d`, expression, expression, order, argNum)
-	queryArgs := append(append([]interface{}{}, args...), limit)
-	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var values []PopulationDistributionValue
-	for rows.Next() {
-		var value PopulationDistributionValue
-		if err := rows.Scan(&value.Value, &value.SourceRecords, &value.AffectedHosts,
-			&value.DetectionBearingSourceRecords, &value.MaxScore); err != nil {
-			return nil, err
-		}
-		values = append(values, value)
-	}
-	return values, rows.Err()
-}
-
 func nonOverlappingPopulationValues(dominant, rare []PopulationDistributionValue, limit int) []PopulationDistributionValue {
 	seen := make(map[string]struct{}, len(dominant))
 	for _, value := range dominant {
@@ -1099,109 +1034,152 @@ func nonOverlappingPopulationValues(dominant, rare []PopulationDistributionValue
 	return result
 }
 
-func (e *DuckDBEngine) loadScoreBandPopulationDistribution(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistributionValue, error) {
-	band := `CASE
+// populationDistributionDimension is one distribution, in output order. The
+// value is computed per source record; NULL leaves the record out. Artifact
+// dimensions count a value per object type and read population_artifacts.
+type populationDistributionDimension struct {
+	name       string
+	expression string
+	artifact   bool
+}
+
+// populationArtifactPaths are the raw_object paths behind the artifact
+// dimensions, extracted with one JSON parse per source record. Each dimension
+// prefers the top-level value to the image's.
+const populationArtifactPaths = `['$.path', '$.image.path',
+	'$.hashes.sha256', '$.image.hashes.sha256',
+	'$.hashes.sha1', '$.image.hashes.sha1',
+	'$.hashes.md5', '$.image.hashes.md5']`
+
+var populationDistributionDimensions = []populationDistributionDimension{
+	{name: "object_type", expression: "COALESCE(NULLIF(TRIM(object_type), ''), '(unknown)')"},
+	{name: "module", expression: "COALESCE(NULLIF(TRIM(module), ''), '(unknown)')"},
+	{name: "entity", expression: "NULLIF(TRIM(entity), '')"},
+	{name: "title", expression: "NULLIF(TRIM(title), '')"},
+	{name: "score_band", expression: `CASE
 		WHEN COALESCE(score, 0) <= 0 THEN 'unscored'
 		WHEN score < 20 THEN '01-19'
 		WHEN score < 40 THEN '20-39'
 		WHEN score < 60 THEN '40-59'
 		WHEN score < 80 THEN '60-79'
 		WHEN score <= 100 THEN '80-100'
-		ELSE 'over-100' END`
-	ordinal := `CASE value WHEN 'unscored' THEN 0 WHEN '01-19' THEN 1 WHEN '20-39' THEN 2 WHEN '40-59' THEN 3 WHEN '60-79' THEN 4 WHEN '80-100' THEN 5 ELSE 6 END`
-	query := cte + `
-		SELECT ` + band + ` AS value, COUNT(*),
-			COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END),
-			COUNT(*) FILTER (WHERE population_detection_bearing), COALESCE(MAX(score), 0)
-		FROM source_records GROUP BY value ORDER BY ` + ordinal + fmt.Sprintf(" LIMIT $%d", argNum)
-	queryArgs := append(append([]interface{}{}, args...), limit)
-	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var values []PopulationDistributionValue
-	for rows.Next() {
-		var value PopulationDistributionValue
-		if err := rows.Scan(&value.Value, &value.SourceRecords, &value.AffectedHosts,
-			&value.DetectionBearingSourceRecords, &value.MaxScore); err != nil {
-			return nil, err
-		}
-		values = append(values, value)
-	}
-	return values, rows.Err()
+		ELSE 'over-100' END`},
+	{name: "path", expression: "COALESCE(NULLIF(TRIM(population_artifacts[1]), ''), NULLIF(TRIM(population_artifacts[2]), ''))", artifact: true},
+	{name: "sha256", expression: "LOWER(COALESCE(NULLIF(TRIM(population_artifacts[3]), ''), NULLIF(TRIM(population_artifacts[4]), '')))", artifact: true},
+	{name: "sha1", expression: "LOWER(COALESCE(NULLIF(TRIM(population_artifacts[5]), ''), NULLIF(TRIM(population_artifacts[6]), '')))", artifact: true},
+	{name: "md5", expression: "LOWER(COALESCE(NULLIF(TRIM(population_artifacts[7]), ''), NULLIF(TRIM(population_artifacts[8]), '')))", artifact: true},
 }
 
-func (e *DuckDBEngine) loadArtifactPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistribution, error) {
-	validJSON := "json_valid(raw_object)"
-	pathExpr := `CASE WHEN ` + validJSON + ` THEN COALESCE(
-		NULLIF(TRIM(json_extract_string(raw_object, '$.path')), ''),
-		NULLIF(TRIM(json_extract_string(raw_object, '$.image.path')), '')
-	) END`
-	hashExpression := func(name string) string {
-		return `CASE WHEN ` + validJSON + ` THEN LOWER(COALESCE(
-			NULLIF(TRIM(json_extract_string(raw_object, '$.hashes.` + name + `')), ''),
-			NULLIF(TRIM(json_extract_string(raw_object, '$.image.hashes.` + name + `')), '')
-		)) END`
+// populationScoreBands is the output order of the score_band distribution,
+// which has no rare values.
+var populationScoreBands = []string{"unscored", "01-19", "20-39", "40-59", "60-79", "80-100", "over-100"}
+
+// loadPopulationDistributions computes every distribution in one statement:
+// each source record contributes one value per dimension, and two rankings
+// per dimension select the dominant values (most source records first) and
+// the rare candidates (fewest source records and hosts first).
+func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistribution, error) {
+	columns := make([]string, 0, len(populationDistributionDimensions))
+	branches := make([]string, 0, len(populationDistributionDimensions))
+	for index, dimension := range populationDistributionDimensions {
+		objectType := "''"
+		if dimension.artifact {
+			objectType = "object_type"
+		}
+		columns = append(columns, fmt.Sprintf("%s AS value_%d", dimension.expression, index))
+		branches = append(branches, fmt.Sprintf(`SELECT '%s' AS dimension, value_%d AS value, %s AS object_type,
+				population_hostname_key, population_detection_bearing, score
+			FROM dimension_records`, dimension.name, index, objectType))
 	}
-	parts := []string{
-		`SELECT 'path' AS dimension, ` + pathExpr + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
-		`SELECT 'sha256' AS dimension, ` + hashExpression("sha256") + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
-		`SELECT 'sha1' AS dimension, ` + hashExpression("sha1") + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
-		`SELECT 'md5' AS dimension, ` + hashExpression("md5") + ` AS value, object_type, population_hostname_key, population_detection_bearing, score FROM source_records`,
-	}
+	// DuckDB inlines a CTE at every reference unless it is MATERIALIZED: the
+	// dimensions share one scan of the events view and one JSON parse.
 	query := cte + `,
-		artifact_values AS (` + strings.Join(parts, " UNION ALL ") + `),
-		artifact_counts AS (
-			SELECT dimension, value, object_type, COUNT(*) AS source_records,
+		dimension_records AS MATERIALIZED (
+			SELECT object_type, population_hostname_key, population_detection_bearing, score,
+				` + strings.Join(columns, ",\n\t\t\t\t") + `
+			FROM (
+				SELECT *, CASE WHEN json_valid(raw_object) THEN json_extract_string(raw_object, ` + populationArtifactPaths + `) END AS population_artifacts
+				FROM source_records
+			)
+		), dimension_values AS (
+			` + strings.Join(branches, "\n\t\t\tUNION ALL\n\t\t\t") + `
+		), dimension_counts AS (
+			SELECT dimension, value, object_type,
+				COUNT(*) AS source_records,
 				COUNT(DISTINCT CASE WHEN population_hostname_key <> '' THEN population_hostname_key END) AS affected_hosts,
 				COUNT(*) FILTER (WHERE population_detection_bearing) AS detection_records,
 				COALESCE(MAX(score), 0) AS max_score
-			FROM artifact_values WHERE value IS NOT NULL
+			FROM dimension_values WHERE value IS NOT NULL
 			GROUP BY dimension, value, object_type
 		), ranked AS (
 			SELECT *,
 				ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY source_records DESC, max_score DESC, value, object_type) AS dominant_rank,
 				ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY source_records ASC, affected_hosts ASC, max_score DESC, value, object_type) AS rare_rank
-			FROM artifact_counts
-		), selected AS (
-			SELECT 'dominant' AS selection, * FROM ranked WHERE dominant_rank <= $` + fmt.Sprintf("%d", argNum) + `
-			UNION ALL
-			SELECT 'rare' AS selection, * FROM ranked WHERE rare_rank <= ($` + fmt.Sprintf("%d", argNum) + ` * 2)
+			FROM dimension_counts
 		)
-		SELECT selection, dimension, value, object_type, source_records, affected_hosts, detection_records, max_score,
+		SELECT dimension, value, object_type, source_records, affected_hosts, detection_records, max_score,
 			dominant_rank, rare_rank
-		FROM selected ORDER BY dimension, selection, dominant_rank, rare_rank`
+		FROM ranked
+		WHERE dimension = 'score_band' OR dominant_rank <= $` + fmt.Sprintf("%d", argNum) + ` OR rare_rank <= ($` + fmt.Sprintf("%d", argNum) + ` * 2)
+		ORDER BY dimension, dominant_rank`
 	queryArgs := append(append([]interface{}{}, args...), limit)
 	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	type rareCandidate struct {
+		rank  int64
+		value PopulationDistributionValue
+	}
 	dominantByDimension := make(map[string][]PopulationDistributionValue)
-	rareByDimension := make(map[string][]PopulationDistributionValue)
+	rareByDimension := make(map[string][]rareCandidate)
 	for rows.Next() {
-		var selection, dimension string
+		var dimension string
 		var value PopulationDistributionValue
 		var dominantRank, rareRank int64
-		if err := rows.Scan(&selection, &dimension, &value.Value, &value.ObjectType, &value.SourceRecords,
+		if err := rows.Scan(&dimension, &value.Value, &value.ObjectType, &value.SourceRecords,
 			&value.AffectedHosts, &value.DetectionBearingSourceRecords, &value.MaxScore, &dominantRank, &rareRank); err != nil {
 			return nil, err
 		}
-		if selection == "dominant" {
+		if dimension == "score_band" || dominantRank <= int64(limit) {
 			dominantByDimension[dimension] = append(dominantByDimension[dimension], value)
-		} else {
-			rareByDimension[dimension] = append(rareByDimension[dimension], value)
+		}
+		if rareRank <= int64(limit)*2 {
+			rareByDimension[dimension] = append(rareByDimension[dimension], rareCandidate{rank: rareRank, value: value})
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	result := make([]PopulationDistribution, 0, 4)
-	for _, dimension := range []string{"path", "sha256", "sha1", "md5"} {
+
+	result := make([]PopulationDistribution, 0, len(populationDistributionDimensions))
+	for _, dimension := range populationDistributionDimensions {
+		values := dominantByDimension[dimension.name]
+		if dimension.name == "score_band" {
+			sort.SliceStable(values, func(i, j int) bool {
+				return slices.Index(populationScoreBands, values[i].Value) < slices.Index(populationScoreBands, values[j].Value)
+			})
+			if len(values) > limit {
+				values = values[:limit]
+			}
+			result = append(result, PopulationDistribution{Dimension: dimension.name, CountBasis: "source_records", Values: values})
+			continue
+		}
+		candidates := rareByDimension[dimension.name]
+		if !dimension.artifact {
+			// Simple dimensions list rare values by their rare rank. Artifact
+			// dimensions have always listed their rare candidates in dominant
+			// order, the order the rows arrive in.
+			sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].rank < candidates[j].rank })
+		}
+		rare := make([]PopulationDistributionValue, 0, len(candidates))
+		for _, candidate := range candidates {
+			rare = append(rare, candidate.value)
+		}
 		result = append(result, PopulationDistribution{
-			Dimension: dimension, CountBasis: "source_records", Values: dominantByDimension[dimension],
-			RareValues: nonOverlappingPopulationValues(dominantByDimension[dimension], rareByDimension[dimension], limit),
+			Dimension: dimension.name, CountBasis: "source_records", Values: values,
+			RareValues: nonOverlappingPopulationValues(values, rare, limit),
 		})
 	}
 	return result, nil
