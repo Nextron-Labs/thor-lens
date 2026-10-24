@@ -57,7 +57,7 @@ function limitTile(label: string): string | null {
 
 describe('ScenarioOverview', () => {
   it('shows the discovery cap the scenario declares', () => {
-    renderOverview({ max_total_actions: 10, max_todos: 2500 } as ScenarioLimits);
+    renderOverview({ max_total_actions: 10, max_todos: 2500 });
 
     expect(limitTile('Max todos')).toBe('Max todos2500');
   });
