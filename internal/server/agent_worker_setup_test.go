@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
+	agentruntime "github.com/NextronSystems/thor-lens/internal/agents/runtime"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
 )
@@ -331,5 +332,24 @@ func TestEffectiveRunLimitsMatrix(t *testing.T) {
 				t.Fatalf("effectiveRunLimits() = %#v, want %#v", got, tt.want)
 			}
 		})
+	}
+}
+
+// The run record has no discovery cap, so the worker takes the scenario's
+// limits.max_todos for its engine, as it does the skip-pattern threshold. The
+// recorded step budget follows the cap when the scenario sets no max_steps.
+func TestAgentWorkerRunsWithTheScenarioDiscoveryCap(t *testing.T) {
+	sc, err := scenario.ParseScenario([]byte("id: cap\nname: Cap\nmission: m\nlimits:\n  max_total_actions: 10\n  max_todos: 2500\n"))
+	if err != nil {
+		t.Fatalf("ParseScenario() error = %v", err)
+	}
+	worker := NewAgentWorker("run-discovery-cap", sc, "scenario.yaml", &config.Config{}, nil, true, 0)
+
+	if worker.limits.MaxSteps != 2500 {
+		t.Fatalf("recorded max_steps = %d, want 2500", worker.limits.MaxSteps)
+	}
+	got := agentruntime.BuildEngineConfig(worker.config, agentruntime.Provider{}, worker.engineLimits(), agentruntime.EngineOptions{})
+	if got.MaxTodos != 2500 || got.MaxSteps != 2500 {
+		t.Fatalf("engine MaxTodos = %d, MaxSteps = %d; want 2500, 2500", got.MaxTodos, got.MaxSteps)
 	}
 }

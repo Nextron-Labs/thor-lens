@@ -263,6 +263,42 @@ func TestResolveLimitsUsesTheEngineDefaults(t *testing.T) {
 	}
 }
 
+// A scenario's limits.max_todos is the engine's discovery cap, and a scenario
+// without max_steps gets as many steps as it may queue todos, as NewEngine
+// does for a configuration without a step budget.
+func TestScenarioMaxTodosReachesTheEngine(t *testing.T) {
+	tests := []struct {
+		name      string
+		limits    string
+		wantTodos int
+		wantSteps int
+	}{
+		{name: "no limits", wantTodos: 1000, wantSteps: 1000},
+		{name: "steps only", limits: "  max_steps: 1440\n", wantTodos: 1000, wantSteps: 1440},
+		{name: "todos only", limits: "  max_todos: 2500\n", wantTodos: 2500, wantSteps: 2500},
+		{name: "todos and steps", limits: "  max_todos: 2500\n  max_steps: 3240\n", wantTodos: 2500, wantSteps: 3240},
+		{name: "unusable todos", limits: "  max_todos: -1\n", wantTodos: 1000, wantSteps: 1000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			yaml := "id: s\nname: S\nmission: m\n"
+			if tt.limits != "" {
+				yaml += "limits:\n  max_total_actions: 10\n" + tt.limits
+			}
+			sc, err := scenario.ParseScenario([]byte(yaml))
+			if err != nil {
+				t.Fatalf("ParseScenario() error = %v", err)
+			}
+
+			got := BuildEngineConfig(&config.Config{}, Provider{}, ResolveLimits(sc, 0), EngineOptions{})
+
+			if got.MaxTodos != tt.wantTodos || got.MaxSteps != tt.wantSteps {
+				t.Fatalf("engine MaxTodos = %d, MaxSteps = %d; want %d, %d", got.MaxTodos, got.MaxSteps, tt.wantTodos, tt.wantSteps)
+			}
+		})
+	}
+}
+
 func TestBuildEngineConfig(t *testing.T) {
 	cfg := &config.Config{DefaultProvider: "ollama"}
 	provider := Provider{ID: llm.ProviderOllama, Config: llm.ProviderConfig{Model: "test-model", MaxTokens: 64}}
