@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 // unbudgeted lets readFrame allocate frame buffers without a frame budget.
@@ -159,6 +160,28 @@ func TestReceiverRejectsADigitsOnlyLineAsItsOwnFrame(t *testing.T) {
 	if snapshot.Records != 2 || snapshot.Rejected != 2 || snapshot.Diagnostics != 2 {
 		t.Fatalf("records=%d rejected=%d diagnostics=%d; want both records and the two digit lines rejected",
 			snapshot.Records, snapshot.Rejected, snapshot.Diagnostics)
+	}
+}
+
+// TestExtractJSONPayloadTakesLinearTimeOnBraceHeavyFrames bounds the time
+// for 1 MiB brace-heavy frames. A search that tries each '{' with a pass
+// over the rest of the frame takes minutes for them.
+func TestExtractJSONPayloadTakesLinearTimeOnBraceHeavyFrames(t *testing.T) {
+	const limit = 5 * time.Second
+	for _, shape := range braceHeavyFrames {
+		t.Run(shape.name, func(t *testing.T) {
+			input := []byte(shape.frame(1 << 20))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = extractJSONPayload(input)
+			}()
+			select {
+			case <-done:
+			case <-time.After(limit):
+				t.Fatalf("extractJSONPayload took more than %v for a %d-byte frame", limit, len(input))
+			}
+		})
 	}
 }
 
