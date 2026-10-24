@@ -46,7 +46,8 @@ type recoveredState struct {
 }
 
 // requireRecovered checks the receiver's state and that its durable manifest
-// lists every spool that holds bytes, with the spool's exact size.
+// lists every spool that holds bytes, with the spool's exact size. Files that
+// are not named like a spool are not checked.
 func requireRecovered(t *testing.T, receiver *Receiver, want recoveredState) {
 	t.Helper()
 	snapshot := receiver.Snapshot()
@@ -86,6 +87,9 @@ func requireRecovered(t *testing.T, receiver *Receiver, want recoveredState) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil {
 			t.Fatal(err)
@@ -323,9 +327,10 @@ func TestNewScanDoesNotRewriteTheManifest(t *testing.T) {
 }
 
 // Recovery attributes an unlisted spool to the scan it is named after, by its
-// first record. When it cannot, receipt stays stopped, as for a spool that
-// does not match its checkpoint, and the spool is left as it is: a later
-// record of that scan would otherwise be appended to bytes that are not its
+// first record. When that record belongs to another scan or is not a THOR
+// record, receipt stays stopped, as for a spool that does not match its
+// checkpoint, and the spool is left as it is: a later record of the scan the
+// spool is named after would otherwise be appended to bytes that are not its
 // own. Files that the receiver does not name like a spool are left alone.
 func TestRecoveryStopsReceiptForAnUnlistedSpoolItCannotAttribute(t *testing.T) {
 	other := v3Record("THOR message", "Info", "Startup", "HOST-B", "scan-b", "started", `{}`)
@@ -336,7 +341,7 @@ func TestRecoveryStopsReceiptForAnUnlistedSpoolItCannotAttribute(t *testing.T) {
 		stops                bool
 	}{
 		{name: "first record of another scan", file: spoolName, contents: other + "\n", stops: true},
-		{name: "first record cut off before its meta object", file: spoolName, contents: other[:30], stops: true},
+		{name: "cut-off first record of another scan", file: spoolName, contents: other[:strings.Index(other, `"message"`)], stops: true},
 		{name: "not a THOR record", file: spoolName, contents: "not a record\n", stops: true},
 		{name: "not named like a spool", file: "notes.txt", contents: "not a record\n"},
 		{name: "hidden", file: "._" + spoolName, contents: "not a record\n"},
@@ -382,6 +387,107 @@ func TestRecoveryStopsReceiptForAnUnlistedSpoolItCannotAttribute(t *testing.T) {
 			if snapshot := resumed.Snapshot(); snapshot.Lifecycle != LifecycleOpen || snapshot.Records != 1 {
 				t.Errorf("without the file: lifecycle=%s records=%d, want open with 1 record", snapshot.Lifecycle, snapshot.Records)
 			}
+		})
+	}
+}
+
+// A power loss during the first write of a new scan's spool can leave only the
+// start of its first record, cut before its meta object, or zeros: nothing
+// names the scan. Master listed the source before that write, kept the bytes
+// as a diagnostic and received on. Recovery keeps that outcome: it renames
+// the spool aside, counts one diagnostic, and receives on. Nothing is resent
+// (the receiver acknowledges nothing to senders), so the scan's next records
+// start a clean spool and are counted once; the bytes set aside stay on disk
+// and are never replayed.
+func TestTornFirstWriteOfANewScanIsMovedAside(t *testing.T) {
+	first := v3Record("THOR message", "Info", "Startup", "HOST-D", "scan-d", "started", `{}`)
+	for _, test := range []struct{ name, torn string }{
+		{name: "cut before its meta object", torn: first[:30]},
+		{name: "zeros", torn: strings.Repeat("\x00", 4096)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			captureLogs(t)
+			cfg := Config{CasesDir: t.TempDir(), CaseName: "torn-first-write", ListenAddress: "127.0.0.1:0"}
+			receiver, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer receiver.Close()
+			receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", "HOST-A", "scan-a", "started", `{}`)))
+			receiver.mu.Lock()
+			err = receiver.flushLocked()
+			receiver.mu.Unlock()
+			if err != nil {
+				t.Fatalf("checkpoint: %v", err)
+			}
+			receiver.stopFlushLoop()
+			receiver.processFrame([]byte(first))
+			spool := spoolOf(t, receiver, "HOST-D", "scan-d")
+			crash(t, receiver)
+			if err := os.WriteFile(spool, []byte(test.torn), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			recovered, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("reopen after the crash: %v", err)
+			}
+			defer recovered.Close()
+			moved := recoveredState{
+				records: 1, diagnostics: 1, health: HealthDegraded,
+				scans: map[string]int64{"scan-a": 1}, sources: map[string]int64{"scan-a": 1},
+			}
+			requireRecovered(t, recovered, moved)
+			if _, err := os.Lstat(spool); err == nil {
+				t.Errorf("the torn spool is still in place")
+			}
+			requireSetAside := func() {
+				t.Helper()
+				aside, err := filepath.Glob(spool + ".*")
+				if err != nil || len(aside) != 1 {
+					t.Fatalf("set-aside files = %v, %v; want one", aside, err)
+				}
+				if contents, err := os.ReadFile(aside[0]); err != nil || string(contents) != test.torn {
+					t.Errorf("set-aside bytes = %q, %v; want the torn bytes", contents, err)
+				}
+			}
+			requireSetAside()
+
+			// The scan sends on; its records start a clean spool.
+			next := []string{
+				v3Record("THOR assessment", "Alert", "Files", "HOST-D", "scan-d", "finding", `{}`),
+				v3Record("THOR message", "Info", "Scan", "HOST-D", "scan-d", "next", `{}`),
+			}
+			for _, record := range next {
+				recovered.processFrame([]byte(record))
+			}
+			if err := recovered.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			again, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("reopen after Close: %v", err)
+			}
+			defer again.Close()
+			continued := recoveredState{
+				records: 3, diagnostics: 1, health: HealthDegraded,
+				scans: map[string]int64{"scan-a": 1, "scan-d": 2}, sources: map[string]int64{"scan-a": 1, "scan-d": 2},
+			}
+			requireRecovered(t, again, continued)
+			if contents, err := os.ReadFile(spool); err != nil || string(contents) != strings.Join(next, "\n")+"\n" {
+				t.Errorf("scan-d spool = %q, %v; want only the records sent after the restart", contents, err)
+			}
+			requireSetAside()
+
+			// A crash and another restart replay nothing a second time.
+			crash(t, again)
+			last, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("reopen after a crash: %v", err)
+			}
+			defer last.Close()
+			requireRecovered(t, last, continued)
+			requireSetAside()
 		})
 	}
 }
