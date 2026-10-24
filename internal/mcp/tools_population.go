@@ -452,7 +452,7 @@ func (h *Handler) handleListScans(ctx context.Context, request mcp.CallToolReque
 func populationToolResult[T any](value T) *mcp.CallToolResult {
 	fallback, err := json.Marshal(value)
 	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal population tool response: %v", err))
+		return toolError("Failed to encode tool response", map[string]interface{}{"details": err.Error()})
 	}
 	if len(fallback) > maxPopulationResponseBytes {
 		return toolError("Population result exceeds the safe MCP response bound", map[string]interface{}{

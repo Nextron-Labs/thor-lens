@@ -38,12 +38,13 @@ func toJSON(v interface{}) string {
 func toolResult(v interface{}) *mcp.CallToolResult {
 	data, err := json.Marshal(v)
 	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal tool response: %v", err))
+		return toolError("Failed to encode tool response", map[string]interface{}{"details": err.Error()})
 	}
 	return mcp.NewToolResultText(string(data))
 }
 
-// toolError creates an error tool result
+// toolError creates an error tool result: a JSON object with message under
+// "error" and the details beside it.
 func toolError(message string, details ...map[string]interface{}) *mcp.CallToolResult {
 	resp := map[string]interface{}{
 		"error": message,
@@ -55,7 +56,8 @@ func toolError(message string, details ...map[string]interface{}) *mcp.CallToolR
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("%s: failed to marshal error details: %v", message, err))
+		// A detail cannot be encoded (a NaN, say); strings always can.
+		data, _ = json.Marshal(map[string]string{"error": message, "details": "failed to encode error details: " + err.Error()})
 	}
 	return mcp.NewToolResultError(string(data))
 }

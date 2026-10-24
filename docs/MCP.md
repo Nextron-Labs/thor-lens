@@ -901,6 +901,15 @@ context such as `details`, `hint`, `event_id`, `invalid_ids`, or
 }
 ```
 
+This includes a call refused while the case is being deactivated (`active
+case is being deactivated`) and a result that could not be encoded as JSON
+(`Failed to encode tool response`, with the cause in `details`). Like every
+tool result, a failed one carries `_meta.thor_lens_case_activation_id`.
+Problems with the request itself, such as an unknown tool, a malformed
+JSON-RPC message, or a panic in a handler, are JSON-RPC errors instead of tool
+results. Earlier versions returned the deactivation refusal and the encoding
+failures as plain text, and the refusal without `_meta`.
+
 Only an event that does not exist is reported as not found (`Event not
 found`, or listed under `not_found` or `not_found_ids`). A lookup that failed,
 for example because the request was interrupted or the case data could not be
