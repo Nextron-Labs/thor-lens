@@ -20,6 +20,11 @@ var ErrCaseExists = errors.New("case already exists")
 
 const DefaultLogTimezone = "Local"
 
+// MaxWorkers is the largest Config.Workers. Every worker gets 100 lines of
+// channel buffer up front, and the single collector that writes the events
+// limits the throughput long before.
+const MaxWorkers = 64
+
 // ValidateLogTimezone applies the same location rules used by Run without
 // starting an import. An empty value resolves to DefaultLogTimezone.
 func ValidateLogTimezone(name string) error {
@@ -137,8 +142,8 @@ func validateConfig(cfg Config) error {
 	if strings.TrimSpace(cfg.CaseDir) == "" {
 		return fmt.Errorf("case directory is required")
 	}
-	if cfg.Workers < 1 {
-		return fmt.Errorf("workers must be at least 1")
+	if cfg.Workers < 1 || cfg.Workers > MaxWorkers {
+		return fmt.Errorf("workers must be between 1 and %d", MaxWorkers)
 	}
 	if cfg.EventsDir != "" {
 		wantEventsDir := filepath.Clean(filepath.Join(cfg.CaseDir, "events"))

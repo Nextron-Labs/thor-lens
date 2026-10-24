@@ -221,9 +221,9 @@ Import options:
 |--------|-------------|
 | `--log, -l` | Path to a THOR log file. Can be specified more than once. |
 | `--log-dir` | Import all supported log files from a directory. |
-| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. |
+| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
-| `--workers, -w` | Number of parallel workers. Default: `4`. |
+| `--workers, -w` | Number of parallel workers, from `1` to `64`. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. The previous case directory, with its tags and comments, is kept; see [Replacing a case](#replacing-a-case). |
 | `--discard-previous` | With `--replace`, delete the previous case after the new one is published instead of keeping it. Requires `--replace`. |
 | `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |

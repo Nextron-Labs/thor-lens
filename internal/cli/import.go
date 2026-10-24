@@ -69,7 +69,7 @@ func init() {
 	importCmd.Flags().StringVar(&importLogDir, "log-dir", "", "Import all log files from a directory")
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
 	importCmd.Flags().StringVar(&importCasesDir, "cases-dir", defaultCasesDir, "Directory in which to create the case")
-	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, "Number of parallel workers")
+	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, fmt.Sprintf("Number of parallel workers (1-%d)", importer.MaxWorkers))
 	importCmd.Flags().BoolVar(&importReplace, "replace", false, "Replace an existing case after a successful staged import; the previous case is kept in a hidden sibling directory")
 	importCmd.Flags().BoolVar(&importDiscardPrevious, "discard-previous", false, "With --replace, delete the previous case, including its tags and comments, after the new case is published")
 	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for log timestamps without an offset (IANA name or Local)")
@@ -142,11 +142,20 @@ func runImport(cmd *cobra.Command, args []string) error {
 	if len(paths) == 0 {
 		return usageErrorf("no log files specified; use --log or --log-dir")
 	}
-	if importWorkers < 1 {
-		return usageErrorf("--workers must be at least 1")
+	if importWorkers < 1 || importWorkers > importer.MaxWorkers {
+		return usageErrorf("--workers must be between 1 and %d", importer.MaxWorkers)
 	}
 	if err := timeline.ValidateCaseName(importCase); err != nil {
 		return usageErrorf("invalid --case: %w", err)
+	}
+	caseDir := filepath.Join(importCasesDir, importCase)
+	if _, err := os.Lstat(caseDir); os.IsNotExist(err) {
+		// A new case must also be a valid Windows folder name, as for a
+		// browser import. An existing case keeps its name, so --replace still
+		// works for one that an older version created.
+		if err := timeline.ValidateNewCaseName(importCase); err != nil {
+			return usageErrorf("invalid --case: %w", err)
+		}
 	}
 	if importDiscardPrevious && !importReplace {
 		return usageErrorf("--discard-previous requires --replace")
@@ -162,7 +171,6 @@ func runImport(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	caseDir := filepath.Join(importCasesDir, importCase)
 	eventsDir := filepath.Join(caseDir, "events")
 
 	log.Info().
