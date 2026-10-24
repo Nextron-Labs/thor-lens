@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -423,6 +424,56 @@ func TestAnalyzePopulationRunsThreeStatements(t *testing.T) {
 	}
 	if got := analysis.calls.Load(); perStatement == 0 || got != 3*perStatement {
 		t.Fatalf("analysis made %d context checks, want %d: three statements of %d checks each", got, 3*perStatement, perStatement)
+	}
+}
+
+// TestAnalyzePopulationOfOneHostReusesCachedScanGroups pins that a condition
+// selecting one host and nothing else, as get_host's, reads its scan groups
+// from the cached scan evidence the host's scan list already loaded, and that
+// they are the groups the events view returns for that host.
+func TestAnalyzePopulationOfOneHostReusesCachedScanGroups(t *testing.T) {
+	engine, _ := newPopulationCacheEngine(t)
+	meta := receivingPopulationCacheMeta()
+	statement := &statementCountingContext{Context: context.Background()}
+	rows, err := engine.db.QueryContext(statement, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	perStatement := statement.calls.Load()
+	if _, err := engine.ListPopulationScansContext(context.Background(), meta, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, hostname := range []string{" host-a ", "HOST-C", "(unknown)", "no-such-host"} {
+		analysis := &statementCountingContext{Context: context.Background()}
+		cached, err := engine.AnalyzePopulationContext(analysis, PopulationQuery{
+			Filter: EventsFilter{IncludeUntimed: true, Hostname: hostname, ExclusionPatterns: []string{}}, Meta: meta,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := analysis.calls.Load(); got != 2*perStatement {
+			t.Fatalf("%q: analysis made %d context checks, want %d: the scan groups should come from the cache", hostname, got, 2*perStatement)
+		}
+		// A saved exclusion that excludes nothing makes the analysis read its
+		// scan groups from the events view.
+		queried, err := engine.AnalyzePopulationContext(context.Background(), PopulationQuery{
+			Filter: EventsFilter{IncludeUntimed: true, Hostname: hostname, ExclusionPatterns: []string{"no-such-pattern"}}, Meta: meta,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(cached.Matches, queried.Matches) || !reflect.DeepEqual(cached.Unattributed, queried.Unattributed) ||
+			!reflect.DeepEqual(cached.Cohorts, queried.Cohorts) || !reflect.DeepEqual(cached.Hosts, queried.Hosts) {
+			t.Fatalf("%q: cached scan groups gave %#v %#v %#v %#v, the events view %#v %#v %#v %#v", hostname,
+				cached.Matches, cached.Unattributed, cached.Cohorts, cached.Hosts,
+				queried.Matches, queried.Unattributed, queried.Cohorts, queried.Hosts)
+		}
 	}
 }
 

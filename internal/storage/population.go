@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -305,9 +306,10 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 
 	// Three statements, each scanning the events view once, answer the whole
 	// analysis: the per-scan groups, which also yield the totals and the host
-	// summaries, the distributions, and the samples.
+	// summaries, the distributions, and the samples. One host's scan groups
+	// come from the cached scan evidence instead.
 	cte, args, argNum := populationFilteredCTE(query.Filter, normalizedPredicates)
-	matchedScans, err := e.loadPopulationScanMatches(ctx, cte, args)
+	matchedScans, err := e.populationAnalysisScanMatches(ctx, lease, query.Filter, normalizedPredicates, cte, args)
 	if err != nil {
 		return nil, err
 	}
@@ -813,6 +815,46 @@ func (e *DuckDBEngine) loadPopulationScanMatches(ctx context.Context, cte string
 		result = append(result, match)
 	}
 	return result, rows.Err()
+}
+
+// populationAnalysisScanMatches returns the scan groups of a condition. A
+// condition that selects one host and nothing else, as get_host's does without
+// a scan or saved exclusions, takes that host's groups from the generation's
+// cached scan evidence, which groups the whole case the same way.
+func (e *DuckDBEngine) populationAnalysisScanMatches(ctx context.Context, lease *QueryGenerationLease, filter EventsFilter, predicates []PopulationExactPredicate, cte string, args []interface{}) ([]populationScanMatch, error) {
+	hostnameKey, ok := populationSingleHostKey(filter, predicates)
+	if !ok {
+		return e.loadPopulationScanMatches(ctx, cte, args)
+	}
+	evidence, err := e.populationScanEvidence(ctx, lease)
+	if err != nil {
+		return nil, err
+	}
+	var matches []populationScanMatch
+	for _, match := range evidence.matches {
+		if match.hostnameKey == hostnameKey {
+			matches = append(matches, match)
+		}
+	}
+	return matches, nil
+}
+
+// populationSingleHostKey returns the hostname key that
+// appendPopulationHostnameFilter compares when the filter selects one host
+// and nothing else: without dates every other zero field adds no predicate.
+func populationSingleHostKey(filter EventsFilter, predicates []PopulationExactPredicate) (string, bool) {
+	if filter.Hostname == "" || len(predicates) > 0 {
+		return "", false
+	}
+	rest := filter
+	rest.Hostname = ""
+	if len(rest.ExclusionPatterns) == 0 {
+		rest.ExclusionPatterns = nil
+	}
+	if !reflect.DeepEqual(rest, EventsFilter{IncludeUntimed: rest.IncludeUntimed}) {
+		return "", false
+	}
+	return strings.ToLower(strings.TrimSpace(storedHostnameFilterValue(filter.Hostname))), true
 }
 
 // populationTotalsFromScanMatches adds the scan groups up to the totals of the
