@@ -33,8 +33,7 @@ func parseRecord(frame []byte) ([]byte, recordEnvelope, error) {
 		return nil, recordEnvelope{}, err
 	}
 	var envelope recordEnvelope
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	if err := decoder.Decode(&envelope); err != nil {
+	if err := json.Unmarshal(payload, &envelope); err != nil {
 		return nil, recordEnvelope{}, fmt.Errorf("decode JSON object: %w", err)
 	}
 	if !isV3Major(envelope.LogVersion) {
@@ -46,11 +45,7 @@ func parseRecord(frame []byte) ([]byte, recordEnvelope, error) {
 	if !validIdentityField(envelope.Meta.Hostname, 255) || !validIdentityField(envelope.Meta.ScanID, 512) {
 		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control characters")
 	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, payload); err != nil {
-		return nil, recordEnvelope{}, fmt.Errorf("compact JSON object: %w", err)
-	}
-	return compact.Bytes(), envelope, nil
+	return payload, envelope, nil
 }
 
 func validIdentityField(value string, maxBytes int) bool {
@@ -73,13 +68,16 @@ func isV3Major(version string) bool {
 // extractJSONPayload accepts raw JSON or a JSON object following a syslog
 // prefix. SYSLOGJSON commonly escapes the JSON object as a JSON string, so the
 // escaped form is decoded as a second, deliberately bounded representation.
+// It returns the object without insignificant space, as it is spooled.
 func extractJSONPayload(frame []byte) ([]byte, error) {
 	frame = bytes.TrimSpace(frame)
 	if len(frame) == 0 {
 		return nil, fmt.Errorf("empty frame")
 	}
 	if frame[0] == '{' {
-		if payload, ok := exactJSONObject(frame); ok {
+		// Compact fails unless the frame is exactly one JSON value, which
+		// is an object because it starts with '{'.
+		if payload, ok := compactJSON(frame); ok {
 			return payload, nil
 		}
 		return nil, fmt.Errorf("raw frame is not exactly one JSON object")
@@ -116,14 +114,20 @@ func extractJSONPayload(frame []byte) ([]byte, error) {
 
 func exactJSONObject(candidate []byte) ([]byte, bool) {
 	candidate = bytes.TrimSpace(candidate)
-	if len(candidate) < 2 || candidate[0] != '{' || candidate[len(candidate)-1] != '}' || !json.Valid(candidate) {
+	if len(candidate) < 2 || candidate[0] != '{' || candidate[len(candidate)-1] != '}' {
 		return nil, false
 	}
-	var object map[string]json.RawMessage
-	if json.Unmarshal(candidate, &object) != nil {
+	return compactJSON(candidate)
+}
+
+// compactJSON returns text without insignificant space if text is exactly
+// one JSON value.
+func compactJSON(text []byte) ([]byte, bool) {
+	var compact bytes.Buffer
+	if json.Compact(&compact, text) != nil {
 		return nil, false
 	}
-	return append([]byte(nil), candidate...), true
+	return compact.Bytes(), true
 }
 
 func canonicalIdentity(hostname, scanID string) (key, displayHost, displayScan string, ambiguous bool) {
