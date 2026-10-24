@@ -1441,6 +1441,25 @@ func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment st
 	return true, nil
 }
 
+// activeAgentCommentForRunQuery counts the run's active agent comments on the
+// event and those of them written by one payload. Its parameters are the
+// payload digest, the event ID, the run ID and the agent category.
+//
+// The unary + keeps SQLite, which has no statistics here, from searching
+// idx_annotation_provenance_run: that visits every record of the run, so each
+// comment of a large run would cost more than the one before. The event's
+// records, found through idx_annotation_provenance_event, are few. The + does
+// not change the comparison: both sides are text.
+const activeAgentCommentForRunQuery = `
+		SELECT COUNT(*), COUNT(CASE WHEN p.payload_digest = ? THEN 1 END)
+		FROM annotation_provenance p
+		JOIN comments c ON c.id = p.annotation_row_id
+		WHERE p.annotation_type = 'comment'
+		  AND p.event_id = ?
+		  AND +p.run_id = ?
+		  AND p.reverted_at IS NULL
+		  AND c.category = ?`
+
 // activeAgentCommentForRunTx checks the run's active agent comments on the
 // event before the run comments on it. It returns true when one of them was
 // written by the payload with this digest, and ErrAgentAnnotationConflict when
@@ -1448,15 +1467,8 @@ func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment st
 // digests existed match no payload.
 func activeAgentCommentForRunTx(tx *sql.Tx, eventID, runID, payloadDigest string) (bool, error) {
 	var comments, samePayload int
-	err := tx.QueryRow(`
-		SELECT COUNT(*), COUNT(CASE WHEN p.payload_digest = ? THEN 1 END)
-		FROM annotation_provenance p
-		JOIN comments c ON c.id = p.annotation_row_id
-		WHERE p.annotation_type = 'comment'
-		  AND p.event_id = ?
-		  AND p.run_id = ?
-		  AND p.reverted_at IS NULL
-		  AND c.category = ?`,
+	err := tx.QueryRow(
+		activeAgentCommentForRunQuery,
 		payloadDigest, eventID, strings.TrimSpace(runID), AnnotationCategoryAgent,
 	).Scan(&comments, &samePayload)
 	if err != nil {
