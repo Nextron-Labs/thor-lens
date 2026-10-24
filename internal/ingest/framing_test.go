@@ -331,7 +331,7 @@ func FuzzExtractJSONPayloadDoesNotPanic(f *testing.F) {
 	f.Add([]byte(`{"log_version":"v3.0.0","type":"THOR message"}`))
 	f.Add([]byte{0xff, '{', '}', '\n'})
 	f.Fuzz(func(t *testing.T, input []byte) {
-		if len(input) > 64<<10 {
+		if len(input) > defaultMaxRecordBytes {
 			t.Skip()
 		}
 		_, _ = extractJSONPayload(bytes.Clone(input))

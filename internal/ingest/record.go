@@ -69,6 +69,12 @@ func isV3Major(version string) bool {
 // prefix. SYSLOGJSON commonly escapes the JSON object as a JSON string, so the
 // escaped form is decoded as a second, deliberately bounded representation.
 // It returns the object without insignificant space, as it is spooled.
+//
+// After a prefix, the object starts at the first '{' from which the rest of
+// the frame is one JSON object, either as it is or decoded as the contents of
+// a JSON string that holds an escaped quote and ends at the last '}'. Only one
+// '{' can start an object that ends where a text ends (see
+// objectSuffixStart), so the search takes time linear in the frame size.
 func extractJSONPayload(frame []byte) ([]byte, error) {
 	frame = bytes.TrimSpace(frame)
 	if len(frame) == 0 {
@@ -82,42 +88,175 @@ func extractJSONPayload(frame []byte) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("raw frame is not exactly one JSON object")
 	}
-	for start := bytes.IndexByte(frame, '{'); start >= 0; {
-		candidate := bytes.TrimSpace(frame[start:])
-		if payload, ok := exactJSONObject(candidate); ok {
-			return payload, nil
+	rawStart, rawPayload := -1, []byte(nil)
+	if start := objectSuffixStart(frame); start >= 0 {
+		if payload, ok := compactJSON(frame[start:]); ok {
+			rawStart, rawPayload = start, payload
 		}
-		if end := bytes.LastIndexByte(candidate, '}'); end >= 0 {
-			suffix := bytes.TrimSpace(candidate[end+1:])
-			escaped := candidate[:end+1]
-			if (len(suffix) == 0 || bytes.Equal(suffix, []byte{'"'})) && bytes.Contains(escaped, []byte(`\"`)) {
-				quoted := make([]byte, 0, len(escaped)+2)
-				quoted = append(quoted, '"')
-				quoted = append(quoted, escaped...)
-				quoted = append(quoted, '"')
-				var decoded string
-				if json.Unmarshal(quoted, &decoded) == nil {
-					if payload, ok := exactJSONObject([]byte(decoded)); ok {
-						return payload, nil
-					}
-				}
-			}
-		}
-		next := bytes.IndexByte(frame[start+1:], '{')
-		if next < 0 {
-			break
-		}
-		start += next + 1
+	}
+	if payload, ok := escapedJSONPayload(frame, rawStart); ok {
+		return payload, nil
+	}
+	if rawStart >= 0 {
+		return rawPayload, nil
 	}
 	return nil, fmt.Errorf("frame does not contain a JSON object")
 }
 
-func exactJSONObject(candidate []byte) ([]byte, bool) {
-	candidate = bytes.TrimSpace(candidate)
-	if len(candidate) < 2 || candidate[0] != '{' || candidate[len(candidate)-1] != '}' {
+// escapedJSONPayload returns the compact form of the object that frame holds
+// escaped as the contents of a JSON string. The string runs from a '{' to the
+// frame's last '}', which only space and a closing quote may follow. Its '{'
+// comes before the frame's last escaped quote and, if before is not
+// negative, before that offset.
+func escapedJSONPayload(frame []byte, before int) ([]byte, bool) {
+	start, end := bytes.IndexByte(frame, '{'), bytes.LastIndexByte(frame, '}')
+	if start < 0 || end < start || (before >= 0 && start >= before) {
 		return nil, false
 	}
-	return compactJSON(candidate)
+	if suffix := bytes.TrimSpace(frame[end+1:]); len(suffix) > 0 && !bytes.Equal(suffix, []byte{'"'}) {
+		return nil, false
+	}
+	last := bytes.LastIndex(frame[:end+1], []byte(`\"`))
+	if before >= 0 {
+		last = min(last, before-1)
+	}
+	// The string from start fails at the first invalid byte, and so does the
+	// string from every '{' before that byte, so the search goes on from it.
+	// Each byte is checked once.
+	for {
+		if start < 0 || start > last {
+			return nil, false
+		}
+		invalid := jsonStringError(frame[start : end+1])
+		if invalid < 0 {
+			break
+		}
+		next := bytes.IndexByte(frame[start+invalid:], '{')
+		if next < 0 {
+			return nil, false
+		}
+		start += invalid + next
+	}
+	quoted := make([]byte, 0, end-start+3)
+	quoted = append(append(append(quoted, '"'), frame[start:end+1]...), '"')
+	var decoded string
+	if json.Unmarshal(quoted, &decoded) != nil {
+		return nil, false
+	}
+	// The string from each later '{' decodes to a tail of this one, and
+	// only the tail at objectSuffixStart can be an object.
+	text := []byte(decoded)
+	object := objectSuffixStart(text)
+	if object < 0 {
+		return nil, false
+	}
+	brace := rawBraceOffset(frame[start:end+1], bytes.Count(text[:object], []byte{'{'}))
+	if brace < 0 || start+brace > last {
+		return nil, false
+	}
+	return compactJSON(text[object:])
+}
+
+// objectSuffixStart returns the offset of the only '{' at which text can hold
+// exactly one JSON object up to its end, or -1. text must not end in space.
+// Whether that object is valid JSON is left to the caller.
+//
+// A JSON text has no backslashes outside its strings. So in an object that
+// ends where text ends, a quote that follows an even number of backslashes
+// starts or ends a string, and an even number of such quotes follows each
+// byte outside the strings. The object's '{' is the bracket that the final
+// '}' closes when the brackets outside the strings are matched from the end.
+func objectSuffixStart(text []byte) int {
+	last := len(text) - 1
+	if last < 1 || text[last] != '}' {
+		return -1
+	}
+	quotes, depth := 0, 1
+	for i := last - 1; i >= 0; i-- {
+		switch c := text[i]; {
+		case c == '"':
+			backslashes := 0
+			for backslashes < i && text[i-backslashes-1] == '\\' {
+				backslashes++
+			}
+			if backslashes%2 == 0 {
+				quotes++
+			}
+		case quotes%2 == 1:
+			// Inside a string.
+		case c == '}' || c == ']':
+			depth++
+		case c == '{' || c == '[':
+			if depth--; depth == 0 {
+				if c == '[' {
+					return -1
+				}
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// jsonStringError returns the offset of the first byte at which text stops
+// being the contents of a JSON string, or -1 if all of it is. Like
+// encoding/json, it rejects control characters, unescaped quotes and unknown
+// escapes, and accepts any other byte.
+func jsonStringError(text []byte) int {
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '"' || c < 0x20:
+			return i
+		case c == '\\':
+			if i++; i == len(text) {
+				return i
+			}
+			switch text[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				for range 4 {
+					if i++; i == len(text) || !isHexDigit(text[i]) {
+						return i
+					}
+				}
+			default:
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+// rawBraceOffset returns the offset in contents, the valid contents of a JSON
+// string, of the '{' byte that decodes to the n-th '{' (from 0) of the
+// string, or -1 if a \u escape of U+007B decodes to it. Nothing else decodes
+// to '{'.
+func rawBraceOffset(contents []byte, n int) int {
+	for i := 0; i < len(contents); i++ {
+		switch contents[i] {
+		case '{':
+			if n == 0 {
+				return i
+			}
+			n--
+		case '\\':
+			if i++; contents[i] != 'u' {
+				continue
+			}
+			if string(contents[i+1:i+4]) == "007" && contents[i+4]|0x20 == 'b' {
+				if n == 0 {
+					return -1
+				}
+				n--
+			}
+			i += 4
+		}
+	}
+	return -1
 }
 
 // compactJSON returns text without insignificant space if text is exactly

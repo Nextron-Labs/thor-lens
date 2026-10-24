@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,6 +33,10 @@ var serviceRecord = `{"type":"THOR assessment","meta":{"time":"2026-08-22T10:41:
 	`"signatures":[{"certificate_name":"CN=Example Corporation, O=Example Corporation, L=Example City, S=Example State, C=US","signature_valid":true}],` +
 	`"imphash":"fedcba9876543210fedcba9876543210","rich_header_hash":"00112233445566778899aabbccddeeff","creation_timestamp":"2026-06-30T12:00:00Z"}}},` +
 	`"reasons":null,"reason_count":0,"context":null,"log_version":"v3.0.0"}`
+
+// escapedBrace is '{' as a \u escape, which decodes to a brace that cannot
+// start the escaped object.
+const escapedBrace = `\` + "u007b"
 
 // escapeJSONString returns value encoded as the contents of a JSON string,
 // the form SYSLOGJSON sends a record in.
@@ -246,7 +251,7 @@ func frameVariants(record string) map[string]string {
 		"syslog with braces":     `<134>{host} {thor} ` + record,
 		"escaped":                `<134>thor msg="` + escaped + `"`,
 		"escaped unquoted":       `<134>thor msg=` + escaped,
-		"escaped braces":         `<134>thor msg="{` + strings.ReplaceAll(escaped[1:], "{", `\u007b`) + `"`,
+		"escaped braces":         `<134>thor msg="{` + strings.ReplaceAll(escaped[1:], "{", escapedBrace) + `"`,
 		"escaped after raw":      `<134>{"a":1} msg="` + escaped + `"`,
 		"trailing":               record + " trailing",
 		"concatenated":           record + record,
@@ -345,6 +350,121 @@ func TestParseRecordMatchesReference(t *testing.T) {
 	}
 }
 
+// escapedFrames are syslog frames whose escapes decide where the escaped
+// object starts, with the payload the reference returns ("" if none).
+var escapedFrames = []struct{ name, frame, payload string }{
+	{"raw brace after an escaped one", `x{` + escapedBrace + `{\"a\":1}`, `{"a":1}`},
+	{"object at an escaped brace", `x{ \` + "u007B" + `\"a\":{\"b\":1}}`, ""},
+	{"unknown escape", `x{\'{\"a\":1}`, `{"a":1}`},
+	{"escape of a brace", `x{\{\"a\":1}`, `{"a":1}`},
+	{"short unicode escape", `x{\u12g4{\"a\":1}`, `{"a":1}`},
+	{"control character", "x{\x01{\\\"a\\\":1}", `{"a":1}`},
+	{"unescaped quote", `x{"{\"a\":1}`, `{"a":1}`},
+	{"backspace escape", `x{\b{\"a\":1}`, `{"a":1}`},
+	{"space, slash and unicode escapes", `x{\n\"a\\\\\":\t\"\/\` + "u00e9" + `\` + "ud83d" + `\` + "ude00" + `\` + "ud800" + `\"\r}`, "{\"a\\\\\":\"/é😀�\"}"},
+	{"escaped object inside a raw one", `x{"a":"{\"b\":1}"}`, `{"a":"{\"b\":1}"}`},
+	{"escaped object after a raw one", `x{"a":1}{\"b\":1}`, `{"b":1}`},
+	{"escaped object around an empty one", `x{\"a\":1}{}`, `{}`},
+}
+
+// TestExtractJSONPayloadFollowsTheEscapedString checks where the escaped
+// object starts when escapes end the string from an earlier brace or decode
+// to a brace.
+func TestExtractJSONPayloadFollowsTheEscapedString(t *testing.T) {
+	for _, test := range escapedFrames {
+		t.Run(test.name, func(t *testing.T) {
+			payload, err := extractJSONPayload([]byte(test.frame))
+			if string(payload) != test.payload || (err == nil) != (test.payload != "") {
+				t.Fatalf("payload = %q, %v; want %q", payload, err, test.payload)
+			}
+			if _, difference := sameParse([]byte(test.frame)); difference != "" {
+				t.Fatal(difference)
+			}
+		})
+	}
+}
+
+// generatedJSONValue returns a small JSON value whose strings hold braces,
+// quotes, backslashes and \u escapes of '{'.
+func generatedJSONValue(random *rand.Rand, depth int) string {
+	texts := []string{`"a"`, `"{"`, `"}"`, `"\""`, `"\\"`, `"x\\\"y"`, `"` + escapedBrace + `"`}
+	var value strings.Builder
+	switch kind := random.IntN(7); {
+	case depth > 3 || kind == 0:
+		return []string{`1`, `true`, `null`, texts[random.IntN(len(texts))]}[random.IntN(4)]
+	case kind <= 3:
+		value.WriteByte('{')
+		for index := range random.IntN(3) {
+			if index > 0 {
+				value.WriteByte(',')
+			}
+			value.WriteString(texts[random.IntN(len(texts))] + ":" + generatedJSONValue(random, depth+1))
+		}
+		value.WriteByte('}')
+	default:
+		value.WriteByte('[')
+		for index := range random.IntN(3) {
+			if index > 0 {
+				value.WriteByte(',')
+			}
+			value.WriteString(generatedJSONValue(random, depth+1))
+		}
+		value.WriteByte(']')
+	}
+	return value.String()
+}
+
+// TestParseRecordMatchesReferenceOnGeneratedFrames compares the parsers on
+// small objects, raw, escaped once or twice, or escaped with \u escapes for
+// their braces, between junk of braces, quotes and escapes, some with one
+// byte changed.
+func TestParseRecordMatchesReferenceOnGeneratedFrames(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	junk := func() string {
+		tokens := []string{`{`, `}`, `[`, `]`, `"`, `:`, `,`, `\`, ` `, `a`, `1`, `\"`, `\\`, `\'`, escapedBrace, `\u12`, "\x01"}
+		var value strings.Builder
+		for range random.IntN(6) {
+			value.WriteString(tokens[random.IntN(len(tokens))])
+		}
+		return value.String()
+	}
+	accepted, decoded := 0, 0
+	for range 50000 {
+		object := ""
+		for !strings.HasPrefix(object, "{") {
+			object = generatedJSONValue(random, 0)
+		}
+		body := object
+		switch random.IntN(4) {
+		case 1:
+			body = escapeJSONString(object)
+		case 2:
+			body = strings.ReplaceAll(escapeJSONString(object), "{", escapedBrace)
+			if random.IntN(2) == 0 {
+				body = "{" + strings.TrimPrefix(body, escapedBrace)
+			}
+		case 3:
+			body = escapeJSONString(escapeJSONString(object))
+		}
+		frame := []byte("x" + junk() + body + junk() + []string{"", `"`}[random.IntN(2)])
+		if random.IntN(5) == 0 {
+			frame[1+random.IntN(len(frame)-1)] = `{}"\:`[random.IntN(5)]
+		}
+		if payload, err := referenceExtractJSONPayload(frame); err == nil {
+			accepted++
+			if !bytes.Contains(frame, payload) {
+				decoded++
+			}
+		}
+		if _, difference := sameParse(frame); difference != "" {
+			t.Fatalf("frame %q: %s", frame, difference)
+		}
+	}
+	if accepted < 3000 || decoded < 1500 {
+		t.Fatalf("the reference accepted %d frames, %d of them escaped; the comparison needs more", accepted, decoded)
+	}
+}
+
 func FuzzParseRecordMatchesReference(f *testing.F) {
 	for _, record := range []string{
 		serviceRecord,
@@ -357,8 +477,9 @@ func FuzzParseRecordMatchesReference(f *testing.F) {
 	for _, shape := range braceHeavyFrames {
 		f.Add([]byte(shape.frame(64)))
 	}
-	f.Add([]byte(`x{\u007b\"a\":1}`))
-	f.Add([]byte(`x{"a":"\\"}{\"b\":1}"`))
+	for _, test := range escapedFrames {
+		f.Add([]byte(test.frame))
+	}
 	f.Fuzz(func(t *testing.T, input []byte) {
 		if len(input) > referenceInputLimit {
 			t.Skip()
