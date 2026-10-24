@@ -260,8 +260,11 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
 
       {/* Main content */}
       <Box style={{ flex: 1, overflow: 'hidden' }}>
+        {/* Only the open run list is mounted, so each run has one card and
+            one poll. The scenario editor stays mounted to keep unsaved YAML. */}
         <Tabs
           defaultValue="active"
+          keepMounted={false}
           styles={{
             root: { height: '100%', display: 'flex', flexDirection: 'column' },
             panel: { flex: 1, overflow: 'hidden' },
@@ -361,7 +364,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
             </ScrollArea>
           </Tabs.Panel>
 
-          <Tabs.Panel value="scenarios">
+          <Tabs.Panel value="scenarios" keepMounted>
             <ScenarioManager />
           </Tabs.Panel>
         </Tabs>
