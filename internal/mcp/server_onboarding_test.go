@@ -2,6 +2,9 @@ package mcp
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -42,6 +45,54 @@ func TestMCPInitializeProvidesAnalystWorkflowInstructions(t *testing.T) {
 		if !strings.Contains(response.Result.Instructions, want) {
 			t.Fatalf("initialize instructions do not contain %q:\n%s", want, response.Result.Instructions)
 		}
+	}
+}
+
+// The initialize result, read over the Streamable HTTP transport, advertises
+// only what THOR Lens does. The catalogue is fixed while a case is active and
+// the server never sends notifications/tools/list_changed or
+// notifications/resources/list_changed, so neither listChanged is set; and
+// resources.subscribe is set exactly when resources/subscribe is answered.
+func TestInitializeCapabilities(t *testing.T) {
+	handler := newContractHandler(t)
+	server := httptest.NewServer(handler.ServeHTTP())
+	t.Cleanup(server.Close)
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"capabilities-test","version":"1"}}}`
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Result struct {
+			Capabilities map[string]map[string]any `json:"capabilities"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("initialize = %d %q (%v)", response.StatusCode, payload, err)
+	}
+	capabilities := decoded.Result.Capabilities
+	if capabilities["tools"] == nil || capabilities["resources"] == nil {
+		t.Fatalf("initialize capabilities = %v, want tools and resources", capabilities)
+	}
+	for _, flag := range []struct{ capability, name string }{{"tools", "listChanged"}, {"resources", "listChanged"}} {
+		if capabilities[flag.capability][flag.name] == true {
+			t.Errorf("initialize advertises %s.%s, but the catalogue never changes and no list_changed notification is sent", flag.capability, flag.name)
+		}
+	}
+	subscribe := dispatchRPC(t, t.Context(), handler, "resources/subscribe", map[string]any{"uri": "case://info"})
+	if advertised, answered := capabilities["resources"]["subscribe"] == true, subscribe.RPCError == ""; advertised != answered {
+		t.Errorf("initialize advertises resources.subscribe = %v, but resources/subscribe answers %q", advertised, subscribe.RPCError)
 	}
 }
 

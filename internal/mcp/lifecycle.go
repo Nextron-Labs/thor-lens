@@ -45,7 +45,9 @@ func (h *Handler) withToolLifecycle(next mcpserver.ToolHandlerFunc) mcpserver.To
 	return func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		requestCtx, release, acquired := h.acquireRequest(ctx)
 		if !acquired {
-			return mcpgo.NewToolResultError("active case is being deactivated"), nil
+			// This middleware runs outside registerTool, which adds _meta to
+			// every other result.
+			return h.withMCPResultMetadata(toolError("active case is being deactivated"), 0), nil
 		}
 		defer release()
 		return next(requestCtx, request)

@@ -869,8 +869,8 @@ HTTP transport routes:
 | Route | Description |
 |-------|-------------|
 | `POST /mcp` | Send MCP JSON-RPC messages. |
-| `GET /mcp` | Receive HTTP transport notifications. |
-| `DELETE /mcp` | End an MCP HTTP session. |
+| `GET /mcp` | Open an event stream; THOR Lens sends no notifications on it. |
+| `DELETE /mcp` | Accepted; the transport is stateless, so there is no session to end. |
 | `GET /mcp/sse` | Establish an SSE compatibility connection. |
 | `POST /mcp/message?sessionId=...` | Send messages for SSE clients. |
 

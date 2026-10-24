@@ -102,6 +102,11 @@ the shared listener; `--mcp-port 0` disables MCP while leaving the web
 application running. Built-in agent runs work through MCP, so that server
 refuses to start them (HTTP 503).
 
+The endpoint is stateless: every `POST /mcp` carries its own request and gets
+its answer. `GET /mcp` opens an event stream on which THOR Lens sends nothing,
+and `DELETE /mcp` answers 200 without ending anything, because there is no
+session.
+
 ### Remote access through SSH
 
 The HTTP and MCP listeners are loopback-only by default. This prevents another
@@ -198,7 +203,10 @@ tools can read case evidence and create or modify analyst annotations.
 The MCP initialize response includes short analyst-workflow instructions. It
 directs clients to begin with `get_case_info`, preserve partial-scan semantics,
 keep population commonness distinct from forensic relationships, and retain
-annotation attribution and provenance.
+annotation attribution and provenance. It advertises the `tools` and
+`resources` capabilities without `listChanged` or `subscribe`: the catalogue
+does not change while a case is active, THOR Lens sends no notifications, and
+it does not implement `resources/subscribe`.
 
 ### SSE compatibility
 
@@ -207,6 +215,15 @@ Older clients can use the compatibility transport:
 - `GET /mcp/sse` opens the event stream.
 - `POST /mcp/message?sessionId=...` sends messages for that stream.
 - `POST /mcp/sse` is accepted as a Streamable HTTP compatibility alias.
+
+The stream's first event, `endpoint`, names the message endpoint by its path,
+`/mcp/message?sessionId=<id>`. A client resolves it against the URL it
+connected to, as the MCP SDKs do, so it keeps that URL's host and port, also
+through an SSH tunnel on another local port. Earlier versions sent the
+absolute `http://127.0.0.1:<server port>/mcp/message?...`, which sent a client
+behind such a tunnel to the wrong port; the MCP SDKs, and mcp-go's client,
+refuse an endpoint whose host or port differs from the stream's, so such a
+client, or one that connected to `localhost`, could not start a session.
 
 Prefer `/mcp` for new client configurations.
 
@@ -283,6 +300,26 @@ Example client configuration:
 - `source_file` and `source_line` identify the imported source record. One
   source record may appear in several event rows when it has several relevant
   timestamps.
+
+### Tool annotations
+
+`tools/list` gives every tool the four MCP hints of its class, so a client
+that asks for approval by these hints can let the read tools run without
+asking:
+
+| Class | Tools | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+|---|---|---|---|---|---|
+| Read | Every tool not listed below | `true` | `false` | `true` | `false` |
+| Annotate | `add_tag`, `bulk_add_tag`, `add_comment`, `set_bookmark`, `create_selection`, `add_to_selection`, `bulk_add_to_selection`, `add_exclusion_filter`, `apply_agent_annotation_bundle` | `false` | `false` | `false` | `false` |
+| Remove | `remove_tag`, `remove_bookmark`, `remove_from_selection`, `remove_exclusion_filter` | `false` | `true` | `true` | `false` |
+
+No tool reaches beyond the active case, so none is open-world. Annotate tools
+add annotations and never delete one; `set_bookmark` and
+`apply_agent_annotation_bundle` replace the label of the agent's own bookmark
+on the event. They are not marked idempotent because a second `add_comment`
+without run provenance adds a second comment. Earlier versions published
+mcp-go's defaults (not read-only, destructive, open-world) for every tool
+except the four population tools.
 
 ### Tool arguments
 
@@ -403,7 +440,7 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 | Tool | Parameters | Result |
 |---|---|---|
 | `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
-| `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmarks, and current human case disposition. |
+| `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmark state (`bookmarked` and `bookmark_categories`), and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]`, `{max_raw_bytes}` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. Raw fields are cut as for `get_event`. |
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_high_score_events` | `{min_score, limit, offset, respect_exclusions}` | Paginated events at or above the threshold. Default threshold: 50. |
@@ -554,9 +591,9 @@ its non-matches are not negative evidence until the queryable projection catches
 up.
 
 All four population tools advertise typed output schemas and return the same
-payload as both MCP `structuredContent` and a JSON text fallback. They are
-declared read-only, non-destructive, idempotent, and closed-world: they inspect
-only the active THOR Lens case and do not contact external systems. A response
+payload as both MCP `structuredContent` and a JSON text fallback. Like every
+read tool, they are annotated read-only and closed-world; see
+[Tool annotations](#tool-annotations). A response
 that would exceed the 256 KiB safety bound fails with a narrowing hint instead
 of flooding an autonomous client's context.
 
@@ -699,7 +736,7 @@ stayed.
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_bookmarks` | none | Bookmarked event IDs. |
-| `set_bookmark` | `event_id`, `{label}` | Adds or updates an agent bookmark. |
+| `set_bookmark` | `event_id`, `{label}` | Adds the agent bookmark, or replaces its label. The label is stored, but no MCP tool returns it. |
 | `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 
 ### Selections
@@ -863,6 +900,15 @@ context such as `details`, `hint`, `event_id`, `invalid_ids`, or
   "hint": "Use an exact event_id returned by a query tool."
 }
 ```
+
+This includes a call refused while the case is being deactivated (`active
+case is being deactivated`) and a result that could not be encoded as JSON
+(`Failed to encode tool response`, with the cause in `details`). Like every
+tool result, a failed one carries `_meta.thor_lens_case_activation_id`.
+Problems with the request itself, such as an unknown tool, a malformed
+JSON-RPC message, or a panic in a handler, are JSON-RPC errors instead of tool
+results. Earlier versions returned the deactivation refusal and the encoding
+failures as plain text, and the refusal without `_meta`.
 
 Only an event that does not exist is reported as not found (`Event not
 found`, or listed under `not_found` or `not_found_ids`). A lookup that failed,

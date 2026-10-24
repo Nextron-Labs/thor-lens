@@ -94,8 +94,11 @@ func NewHandlerWithCaseActivationID(
 	h.server = server.NewMCPServer(
 		ServerName,
 		version.Version,
-		server.WithToolCapabilities(true),
-		server.WithResourceCapabilities(true, false),
+		// Advertise no list_changed notifications and no resources/subscribe:
+		// the catalogue is fixed while a case is active, the server sends no
+		// notifications, and mcp-go does not implement resources/subscribe.
+		server.WithToolCapabilities(false),
+		server.WithResourceCapabilities(false, false),
 		server.WithInstructions(serverInstructions),
 		// The first registered middleware is the outermost one. Recovery goes
 		// first so a panic anywhere below it, including the lifecycle wrapper
@@ -192,12 +195,19 @@ func (h *Handler) ServeStdio() error {
 	return server.ServeStdio(h.server)
 }
 
-// ServeSSE returns the SSE handler for HTTP integration
-func (h *Handler) ServeSSE(baseURL string) *server.SSEServer {
+// ServeSSE returns the legacy SSE transport for the routes /mcp/sse (the event
+// stream) and /mcp/message. Its endpoint event names the message endpoint by
+// path, /mcp/message?sessionId=<id>, which a client resolves against the URL it
+// connected to and so reaches the same host and port, also through an SSH
+// tunnel on another local port. An absolute URL with the server's own port
+// sent such a client to the wrong port, and the MCP SDKs refuse an endpoint on
+// an origin other than the stream's.
+func (h *Handler) ServeSSE() *server.SSEServer {
 	return server.NewSSEServer(h.server,
+		server.WithStaticBasePath("/mcp"),
 		server.WithSSEEndpoint("/sse"),
 		server.WithMessageEndpoint("/message"),
-		server.WithBaseURL(baseURL),
+		server.WithUseFullURLForMessageEndpoint(false),
 	)
 }
 

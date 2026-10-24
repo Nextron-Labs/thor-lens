@@ -167,7 +167,6 @@ type hostPopulationResponse struct {
 
 func (h *Handler) registerPopulationTools() {
 	selectorOptions := populationSelectorToolOptions()
-	readOnlyOptions := populationReadOnlyToolOptions()
 
 	statisticsOptions := append([]mcp.ToolOption{}, selectorOptions...)
 	statisticsOptions = append(statisticsOptions,
@@ -176,7 +175,6 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithNumber("sample_limit", mcp.Description("Representative source records (default 5, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationSampleLimit)),
 		mcp.WithOutputSchema[eventStatisticsResponse](),
 	)
-	statisticsOptions = append(statisticsOptions, readOnlyOptions...)
 	h.addTool(mcp.NewTool("get_event_statistics", statisticsOptions...), h.handleGetEventStatistics)
 
 	findHostOptions := append([]mcp.ToolOption{}, selectorOptions...)
@@ -186,7 +184,6 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithNumber("offset", mcp.Description("Host pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 		mcp.WithOutputSchema[findHostsResponse](),
 	)
-	findHostOptions = append(findHostOptions, readOnlyOptions...)
 	h.addTool(mcp.NewTool("find_hosts", findHostOptions...), h.handleFindHosts)
 
 	h.addTool(mcp.NewTool("get_host",
@@ -196,10 +193,6 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithNumber("min_score", mcp.Description("Minimum score for important_findings (default 50)"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("finding_limit", mcp.Description("Maximum important findings (default 20, max 50)"), integerArgument(), mcp.Min(1), mcp.Max(maxHostFindingLimit)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
-		mcp.WithReadOnlyHintAnnotation(true),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithOutputSchema[hostPopulationResponse](),
 		withNullableScanEligibility(),
 	), h.handleGetHost)
@@ -212,10 +205,6 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithBoolean("population_eligible", mcp.Description("Optional exact eligibility filter; event-only unknown scans have no eligibility value")),
 		mcp.WithNumber("limit", mcp.Description("Maximum scans per page (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
-		mcp.WithReadOnlyHintAnnotation(true),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithOutputSchema[listScansResponse](),
 		withNullableScanEligibility(),
 	), h.handleListScans)
@@ -235,15 +224,6 @@ func withNullableScanEligibility() mcp.ToolOption {
 			eligible["type"] = []any{"boolean", "null"}
 			eligible["description"] = "Whether the scan counts toward the prevalence denominator; null for an event-only scan, whose eligibility is unknown"
 		}
-	}
-}
-
-func populationReadOnlyToolOptions() []mcp.ToolOption {
-	return []mcp.ToolOption{
-		mcp.WithReadOnlyHintAnnotation(true),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(false),
 	}
 }
 
@@ -472,7 +452,7 @@ func (h *Handler) handleListScans(ctx context.Context, request mcp.CallToolReque
 func populationToolResult[T any](value T) *mcp.CallToolResult {
 	fallback, err := json.Marshal(value)
 	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal population tool response: %v", err))
+		return toolError("Failed to encode tool response", map[string]interface{}{"details": err.Error()})
 	}
 	if len(fallback) > maxPopulationResponseBytes {
 		return toolError("Population result exceeds the safe MCP response bound", map[string]interface{}{

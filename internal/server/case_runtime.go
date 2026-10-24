@@ -119,7 +119,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		}
 		baseURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
 		runtime.mcpHTTP = mcpHandler.ServeHTTP()
-		runtime.mcpSSE = mcpHandler.ServeSSE(baseURL)
+		runtime.mcpSSE = mcpHandler.ServeSSE()
 		runtime.mcpHandler = mcpHandler
 		log.Info().Str("base_url", baseURL).Msg("MCP server enabled (HTTP + SSE transport)")
 	}
