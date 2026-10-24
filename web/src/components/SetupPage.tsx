@@ -373,6 +373,7 @@ export function SetupPage({
   const [refreshingCloseImpact, setRefreshingCloseImpact] = useState(false);
   const [closeImpactRefreshError, setCloseImpactRefreshError] = useState<string | null>(null);
   const caseRemovalNoticeRef = useRef<HTMLDivElement>(null);
+  const casesRequestRef = useRef(0);
   const {
     state: importState,
     job,
@@ -421,17 +422,21 @@ export function SetupPage({
     pageRef.current?.scrollTo({ top: 0 });
   }, [contentMode]);
 
+  // Receiver data reloads the list about every poll, so loads overlap: only
+  // the newest one updates the list, whichever answers last.
   const loadCases = useCallback(async (signal?: AbortSignal) => {
+    const request = casesRequestRef.current + 1;
+    casesRequestRef.current = request;
     setCasesLoading(true);
     setCasesError(null);
     try {
       const availableCases = await api.getCases(signal);
-      setCases(availableCases);
+      if (request === casesRequestRef.current) setCases(availableCases);
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      setCasesError(readableError(error));
+      if (request === casesRequestRef.current) setCasesError(readableError(error));
     } finally {
-      if (!signal?.aborted) setCasesLoading(false);
+      if (!signal?.aborted && request === casesRequestRef.current) setCasesLoading(false);
     }
   }, []);
 
@@ -708,6 +713,9 @@ export function SetupPage({
   const uploadPercent = uploadProgress.total > 0
     ? Math.max(0, Math.min(100, (uploadProgress.loaded / uploadProgress.total) * 100))
     : 0;
+  // A reload keeps the listed cases on screen, with their focus and open
+  // details; only an empty list waits behind the spinner.
+  const casesPending = casesLoading && cases.length === 0;
 
   let pageContent: React.ReactNode;
   let casesContent: React.ReactNode = null;
@@ -1153,7 +1161,7 @@ export function SetupPage({
     casesContent = (
       <CaseList
         cases={cases}
-        casesLoading={casesLoading}
+        casesLoading={casesPending}
         casesError={casesError}
         caseRemovalNotice={caseRemovalNotice}
         caseRemovalNoticeRef={caseRemovalNoticeRef}
@@ -1344,7 +1352,7 @@ export function SetupPage({
                   <Group gap={7} wrap="nowrap">
                     <Text component="span" inherit>Open case</Text>
                     <Badge size="xs" variant="light" color="forensicPurple">
-                      {casesLoading ? '…' : formatCount(cases.length)}
+                      {casesPending ? '…' : formatCount(cases.length)}
                     </Badge>
                   </Group>
                 </Tabs.Tab>
