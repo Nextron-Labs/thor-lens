@@ -880,6 +880,46 @@ describe('useAppState requests', () => {
     });
   });
 
+  describe('histogram bar size', () => {
+    const histogramRequests = () => server.take().filter((request) => request.path === '/api/buckets-by-type');
+
+    it('sizes the bars from the case evidence inside the configured window', async () => {
+      const { result } = await mount();
+
+      // The evidence spans May 2026, which fits 400 buckets by day. The
+      // configured window from 2000 would need months.
+      expect(result.current.bucketSize).toBe('day');
+      expect(histogramRequests()).toEqual([histogram({ bucket: 'day', to: MAX_DATE, min_date: MIN_DATE })]);
+    });
+
+    it.each([
+      // 2000-01-01 .. 2000-01-20 fits days, not hours (456).
+      ['starts before the window', '1990-01-01T00:00:00Z', '2000-01-20T00:00:00Z', 'day'],
+      // 2026-06-12 .. MAX_DATE fits hours.
+      ['ends after the window', '2026-06-12T00:00:00Z', '2099-01-01T00:00:00Z', 'hour'],
+      // Nothing to size from inside the window: the window sizes the bars.
+      ['lies outside the window', '1995-01-01T00:00:00Z', '1996-01-01T00:00:00Z', 'month'],
+    ])('keeps the bars inside the configured window when the evidence %s', async (_, minTs, maxTs, bucketSize) => {
+      server.route('GET /api/meta', () => ({ ...META, min_ts: minTs, max_ts: maxTs }));
+      const { result } = await mount();
+
+      expect(result.current.bucketSize).toBe(bucketSize);
+      expect(histogramRequests()).toEqual([histogram({ bucket: bucketSize, to: MAX_DATE, min_date: MIN_DATE })]);
+    });
+
+    it('waits for the case metadata before it loads the histogram', async () => {
+      server.hold('GET /api/meta');
+      const { result } = await mount();
+
+      expect(server.take()).toEqual([...BOOTSTRAP, list({ ...LIST_SCOPE, ...SORT }), counts(LIST_SCOPE)]);
+      expect(result.current.histogramLoading).toBe(true);
+
+      await answer(server.pending('GET /api/meta')[0], META);
+      expect(server.take()).toEqual([histogram({ bucket: 'day', to: MAX_DATE, min_date: MIN_DATE })]);
+      expect(result.current.histogramLoading).toBe(false);
+    });
+  });
+
   describe('event list', () => {
     it('appends the next page at the loaded offset and stops at the end', async () => {
       server.route('GET /api/events', (request) => (request.params.offset
