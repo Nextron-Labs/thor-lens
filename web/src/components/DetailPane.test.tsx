@@ -44,6 +44,12 @@ function countRenderWork(action: () => void) {
   return { ...renderWork };
 }
 
+async function countRenderWorkAsync(action: () => Promise<void>) {
+  Object.assign(renderWork, { markdown: 0, prettified: 0, highlighted: 0 });
+  await action();
+  return { ...renderWork };
+}
+
 // These tests mount the evidence details the way App does: one DetailPane
 // shows the top of an inspector stack, following a reference pushes the
 // referenced event and Back pops it. In the compact layout the pane sits in
@@ -832,6 +838,37 @@ describe('DetailPane render work', () => {
       typingOnComments: { markdown: 0, prettified: 0, highlighted: 0 },
       typingOnRaw: { markdown: 0, prettified: 0, highlighted: 0 },
     });
+  });
+
+  it('builds only the tab that is shown', () => {
+    const opening = countRenderWork(() => renderInspector({ root: RICH }));
+    const shown = shownPanel();
+    const hiddenPanels = screen.getAllByRole('tabpanel', { hidden: true }).filter((panel) => panel !== shown);
+
+    expect(opening).toEqual({ markdown: 0, prettified: 0, highlighted: 0 });
+    expect(hiddenPanels.map((panel) => panel.childElementCount)).toEqual([0, 0, 0, 0, 0, 0]);
+  });
+
+  it('pretty-prints the raw record for Copy only when Copy is clicked', async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => { copied.push(text); } },
+      configurable: true,
+    });
+    try {
+      renderInspector({ root: RICH });
+
+      const showingRaw = countRenderWork(() => showTab('Raw JSON'));
+      const copying = await countRenderWorkAsync(() => act(async () => { fireEvent.click(copyButton()); }));
+
+      expect({ showingRaw, copying }).toEqual({
+        showingRaw: { markdown: 0, prettified: 0, highlighted: 1 },
+        copying: { markdown: 0, prettified: 1, highlighted: 0 },
+      });
+      expect(copied).toEqual([pretty(RICH.raw_record!)]);
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
   });
 });
 
