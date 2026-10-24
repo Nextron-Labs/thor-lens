@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { memo, useState, useEffect } from 'react';
 import {
   Alert,
   Box,
@@ -179,7 +179,9 @@ function getPhaseColor(phase: string): string {
   }
 }
 
-export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: AgentRunCardProps) {
+// Memoized: the page polls the run list every few seconds and keeps the
+// object of a run that did not change, so only changed runs re-render.
+export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: AgentRunCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -781,7 +783,7 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
       </Stack>
     </Card>
   );
-}
+});
 
 function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
   const phaseColor = getPhaseColor(entry.phase);

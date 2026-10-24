@@ -65,6 +65,21 @@ function EmptyRuns({
   );
 }
 
+// Keeps the previous object of every run whose data did not change, and the
+// previous list when no run changed. AgentRunCard is memoized, so a poll then
+// re-renders only the cards of changed runs, and an unchanged poll renders
+// nothing. Runs are plain JSON from the API: equal encodings are equal runs.
+function reuseUnchangedRuns(previous: AgentRun[], next: AgentRun[]): AgentRun[] {
+  const previousById = new Map(previous.map((run) => [run.run_id, run]));
+  const merged = next.map((run) => {
+    const previousRun = previousById.get(run.run_id);
+    return previousRun && JSON.stringify(previousRun) === JSON.stringify(run) ? previousRun : run;
+  });
+  const unchanged = merged.length === previous.length
+    && merged.every((run, index) => run === previous[index]);
+  return unchanged ? previous : merged;
+}
+
 interface AgentManagementPageProps {
   onAnnotationsChanged?: () => void | Promise<void>;
 }
@@ -107,7 +122,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
       const annotationsChanged = annotationSnapshotRef.current !== null
         && annotationSnapshotRef.current !== annotationSnapshot;
       annotationSnapshotRef.current = annotationSnapshot;
-      setRuns(enriched);
+      setRuns((previous) => reuseUnchangedRuns(previous, enriched));
       setLoadError(null);
       if (annotationsChanged) {
         void Promise.resolve(onAnnotationsChanged?.()).catch((notificationError: unknown) => {
