@@ -978,7 +978,7 @@ describe('useAppState requests', () => {
       ]);
     });
 
-    it('does not query while the Timeline is hidden and reloads when it is shown', async () => {
+    it('does not query while the Timeline is hidden and, shown again, queries what changed', async () => {
       const { result, rerender } = await mount({ timelineActive: false });
       expect(server.take()).toEqual(BOOTSTRAP);
 
@@ -995,15 +995,38 @@ describe('useAppState requests', () => {
         get('/api/tags'),
       ]);
 
+      // Nothing changed while it was hidden: it keeps its rows and pages, and
+      // only the tag facet, which other views change, reloads.
       rerender({ caseName: 'case-a', timelineActive: false });
       await settle();
       rerender({ caseName: 'case-a', timelineActive: true });
       await settle();
+      expect(server.take()).toEqual([get('/api/tags')]);
+    });
+
+    it('reloads a hidden live Timeline once when it is shown after new data arrived', async () => {
+      let revision = 1;
+      server.route('GET /api/meta', () => ({
+        ...META,
+        ingestion: { network_received: true, lifecycle: 'open', data_revision: revision },
+      }));
+      const { rerender } = await mount();
+      server.take();
+
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      revision = 2;
+      await advance(5_000);
+      revision = 3;
+      await advance(5_000);
+      expect(server.take()).toEqual([get('/api/meta'), get('/api/meta')]);
+
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
       expect(server.take()).toEqual([
-        histogram({ ...HISTOGRAM_SCOPE, min_score: '40' }),
         histogram(HISTOGRAM_SCOPE),
-        list({ ...LIST_SCOPE, min_score: '40', ...SORT }),
-        counts({ ...LIST_SCOPE, min_score: '40' }),
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
         get('/api/tags'),
       ]);
     });

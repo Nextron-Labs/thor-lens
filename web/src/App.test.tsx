@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
 import { DatesProvider } from '@mantine/dates';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import App from './App';
 import RootApp from './RootApp';
 import { theme } from './theme';
 import type {
+  CaseEvent,
   CaseIngestionMeta,
   CaseMeta,
   EventSummary,
@@ -54,6 +55,14 @@ function makeEvents(count: number): EventSummary[] {
   }));
 }
 
+function makeCaseEvents(count: number): CaseEvent[] {
+  return makeEvents(count).map((event, index) => ({
+    ...event,
+    title: `Case event ${index}`,
+    object_id: `object-${event.event_id}`,
+  }));
+}
+
 function caseMeta(overrides: Partial<CaseMeta> = {}): CaseMeta {
   return {
     case_name: CASE_NAME,
@@ -84,6 +93,10 @@ interface FakeServer {
   eventsFail: boolean;
   filteredCounts: FilteredCounts;
   exclusionFilters: ExclusionFilter[];
+  // The Case view's actionable lane, newest first; dismissing moves an event
+  // to the dismissed lane.
+  caseEvents: CaseEvent[];
+  dismissedCaseEvents: Set<string>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -136,14 +149,26 @@ async function respond(method: string, url: URL): Promise<Response> {
           offset,
         });
       }
-      case '/api/case-events':
+      case '/api/case-events': {
+        const lane = url.searchParams.get('lane');
+        const offset = Number(url.searchParams.get('offset') || 0);
+        const limit = Number(url.searchParams.get('limit') || 50);
+        // The server's page limit.
+        if (limit > 200) {
+          return json({ error: 'limit must be an integer between 1 and 200' }, 400, 'Bad Request');
+        }
+        const dismissed = server.caseEvents.filter((event) => server.dismissedCaseEvents.has(event.event_id));
+        const actionable = server.caseEvents.filter((event) => !server.dismissedCaseEvents.has(event.event_id));
+        const laneEvents = lane === 'dismissed' ? dismissed : lane === 'actionable' ? actionable : [];
+        const ordered = url.searchParams.get('sort_direction') === 'asc' ? [...laneEvents].reverse() : laneEvents;
         return json({
-          events: [],
-          total: 0,
-          has_more: false,
-          offset: 0,
-          lane_totals: { actionable: 0, needs_review: 0, ai_cleared: 0, dismissed: 0 },
+          events: ordered.slice(offset, offset + limit).map((event) => ({ ...event, case_lane: lane })),
+          total: ordered.length,
+          has_more: offset + limit < ordered.length,
+          offset,
+          lane_totals: { actionable: actionable.length, needs_review: 0, ai_cleared: 0, dismissed: dismissed.length },
         });
+      }
       case '/api/operations':
         return json({
           case_name: CASE_NAME,
@@ -169,6 +194,12 @@ async function respond(method: string, url: URL): Promise<Response> {
     }
   }
   if (/^\/api\/event\/[0-9a-f]{16}\/bookmark$/.test(path)) {
+    return json({ status: 'ok' });
+  }
+  const disposition = path.match(/^\/api\/event\/([0-9a-f]{16})\/case-disposition$/);
+  if (disposition && (method === 'PUT' || method === 'DELETE')) {
+    if (method === 'PUT') server.dismissedCaseEvents.add(disposition[1]);
+    else server.dismissedCaseEvents.delete(disposition[1]);
     return json({ status: 'ok' });
   }
   if (method === 'POST' && path === '/api/config') return json({ status: 'ok' });
@@ -216,6 +247,8 @@ beforeEach(() => {
     eventsFail: false,
     filteredCounts: { object_types: { file: 3 }, time_kinds: { MODIFIED: 3 } },
     exclusionFilters: [],
+    caseEvents: [],
+    dismissedCaseEvents: new Set(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -278,13 +311,17 @@ function currentViews(): ViewName[] {
     .filter((view) => navButton(view).getAttribute('aria-current') === 'page');
 }
 
+// Whether any of the elements is shown. A view that is not shown may stay
+// mounted, hidden.
+const anyShown = (elements: HTMLElement[]) => elements.some((element) => !isInaccessible(element));
+
 // The Timeline is the only view with the histogram, the filters panel, the
 // event table and the keyboard hints.
 function timelineParts() {
   return {
     histogram: Boolean(screen.queryByRole('button', { name: 'Back to previous selection' })),
-    filters: Boolean(screen.queryByLabelText('Search evidence')),
-    table: screen.queryAllByLabelText('Sort evidence').length > 0,
+    filters: anyShown(screen.queryAllByLabelText('Search evidence')),
+    table: anyShown(screen.queryAllByLabelText('Sort evidence')),
     keyboardHints: Boolean(screen.queryByRole('button', { name: 'Collapse keyboard shortcuts' })),
   };
 }
@@ -1032,5 +1069,209 @@ describe('App keyboard shortcuts', () => {
     press('d');
     await waitFor(() => expect(latestEventQuery().from).toBeUndefined());
     expect(screen.queryByRole('button', { name: 'Clear Selection' })).toBeNull();
+  });
+});
+
+describe('App view switches', () => {
+  // The Timeline's full-table queries: the event list, the facet counts and
+  // the histogram.
+  const TIMELINE_QUERIES = ['/api/events', '/api/filtered-counts', '/api/buckets-by-type'];
+  const timelineQueryCounts = () => Object.fromEntries(
+    TIMELINE_QUERIES.map((path) => [path, requestsTo('GET', path).length]),
+  );
+  const eventTitles = () => screen.queryAllByText(/^Event \d+ title$/);
+  const tableViewport = () => screen.getByText('Event 0 title').closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
+  const caseCards = () => screen.queryAllByRole('button', { name: /^Open case event / });
+  const caseViewport = () => caseCards()[0].closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
+  const caseQueries = () => server.requests
+    .filter(({ url }) => url.pathname === '/api/case-events')
+    .map(({ url }) => Object.fromEntries(url.searchParams));
+  const latestCaseQuery = () => caseQueries()[caseQueries().length - 1];
+
+  // Lets the requests that an action started reach the fake API and apply.
+  const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
+
+  async function leaveTimelineAndReturn(view: ViewName = 'Case') {
+    await navigate(view);
+    await settle();
+    await navigate('Timeline');
+    await settle();
+  }
+
+  it('shows the Timeline again without querying it again', async () => {
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+
+    for (const view of ['Case', 'Agents', 'Operations'] as const) {
+      await leaveTimelineAndReturn(view);
+      expect(timelineQueryCounts()).toEqual(before);
+    }
+    expect(screen.getByText('Event 0 title')).toBeTruthy();
+  });
+
+  it('queries nothing when the shown Timeline tab is clicked', async () => {
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+    const tagLoads = requestsTo('GET', '/api/tags').length;
+
+    fireEvent.click(navButton('Timeline'));
+    await settle();
+    expect(timelineQueryCounts()).toEqual(before);
+    expect(requestsTo('GET', '/api/tags')).toHaveLength(tagLoads);
+  });
+
+  it('keeps the loaded Timeline pages and the table scroll position', async () => {
+    server.events = makeEvents(120);
+    await renderTimeline();
+    fireEvent.scroll(tableViewport());
+    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    tableViewport().scrollTop = 900;
+
+    await leaveTimelineAndReturn();
+    expect(eventTitles()).toHaveLength(120);
+    expect(tableViewport().scrollTop).toBe(900);
+  });
+
+  it('keeps the expanded filter sections', async () => {
+    await renderTimeline();
+    const objectTypes = () => screen.getByRole('button', { name: 'Object Types' });
+    fireEvent.click(objectTypes());
+    expect(objectTypes().getAttribute('aria-expanded')).toBe('true');
+
+    await leaveTimelineAndReturn();
+    expect(objectTypes().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('reloads the Timeline once when the case data changed while it was hidden', async () => {
+    const liveMeta = (dataRevision: number) => caseMeta({
+      ingestion: { network_received: true, lifecycle: 'open', data_revision: dataRevision },
+    });
+    server.meta = liveMeta(1);
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+
+    await navigate('Case');
+    server.meta = liveMeta(2);
+    const metaLoads = requestsTo('GET', '/api/meta').length;
+    // A live case polls its metadata at once when the page is shown again.
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(requestsTo('GET', '/api/meta').length).toBeGreaterThan(metaLoads));
+    await settle();
+    expect(timelineQueryCounts()).toEqual(before);
+
+    await navigate('Timeline');
+    await settle();
+    expect(timelineQueryCounts()).toEqual(
+      Object.fromEntries(TIMELINE_QUERIES.map((path) => [path, before[path] + 1])),
+    );
+  });
+
+  it('shows the Timeline with the query that a pivot from the Case view set', async () => {
+    server.caseEvents = makeCaseEvents(3);
+    await renderTimeline();
+    await navigate('Case');
+
+    fireEvent.contextMenu(await screen.findByRole('button', { name: 'Open case event Case event 0' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Based on time' }));
+    await waitFor(() => expect(currentViews()).toEqual(['Timeline']));
+    await waitFor(() => expect(latestEventQuery().from).toBe('2024-01-10T11:30:00'));
+  });
+
+  it('keeps the Case view lane, type, authors and sort across a view switch', async () => {
+    await renderTimeline();
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('radio', { name: /^Dismissed/ }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Comments' }));
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sort case events oldest first' }));
+    await waitFor(() => expect(latestCaseQuery()).toMatchObject({
+      lane: 'dismissed',
+      types: 'comment',
+      categories: 'human',
+      sort_direction: 'asc',
+    }));
+
+    await navigate('Timeline');
+    await navigate('Case');
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^Dismissed/ }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Comments' }).checked).toBe(true);
+    expect(screen.getByRole('button', { name: 'AI' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Sort case events oldest first' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps the loaded case cards after a decision and its undo', async () => {
+    server.caseEvents = makeCaseEvents(60);
+    await renderTimeline();
+    await navigate('Case');
+    await waitFor(() => expect(caseCards()).toHaveLength(50));
+    fireEvent.scroll(caseViewport());
+    await waitFor(() => expect(caseCards()).toHaveLength(60));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Case event 55 from case' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'False positive' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Dismissed \(1\)/ })).toBeTruthy());
+    await settle();
+    expect(caseCards()).toHaveLength(59);
+    expect(screen.queryByRole('button', { name: 'Open case event Case event 55' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open case event Case event 59' })).toBeTruthy();
+
+    const removed = screen.getByRole('alert', { name: 'Removed from case' });
+    fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Dismissed \(0\)/ })).toBeTruthy());
+    await settle();
+    expect(caseCards()).toHaveLength(59);
+    expect(screen.getByRole('button', { name: 'Open case event Case event 55' })).toBeTruthy();
+  });
+});
+
+describe('App shortcuts for closed panels', () => {
+  const tagInput = () => screen.getByPlaceholderText('Add tag...');
+  const detailsOpen = () => Boolean(screen.queryByRole('button', { name: 'Close evidence details' }));
+  const pressOnPage = (key: string) => {
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    fireEvent.keyDown(document.body, { key });
+  };
+
+  describe.each(['wide', 'compact'] as const)('in the %s layout', (layout) => {
+    // The compact layout shows the filters in a drawer and the details in a
+    // dialog.
+    let matchMedia: typeof window.matchMedia;
+    beforeEach(() => {
+      matchMedia = window.matchMedia;
+      if (layout !== 'compact') return;
+      window.matchMedia = (query: string) => ({
+        ...matchMedia(query),
+        matches: query === '(max-width: 68.75em)',
+      });
+    });
+    afterEach(() => {
+      window.matchMedia = matchMedia;
+    });
+
+    it('t opens the closed details of the selected event with the tag field focused', async () => {
+      await renderTimeline();
+      fireEvent.click(screen.getByText('Event 0 title'));
+      await waitFor(() => expect(detailsOpen()).toBe(true));
+      pressOnPage('Escape');
+      await waitFor(() => expect(detailsOpen()).toBe(false));
+
+      pressOnPage('t');
+      await waitFor(() => expect(document.activeElement).toBe(tagInput()));
+    });
+
+    it('/ focuses the search box', async () => {
+      await renderTimeline();
+      pressOnPage('/');
+
+      if (layout === 'compact') {
+        const drawer = await screen.findByRole('dialog', { name: 'Filters' });
+        await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByLabelText('Search evidence')));
+      } else {
+        expect(document.activeElement).toBe(screen.getByLabelText('Search evidence'));
+      }
+    });
   });
 });
