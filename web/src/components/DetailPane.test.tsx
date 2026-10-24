@@ -9,6 +9,41 @@ import { CompactDetailDrawer } from './CompactDetailDrawer';
 import { DetailPane } from './DetailPane';
 import { EventContextMenu } from './EventContextMenu';
 
+// Counts how often a comment's Markdown is parsed and a stored record is
+// pretty-printed or highlighted, so a test can tell what an interaction rebuilt.
+// Both pass through to the real code.
+const renderWork = vi.hoisted(() => ({ markdown: 0, prettified: 0, highlighted: 0 }));
+vi.mock('react-markdown', async (importOriginal) => {
+  const original = await importOriginal<typeof import('react-markdown')>();
+  return {
+    ...original,
+    default: (options: Parameters<typeof original.default>[0]) => {
+      renderWork.markdown += 1;
+      return original.default(options);
+    },
+  };
+});
+vi.mock('../utils/rawJson', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../utils/rawJson')>();
+  return {
+    ...original,
+    prettifyJSON: (json: string | undefined) => {
+      renderWork.prettified += 1;
+      return original.prettifyJSON(json);
+    },
+    formatJSON: (json: string | undefined) => {
+      renderWork.highlighted += 1;
+      return original.formatJSON(json);
+    },
+  };
+});
+
+function countRenderWork(action: () => void) {
+  Object.assign(renderWork, { markdown: 0, prettified: 0, highlighted: 0 });
+  action();
+  return { ...renderWork };
+}
+
 // These tests mount the evidence details the way App does: one DetailPane
 // shows the top of an inspector stack, following a reference pushes the
 // referenced event and Back pops it. In the compact layout the pane sits in
@@ -777,6 +812,26 @@ describe('DetailPane annotation fields', () => {
     renderInspector({ tagInputRef });
 
     expect(tagInputRef.current).toBe(tagBox());
+  });
+});
+
+describe('DetailPane render work', () => {
+  it('parses no comment and formats no record while a tag or comment is typed', () => {
+    renderInspector({ root: RICH });
+    showTab(/Comments/);
+    const typingOnComments = countRenderWork(() => {
+      fireEvent.change(commentBox(), { target: { value: 'Drops' } });
+      fireEvent.change(tagBox(), { target: { value: 'd' } });
+    });
+    showTab('Raw JSON');
+    const typingOnRaw = countRenderWork(() => {
+      fireEvent.change(tagBox(), { target: { value: 'dr' } });
+    });
+
+    expect({ typingOnComments, typingOnRaw }).toEqual({
+      typingOnComments: { markdown: 0, prettified: 0, highlighted: 0 },
+      typingOnRaw: { markdown: 0, prettified: 0, highlighted: 0 },
+    });
   });
 });
 
