@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -85,11 +86,20 @@ func NewAPIHandler(query *storage.DuckDBEngine, annotations *storage.Annotations
 	}
 }
 
-// Helper to write JSON response
+// writeJSON answers 200 with data as JSON. It encodes the whole body before it
+// writes any of it, so a value that JSON cannot encode (a NaN, a time after
+// the year 9999) answers 500 with a JSON error instead of 200 with an empty
+// body.
 func writeJSON(w http.ResponseWriter, data interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(data); err != nil {
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(data); err != nil {
 		log.Error().Err(err).Msg("Failed to encode JSON response")
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to encode response: %v", err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(body.Bytes()); err != nil {
+		log.Error().Err(err).Msg("Failed to write JSON response")
 	}
 }
 

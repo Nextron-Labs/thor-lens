@@ -943,6 +943,10 @@ The web UI uses these local API groups:
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
+The API handlers answer an error with its status and the JSON body
+`{"error": "<message>"}`. A response that the server cannot encode as JSON,
+for example one that holds a NaN, answers `500` with such an error.
+
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the remaining
 files: `400` for an invalid name or timezone, `409` for a taken name, an
