@@ -66,19 +66,20 @@ func listToolsOverRPC(t *testing.T, h *Handler) []listedTool {
 	return response.Result.Tools
 }
 
-// toolClasses is the published catalogue. A tool writes when it changes the
-// annotation store (tags, comments, bookmarks, selections, exclusion filters);
-// every other tool only reads. Renaming or removing a tool breaks clients and
-// scenarios that call it by name, so a change here must be deliberate.
+// toolClasses is the published catalogue. A read tool changes nothing; an
+// annotate tool adds or updates rows of the annotation store (tags, comments,
+// bookmarks, selections, exclusion filters); a remove tool deletes them.
+// Renaming or removing a tool breaks clients and scenarios that call it by
+// name, so a change here must be deliberate.
 var toolClasses = map[string]string{
-	"add_comment":                   "write",
-	"add_exclusion_filter":          "write",
-	"add_tag":                       "write",
-	"add_to_selection":              "write",
-	"apply_agent_annotation_bundle": "write",
-	"bulk_add_tag":                  "write",
-	"bulk_add_to_selection":         "write",
-	"create_selection":              "write",
+	"add_comment":                   "annotate",
+	"add_exclusion_filter":          "annotate",
+	"add_tag":                       "annotate",
+	"add_to_selection":              "annotate",
+	"apply_agent_annotation_bundle": "annotate",
+	"bulk_add_tag":                  "annotate",
+	"bulk_add_to_selection":         "annotate",
+	"create_selection":              "annotate",
 	"find_hosts":                    "read",
 	"find_related_events":           "read",
 	"get_bookmarked_events":         "read",
@@ -111,12 +112,12 @@ var toolClasses = map[string]string{
 	"list_scans":                    "read",
 	"list_selections":               "read",
 	"list_tags":                     "read",
-	"remove_bookmark":               "write",
-	"remove_exclusion_filter":       "write",
-	"remove_from_selection":         "write",
-	"remove_tag":                    "write",
+	"remove_bookmark":               "remove",
+	"remove_exclusion_filter":       "remove",
+	"remove_from_selection":         "remove",
+	"remove_tag":                    "remove",
 	"search_events":                 "read",
-	"set_bookmark":                  "write",
+	"set_bookmark":                  "annotate",
 	"summarize_time_range":          "read",
 }
 
@@ -172,7 +173,7 @@ func TestToolsListAnnotationsNeverUnderstateWrites(t *testing.T) {
 			t.Errorf("%s publishes incomplete annotations %+v", tool.Name, hints)
 			continue
 		}
-		if toolClasses[tool.Name] == "write" && *hints.ReadOnlyHint {
+		if toolClasses[tool.Name] != "read" && *hints.ReadOnlyHint {
 			t.Errorf("%s changes the annotation store but publishes readOnlyHint true", tool.Name)
 		}
 		if *hints.ReadOnlyHint && *hints.DestructiveHint {
@@ -186,6 +187,40 @@ func TestToolsListAnnotationsNeverUnderstateWrites(t *testing.T) {
 		if hints.ReadOnlyHint == nil || !*hints.ReadOnlyHint || hints.IdempotentHint == nil || !*hints.IdempotentHint ||
 			hints.OpenWorldHint == nil || *hints.OpenWorldHint {
 			t.Errorf("%s annotations = %+v, want read-only, idempotent and closed-world", name, hints)
+		}
+	}
+}
+
+// classHints are the annotations each tool class publishes, in the order
+// readOnlyHint, destructiveHint, idempotentHint, openWorldHint. Clients ask
+// for approval by these hints: a read tool changes nothing, an annotate tool
+// only adds or updates annotations, and a remove tool deletes them; repeating
+// a removal changes nothing more. An annotate tool is not idempotent because a
+// second add_comment adds a second comment. No tool reaches beyond the active
+// case, so none is open-world.
+var classHints = map[string][4]bool{
+	"read":     {true, false, true, false},
+	"annotate": {false, false, false, false},
+	"remove":   {false, true, true, false},
+}
+
+func TestToolAnnotationsByClass(t *testing.T) {
+	handler := newContractHandler(t)
+	for _, tool := range listToolsOverRPC(t, handler) {
+		want, ok := classHints[toolClasses[tool.Name]]
+		if !ok {
+			t.Errorf("%s has no class in toolClasses", tool.Name)
+			continue
+		}
+		hints := tool.Annotations
+		if hints.ReadOnlyHint == nil || hints.DestructiveHint == nil || hints.IdempotentHint == nil || hints.OpenWorldHint == nil {
+			t.Errorf("%s publishes incomplete annotations %+v", tool.Name, hints)
+			continue
+		}
+		got := [4]bool{*hints.ReadOnlyHint, *hints.DestructiveHint, *hints.IdempotentHint, *hints.OpenWorldHint}
+		if got != want {
+			t.Errorf("%s (%s) publishes readOnlyHint=%v destructiveHint=%v idempotentHint=%v openWorldHint=%v, want %v",
+				tool.Name, toolClasses[tool.Name], got[0], got[1], got[2], got[3], want)
 		}
 	}
 }
