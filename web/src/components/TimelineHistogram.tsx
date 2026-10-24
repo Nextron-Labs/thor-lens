@@ -100,6 +100,9 @@ const SELECTED_BAR_OUTLINE = '1px solid var(--mantine-color-gray-1)';
 const MAX_COMPARED_HOSTS = 4;
 const MAX_TOOLTIP_HOSTS = 5;
 const HOST_BREAKDOWN_HEIGHT = 6;
+// A bucket's type and host counts are only in its details: show them on
+// keyboard focus and touch as well as on mouse hover.
+const BUCKET_TOOLTIP_EVENTS = { hover: true, focus: true, touch: true };
 
 type HostCountEntry = readonly [hostname: string, count: number];
 
@@ -1194,6 +1197,7 @@ export function TimelineHistogram({
                 position="top"
                 withArrow
                 openDelay={100}
+                events={BUCKET_TOOLTIP_EVENTS}
                 color="dark.8"
                 styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
               >
@@ -1305,6 +1309,7 @@ export function TimelineHistogram({
                 position="top"
                 withArrow
                 openDelay={100}
+                events={BUCKET_TOOLTIP_EVENTS}
                 color="dark.8"
                 styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
               >
