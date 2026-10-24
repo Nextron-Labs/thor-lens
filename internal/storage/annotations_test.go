@@ -526,8 +526,9 @@ func TestReopenKeepsHumanCommentWithAgentPrefix(t *testing.T) {
 	}
 }
 
-// dumpAnnotationDatabase renders every table row and every schema object of the
-// store's database as text so two openings can be compared exactly.
+// dumpAnnotationDatabase renders every table row, every schema object and the
+// schema version of the store's database as text so two openings can be
+// compared exactly.
 func dumpAnnotationDatabase(t *testing.T, store *AnnotationsStore) map[string][]string {
 	t.Helper()
 	queryLines := func(query string) []string {
@@ -576,7 +577,8 @@ func dumpAnnotationDatabase(t *testing.T, store *AnnotationsStore) map[string][]
 	}
 
 	dump := map[string][]string{
-		"sqlite_master": queryLines("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"),
+		"sqlite_master":       queryLines("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"),
+		"pragma user_version": queryLines("PRAGMA user_version"),
 	}
 	for _, table := range tables {
 		dump[table] = queryLines("SELECT * FROM " + table + " ORDER BY rowid")
