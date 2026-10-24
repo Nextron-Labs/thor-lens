@@ -434,7 +434,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		go func() {
 			defer wg.Done()
 			for work := range lineChan {
-				resultChan <- parseInputLine(run.cfg.CaseName, file.format, work, run.registry)
+				resultChan <- run.parseLine(file, work)
 			}
 		}()
 	}
@@ -447,10 +447,6 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		var processedLines int64
 		for parsed := range resultChan {
 			processedLines++
-			for i := range parsed.events {
-				storage.NormalizeEventTimestamps(&parsed.events[i])
-			}
-			assignSourceEventIDs(run.cfg.CaseName, parsed.work, parsed.events)
 
 			if parsed.diagnostic != nil && collectorErr == nil {
 				eventID := ""
@@ -533,16 +529,13 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 			if !lineWritten {
 				continue
 			}
-			if parsed.work.oversize == nil {
-				run.scanEvidence.Record(file.format, file.index, parsed.work.lineNum, parsed.work.line)
-			}
+			run.scanEvidence.Record(file.index, parsed.work.lineNum, parsed.scanEnvelope)
 			counts.SourceRecords++
 			if len(parsed.events) > 0 {
 				run.sourceObjectTypeCounts[parsed.events[0].ObjectType]++
 			}
 			assessmentRecord := false
 			timedAssessmentRecord := false
-			detectionBearingRecord := false
 			for _, evt := range parsed.events {
 				if !strings.EqualFold(evt.RecordKind, "assessment") {
 					continue
@@ -551,16 +544,13 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 				if !timeline.IsUntimedEvent(evt) {
 					timedAssessmentRecord = true
 				}
-				if hasNonEmptyReasons(evt.RawReasons) {
-					detectionBearingRecord = true
-				}
 			}
 			if assessmentRecord {
 				counts.AssessmentSourceRecords++
 				if timedAssessmentRecord {
 					counts.TimedAssessmentRecords++
 				}
-				if detectionBearingRecord {
+				if parsed.detectionBearing {
 					counts.DetectionBearingSourceRecords++
 				}
 			}
@@ -787,6 +777,47 @@ type parsedLine struct {
 	events     []timeline.Event
 	diagnostic *lineDiagnostic
 	fallback   bool
+
+	// Set by importRun.parseLine, for the collector of importFile.
+	detectionBearing bool
+	scanEnvelope     *fileScanEnvelope
+}
+
+// parseLine does the work on a line that depends on nothing but the line, so
+// that the parse workers of importFile do it in parallel and the collector,
+// which receives the lines in no fixed order, only writes and counts them. It
+// parses the line, normalizes the times of its events and gives them their
+// IDs, tells whether an assessment of it has detection reasons, and decodes
+// its scan evidence.
+func (run *importRun) parseLine(file inputFile, work lineWork) parsedLine {
+	parsed := parseInputLine(run.cfg.CaseName, file.format, work, run.registry)
+	for i := range parsed.events {
+		storage.NormalizeEventTimestamps(&parsed.events[i])
+	}
+	assignSourceEventIDs(run.cfg.CaseName, work, parsed.events)
+	parsed.detectionBearing = detectionBearing(parsed.events)
+	if work.oversize == nil {
+		parsed.scanEnvelope = run.scanEvidence.Envelope(file.format, work.line)
+	}
+	return parsed
+}
+
+// detectionBearing reports whether an assessment among events, the events of
+// one record, has detection reasons. The events of a record share their
+// reasons, which are then decoded once.
+func detectionBearing(events []timeline.Event) bool {
+	checked := false
+	var checkedReasons string
+	for _, evt := range events {
+		if !strings.EqualFold(evt.RecordKind, "assessment") || (checked && evt.RawReasons == checkedReasons) {
+			continue
+		}
+		if hasNonEmptyReasons(evt.RawReasons) {
+			return true
+		}
+		checked, checkedReasons = true, evt.RawReasons
+	}
+	return false
 }
 
 func parseInputLine(caseName string, format LogFormat, work lineWork, registry *types.Registry) parsedLine {

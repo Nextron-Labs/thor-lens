@@ -14,13 +14,13 @@ func TestFileScanEvidenceTrackerOnlyParsesStandardThorLogs(t *testing.T) {
 	const record = `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:00:00Z","hostname":"HOST-A","scan_id":"scan-a","level":"Alert","module":"NamedPipe"},"message":"assessment","score":80,"subject":{"type":"named pipe","pipe":"test"},"reasons":[{"signature":{"score":80}}]}`
 
 	tracker := &fileScanEvidenceTracker{}
-	tracker.Record(FormatAuditTrail, 0, 1, record)
-	tracker.Record(FormatUnknown, 0, 2, record)
+	tracker.Record(0, 1, tracker.Envelope(FormatAuditTrail, record))
+	tracker.Record(0, 2, tracker.Envelope(FormatUnknown, record))
 	if len(tracker.records) != 0 {
 		t.Fatalf("non-standard formats produced scan evidence: %#v", tracker.records)
 	}
 
-	tracker.Record(FormatThorLog, 0, 3, record)
+	tracker.Record(0, 3, tracker.Envelope(FormatThorLog, record))
 	if len(tracker.records) != 1 {
 		t.Fatalf("standard v3 format produced %d scan evidence records, want 1", len(tracker.records))
 	}
