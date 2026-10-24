@@ -4,9 +4,11 @@ package ingest
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -91,6 +93,74 @@ func TestWindowsSharingConflictsAreTransient(t *testing.T) {
 	} {
 		if got := isTransientFileError(test.err); got != test.want {
 			t.Errorf("isTransientFileError(%v) = %t, want %t", test.err, got, test.want)
+		}
+	}
+}
+
+// The other side: a reader that inspects and opens a file while it is
+// renamed over can fail too, as the committed checkpoint read did. The test
+// logs which errors it saw; each must be one that isTransientFileError
+// accepts.
+func TestReadingAFileThatIsBeingReplacedFailsOnlyTransiently(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan map[string]error, 1)
+	go func() {
+		failures := map[string]error{}
+		count := map[string]int{}
+		record := func(step string, err error) {
+			var errno syscall.Errno
+			key := step + ": " + err.Error()
+			if errors.As(err, &errno) {
+				key = fmt.Sprintf("%s: errno %d (%v)", step, uint32(errno), errno)
+			}
+			failures[key] = err
+			count[key]++
+		}
+		for {
+			select {
+			case <-stop:
+				for key := range failures {
+					t.Logf("%s, %d times", key, count[key])
+				}
+				done <- failures
+				return
+			default:
+			}
+			if _, err := os.Lstat(target); err != nil {
+				record("lstat", err)
+				continue
+			}
+			if _, err := os.ReadFile(target); err != nil {
+				record("read", err)
+			}
+		}
+	}()
+	for k := 1; k <= 200; k++ {
+		temp := filepath.Join(dir, fmt.Sprintf("next-%d", k))
+		if err := os.WriteFile(temp, []byte(fmt.Sprint(k)), 0o600); err != nil {
+			close(stop)
+			<-done
+			t.Fatal(err)
+		}
+		if err := renameWithRetry(temp, target); err != nil {
+			close(stop)
+			<-done
+			t.Fatalf("replace %d: %v", k, err)
+		}
+	}
+	close(stop)
+	failures := <-done
+	if len(failures) == 0 {
+		t.Log("no read failed while the file was replaced")
+	}
+	for key, err := range failures {
+		if !isTransientFileError(err) {
+			t.Errorf("%s is not an error that the committed read retries", key)
 		}
 	}
 }
