@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -184,6 +186,7 @@ func firstLiveLineBoundary(path string, start, target int64, maxRecordBytes int)
 func (l *LiveCase) normalizeRanges(ctx context.Context, planned []plannedLiveRange) ([]timeline.Event, liveDelta, []byte, []liveSourceRange, error) {
 	registry := types.NewRegistryWithLogLocation(l.location)
 	delta := newLiveDelta()
+	hostnames := make(map[string]struct{})
 	var events []timeline.Event
 	var diagnostics bytes.Buffer
 	encoder := json.NewEncoder(&diagnostics)
@@ -243,7 +246,7 @@ func (l *LiveCase) normalizeRanges(ctx context.Context, planned []plannedLiveRan
 					return nil, liveDelta{}, nil, nil, fmt.Errorf("encode live import diagnostic: %w", err)
 				}
 			}
-			accumulateLiveParsedLine(&delta, parsed)
+			accumulateLiveParsedLine(&delta, hostnames, parsed)
 			events = append(events, parsed.events...)
 			if readErr != nil && readErr != io.EOF {
 				_ = file.Close()
@@ -260,7 +263,7 @@ func (l *LiveCase) normalizeRanges(ctx context.Context, planned []plannedLiveRan
 		item.range_.EndLine = lineNumber
 		ranges = append(ranges, item.range_)
 	}
-	sort.Strings(delta.Hostnames)
+	delta.Hostnames = slices.Sorted(maps.Keys(hostnames))
 	if delta.Result.Diagnostics > 0 {
 		delta.Result.ParseErrorReport = importDiagnosticReportName
 	}
@@ -278,15 +281,14 @@ func newLiveDelta() liveDelta {
 	}
 }
 
-func accumulateLiveParsedLine(delta *liveDelta, parsed parsedLine) {
+// accumulateLiveParsedLine adds one parsed line to the delta of its batch and
+// its host names to hostnames, the set of the batch that becomes
+// delta.Hostnames once every line is added.
+func accumulateLiveParsedLine(delta *liveDelta, hostnames map[string]struct{}, parsed parsedLine) {
 	delta.Result.InputLines++
 	delta.Result.SourceRecords++
 	if len(parsed.events) > 0 {
 		delta.Result.SourceObjectTypeCounts[parsed.events[0].ObjectType]++
-	}
-	hostnames := make(map[string]struct{})
-	for _, existing := range delta.Hostnames {
-		hostnames[existing] = struct{}{}
 	}
 	assessmentRecord := false
 	timedAssessmentRecord := false
@@ -333,10 +335,6 @@ func accumulateLiveParsedLine(delta *liveDelta, parsed parsedLine) {
 				detectionBearingRecord = true
 			}
 		}
-	}
-	delta.Hostnames = delta.Hostnames[:0]
-	for hostname := range hostnames {
-		delta.Hostnames = append(delta.Hostnames, hostname)
 	}
 	if assessmentRecord {
 		delta.Result.AssessmentSourceRecords++
