@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
@@ -143,7 +144,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 	if importWorkers < 1 {
 		return fmt.Errorf("workers must be at least 1")
 	}
-	if err := validateCaseName(importCase); err != nil {
+	if err := timeline.ValidateCaseName(importCase); err != nil {
 		return err
 	}
 	if importDiscardPrevious && !importReplace {
@@ -376,29 +377,4 @@ func printPreviousCaseKept(w io.Writer, previousCaseDir string) {
 	}
 	fmt.Fprintf(w, "\n  Previous case kept:             %s\n", previousCaseDir)
 	fmt.Fprintln(w, "    It holds the old tags, comments, and event files; delete it when you no longer need them.")
-}
-
-func validateCaseName(name string) error {
-	if name != strings.TrimSpace(name) {
-		return fmt.Errorf("case name must not start or end with whitespace")
-	}
-	if len(name) > 128 {
-		return fmt.Errorf("case name must be 128 characters or fewer")
-	}
-	clean := filepath.Clean(name)
-	if strings.TrimSpace(name) == "" || clean == "." {
-		return fmt.Errorf("case name is required")
-	}
-	if clean == ".." || strings.HasPrefix(name, ".") {
-		return fmt.Errorf("case name must not be a relative or hidden path")
-	}
-	if filepath.IsAbs(name) || clean != filepath.Base(clean) || strings.ContainsAny(name, `/\\`) {
-		return fmt.Errorf("case name must not contain path separators")
-	}
-	for _, character := range name {
-		if character < 0x20 || character == 0x7f {
-			return fmt.Errorf("case name must not contain control characters")
-		}
-	}
-	return nil
 }

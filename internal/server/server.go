@@ -19,6 +19,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/ingest"
 	"github.com/NextronSystems/thor-lens/internal/mcp"
 	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
 
@@ -131,7 +132,7 @@ func ValidateConfig(cfg Config) error {
 	if cfg.MCPStdio {
 		return fmt.Errorf("--ingest-listen cannot be used with --mcp-stdio")
 	}
-	if err := validateCaseName(cfg.IngestCase); err != nil {
+	if err := timeline.ValidateCaseName(cfg.IngestCase); err != nil {
 		return fmt.Errorf("invalid --ingest-case: %w", err)
 	}
 	hasCert := cfg.IngestTLSCert != ""

@@ -131,8 +131,8 @@ func validateConfig(cfg Config) error {
 	if len(cfg.LogPaths) == 0 {
 		return fmt.Errorf("no log files configured")
 	}
-	if strings.TrimSpace(cfg.CaseName) == "" {
-		return fmt.Errorf("case name is required")
+	if err := timeline.ValidateCaseName(cfg.CaseName); err != nil {
+		return err
 	}
 	if strings.TrimSpace(cfg.CaseDir) == "" {
 		return fmt.Errorf("case directory is required")

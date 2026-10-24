@@ -33,9 +33,7 @@ func OpenLive(cfg LiveConfig) (*LiveCase, error) {
 }
 
 func validateLiveConfig(cfg LiveConfig) (LiveConfig, *time.Location, error) {
-	if cfg.CaseName == "" || cfg.CaseName != strings.TrimSpace(cfg.CaseName) || len(cfg.CaseName) > 128 ||
-		cfg.CaseName == "." || cfg.CaseName == ".." || strings.HasPrefix(cfg.CaseName, ".") ||
-		filepath.Base(cfg.CaseName) != cfg.CaseName || strings.ContainsAny(cfg.CaseName, `/\\`) {
+	if timeline.ValidateCaseName(cfg.CaseName) != nil {
 		return LiveConfig{}, nil, fmt.Errorf("live case name is invalid")
 	}
 	if cfg.SessionID == "" || len(cfg.SessionID) > 128 {

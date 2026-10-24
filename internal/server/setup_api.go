@@ -570,7 +570,7 @@ func (h *caseHost) listCasesWithLists(lists ingestionLists) ([]caseSummary, erro
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		if err := validateCaseName(entry.Name()); err != nil {
+		if err := timeline.ValidateCaseName(entry.Name()); err != nil {
 			continue
 		}
 		caseDir := filepath.Join(h.casesDir, entry.Name())
@@ -880,7 +880,7 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			caseName = strings.TrimSpace(value)
-			if err := validateNewCaseName(caseName); err != nil {
+			if err := timeline.ValidateNewCaseName(caseName); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
@@ -902,7 +902,7 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := validateCaseName(caseName); err != nil {
+	if err := timeline.ValidateCaseName(caseName); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
