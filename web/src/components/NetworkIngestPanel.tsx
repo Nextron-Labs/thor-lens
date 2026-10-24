@@ -46,13 +46,9 @@ import {
 } from 'react';
 import * as api from '../api/client';
 import type {
-  IngestCompletionEvidence,
-  IngestCoverageStatus,
-  IngestHealth,
   IngestFinalizeCleanupScan,
   IngestScanRemovalPreview,
   IngestScanSummary,
-  IngestTransportState,
   MCPInfo,
   NetworkIngestResponse,
   NetworkIngestSnapshot,
@@ -313,28 +309,6 @@ function readableError(error: unknown): string {
   return error instanceof Error ? error.message : 'An unexpected error occurred.';
 }
 
-function transportState(snapshot: NetworkIngestSnapshot): IngestTransportState | undefined {
-  return snapshot.transport_state ?? snapshot.lifecycle;
-}
-
-function completionEvidence(
-  snapshot: NetworkIngestSnapshot,
-): IngestCompletionEvidence | undefined {
-  return snapshot.completion_evidence ?? snapshot.completeness;
-}
-
-function coverageStatus(snapshot: NetworkIngestSnapshot): IngestCoverageStatus | undefined {
-  return snapshot.coverage_status ?? snapshot.coverage;
-}
-
-function ingestHealth(snapshot: NetworkIngestSnapshot): IngestHealth | undefined {
-  return snapshot.ingest_health ?? snapshot.health;
-}
-
-function responseSnapshot(response: NetworkIngestResponse): NetworkIngestSnapshot | undefined {
-  return response.session ?? response.snapshot;
-}
-
 function withoutTransportScheme(value: string): string {
   return value.trim().replace(/^(?:tcp|tls):\/\//i, '');
 }
@@ -401,7 +375,6 @@ function finiteCount(...values: Array<number | undefined>): number | undefined {
 
 function sessionHostnames(snapshot: NetworkIngestSnapshot): string[] {
   const values = [
-    ...(snapshot.hostnames ?? []),
     ...(snapshot.sources ?? []).map((source) => source.hostname ?? ''),
     ...(snapshot.scans ?? []).map((scan) => scan.hostname ?? ''),
   ];
@@ -410,28 +383,20 @@ function sessionHostnames(snapshot: NetworkIngestSnapshot): string[] {
 }
 
 function observedScanCount(snapshot: NetworkIngestSnapshot): number | undefined {
-  return finiteCount(snapshot.observed_scan_count, snapshot.identified_scans, snapshot.scans?.length);
+  return finiteCount(snapshot.identified_scans, snapshot.scans?.length);
 }
 
 function reportedCompleteScanCount(snapshot: NetworkIngestSnapshot): number | undefined {
-  const explicitCount = finiteCount(
-    snapshot.reported_complete_scan_count,
-    snapshot.reported_complete_scans,
-  );
-  if (explicitCount !== undefined) {
-    return explicitCount;
+  if (snapshot.reported_complete_scans !== undefined) {
+    return snapshot.reported_complete_scans;
   }
   if (!snapshot.scans) return undefined;
-  return snapshot.scans.filter((scan) => (
-    scan.finish_observed === true
-    || scan.completion_evidence === 'reported_complete'
-    || scan.source_status === 'reported_complete'
-  )).length;
+  return snapshot.scans.filter((scan) => scan.finish_observed === true).length;
 }
 
 function sessionAnnouncement(snapshot: NetworkIngestSnapshot): string {
   const name = snapshot.case_name ? ` for ${snapshot.case_name}` : '';
-  switch (transportState(snapshot)) {
+  switch (snapshot.lifecycle) {
     case 'finalizing': return `THOR Lens is sealing the received case${name}.`;
     case 'published': return `The received case${name} is sealed.`;
     case 'finalization_failed': return `THOR Lens could not seal the received case${name}.`;
@@ -446,9 +411,9 @@ function sessionAnnouncement(snapshot: NetworkIngestSnapshot): string {
 
 function pollInterval(response: NetworkIngestResponse): number {
   if (!response.enabled) return DISABLED_POLL_INTERVAL_MS;
-  const snapshot = responseSnapshot(response);
+  const snapshot = response.session;
   if (!snapshot) return IDLE_POLL_INTERVAL_MS;
-  return (snapshot.active_connections ?? 0) > 0 || transportState(snapshot) === 'finalizing'
+  return (snapshot.active_connections ?? 0) > 0 || snapshot.lifecycle === 'finalizing'
     ? ACTIVE_POLL_INTERVAL_MS
     : IDLE_POLL_INTERVAL_MS;
 }
@@ -513,25 +478,15 @@ function scanRemovalBlockReason(scan: IngestScanSummary): string | undefined {
   if (!scan.scan_ref) {
     return 'This receiver has not provided a stable reference for this scan yet.';
   }
-  if (scan.removal?.allowed === false) {
-    return scan.removal.reason || 'This scan cannot be removed.';
-  }
-  if (scan.removal_allowed === false) {
-    return scan.removal_blocked_reason || 'This scan cannot be removed.';
-  }
   if (scanIsConnected(scan)) {
     return 'Wait until this scan is no longer connected before removing it.';
-  }
-  const annotationCount = scan.removal?.annotation_count ?? scan.annotation_count ?? 0;
-  if (annotationCount > 0) {
-    return `${formatCount(annotationCount)} analyst ${annotationCount === 1 ? 'annotation refers' : 'annotations refer'} to this scan.`;
   }
   return undefined;
 }
 
 function scanStartBasis(scan: IngestScanSummary): string {
   if (!scan.startup_observed_at) return 'First record received';
-  const basis = scan.startup_time_basis ?? scan.start_time_basis;
+  const basis = scan.startup_time_basis;
   if (basis === 'thor_startup_record_meta_time') return 'THOR startup record';
   return basis ? `THOR startup · ${basis.replace(/_/g, ' ')}` : 'THOR startup observed';
 }
@@ -572,7 +527,7 @@ const ScanRow = memo(function ScanRow({
   const status = scanStatus(scan);
   const removalBlockReason = removalDisabledReason || scanRemovalBlockReason(scan);
   const startTime = scan.startup_observed_at || scan.first_received_at;
-  const records = finiteCount(scan.received_records, scan.records);
+  const records = scan.records;
   return (
     <Table.Tr>
       <Table.Td>
@@ -903,7 +858,7 @@ function SealScanReview({
                           </Text>
                           <Badge color={status.color} variant="light" size="xs">{status.label}</Badge>
                           <Text size="xs" c="dimmed">
-                            {formatCount(finiteCount(attempt.received_records, attempt.records))} records
+                            {formatCount(attempt.records)} records
                           </Text>
                           {(attempt.startup_observed_at || attempt.first_received_at) ? (
                             <Text size="xs" c="dimmed">
@@ -990,17 +945,15 @@ export function NetworkIngestPanel({
   const onCasesChangedRef = useRef(onCasesChanged);
   const previousSessionStateRef = useRef('');
   const previousDataRevisionRef = useRef<number | undefined>(
-    initialState ? responseSnapshot(initialState)?.data_revision : undefined,
+    initialState?.session?.data_revision,
   );
   const focusTerminalStatusRef = useRef(false);
   const terminalStatusRef = useRef<HTMLDivElement>(null);
   const copyStatusTimerRef = useRef<number | null>(null);
   const removalRequestSequenceRef = useRef(0);
   const cleanupPreviewSequenceRef = useRef(0);
-  const currentSnapshot = ingestResponse ? responseSnapshot(ingestResponse) : undefined;
-  const currentTransportState = currentSnapshot
-    ? transportState(currentSnapshot)
-    : undefined;
+  const currentSnapshot = ingestResponse?.session;
+  const currentTransportState = currentSnapshot?.lifecycle;
   const currentScans = useMemo(
     () => currentSnapshot?.scans ?? [],
     [currentSnapshot?.scans],
@@ -1049,13 +1002,13 @@ export function NetworkIngestPanel({
     { display = true }: { display?: boolean } = {},
   ) => {
     const nextResponse = shareUnchangedScans(responseRef.current, fetchedResponse);
-    const nextSnapshot = responseSnapshot(nextResponse);
+    const nextSnapshot = nextResponse.session;
     const nextState = nextSnapshot
       ? [
-          transportState(nextSnapshot) ?? 'unknown',
-          completionEvidence(nextSnapshot) ?? 'unknown',
-          coverageStatus(nextSnapshot) ?? 'unknown',
-          ingestHealth(nextSnapshot) ?? 'unknown',
+          nextSnapshot.lifecycle ?? 'unknown',
+          nextSnapshot.completeness ?? 'unknown',
+          nextSnapshot.coverage ?? 'unknown',
+          nextSnapshot.health ?? 'unknown',
         ].join('|')
       : '';
     const previousState = previousSessionStateRef.current;
@@ -1070,7 +1023,7 @@ export function NetworkIngestPanel({
     if (display && nextSnapshot && previousState && nextState !== previousState) {
       setAnnouncement(sessionAnnouncement(nextSnapshot));
       const previousTransport = previousState.split('|')[0];
-      const nextTransport = transportState(nextSnapshot);
+      const nextTransport = nextSnapshot.lifecycle;
       if (
         previousTransport !== nextTransport
         && (nextTransport === 'published' || nextTransport === 'finalization_failed')
@@ -1078,7 +1031,7 @@ export function NetworkIngestPanel({
         focusTerminalStatusRef.current = true;
       }
     }
-    if (nextSnapshot && transportState(nextSnapshot) === 'published') {
+    if (nextSnapshot?.lifecycle === 'published') {
       if (!previousState || previousState.split('|')[0] !== 'published') {
         onCasesChangedRef.current();
       }
@@ -1316,7 +1269,7 @@ export function NetworkIngestPanel({
 
   if (!ingestResponse?.enabled) return null;
 
-  const snapshot = responseSnapshot(ingestResponse);
+  const snapshot = ingestResponse.session;
   const statusOutOfDate = refreshError !== null;
   const senderInstructions = thorSenderInstructions(ingestResponse, snapshot);
   const senderEndpoint = ingestResponse.sender_address
@@ -1347,19 +1300,17 @@ export function NetworkIngestPanel({
     ? `${senderInstructions.protocol === 'TCPTLS' ? 'tls' : 'tcp'}://${senderInstructions.endpoint}`
     : undefined;
   const destinationCase = ingestResponse.case_name || snapshot?.case_name;
-  const state = snapshot ? transportState(snapshot) : undefined;
+  const state = snapshot?.lifecycle;
   const automaticSessionResumed = ingestResponse.session_resumed === true
     && ingestResponse.case_automatic !== false;
-  const completion = snapshot ? completionEvidence(snapshot) : undefined;
-  const coverage = snapshot ? coverageStatus(snapshot) : undefined;
-  const health = snapshot ? ingestHealth(snapshot) : undefined;
+  const completion = snapshot?.completeness;
+  const coverage = snapshot?.coverage;
+  const health = snapshot?.health;
   const activeConnections = snapshot?.active_connections ?? 0;
   const deniedConnections = snapshot?.denied_connections ?? 0;
   const transportErrors = snapshot?.transport_errors ?? 0;
   const connectionIssues = deniedConnections + transportErrors;
-  const validRecords = snapshot
-    ? finiteCount(snapshot.records_accepted, snapshot.records)
-    : undefined;
+  const validRecords = snapshot?.records;
   const materializedRecords = snapshot?.materialized_records;
   const availableRecords = materializedRecords ?? validRecords;
   const recordsProcessing = validRecords !== undefined && materializedRecords !== undefined
@@ -1370,18 +1321,12 @@ export function NetworkIngestPanel({
     : recordsProcessing !== undefined && recordsProcessing > 0
       ? `${formatCount(validRecords)} received · ${formatCount(recordsProcessing)} processing`
       : `${formatCount(validRecords)} received · all available`;
-  const rejectedRecords = snapshot
-    ? finiteCount(snapshot.records_rejected, snapshot.rejected)
-    : undefined;
-  const diagnostics = snapshot
-    ? finiteCount(snapshot.diagnostic_count, snapshot.diagnostics)
-    : undefined;
+  const rejectedRecords = snapshot?.rejected;
+  const diagnostics = snapshot?.diagnostics;
   const recordsNeedingAttention = rejectedRecords === undefined && diagnostics === undefined
     ? undefined
     : Math.max(rejectedRecords ?? 0, diagnostics ?? 0);
-  const receivedBytes = snapshot
-    ? finiteCount(snapshot.bytes_received, snapshot.bytes)
-    : undefined;
+  const receivedBytes = snapshot?.bytes;
   const scansObserved = snapshot ? observedScanCount(snapshot) : undefined;
   const scansComplete = snapshot ? reportedCompleteScanCount(snapshot) : undefined;
   const scansPopulationEligible = snapshot?.population_eligible_scans;
@@ -1400,7 +1345,7 @@ export function NetworkIngestPanel({
     && activeConnections === 0
     && !noValidRecords
     && !finalizePending;
-  const publishedCaseName = snapshot?.published_case_name || snapshot?.case_name;
+  const publishedCaseName = snapshot?.case_name;
   const receivedCaseAvailable = Boolean(
     publishedCaseName
     && ((materializedRecords ?? 0) > 0 || state === 'published'),
@@ -2164,9 +2109,7 @@ export function NetworkIngestPanel({
                   role="alert"
                 >
                   THOR Lens could not seal the case. The received data is still stored.
-                  {snapshot.finalization_error || snapshot.error
-                    ? ` ${snapshot.finalization_error || snapshot.error}`
-                    : ''}
+                  {snapshot.error ? ` ${snapshot.error}` : ''}
                 </Alert>
               ) : null}
 
@@ -2234,8 +2177,7 @@ export function NetworkIngestPanel({
                 <Box>
                   <Text size="xs" c="dimmed">Events to remove</Text>
                   <Text size="xs" ff="monospace" fw={700}>
-                    {formatCount(removalPreview?.affected_events
-                      ?? finiteCount(removalScan.received_records, removalScan.records))}
+                    {formatCount(removalPreview?.affected_events ?? removalScan.records)}
                   </Text>
                 </Box>
               </SimpleGrid>

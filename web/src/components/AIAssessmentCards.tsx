@@ -58,7 +58,7 @@ function normalizedAssessmentConfidence(confidence: number): number {
 }
 
 function assessmentTimestamp(assessment: AIAssessment): string {
-  return assessment.assessed_at || assessment.updated_at || assessment.created_at || '';
+  return assessment.assessed_at || assessment.created_at || '';
 }
 
 function distinctiveRunSuffix(runID: string): string {

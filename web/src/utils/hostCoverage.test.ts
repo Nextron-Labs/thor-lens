@@ -3,7 +3,7 @@ import type { IngestScanSummary } from '../api/types';
 import { deriveHostCoverage } from './hostCoverage';
 
 const complete = (hostname?: string): IngestScanSummary => ({ hostname, finish_observed: true });
-const incomplete = (hostname?: string): IngestScanSummary => ({ hostname, state: 'partial' });
+const incomplete = (hostname?: string): IngestScanSummary => ({ hostname, finish_observed: false });
 
 describe('deriveHostCoverage', () => {
   it('is unknown without scans, even when the case names hosts', () => {

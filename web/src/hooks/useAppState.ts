@@ -138,7 +138,6 @@ function liveMetaSignature(meta: CaseMeta): string {
     scans: (meta.ingestion?.scans ?? []).map((scan) => [
       scan.hostname,
       scan.scan_id,
-      scan.state ?? scan.scan_state,
       scan.finish_observed,
       scan.last_received_at,
     ]),

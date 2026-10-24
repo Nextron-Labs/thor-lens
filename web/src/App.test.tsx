@@ -602,37 +602,37 @@ describe('App case warnings', () => {
   it.each<[string, CaseIngestionMeta, string | null]>([
     [
       'a degraded receiver with rejected records',
-      { network_received: true, lifecycle: 'published', ingestion_health: 'degraded', rejected_records: 3 },
+      { network_received: true, lifecycle: 'published', health: 'degraded', rejected: 3 },
       'Some received records need attention. 3 received records need review.',
     ],
     [
-      'a failed receiver (legacy field names)',
+      'a failed receiver',
       { network_received: true, lifecycle: 'published', health: 'failed', rejected: 1 },
       'THOR Lens recorded a receiver error while collecting this case. 1 received record needs review.',
     ],
     [
       'rejected records without a health value',
-      { network_received: true, lifecycle: 'receive_failed', rejected_records: 2 },
+      { network_received: true, lifecycle: 'receive_failed', rejected: 2 },
       'Receiver health could not be verified. 2 received records need review.',
     ],
     [
       'a healthy receiver with rejected records',
-      { network_received: true, lifecycle: 'published', ingestion_health: 'healthy', rejected_records: 4 },
+      { network_received: true, lifecycle: 'published', health: 'healthy', rejected: 4 },
       '4 received records need review.',
     ],
     [
       'a healthy receiver without rejected records',
-      { network_received: true, lifecycle: 'published', ingestion_health: 'healthy', rejected_records: 0 },
+      { network_received: true, lifecycle: 'published', health: 'healthy', rejected: 0 },
       null,
     ],
     [
       'an open receiver',
-      { network_received: true, lifecycle: 'open', ingestion_health: 'failed', rejected_records: 5 },
+      { network_received: true, lifecycle: 'open', health: 'failed', rejected: 5 },
       null,
     ],
     [
       'an imported case',
-      { network_received: false, lifecycle: 'published', ingestion_health: 'failed', rejected_records: 5 },
+      { network_received: false, lifecycle: 'published', health: 'failed', rejected: 5 },
       null,
     ],
   ])('network receiver warning for %s', async (_, ingestion, expectedText) => {
@@ -712,7 +712,7 @@ describe('App case warnings', () => {
 
   it('keeps the case warnings in order above the evidence', async () => {
     server.meta = caseMeta({
-      ingestion: { network_received: true, lifecycle: 'published', ingestion_health: 'degraded' },
+      ingestion: { network_received: true, lifecycle: 'published', health: 'degraded' },
       import_diagnostics: 2,
       skipped_files: ['a.bin'],
     });
@@ -734,7 +734,7 @@ describe('App case warnings', () => {
 
   it('keeps dismissed warnings dismissed across view switches', async () => {
     server.meta = caseMeta({
-      ingestion: { network_received: true, lifecycle: 'published', ingestion_health: 'degraded' },
+      ingestion: { network_received: true, lifecycle: 'published', health: 'degraded' },
       import_diagnostics: 2,
     });
     await renderTimeline();

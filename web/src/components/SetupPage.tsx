@@ -409,7 +409,6 @@ export function SetupPage({
   const selectedBytes = files.reduce((total, file) => total + file.size, 0);
   const receiverBoundCaseName = (
     ingestionInfo?.session?.case_name
-    ?? ingestionInfo?.snapshot?.case_name
     ?? ingestionInfo?.case_name
     ?? ''
   ).trim().toLowerCase();
@@ -800,7 +799,7 @@ export function SetupPage({
     const fileCount = activeJob?.file_count
       || activeJob?.file_names?.length
       || (activeJob?.file_name ? 1 : files.length);
-    const currentFileIndex = activeJob?.current_file_index ?? activeJob?.file_index;
+    const currentFileIndex = activeJob?.current_file_index;
     const activeFileCount = activeJob?.file_count;
     const currentFilePosition = currentFileIndex
       && activeFileCount
@@ -1169,8 +1168,8 @@ export function SetupPage({
     );
   }
 
-  const receiverSnapshot = ingestionInfo?.session ?? ingestionInfo?.snapshot;
-  const receiverLifecycle = receiverSnapshot?.transport_state ?? receiverSnapshot?.lifecycle;
+  const receiverSnapshot = ingestionInfo?.session;
+  const receiverLifecycle = receiverSnapshot?.lifecycle;
   const receiverConnections = receiverSnapshot?.active_connections ?? 0;
   const receiverTabStatus = !ingestionInfo
     ? { label: 'Checking', color: 'gray' }

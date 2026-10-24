@@ -38,10 +38,8 @@ export function CaseWarnings({
     importRecordsNeedingReview === 0,
   );
   const networkIngestion = meta?.ingestion?.network_received ? meta.ingestion : null;
-  const networkIngestionHealth = networkIngestion?.ingestion_health ?? networkIngestion?.health;
-  const networkRejectedRecords = networkIngestion?.rejected_records
-    ?? networkIngestion?.rejected
-    ?? 0;
+  const networkIngestionHealth = networkIngestion?.health;
+  const networkRejectedRecords = networkIngestion?.rejected ?? 0;
   const networkIngestionNeedsReview = Boolean(
     networkIngestion
     && networkIngestion.lifecycle !== 'open'

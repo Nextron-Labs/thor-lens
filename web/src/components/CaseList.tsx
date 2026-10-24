@@ -67,11 +67,8 @@ function CaseListItem({
   const networkIngestion = existingCase.ingestion?.network_received
     ? existingCase.ingestion
     : null;
-  const networkCompletionConfirmed = (
-    networkIngestion?.source_status ?? networkIngestion?.completeness
-  ) === 'reported_complete' && (
-    networkIngestion?.coverage_status ?? networkIngestion?.coverage
-  ) === 'count_consistent';
+  const networkCompletionConfirmed = networkIngestion?.completeness === 'reported_complete'
+    && networkIngestion?.coverage === 'count_consistent';
   const ingestionLifecycle = networkIngestion?.lifecycle;
   const hostCoverage = deriveHostCoverage(networkIngestion?.scans ?? [], [], {
     identifiedScans: networkIngestion?.identified_scans,
