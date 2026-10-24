@@ -135,6 +135,10 @@ export interface CaseIngestionMeta {
   scans?: IngestScanSummary[];
 }
 
+// How far the live case has caught up with the received records. "retrying"
+// means preparing received records failed; projection_error then explains it.
+export type LiveProjectionStatus = 'waiting' | 'processing' | 'current' | 'retrying' | 'complete';
+
 export interface NetworkIngestSnapshot {
   session_id?: string;
   case_name?: string;
@@ -166,6 +170,9 @@ export interface NetworkIngestSnapshot {
   listen_address?: string;
   sources?: IngestSourceSummary[];
   scans?: IngestScanSummary[];
+  case_available?: boolean;
+  projection_status?: LiveProjectionStatus;
+  projection_error?: string;
 }
 
 export interface NetworkIngestResponse {

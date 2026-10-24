@@ -2033,6 +2033,21 @@ export function NetworkIngestPanel({
                 />
               </SimpleGrid>
 
+              {snapshot.projection_status === 'retrying' ? (
+                <Alert
+                  color="orange"
+                  icon={<IconAlertTriangle size={16} />}
+                  role="status"
+                  title="Newly received records are not ready for analysis"
+                >
+                  {snapshot.projection_error
+                    ? `${snapshot.projection_error.replace(/\.$/, '')}. `
+                    : ''}
+                  The received data is kept. If this persists, the THOR Lens service log
+                  names the cause.
+                </Alert>
+              ) : null}
+
               <Group gap="xs" wrap="wrap" mih={24} aria-label="Receiver data status">
                 <Badge
                   color={coverage === 'count_consistent' && !statusOutOfDate
