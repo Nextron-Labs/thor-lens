@@ -459,13 +459,17 @@ func standardV3OriginReferences(contextJSON json.RawMessage) json.RawMessage {
 	var references []standardV3Reference
 	seen := make(map[string]struct{})
 	for _, contextObject := range context {
-		targetID := standardV3ContextTargetID(contextObject.Object)
-		if targetID == "" {
-			continue
-		}
+		// Decoded at the object's first origin relation: most context
+		// objects have none.
+		targetID := ""
 		for _, relation := range contextObject.Relations {
 			if !strings.EqualFold(strings.TrimSpace(relation.Name), "origin") {
 				continue
+			}
+			if targetID == "" {
+				if targetID = standardV3ContextTargetID(contextObject.Object); targetID == "" {
+					break
+				}
 			}
 			key := targetID + "\x00" + strings.ToLower(relation.Name)
 			if _, exists := seen[key]; exists {
