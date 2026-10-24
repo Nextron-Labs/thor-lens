@@ -1,4 +1,5 @@
-// Case metadata
+// Case metadata. /api/meta sends every key; a time bound, list or map that
+// the case does not have is null.
 export interface CaseMeta {
   case_name: string;
   source_file: string;
@@ -20,17 +21,18 @@ export interface CaseMeta {
   assessment_source_records?: number;
   timed_assessment_records?: number;
   detection_bearing_source_records?: number;
-  min_ts: string;
-  max_ts: string;
+  // null for a case without timed events
+  min_ts: string | null;
+  max_ts: string | null;
   object_type_counts: Record<string, number>;
-  source_object_type_counts?: Record<string, number>;
-  record_kind_counts?: Record<string, number>;
-  time_basis_counts?: Record<string, number>;
-  source_files?: string[];
+  source_object_type_counts?: Record<string, number> | null;
+  record_kind_counts?: Record<string, number> | null;
+  time_basis_counts?: Record<string, number> | null;
+  source_files?: string[] | null;
   source_format?: string;
-  hostnames?: string[];
-  skipped_files?: string[];
-  ingestion?: CaseIngestionMeta;
+  hostnames?: string[] | null;
+  skipped_files?: string[] | null;
+  ingestion?: CaseIngestionMeta | null;
   data_version?: number;
 }
 
@@ -413,9 +415,10 @@ export interface EventSummary {
 // Full event detail
 export interface EventDetail extends EventSummary {
   object_id: string;
-  raw_object: string;
-  raw_reasons: string;
-  raw_references: string;
+  // Absent when the record has no such section.
+  raw_object?: string;
+  raw_reasons?: string;
+  raw_references?: string;
   raw_record?: string;
   tag_details?: TagAnnotation[];
   bookmarks?: BookmarkAnnotation[];

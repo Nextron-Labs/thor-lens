@@ -414,8 +414,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const histogramMaxDate = forceIncludeOutliers
     ? caseRangeMaxDate
     : uiConfig.timeline_future_days < 0 ? undefined : maxDate;
-  const histogramRangeFrom = filters.from || histogramMinDate || meta?.min_ts;
-  const histogramRangeTo = filters.to || histogramMaxDate || meta?.max_ts;
+  const histogramRangeFrom = filters.from || histogramMinDate || meta?.min_ts || undefined;
+  const histogramRangeTo = filters.to || histogramMaxDate || meta?.max_ts || undefined;
   const histogramFiltersActive = Boolean(
     debouncedSearch
       || filters.selectedTypes.length

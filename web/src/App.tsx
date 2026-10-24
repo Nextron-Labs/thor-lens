@@ -896,7 +896,7 @@ function App({
     }
     const totalTimelinePoints = meta.timeline_timed_rows
       ?? Math.max(0, meta.timeline_rows - (meta.untimed_rows || 0));
-    const metadataMinYear = new Date(meta.min_ts).getUTCFullYear();
+    const metadataMinYear = new Date(meta.min_ts ?? '').getUTCFullYear();
     if (
       meta.timeline_timed_rows == null
       && (!Number.isFinite(metadataMinYear) || metadataMinYear <= 1677)
