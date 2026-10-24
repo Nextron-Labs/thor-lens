@@ -304,12 +304,13 @@ func fileScanFinishEvidence(envelope fileScanEnvelope) (bool, time.Time, time.Ti
 	if json.Unmarshal(envelope.Fields, &fields) != nil {
 		return false, time.Time{}, time.Time{}
 	}
-	observedAt, observedErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(envelope.Meta.Time))
-	endTime, endErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(fields.EndTime))
-	if observedErr != nil || endErr != nil {
+	// The receiver's rule: a time that meta.json cannot store is no evidence.
+	observedAt, observedOK := ingest.ParseV3Time(envelope.Meta.Time)
+	endTime, endOK := ingest.ParseV3Time(fields.EndTime)
+	if !observedOK || !endOK {
 		return false, time.Time{}, time.Time{}
 	}
-	return true, observedAt.UTC(), endTime.UTC()
+	return true, observedAt, endTime
 }
 
 func fileScanReportCounts(fields json.RawMessage, field string) (map[string]int64, bool) {

@@ -1,10 +1,13 @@
 package importer
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
@@ -318,6 +321,42 @@ func TestProcessV3HotfixUsesOccurrenceBasis(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].TimeKind != "LAST_HOTFIX" || events[0].TimeBasis != timeline.TimeBasisOccurrence {
 		t.Fatalf("events = %#v, want LAST_HOTFIX occurrence", events)
+	}
+}
+
+// Times at the edges of the years 0 to 9999 in UTC reach the timeline row as
+// before: storage normalization makes an unstorable subject time an
+// INVALID_OUT_OF_RANGE row and drops an unstorable meta.time, and THOR's unset
+// times (#136) stay sentinels. Every row leaves the importer encodable.
+func TestProcessV3BoundaryTimesLeaveEncodableRows(t *testing.T) {
+	const line = `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":%q,"hostname":"HOST1","module":"Filescan","scan_id":"scan-1"},"message":"File assessment","subject":{"type":"file","path":"C:\\Temp\\a.exe","file_times":{"modified":%q}}}`
+	const observed = "2026-08-22T10:41:33Z"
+	for _, test := range []struct {
+		metaTime, modified string
+		wantKind           string
+		wantObserved       bool
+	}{
+		{metaTime: "0000-01-01T00:00:00+01:00", modified: "0000-01-01T00:00:00+01:00", wantKind: storage.InvalidOutOfRangeTimeKind},
+		{metaTime: "0000-01-01T00:00:00-01:00", modified: "0000-01-01T00:00:00-01:00", wantKind: storage.InvalidOutOfRangeTimeKind},
+		{metaTime: "9999-12-31T23:59:59-01:00", modified: "9999-12-31T23:59:59-01:00", wantKind: storage.InvalidOutOfRangeTimeKind},
+		{metaTime: "9999-12-31T23:59:59+01:00", modified: "9999-12-31T23:59:59+01:00", wantKind: storage.InvalidOutOfRangeTimeKind},
+		{metaTime: observed, modified: "0001-01-01T00:00:00Z", wantKind: timeline.UntimedTimeKind, wantObserved: true},
+		{metaTime: observed, modified: "2185-07-21T23:34:33.709551616Z", wantKind: timeline.UntimedTimeKind, wantObserved: true},
+	} {
+		events, err := processThorLogLine("case-a", fmt.Sprintf(line, test.metaTime, test.modified))
+		if err != nil || len(events) != 1 {
+			t.Errorf("meta.time %s, modified %s: %d events, error %v; want one event", test.metaTime, test.modified, len(events), err)
+			continue
+		}
+		event := events[0]
+		storage.NormalizeEventTimestamps(&event)
+		if event.TimeKind != test.wantKind || (event.ObservedAt != nil) != test.wantObserved {
+			t.Errorf("meta.time %s, modified %s: time kind %s, observed_at %v; want %s, observed_at kept %t",
+				test.metaTime, test.modified, event.TimeKind, event.ObservedAt, test.wantKind, test.wantObserved)
+		}
+		if _, err := json.Marshal(event); err != nil {
+			t.Errorf("meta.time %s, modified %s: row cannot be encoded: %v", test.metaTime, test.modified, err)
+		}
 	}
 }
 

@@ -698,14 +698,14 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		scan.LastReceivedAt = timePointer(receivedAt)
 	}
 	if envelope.Type == "THOR message" && envelope.Meta.Module == "Startup" {
-		if startupAt, valid := parseV3Time(envelope.Meta.Time); valid &&
+		if startupAt, valid := ParseV3Time(envelope.Meta.Time); valid &&
 			(scan.StartupObservedAt == nil || startupAt.Before(*scan.StartupObservedAt)) {
 			scan.StartupObservedAt = timePointer(startupAt)
 			scan.StartupTimeBasis = ScanTimeBasisTHORStartupRecord
 		}
 	}
 	if envelope.Type == "THOR message" && normalizedLevel(envelope.Meta.Level) == "errors" {
-		errorAt, valid := parseV3Time(envelope.Meta.Time)
+		errorAt, valid := ParseV3Time(envelope.Meta.Time)
 		if valid {
 			scan.LastErrorTimeBasis = ScanTimeBasisTHORRecord
 		} else {
