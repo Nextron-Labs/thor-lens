@@ -105,6 +105,7 @@ func TestResolveProviderMatrix(t *testing.T) {
 	reliability := config.LLMConfig{TimeoutSeconds: 5, RetryAttempts: 2, StructuredOutputRetries: 3, MaxOutputTokens: 64}
 	withProvider := func(name string, settings config.ProviderConfig) *config.Config {
 		cfg := &config.Config{DefaultProvider: name, LLM: reliability}
+		cfg.DefaultLimits.MaxContextTokens = 12000
 		switch name {
 		case "openai":
 			cfg.Providers.OpenAI = settings
@@ -126,6 +127,7 @@ func TestResolveProviderMatrix(t *testing.T) {
 		return Provider{ID: id, Config: llm.ProviderConfig{
 			APIKey: apiKey, Model: "test-model", BaseURL: "http://127.0.0.1:1/v1", Cloud: cloud,
 			MaxTokens: 64, TimeoutSeconds: 5, RetryAttempts: 2, StructuredOutputRetries: 3,
+			MaxContextTokens: 12000,
 		}}
 	}
 

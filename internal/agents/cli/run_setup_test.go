@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -519,18 +520,25 @@ func TestRunNamesAMissingDefaultProviderLikeTheWorker(t *testing.T) {
 func TestRunTalksToTheSelectedProvider(t *testing.T) {
 	scenarioPath := writeMissionScenario(t)
 
+	// An evidence budget far above the default shows that local Ollama sizes
+	// its context window from the configuration.
+	const evidenceBudget = 100000
+
 	tests := []struct {
 		name          string
 		provider      string
 		extra         string
+		basePath      string
 		wantPath      string
 		wantAuth      string
 		wantAPIKeyHdr string
+		wantNumCtx    bool
 	}{
 		{name: "openai", provider: "openai", wantPath: "/openai/chat/completions", wantAuth: "Bearer sk-openai"},
 		{name: "anthropic", provider: "anthropic", wantPath: "/anthropic/v1/messages", wantAPIKeyHdr: "sk-anthropic"},
 		{name: "openrouter", provider: "openrouter", wantPath: "/openrouter/chat/completions", wantAuth: "Bearer sk-openrouter"},
-		{name: "local ollama", provider: "ollama", wantPath: "/ollama/v1/chat/completions"},
+		{name: "local ollama", provider: "ollama", wantPath: "/ollama/api/chat", wantNumCtx: true},
+		{name: "local ollama behind an OpenAI-compatible proxy", provider: "ollama", basePath: "/v1", wantPath: "/ollama/v1/chat/completions"},
 		{name: "ollama cloud", provider: "ollama", extra: "    cloud: true\n", wantPath: "/ollama/chat", wantAuth: "Bearer sk-ollama"},
 	}
 	for _, tt := range tests {
@@ -541,8 +549,9 @@ func TestRunTalksToTheSelectedProvider(t *testing.T) {
 				apiKey = "    api_key: sk-" + tt.provider + "\n"
 			}
 			config := writeTestFile(t, "agent_config.yaml", "default_provider: "+tt.provider+"\nproviders:\n  "+tt.provider+
-				":\n    enabled: true\n    model: "+tt.provider+"-test-model\n    base_url: "+llm.URL+"/"+tt.provider+"\n"+apiKey+tt.extra+
-				"llm:\n  timeout_seconds: 5\n  retry_attempts: 1\n  structured_output_retries: 1\n  max_output_tokens: 64\n")
+				":\n    enabled: true\n    model: "+tt.provider+"-test-model\n    base_url: "+llm.URL+"/"+tt.provider+tt.basePath+"\n"+apiKey+tt.extra+
+				"llm:\n  timeout_seconds: 5\n  retry_attempts: 1\n  structured_output_retries: 1\n  max_output_tokens: 64\n"+
+				"default_limits:\n  max_context_tokens: "+strconv.Itoa(evidenceBudget)+"\n")
 
 			_, stderr, exitCode := runCLI(t, "run", "--server", "http://127.0.0.1:1/mcp", "--config", config, "--scenario", scenarioPath, "--dry-run")
 
@@ -561,6 +570,11 @@ func TestRunTalksToTheSelectedProvider(t *testing.T) {
 			}
 			if request.maxTokens() != float64(64) {
 				t.Errorf("output token limit = %v, want 64", request.maxTokens())
+			}
+			options, _ := request.body["options"].(map[string]any)
+			numCtx, hasNumCtx := options["num_ctx"].(float64)
+			if hasNumCtx != tt.wantNumCtx || (tt.wantNumCtx && numCtx <= evidenceBudget) {
+				t.Errorf("options.num_ctx = %v (set %v), want set %v and above the evidence budget %d", options["num_ctx"], hasNumCtx, tt.wantNumCtx, evidenceBudget)
 			}
 		})
 	}

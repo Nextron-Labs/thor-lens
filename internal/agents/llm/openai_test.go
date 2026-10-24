@@ -179,7 +179,7 @@ func TestOpenAIChatDiagnosesEmptyContentFinishReason(t *testing.T) {
 
 func TestOllamaCompatibilityChatUsesLegacyMaxTokensField(t *testing.T) {
 	rawClient, err := NewClient(ProviderOllama, ProviderConfig{
-		BaseURL:       "http://ollama.test",
+		BaseURL:       "http://ollama.test/v1",
 		MaxTokens:     456,
 		RetryAttempts: 1,
 	})

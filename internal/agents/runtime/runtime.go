@@ -38,7 +38,8 @@ func (p Provider) Name() string {
 
 // ResolveProvider selects the default provider of cfg. It must be enabled and,
 // unless it is a local Ollama, have an API key. Its client configuration
-// carries the provider-independent reliability settings of cfg.LLM.
+// carries the provider-independent reliability settings of cfg.LLM and the
+// evidence budget of cfg.DefaultLimits.
 func ResolveProvider(cfg *config.Config) (Provider, error) {
 	if cfg == nil {
 		return Provider{}, fmt.Errorf("LLM configuration is missing")
@@ -81,6 +82,7 @@ func ResolveProvider(cfg *config.Config) (Provider, error) {
 		TimeoutSeconds:          cfg.LLM.TimeoutSeconds,
 		RetryAttempts:           cfg.LLM.RetryAttempts,
 		StructuredOutputRetries: cfg.LLM.StructuredOutputRetries,
+		MaxContextTokens:        cfg.DefaultLimits.MaxContextTokens,
 	}
 	return provider, nil
 }

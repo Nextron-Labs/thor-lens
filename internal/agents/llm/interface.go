@@ -227,5 +227,9 @@ type ProviderConfig struct {
 	RetryAttempts           int    `json:"retry_attempts,omitempty" yaml:"retry_attempts,omitempty"`
 	StructuredOutputRetries int    `json:"structured_output_retries,omitempty" yaml:"structured_output_retries,omitempty"`
 	Cloud                   bool   `json:"cloud,omitempty" yaml:"cloud,omitempty"`
-	useLegacyMaxTokens      bool
+	// MaxContextTokens is the evidence budget of one model call
+	// (default_limits.max_context_tokens). Local Ollama sizes its context
+	// window from it.
+	MaxContextTokens   int `json:"max_context_tokens,omitempty" yaml:"max_context_tokens,omitempty"`
+	useLegacyMaxTokens bool
 }

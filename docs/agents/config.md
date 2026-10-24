@@ -139,7 +139,15 @@ Every provider accepts:
 | `base_url` | Optional endpoint override. |
 
 `ollama` additionally accepts `cloud`. Local mode normally uses
-`http://localhost:11434`. Cloud mode normally uses:
+`http://localhost:11434` and calls Ollama's native chat API, `/api/chat`
+(`/api` is appended unless the base URL already ends in it), with a context
+window sized for the run; see
+[Local Ollama context window](#local-ollama-context-window). A local base URL
+that ends in `/v1`, such as `http://proxy.example:4000/v1`, selects Ollama's
+OpenAI-compatible API instead, for a proxy that speaks only the OpenAI
+protocol. That API cannot set the context window.
+
+Cloud mode normally uses:
 
 ```yaml
 providers:
@@ -196,11 +204,61 @@ and can stop before they write any answer, so they usually need a higher value.
 | Setting | Runtime default | Meaning |
 |---|---:|---|
 | `max_events_per_expansion` | 10 | Maximum events admitted by one evidence expansion. |
-| `max_context_tokens` | 8000 | Approximate evidence-context budget for a model call. |
+| `max_context_tokens` | 8000 | Approximate evidence-context budget for a model call. Local Ollama also sizes its context window from it. |
 
 Scenario limits separately bound wall time, task attempts, model calls,
 relationship depth, repetition, and annotation actions. See
 [`scenarios.md`](scenarios.md).
+
+### Local Ollama context window
+
+Ollama runs each prompt in a context window of `num_ctx` tokens and cuts a
+longer prompt without an error, so the model answers on part of the
+instructions and evidence. Its default window is small (4096 tokens on
+machines with less than 24 GiB of VRAM), while an analysis call at the default
+limits sends about 2,800 tokens of instructions and up to 8,000 tokens of
+evidence, and reserves 4,096 tokens for the answer.
+
+Every local Ollama request therefore sets `num_ctx` from
+`max_context_tokens` and `max_output_tokens`: about 3,400 tokens for the
+longest instructions and a corrective retry, plus `max_context_tokens`, plus a
+quarter of both for evidence such as hashes and paths that needs more tokens
+than the estimate of 4 characters per token, plus `max_output_tokens`, rounded
+up to a multiple of 1,024.
+
+| `max_context_tokens` | `max_output_tokens` | `num_ctx` |
+|---:|---:|---:|
+| 4000 | 4096 | 14,336 |
+| 8000 (default) | 4096 (default) | 18,432 |
+| 16000 | 4096 | 28,672 |
+| 8000 | 16384 | 30,720 |
+
+- The request's `num_ctx` takes precedence over `OLLAMA_CONTEXT_LENGTH` and a
+  Modelfile `num_ctx` for these calls.
+- Every call of a run asks for the same window, so Ollama does not reload the
+  model between calls. Only the one retry of an answer cut off at
+  `max_output_tokens` asks for a larger window along with the larger output
+  limit, which reloads the model.
+- A larger window needs more memory. If the model no longer fits in GPU memory
+  (`ollama ps` shows a CPU share), lower `max_context_tokens`.
+- Ollama reports how many prompt tokens the model saw (`prompt_eval_count`).
+  When that count shows a cut prompt, the run logs one warning with the count,
+  `num_ctx`, and the estimate. Older Ollama versions cut a prompt to exactly
+  the window, current versions to about half of it, and a count below half the
+  estimate means the window was smaller than requested (for example, the
+  model's maximum context). Lower `max_context_tokens` or use a model with a
+  longer context.
+
+Ollama Cloud requests set no `num_ctx`: cloud models run at their maximum
+context.
+
+A base URL that ends in `/v1` uses the OpenAI-compatible API, which cannot set
+`num_ctx`, so the Ollama server's window applies. Set `OLLAMA_CONTEXT_LENGTH`
+on that server, or create a model with `PARAMETER num_ctx` in a Modelfile, to
+at least the value from the table. Earlier releases sent every local request
+to `/v1`, appending it to the base URL; a proxy that speaks only the OpenAI
+protocol and is configured without `/v1` now receives native `/api/chat`
+requests, so add `/v1` to its base URL.
 
 ## Privacy and redaction
 
