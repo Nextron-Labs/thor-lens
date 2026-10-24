@@ -229,6 +229,31 @@ func TestCommandLineMistakeExitsTwo(t *testing.T) {
 			want: "Error: invalid --case: case name must not be a relative or hidden path",
 		},
 		{
+			name: "no workers",
+			args: []string{"import", "--log", "audit.jsonl", "--case", "demo", "--workers", "0"},
+			want: "Error: --workers must be between 1 and 64",
+		},
+		{
+			name: "too many workers",
+			args: []string{"import", "--log", "audit.jsonl", "--case", "demo", "--workers", "65"},
+			want: "Error: --workers must be between 1 and 64",
+		},
+		{
+			name: "new case with a Windows device name",
+			args: []string{"import", "--log", "audit.jsonl", "--case", "CON"},
+			want: `Error: invalid --case: case name "CON" is a device name reserved by Windows`,
+		},
+		{
+			name: "new case with a character Windows refuses",
+			args: []string{"import", "--log", "audit.jsonl", "--case", "a:b"},
+			want: `Error: invalid --case: case name must not contain any of < > : " | ? * (Windows does not allow them in folder names)`,
+		},
+		{
+			name: "new case with a trailing period",
+			args: []string{"import", "--log", "audit.jsonl", "--case", "report."},
+			want: "Error: invalid --case: case name must not end with a period (Windows removes it from folder names)",
+		},
+		{
 			name: "discard without replace",
 			args: []string{"import", "--log", "audit.jsonl", "--case", "demo", "--discard-previous"},
 			want: "Error: --discard-previous requires --replace",
@@ -292,6 +317,7 @@ func TestHelpVersionAndImportExitZero(t *testing.T) {
 		{name: "no command", args: nil, want: "Available Commands:"},
 		{name: "import help", args: []string{"import", "--help"}, want: "Usage:\n  thorlens import [flags]\n"},
 		{name: "import", args: []string{"import", "--log", "audit.jsonl", "--case", "demo"}, want: "IMPORT COMPLETED SUCCESSFULLY"},
+		{name: "import with the most workers", args: []string{"import", "--log", "audit.jsonl", "--case", "demo", "--workers", "64"}, want: "IMPORT COMPLETED SUCCESSFULLY"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
