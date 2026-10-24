@@ -317,6 +317,7 @@ function App({
     forceIncludeOutliers,
     setForceIncludeOutliers,
     clearAllTags,
+    noteAnnotationsChanged,
   } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
 
   // A hidden Timeline's histogram measures no width. Keep the bucket count it
@@ -596,8 +597,15 @@ function App({
 
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
+    noteAnnotationsChanged();
     await refreshTags();
-  }, [refreshTags]);
+  }, [noteAnnotationsChanged, refreshTags]);
+
+  // The Case view reloads its own cards after a decision.
+  const handleCaseAnnotationsChanged = useCallback(async () => {
+    noteAnnotationsChanged();
+    await refreshTags();
+  }, [noteAnnotationsChanged, refreshTags]);
 
   // Agent runs continue in the background after the user returns to Timeline.
   // Keep the lightweight tag facet current without reloading the large event
@@ -687,9 +695,10 @@ function App({
     const normalizedComment = comment.trim();
     if (!eventId || !normalizedComment) return;
     await api.addComment(eventId, normalizedComment);
+    noteAnnotationsChanged();
     await refreshInspectedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
-  }, [inspectedEvent?.event_id, refreshInspectedEvent]);
+  }, [inspectedEvent?.event_id, noteAnnotationsChanged, refreshInspectedEvent]);
 
   const handleToggleInspectedBookmark = useCallback(async () => {
     if (!inspectedEvent) return;
@@ -1304,7 +1313,7 @@ function App({
       selectedEventId={selectedEvent?.event_id || null}
       refreshVersion={caseRefreshVersion}
       onSelectEvent={selectEvent}
-      onAnnotationsChanged={refreshTags}
+      onAnnotationsChanged={handleCaseAnnotationsChanged}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   );

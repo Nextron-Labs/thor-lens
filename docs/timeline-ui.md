@@ -99,8 +99,12 @@ Switching to another view and back keeps the Timeline as it was left: the
 loaded rows and their scroll position, the expanded filter sections, and the
 histogram. It queries again only when its filters changed meanwhile (a pivot
 from the Case view, for example) or new data arrived in a live case; the tag
-counts and the open details refresh. Annotations changed in other views show
-in the table rows after the refresh button.
+counts and the open details refresh. Annotations changed meanwhile (Case view
+decisions, the details, agent runs reported in Agents, clearing tags, and any
+change of the tag counts) reload the loaded rows in place, keeping their number
+and scroll position. Only comments and bookmarks written outside this page, by
+an MCP client or an agent run while Agents is not open, wait for the refresh
+button.
 
 ### Filters
 
