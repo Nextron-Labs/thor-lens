@@ -3,13 +3,16 @@ package importer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,7 +52,7 @@ func TestLiveProjectionOfManyHostsMatchesWholeFileImport(t *testing.T) {
 	}
 
 	liveDir := filepath.Join(root, "live", caseName)
-	liveResult := projectManyHostsFixture(t, liveDir, fixture)
+	liveResult := projectManyHostsFixture(t, liveDir, fixture, 0)
 	if revision := len(manyHostsCommittedBatchIDs(t, liveDir)); revision < 8 {
 		t.Fatalf("live projection took %d batches, want many so that deltas are accumulated", revision)
 	}
@@ -145,6 +148,113 @@ func TestLiveBatchCostDoesNotGrowWithItsHosts(t *testing.T) {
 	}
 }
 
+// The parse workers of a batch take its records in no fixed order. The
+// batches, their Parquet segments and the diagnostics report must not depend
+// on it: one worker and eight commit byte-identical batches. (A column chunk
+// lists its encodings in map order only once it falls back from a 1 MiB
+// dictionary; batches of 16 KiB never do, so their files are byte-stable.)
+func TestLiveBatchesDoNotDependOnTheParseWorkers(t *testing.T) {
+	root := t.TempDir()
+	fixture := writeManyHostsFixture(t, root, 300)
+	var want []storage.LiveBatch
+	var wantReport []byte
+	for _, workers := range []int{1, 2, 8} {
+		caseDir := filepath.Join(root, fmt.Sprintf("workers-%d", workers), "many-hosts")
+		projectManyHostsFixture(t, caseDir, fixture, workers)
+		batches, err := storage.ListLiveBatches(filepath.Join(caseDir, "events"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := os.ReadFile(filepath.Join(caseDir, importDiagnosticReportName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == nil {
+			want, wantReport = batches, report
+			if got := manyHostsCommittedBatchIDs(t, caseDir); !reflect.DeepEqual(got, manyHostsBatchIDs) {
+				t.Fatalf("one worker committed batches %#v, want %#v", got, manyHostsBatchIDs)
+			}
+			continue
+		}
+		if !reflect.DeepEqual(batches, want) {
+			t.Errorf("%d workers committed other batches than one worker:\n got: %+v\nwant: %+v", workers, batches, want)
+		}
+		if string(report) != string(wantReport) {
+			t.Errorf("%d workers wrote another diagnostics report than one worker", workers)
+		}
+	}
+}
+
+// An Apply cancelled while its workers parse the batch publishes nothing; the
+// next Apply projects the same range.
+func TestLiveApplyCancelledWhileItsWorkersParsePublishesNothing(t *testing.T) {
+	root := t.TempDir()
+	caseDir := filepath.Join(root, "cancelled")
+	spool := filepath.Join(root, "host.jsonl")
+	const records = 50
+	writeLiveSpool(t, spool, slices.Repeat([]int{300}, records)...)
+	const sessionID = "session-cancelled"
+	live, err := OpenLive(LiveConfig{CaseName: "cancelled", CaseDir: caseDir, SessionID: sessionID, LogTimezone: "UTC", Workers: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := liveRebuildCheckpoint(t, sessionID, "open", liveRebuildSource(t, spool, records))
+	// Reading the batch checks the context once a record; the parse workers
+	// then find it cancelled.
+	cancelled := &cancelAfterChecks{Context: context.Background(), checks: records}
+	if _, err := live.Apply(cancelled, checkpoint); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Apply(cancelled while parsing) error = %v, want %v", err, context.Canceled)
+	}
+	if snapshot := live.Snapshot(); snapshot.Revision != 0 || snapshot.Materialized {
+		t.Fatalf("snapshot after a cancelled Apply = %#v, want nothing projected", snapshot)
+	}
+	if _, err := os.Lstat(caseDir); !os.IsNotExist(err) {
+		t.Fatalf("a cancelled first Apply created the case: %v", err)
+	}
+	if snapshot, err := live.Apply(context.Background(), checkpoint); err != nil || snapshot.Revision != 1 || snapshot.ProjectedRecords != records {
+		t.Fatalf("Apply(after cancellation) snapshot = %#v, error = %v", snapshot, err)
+	}
+}
+
+// cancelAfterChecks is a context that its first checks calls of Err find
+// live and every later one cancelled.
+type cancelAfterChecks struct {
+	context.Context
+	checks int64
+	calls  atomic.Int64
+}
+
+func (c *cancelAfterChecks) Err() error {
+	if c.calls.Add(1) > c.checks {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestOpenLiveBoundsTheParseWorkers(t *testing.T) {
+	for _, test := range []struct {
+		workers, want int
+		wantErr       bool
+	}{
+		{workers: 0, want: 4}, {workers: 1, want: 1}, {workers: MaxWorkers, want: MaxWorkers},
+		{workers: -1, wantErr: true}, {workers: MaxWorkers + 1, wantErr: true},
+	} {
+		live, err := OpenLive(LiveConfig{
+			CaseName: "workers", CaseDir: filepath.Join(t.TempDir(), "workers"), SessionID: "session-workers",
+			LogTimezone: "UTC", Workers: test.workers,
+		})
+		if test.wantErr {
+			if err == nil || !strings.Contains(err.Error(), "live workers must be between 1 and 64") {
+				t.Errorf("OpenLive(Workers: %d) error = %v, want the worker bounds", test.workers, err)
+			}
+			continue
+		}
+		if err != nil || live.cfg.Workers != test.want {
+			t.Errorf("OpenLive(Workers: %d) = %d workers, error %v; want %d", test.workers, live.cfg.Workers, err, test.want)
+		}
+	}
+}
+
 // writeManyHostsFixture writes the lines of the accounting fixture 40 and 10
 // times, the records of its THOR log spread over hosts hosts in turn, so that
 // every counter, diagnostic and fallback line occurs in many batches.
@@ -182,14 +292,15 @@ func writeManyHostsFixture(t *testing.T, dir string, hosts int) accountingFixtur
 }
 
 // projectManyHostsFixture finalizes a live case of the fixture in batches of
-// at most 16 KiB. The import time and the checkpoint are fixed, so that the
-// batch IDs depend on nothing else than the projection.
-func projectManyHostsFixture(t *testing.T, caseDir string, fixture accountingFixture) *Result {
+// at most 16 KiB, parsed by workers parse workers (0 for the default). The
+// import time and the checkpoint are fixed, so that the batch IDs depend on
+// nothing else than the projection.
+func projectManyHostsFixture(t *testing.T, caseDir string, fixture accountingFixture, workers int) *Result {
 	t.Helper()
 	const sessionID = "session-many-hosts"
 	live, err := OpenLive(LiveConfig{
 		CaseName: filepath.Base(caseDir), CaseDir: caseDir, SessionID: sessionID,
-		LogTimezone: "UTC", MaxBatchBytes: 16 << 10,
+		LogTimezone: "UTC", MaxBatchBytes: 16 << 10, Workers: workers,
 	})
 	if err != nil {
 		t.Fatalf("OpenLive() error = %v", err)

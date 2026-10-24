@@ -13,6 +13,7 @@ const (
 	liveSchemaVersion     = 1
 	defaultLiveBatchBytes = int64(64 << 20)
 	defaultLiveRecordSize = 64 << 20
+	defaultLiveWorkers    = 4
 )
 
 var (
@@ -31,6 +32,9 @@ type LiveConfig struct {
 	LogTimezone    string
 	MaxBatchBytes  int64
 	MaxRecordBytes int
+	// Workers is the number of goroutines that parse the records of a batch,
+	// 1 to MaxWorkers; 0 selects 4. It does not change what a batch holds.
+	Workers int
 }
 
 type LiveSource struct {
