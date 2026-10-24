@@ -284,6 +284,26 @@ Example client configuration:
   source record may appear in several event rows when it has several relevant
   timestamps.
 
+### Tool annotations
+
+`tools/list` gives every tool the four MCP hints of its class, so a client
+that asks for approval by these hints can let the read tools run without
+asking:
+
+| Class | Tools | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+|---|---|---|---|---|---|
+| Read | Every tool not listed below | `true` | `false` | `true` | `false` |
+| Annotate | `add_tag`, `bulk_add_tag`, `add_comment`, `set_bookmark`, `create_selection`, `add_to_selection`, `bulk_add_to_selection`, `add_exclusion_filter`, `apply_agent_annotation_bundle` | `false` | `false` | `false` | `false` |
+| Remove | `remove_tag`, `remove_bookmark`, `remove_from_selection`, `remove_exclusion_filter` | `false` | `true` | `true` | `false` |
+
+No tool reaches beyond the active case, so none is open-world. Annotate tools
+add annotations and never delete one; `set_bookmark` and
+`apply_agent_annotation_bundle` replace the label of the agent's own bookmark
+on the event. They are not marked idempotent because a second `add_comment`
+without run provenance adds a second comment. Earlier versions published
+mcp-go's defaults (not read-only, destructive, open-world) for every tool
+except the four population tools.
+
 ### Tool arguments
 
 Every tool checks its arguments against the input schema it publishes in
@@ -554,9 +574,9 @@ its non-matches are not negative evidence until the queryable projection catches
 up.
 
 All four population tools advertise typed output schemas and return the same
-payload as both MCP `structuredContent` and a JSON text fallback. They are
-declared read-only, non-destructive, idempotent, and closed-world: they inspect
-only the active THOR Lens case and do not contact external systems. A response
+payload as both MCP `structuredContent` and a JSON text fallback. Like every
+read tool, they are annotated read-only and closed-world; see
+[Tool annotations](#tool-annotations). A response
 that would exceed the 256 KiB safety bound fails with a narrowing hint instead
 of flooding an autonomous client's context.
 

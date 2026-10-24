@@ -196,8 +196,8 @@ func TestToolsListAnnotationsNeverUnderstateWrites(t *testing.T) {
 // for approval by these hints: a read tool changes nothing, an annotate tool
 // only adds or updates annotations, and a remove tool deletes them; repeating
 // a removal changes nothing more. An annotate tool is not idempotent because a
-// second add_comment adds a second comment. No tool reaches beyond the active
-// case, so none is open-world.
+// second add_comment without run provenance adds a second comment. No tool
+// reaches beyond the active case, so none is open-world.
 var classHints = map[string][4]bool{
 	"read":     {true, false, true, false},
 	"annotate": {false, false, false, false},
