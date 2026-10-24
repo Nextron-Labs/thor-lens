@@ -30,6 +30,8 @@ interface FiltersPanelProps {
   comparedHostnames: string[];
   exclusionFilters: ExclusionFilter[];
   searchInputRef: React.RefObject<HTMLInputElement>;
+  // The enclosing drawer focuses the search box when it opens.
+  autoFocusSearch?: boolean;
   onFiltersChange: (filters: Filters) => void;
   onSearch: () => void;
   onRefresh: () => void;
@@ -130,6 +132,7 @@ export function FiltersPanel({
   comparedHostnames,
   exclusionFilters,
   searchInputRef,
+  autoFocusSearch = false,
   onFiltersChange,
   onSearch,
   onRefresh,
@@ -244,6 +247,7 @@ export function FiltersPanel({
       <Group gap="xs" mb="sm" align="flex-start" wrap="nowrap">
         <TextInput
           ref={searchInputRef}
+          data-autofocus={autoFocusSearch || undefined}
           placeholder="Search evidence… (/)"
           aria-label="Search evidence"
           size="xs"

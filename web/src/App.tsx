@@ -215,6 +215,10 @@ function App({
   if (caseShown && !caseMounted) setCaseMounted(true);
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
+  // `/` opens the compact layout's filter drawer with the search box focused,
+  // and `t` opens closed details with the tag field focused.
+  const [searchFocusRequested, setSearchFocusRequested] = useState(false);
+  const [tagFocusRequested, setTagFocusRequested] = useState(false);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
@@ -572,6 +576,18 @@ function App({
     setShowDetailPanel(false);
   }, [setShowDetailPanel]);
 
+  // A tag field focus request ends when the details close or show another
+  // event.
+  useEffect(() => {
+    if (!showDetailPanel) setTagFocusRequested(false);
+  }, [showDetailPanel]);
+  useEffect(() => setTagFocusRequested(false), [selectedEvent?.event_id]);
+
+  const closeFiltersDrawer = useCallback(() => {
+    setFiltersDrawerOpen(false);
+    setSearchFocusRequested(false);
+  }, []);
+
   // Opening the Case view from another view closes the evidence details.
   const navigate = useCallback((view: ViewMode) => {
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
@@ -853,6 +869,7 @@ function App({
   }, [applySearch]);
 
   // Keyboard handlers
+  const eventSelected = Boolean(selectedEvent);
   const keyboardHandlers = useMemo(
     () => ({
       onNext: selectNext,
@@ -862,8 +879,22 @@ function App({
           ? handleToggleInspectedBookmark()
           : handleToggleBookmark()
       ),
-      onFocusSearch: () => searchInputRef.current?.focus(),
-      onFocusTag: () => tagInputRef.current?.focus(),
+      onFocusSearch: () => {
+        if (compactLayout && !filtersDrawerOpen) {
+          setSearchFocusRequested(true);
+          setFiltersDrawerOpen(true);
+          return;
+        }
+        searchInputRef.current?.focus();
+      },
+      onFocusTag: () => {
+        if (tagInputRef.current) {
+          tagInputRef.current.focus();
+        } else if (eventSelected) {
+          setTagFocusRequested(true);
+          setShowDetailPanel(true);
+        }
+      },
       onOpenDetail: () => setShowDetailPanel(true),
       onCloseDetail: () => setShowDetailPanel(false),
       onClearBrushSelection: () => applyTimelineSelection(
@@ -882,6 +913,9 @@ function App({
       inspectedEvent,
       handleToggleBookmark,
       handleToggleInspectedBookmark,
+      compactLayout,
+      filtersDrawerOpen,
+      eventSelected,
       setShowDetailPanel,
       applyTimelineSelection,
       forceIncludeOutliers,
@@ -1103,6 +1137,7 @@ function App({
       comparedHostnames={comparedHostnames}
       exclusionFilters={exclusionFilters}
       searchInputRef={searchInputRef}
+      autoFocusSearch={searchFocusRequested}
       onFiltersChange={setFilters}
       onSearch={submitSearch}
       onRefresh={refreshData}
@@ -1237,6 +1272,7 @@ function App({
       showScanStatus={standardLog || Boolean(networkIngestion)}
       comparedHostnames={comparedHostnames}
       tagInputRef={tagInputRef}
+      autoFocusTag={tagFocusRequested}
       onClose={closeDetailPanel}
       onAddTag={handleAddInspectedTag}
       onRemoveTag={handleRemoveInspectedTag}
@@ -1360,7 +1396,7 @@ function App({
 
       <Drawer
         opened={compactLayout && timelineShown && filtersDrawerOpen}
-        onClose={() => setFiltersDrawerOpen(false)}
+        onClose={closeFiltersDrawer}
         title="Filters"
         position="left"
         size="min(360px, 92vw)"

@@ -284,8 +284,8 @@ not intercept Command/Ctrl/Alt combinations.
 | `Enter` or `Right` | Open/show details for the selected event. |
 | `Left` or `Esc` | Go back in reference inspection or close details. |
 | `b` | Toggle the analyst bookmark. |
-| `t` | Focus the tag input. |
-| `/` | Focus evidence search. |
+| `t` | Focus the tag input; opens the closed details of the selected event first. |
+| `/` | Focus evidence search; on narrower screens it opens the filters drawer first. |
 | `f` | Add the selected entity to exclusions. |
 | `p` | Add its parent path to exclusions. |
 | `d` | Clear the histogram selection. |
