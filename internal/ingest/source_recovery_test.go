@@ -116,7 +116,12 @@ func spoolOf(t *testing.T, receiver *Receiver, hostname, scanID string) string {
 func TestNewScansSurviveACrashBeforeTheirFirstCheckpoint(t *testing.T) {
 	for _, test := range []struct {
 		name string
-		want recoveredState
+		// powerLoss also loses every spool byte that no checkpoint made
+		// durable: a spool keeps the bytes the manifest on disk lists for it,
+		// an unlisted one none. The directory entry of a new spool survives,
+		// because the receiver syncs the directory when it creates a spool.
+		powerLoss bool
+		want      recoveredState
 	}{
 		{
 			name: "process crash",
@@ -124,6 +129,15 @@ func TestNewScansSurviveACrashBeforeTheirFirstCheckpoint(t *testing.T) {
 				records: 8, diagnostics: 1, health: HealthDegraded,
 				scans:   map[string]int64{"scan-a": 2, "scan-b": 4, "scan-c": 1},
 				sources: map[string]int64{"scan-a": 2, "scan-b": 4, "scan-c": 1, "": 1},
+			},
+		},
+		{
+			// Only the checkpointed first record survives.
+			name: "power loss", powerLoss: true,
+			want: recoveredState{
+				records: 1, health: HealthHealthy,
+				scans:   map[string]int64{"scan-a": 1},
+				sources: map[string]int64{"scan-a": 1},
 			},
 		},
 	} {
@@ -157,6 +171,17 @@ func TestNewScansSurviveACrashBeforeTheirFirstCheckpoint(t *testing.T) {
 				spoolOf(t, receiver, "HOST-B", "scan-b"), spoolOf(t, receiver, "HOST-C", "scan-c"), spoolOf(t, receiver, "", ""),
 			}
 			crash(t, receiver)
+			if test.powerLoss {
+				durable := map[string]int64{}
+				for _, source := range readManifest(t, receiver.sessionDir).Sources {
+					durable[source.Name] = source.Bytes
+				}
+				for _, spool := range append([]string{spoolOf(t, receiver, "HOST-A", "scan-a")}, newSpools...) {
+					if err := os.Truncate(spool, durable[filepath.Base(spool)]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 
 			recovered, err := Open(cfg)
 			if err != nil {
@@ -261,5 +286,102 @@ func TestCutOffFirstRecordOfANewScanIsKeptAfterACrash(t *testing.T) {
 	}
 	if want := large[:cut] + "\n" + next + "\n"; string(contents) != want {
 		t.Errorf("spool = %q\nwant  %q", contents, want)
+	}
+}
+
+// The source of a new scan is listed by the next group checkpoint, like every
+// other change, instead of by two manifest rewrites when the scan's first
+// record arrives.
+func TestNewScanDoesNotRewriteTheManifest(t *testing.T) {
+	receiver, err := Open(Config{CasesDir: t.TempDir(), CaseName: "new-scan-manifest", ListenAddress: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer receiver.Close()
+	receiver.stopFlushLoop()
+	path := filepath.Join(receiver.sessionDir, manifestFileName)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hostname := range []string{"HOST-A", "HOST-B", "HOST-C"} {
+		receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", hostname, "scan", "started", `{}`)))
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Errorf("three new scans rewrote the manifest before the next checkpoint (it lists %d sources), error=%v",
+			len(readManifest(t, receiver.sessionDir).Sources), err)
+	}
+	receiver.mu.Lock()
+	err = receiver.flushLocked()
+	receiver.mu.Unlock()
+	if err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	if disk := readManifest(t, receiver.sessionDir); len(disk.Sources) != 3 || disk.Records != 3 {
+		t.Errorf("after the checkpoint the manifest lists %d sources and %d records, want 3 and 3", len(disk.Sources), disk.Records)
+	}
+}
+
+// Recovery attributes an unlisted spool to the scan it is named after, by its
+// first record. When it cannot, receipt stays stopped, as for a spool that
+// does not match its checkpoint, and the spool is left as it is: a later
+// record of that scan would otherwise be appended to bytes that are not its
+// own. Files that the receiver does not name like a spool are left alone.
+func TestRecoveryStopsReceiptForAnUnlistedSpoolItCannotAttribute(t *testing.T) {
+	other := v3Record("THOR message", "Info", "Startup", "HOST-B", "scan-b", "started", `{}`)
+	key, hostname, scanID, _ := canonicalIdentity("HOST-X", "scan-x")
+	spoolName := sourceForIdentity(key, hostname, scanID, false).Name
+	for _, test := range []struct {
+		name, file, contents string
+		stops                bool
+	}{
+		{name: "first record of another scan", file: spoolName, contents: other + "\n", stops: true},
+		{name: "first record cut off before its meta object", file: spoolName, contents: other[:30], stops: true},
+		{name: "not a THOR record", file: spoolName, contents: "not a record\n", stops: true},
+		{name: "not named like a spool", file: "notes.txt", contents: "not a record\n"},
+		{name: "hidden", file: "._" + spoolName, contents: "not a record\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			captureLogs(t)
+			cfg := Config{CasesDir: t.TempDir(), CaseName: "unattributable-spool", ListenAddress: "127.0.0.1:0"}
+			sessionDir, _ := committedTestSession(t, cfg)
+			path := filepath.Join(sessionDir, "sources", test.file)
+			if err := os.WriteFile(path, []byte(test.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			receiver, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			snapshot := receiver.Snapshot()
+			if stopped := snapshot.Lifecycle == receiveFailed && snapshot.Health == HealthFailed; stopped != test.stops ||
+				snapshot.Records != 1 || (!test.stops && snapshot.Lifecycle != LifecycleOpen) {
+				t.Errorf("reopened: lifecycle=%s health=%s records=%d, want stopped=%v with the 1 checkpointed record",
+					snapshot.Lifecycle, snapshot.Health, snapshot.Records, test.stops)
+			}
+			if err := receiver.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if contents, err := os.ReadFile(path); err != nil || string(contents) != test.contents {
+				t.Errorf("the file changed: %q, %v", contents, err)
+			}
+			if !test.stops {
+				return
+			}
+
+			// Once the file is gone, the session receives again.
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			resumed, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("Open without the file: %v", err)
+			}
+			defer resumed.Close()
+			if snapshot := resumed.Snapshot(); snapshot.Lifecycle != LifecycleOpen || snapshot.Records != 1 {
+				t.Errorf("without the file: lifecycle=%s records=%d, want open with 1 record", snapshot.Lifecycle, snapshot.Records)
+			}
+		})
 	}
 }
