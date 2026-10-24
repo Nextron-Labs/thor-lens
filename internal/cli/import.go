@@ -72,7 +72,7 @@ func init() {
 	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, fmt.Sprintf("Number of parallel workers (1-%d)", importer.MaxWorkers))
 	importCmd.Flags().BoolVar(&importReplace, "replace", false, "Replace an existing case after a successful staged import; the previous case is kept in a hidden sibling directory")
 	importCmd.Flags().BoolVar(&importDiscardPrevious, "discard-previous", false, "With --replace, delete the previous case, including its tags and comments, after the new case is published")
-	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for log timestamps without an offset (IANA name or Local)")
+	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for zone-less timestamps extracted from log lines (IANA name or Local)")
 
 	importCmd.MarkFlagRequired("case")
 }
@@ -224,7 +224,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 		Int64("detection_bearing_source_records", result.DetectionBearingSourceRecords).
 		Int64("untimed_rows", result.UntimedRows).
 		Int64("parse_errors", result.ParseErrors).
-		Dur("duration", duration).
+		Str("duration", duration.Round(time.Millisecond).String()).
 		Msg("Import complete")
 
 	// Keep warning-bearing summaries on stderr with the import log so stream

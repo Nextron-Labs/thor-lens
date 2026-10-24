@@ -24,11 +24,13 @@ var debugMode bool
 var rootCmd = &cobra.Command{
 	Use:   "thorlens",
 	Short: "THOR Lens - Forensic Timeline Viewer",
-	Long: `THOR Lens is a local forensic timeline viewer for THOR v11 audit trail JSONL files.
+	Long: `THOR Lens is a local forensic timeline viewer for THOR v11 audit trails and
+standard THOR JSON logs.
 
 It provides:
-  - Import: Transform audit trail JSONL into normalized timeline events (Parquet)
-  - Serve: Local web interface for exploring and annotating events
+  - Import: Transform THOR logs into normalized timeline events (Parquet)
+  - Serve: Local web interface for importing, exploring and annotating events,
+    MCP for AI clients, and an optional network receiver for THOR scans
 
 Quick start:
   thorlens serve
@@ -36,7 +38,10 @@ Quick start:
 This opens the browser-based case importer and case selection. The existing
 command-line workflow remains available:
   1. thorlens import --log <audit.json> --case <name>
-  2. thorlens serve --case ./cases/<name>`,
+  2. thorlens serve --case ./cases/<name>
+
+Exit status: 0 on success, 1 when the command fails, 2 when the command line
+is wrong.`,
 	// Execute prints an error itself: once, and the usage only after a flag
 	// error.
 	SilenceErrors: true,

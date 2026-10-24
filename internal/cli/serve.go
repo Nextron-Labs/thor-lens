@@ -33,22 +33,25 @@ var (
 var serveCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Start the web interface",
-	Long: `Serve starts a local web server. Without --case, the web interface
-lets you import one or more THOR logs or open an existing case. With --case, the
-specified case opens immediately for exploring and annotating timeline events.
+	Long: `Serve starts a local web server on 127.0.0.1. Without --case, the web
+interface lets you import one or more THOR logs or open an existing case. With
+--case, the specified case opens immediately for exploring and annotating
+timeline events.
 
 The server provides:
   - Timeline histogram with bucketed aggregations
   - Paged event list with filtering
   - Event detail view with JSON tree
   - Annotation controls (tags, comments, bookmarks)
-  - MCP server for compatible AI clients (optional)
+  - MCP server for compatible AI clients while a case is open
+  - With --ingest-listen, a receiver for THOR Syslog JSON sent over the network
 
-MCP Server Modes:
-  - --mcp-stdio: Enable MCP server over stdio (no HTTP server, MCP only)
-  - --mcp-port: Control MCP HTTP/SSE port (default=same as HTTP port, 0=disabled, N=specific port)
-  
-When MCP is enabled, both HTTP transport (at /mcp) and SSE transport (at /mcp/sse) are available.`,
+MCP:
+  - Streamable HTTP at /mcp (preferred), and SSE at /mcp/sse and /mcp/message,
+    on the web UI port
+  - --mcp-port N serves them on a separate loopback-only port, 0 disables MCP
+  - --mcp-stdio serves MCP over stdio for the --case only, without the web
+    server`,
 	Example: `  thorlens serve
   thorlens serve --cases-dir ./investigations
   thorlens serve --case ./cases/demo
