@@ -181,6 +181,7 @@ describe('useKeyboard', () => {
     ['a button', '<button type="button"><span data-target>Last 30 days</span></button>'],
     ['a link', '<a data-target href="#refs">Refs</a>'],
     ['a summary', '<details><summary data-target>Raw event</summary></details>'],
+    ['a timeline bucket', '<div data-target role="button" tabindex="0" aria-label="2024-01-10 UTC, 3 timeline points"></div>'],
     ['a tab', '<div data-target role="tab" tabindex="0">Comments</div>'],
     ['a menu item', '<div role="menu"><div data-target role="menuitem" tabindex="-1">Copy value</div></div>'],
     ['a slider', '<div data-target role="slider" tabindex="0" aria-valuenow="5"></div>'],
