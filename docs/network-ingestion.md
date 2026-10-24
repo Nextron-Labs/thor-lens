@@ -395,7 +395,10 @@ connection, annotation reference, and active-agent guard before changing any
 scan. It then removes the confirmed set in one durable receiver checkpoint,
 rebuilds the live projection once, and seals only after cleanup succeeds. This
 supports the common workflow of removing failed attempts after successful
-same-host retries without a sequence of separate rebuilds.
+same-host retries without a sequence of separate rebuilds. One seal removes at
+most 256 scans. When more attempts qualify, the review checks and offers the
+first 256 in the order it lists them; remove the others under **Received
+scans** before sealing, or keep them.
 
 After a receive case is sealed, a later receiver without an explicit case name
 uses the next free daily suffix. Use `--ingest-case` when separate populations
@@ -422,6 +425,8 @@ The browser uses these loopback-only control-plane endpoints:
 
   Every cleanup entry is prevalidated before any is removed. A stale, blocked,
   connected, or referenced scan prevents both cleanup and finalization.
+  `cleanup_scans` holds at most 256 entries; a longer list is refused with
+  `400 Bad Request` before anything changes.
 - `POST /api/ingest/scans/{scan_ref}/removal-preview` checks whether a
   disconnected scan can be removed and returns a short-lived
   confirmation token plus its impact.
