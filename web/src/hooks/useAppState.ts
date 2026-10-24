@@ -122,6 +122,21 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
+type TimelineQueryName = 'histogram' | 'list' | 'counts';
+
+// Records that a Timeline query runs for key, and says whether it has to: it
+// already ran for the same key when the Timeline is shown again and nothing
+// it shows changed while it was hidden.
+function claimTimelineQuery(
+  ran: { current: Partial<Record<TimelineQueryName, string>> },
+  query: TimelineQueryName,
+  key: string,
+): boolean {
+  if (ran.current[query] === key) return false;
+  ran.current[query] = key;
+  return true;
+}
+
 // "a", "a and b", "a, b and c".
 function joinParts(parts: string[]): string {
   return parts.length > 1
@@ -294,6 +309,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const eventDetailAbortController = useRef<AbortController | null>(null);
   const tagRefreshAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
+  // The key each Timeline query last ran for (claimTimelineQuery).
+  const ranTimelineQueries = useRef<Partial<Record<TimelineQueryName, string>>>({});
+  // Counts the case data revisions that arrived while the Timeline was hidden.
+  const [hiddenDataRevisions, setHiddenDataRevisions] = useState(0);
 
   useEffect(() => {
     if (filters.search === debouncedSearch) return undefined;
@@ -316,6 +335,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     liveMetaAbortController.current = null;
     eventDetailAbortController.current = null;
     tagRefreshAbortController.current = null;
+    // The aborted queries have to run again if the hook mounts again (as
+    // StrictMode does in development).
+    ranTimelineQueries.current = {};
   }, []);
 
   const clearSelection = useCallback(() => {
@@ -832,25 +854,31 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setShowSettings(false);
   }, []);
 
-  // The Timeline queries run only while the Timeline is shown. Showing it again
-  // reruns these effects once, so it never displays data from before it was
-  // hidden. Only load the visible histogram mode. The other mode is fetched when the
-  // user switches to it, avoiding a second full aggregation on every range change.
-  // Saved exclusions apply on the server: a change reloads the same requests.
+  // The Timeline queries run only while the Timeline is shown, whenever their
+  // request changes. Showing it again runs a query only if its request or the
+  // case data changed while it was hidden: otherwise it keeps its loaded pages
+  // and scroll position. Only load the visible histogram mode. The other mode
+  // is fetched when the user switches to it, avoiding a second full
+  // aggregation on every range change. Saved exclusions apply on the server: a
+  // change reloads the same requests.
+  const timelineDataKey = `${exclusionFilterKey}|${hiddenDataRevisions}`;
   useEffect(() => {
     if (!timelineActive) return;
+    if (!claimTimelineQuery(ranTimelineQueries, 'histogram', JSON.stringify([histogramQuery, timelineDataKey]))) return;
     void loadHistogram(histogramQuery);
-  }, [histogramQuery, exclusionFilterKey, timelineActive, loadHistogram]);
+  }, [histogramQuery, timelineDataKey, timelineActive, loadHistogram]);
 
   useEffect(() => {
     if (!timelineActive || !sortModeSettled) return;
+    if (!claimTimelineQuery(ranTimelineQueries, 'list', JSON.stringify([listFilter, timelineDataKey]))) return;
     void loadEvents(listFilter);
-  }, [listFilter, exclusionFilterKey, timelineActive, sortModeSettled, loadEvents]);
+  }, [listFilter, timelineDataKey, timelineActive, sortModeSettled, loadEvents]);
 
   useEffect(() => {
     if (!timelineActive) return;
+    if (!claimTimelineQuery(ranTimelineQueries, 'counts', JSON.stringify([countsFilter, timelineDataKey]))) return;
     void loadFilteredCounts(countsFilter);
-  }, [countsFilter, exclusionFilterKey, timelineActive, loadFilteredCounts]);
+  }, [countsFilter, timelineDataKey, timelineActive, loadFilteredCounts]);
 
   const retryHistogram = useCallback(async () => {
     await loadHistogram(histogramQuery);
@@ -886,8 +914,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, []);
 
   // The other views can change annotations. When the Timeline is shown again,
-  // reload the tag facet and the selected event with the list (unless that
-  // event is already loading because a pivot just selected it).
+  // reload the tag facet and the selected event (unless that event is already
+  // loading because a pivot just selected it); the rows show them after a
+  // refresh.
   useEffect(() => {
     const wasShown = timelineShownRef.current;
     timelineShownRef.current = timelineActive;
@@ -1058,6 +1087,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     if (timelineActive) {
       tasks.push(loadEvents(listFilter), loadFilteredCounts(countsFilter));
       tasks.push(loadHistogram(histogramQuery, true));
+    } else {
+      setHiddenDataRevisions((count) => count + 1);
     }
     if (selectedEventRef.current) {
       tasks.push(loadEventDetail(selectedEventRef.current.event_id));

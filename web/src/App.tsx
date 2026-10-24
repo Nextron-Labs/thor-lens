@@ -1,4 +1,14 @@
-import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from 'react';
+import {
+  memo,
+  useRef,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
@@ -131,6 +141,25 @@ function PendingDetailPane({
   );
 }
 
+// A view that stays mounted while another one is shown. Hidden, it keeps its
+// scroll positions and component state.
+function ViewPane({ shown, children }: { shown: boolean; children: ReactNode }) {
+  return (
+    <Box style={{ display: shown ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {children}
+    </Box>
+  );
+}
+
+// Renders its children again only while they are shown. Hidden, it keeps
+// what it rendered last and skips App's renders until it is shown again.
+const WhileShown = memo(
+  function WhileShown({ children }: { shown: boolean; children: ReactNode }) {
+    return <>{children}</>;
+  },
+  (_previous, next) => !next.shown,
+);
+
 function hostComparisonStorageKey(caseName: string, importTime: string): string {
   return [
     HOST_COMPARISON_STORAGE_PREFIX,
@@ -175,6 +204,15 @@ function App({
   onServiceCaseChanged,
 }: AppProps) {
   const [viewMode, setViewMode] = useState<ViewMode>(initialView);
+  const timelineShown = viewMode === 'timeline';
+  const caseShown = viewMode === 'case';
+  // The Timeline and the Case view mount when they are first shown and then
+  // stay mounted, so that returning to them finds the rows, cards, scroll
+  // positions, filter sections and lane where the analyst left them.
+  const [timelineMounted, setTimelineMounted] = useState(timelineShown);
+  const [caseMounted, setCaseMounted] = useState(false);
+  if (timelineShown && !timelineMounted) setTimelineMounted(true);
+  if (caseShown && !caseMounted) setCaseMounted(true);
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
@@ -275,7 +313,18 @@ function App({
     forceIncludeOutliers,
     setForceIncludeOutliers,
     clearAllTags,
-  } = useAppState({ caseName: activeCaseName, timelineActive: viewMode === 'timeline' });
+  } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
+
+  // A hidden Timeline's histogram measures no width. Keep the bucket count it
+  // last had room for, so that hiding it changes neither its query nor a
+  // chosen bucket size.
+  const timelineShownRef = useRef(timelineShown);
+  useLayoutEffect(() => {
+    timelineShownRef.current = timelineShown;
+  }, [timelineShown]);
+  const handleMaxBucketsChange = useCallback((maxBuckets: number) => {
+    if (timelineShownRef.current) setHistogramMaxBuckets(maxBuckets);
+  }, [setHistogramMaxBuckets]);
 
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
@@ -523,8 +572,7 @@ function App({
     setShowDetailPanel(false);
   }, [setShowDetailPanel]);
 
-  // useAppState reloads the Timeline when it is shown again. Opening the Case
-  // view from another view closes the evidence details.
+  // Opening the Case view from another view closes the evidence details.
   const navigate = useCallback((view: ViewMode) => {
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
     setViewMode(view);
@@ -843,7 +891,7 @@ function App({
     ]
   );
 
-  useKeyboard(keyboardHandlers, viewMode === 'timeline');
+  useKeyboard(keyboardHandlers, timelineShown);
 
   const handleDateRangeChange = useCallback(
     (from: string | null, to: string | null) => {
@@ -993,6 +1041,48 @@ function App({
   }, [applyFilterPreset]);
 
   const networkIngestion = meta?.ingestion?.network_received ? meta.ingestion : null;
+
+  // Top panel: Timeline histogram
+  const histogramPanel = (
+    <TimelineHistogram
+      buckets={buckets}
+      scoreBuckets={scoreBuckets}
+      baselineBuckets={baselineBuckets}
+      baselineScoreBuckets={baselineScoreBuckets}
+      bucketSize={bucketSize}
+      bucketSizeOverride={bucketSizeOverride}
+      bucketSizeAvailability={bucketSizeAvailability}
+      onBucketSizeChange={setBucketSizeOverride}
+      onMaxBucketsChange={handleMaxBucketsChange}
+      histogramMode={histogramMode}
+      onHistogramModeChange={setHistogramMode}
+      loading={histogramLoading}
+      error={histogramLoadError}
+      onRetry={() => void retryHistogram()}
+      from={filters.from}
+      to={filters.to}
+      onDateRangeChange={handleDateRangeChange}
+      brushSelection={brushSelection}
+      onBrushSelectionChange={handleBrushSelectionChange}
+      canNavigateSelectionBack={timelineSelectionHistory.index > 0}
+      canNavigateSelectionForward={
+        timelineSelectionHistory.index < timelineSelectionHistory.entries.length - 1
+      }
+      onNavigateSelectionBack={() => navigateTimelineSelectionHistory(-1)}
+      onNavigateSelectionForward={() => navigateTimelineSelectionHistory(1)}
+      caseMinDate={meta ? caseRangeMinDate : null}
+      caseMaxDate={caseRangeMaxDate || null}
+      fullCaseRange={fullCaseRange}
+      configuredRangeExcludedCount={configuredRangeExcludedCount}
+      configuredRangeCountLoading={
+        !histogramLoadError && (histogramLoading || !histogramRangeReady)
+      }
+      onReset={showFullCaseRange}
+      availableHostnames={availableHostnames}
+      comparedHostnames={comparedHostnames}
+      onComparedHostnamesChange={setComparedHostnames}
+    />
+  );
 
   // Left panel: Filters
   const leftPanel = (
@@ -1202,144 +1292,74 @@ function App({
     onDismissUndo: () => setUndoNotice(null),
   };
 
-  if (viewMode === 'case') {
-    return (
-      <PageShell currentView="case" {...shellProps}>
-        {compactLayout ? (
-          <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-            {casePanel}
-          </Box>
-        ) : (
-          <ResizableLayout
-            centerPanel={casePanel}
-            rightPanel={rightPanel}
-            defaultRightWidth={430}
-            minRightWidth={340}
-            maxRightWidth={720}
-          />
-        )}
+  const detailsShown = timelineShown || caseShown;
 
-        <CompactDetailDrawer
-          opened={compactLayout && Boolean(rightPanel)}
-          onClose={closeDetailPanel}
-        >
-          {rightPanel}
-        </CompactDetailDrawer>
+  return (
+    <PageShell currentView={viewMode} {...shellProps}>
+      {timelineMounted ? (
+        <ViewPane shown={timelineShown}>
+          <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>
 
-        <TextSelectionMenu
-          onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
-          onSearchFor={(text) => {
-            applySearch(text);
-            setViewMode('timeline');
-          }}
-        />
+          {/* Main content area with resizable panels. Only the shown view
+              holds the details. */}
+          {compactLayout ? (
+            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
+            </Box>
+          ) : (
+            <ResizableLayout
+              leftPanel={<WhileShown shown={timelineShown}>{leftPanel}</WhileShown>}
+              centerPanel={<WhileShown shown={timelineShown}>{centerPanel}</WhileShown>}
+              rightPanel={timelineShown ? rightPanel : undefined}
+              defaultLeftWidth={240}
+              defaultRightWidth={390}
+              minLeftWidth={190}
+              maxLeftWidth={420}
+              minRightWidth={320}
+              maxRightWidth={720}
+            />
+          )}
 
-        <EventContextMenu
-          event={contextMenuState?.event || null}
-          position={contextMenuState ? { x: contextMenuState.x, y: contextMenuState.y } : null}
-          onClose={closeContextMenu}
-          onShowRelatedLocation={(value) => {
-            showRelatedByLocation(value);
-            setViewMode('timeline');
-          }}
-          onShowRelatedTime={(value) => {
-            showRelatedByTime(value);
-            setViewMode('timeline');
-          }}
-          onShowRelatedElement={(value) => {
-            showRelatedByElement(value);
-            setViewMode('timeline');
-          }}
-        />
-      </PageShell>
-    );
-  }
+          {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
+          <WhileShown shown={timelineShown}>
+            <KeyboardHints visible={!showDetailPanel} />
+          </WhileShown>
+        </ViewPane>
+      ) : null}
 
-  // Show agent management page
-  if (viewMode === 'agents') {
-    return (
-      <PageShell currentView="agents" {...shellProps}>
+      {caseMounted ? (
+        <ViewPane shown={caseShown}>
+          {compactLayout ? (
+            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <WhileShown shown={caseShown}>{casePanel}</WhileShown>
+            </Box>
+          ) : (
+            <ResizableLayout
+              centerPanel={<WhileShown shown={caseShown}>{casePanel}</WhileShown>}
+              rightPanel={caseShown ? rightPanel : undefined}
+              defaultRightWidth={430}
+              minRightWidth={340}
+              maxRightWidth={720}
+            />
+          )}
+        </ViewPane>
+      ) : null}
+
+      {viewMode === 'agents' ? (
         <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
-      </PageShell>
-    );
-  }
+      ) : null}
 
-  if (viewMode === 'operations') {
-    return (
-      <PageShell currentView="operations" {...shellProps}>
+      {viewMode === 'operations' ? (
         <ServiceOperationsView
           meta={meta}
           mcpInfo={mcpInfo}
           observedHostCount={observedHostCount}
           onRefreshServiceState={refreshMCPInfo}
         />
-      </PageShell>
-    );
-  }
-
-  return (
-    <PageShell currentView="timeline" {...shellProps}>
-      {/* Timeline Histogram */}
-      <TimelineHistogram
-        buckets={buckets}
-        scoreBuckets={scoreBuckets}
-        baselineBuckets={baselineBuckets}
-        baselineScoreBuckets={baselineScoreBuckets}
-        bucketSize={bucketSize}
-        bucketSizeOverride={bucketSizeOverride}
-        bucketSizeAvailability={bucketSizeAvailability}
-        onBucketSizeChange={setBucketSizeOverride}
-        onMaxBucketsChange={setHistogramMaxBuckets}
-        histogramMode={histogramMode}
-        onHistogramModeChange={setHistogramMode}
-        loading={histogramLoading}
-        error={histogramLoadError}
-        onRetry={() => void retryHistogram()}
-        from={filters.from}
-        to={filters.to}
-        onDateRangeChange={handleDateRangeChange}
-        brushSelection={brushSelection}
-        onBrushSelectionChange={handleBrushSelectionChange}
-        canNavigateSelectionBack={timelineSelectionHistory.index > 0}
-        canNavigateSelectionForward={
-          timelineSelectionHistory.index < timelineSelectionHistory.entries.length - 1
-        }
-        onNavigateSelectionBack={() => navigateTimelineSelectionHistory(-1)}
-        onNavigateSelectionForward={() => navigateTimelineSelectionHistory(1)}
-        caseMinDate={meta ? caseRangeMinDate : null}
-        caseMaxDate={caseRangeMaxDate || null}
-        fullCaseRange={fullCaseRange}
-        configuredRangeExcludedCount={configuredRangeExcludedCount}
-        configuredRangeCountLoading={
-          !histogramLoadError && (histogramLoading || !histogramRangeReady)
-        }
-        onReset={showFullCaseRange}
-        availableHostnames={availableHostnames}
-        comparedHostnames={comparedHostnames}
-        onComparedHostnamesChange={setComparedHostnames}
-      />
-
-      {/* Main content area with resizable panels */}
-      {compactLayout ? (
-        <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          {centerPanel}
-        </Box>
-      ) : (
-        <ResizableLayout
-          leftPanel={leftPanel}
-          centerPanel={centerPanel}
-          rightPanel={rightPanel}
-          defaultLeftWidth={240}
-          defaultRightWidth={390}
-          minLeftWidth={190}
-          maxLeftWidth={420}
-          minRightWidth={320}
-          maxRightWidth={720}
-        />
-      )}
+      ) : null}
 
       <Drawer
-        opened={compactLayout && filtersDrawerOpen}
+        opened={compactLayout && timelineShown && filtersDrawerOpen}
         onClose={() => setFiltersDrawerOpen(false)}
         title="Filters"
         position="left"
@@ -1354,36 +1374,43 @@ function App({
       </Drawer>
 
       <CompactDetailDrawer
-        opened={compactLayout && Boolean(rightPanel)}
+        opened={compactLayout && detailsShown && Boolean(rightPanel)}
         onClose={closeDetailPanel}
       >
         {rightPanel}
       </CompactDetailDrawer>
 
-      {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
-      <KeyboardHints visible={!showDetailPanel} />
+      {detailsShown ? (
+        <>
+          {/* Text selection context menu */}
+          <TextSelectionMenu
+            onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
+            onSearchFor={(text) => {
+              applySearch(text);
+              setViewMode('timeline');
+            }}
+          />
 
-      {/* Text selection context menu */}
-      <TextSelectionMenu
-        onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
-        onSearchFor={applySearch}
-      />
-
-      <EventContextMenu
-        event={contextMenuState?.event || null}
-        position={
-          contextMenuState
-            ? {
-                x: contextMenuState.x,
-                y: contextMenuState.y,
-              }
-            : null
-        }
-        onClose={closeContextMenu}
-        onShowRelatedLocation={showRelatedByLocation}
-        onShowRelatedTime={showRelatedByTime}
-        onShowRelatedElement={showRelatedByElement}
-      />
+          {/* A pivot from the Case view shows its result in the Timeline. */}
+          <EventContextMenu
+            event={contextMenuState?.event || null}
+            position={contextMenuState ? { x: contextMenuState.x, y: contextMenuState.y } : null}
+            onClose={closeContextMenu}
+            onShowRelatedLocation={(value) => {
+              showRelatedByLocation(value);
+              setViewMode('timeline');
+            }}
+            onShowRelatedTime={(value) => {
+              showRelatedByTime(value);
+              setViewMode('timeline');
+            }}
+            onShowRelatedElement={(value) => {
+              showRelatedByElement(value);
+              setViewMode('timeline');
+            }}
+          />
+        </>
+      ) : null}
     </PageShell>
   );
 }

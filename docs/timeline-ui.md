@@ -95,6 +95,13 @@ instead of using the desktop resizable columns. The details drawer keeps
 keyboard focus inside it; `Esc` closes it unless focus is in a text field or an
 open menu.
 
+Switching to another view and back keeps the Timeline as it was left: the
+loaded rows and their scroll position, the expanded filter sections, and the
+histogram. It queries again only when its filters changed meanwhile (a pivot
+from the Case view, for example) or new data arrived in a live case; the tag
+counts and the open details refresh. Annotations changed in other views show
+in the table rows after the refresh button.
+
 ### Filters
 
 The evidence table supports:
@@ -245,6 +252,9 @@ false positive, benign/expected, duplicate, not relevant, out of scope, or an
 incorrect AI interpretation, optionally adding a note. Dismissed items remain
 in the evidence store and can be restored; this is different from deleting a
 saved case on the setup page.
+
+The Case view keeps its lane, filters, sort order, loaded items, and scroll
+position across view switches.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
