@@ -117,4 +117,87 @@ describe('useKeyboard', () => {
     input.remove();
     expect(calls.onNext).not.toHaveBeenCalled();
   });
+
+  const SHORTCUTS: Array<[string, keyof ReturnType<typeof handlers>]> = [
+    ['j', 'onNext'],
+    ['ArrowDown', 'onNext'],
+    ['k', 'onPrev'],
+    ['ArrowUp', 'onPrev'],
+    ['b', 'onToggleBookmark'],
+    ['/', 'onFocusSearch'],
+    ['t', 'onFocusTag'],
+    ['d', 'onClearBrushSelection'],
+    ['f', 'onAddEntityToExclusion'],
+    ['p', 'onAddPathToExclusion'],
+    ['c', 'onClearSearch'],
+    ['Enter', 'onOpenDetail'],
+    ['ArrowRight', 'onOpenDetail'],
+    ['ArrowLeft', 'onCloseDetail'],
+    ['Escape', 'onCloseDetail'],
+  ];
+
+  // The names of the handlers that ran, with their call counts.
+  const ran = (calls: ReturnType<typeof handlers>) => Object.fromEntries(
+    Object.entries(calls)
+      .filter(([, handler]) => handler.mock.calls.length > 0)
+      .map(([name, handler]) => [name, handler.mock.calls.length]),
+  );
+
+  it.each([
+    ['the page body', () => document.body],
+    ['an event table cell', () => {
+      const table = document.createElement('table');
+      table.innerHTML = '<tbody><tr tabindex="0"><td><span>C:\\Temp\\a.exe</span></td></tr></tbody>';
+      document.body.append(table);
+      return table.querySelector('span')!;
+    }],
+  ])('runs every shortcut from %s', (_, target) => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+    const element = target();
+
+    for (const [key, handler] of SHORTCUTS) {
+      for (const mock of Object.values(calls)) mock.mockClear();
+      press(key, element);
+      expect(ran(calls), key).toEqual({ [handler]: 1 });
+    }
+    element.closest('table')?.remove();
+  });
+
+  it('leaves a key that another handler already used', () => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+    const takeKey = (event: Event) => event.preventDefault();
+    document.body.addEventListener('keydown', takeKey);
+
+    for (const [key] of SHORTCUTS) press(key);
+    document.body.removeEventListener('keydown', takeKey);
+    expect(ran(calls)).toEqual({});
+  });
+
+  // A focused widget owns Enter, Escape and the arrow keys; the letter
+  // shortcuts stay global, so j and k still work after clicking a button.
+  it.each([
+    ['a button', '<button type="button"><span data-target>Last 30 days</span></button>'],
+    ['a link', '<a data-target href="#refs">Refs</a>'],
+    ['a summary', '<details><summary data-target>Raw event</summary></details>'],
+    ['a tab', '<div data-target role="tab" tabindex="0">Comments</div>'],
+    ['a menu item', '<div role="menu"><div data-target role="menuitem" tabindex="-1">Copy value</div></div>'],
+    ['a slider', '<div data-target role="slider" tabindex="0" aria-valuenow="5"></div>'],
+    ['a separator', '<div data-target role="separator" tabindex="0" aria-valuenow="120"></div>'],
+  ])('leaves Enter, Escape and the arrow keys to %s', (_, html) => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    document.body.append(host);
+    const widget = host.querySelector('[data-target]')!;
+
+    for (const key of ['Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
+      expect(press(key, widget).defaultPrevented, key).toBe(false);
+    }
+    press('j', widget);
+    host.remove();
+    expect(ran(calls)).toEqual({ onNext: 1 });
+  });
 });

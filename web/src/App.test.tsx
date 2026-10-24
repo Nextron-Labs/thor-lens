@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
 import { DatesProvider } from '@mantine/dates';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -172,6 +172,7 @@ async function respond(method: string, url: URL): Promise<Response> {
     return json({ status: 'ok' });
   }
   if (method === 'POST' && path === '/api/config') return json({ status: 'ok' });
+  if (method === 'POST' && path === '/api/exclusion-filters') return json({ id: 1, created: false });
   if (method === 'DELETE' && path === '/api/tags') return json({ status: 'ok' });
   const exclusion = path.match(/^\/api\/exclusion-filters\/(\d+)$/);
   if (method === 'DELETE' && exclusion) {
@@ -943,5 +944,93 @@ describe('App facet semantics', () => {
       timeBasisColumn: Boolean(screen.queryByRole('columnheader', { name: /Time Basis/ })),
       timelineMeaning: Boolean(screen.queryByText('Timeline meaning')),
     }).toEqual(expected);
+  });
+});
+
+describe('App keyboard shortcuts', () => {
+  // The shortcuts listen on the document, so they run from the focused event
+  // row and from the page alike. Enter on a row is the row's own key: it
+  // selects that row, which opens the details too.
+  const places = ['event table', 'page'] as const;
+  const selectedRows = () => screen.getAllByRole('row')
+    .filter((row) => row.getAttribute('aria-selected') === 'true');
+  const selectedTitles = () => selectedRows()
+    .map((row) => within(row).getByText(/^Event \d+ title$/).textContent);
+  const detailsOpen = () => Boolean(screen.queryByRole('button', { name: 'Close evidence details' }));
+  const searchBox = () => screen.getByLabelText<HTMLInputElement>('Search evidence');
+  const requestBodies = (method: string, path: string) => vi.mocked(fetch).mock.calls
+    .filter(([input, init]) => (init?.method || 'GET') === method
+      && new URL(String(input), window.location.origin).pathname === path)
+    .map(([, init]) => JSON.parse(String(init?.body)));
+
+  // Opens the first event and returns a function that presses a key on the
+  // selected row, or on the page with nothing focused.
+  async function openFirstEvent(place: typeof places[number]) {
+    await renderTimeline();
+    fireEvent.click(screen.getByText('Event 0 title'));
+    await screen.findByRole('button', { name: 'Close evidence details' });
+    return (key: string) => {
+      const target = place === 'page' ? document.body : selectedRows()[0];
+      act(() => {
+        if (place === 'page') (document.activeElement as HTMLElement | null)?.blur();
+        else target.focus();
+      });
+      fireEvent.keyDown(target, { key });
+    };
+  }
+
+  it.each(places)('moves the selection and opens and closes the details from the %s', async (place) => {
+    const press = await openFirstEvent(place);
+
+    press('j');
+    await waitFor(() => expect(selectedTitles()).toEqual(['Event 1 title']));
+    press('ArrowDown');
+    await waitFor(() => expect(selectedTitles()).toEqual(['Event 2 title']));
+    press('k');
+    await waitFor(() => expect(selectedTitles()).toEqual(['Event 1 title']));
+    press('ArrowUp');
+    await waitFor(() => expect(selectedTitles()).toEqual(['Event 0 title']));
+
+    press('Escape');
+    await waitFor(() => expect(detailsOpen()).toBe(false));
+    press('Enter');
+    await waitFor(() => expect(detailsOpen()).toBe(true));
+    press('ArrowLeft');
+    await waitFor(() => expect(detailsOpen()).toBe(false));
+    press('ArrowRight');
+    await waitFor(() => expect(detailsOpen()).toBe(true));
+  });
+
+  it.each(places)('bookmarks, focuses, excludes and clears from the %s', async (place) => {
+    const press = await openFirstEvent(place);
+
+    press('b');
+    await screen.findByText('Analyst bookmark added');
+    expect(requestsTo('PUT', `/api/event/${server.events[0].event_id}/bookmark`)).toHaveLength(1);
+
+    press('t');
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('Add tag...'));
+    press('/');
+    expect(document.activeElement).toBe(searchBox());
+
+    press('f');
+    press('p');
+    await waitFor(() => expect(requestBodies('POST', '/api/exclusion-filters')).toEqual([
+      { pattern: 'C:\\Users\\Admin\\file0.exe', filter_type: 'entity' },
+      { pattern: 'C:\\Users\\Admin\\', filter_type: 'path' },
+    ]));
+
+    fireEvent.change(searchBox(), { target: { value: 'file1' } });
+    fireEvent.keyDown(searchBox(), { key: 'Enter' });
+    await waitFor(() => expect(latestEventQuery().q).toBe('file1'));
+    press('c');
+    await waitFor(() => expect(latestEventQuery().q).toBeUndefined());
+    expect(searchBox().value).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
+    await waitFor(() => expect(latestEventQuery().from).toBeDefined());
+    press('d');
+    await waitFor(() => expect(latestEventQuery().from).toBeUndefined());
+    expect(screen.queryByRole('button', { name: 'Clear Selection' })).toBeNull();
   });
 });
