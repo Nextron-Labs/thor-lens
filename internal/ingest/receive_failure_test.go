@@ -193,6 +193,9 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 		persisted func(*manifest)
 		// damage changes the committed spool before Open.
 		damage func(*testing.T, string)
+		// marker leaves an empty stop marker before Open, as an earlier run
+		// does that could not write the manifest or the marker's message.
+		marker bool
 		// act runs after Open, with the committed spool's path.
 		act     func(*testing.T, *Receiver, string)
 		sealErr error
@@ -247,6 +250,21 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 			want:   receiveFailed, wantHealth: HealthFailed, onDisk: LifecycleOpen,
 		},
 		{
+			name: "stop marker resumes", marker: true,
+			want: LifecycleOpen, listening: true, wantHealth: HealthDegraded, onDisk: LifecycleOpen,
+		},
+		{
+			name:      "stop marker after a seal attempt is sealed again",
+			persisted: persisted(LifecycleFinalizationFailed, HealthHealthy, "case finalization failed", true),
+			marker:    true,
+			want:      LifecycleFinalizationFailed, wantHealth: HealthDegraded, onDisk: LifecycleFinalizationFailed,
+		},
+		{
+			// The marker is in the manifest before the spools are checked.
+			name: "stop marker with a damaged spool stays stopped", marker: true, damage: damageSpool,
+			want: receiveFailed, wantHealth: HealthFailed, onDisk: receiveFailed,
+		},
+		{
 			name: "seal that finds a damaged spool stops receiving",
 			act: func(t *testing.T, receiver *Receiver, spool string) {
 				damageSpool(t, spool)
@@ -275,11 +293,20 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 			if test.damage != nil {
 				test.damage(t, spool)
 			}
+			marker := filepath.Join(sessionDir, receiveStopFileName)
+			if test.marker {
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			receiver, err := Open(cfg)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
 			defer receiver.Close()
+			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+				t.Errorf("stop marker after Open: %v, want it removed", err)
+			}
 			if test.act != nil {
 				test.act(t, receiver, spool)
 			}

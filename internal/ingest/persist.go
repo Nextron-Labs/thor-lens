@@ -359,6 +359,13 @@ func (r *Receiver) flushLoop() {
 			}
 			r.mu.Unlock()
 		case <-r.flushStop:
+			// The receiver is closing, perhaps after the cause of a failure was
+			// fixed: a stop that failLocked could not record gets one more try.
+			r.mu.Lock()
+			if r.stopUnrecorded {
+				r.recordReceiveStopLocked()
+			}
+			r.mu.Unlock()
 			return
 		}
 	}

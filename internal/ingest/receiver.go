@@ -53,6 +53,10 @@ type Receiver struct {
 	dirtyManifest  bool
 	pendingRecords int
 	persistFailed  bool
+	// stopUnrecorded is set when failLocked could write neither the stop on
+	// the manifest nor the stop marker. The flush loop tries again when the
+	// receiver closes.
+	stopUnrecorded bool
 	flushStop      chan struct{}
 	flushDone      chan struct{}
 	flushStopOnce  sync.Once
@@ -99,6 +103,9 @@ func Open(cfg Config) (*Receiver, error) {
 
 	state, created, err := loadOrCreateManifest(sessionDir, normalized.CaseName, normalized.CaseNameAutomatic)
 	if err != nil {
+		return nil, err
+	}
+	if err := adoptReceiveStopMarker(sessionDir, &state); err != nil {
 		return nil, err
 	}
 	receiver := &Receiver{
@@ -847,11 +854,13 @@ func (r *Receiver) failLocked(message string, cause error) {
 	// The previous manifest remains the recovery boundary and any surviving
 	// spool tail will be replayed on restart. Once persistFailed is set,
 	// flushLocked refuses to checkpoint, so neither the flush loop nor
-	// Finalize nor Close writes the in-memory state.
-	if !r.dirtyManifest && !r.persistFailed {
-		_ = saveManifest(r.sessionDir, r.state)
+	// Finalize nor Close writes the in-memory state. Only the stop itself is
+	// recorded on that manifest, so that a restart does not report the
+	// session healthy.
+	if !r.persistFailed {
+		r.persistFailed = true
+		r.recordReceiveStopLocked()
 	}
-	r.persistFailed = true
 	if r.listener != nil {
 		_ = r.listener.Close()
 		r.listener = nil

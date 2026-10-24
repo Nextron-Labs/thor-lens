@@ -101,6 +101,11 @@ func TestPersistenceFailureKeepsLastCheckpointAndLogsCause(t *testing.T) {
 				!strings.Contains(cause, "permission denied") || !strings.Contains(cause, receiver.sessionDir) {
 				t.Errorf("logged failure = %v, want level error and the underlying error with its path", entry)
 			}
+			// The read-only directory took neither the stop nor the stop marker
+			// until the fault cleared.
+			if entry := logs.find("could not record that receiving stopped"); entry == nil || entry["level"] != "error" {
+				t.Errorf("logged unrecorded stop = %v, want level error; logs:\n%s", entry, logs)
+			}
 
 			// Reopening replays the spool tail after the last checkpoint.
 			recovered, err := Open(cfg)

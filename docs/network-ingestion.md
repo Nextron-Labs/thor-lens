@@ -301,7 +301,15 @@ up to the last checkpoint is kept, and sealing is refused in this state because
 the process can no longer checkpoint safely. Fix the cause and restart the
 service: if the spools validate, the session receives again from its last
 checkpoint. Receiver health then stays at least degraded, because records sent
-while receipt was stopped may be missing. A session whose seal had already
+while receipt was stopped may be missing. Lens records the stop on the last
+checkpoint as it happens, without the records received after that checkpoint,
+which the restart replays. If the manifest itself cannot be written, Lens
+leaves a `receive-failed` file in the session directory instead, which the next
+start moves into the manifest; if neither can be written, it tries once more
+when the service stops, so fix the cause before you stop the service where you
+can. Only if no attempt succeeds, on a read-only or failing file system for
+example, does the restarted session report the health of its last checkpoint,
+and the log says so. A session whose seal had already
 started is offered for sealing again instead. Sessions that an earlier version
 marked `finalization_failed` before any seal started (a receive failure or a
 case-name clash) resume the same way.
