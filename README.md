@@ -1087,6 +1087,22 @@ Increase worker count:
 ./thorlens import --log ./audit.jsonl --case demo --workers 8
 ```
 
+### A case does not open after its annotations database could not be upgraded
+
+`annotations.sqlite` records its schema version. When a newer THOR Lens opens a
+case written by an older one, it upgrades the file in one transaction before the
+case opens. If the upgrade fails, the case does not open and the message names
+the cause, for example `upgrade annotations schema: database is locked` while
+another program writes to the file, or `attempt to write a readonly database`.
+The file is left as it was. Fix the cause and open the case again. A read-only
+`annotations.sqlite` makes SQLite create its `-wal` and `-shm` files read-only
+too, so make all three writable.
+
+A THOR Lens build refuses a case whose annotations a newer build wrote, with
+`annotations.sqlite has schema version N, but this THOR Lens build supports
+versions 0 to M`, and changes nothing: the newer schema may hold data this build
+would lose. Open the case with the newer build.
+
 ### Tags and comments are missing after `import --replace`
 
 The previous case, including its tags, comments, and bookmarks, is kept in a

@@ -72,8 +72,10 @@ func aiAssessmentDecisionKey(verdict string, confidence float64) string {
 	return verdict + ":" + confidenceClass
 }
 
-func (s *AnnotationsStore) migrateAIAssessments() error {
-	_, err := s.db.Exec(`
+// migrateAIAssessments is the AI assessment part of schema migration 1
+// (migrateUnversionedAnnotations); like it, it is never edited.
+func migrateAIAssessments(tx *sql.Tx) error {
+	_, err := tx.Exec(`
 		CREATE TABLE IF NOT EXISTS ai_assessments (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			event_id TEXT NOT NULL,
@@ -108,7 +110,10 @@ func (s *AnnotationsStore) migrateAIAssessments() error {
 		CREATE INDEX IF NOT EXISTS idx_ai_assessment_evidence_event
 			ON ai_assessment_evidence(event_id, assessment_id);
 	`)
-	return err
+	if err != nil {
+		return fmt.Errorf("create AI assessment tables: %w", err)
+	}
+	return nil
 }
 
 func normalizeAIAssessment(assessment AIAssessment) (AIAssessment, error) {

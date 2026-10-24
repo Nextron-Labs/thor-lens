@@ -64,8 +64,10 @@ type CaseDispositionHistory struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func (s *AnnotationsStore) migrateCaseDispositions() error {
-	_, err := s.db.Exec(`
+// migrateCaseDispositions is the case disposition part of schema migration 1
+// (migrateUnversionedAnnotations); like it, it is never edited.
+func migrateCaseDispositions(tx *sql.Tx) error {
+	_, err := tx.Exec(`
 		CREATE TABLE IF NOT EXISTS case_dispositions (
 			event_id TEXT PRIMARY KEY,
 			status TEXT NOT NULL CHECK(status IN ('active', 'dismissed')),
@@ -92,13 +94,12 @@ func (s *AnnotationsStore) migrateCaseDispositions() error {
 			ON case_disposition_history(event_id, id);
 	`)
 	if err != nil {
-		return err
+		return fmt.Errorf("create case disposition tables: %w", err)
 	}
 	// Upgrade databases that already received the first disposition schema.
 	// Existing rows did not distinguish a legacy analyst tag from the mirror
 	// tag, so they safely default to removing the mirror on restore.
-	_, _ = s.db.Exec("ALTER TABLE case_dispositions ADD COLUMN preserve_tag_on_restore BOOLEAN NOT NULL DEFAULT 0")
-	return nil
+	return addColumnIfMissing(tx, "case_dispositions", "preserve_tag_on_restore", "BOOLEAN NOT NULL DEFAULT 0")
 }
 
 func isReservedCaseDispositionTag(tag string) bool {

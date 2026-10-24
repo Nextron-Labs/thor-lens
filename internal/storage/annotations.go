@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -177,16 +178,104 @@ func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 	return store, nil
 }
 
-// migrate creates the schema if it doesn't exist
+// annotationMigrations upgrade the annotations database one schema version at
+// a time: annotationMigrations[v] takes a database from PRAGMA user_version v
+// to v+1. Pending migrations run in one transaction that also records the new
+// version, so a failed upgrade leaves the database as it was. Every schema
+// change appends a migration; a migration that has shipped is never edited,
+// because analysts' databases already ran it.
+var annotationMigrations = []func(*sql.Tx) error{
+	migrateUnversionedAnnotations, // to version 1
+}
+
+// migrate brings the database to the schema version of this build. Opening a
+// current database reads its schema version and runs closeStaleAgentProvenance,
+// which writes only when an older release left stale provenance.
 func (s *AnnotationsStore) migrate() error {
-	schema := `
-		CREATE TABLE IF NOT EXISTS tags (
+	version, err := readAnnotationSchemaVersion(s.db)
+	if err != nil {
+		return err
+	}
+	if version == len(annotationMigrations) {
+		return closeStaleAgentProvenance(s.db)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("upgrade annotations schema: %w", err)
+	}
+	defer tx.Rollback()
+	// Another process may have upgraded the database while this one waited
+	// for the write lock.
+	version, err = readAnnotationSchemaVersion(tx)
+	if err != nil {
+		return err
+	}
+	if version < len(annotationMigrations) {
+		for ; version < len(annotationMigrations); version++ {
+			if err := annotationMigrations[version](tx); err != nil {
+				return fmt.Errorf("upgrade annotations schema to version %d: %w", version+1, err)
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+			return fmt.Errorf("record annotations schema version %d: %w", version, err)
+		}
+	}
+	if err := closeStaleAgentProvenance(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("upgrade annotations schema: %w", err)
+	}
+	return nil
+}
+
+// readAnnotationSchemaVersion reads the schema version of the database and
+// refuses one this build cannot open. A newer build may have changed the
+// schema in ways this one does not know, so writing to its database could
+// lose or corrupt data.
+func readAnnotationSchemaVersion(db sqlExecutor) (int, error) {
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read annotations schema version: %w", err)
+	}
+	if version < 0 || version > len(annotationMigrations) {
+		return 0, fmt.Errorf(
+			"annotations.sqlite has schema version %d, but this THOR Lens build supports versions 0 to %d: open the case with the newer THOR Lens build that wrote it",
+			version, len(annotationMigrations),
+		)
+	}
+	return version, nil
+}
+
+// sqlExecutor is the part of *sql.DB and *sql.Tx the schema checks use.
+type sqlExecutor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// The version 1 tables an upgrade rebuilds to change their primary key. Like
+// every part of a shipped migration, they are never edited.
+const (
+	tagsTableV1 = `tags (
 			event_id TEXT NOT NULL,
 			tag TEXT NOT NULL,
 			category TEXT NOT NULL DEFAULT 'human',
 			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (event_id, tag, category)
-		);
+		)`
+	bookmarksTableV1 = `bookmarks (
+			event_id TEXT NOT NULL,
+			label TEXT,
+			category TEXT NOT NULL DEFAULT 'human',
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (event_id, category)
+		)`
+)
+
+// annotationTablesV1 creates the version 1 tables and indexes that are missing.
+const annotationTablesV1 = `
+		CREATE TABLE IF NOT EXISTS ` + tagsTableV1 + `;
 
 		CREATE TABLE IF NOT EXISTS comments (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -197,13 +286,7 @@ func (s *AnnotationsStore) migrate() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_comments_event_id ON comments(event_id);
 
-		CREATE TABLE IF NOT EXISTS bookmarks (
-			event_id TEXT NOT NULL,
-			label TEXT,
-			category TEXT NOT NULL DEFAULT 'human',
-			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (event_id, category)
-		);
+		CREATE TABLE IF NOT EXISTS ` + bookmarksTableV1 + `;
 
 		CREATE TABLE IF NOT EXISTS selections (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -261,82 +344,176 @@ func (s *AnnotationsStore) migrate() error {
 			ON annotation_provenance(annotation_row_id, annotation_type, id);
 	`
 
-	_, err := s.db.Exec(schema)
+// legacyCategoryBackfill classifies the rows of a database created before
+// annotation categories. It decides by heuristic, so it runs only for such a
+// database and never again once the columns exist.
+var legacyCategoryBackfill = []string{
+	"UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''",
+	"UPDATE tags SET category = 'agent' WHERE category <> 'human'",
+	"UPDATE comments SET category = 'human' WHERE category IS NULL OR category = ''",
+	"UPDATE comments SET category = 'agent' WHERE comment LIKE '[AI agent] %'",
+	"UPDATE comments SET category = 'agent' WHERE category <> 'human'",
+	"UPDATE bookmarks SET category = 'human' WHERE category IS NULL OR category = ''",
+	"UPDATE bookmarks SET category = 'agent' WHERE category <> 'human'",
+	// Older bookmark rows had no provenance. Agent actions write their bookmark,
+	// comment, and tags together, so recover those rows only when all three
+	// timestamps match within a narrow window.
+	`UPDATE bookmarks
+		SET category = 'agent'
+		WHERE category = 'human'
+		  AND EXISTS (
+			SELECT 1 FROM comments
+			WHERE comments.event_id = bookmarks.event_id
+			  AND comments.category = 'agent'
+			  AND ABS(strftime('%s', comments.created_at) - strftime('%s', bookmarks.created_at)) <= 10
+		  )
+		  AND EXISTS (
+			SELECT 1 FROM tags
+			WHERE tags.event_id = bookmarks.event_id
+			  AND tags.category = 'agent'
+			  AND ABS(strftime('%s', tags.created_at) - strftime('%s', bookmarks.created_at)) <= 10
+		  )`,
+}
+
+// migrateUnversionedAnnotations is migration 1. It creates the schema of a new
+// database and upgrades a database written before the schema had a version.
+// Those releases repeated an idempotent upgrade on every opening, and an
+// interrupted one could leave any part of it done, so their databases are
+// recognized by probing each table once instead of by matching whole shapes:
+// the migration adds only the columns, keys and indexes that are missing and
+// runs the category backfill only for a database without categories. For a
+// database that already has the version 1 schema, the version is all that
+// changes.
+func migrateUnversionedAnnotations(tx *sql.Tx) error {
+	if _, err := tx.Exec(annotationTablesV1); err != nil {
+		return fmt.Errorf("create annotation tables: %w", err)
+	}
+
+	// Probe for categories before the missing columns are added.
+	legacyCategories, err := annotationCategoriesMissing(tx)
 	if err != nil {
 		return err
 	}
-
-	// The category backfill below rewrites rows by heuristic, so it is only valid
-	// for databases that predate annotation categories. Probe for them before the
-	// ALTER statements add the missing columns.
-	legacyCategories, err := s.annotationCategoriesMissing()
-	if err != nil {
-		return err
+	for _, column := range []struct{ table, name, definition string }{
+		{"tags", "category", "TEXT DEFAULT 'human'"},
+		{"comments", "category", "TEXT DEFAULT 'human'"},
+		{"bookmarks", "category", "TEXT DEFAULT 'human'"},
+		{"annotation_provenance", "mutation_recorded", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"annotation_provenance", "mutation_created", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"annotation_provenance", "previous_exists", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"annotation_provenance", "previous_value", "TEXT"},
+		{"annotation_provenance", "reverted_at", "TEXT"},
+		{"annotation_provenance", "payload_digest", "TEXT"},
+	} {
+		if err := addColumnIfMissing(tx, column.table, column.name, column.definition); err != nil {
+			return err
+		}
 	}
-
-	// Add provenance columns to databases created by older versions.
-	_, _ = s.db.Exec("ALTER TABLE tags ADD COLUMN category TEXT DEFAULT 'human'")
-	_, _ = s.db.Exec("ALTER TABLE comments ADD COLUMN category TEXT DEFAULT 'human'")
-	_, _ = s.db.Exec("ALTER TABLE bookmarks ADD COLUMN category TEXT DEFAULT 'human'")
-	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN mutation_recorded BOOLEAN NOT NULL DEFAULT 0")
-	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN mutation_created BOOLEAN NOT NULL DEFAULT 0")
-	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN previous_exists BOOLEAN NOT NULL DEFAULT 0")
-	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN previous_value TEXT")
-	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN reverted_at TEXT")
-	_, _ = s.db.Exec("ALTER TABLE annotation_provenance ADD COLUMN payload_digest TEXT")
-
 	if legacyCategories {
-		_, _ = s.db.Exec("UPDATE tags SET category = 'human' WHERE category IS NULL OR category = ''")
-		_, _ = s.db.Exec("UPDATE tags SET category = 'agent' WHERE category <> 'human'")
-		_, _ = s.db.Exec("UPDATE comments SET category = 'human' WHERE category IS NULL OR category = ''")
-		_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE comment LIKE '[AI agent] %'")
-		_, _ = s.db.Exec("UPDATE comments SET category = 'agent' WHERE category <> 'human'")
-		_, _ = s.db.Exec("UPDATE bookmarks SET category = 'human' WHERE category IS NULL OR category = ''")
-		_, _ = s.db.Exec("UPDATE bookmarks SET category = 'agent' WHERE category <> 'human'")
-		// Older bookmark rows had no provenance. Agent actions write their bookmark,
-		// comment, and tags together, so recover those rows only when all three
-		// timestamps match within a narrow window.
-		_, _ = s.db.Exec(`
-			UPDATE bookmarks
-			SET category = 'agent'
-			WHERE category = 'human'
-			  AND EXISTS (
-				SELECT 1 FROM comments
-				WHERE comments.event_id = bookmarks.event_id
-				  AND comments.category = 'agent'
-				  AND ABS(strftime('%s', comments.created_at) - strftime('%s', bookmarks.created_at)) <= 10
-			  )
-			  AND EXISTS (
-				SELECT 1 FROM tags
-				WHERE tags.event_id = bookmarks.event_id
-				  AND tags.category = 'agent'
-				  AND ABS(strftime('%s', tags.created_at) - strftime('%s', bookmarks.created_at)) <= 10
-			  )
-		`)
+		for _, statement := range legacyCategoryBackfill {
+			if _, err := tx.Exec(statement); err != nil {
+				return fmt.Errorf("classify annotations written before categories: %w", err)
+			}
+		}
 	}
 
-	if err := s.migrateTagPrimaryKey(); err != nil {
+	// Databases created before annotation categories keyed tags by (event_id,
+	// tag) and bookmarks by event_id, which made INSERT OR REPLACE silently
+	// change ownership. The same tag text, and one bookmark per category, can
+	// now be a human and an agent annotation at once.
+	if err := rebuildIfPrimaryKeyDiffers(tx, "tags", []string{"event_id", "tag", "category"},
+		"CREATE TABLE "+tagsTableV1,
+		`INSERT OR REPLACE INTO tags (event_id, tag, category, created_at)
+		 SELECT event_id, tag,
+		        CASE WHEN category = 'human' THEN 'human' ELSE 'agent' END,
+		        created_at
+		 FROM tags_legacy`,
+	); err != nil {
 		return err
 	}
-	if err := s.migrateBookmarkPrimaryKey(); err != nil {
+	if err := rebuildIfPrimaryKeyDiffers(tx, "bookmarks", []string{"event_id", "category"},
+		"CREATE TABLE "+bookmarksTableV1,
+		`INSERT OR REPLACE INTO bookmarks (event_id, label, category, created_at)
+		 SELECT event_id, label,
+		        CASE WHEN category = 'human' THEN 'human' ELSE 'agent' END,
+		        created_at
+		 FROM bookmarks_legacy`,
+	); err != nil {
 		return err
 	}
 
-	_, err = s.db.Exec(`
+	if _, err := tx.Exec(`
 		CREATE INDEX IF NOT EXISTS idx_tags_category ON tags(category);
 		CREATE INDEX IF NOT EXISTS idx_comments_category ON comments(category);
 		CREATE INDEX IF NOT EXISTS idx_bookmarks_category ON bookmarks(category);
-	`)
+	`); err != nil {
+		return fmt.Errorf("create annotation category indexes: %w", err)
+	}
+	if err := migrateCaseDispositions(tx); err != nil {
+		return err
+	}
+	return migrateAIAssessments(tx)
+}
+
+// addColumnIfMissing adds a column to a table that lacks it. SQLite has no ADD
+// COLUMN IF NOT EXISTS; probing first keeps every failure of the ALTER (a
+// locked or read-only database, an I/O error) an error.
+func addColumnIfMissing(tx *sql.Tx, table, column, definition string) error {
+	var present bool
+	if err := tx.QueryRow(
+		"SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)", table, column,
+	).Scan(&present); err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	if present {
+		return nil
+	}
+	if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
+// rebuildIfPrimaryKeyDiffers recreates a table whose primary key is not
+// primaryKey: it renames the table to <table>_legacy, creates it again with
+// createSQL, copies the rows with copySQL, and drops the old table.
+func rebuildIfPrimaryKeyDiffers(tx *sql.Tx, table string, primaryKey []string, createSQL, copySQL string) error {
+	rows, err := tx.Query("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", table)
 	if err != nil {
-		return err
+		return fmt.Errorf("inspect %s primary key: %w", table, err)
 	}
-	if err := s.migrateCaseDispositions(); err != nil {
-		return err
+	var current []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return fmt.Errorf("inspect %s primary key: %w", table, err)
+		}
+		current = append(current, name)
 	}
-	if err := s.migrateAIAssessments(); err != nil {
-		return err
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("inspect %s primary key: %w", table, err)
 	}
-	return s.closeStaleAgentProvenance()
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("inspect %s primary key: %w", table, err)
+	}
+	if slices.Equal(current, primaryKey) {
+		return nil
+	}
+
+	legacy := table + "_legacy"
+	for _, statement := range []string{
+		"ALTER TABLE " + table + " RENAME TO " + legacy,
+		createSQL,
+		copySQL,
+		"DROP TABLE " + legacy,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("rebuild %s with primary key (%s): %w", table, strings.Join(primaryKey, ", "), err)
+		}
+	}
+	return nil
 }
 
 // removedAnnotationProvenance matches the open provenance records of agent tags
@@ -391,11 +568,13 @@ func closeRemovedAnnotationProvenanceTx(tx *sql.Tx, annotationType, eventID stri
 // closeStaleAgentProvenance ends the provenance records that older versions
 // left open when an agent tag or bookmark was removed directly. Removals now
 // close them in the same transaction, so after the first opening of such a
-// database this only reads.
-func (s *AnnotationsStore) closeStaleAgentProvenance() error {
+// database this only reads. It runs on every opening, not as a migration,
+// because such an older release can still open a database this build upgraded
+// and leave such records again.
+func closeStaleAgentProvenance(db sqlExecutor) error {
 	stale := "(" + removedAnnotationProvenance + ") OR (" + recreatedAnnotationProvenance + ")"
 	var found bool
-	if err := s.db.QueryRow(
+	if err := db.QueryRow(
 		"SELECT EXISTS(SELECT 1 FROM annotation_provenance WHERE " + stale + ")",
 	).Scan(&found); err != nil {
 		return fmt.Errorf("find stale annotation provenance: %w", err)
@@ -403,7 +582,7 @@ func (s *AnnotationsStore) closeStaleAgentProvenance() error {
 	if !found {
 		return nil
 	}
-	if _, err := s.db.Exec(
+	if _, err := db.Exec(
 		"UPDATE annotation_provenance SET reverted_at = ? WHERE "+stale,
 		time.Now().UTC().Format(time.RFC3339),
 	); err != nil {
@@ -414,11 +593,11 @@ func (s *AnnotationsStore) closeStaleAgentProvenance() error {
 
 // annotationCategoriesMissing reports whether any annotation table still lacks
 // the category column, which identifies a database created before annotation
-// categories. It must run before the ALTER TABLE statements that add the column.
-func (s *AnnotationsStore) annotationCategoriesMissing() (bool, error) {
+// categories. It must run before the columns are added.
+func annotationCategoriesMissing(tx *sql.Tx) (bool, error) {
 	for _, table := range []string{"tags", "comments", "bookmarks"} {
 		var columns int
-		if err := s.db.QueryRow(
+		if err := tx.QueryRow(
 			"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'category'", table,
 		).Scan(&columns); err != nil {
 			return false, fmt.Errorf("inspect %s columns: %w", table, err)
@@ -428,128 +607,6 @@ func (s *AnnotationsStore) annotationCategoriesMissing() (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// migrateTagPrimaryKey allows the same tag text to coexist as a human and an
-// agent annotation. Databases created before annotation categories used
-// (event_id, tag), which made INSERT OR REPLACE silently change ownership.
-func (s *AnnotationsStore) migrateTagPrimaryKey() error {
-	rows, err := s.db.Query("PRAGMA table_info(tags)")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	primaryKey := make(map[int]string)
-	for rows.Next() {
-		var cid, notNull, pk int
-		var name, columnType string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
-			return err
-		}
-		if pk > 0 {
-			primaryKey[pk] = name
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if primaryKey[1] == "event_id" && primaryKey[2] == "tag" && primaryKey[3] == "category" {
-		return nil
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	statements := []string{
-		"ALTER TABLE tags RENAME TO tags_legacy",
-		`CREATE TABLE tags (
-			event_id TEXT NOT NULL,
-			tag TEXT NOT NULL,
-			category TEXT NOT NULL DEFAULT 'human',
-			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (event_id, tag, category)
-		)`,
-		`INSERT OR REPLACE INTO tags (event_id, tag, category, created_at)
-		 SELECT event_id, tag,
-		        CASE WHEN category = 'human' THEN 'human' ELSE 'agent' END,
-		        created_at
-		 FROM tags_legacy`,
-		"DROP TABLE tags_legacy",
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(statement); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
-// migrateBookmarkPrimaryKey allows one human and one agent bookmark per event.
-func (s *AnnotationsStore) migrateBookmarkPrimaryKey() error {
-	rows, err := s.db.Query("PRAGMA table_info(bookmarks)")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	primaryKey := make(map[int]string)
-	for rows.Next() {
-		var cid, notNull, pk int
-		var name, columnType string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
-			return err
-		}
-		if pk > 0 {
-			primaryKey[pk] = name
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if primaryKey[1] == "event_id" && primaryKey[2] == "category" {
-		return nil
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	statements := []string{
-		"ALTER TABLE bookmarks RENAME TO bookmarks_legacy",
-		`CREATE TABLE bookmarks (
-			event_id TEXT NOT NULL,
-			label TEXT,
-			category TEXT NOT NULL DEFAULT 'human',
-			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (event_id, category)
-		)`,
-		`INSERT OR REPLACE INTO bookmarks (event_id, label, category, created_at)
-		 SELECT event_id, label,
-		        CASE WHEN category = 'human' THEN 'human' ELSE 'agent' END,
-		        created_at
-		 FROM bookmarks_legacy`,
-		"DROP TABLE bookmarks_legacy",
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(statement); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 func normalizeAnnotationCategory(category string) (string, error) {
