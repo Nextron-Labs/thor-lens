@@ -622,23 +622,15 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	}
 	source := r.state.Sources[key]
 	if source == nil {
-		source = sourceForIdentity(key, hostname, scanID, ambiguous)
-		if err := r.flushLocked(); err != nil {
-			r.failLocked("could not checkpoint records before creating source", err)
-			return
-		}
 		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
 			r.failLocked("could not create protected source spool directory", err)
 			return
 		}
+		// The next group checkpoint lists the new source, like any other
+		// change. A crash before it leaves the spool unlisted, and recovery
+		// adopts it (see unlistedSpools).
+		source = sourceForIdentity(key, hostname, scanID, ambiguous)
 		r.state.Sources[key] = source
-		// Make the source discoverable before its first append. Recovery can then
-		// adopt any physical tail left before the next group checkpoint.
-		if saveErr := saveManifest(r.sessionDir, r.state); saveErr != nil {
-			delete(r.state.Sources, key)
-			r.failLocked("could not persist received source identity", saveErr)
-			return
-		}
 	}
 	oldBytes := source.Bytes
 	if appendErr := r.appendSource(source, payload); appendErr != nil {
