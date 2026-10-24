@@ -71,9 +71,9 @@ type Selection = storage.Selection
 
 // handleCreateSelection handles the create_selection tool
 func (h *Handler) handleCreateSelection(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	name := mcp.ParseString(request, "name", "")
-	if name == "" {
-		return toolError("name is required"), nil
+	name, errResult := normalizeTextArgument("name", mcp.ParseString(request, "name", ""), storage.NormalizeSelectionName)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	id, err := h.annotations.CreateSelection(name)

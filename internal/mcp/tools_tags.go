@@ -118,9 +118,9 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		return toolError("event_id is required"), nil
 	}
 
-	tag := mcp.ParseString(request, "tag", "")
-	if tag == "" {
-		return toolError("tag is required"), nil
+	tag, errResult := normalizeTextArgument("tag", mcp.ParseString(request, "tag", ""), storage.NormalizeTag)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
@@ -263,9 +263,9 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 		return toolError(fmt.Sprintf("Maximum %d event IDs allowed per request", MaxBulkItems)), nil
 	}
 
-	tag := mcp.ParseString(request, "tag", "")
-	if tag == "" {
-		return toolError("tag is required"), nil
+	tag, errResult := normalizeTextArgument("tag", mcp.ParseString(request, "tag", ""), storage.NormalizeTag)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	category := mcp.ParseString(request, "category", storage.AnnotationCategoryAgent)

@@ -52,9 +52,9 @@ func (h *Handler) handleListExclusionFilters(ctx context.Context, request mcp.Ca
 
 // handleAddExclusionFilter handles the add_exclusion_filter tool
 func (h *Handler) handleAddExclusionFilter(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	pattern := mcp.ParseString(request, "pattern", "")
-	if pattern == "" {
-		return toolError("pattern is required"), nil
+	pattern, errResult := normalizeTextArgument("pattern", mcp.ParseString(request, "pattern", ""), storage.NormalizeExclusionPattern)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	filterType := mcp.ParseString(request, "filter_type", "entity")

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -596,13 +597,12 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 	if !h.requireEvent(w, eventID) {
 		return
 	}
-	req.Tag = strings.TrimSpace(req.Tag)
-	req.Category = strings.TrimSpace(req.Category)
-	if req.Tag == "" || len(req.Tag) > 64 {
-		writeError(w, http.StatusBadRequest, "Tag must be between 1 and 64 characters")
+	tag, err := storage.NormalizeTag(req.Tag)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Tag must be between 1 and %d characters", storage.MaxTagBytes))
 		return
 	}
-	category := req.Category
+	category := strings.TrimSpace(req.Category)
 	if category == "" {
 		category = "human"
 	}
@@ -610,7 +610,7 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Category must be human or agent")
 		return
 	}
-	created, err := h.annotations.AddTagIfMissing(eventID, req.Tag, category)
+	created, err := h.annotations.AddTagIfMissing(eventID, tag, category)
 	if err != nil {
 		if errors.Is(err, storage.ErrReservedCaseDispositionTag) {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -718,12 +718,12 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 	if !h.requireEvent(w, eventID) {
 		return
 	}
-	req.Comment = strings.TrimSpace(req.Comment)
-	if req.Comment == "" || len(req.Comment) > 10_000 {
-		writeError(w, http.StatusBadRequest, "Comment must be between 1 and 10000 characters")
+	comment, err := storage.NormalizeComment(req.Comment)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Comment must be between 1 and %d characters", storage.MaxCommentBytes))
 		return
 	}
-	if err := h.annotations.AddComment(eventID, req.Comment); err != nil {
+	if err := h.annotations.AddComment(eventID, comment); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -745,12 +745,12 @@ func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	req.Label = strings.TrimSpace(req.Label)
-	if len(req.Label) > 256 {
-		writeError(w, http.StatusBadRequest, "Bookmark label must not exceed 256 characters")
+	label, err := storage.NormalizeBookmarkLabel(req.Label)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Bookmark label must not exceed %d characters", storage.MaxBookmarkLabelBytes))
 		return
 	}
-	if err := h.annotations.SetBookmark(eventID, req.Label); err != nil {
+	if err := h.annotations.SetBookmark(eventID, label); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -787,12 +787,12 @@ func (h *APIHandler) HandleCreateSelection(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" || len(req.Name) > 128 {
-		writeError(w, http.StatusBadRequest, "Selection name must be between 1 and 128 characters")
+	name, err := storage.NormalizeSelectionName(req.Name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Selection name must be between 1 and %d characters", storage.MaxSelectionNameBytes))
 		return
 	}
-	id, err := h.annotations.CreateSelection(req.Name)
+	id, err := h.annotations.CreateSelection(name)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -936,12 +936,12 @@ func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	req.Pattern = strings.TrimSpace(req.Pattern)
-	req.FilterType = strings.TrimSpace(req.FilterType)
-	if req.Pattern == "" || len(req.Pattern) > 1000 {
+	pattern, err := storage.NormalizeExclusionPattern(req.Pattern)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "Pattern is required")
 		return
 	}
+	req.FilterType = strings.TrimSpace(req.FilterType)
 	if req.FilterType == "" {
 		req.FilterType = "entity"
 	}
@@ -949,7 +949,7 @@ func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "Filter type must be entity or path")
 		return
 	}
-	id, created, err := h.annotations.AddExclusionFilter(req.Pattern, req.FilterType)
+	id, created, err := h.annotations.AddExclusionFilter(pattern, req.FilterType)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
