@@ -871,6 +871,22 @@ describe('DetailPane render work', () => {
       delete (navigator as { clipboard?: unknown }).clipboard;
     }
   });
+
+  it('parses no comment again when the pane renders again', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} }, configurable: true });
+    try {
+      renderInspector({ root: RICH });
+      showTab(/Comments/);
+
+      // The Copy click renders the pane again to say "Copied".
+      const copying = await countRenderWorkAsync(() => act(async () => { fireEvent.click(copyButton()); }));
+
+      expect(copyButton().getAttribute('aria-label')).toBe('Copied evidence details');
+      expect(copying).toEqual({ markdown: 0, prettified: 0, highlighted: 0 });
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
 });
 
 describe('CompactDetailDrawer', () => {
