@@ -164,16 +164,23 @@ func TestNewClientTreatsOllamaCloudBaseURLAsCloud(t *testing.T) {
 	}
 }
 
-func TestCleanJSONResponseHandlesWhitespaceAndFences(t *testing.T) {
+func TestDecodeStructuredResponseHandlesWhitespaceAndFences(t *testing.T) {
 	input := "  ```json\n{\"ok\":true}\n```  "
-	if got := cleanJSONResponse(input); got != `{"ok":true}` {
-		t.Fatalf("cleanJSONResponse() = %q", got)
+	var got struct {
+		OK bool `json:"ok"`
+	}
+	if err := decodeStructuredResponse(input, &got); err != nil || !got.OK {
+		t.Fatalf("decodeStructuredResponse() = %#v, %v", got, err)
 	}
 }
 
-func TestCleanJSONResponseExtractsFirstCompleteJSONObject(t *testing.T) {
+func TestDecodeStructuredResponseExtractsFirstCompleteJSONObject(t *testing.T) {
 	input := "Here is JSON:\n{\"text\":\"brace } in string\",\"items\":[1,2]}_"
-	if got := cleanJSONResponse(input); got != `{"text":"brace } in string","items":[1,2]}` {
-		t.Fatalf("cleanJSONResponse() = %q", got)
+	var got struct {
+		Text  string `json:"text"`
+		Items []int  `json:"items"`
+	}
+	if err := decodeStructuredResponse(input, &got); err != nil || got.Text != "brace } in string" || len(got.Items) != 2 {
+		t.Fatalf("decodeStructuredResponse() = %#v, %v", got, err)
 	}
 }

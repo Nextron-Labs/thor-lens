@@ -140,17 +140,21 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 	if title == "" {
 		title = objectType
 	}
-	entity := extractEntity(line, tl)
+	// The first non-empty of: the reason-aware entity of the subject, the
+	// subject's entity, an entity field of the whole line. Each is computed
+	// only when the ones before it are empty: the last decodes the line again.
 	handler := registry.Get(objectType)
+	entity := ""
 	if len(tl.Subject) > 0 && string(tl.Subject) != "null" {
-		if handledEntity := handler.ExtractEntity(tl.Subject); handledEntity != "" {
-			entity = handledEntity
-		}
 		if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
-			if handledEntity := reasonAware.ExtractEntityWithReasons(tl.Subject, tl.Reasons); handledEntity != "" {
-				entity = handledEntity
-			}
+			entity = reasonAware.ExtractEntityWithReasons(tl.Subject, tl.Reasons)
 		}
+		if entity == "" {
+			entity = handler.ExtractEntity(tl.Subject)
+		}
+	}
+	if entity == "" {
+		entity = extractEntity(line, tl)
 	}
 
 	// Truncate title if too long. The limit counts characters: cutting at a byte

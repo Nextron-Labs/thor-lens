@@ -15,7 +15,5 @@ func main() {
 		Timestamp().
 		Logger()
 
-	if err := cli.Execute(); err != nil {
-		log.Fatal().Err(err).Msg("Command failed")
-	}
+	os.Exit(cli.Execute())
 }

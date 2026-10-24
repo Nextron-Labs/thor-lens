@@ -107,6 +107,14 @@ The command-line import workflow remains available for scripts and batch work:
 ./thorlens serve --case ./cases/investigation1
 ```
 
+`thorlens` prints an error as one `Error: ...` line on stderr and exits with `1`
+when a command fails, for example on a missing log file, an existing case, or an
+interrupted import. A mistake in the command line exits with `2`: an unknown
+command or flag, a missing or invalid flag value, an invalid combination of
+flags, or an argument that is not a flag. The command's usage follows the error
+for an unknown command or flag, a flag value of the wrong type, a missing
+required flag, and an unexpected argument.
+
 `make build` builds the web UI and the main `thorlens` binary. Build the standalone agent CLI separately with:
 
 ```bash
@@ -213,9 +221,9 @@ Import options:
 |--------|-------------|
 | `--log, -l` | Path to a THOR log file. Can be specified more than once. |
 | `--log-dir` | Import all supported log files from a directory. |
-| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. |
+| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
-| `--workers, -w` | Number of parallel workers. Default: `4`. |
+| `--workers, -w` | Number of parallel workers, from `1` to `64`. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. The previous case directory, with its tags and comments, is kept; see [Replacing a case](#replacing-a-case). |
 | `--discard-previous` | With `--replace`, delete the previous case after the new one is published instead of keeping it. Requires `--replace`. |
 | `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |
@@ -600,7 +608,7 @@ instructions for an AI client running on another system.
 | `make build-frontend` | Install frontend dependencies and build the React UI into the Go binary's embedded assets. |
 | `make build-backend` | Build `./thorlens`. |
 | `make build-agents` | Build `./thorlens-agents`. |
-| `make build-release` | Build `./thorlens` with version info from Git. |
+| `make build-release` | Build the web UI and `./thorlens` with one version: the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |
@@ -869,8 +877,8 @@ HTTP transport routes:
 | Route | Description |
 |-------|-------------|
 | `POST /mcp` | Send MCP JSON-RPC messages. |
-| `GET /mcp` | Receive HTTP transport notifications. |
-| `DELETE /mcp` | End an MCP HTTP session. |
+| `GET /mcp` | Open an event stream; THOR Lens sends no notifications on it. |
+| `DELETE /mcp` | Accepted; the transport is stateless, so there is no session to end. |
 | `GET /mcp/sse` | Establish an SSE compatibility connection. |
 | `POST /mcp/message?sessionId=...` | Send messages for SSE clients. |
 
@@ -1086,6 +1094,26 @@ Increase worker count:
 ```bash
 ./thorlens import --log ./audit.jsonl --case demo --workers 8
 ```
+
+### A case does not open after its annotations database could not be upgraded
+
+`annotations.sqlite` records its schema version. When a newer THOR Lens opens a
+case written by an older one, it upgrades the file in one transaction before the
+case opens. If the upgrade fails, the case does not open and the message names
+the cause, for example `upgrade annotations schema: database is locked` while
+another program writes to the file, or `attempt to write a readonly database`.
+The file is left as it was. Fix the cause and open the case again. A read-only
+`annotations.sqlite` makes SQLite create its `-wal` and `-shm` files read-only
+too, so make all three writable. A case on read-only storage whose annotations
+already have the current schema still opens for viewing, with
+`Opened a read-only annotations.sqlite without recording its schema version` in
+the log; changes to its annotations fail, and the next opening with write
+access records the version.
+
+A THOR Lens build refuses a case whose annotations a newer build wrote, with
+`annotations.sqlite has schema version N, but this THOR Lens build supports
+versions 0 to M`, and changes nothing: the newer schema may hold data this build
+would lose. Open the case with the newer build.
 
 ### Tags and comments are missing after `import --replace`
 

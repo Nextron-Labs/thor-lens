@@ -202,7 +202,7 @@ const CONFIG = { timeline_min_date: '2000-01-01T00:00:00Z', timeline_future_days
 const MIN_DATE = CONFIG.timeline_min_date;
 // NOW plus the configured seven future days, without a zone designator.
 const MAX_DATE = '2026-06-17T12:00:00';
-const META: CaseMeta = {
+const META = {
   case_name: 'case-a',
   source_file: 'case-a.jsonl',
   import_time: '2026-06-01T00:00:00Z',
@@ -213,7 +213,7 @@ const META: CaseMeta = {
   min_ts: '2026-05-01T00:00:00Z',
   max_ts: '2026-05-31T00:00:00Z',
   object_type_counts: {},
-};
+} satisfies CaseMeta;
 
 // The default queries: 2000-01-01 .. MAX_DATE fits 400 buckets by month.
 const HISTOGRAM_SCOPE = { bucket: 'month', to: MAX_DATE, min_date: MIN_DATE };

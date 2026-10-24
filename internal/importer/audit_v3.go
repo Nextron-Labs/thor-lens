@@ -40,6 +40,12 @@ type auditSourceIdentity struct {
 }
 
 func (identity *auditSourceIdentity) Observe(line string) {
+	// Only audit messages change the identity. The reading loop calls this
+	// for every line of an audit trail, which is mostly records, so a line
+	// that cannot hold the message type is not decoded.
+	if !mayHoldJSONString(line, auditMessageType) {
+		return
+	}
 	var message auditMessage
 	if json.Unmarshal([]byte(line), &message) == nil {
 		identity.observeMessage(message)

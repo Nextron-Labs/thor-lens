@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -576,7 +576,10 @@ export function OverviewDetails({
   );
 }
 
-export function SubjectDetails({ raw }: { raw: string | undefined }) {
+// The views of stored JSON are memoized on their text: a subject can have
+// thousands of fields, and the pane renders again with a reloaded event, one
+// with the same stored text, after every tag, bookmark or comment.
+export const SubjectDetails = memo(function SubjectDetails({ raw }: { raw: string | undefined }) {
   const parsed = useMemo(() => parseStructuredData(raw), [raw]);
 
   if (parsed.empty) {
@@ -597,7 +600,7 @@ export function SubjectDetails({ raw }: { raw: string | undefined }) {
       {parsed.valid ? <StructuredValueView value={parsed.value} /> : <UnstructuredData value={parsed.value} />}
     </Stack>
   );
-}
+});
 
 const SCORE_BAND_COLORS = {
   unscored: 'var(--mantine-color-gray-6)',
@@ -903,7 +906,7 @@ function ReasonCard({
   );
 }
 
-export function ReasonsDetails({ raw }: { raw: string | undefined }) {
+export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: string | undefined }) {
   const parsed = useMemo(() => parseStructuredData(raw), [raw]);
   const reasons = parsed.valid
     ? Array.isArray(parsed.value)
@@ -938,7 +941,7 @@ export function ReasonsDetails({ raw }: { raw: string | undefined }) {
       ))}
     </Stack>
   );
-}
+});
 
 function ReferenceCard({
   reference,
@@ -1184,7 +1187,7 @@ function ReferenceCard({
   );
 }
 
-export function ReferencesDetails({
+export const ReferencesDetails = memo(function ReferencesDetails({
   raw,
   onSelectEvent,
 }: {
@@ -1237,4 +1240,4 @@ export function ReferencesDetails({
       )}
     </Stack>
   );
-}
+});

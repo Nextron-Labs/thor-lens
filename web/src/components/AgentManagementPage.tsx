@@ -65,6 +65,21 @@ function EmptyRuns({
   );
 }
 
+// Keeps the previous object of every run whose data did not change, and the
+// previous list when no run changed. AgentRunCard is memoized, so a poll then
+// re-renders only the cards of changed runs, and an unchanged poll renders
+// nothing. Runs are plain JSON from the API: equal encodings are equal runs.
+function reuseUnchangedRuns(previous: AgentRun[], next: AgentRun[]): AgentRun[] {
+  const previousById = new Map(previous.map((run) => [run.run_id, run]));
+  const merged = next.map((run) => {
+    const previousRun = previousById.get(run.run_id);
+    return previousRun && JSON.stringify(previousRun) === JSON.stringify(run) ? previousRun : run;
+  });
+  const unchanged = merged.length === previous.length
+    && merged.every((run, index) => run === previous[index]);
+  return unchanged ? previous : merged;
+}
+
 interface AgentManagementPageProps {
   onAnnotationsChanged?: () => void | Promise<void>;
 }
@@ -107,7 +122,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
       const annotationsChanged = annotationSnapshotRef.current !== null
         && annotationSnapshotRef.current !== annotationSnapshot;
       annotationSnapshotRef.current = annotationSnapshot;
-      setRuns(enriched);
+      setRuns((previous) => reuseUnchangedRuns(previous, enriched));
       setLoadError(null);
       if (annotationsChanged) {
         void Promise.resolve(onAnnotationsChanged?.()).catch((notificationError: unknown) => {
@@ -260,8 +275,11 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
 
       {/* Main content */}
       <Box style={{ flex: 1, overflow: 'hidden' }}>
+        {/* Only the open run list is mounted, so each run has one card and
+            one poll. The scenario editor stays mounted to keep unsaved YAML. */}
         <Tabs
           defaultValue="active"
+          keepMounted={false}
           styles={{
             root: { height: '100%', display: 'flex', flexDirection: 'column' },
             panel: { flex: 1, overflow: 'hidden' },
@@ -361,7 +379,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
             </ScrollArea>
           </Tabs.Panel>
 
-          <Tabs.Panel value="scenarios">
+          <Tabs.Panel value="scenarios" keepMounted>
             <ScenarioManager />
           </Tabs.Panel>
         </Tabs>

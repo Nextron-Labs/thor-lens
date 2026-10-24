@@ -74,10 +74,6 @@ function normalizeCaseName(value: string | undefined): string {
   return value?.trim().toLocaleLowerCase() ?? '';
 }
 
-function responseSnapshot(response: NetworkIngestResponse | null): NetworkIngestSnapshot | undefined {
-  return response?.session ?? response?.snapshot;
-}
-
 function snapshotCaseName(
   response: NetworkIngestResponse | null,
   snapshot: NetworkIngestSnapshot | undefined,
@@ -86,21 +82,17 @@ function snapshotCaseName(
 }
 
 function scanHealth(scan: IngestScanSummary): StatusPresentation {
-  const coverage = scan.coverage_status ?? scan.coverage;
+  const coverage = scan.coverage;
   if (scan.last_error_message) return { color: 'red', label: 'Error' };
   if (coverage === 'count_mismatch'
     || scan.conflicting_finish === true
-    || (scan.post_completion_records ?? scan.post_finish_records ?? 0) > 0) {
+    || (scan.post_finish_records ?? 0) > 0) {
     return { color: 'orange', label: 'Needs review' };
   }
   if (scanIsComplete(scan) && coverage === 'count_consistent') {
     return { color: 'green', label: 'Healthy' };
   }
   return { color: 'gray', label: 'Not reported' };
-}
-
-function scanRecords(scan: IngestScanSummary): number | undefined {
-  return finiteNumber(scan.received_records, scan.records);
 }
 
 function sortedScans(scans: IngestScanSummary[]): IngestScanSummary[] {
@@ -121,7 +113,7 @@ function receiverPresentation(
 ): StatusPresentation {
   if (!response) return { color: 'gray', label: 'Unavailable' };
   if (!response.enabled) return { color: 'gray', label: 'Off' };
-  const lifecycle = snapshot?.transport_state ?? snapshot?.lifecycle;
+  const lifecycle = snapshot?.lifecycle;
   if (lifecycle === 'finalizing') return { color: 'blue', label: 'Finalizing' };
   if (lifecycle === 'published') return { color: 'green', label: 'Sealed' };
   if (lifecycle === 'finalization_failed') return { color: 'red', label: 'Error' };
@@ -287,7 +279,7 @@ const ScanRow = memo(function ScanRow({
   const hostname = scan.hostname?.trim() || 'Unknown host';
   const completion = scanCompletion(scan);
   const health = scanHealth(scan);
-  const healthDetail = scan.last_error_message || scan.coverage_reason;
+  const healthDetail = scan.last_error_message;
   return (
     <Table.Tr>
       <Table.Td>
@@ -311,7 +303,7 @@ const ScanRow = memo(function ScanRow({
         </Text>
       </Table.Td>
       <Table.Td ta="right">
-        <Text size="xs" fw={700} ff="monospace">{formatCount(scanRecords(scan))}</Text>
+        <Text size="xs" fw={700} ff="monospace">{formatCount(scan.records)}</Text>
       </Table.Td>
       <Table.Td>
         <Group gap={5} wrap="wrap">
@@ -522,7 +514,7 @@ export function ServiceOperationsView({
   const operationCaseMatches = operations
     && normalizeCaseName(operations.case_name) === normalizeCaseName(meta?.case_name);
   const currentOperations = operationCaseMatches ? operations : null;
-  const snapshot = responseSnapshot(ingestResponse);
+  const snapshot = ingestResponse?.session;
   const receiverCase = snapshotCaseName(ingestResponse, snapshot);
   const receiverMatchesActiveCase = Boolean(
     receiverCase
@@ -537,14 +529,12 @@ export function ServiceOperationsView({
   );
   const caseHostnames = new Set([
     ...(meta?.hostnames ?? []),
-    ...(caseReceiverSnapshot?.hostnames ?? []),
     ...(caseReceiverSnapshot?.sources ?? []).map((source) => source.hostname ?? ''),
     ...caseScans.map((scan) => scan.hostname ?? ''),
   ]
     .map((hostname) => hostname.trim().toLowerCase())
     .filter((hostname) => hostname && hostname !== '(unknown)'));
   const scanCount = finiteNumber(
-    caseReceiverSnapshot?.observed_scan_count,
     caseReceiverSnapshot?.identified_scans,
     historicalIngestion?.identified_scans,
     receiverHasCaseData ? caseScans.length : undefined,
@@ -574,29 +564,13 @@ export function ServiceOperationsView({
   const receiverStatus = receiverPresentation(ingestResponse, snapshot);
   const mcpStatus = mcpPresentation(mcpInfo);
   const historicalReceiverMetrics = snapshot ? undefined : historicalIngestion;
-  const receiverRecords = finiteNumber(
-    snapshot?.records_accepted,
-    snapshot?.records_received,
-    snapshot?.records,
-    historicalReceiverMetrics?.accepted_records,
-    historicalReceiverMetrics?.received_records,
-    historicalReceiverMetrics?.records,
-  );
-  const receiverBytes = finiteNumber(
-    snapshot?.bytes_received,
-    snapshot?.bytes,
-    historicalReceiverMetrics?.bytes,
-  );
+  const receiverRecords = finiteNumber(snapshot?.records, historicalReceiverMetrics?.records);
+  const receiverBytes = finiteNumber(snapshot?.bytes, historicalReceiverMetrics?.bytes);
   const activeConnections = snapshot?.active_connections
     ?? (historicalIngestion || ingestResponse ? 0 : undefined);
   const transportErrors = snapshot?.transport_errors ?? historicalReceiverMetrics?.transport_errors ?? 0;
   const deniedConnections = snapshot?.denied_connections ?? historicalReceiverMetrics?.denied_connections ?? 0;
-  const rejectedRecords = finiteNumber(
-    snapshot?.records_rejected,
-    snapshot?.rejected,
-    historicalReceiverMetrics?.rejected_records,
-    historicalReceiverMetrics?.rejected,
-  ) ?? 0;
+  const rejectedRecords = finiteNumber(snapshot?.rejected, historicalReceiverMetrics?.rejected) ?? 0;
   const receiverErrors = transportErrors + deniedConnections + rejectedRecords;
   const receiverErrorDetail = [
     transportErrors > 0 ? `${formatCount(transportErrors)} transport` : '',
@@ -752,7 +726,7 @@ export function ServiceOperationsView({
                   <InlineMetric
                     label="Errors"
                     value={ingestResponse || historicalReceiverMetrics ? formatCount(receiverErrors) : '—'}
-                    detail={receiverErrorDetail || snapshot?.finalization_error || snapshot?.error}
+                    detail={receiverErrorDetail || snapshot?.error}
                   />
                 </SimpleGrid>
               </Stack>

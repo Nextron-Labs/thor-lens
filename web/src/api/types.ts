@@ -1,4 +1,5 @@
-// Case metadata
+// Case metadata. /api/meta sends every key; a time bound, list or map that
+// the case does not have is null.
 export interface CaseMeta {
   case_name: string;
   source_file: string;
@@ -20,17 +21,18 @@ export interface CaseMeta {
   assessment_source_records?: number;
   timed_assessment_records?: number;
   detection_bearing_source_records?: number;
-  min_ts: string;
-  max_ts: string;
+  // null for a case without timed events
+  min_ts: string | null;
+  max_ts: string | null;
   object_type_counts: Record<string, number>;
-  source_object_type_counts?: Record<string, number>;
-  record_kind_counts?: Record<string, number>;
-  time_basis_counts?: Record<string, number>;
-  source_files?: string[];
+  source_object_type_counts?: Record<string, number> | null;
+  record_kind_counts?: Record<string, number> | null;
+  time_basis_counts?: Record<string, number> | null;
+  source_files?: string[] | null;
   source_format?: string;
-  hostnames?: string[];
-  skipped_files?: string[];
-  ingestion?: CaseIngestionMeta;
+  hostnames?: string[] | null;
+  skipped_files?: string[] | null;
+  ingestion?: CaseIngestionMeta | null;
   data_version?: number;
 }
 
@@ -47,55 +49,32 @@ export type IngestCompletionEvidence = 'partial_unknown' | 'reported_complete';
 export type IngestCoverageStatus = 'unknown' | 'count_consistent' | 'count_mismatch';
 export type IngestHealth = 'healthy' | 'degraded' | 'failed';
 
-export interface IngestScanRemovalState {
-  allowed?: boolean;
-  reason?: string;
-  reason_code?: string;
-  annotation_count?: number;
-}
-
 export interface IngestScanSummary {
   scan_ref?: string;
   hostname?: string;
   scan_id?: string;
-  state?: ScanState;
-  scan_state?: ScanState;
   connected?: boolean;
   active_connections?: number;
   startup_observed_at?: string;
   startup_time_basis?: string;
-  start_time_basis?: string;
   first_received_at?: string;
   last_received_at?: string;
   last_error_message?: string;
   last_error_at?: string;
   last_error_time_basis?: string;
-  completion_evidence?: IngestCompletionEvidence | 'completion_not_observed';
-  source_status?: IngestCompletionEvidence | 'completion_not_observed';
-  source_reason?: string;
-  coverage_status?: IngestCoverageStatus;
   coverage?: IngestCoverageStatus;
-  coverage_reason?: string;
   records?: number;
-  received_records?: number;
-  assessments?: number | Record<string, number>;
-  assessment_records?: number;
-  messages?: number | Record<string, number>;
-  message_records?: number;
-  reported_assessments?: number | Record<string, number>;
-  reported_messages?: number | Record<string, number>;
+  assessments?: Record<string, number>;
+  messages?: Record<string, number>;
+  reported_assessments?: Record<string, number>;
+  reported_messages?: Record<string, number>;
   finish_observed?: boolean;
   finish_observed_at?: string;
   finish_end_time?: string;
   completion_marker_count?: number;
   post_finish_records?: number;
-  post_completion_records?: number;
   conflicting_finish?: boolean;
   population_eligible?: boolean;
-  annotation_count?: number;
-  removal_allowed?: boolean;
-  removal_blocked_reason?: string;
-  removal?: IngestScanRemovalState;
 }
 
 export interface IngestScanRemovalPreview {
@@ -131,7 +110,6 @@ export interface CaseIngestionMeta {
   connections_accepted?: number;
   denied_connections?: number;
   transport_errors?: number;
-  session_count?: number;
   lifecycle?: IngestTransportState;
   data_revision?: number;
   materialized_records?: number;
@@ -154,68 +132,47 @@ export interface CaseIngestionMeta {
     allow_partial?: boolean;
   };
   sources?: IngestSourceSummary[];
-  source_status?: IngestCompletionEvidence;
-  coverage_status?: IngestCoverageStatus;
-  ingestion_health?: IngestHealth;
-  finalized_at?: string;
-  allow_partial?: boolean;
-  received_records?: number;
-  accepted_records?: number;
-  rejected_records?: number;
-  malformed_records?: number;
   scans?: IngestScanSummary[];
 }
 
+// How far the live case has caught up with the received records. "retrying"
+// means preparing received records failed; projection_error then explains it.
+export type LiveProjectionStatus = 'waiting' | 'processing' | 'current' | 'retrying' | 'complete';
+
 export interface NetworkIngestSnapshot {
-  id?: string;
   session_id?: string;
   case_name?: string;
   sessions?: number;
   connections_accepted?: number;
-  transport_state?: IngestTransportState;
-  // Core snapshots use the shorter aliases. Keep both while the browser API
-  // contract remains additive.
   lifecycle?: IngestTransportState;
   data_revision?: number;
   materialized_records?: number;
   transport?: 'receiving' | 'idle' | 'closed';
-  completion_evidence?: IngestCompletionEvidence;
   completeness?: IngestCompletionEvidence;
-  coverage_status?: IngestCoverageStatus;
   coverage?: IngestCoverageStatus;
-  ingest_health?: IngestHealth;
   health?: IngestHealth;
   active_connections?: number;
   denied_connections?: number;
   transport_errors?: number;
-  records_received?: number;
-  records_accepted?: number;
-  records_rejected?: number;
   records?: number;
   rejected?: number;
-  diagnostic_count?: number;
   diagnostics?: number;
-  bytes_received?: number;
   bytes?: number;
-  hostnames?: string[];
-  observed_scan_count?: number;
-  reported_complete_scan_count?: number;
   identified_scans?: number;
   reported_complete_scans?: number;
   population_eligible_scans?: number;
   unidentified_records?: number;
-  source_count?: number;
   first_received_at?: string;
   last_received_at?: string;
   finalized_at?: string;
   allow_partial?: boolean;
-  published_at?: string;
-  finalization_error?: string;
   error?: string;
-  published_case_name?: string;
   listen_address?: string;
   sources?: IngestSourceSummary[];
   scans?: IngestScanSummary[];
+  case_available?: boolean;
+  projection_status?: LiveProjectionStatus;
+  projection_error?: string;
 }
 
 export interface NetworkIngestResponse {
@@ -232,7 +189,6 @@ export interface NetworkIngestResponse {
   log_timezone?: string;
   max_connections?: number;
   session?: NetworkIngestSnapshot;
-  snapshot?: NetworkIngestSnapshot;
 }
 
 export interface OperationsStorageVolume {
@@ -352,8 +308,6 @@ export interface ImportJob {
   file_names?: string[];
   current_file?: string;
   current_file_index?: number;
-  // Accepted for compatibility with early multi-file progress builds.
-  file_index?: number;
   file_count?: number;
   total_bytes: number;
   processed_bytes: number;
@@ -468,9 +422,10 @@ export interface EventSummary {
 // Full event detail
 export interface EventDetail extends EventSummary {
   object_id: string;
-  raw_object: string;
-  raw_reasons: string;
-  raw_references: string;
+  // Absent when the record has no such section.
+  raw_object?: string;
+  raw_reasons?: string;
+  raw_references?: string;
   raw_record?: string;
   tag_details?: TagAnnotation[];
   bookmarks?: BookmarkAnnotation[];
@@ -586,7 +541,6 @@ export interface AIAssessment {
   dry_run?: boolean;
   assessed_at?: string;
   created_at?: string;
-  updated_at?: string;
 }
 
 export type CaseDispositionReason =

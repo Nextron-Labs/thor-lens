@@ -174,10 +174,14 @@ func TestAgentCommentWithoutPayloadDigestConflicts(t *testing.T) {
 	if err := store.AddCommentWithProvenance("event-1", "[AI agent] Earlier note.", provenance); err != nil {
 		t.Fatalf("AddCommentWithProvenance() error = %v", err)
 	}
-	// Turn the database into one written by an earlier version, then open it
-	// again so the column is added back without a digest for the comment.
+	// Turn the database into one written by an earlier version, which had no
+	// schema version, then open it again so the column is added back without a
+	// digest for the comment.
 	if _, err := store.db.Exec("ALTER TABLE annotation_provenance DROP COLUMN payload_digest"); err != nil {
 		t.Fatalf("drop payload_digest: %v", err)
+	}
+	if _, err := store.db.Exec("PRAGMA user_version = 0"); err != nil {
+		t.Fatalf("clear the schema version: %v", err)
 	}
 	store = reopenAnnotationsStore(t, store, dir)
 	if _, err := store.db.Exec("SELECT payload_digest FROM annotation_provenance"); err != nil {

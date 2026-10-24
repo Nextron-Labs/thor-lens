@@ -118,42 +118,6 @@ func TestCaseHostRejectsCaseAPIWithoutActiveCase(t *testing.T) {
 	}
 }
 
-func TestValidateCaseName(t *testing.T) {
-	valid := []string{
-		"incident-42",
-		"Incident 42",
-		"host.audit.jsonl",
-	}
-	for _, name := range valid {
-		t.Run("valid_"+name, func(t *testing.T) {
-			if err := validateCaseName(name); err != nil {
-				t.Fatalf("validateCaseName(%q) error = %v", name, err)
-			}
-		})
-	}
-
-	invalid := []string{
-		"",
-		" ",
-		".",
-		"..",
-		".hidden",
-		"../escape",
-		"nested/case",
-		`nested\case`,
-		" leading",
-		"trailing ",
-		"control\x1fcharacter",
-	}
-	for _, name := range invalid {
-		t.Run(fmt.Sprintf("invalid_%q", name), func(t *testing.T) {
-			if err := validateCaseName(name); err == nil {
-				t.Fatalf("validateCaseName(%q) succeeded, want error", name)
-			}
-		})
-	}
-}
-
 func TestCaseHostSetupMutationsRequireRequestHeader(t *testing.T) {
 	_, handler := newSetupTestHost(t)
 

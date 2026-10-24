@@ -184,7 +184,11 @@ Detail tabs are:
 - **Refs**: structured references and navigable targets from `raw_references`;
   hidden when no meaningful reference exists; and
 - **Raw JSON**: the complete imported source record from `raw_record`, always
-  last. It is highlighted only while its tab is shown.
+  last.
+
+Only the shown tab is drawn: a large subject or record is laid out only when
+its tab is opened. Sections expanded inside a tab collapse again once another
+tab was shown; unsent comment and tag text stays.
 
 If a tab cannot be drawn, for example because of an unexpected value in the
 record, it shows **Could not render this view** with the error message and, when

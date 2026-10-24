@@ -25,7 +25,7 @@ type OpenAIClient struct {
 }
 
 func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
-	baseURL := config.BaseURL
+	baseURL := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
 	}
@@ -139,12 +139,12 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 	}
 
 	if statusCode != http.StatusOK {
-		return chatCompletion{}, fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
+		return chatCompletion{}, responseStatusError(statusCode, respBody)
 	}
 
 	var chatResp chatResponse
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to parse response: %w", err)
+		return chatCompletion{}, responseParseError(statusCode, respBody, err)
 	}
 	if chatResp.Usage != nil {
 		inputTokens := chatResp.Usage.PromptTokens
@@ -216,64 +216,6 @@ func (c *OpenAIClient) ChatStructured(ctx context.Context, systemPrompt, userMes
 			return c.doChat(ctx, messages, true, maxTokens)
 		},
 	)
-}
-
-// cleanJSONResponse removes markdown code blocks from JSON responses
-func cleanJSONResponse(s string) string {
-	s = strings.TrimSpace(s)
-	// Remove ```json and ``` markers
-	if strings.HasPrefix(s, "```") {
-		if newline := strings.IndexByte(s, '\n'); newline >= 0 {
-			s = s[newline+1:]
-		}
-	}
-	if strings.HasSuffix(strings.TrimSpace(s), "```") {
-		s = strings.TrimSuffix(strings.TrimSpace(s), "```")
-	}
-	s = strings.TrimSpace(s)
-
-	start := strings.IndexAny(s, "{[")
-	if start < 0 {
-		return s
-	}
-
-	var stack []rune
-	inString := false
-	escaped := false
-	for i, r := range s[start:] {
-		if inString {
-			if escaped {
-				escaped = false
-				continue
-			}
-			switch r {
-			case '\\':
-				escaped = true
-			case '"':
-				inString = false
-			}
-			continue
-		}
-
-		switch r {
-		case '"':
-			inString = true
-		case '{':
-			stack = append(stack, '}')
-		case '[':
-			stack = append(stack, ']')
-		case '}', ']':
-			if len(stack) == 0 || stack[len(stack)-1] != r {
-				return s
-			}
-			stack = stack[:len(stack)-1]
-			if len(stack) == 0 {
-				return strings.TrimSpace(s[start : start+i+1])
-			}
-		}
-	}
-
-	return s
 }
 
 // ParseMission extracts goals and initial todos from a mission description

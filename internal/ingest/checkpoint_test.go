@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -215,4 +216,50 @@ func TestCommittedGenerationAnnouncesOnlyPublishedManifests(t *testing.T) {
 				observation.generation, k, observation.records, 1+k)
 		}
 	}
+}
+
+// The manifest is written compact. A manifest that an earlier version wrote
+// indented still opens, and the next checkpoint writes it compact.
+func TestManifestIsCompactAndStillOpensIndented(t *testing.T) {
+	cfg := Config{CasesDir: t.TempDir(), CaseName: "compact-manifest", ListenAddress: "127.0.0.1:0"}
+	receiver, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "one", `{}`)))
+	if err := receiver.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	path := filepath.Join(receiver.sessionDir, manifestFileName)
+	requireCompact := func() []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.ContainsRune(data, '\n') {
+			t.Fatalf("manifest is not compact:\n%s", data)
+		}
+		return data
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, requireCompact(), "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, indented.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open with an indented manifest: %v", err)
+	}
+	if snapshot := reopened.Snapshot(); snapshot.Lifecycle != LifecycleOpen || snapshot.Records != 1 || scanByID(snapshot, "scan") == nil {
+		t.Errorf("reopened: lifecycle=%s records=%d scans=%v, want open with the one scan and record",
+			snapshot.Lifecycle, snapshot.Records, snapshot.Scans)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	requireCompact()
 }

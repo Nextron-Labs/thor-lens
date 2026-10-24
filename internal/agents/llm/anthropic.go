@@ -117,12 +117,12 @@ func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessag
 	}
 
 	if statusCode != http.StatusOK {
-		return chatCompletion{}, fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
+		return chatCompletion{}, responseStatusError(statusCode, respBody)
 	}
 
 	var anthropicResp anthropicResponse
 	if err := json.Unmarshal(respBody, &anthropicResp); err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to parse response: %w", err)
+		return chatCompletion{}, responseParseError(statusCode, respBody, err)
 	}
 	if anthropicResp.Usage != nil {
 		inputTokens := anthropicResp.Usage.InputTokens +

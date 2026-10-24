@@ -10,7 +10,7 @@ const NON_MEANINGFUL_FACET_VALUES = new Set([
 ]);
 
 export function hasMeaningfulFacetValue(
-  counts: Record<string, number> | undefined,
+  counts: Record<string, number> | null | undefined,
   additionallyIgnoredValue?: string,
 ): boolean {
   return Object.entries(counts || {}).some(([value, count]) => {

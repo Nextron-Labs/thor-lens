@@ -57,11 +57,10 @@ export function shareUnchangedScans(
   previous: NetworkIngestResponse | null | undefined,
   next: NetworkIngestResponse,
 ): NetworkIngestResponse {
-  const previousScans = (previous?.session ?? previous?.snapshot)?.scans;
-  const nextSnapshot = next.session ?? next.snapshot;
+  const previousScans = previous?.session?.scans;
+  const nextSnapshot = next.session;
   if (!previousScans || !nextSnapshot?.scans) return next;
   const scans = reuseUnchangedScans(previousScans, nextSnapshot.scans);
   if (scans === nextSnapshot.scans) return next;
-  const snapshot = { ...nextSnapshot, scans };
-  return next.session ? { ...next, session: snapshot } : { ...next, snapshot };
+  return { ...next, session: { ...nextSnapshot, scans } };
 }

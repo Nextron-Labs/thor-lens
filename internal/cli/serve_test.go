@@ -323,6 +323,48 @@ func TestImportCasesDirDefaultsToSharedLocation(t *testing.T) {
 	}
 }
 
+// The help texts describe what the commands accept and do.
+func TestHelpTextsDescribeTheCommands(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			name: "thorlens",
+			text: rootCmd.Long,
+			want: []string{
+				"audit trails and standard THOR JSON logs",
+				"network receiver",
+				"Exit status: 0 on success, 1 when the command fails, 2 when the command line is wrong",
+			},
+		},
+		{
+			name: "serve",
+			text: serveCmd.Long,
+			want: []string{"/mcp (preferred)", "/mcp/sse and /mcp/message", "separate loopback-only port", "--ingest-listen"},
+		},
+		{
+			name: "import --log-timezone",
+			text: importCmd.Flags().Lookup("log-timezone").Usage,
+			want: []string{"zone-less timestamps extracted from log lines"},
+		},
+	} {
+		// Compare the words, whatever the line breaks.
+		words := strings.Join(strings.Fields(test.text), " ")
+		for _, want := range test.want {
+			if !strings.Contains(words, want) {
+				t.Errorf("%s help does not contain %q:\n%s", test.name, want, test.text)
+			}
+		}
+		for _, line := range strings.Split(test.text, "\n") {
+			if line != strings.TrimRight(line, " \t") {
+				t.Errorf("%s help has a line with trailing whitespace: %q", test.name, line)
+			}
+		}
+	}
+}
+
 func captureServeFlags() func() {
 	oldCase := serveCase
 	oldCasesDir := serveCasesDir
