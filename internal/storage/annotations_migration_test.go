@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -1035,5 +1036,128 @@ func TestOpeningCurrentAnnotationsDatabaseNeedsNoWriteLock(t *testing.T) {
 	tags, err := reader.GetTags("event-1")
 	if err != nil || len(tags) != 1 {
 		t.Fatalf("GetTags() = %#v, err = %v", tags, err)
+	}
+}
+
+// copyOpenAnnotationDatabase copies the database in from while a connection
+// that has just written holds it open, as a copy of a case taken while a
+// service had it open, or the files a killed service leaves: the copy has a
+// -wal file with the latest write and a -shm file. A case that THOR Lens closed
+// has neither, and SQLite cannot read a WAL database without its -shm file in
+// a read-only folder at all.
+func copyOpenAnnotationDatabase(t *testing.T, from string, to ...string) {
+	t.Helper()
+	holder, err := sql.Open("sqlite3", sqliteDSN(filepath.Join(from, "annotations.sqlite"), "_journal_mode=WAL"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer holder.Close()
+	conn, err := holder.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "UPDATE exclusion_filters SET filter_type = filter_type"); err != nil {
+		t.Fatalf("write database: %v", err)
+	}
+	for _, dir := range to {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			data, err := os.ReadFile(filepath.Join(from, "annotations.sqlite"+suffix))
+			if err != nil {
+				t.Fatalf("copy database: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "annotations.sqlite"+suffix), data, 0o644); err != nil {
+				t.Fatalf("copy database: %v", err)
+			}
+		}
+	}
+}
+
+// A case on read-only storage (an archive share, a mounted evidence copy) can
+// be viewed: a database with the current schema opens and reads, and only
+// writes fail. That holds for a database no build has recorded a schema
+// version in yet, which is every database written before versioning; the
+// next opening with write access records the version.
+func TestReadOnlyCurrentAnnotationsDatabaseOpens(t *testing.T) {
+	newVersion := func() int {
+		store, err := NewAnnotationsStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewAnnotationsStore() error = %v", err)
+		}
+		defer store.Close()
+		var version int
+		if err := store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+			t.Fatalf("PRAGMA user_version: %v", err)
+		}
+		return version
+	}()
+	schemas := historicAnnotationSchemas()
+	current := schemas[len(schemas)-1]
+	for _, readOnlyFolder := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-only folder %v", readOnlyFolder), func(t *testing.T) {
+			source := t.TempDir()
+			createHistoricAnnotationDatabase(t, source, current)
+			// Dumping a copy closes its last connection, which removes its -wal
+			// and -shm files, so the expected content comes from a second copy.
+			dir, reference := t.TempDir(), t.TempDir()
+			copyOpenAnnotationDatabase(t, source, dir, reference)
+			before := dumpAnnotationFile(t, reference)
+
+			// setWritable lists the files each time: a writable opening removes
+			// the -wal and -shm files when it closes.
+			setWritable := func(writable bool) {
+				t.Helper()
+				fileMode, dirMode := os.FileMode(0o444), os.FileMode(0o555)
+				if writable {
+					fileMode, dirMode = 0o644, 0o755
+				}
+				if readOnlyFolder || writable {
+					if err := os.Chmod(dir, dirMode); err != nil {
+						t.Fatalf("chmod %s: %v", dir, err)
+					}
+				}
+				files, err := filepath.Glob(filepath.Join(dir, "annotations.sqlite*"))
+				if err != nil {
+					t.Fatalf("list database files: %v", err)
+				}
+				for _, file := range files {
+					if err := os.Chmod(file, fileMode); err != nil {
+						t.Fatalf("chmod %s: %v", file, err)
+					}
+				}
+			}
+			setWritable(false)
+			t.Cleanup(func() { setWritable(true) })
+			if file, err := os.OpenFile(filepath.Join(dir, "annotations.sqlite"), os.O_WRONLY, 0); err == nil {
+				_ = file.Close()
+				t.Skip("the read-only file is still writable (running as root?)")
+			}
+
+			store, err := NewAnnotationsStore(dir)
+			if err != nil {
+				t.Fatalf("opening a read-only database with the current schema: %v", err)
+			}
+			requireAnnotationContent(t, store.db, current.want)
+			err = store.AddTag("event-1", "new", AnnotationCategoryHuman)
+			var sqliteErr sqlite3.Error
+			if !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrReadonly {
+				t.Fatalf("AddTag() on a read-only database error = %v, want %v", err, sqlite3.ErrReadonly)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatalf("Close() error = %v", err)
+			}
+
+			setWritable(true)
+			requireSameDump(t, "the read-only opening", dumpAnnotationFile(t, dir), before)
+			store, err = NewAnnotationsStore(dir)
+			if err != nil {
+				t.Fatalf("opening the writable database: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			var version int
+			if err := store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != newVersion {
+				t.Fatalf("schema version after a writable opening = %d, err = %v; want %d", version, err, newVersion)
+			}
+		})
 	}
 }
