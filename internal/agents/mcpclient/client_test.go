@@ -278,6 +278,155 @@ func TestFindRelatedEventsWithWindowPreservesRequestedWindow(t *testing.T) {
 	}
 }
 
+// A find_related_events result that lists its events flat is taken as it is,
+// and an event that a group repeats is listed once.
+func TestFindRelatedEventsPrefersAFlatListAndListsEachEventOnce(t *testing.T) {
+	tests := []struct {
+		name   string
+		result string
+		want   []string
+	}{
+		{
+			name:   "flat list beside the groups",
+			result: `{"events":[{"event_id":"flat"}],"reference_matches":{"events":[{"event_id":"grouped"}]}}`,
+			want:   []string{"flat"},
+		},
+		{
+			name:   "event repeated within a group",
+			result: `{"reference_matches":{"events":[{"event_id":"r"},{"event_id":"r"},{"event_id":"s"}]},"entity_matches":{"events":[{"event_id":"s"}]}}`,
+			want:   []string{"r", "s"},
+		},
+		{
+			name:   "no matches",
+			result: `{"reference_matches":{"events":[]},"entity_matches":{"events":[]},"temporal_matches":{"events":[]}}`,
+			want:   []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newMCPTestServer(t, func(toolCallRequest) string { return tt.result })
+			defer server.Close()
+
+			events, err := NewClient(server.URL).FindRelatedEventsWithWindow(context.Background(), "pivot", 5, 10)
+			if err != nil {
+				t.Fatalf("FindRelatedEventsWithWindow() error = %v", err)
+			}
+			if got := eventIDs(events); fmt.Sprint(got) != fmt.Sprint(tt.want) {
+				t.Fatalf("events = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// get_events_around_time answers with one flat list of events and its count,
+// total and has_more.
+func TestGetEventsAroundTimeSendsWindowAndLimitAndReadsTheEventList(t *testing.T) {
+	var calls []toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		calls = append(calls, req)
+		return `{"events":[{"event_id":"pivot"},{"event_id":"before","score":70}],"count":2,"total":120,"has_more":true,` +
+			`"center":"2026-01-08T14:05:07Z","window_minutes":5,"from":"2026-01-08T14:00:07Z","to":"2026-01-08T14:10:07Z","exclusions_applied":false}`
+	})
+	defer server.Close()
+	client := NewClient(server.URL)
+	ctx := context.Background()
+
+	withLimit, err := client.GetEventsAroundTimeWithLimit(ctx, "pivot", 5, 2)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTimeWithLimit() error = %v", err)
+	}
+	withDefault, err := client.GetEventsAroundTime(ctx, "pivot", 30)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTime() error = %v", err)
+	}
+	for _, events := range [][]Event{withLimit, withDefault} {
+		if got := eventIDs(events); fmt.Sprint(got) != "[pivot before]" || events[1].Score != 70 {
+			t.Fatalf("events = %v (%#v), want [pivot before]", got, events)
+		}
+	}
+
+	want := []map[string]interface{}{
+		{"event_id": "pivot", "window_minutes": 5.0, "limit": 2.0},
+		{"event_id": "pivot", "window_minutes": 30.0},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %d, want %d", len(calls), len(want))
+	}
+	for index, call := range calls {
+		if call.Params.Name != "get_events_around_time" || fmt.Sprint(call.Params.Arguments) != fmt.Sprint(want[index]) {
+			t.Errorf("call %d = %s %v, want get_events_around_time %v", index, call.Params.Name, call.Params.Arguments, want[index])
+		}
+	}
+}
+
+// Every tool that lists events also accepts the bare array of events that
+// servers answered with before the result became an object.
+func TestEventListToolsAcceptAnObjectOrABareArray(t *testing.T) {
+	calls := []struct {
+		tool string
+		call func(*Client) ([]Event, error)
+	}{
+		{"search_events", func(c *Client) ([]Event, error) {
+			return c.SearchEvents(context.Background(), SearchParams{Query: "evil"})
+		}},
+		{"get_high_score_events", func(c *Client) ([]Event, error) {
+			return c.GetHighScoreEvents(context.Background(), 50, 10)
+		}},
+		{"get_events_around_time", func(c *Client) ([]Event, error) {
+			return c.GetEventsAroundTimeWithLimit(context.Background(), "pivot", 5, 10)
+		}},
+		{"find_related_events", func(c *Client) ([]Event, error) {
+			return c.FindRelatedEventsWithWindow(context.Background(), "pivot", 5, 10)
+		}},
+	}
+	results := []struct {
+		name    string
+		result  string
+		want    []string
+		wantErr string
+	}{
+		{name: "object", result: `{"events":[{"event_id":"a"},{"event_id":"b"}],"has_more":false}`, want: []string{"a", "b"}},
+		{name: "bare array", result: `[{"event_id":"a"},{"event_id":"b"}]`, want: []string{"a", "b"}},
+		{name: "string", result: `"no events"`, wantErr: "failed to parse events: json: cannot unmarshal string"},
+		{name: "events of the wrong type", result: `{"events":"a"}`, wantErr: "failed to parse events: json: cannot unmarshal string"},
+	}
+	for _, call := range calls {
+		for _, tt := range results {
+			t.Run(call.tool+"/"+tt.name, func(t *testing.T) {
+				server := newMCPTestServer(t, func(req toolCallRequest) string {
+					if req.Params.Name != call.tool {
+						t.Errorf("tool = %q, want %q", req.Params.Name, call.tool)
+					}
+					return tt.result
+				})
+				defer server.Close()
+
+				events, err := call.call(NewClient(server.URL))
+				if tt.wantErr != "" {
+					if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+						t.Fatalf("error = %v, want prefix %q", err, tt.wantErr)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("error = %v", err)
+				}
+				if got := eventIDs(events); fmt.Sprint(got) != fmt.Sprint(tt.want) {
+					t.Fatalf("events = %v, want %v", got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+func eventIDs(events []Event) []string {
+	ids := make([]string, 0, len(events))
+	for _, event := range events {
+		ids = append(ids, event.EventID)
+	}
+	return ids
+}
+
 func TestGetLogLineNeighborhoodUsesPivotAndParsesMatchMetadata(t *testing.T) {
 	var receivedArgs map[string]interface{}
 	server := newMCPTestServer(t, func(req toolCallRequest) string {
@@ -681,6 +830,42 @@ func TestAnnotationCallsOmitIncompleteProvenance(t *testing.T) {
 	}
 	if _, ok := receivedArgs["run_id"]; ok {
 		t.Fatalf("incomplete provenance was sent: %#v", receivedArgs)
+	}
+}
+
+// The annotation tools reject arguments they do not declare and the server
+// stores what it receives, so a provenance field that is not set is left out
+// rather than sent empty.
+func TestAnnotationCallsSendOnlyTheProvenanceFieldsThatAreSet(t *testing.T) {
+	var calls []toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		calls = append(calls, req)
+		return `{}`
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	provenance := AnnotationProvenance{RunID: "run-7", ScenarioID: "scenario-7", Severity: "high", EvidenceEventIDs: []string{}}
+	client.SetAnnotationProvenance(provenance)
+	ctx := context.Background()
+	if err := client.AddComment(ctx, "event-1", "note"); err != nil {
+		t.Fatalf("AddComment() error = %v", err)
+	}
+	if err := client.ApplyAgentAnnotationBundle(ctx, "event-1", []string{"tag"}, "note", false, "", provenance); err != nil {
+		t.Fatalf("ApplyAgentAnnotationBundle() error = %v", err)
+	}
+
+	want := []map[string]interface{}{
+		{"event_id": "event-1", "comment": "note", "run_id": "run-7", "scenario_id": "scenario-7", "severity": "high"},
+		{"event_id": "event-1", "tags": []interface{}{"tag"}, "comment": "note", "bookmark": false, "run_id": "run-7", "scenario_id": "scenario-7", "severity": "high"},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %d, want %d", len(calls), len(want))
+	}
+	for index, call := range calls {
+		if fmt.Sprint(call.Params.Arguments) != fmt.Sprint(want[index]) {
+			t.Errorf("%s arguments = %v, want %v", call.Params.Name, call.Params.Arguments, want[index])
+		}
 	}
 }
 
