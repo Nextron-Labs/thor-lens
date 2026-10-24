@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   Box,
   Alert,
@@ -287,6 +287,128 @@ interface AnnotationDraft {
 
 const EMPTY_DRAFT: AnnotationDraft = { tag: '', comment: '' };
 
+// Unsent text belongs to the event it was typed for: a referenced event
+// shows its own draft, and Back restores this one. The drafts live outside
+// React state so that a keystroke re-renders only its field, not the pane
+// with every tab; the pane reads a draft when it is saved.
+interface AnnotationDrafts {
+  get: (eventId: string, field: keyof AnnotationDraft) => string;
+  update: (eventId: string, field: keyof AnnotationDraft, update: (draft: string) => string) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createAnnotationDrafts(): AnnotationDrafts {
+  // Only events with unsent text keep an entry.
+  const drafts = new Map<string, AnnotationDraft>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (eventId, field) => drafts.get(eventId)?.[field] ?? '',
+    update: (eventId, field, update) => {
+      if (!eventId) return;
+      const previous = drafts.get(eventId) ?? EMPTY_DRAFT;
+      const next = { ...previous, [field]: update(previous[field]) };
+      if (next[field] === previous[field]) return;
+      if (next.tag || next.comment) drafts.set(eventId, next);
+      else drafts.delete(eventId);
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+function useAnnotationDraft(drafts: AnnotationDrafts, eventId: string, field: keyof AnnotationDraft) {
+  return useSyncExternalStore(drafts.subscribe, () => drafts.get(eventId, field));
+}
+
+interface TagComposerProps {
+  drafts: AnnotationDrafts;
+  eventId: string;
+  inputRef: React.RefObject<HTMLInputElement>;
+  error: string | null;
+  onClearError: () => void;
+  onAdd: () => void;
+}
+
+function TagComposer({ drafts, eventId, inputRef, error, onClearError, onAdd }: TagComposerProps) {
+  const tag = useAnnotationDraft(drafts, eventId, 'tag');
+  return (
+    <TextInput
+      ref={inputRef}
+      placeholder="Add tag..."
+      size="xs"
+      value={tag}
+      onChange={(e) => {
+        const { value } = e.target;
+        drafts.update(eventId, 'tag', () => value);
+        if (error) onClearError();
+      }}
+      onKeyDown={(e) => e.key === 'Enter' && onAdd()}
+      error={Boolean(error)}
+      style={{ flex: 1 }}
+    />
+  );
+}
+
+interface CommentComposerProps {
+  drafts: AnnotationDrafts;
+  eventId: string;
+  error: string | null;
+  saving: boolean;
+  onClearError: () => void;
+  onAdd: () => void;
+}
+
+function CommentComposer({ drafts, eventId, error, saving, onClearError, onAdd }: CommentComposerProps) {
+  const comment = useAnnotationDraft(drafts, eventId, 'comment');
+  return (
+    <Box
+      p="sm"
+      style={{
+        borderTop: '1px solid var(--mantine-color-dark-5)',
+        background: 'var(--mantine-color-dark-7)',
+      }}
+    >
+      <Stack gap="xs">
+        <Textarea
+          placeholder="Add a comment (markdown supported)..."
+          size="xs"
+          value={comment}
+          onChange={(e) => {
+            const { value } = e.target;
+            drafts.update(eventId, 'comment', () => value);
+            if (error) onClearError();
+          }}
+          error={Boolean(error)}
+          minRows={2}
+          maxRows={6}
+          autosize
+          style={{ flex: 1 }}
+        />
+        {error && (
+          <Text size="xs" c="red" role="alert">{error}</Text>
+        )}
+        <Group justify="flex-end">
+          <Button
+            size="xs"
+            variant="filled"
+            color="forensicBlue"
+            onClick={onAdd}
+            disabled={!comment.trim()}
+            loading={saving}
+          >
+            Add Comment
+          </Button>
+        </Group>
+      </Stack>
+    </Box>
+  );
+}
+
 // Annotation writes can be rejected (a tag over 64 bytes, a comment over 10,000,
 // a case that changed in another tab). Report why and tell the caller, so a
 // typed draft is only cleared once the write succeeded.
@@ -326,9 +448,7 @@ export function DetailPane({
   onOpenContextMenu,
 }: DetailPaneProps) {
   const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
-  // Unsent text belongs to the event it was typed for: a referenced event
-  // shows its own draft, and Back restores this one.
-  const [draftsByEvent, setDraftsByEvent] = useState<Record<string, AnnotationDraft>>({});
+  const [drafts] = useState(createAnnotationDrafts);
   const [tagError, setTagError] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [savingTag, setSavingTag] = useState(false);
@@ -337,7 +457,6 @@ export function DetailPane({
   const copyStatusTimerRef = useRef<number | null>(null);
   const eventKey = event?.event_id || '';
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
-  const { tag: newTag, comment: newComment } = draftsByEvent[eventKey] ?? EMPTY_DRAFT;
   const referencesAvailable = hasReferences(event?.raw_references);
   const assessments = event?.ai_assessments || [];
   const assessmentsAvailable = assessments.length > 0;
@@ -356,23 +475,6 @@ export function DetailPane({
       ]);
     });
   }, [eventKey]);
-
-  // Only events with unsent text keep an entry.
-  const updateDraft = useCallback((
-    eventId: string,
-    field: keyof AnnotationDraft,
-    update: (draft: string) => string,
-  ) => {
-    if (!eventId) return;
-    setDraftsByEvent((current) => {
-      const previous = current[eventId] ?? EMPTY_DRAFT;
-      const next = { ...previous, [field]: update(previous[field]) };
-      const drafts = { ...current };
-      if (next.tag || next.comment) drafts[eventId] = next;
-      else delete drafts[eventId];
-      return drafts;
-    });
-  }, []);
 
   useEffect(() => {
     if (!onBack) return;
@@ -439,22 +541,22 @@ export function DetailPane({
   // event it was saved for.
   const handleAddTag = async () => {
     const eventId = eventKey;
-    const tag = newTag.trim();
+    const tag = drafts.get(eventId, 'tag').trim();
     if (!tag || savingTag) return;
     setSavingTag(true);
     if (await saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')) {
-      updateDraft(eventId, 'tag', (draft) => (draft.trim() === tag ? '' : draft));
+      drafts.update(eventId, 'tag', (draft) => (draft.trim() === tag ? '' : draft));
     }
     setSavingTag(false);
   };
 
   const handleAddComment = async () => {
     const eventId = eventKey;
-    const comment = newComment.trim();
+    const comment = drafts.get(eventId, 'comment').trim();
     if (!comment || savingComment) return;
     setSavingComment(true);
     if (await saveAnnotation(() => onAddComment(comment), setCommentError, 'Comment could not be saved')) {
-      updateDraft(eventId, 'comment', (draft) => (draft.trim() === comment ? '' : draft));
+      drafts.update(eventId, 'comment', (draft) => (draft.trim() === comment ? '' : draft));
     }
     setSavingComment(false);
   };
@@ -929,48 +1031,16 @@ export function DetailPane({
                 </Box>
               )}
             </ScrollArea>
-            
+
             {/* Comment input */}
-            <Box
-              p="sm"
-              style={{
-                borderTop: '1px solid var(--mantine-color-dark-5)',
-                background: 'var(--mantine-color-dark-7)',
-              }}
-            >
-              <Stack gap="xs">
-                <Textarea
-                  placeholder="Add a comment (markdown supported)..."
-                  size="xs"
-                  value={newComment}
-                  onChange={(e) => {
-                    const { value } = e.target;
-                    updateDraft(eventKey, 'comment', () => value);
-                    setCommentError(null);
-                  }}
-                  error={Boolean(commentError)}
-                  minRows={2}
-                  maxRows={6}
-                  autosize
-                  style={{ flex: 1 }}
-                />
-                {commentError && (
-                  <Text size="xs" c="red" role="alert">{commentError}</Text>
-                )}
-                <Group justify="flex-end">
-                  <Button
-                    size="xs"
-                    variant="filled"
-                    color="forensicBlue"
-                    onClick={handleAddComment}
-                    disabled={!newComment.trim()}
-                    loading={savingComment}
-                  >
-                    Add Comment
-                  </Button>
-                </Group>
-              </Stack>
-            </Box>
+            <CommentComposer
+              drafts={drafts}
+              eventId={eventKey}
+              error={commentError}
+              saving={savingComment}
+              onClearError={() => setCommentError(null)}
+              onAdd={handleAddComment}
+            />
           </Box>
         </GuardedTabPanel>
 
@@ -1014,19 +1084,13 @@ export function DetailPane({
       {/* Annotation controls */}
       <Box px="sm" py="xs" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
         <Group gap="xs" mb="xs">
-          <TextInput
-            ref={tagInputRef}
-            placeholder="Add tag..."
-            size="xs"
-            value={newTag}
-            onChange={(e) => {
-              const { value } = e.target;
-              updateDraft(eventKey, 'tag', () => value);
-              setTagError(null);
-            }}
-            onKeyDown={(e) => e.key === 'Enter' && handleAddTag()}
-            error={Boolean(tagError)}
-            style={{ flex: 1 }}
+          <TagComposer
+            drafts={drafts}
+            eventId={eventKey}
+            inputRef={tagInputRef}
+            error={tagError}
+            onClearError={() => setTagError(null)}
+            onAdd={handleAddTag}
           />
           <Button size="xs" variant="filled" color="forensicBlue" onClick={handleAddTag} loading={savingTag}>
             Add
