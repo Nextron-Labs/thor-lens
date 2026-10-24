@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { memo, useState, useEffect } from 'react';
 import {
   Alert,
   Box,
@@ -82,6 +82,44 @@ function BudgetCounter({
   );
 }
 
+// The runtime counter owns the 1 Hz clock of an active run, so a tick
+// re-renders this counter and not the whole card.
+function RuntimeBudgetCounter({
+  startedAt,
+  completedAt,
+  active,
+  limit,
+}: {
+  startedAt: string;
+  completedAt?: string;
+  active: boolean;
+  limit: number;
+}) {
+  const [clockNow, setClockNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setClockNow(Date.now());
+    if (!active) return;
+    const interval = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [active]);
+
+  const started = new Date(startedAt).getTime();
+  const finished = completedAt ? new Date(completedAt).getTime() : clockNow;
+  const elapsedSeconds = Number.isFinite(started) && Number.isFinite(finished)
+    ? Math.max(0, Math.floor((finished - started) / 1000))
+    : 0;
+
+  return (
+    <BudgetCounter
+      label="Runtime"
+      value={`${formatBudgetDuration(elapsedSeconds)} / ${formatBudgetDuration(limit)}`}
+      used={elapsedSeconds}
+      limit={limit}
+    />
+  );
+}
+
 function getStatusColor(status: AgentRun['status']): string {
   switch (status) {
     case 'running':
@@ -141,7 +179,9 @@ function getPhaseColor(phase: string): string {
   }
 }
 
-export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: AgentRunCardProps) {
+// Memoized: the page polls the run list every few seconds and keeps the
+// object of a run that did not change, so only changed runs re-render.
+export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: AgentRunCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -156,7 +196,6 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
-  const [clockNow, setClockNow] = useState(() => Date.now());
 
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
@@ -166,18 +205,13 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const currentStep = run.steps?.find((s) => s.status === 'running');
   const stepProgress = totalSteps > 0 ? (completedSteps / totalSteps) * 100 : 0;
 
-  useEffect(() => {
-    setClockNow(Date.now());
-    if (!isActive) return;
-    const interval = setInterval(() => setClockNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [isActive, run.run_id]);
-
-  // Poll for thinking log and progress when running
+  // Poll for thinking log and progress when running. A hidden page skips the
+  // poll and fetches once when it is shown again.
   useEffect(() => {
     if (!isRunning) return;
 
     const fetchData = async () => {
+      if (document.hidden) return;
       try {
         const [thinkingData, progressData] = await Promise.all([
           getAgentThinking(run.run_id, 20),
@@ -195,10 +229,16 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void fetchData();
+    };
+
     fetchData();
     const interval = setInterval(fetchData, 2000);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       // Force one durable-trace refresh if this active run becomes terminal.
       setThinkingLoaded(false);
     };
@@ -363,11 +403,6 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
       : 0,
   } : null;
 
-  const startedAt = new Date(run.started_at).getTime();
-  const finishedAt = run.completed_at ? new Date(run.completed_at).getTime() : clockNow;
-  const elapsedSeconds = Number.isFinite(startedAt) && Number.isFinite(finishedAt)
-    ? Math.max(0, Math.floor((finishedAt - startedAt) / 1000))
-    : 0;
   const actionCount = (run.stats?.tags_applied || 0)
     + (run.stats?.comments_added || 0)
     + (run.stats?.bookmarks_set || 0);
@@ -523,10 +558,10 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
             }}
           >
             <Group gap="lg" wrap="wrap">
-              <BudgetCounter
-                label="Runtime"
-                value={`${formatBudgetDuration(elapsedSeconds)} / ${formatBudgetDuration(run.limits.max_runtime_seconds)}`}
-                used={elapsedSeconds}
+              <RuntimeBudgetCounter
+                startedAt={run.started_at}
+                completedAt={run.completed_at}
+                active={isActive}
                 limit={run.limits.max_runtime_seconds}
               />
               <BudgetCounter
@@ -756,7 +791,7 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
       </Stack>
     </Card>
   );
-}
+});
 
 function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
   const phaseColor = getPhaseColor(entry.phase);
