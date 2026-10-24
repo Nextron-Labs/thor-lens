@@ -97,6 +97,8 @@ interface FakeServer {
   // to the dismissed lane.
   caseEvents: CaseEvent[];
   dismissedCaseEvents: Set<string>;
+  // The tags added to an event, by event ID.
+  eventTags: Map<string, string[]>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -110,7 +112,12 @@ function json(body: unknown, status = 200, statusText = 'OK'): Response {
   });
 }
 
-async function respond(method: string, url: URL): Promise<Response> {
+function withTags(event: EventSummary): EventSummary {
+  const tags = server.eventTags.get(event.event_id);
+  return tags ? { ...event, tags } : event;
+}
+
+async function respond(method: string, url: URL, body?: string): Promise<Response> {
   const path = url.pathname;
   if (method === 'GET') {
     switch (path) {
@@ -142,7 +149,7 @@ async function respond(method: string, url: URL): Promise<Response> {
         const offset = Number(url.searchParams.get('offset') || 0);
         const limit = Number(url.searchParams.get('limit') || 100);
         return json({
-          events: server.events.slice(offset, offset + limit),
+          events: server.events.slice(offset, offset + limit).map(withTags),
           total: server.events.length,
           hidden_by_time_range: server.hiddenByTimeRange,
           has_more: offset + limit < server.events.length,
@@ -184,7 +191,7 @@ async function respond(method: string, url: URL): Promise<Response> {
       const event = server.events.find((candidate) => candidate.event_id === detail[1]);
       if (event) {
         return json({
-          ...event,
+          ...withTags(event),
           object_id: `object-${event.event_id}`,
           raw_object: '{}',
           raw_reasons: '[]',
@@ -195,6 +202,12 @@ async function respond(method: string, url: URL): Promise<Response> {
   }
   if (/^\/api\/event\/[0-9a-f]{16}\/bookmark$/.test(path)) {
     return json({ status: 'ok' });
+  }
+  const tags = path.match(/^\/api\/event\/([0-9a-f]{16})\/tags$/);
+  if (method === 'POST' && tags) {
+    const { tag } = JSON.parse(body || '{}') as { tag: string };
+    server.eventTags.set(tags[1], [...(server.eventTags.get(tags[1]) || []), tag]);
+    return json({ status: 'ok', created: true });
   }
   const disposition = path.match(/^\/api\/event\/([0-9a-f]{16})\/case-disposition$/);
   if (disposition && (method === 'PUT' || method === 'DELETE')) {
@@ -249,6 +262,7 @@ beforeEach(() => {
     exclusionFilters: [],
     caseEvents: [],
     dismissedCaseEvents: new Set(),
+    eventTags: new Map(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -259,7 +273,7 @@ beforeEach(() => {
       if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     };
     abortIfRequested();
-    const response = await respond(method, url);
+    const response = await respond(method, url, typeof init?.body === 'string' ? init.body : undefined);
     abortIfRequested();
     return response;
   }));
@@ -1142,6 +1156,50 @@ describe('App view switches', () => {
 
     await leaveTimelineAndReturn();
     expect(objectTypes().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('shows a tag added in the Case view in its Timeline row, keeping the loaded pages', async () => {
+    server.events = makeEvents(120);
+    server.caseEvents = makeCaseEvents(3);
+    window.localStorage.setItem(
+      `thor-lens:table-columns:v3:${CASE_NAME}`,
+      JSON.stringify(['score', 'time', 'type', 'title', 'entity', 'tags']),
+    );
+    await renderTimeline();
+    fireEvent.scroll(tableViewport());
+    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    tableViewport().scrollTop = 900;
+
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open case event Case event 1' }));
+    const tagInput = await screen.findByPlaceholderText('Add tag...');
+    fireEvent.change(tagInput, { target: { value: 'reviewed' } });
+    fireEvent.keyDown(tagInput, { key: 'Enter' });
+    await waitFor(() => expect(requestsTo('POST', `/api/event/${server.events[1].event_id}/tags`)).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Close evidence details' }));
+    await settle();
+
+    await navigate('Timeline');
+    await waitFor(() => expect(
+      within(screen.getByText('Event 1 title').closest('tr')!).queryByText('reviewed'),
+    ).not.toBeNull());
+    expect(eventTitles()).toHaveLength(120);
+    expect(tableViewport().scrollTop).toBe(900);
+  });
+
+  it('queries no events after a Case view visit that changed no annotation', async () => {
+    server.caseEvents = makeCaseEvents(3);
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open case event Case event 1' }));
+    await screen.findByPlaceholderText('Add tag...');
+    fireEvent.click(screen.getByRole('button', { name: 'Close evidence details' }));
+    await navigate('Timeline');
+    await settle();
+    expect(timelineQueryCounts()).toEqual(before);
   });
 
   it('reloads the Timeline once when the case data changed while it was hidden', async () => {
