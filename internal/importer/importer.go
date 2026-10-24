@@ -188,7 +188,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 		log.Info().Str("file", logPath).Msg("Detecting format")
 
 		format, err := DetectFormat(logPath)
-		if err != nil && !errors.Is(err, ErrUnsupportedJSONDocument) {
+		if err != nil {
 			return nil, fmt.Errorf("detect format for %s: %w", logPath, err)
 		}
 		if format == FormatUnknown {
@@ -232,6 +232,9 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 			result.FallbackLines,
 			result.BlankLines,
 		)
+	}
+	if result.NormalizedLines == 0 {
+		return nil, noTHORRecordsError(result.FileResults)
 	}
 
 	if result.Diagnostics > 0 {
@@ -306,6 +309,26 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) 
 	}
 
 	return result, nil
+}
+
+// noTHORRecordsError is the error of an import in which no line is a THOR
+// record. Its case would hold unparsed rows alone, which means the wrong
+// input was chosen, so the import fails and names the files it read.
+func noTHORRecordsError(files []FileResult) error {
+	described := make([]string, 0, len(files))
+	for _, file := range files {
+		lines := file.InputLines - file.BlankLines
+		if lines == 0 {
+			continue
+		}
+		unit := "lines"
+		if lines == 1 {
+			unit = "line"
+		}
+		described = append(described, fmt.Sprintf("%s (%d %s, format %s)", file.Path, lines, unit, file.Format))
+	}
+	return fmt.Errorf("no THOR records found: no line of %s is a THOR audit trail or JSON log record",
+		strings.Join(described, ", "))
 }
 
 // inputFile is one input of an import: its position in Config.LogPaths, its
@@ -388,7 +411,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	physicalReader := &countingReader{reader: logFile}
 	reader, closeReader, err := decompressedLogReader(file.path, physicalReader)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read %s: %w", sourceLabel, err)
 	}
 	defer closeReader()
 
@@ -608,7 +631,13 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 			break
 		}
 		if err != nil {
-			readErr = err
+			// The error cut line lineNum short if part of it was read, else
+			// it came before the line after it.
+			failedLine := lineNum
+			if !read {
+				failedLine++
+			}
+			readErr = fmt.Errorf("read %s line %d: %w", sourceLabel, failedLine, err)
 			break
 		}
 	}

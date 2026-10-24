@@ -106,7 +106,7 @@ func DetectFormat(path string) (LogFormat, error) {
 
 			if firstNonEmpty {
 				firstNonEmpty = false
-				if line == "{" || strings.HasPrefix(line, "[") {
+				if opensJSONDocument(line) {
 					return FormatUnknown, ErrUnsupportedJSONDocument
 				}
 			}
@@ -154,6 +154,22 @@ func DetectFormat(path string) (LogFormat, error) {
 	}
 
 	return FormatUnknown, nil
+}
+
+// opensJSONDocument reports whether the first non-blank line of an input,
+// trimmed, opens a pretty-printed JSON object or a JSON array of objects
+// rather than holding a record. A text log line such as "[2026-01-08 14:05:07]
+// INFO ..." starts with a bracket too and does not open one.
+func opensJSONDocument(line string) bool {
+	if line == "{" {
+		return true
+	}
+	rest, isArray := strings.CutPrefix(line, "[")
+	if !isArray {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	return rest == "" || rest[0] == '{' || rest[0] == ']'
 }
 
 // hasUTF16ByteOrderMark reports whether head starts with the UTF-16 little

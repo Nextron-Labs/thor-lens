@@ -415,31 +415,45 @@ func TestRunRejectsExistingCaseUnlessReplaceIsExplicit(t *testing.T) {
 	}
 }
 
-func TestRunPreservesUnsupportedJSONDocument(t *testing.T) {
-	dir := t.TempDir()
-	caseDir := filepath.Join(dir, "case")
-	logPath := filepath.Join(dir, "input.json")
-	if err := os.WriteFile(logPath, []byte("["+auditTrailLine+"]\n"), 0644); err != nil {
-		t.Fatalf("write JSON document fixture: %v", err)
-	}
+// A JSON document is rejected with the error that says what THOR Lens
+// expects, also next to valid input, as UTF-16 input is.
+func TestRunRejectsUnsupportedJSONDocument(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		content string
+		valid   bool
+	}{
+		{"one-line array", "[" + auditTrailLine + "]\n", false},
+		{"pretty-printed array", "[\n  " + auditTrailLine + ",\n  " + untimedAuditTrailLine + "\n]\n", false},
+		{"pretty-printed object", "{\n  \"events\": [\n    " + auditTrailLine + "\n  ]\n}\n", false},
+		{"array next to a valid input", "[" + auditTrailLine + "]\n", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			caseDir := filepath.Join(dir, "case")
+			logPath := filepath.Join(dir, "input.json")
+			if err := os.WriteFile(logPath, []byte(test.content), 0644); err != nil {
+				t.Fatalf("write JSON document fixture: %v", err)
+			}
+			paths := []string{logPath}
+			if test.valid {
+				paths = append([]string{writeLogFile(t, "valid.jsonl", auditTrailLine+"\n")}, paths...)
+			}
 
-	result, err := Run(Config{
-		LogPaths:  []string{logPath},
-		CaseName:  "json-document",
-		CaseDir:   caseDir,
-		EventsDir: filepath.Join(caseDir, "events"),
-		Workers:   1,
-	})
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if result.InputLines != 1 || result.FallbackLines != 1 || result.TimelineRows != 1 {
-		t.Fatalf(
-			"result lines=%d fallback=%d events=%d, want 1, 1, 1",
-			result.InputLines,
-			result.FallbackLines,
-			result.TimelineRows,
-		)
+			_, err := Run(Config{
+				LogPaths:  paths,
+				CaseName:  "json-document",
+				CaseDir:   caseDir,
+				EventsDir: filepath.Join(caseDir, "events"),
+				Workers:   1,
+			})
+			if !errors.Is(err, ErrUnsupportedJSONDocument) || !strings.Contains(err.Error(), logPath) {
+				t.Fatalf("Run() error = %v, want ErrUnsupportedJSONDocument for %s", err, logPath)
+			}
+			if _, statErr := os.Stat(caseDir); !os.IsNotExist(statErr) {
+				t.Fatalf("failed import published a case: %v", statErr)
+			}
+		})
 	}
 }
 

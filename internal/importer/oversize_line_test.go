@@ -205,7 +205,7 @@ func TestDetectFormatDoesNotLoadALineOverTheLimit(t *testing.T) {
 		wantErr error
 	}{
 		{"line that is not a record", "x", FormatThorLog, nil},
-		{"JSON array", "[", FormatUnknown, ErrUnsupportedJSONDocument},
+		{"JSON array", "[{", FormatUnknown, ErrUnsupportedJSONDocument},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "huge.jsonl")
