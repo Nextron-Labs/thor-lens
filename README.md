@@ -369,7 +369,7 @@ Serve options:
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
-| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
+| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
 | `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, its destination becomes the active service case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
 | `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. |
@@ -921,6 +921,19 @@ active case, or another upload or import that is running, and `507` when the
 disk of the cases directory is full. A script that uploads with curl should pass `-H 'Expect:'`;
 with curl's default `Expect: 100-continue`, an early refusal can end in
 `Send failure: Broken pipe` instead of the answer.
+
+`POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
+unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`
+for an invalid request, configuration, or scenario (including a step-based
+one), `404` for a scenario file that does not exist, and `503` when the server
+runs without MCP (`--mcp-port 0`) or is closing the case. A batch where some
+scenarios start answers `200` and lists the others in `failed`; a batch where
+none starts answers the status that all its failures share, `400` when they
+differ but are all the request's, and `500` otherwise. Pause, resume, and stop
+answer `404` for a run that is not active and `409` for a run that cannot
+pause or resume now. The scenario editor's `GET` and `PUT
+/api/agents/scenarios/content` answer `404` for a missing file and `500` when
+the file cannot be read or written.
 
 Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/event/{id}/tags` then answers `{"status": "ok", "created": false}`, and `POST
