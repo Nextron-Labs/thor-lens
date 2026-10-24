@@ -79,7 +79,8 @@ func TestScanLifecycleMetadataAndOpaqueRefSurviveV1Recovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(committed), `"version": 1`) || !strings.Contains(string(committed), firstRef) {
+	var normalized manifest
+	if err := json.Unmarshal(committed, &normalized); err != nil || normalized.Version != 1 || !strings.Contains(string(committed), firstRef) {
 		t.Fatalf("normalized v1 manifest = %s", committed)
 	}
 }
