@@ -389,6 +389,7 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	e.debugLog("Todos processed: %d", stats.TodosProcessed)
 	e.debugLog("Todos skipped: %d", stats.TodosSkipped)
 	e.debugLog("Todos failed: %d", stats.TodosFailed)
+	e.debugLog("Todos refused: %d", stats.TodosRefused)
 
 	return nil
 }
@@ -590,6 +591,15 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 		todo := e.state.PopTodo()
 		if todo == nil {
 			e.debugLog("No more todos in queue")
+			// The queue is empty, but the cap kept discovered work out of it.
+			if refused := e.state.GetStats().TodosRefused; refused > 0 {
+				err := e.discoveryCapError(refused)
+				e.debugLog("Limit reached: %v", err)
+				e.limitReached = true
+				e.completionReason = err.Error()
+				e.thinkingLog.Add(PhaseComplete, "Investigation stopped at configured limit", err.Error())
+				return nil
+			}
 			if failed := e.state.GetStats().TodosFailed; failed > 0 {
 				e.debugLog("Investigation ended with %d terminally failed todos", failed)
 				e.thinkingLog.Add(PhaseComplete, "Investigation partially complete",
@@ -2642,11 +2652,38 @@ func (e *Engine) addTodo(todo TodoItem) bool {
 		e.debugLog("Skipping score-shadow child beyond per-seed budget: seed=%s event=%s", todo.SeedEventID, todo.EventID)
 		return false
 	}
+	refusedBefore := e.state.GetStats().TodosRefused
 	added := e.state.AddTodoWithLimit(todo, e.limits.maxTodos)
 	if !added && reserved {
 		e.releaseScoreShadowChild(todo.SeedEventID, todo.EventID)
 	}
+	if refused := e.state.GetStats().TodosRefused; refused > refusedBefore {
+		e.noteDiscoveryCapRefusal(todo, refused)
+	}
 	return added
+}
+
+// noteDiscoveryCapRefusal records a todo the discovery cap kept out of the
+// queue. The first refusal is logged and traced; investigationLoop then ends
+// the run partial at the cap once the queued work is done.
+func (e *Engine) noteDiscoveryCapRefusal(todo TodoItem, refused int) {
+	e.debugLog("Discovery cap (%d todos) refused todo: %s", e.limits.maxTodos, todo.Description)
+	if refused > 1 {
+		return
+	}
+	log.Warn().
+		Str("run_id", e.runID).
+		Int("max_todos", e.limits.maxTodos).
+		Msg("Discovery cap reached; further discovered todos are not queued")
+	e.thinkingLog.AddWithContext(PhaseSkipping, "Discovery cap reached",
+		fmt.Sprintf("The run queues at most %d todos; discovered work beyond that is not queued, and the run ends partial", e.limits.maxTodos),
+		todo.EventID, "")
+}
+
+// discoveryCapError is the limit a run reached when the discovery cap kept
+// refused new todos out of its queue.
+func (e *Engine) discoveryCapError(refused int) error {
+	return fmt.Errorf("%w: discovery cap (%d todos); %d discovered todos were not queued", ErrLimitReached, e.limits.maxTodos, refused)
 }
 
 // scoreShadowChildCap is the number of children one seed may receive.
