@@ -570,6 +570,17 @@ func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, window
 
 // GetEventsAroundTimeWithLimit gets a bounded temporal neighborhood.
 func (c *Client) GetEventsAroundTimeWithLimit(ctx context.Context, eventID string, windowMins, limit int) ([]Event, error) {
+	result, err := c.GetEventsAroundTimeResult(ctx, eventID, windowMins, limit)
+	if err != nil {
+		return nil, err
+	}
+	return result.Events, nil
+}
+
+// GetEventsAroundTimeResult gets a bounded temporal neighborhood with the
+// number of events in the window and whether the limit left some out. A zero
+// limit retains the MCP server's default.
+func (c *Client) GetEventsAroundTimeResult(ctx context.Context, eventID string, windowMins, limit int) (*EventsAroundTimeResult, error) {
 	args := map[string]interface{}{
 		"event_id":       eventID,
 		"window_minutes": windowMins,
@@ -578,20 +589,18 @@ func (c *Client) GetEventsAroundTimeWithLimit(ctx context.Context, eventID strin
 		args["limit"] = limit
 	}
 
-	result, err := c.CallTool(ctx, "get_events_around_time", args)
+	raw, err := c.CallTool(ctx, "get_events_around_time", args)
 	if err != nil {
 		return nil, err
 	}
 
 	// The tool lists its events flat, with no reference, entity or temporal
 	// groups.
-	var response struct {
-		Events []Event `json:"events"`
-	}
-	if err := decodeEventList(result, &response, &response.Events); err != nil {
+	var result EventsAroundTimeResult
+	if err := decodeEventList(raw, &result, &result.Events); err != nil {
 		return nil, err
 	}
-	return response.Events, nil
+	return &result, nil
 }
 
 // AddTag adds a tag to an event
@@ -729,6 +738,16 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 // while preserving the exact temporal window requested by the caller. A zero
 // window or limit omits the argument and retains the MCP server's default.
 func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string, timeWindowMinutes, limit int) ([]Event, error) {
+	result, err := c.FindRelatedEventsResult(ctx, eventID, timeWindowMinutes, limit)
+	if err != nil {
+		return nil, err
+	}
+	return result.Events, nil
+}
+
+// FindRelatedEventsResult is FindRelatedEventsWithWindow with the matches of
+// each group, whether a group left matches out, and the scope of the search.
+func (c *Client) FindRelatedEventsResult(ctx context.Context, eventID string, timeWindowMinutes, limit int) (*RelatedEventsResult, error) {
 	args := map[string]interface{}{
 		"event_id": eventID,
 	}
@@ -739,48 +758,37 @@ func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string
 		args["time_window_minutes"] = timeWindowMinutes
 	}
 
-	result, err := c.CallTool(ctx, "find_related_events", args)
+	raw, err := c.CallTool(ctx, "find_related_events", args)
 	if err != nil {
 		return nil, err
 	}
-	return decodeRelated(result)
+	return decodeRelated(raw)
 }
 
-// decodeRelated decodes a find_related_events result: the reference, entity
-// and temporal matches, in that order and each event once, or the flat list
-// of events of a server that sends one.
-func decodeRelated(raw json.RawMessage) ([]Event, error) {
-	var response struct {
-		Events           []Event `json:"events"`
-		ReferenceMatches struct {
-			Events []Event `json:"events"`
-		} `json:"reference_matches"`
-		EntityMatches struct {
-			Events []Event `json:"events"`
-		} `json:"entity_matches"`
-		TemporalMatches struct {
-			Events []Event `json:"events"`
-		} `json:"temporal_matches"`
-	}
-	if err := decodeEventList(raw, &response, &response.Events); err != nil {
+// decodeRelated decodes a find_related_events result. Its Events are the
+// reference, entity and temporal matches, in that order and each event once,
+// unless the result lists its events flat.
+func decodeRelated(raw json.RawMessage) (*RelatedEventsResult, error) {
+	var result RelatedEventsResult
+	if err := decodeEventList(raw, &result, &result.Events); err != nil {
 		return nil, err
 	}
-	if len(response.Events) > 0 {
-		return response.Events, nil
+	if len(result.Events) > 0 {
+		return &result, nil
 	}
 
-	groups := [][]Event{response.ReferenceMatches.Events, response.EntityMatches.Events, response.TemporalMatches.Events}
-	events := make([]Event, 0, len(groups[0])+len(groups[1])+len(groups[2]))
+	groups := [][]Event{result.ReferenceMatches.Events, result.EntityMatches.Events, result.TemporalMatches.Events}
+	result.Events = make([]Event, 0, len(groups[0])+len(groups[1])+len(groups[2]))
 	seen := make(map[string]bool)
 	for _, group := range groups {
 		for _, event := range group {
 			if !seen[event.EventID] {
 				seen[event.EventID] = true
-				events = append(events, event)
+				result.Events = append(result.Events, event)
 			}
 		}
 	}
-	return events, nil
+	return &result, nil
 }
 
 // GetLogLineNeighborhood returns timed and untimed log-line events from the

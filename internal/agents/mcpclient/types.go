@@ -171,6 +171,53 @@ type HighScoreEventsResult struct {
 	Pages   int
 }
 
+// EventsAroundTimeResult is returned by get_events_around_time: the events of
+// the window nearest to its center, up to the limit. Total counts every event
+// in the window, and HasMore reports that Events leaves some of them out.
+type EventsAroundTimeResult struct {
+	Events  []Event `json:"events"`
+	Total   int     `json:"total"`
+	HasMore bool    `json:"has_more"`
+}
+
+// RelatedEventsResult is returned by find_related_events. Events holds the
+// reference, entity and temporal matches in that order, each event once. Each
+// group reports whether it left matches out, and Scope says where the groups
+// were searched.
+type RelatedEventsResult struct {
+	Events           []Event             `json:"events"`
+	Scope            RelatedEventsScope  `json:"scope"`
+	ReferenceMatches RelatedEventMatches `json:"reference_matches"`
+	EntityMatches    RelatedEventMatches `json:"entity_matches"`
+	TemporalMatches  RelatedEventMatches `json:"temporal_matches"`
+}
+
+// RelatedEventMatches is one group of a find_related_events result. HasMore
+// reports that the group found, or may have found, more matches than it
+// lists. Reason says why a group is empty or was not searched, such as
+// "result limit reached by reference matches" or "source event is untimed";
+// Warning reports reference targets that were not searched.
+type RelatedEventMatches struct {
+	Events  []Event `json:"events"`
+	HasMore bool    `json:"has_more"`
+	Reason  string  `json:"reason,omitempty"`
+	Warning string  `json:"warning,omitempty"`
+}
+
+// RelatedEventsScope says where find_related_events searched each group. Mode
+// "source_scan" keeps the inferred matches in the pivot's scan (Hostname and
+// ScanID); "case_legacy" searches the whole case because the pivot has no
+// complete scan identity.
+type RelatedEventsScope struct {
+	Mode             string `json:"mode"`
+	Hostname         string `json:"hostname,omitempty"`
+	ScanID           string `json:"scan_id,omitempty"`
+	ReferenceMatches string `json:"reference_matches"`
+	EntityMatches    string `json:"entity_matches"`
+	TemporalMatches  string `json:"temporal_matches"`
+	Note             string `json:"note"`
+}
+
 // LogLinePivot describes the timed or untimed log-line event used as the center
 // of a source-file line-index neighborhood.
 type LogLinePivot struct {

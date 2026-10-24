@@ -119,3 +119,32 @@ func TestBuiltInMCPClientCallsAreAccepted(t *testing.T) {
 			GateVersion: storage.AnnotationGateScoreShadowV1, Reason: "verified",
 		}))
 }
+
+// The client keeps what the server reports about a neighborhood that the
+// limit cut, so a caller can tell it from a complete one.
+func TestBuiltInMCPClientReportsTruncatedNeighborhoods(t *testing.T) {
+	handler := newContractHandlerFromContent(t, strings.Join(largeRowAuditTrailLines(5, 8), "\n")+"\n", "")
+	pivot := eventIDForObject(t, handler, "file:"+largeRowPath(2, 8))
+	endpoint := httptest.NewServer(handler.ServeHTTP())
+	defer endpoint.Close()
+	client := mcpclient.NewClient(endpoint.URL)
+
+	around, err := client.GetEventsAroundTimeResult(t.Context(), pivot, 5, 2)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTimeResult() error = %v", err)
+	}
+	if len(around.Events) != 2 || around.Total != 5 || !around.HasMore {
+		t.Errorf("around time, limit 2 of 5 events: %d events, total %d, has_more %t", len(around.Events), around.Total, around.HasMore)
+	}
+
+	related, err := client.FindRelatedEventsResult(t.Context(), pivot, 5, 1)
+	if err != nil {
+		t.Fatalf("FindRelatedEventsResult() error = %v", err)
+	}
+	if len(related.Events) != 1 || len(related.TemporalMatches.Events) != 1 || !related.TemporalMatches.HasMore {
+		t.Errorf("related events, limit 1 of 4 temporal matches: %d events, temporal %+v", len(related.Events), related.TemporalMatches)
+	}
+	if related.Scope.Mode == "" || related.Scope.EntityMatches == "" || related.Scope.TemporalMatches == "" {
+		t.Errorf("related events scope = %+v, want the server's scope", related.Scope)
+	}
+}

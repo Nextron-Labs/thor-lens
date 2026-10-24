@@ -359,6 +359,78 @@ func TestGetEventsAroundTimeSendsWindowAndLimitAndReadsTheEventList(t *testing.T
 	}
 }
 
+// A neighborhood cut at the limit must not look complete: the result keeps
+// the window's total and has_more.
+func TestGetEventsAroundTimeResultReportsATruncatedWindow(t *testing.T) {
+	tests := []struct {
+		name        string
+		result      string
+		wantEvents  int
+		wantTotal   int
+		wantHasMore bool
+	}{
+		{name: "cut at the limit", result: `{"events":[{"event_id":"a"}],"count":1,"total":120,"has_more":true}`, wantEvents: 1, wantTotal: 120, wantHasMore: true},
+		{name: "complete", result: `{"events":[{"event_id":"a"},{"event_id":"b"}],"count":2,"total":2,"has_more":false}`, wantEvents: 2, wantTotal: 2},
+		{name: "bare array of an older server", result: `[{"event_id":"a"}]`, wantEvents: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newMCPTestServer(t, func(toolCallRequest) string { return tt.result })
+			defer server.Close()
+
+			result, err := NewClient(server.URL).GetEventsAroundTimeResult(context.Background(), "a", 30, 1)
+			if err != nil {
+				t.Fatalf("GetEventsAroundTimeResult() error = %v", err)
+			}
+			if len(result.Events) != tt.wantEvents || result.Total != tt.wantTotal || result.HasMore != tt.wantHasMore {
+				t.Fatalf("result = %d events, total %d, has_more %t; want %d events, total %d, has_more %t",
+					len(result.Events), result.Total, result.HasMore, tt.wantEvents, tt.wantTotal, tt.wantHasMore)
+			}
+		})
+	}
+}
+
+// find_related_events reports per group whether it left matches out and why,
+// and where it searched; the merged event list alone hides all of it.
+func TestFindRelatedEventsResultReportsGroupsAndScope(t *testing.T) {
+	server := newMCPTestServer(t, func(toolCallRequest) string {
+		return `{
+			"source_event":{"event_id":"pivot"},
+			"scope":{"mode":"source_scan","hostname":"HOST-A","scan_id":"scan-a",
+				"reference_matches":"case_for_explicit_references; source_scan_for_shared_characteristics",
+				"entity_matches":"source_scan","temporal_matches":"source_scan","note":"restricted to the pivot source scan"},
+			"reference_matches":{"events":[{"event_id":"r1"},{"event_id":"r2"}],"count":2,"has_more":true,
+				"warning":"searched the first 64 of 70 reference targets"},
+			"entity_matches":{"events":[],"count":0,"has_more":true,"reason":"result limit reached by reference matches"},
+			"temporal_matches":{"events":[],"count":0,"has_more":true,"window_minutes":60,"available":true,
+				"reason":"result limit reached by reference matches"},
+			"total_related":2,"exclusions_applied":false
+		}`
+	})
+	defer server.Close()
+
+	result, err := NewClient(server.URL).FindRelatedEventsResult(context.Background(), "pivot", 60, 2)
+	if err != nil {
+		t.Fatalf("FindRelatedEventsResult() error = %v", err)
+	}
+	if got := eventIDs(result.Events); fmt.Sprint(got) != "[r1 r2]" {
+		t.Fatalf("events = %v, want [r1 r2]", got)
+	}
+	if !result.ReferenceMatches.HasMore || result.ReferenceMatches.Warning != "searched the first 64 of 70 reference targets" {
+		t.Fatalf("reference matches = %+v, want has_more and the warning", result.ReferenceMatches)
+	}
+	for name, group := range map[string]RelatedEventMatches{"entity": result.EntityMatches, "temporal": result.TemporalMatches} {
+		if !group.HasMore || group.Reason != "result limit reached by reference matches" {
+			t.Fatalf("%s matches = %+v, want has_more and the reason", name, group)
+		}
+	}
+	if scope := result.Scope; scope.Mode != "source_scan" || scope.Hostname != "HOST-A" || scope.ScanID != "scan-a" ||
+		scope.EntityMatches != "source_scan" || scope.TemporalMatches != "source_scan" || scope.Note == "" ||
+		!strings.HasPrefix(scope.ReferenceMatches, "case_for_explicit_references") {
+		t.Fatalf("scope = %+v", scope)
+	}
+}
+
 // Every tool that lists events also accepts the bare array of events that
 // servers answered with before the result became an object.
 func TestEventListToolsAcceptAnObjectOrABareArray(t *testing.T) {
