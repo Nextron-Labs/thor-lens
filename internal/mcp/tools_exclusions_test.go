@@ -133,3 +133,35 @@ func TestAddExclusionFilterDescriptionMatchesTheMatching(t *testing.T) {
 		}
 	}
 }
+
+// Both exclusion tool descriptions say which read tools still return hidden
+// events. find_related_events applies the saved filters to its entity and
+// temporal matches but never to its reference matches; the exact lookups,
+// get_log_line_neighborhood and get_bookmarked_events ignore them, so they
+// take no respect_exclusions argument.
+func TestExclusionToolDescriptionsNameTheReadsThatIgnoreTheFilters(t *testing.T) {
+	handler := newContractHandler(t)
+	declaresRespectExclusions := func(name string) bool {
+		_, declared := handler.server.GetTool(name).Tool.InputSchema.Properties["respect_exclusions"]
+		return declared
+	}
+	if !declaresRespectExclusions("find_related_events") {
+		t.Error("find_related_events takes no respect_exclusions argument; the descriptions say it applies the filters to its entity and temporal matches")
+	}
+	for _, name := range []string{"get_event", "get_events_by_ids", "get_log_line_neighborhood", "get_bookmarked_events"} {
+		if declaresRespectExclusions(name) {
+			t.Errorf("%s takes respect_exclusions; the descriptions say it ignores the saved filters", name)
+		}
+	}
+	for _, name := range []string{"list_exclusion_filters", "add_exclusion_filter"} {
+		description := handler.server.GetTool(name).Tool.Description
+		for _, want := range []string{
+			"find_related_events for its entity and temporal matches",
+			"exact lookups by event ID, find_related_events' reference matches, get_log_line_neighborhood and get_bookmarked_events",
+		} {
+			if !strings.Contains(description, want) {
+				t.Errorf("%s does not say %q:\n%s", name, want, description)
+			}
+		}
+	}
+}
