@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
+import { memo, useMemo, useState, useRef, useEffect, useCallback } from 'react';
 import { ActionIcon, Badge, Box, Group, Button, Loader, Tooltip, Text, Stack, Select, SegmentedControl, Popover, Checkbox, ScrollArea, TextInput } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import {
@@ -420,6 +420,149 @@ function ScoreBucketTooltip({
   );
 }
 
+// What one bar shows. It depends only on the loaded buckets and the display
+// options, so dragging a selection or moving focus does not rebuild it.
+type HistogramBarModel = {
+  key: string;
+  ariaLabel: string;
+  baselineHeight: string;
+  baselineMinHeight: number;
+  baselineOpacity: number;
+  height: string;
+  minHeight: number;
+  color: string;
+  hostStrip: Array<{ key: string; count: number; color: string }>;
+} & (
+  | { mode: 'count'; bucket: TimeBucket; totalBucket: TimeBucket }
+  | { mode: 'score'; bucket: ScoreBucket; totalBucket: ScoreBucket }
+);
+
+interface HistogramBarProps {
+  model: HistogramBarModel;
+  index: number;
+  width: number;
+  tabbable: boolean;
+  selected: boolean;
+  dimmed: boolean;
+  dragging: boolean;
+  bucketSize: string;
+  comparedHostnames: string[];
+  includeOther: boolean;
+  registerBucket: (index: number, node: HTMLDivElement | null) => void;
+  onFocusBucket: (index: number) => void;
+  onBucketKeyDown: (event: React.KeyboardEvent<HTMLDivElement>, index: number) => void;
+}
+
+// A histogram can hold more than a thousand bars. Each one re-renders only when
+// its own props change, such as entering the selection or becoming tabbable.
+const HistogramBar = memo(function HistogramBar({
+  model,
+  index,
+  width,
+  tabbable,
+  selected,
+  dimmed,
+  dragging,
+  bucketSize,
+  comparedHostnames,
+  includeOther,
+  registerBucket,
+  onFocusBucket,
+  onBucketKeyDown,
+}: HistogramBarProps) {
+  return (
+    <Tooltip
+      label={model.mode === 'count' ? (
+        <CountBucketTooltip
+          bucket={model.bucket}
+          totalBucket={model.totalBucket}
+          bucketSize={bucketSize}
+          comparedHostnames={comparedHostnames}
+          includeOther={includeOther}
+        />
+      ) : (
+        <ScoreBucketTooltip
+          bucket={model.bucket}
+          totalBucket={model.totalBucket}
+          bucketSize={bucketSize}
+          comparedHostnames={comparedHostnames}
+          includeOther={includeOther}
+        />
+      )}
+      position="top"
+      withArrow
+      openDelay={100}
+      color="dark.8"
+      styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
+    >
+      <Box
+        ref={(node) => registerBucket(index, node)}
+        data-timeline-bucket={index}
+        role="button"
+        tabIndex={tabbable ? 0 : -1}
+        aria-label={model.ariaLabel}
+        onFocus={() => onFocusBucket(index)}
+        onKeyDown={(event) => onBucketKeyDown(event, index)}
+        style={{
+          width,
+          flexShrink: 0,
+          height: '100%',
+          position: 'relative',
+          opacity: selected ? 1 : dimmed ? 0.3 : 0.8,
+          transition: dragging ? 'none' : 'opacity 0.15s',
+        }}
+      >
+        <Box
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: model.baselineHeight,
+            minHeight: model.baselineMinHeight,
+            background: 'var(--mantine-color-dark-3)',
+            opacity: model.baselineOpacity,
+            borderRadius: '2px 2px 0 0',
+          }}
+        />
+        <Box
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: model.height,
+            minHeight: model.minHeight,
+            background: model.color,
+            borderRadius: '2px 2px 0 0',
+            outline: selected ? SELECTED_BAR_OUTLINE : 'none',
+            overflow: 'hidden',
+          }}
+        >
+          {model.hostStrip.length > 0 ? (
+            <Box
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: HOST_BREAKDOWN_HEIGHT,
+                display: 'flex',
+              }}
+            >
+              {model.hostStrip.map((entry) => (
+                <Box key={entry.key} style={{ flex: entry.count, background: entry.color }} />
+              ))}
+            </Box>
+          ) : null}
+        </Box>
+      </Box>
+    </Tooltip>
+  );
+});
+
 export function TimelineHistogram({
   buckets,
   scoreBuckets,
@@ -708,6 +851,89 @@ export function TimelineHistogram({
     );
   }, [currentBuckets.length, containerWidth]);
 
+  const barModels = useMemo((): HistogramBarModel[] => {
+    if (histogramMode === 'count') {
+      // Count mode: bar height is event count; color is highest severity in the bucket.
+      return displayCountBuckets.map((totalBucket) => {
+        const bucket = hasCountBaseline
+          ? countBucketsByTime.get(totalBucket.bucket) || {
+              bucket: totalBucket.bucket,
+              total: 0,
+              type_counts: {},
+              hostname_counts: {},
+              max_score: 0,
+            }
+          : totalBucket;
+        return {
+          mode: 'count',
+          bucket,
+          totalBucket,
+          key: totalBucket.bucket,
+          ariaLabel: `${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.total.toLocaleString()} selected of ${totalBucket.total.toLocaleString()} total timeline points, highest selected score ${Math.round(bucket.max_score || 0)}, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`,
+          baselineHeight: `${getLogScaledHeightPercent(totalBucket.total, maxCount)}%`,
+          baselineMinHeight: totalBucket.total > 0 ? 4 : 0,
+          baselineOpacity: hasCountBaseline ? 0.28 : 0,
+          height: `${getLogScaledHeightPercent(bucket.total, maxCount)}%`,
+          minHeight: bucket.total > 0
+            ? (showHostBreakdown ? HOST_BREAKDOWN_HEIGHT + 2 : 4)
+            : 0,
+          color: getSeverityBarColor(bucket.max_score || 0),
+          hostStrip: showHostBreakdown
+            ? comparedHostComposition(
+                bucket.hostname_counts,
+                effectiveComparedHostnames,
+                comparisonHasOtherHosts,
+              ).filter((entry) => entry.count > 0)
+            : [],
+        };
+      });
+    }
+    // Score mode: bar height is summed score; color is highest severity in the bucket.
+    return displayScoreBuckets.map((totalBucket) => {
+      const bucket = hasScoreBaseline
+        ? scoreBucketsByTime.get(totalBucket.bucket) || {
+            bucket: totalBucket.bucket,
+            max_score: 0,
+            sum_score: 0,
+            count: 0,
+            hostname_counts: {},
+          }
+        : totalBucket;
+      return {
+        mode: 'score',
+        bucket,
+        totalBucket,
+        key: totalBucket.bucket,
+        ariaLabel: `${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.count.toLocaleString()} selected of ${totalBucket.count.toLocaleString()} total timeline points, selected score ${Math.round(bucket.sum_score).toLocaleString()}, highest selected score ${Math.round(bucket.max_score)}, host distribution is based on timeline-point counts, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`,
+        baselineHeight: `${getLogScaledHeightPercent(totalBucket.sum_score, maxScoreSum)}%`,
+        baselineMinHeight: totalBucket.count > 0 ? 4 : 0,
+        baselineOpacity: hasScoreBaseline ? 0.28 : 0,
+        height: `${getLogScaledHeightPercent(bucket.sum_score, maxScoreSum)}%`,
+        minHeight: bucket.count > 0 ? 4 : 0,
+        color: getSeverityBarColor(bucket.max_score),
+        hostStrip: [],
+      };
+    });
+  }, [
+    bucketSize,
+    comparisonHasOtherHosts,
+    countBucketsByTime,
+    displayCountBuckets,
+    displayScoreBuckets,
+    effectiveComparedHostnames,
+    hasCountBaseline,
+    hasScoreBaseline,
+    histogramMode,
+    maxCount,
+    maxScoreSum,
+    scoreBucketsByTime,
+    showHostBreakdown,
+  ]);
+
+  const registerBucket = useCallback((index: number, node: HTMLDivElement | null) => {
+    bucketRefs.current[index] = node;
+  }, []);
+
   // Get bucket end time based on bucket size
   const getBucketEndTime = useCallback((bucketTime: string): string => {
     return formatUtcInclusiveRangeEnd(getBucketRangeEnd(bucketTime, bucketSize));
@@ -866,6 +1092,7 @@ export function TimelineHistogram({
   }, [isDragging, dragStartIndex, dragEndIndex, activeBrushSelection, currentBuckets, getBucketEndTime]);
 
   const selectionRange = getSelectionRange();
+  const hasSelection = selectionRange !== null || activeBrushSelection !== null;
 
   // Format duration for display. The end is inclusive through its last second,
   // so the span runs to the start of the next one: one day bar reads "1 day".
@@ -1159,196 +1386,28 @@ export function TimelineHistogram({
           </Group>
         ) : currentBuckets.length === 0 ? (
           <Text size="xs" c="dimmed">No timeline points match the active filters</Text>
-        ) : histogramMode === 'count' ? (
-          // Count mode: bar height is event count; color is highest severity in the bucket.
-          displayCountBuckets.map((totalBucket, i) => {
-            const bucket = hasCountBaseline
-              ? countBucketsByTime.get(totalBucket.bucket) || {
-                  bucket: totalBucket.bucket,
-                  total: 0,
-                  type_counts: {},
-                  hostname_counts: {},
-                  max_score: 0,
-                }
-              : totalBucket;
-            const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
-            const hasSelection = selectionRange !== null || activeBrushSelection !== null;
-            const hostBreakdownEntries = comparedHostComposition(
-              bucket.hostname_counts,
-              effectiveComparedHostnames,
-              comparisonHasOtherHosts,
-            ).filter((entry) => entry.count > 0);
-            
-            return (
-              <Tooltip
-                key={totalBucket.bucket}
-                label={(
-                  <CountBucketTooltip
-                    bucket={bucket}
-                    totalBucket={totalBucket}
-                    bucketSize={bucketSize}
-                    comparedHostnames={effectiveComparedHostnames}
-                    includeOther={comparisonHasOtherHosts}
-                  />
-                )}
-                position="top"
-                withArrow
-                openDelay={100}
-                color="dark.8"
-                styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
-              >
-                <Box
-                  ref={(node) => { bucketRefs.current[i] = node; }}
-                  data-timeline-bucket={i}
-                  role="button"
-                  tabIndex={tabbableBucketIndex === i ? 0 : -1}
-                  aria-label={`${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.total.toLocaleString()} selected of ${totalBucket.total.toLocaleString()} total timeline points, highest selected score ${Math.round(bucket.max_score || 0)}, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`}
-                  onFocus={() => setFocusedBucketIndex(i)}
-                  onKeyDown={(event) => handleBucketKeyDown(event, i)}
-                  style={{
-                    width: barWidth,
-                    flexShrink: 0,
-                    height: '100%',
-                    position: 'relative',
-                    opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
-                    transition: isDragging ? 'none' : 'opacity 0.15s',
-                  }}
-                >
-                  <Box
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                    }}
-                  >
-                    <Box
-                      aria-hidden="true"
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: `${getLogScaledHeightPercent(totalBucket.total, maxCount)}%`,
-                        minHeight: totalBucket.total > 0 ? 4 : 0,
-                        background: 'var(--mantine-color-dark-3)',
-                        opacity: hasCountBaseline ? 0.28 : 0,
-                        borderRadius: '2px 2px 0 0',
-                      }}
-                    />
-                    <Box
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: `${getLogScaledHeightPercent(bucket.total, maxCount)}%`,
-                        minHeight: bucket.total > 0
-                          ? (showHostBreakdown ? HOST_BREAKDOWN_HEIGHT + 2 : 4)
-                          : 0,
-                        background: getSeverityBarColor(bucket.max_score || 0),
-                        borderRadius: '2px 2px 0 0',
-                        outline: isInSelection ? SELECTED_BAR_OUTLINE : 'none',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      {showHostBreakdown && hostBreakdownEntries.length > 0 ? (
-                        <Box
-                          aria-hidden="true"
-                          style={{
-                            position: 'absolute',
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            height: HOST_BREAKDOWN_HEIGHT,
-                            display: 'flex',
-                          }}
-                        >
-                          {hostBreakdownEntries.map((entry) => (
-                            <Box key={entry.key} style={{ flex: entry.count, background: entry.color }} />
-                          ))}
-                        </Box>
-                      ) : null}
-                    </Box>
-                  </Box>
-                </Box>
-              </Tooltip>
-            );
-          })
         ) : (
-          // Score mode: bar height is summed score; color is highest severity in the bucket.
-          displayScoreBuckets.map((totalBucket, i) => {
-            const bucket = hasScoreBaseline
-              ? scoreBucketsByTime.get(totalBucket.bucket) || {
-                  bucket: totalBucket.bucket,
-                  max_score: 0,
-                  sum_score: 0,
-                  count: 0,
-                  hostname_counts: {},
-                }
-              : totalBucket;
-            const isInSelection = selectionRange && i >= selectionRange.startIdx && i <= selectionRange.endIdx;
-            const hasSelection = selectionRange !== null || activeBrushSelection !== null;
+          barModels.map((model, i) => {
+            const selected = selectionRange !== null
+              && i >= selectionRange.startIdx
+              && i <= selectionRange.endIdx;
             return (
-              <Tooltip
-                key={totalBucket.bucket}
-                label={(
-                  <ScoreBucketTooltip
-                    bucket={bucket}
-                    totalBucket={totalBucket}
-                    bucketSize={bucketSize}
-                    comparedHostnames={effectiveComparedHostnames}
-                    includeOther={comparisonHasOtherHosts}
-                  />
-                )}
-                position="top"
-                withArrow
-                openDelay={100}
-                color="dark.8"
-                styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
-              >
-                <Box
-                  ref={(node) => { bucketRefs.current[i] = node; }}
-                  data-timeline-bucket={i}
-                  role="button"
-                  tabIndex={tabbableBucketIndex === i ? 0 : -1}
-                  aria-label={`${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.count.toLocaleString()} selected of ${totalBucket.count.toLocaleString()} total timeline points, selected score ${Math.round(bucket.sum_score).toLocaleString()}, highest selected score ${Math.round(bucket.max_score)}, host distribution is based on timeline-point counts, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`}
-                  onFocus={() => setFocusedBucketIndex(i)}
-                  onKeyDown={(event) => handleBucketKeyDown(event, i)}
-                  style={{
-                    width: barWidth,
-                    flexShrink: 0,
-                    height: '100%',
-                    position: 'relative',
-                    opacity: hasSelection ? (isInSelection ? 1 : 0.3) : 0.8,
-                    transition: isDragging ? 'none' : 'opacity 0.15s',
-                  }}
-                >
-                  <Box
-                    aria-hidden="true"
-                    style={{
-                      position: 'absolute', left: 0, right: 0, bottom: 0,
-                      height: `${getLogScaledHeightPercent(totalBucket.sum_score, maxScoreSum)}%`,
-                      minHeight: totalBucket.count > 0 ? 4 : 0,
-                      background: 'var(--mantine-color-dark-3)',
-                      opacity: hasScoreBaseline ? 0.28 : 0,
-                      borderRadius: '2px 2px 0 0',
-                    }}
-                  />
-                  <Box
-                    style={{
-                      position: 'absolute', left: 0, right: 0, bottom: 0,
-                      height: `${getLogScaledHeightPercent(bucket.sum_score, maxScoreSum)}%`,
-                      minHeight: bucket.count > 0 ? 4 : 0,
-                      background: getSeverityBarColor(bucket.max_score),
-                      borderRadius: '2px 2px 0 0',
-                      outline: isInSelection ? SELECTED_BAR_OUTLINE : 'none',
-                      overflow: 'hidden',
-                    }}
-                  />
-                </Box>
-              </Tooltip>
+              <HistogramBar
+                key={model.key}
+                model={model}
+                index={i}
+                width={barWidth}
+                tabbable={tabbableBucketIndex === i}
+                selected={selected}
+                dimmed={hasSelection && !selected}
+                dragging={isDragging}
+                bucketSize={bucketSize}
+                comparedHostnames={effectiveComparedHostnames}
+                includeOther={comparisonHasOtherHosts}
+                registerBucket={registerBucket}
+                onFocusBucket={setFocusedBucketIndex}
+                onBucketKeyDown={handleBucketKeyDown}
+              />
             );
           })
         )}
