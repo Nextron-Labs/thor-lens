@@ -15,6 +15,11 @@ const (
 	standardRetryDelayBase  = 750 * time.Millisecond
 	rateLimitRetryDelayBase = 5 * time.Second
 	maxRateLimitRetryDelay  = 30 * time.Second
+
+	// maxResponseBytes bounds the provider response body that is read into
+	// memory: about twice the text of an answer at the largest
+	// llm.max_output_tokens (1,000,000 tokens at about four bytes each).
+	maxResponseBytes = 8 << 20
 )
 
 type httpRetryPolicy struct {
@@ -65,8 +70,10 @@ func doLLMJSONRequestWithRetryPolicy(ctx context.Context, client *http.Client, u
 				}
 			}
 
-			respBody, readErr := io.ReadAll(resp.Body)
-			closeErr := resp.Body.Close()
+			respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+			// The body was read to its end, to an error or past the limit,
+			// so an error closing it does not change the outcome.
+			_ = resp.Body.Close()
 			if readErr != nil {
 				if ctx.Err() != nil {
 					return nil, resp.StatusCode, fmt.Errorf("failed to read response: %w", readErr)
@@ -74,8 +81,8 @@ func doLLMJSONRequestWithRetryPolicy(ctx context.Context, client *http.Client, u
 				lastErr = fmt.Errorf("failed to read response: %w", readErr)
 				lastBody = nil
 				lastStatus = 0
-			} else if closeErr != nil {
-				return nil, resp.StatusCode, fmt.Errorf("failed to close response body: %w", closeErr)
+			} else if len(respBody) > maxResponseBytes {
+				return nil, resp.StatusCode, fmt.Errorf("response body (status %d) is larger than %d MiB", resp.StatusCode, maxResponseBytes>>20)
 			} else if !isRetryableStatus(resp.StatusCode) {
 				return respBody, resp.StatusCode, nil
 			} else {
@@ -97,6 +104,24 @@ func doLLMJSONRequestWithRetryPolicy(ctx context.Context, client *http.Client, u
 		return lastBody, lastStatus, nil
 	}
 	return nil, 0, fmt.Errorf("failed to send request after %d attempts: %w", attempts, lastErr)
+}
+
+// responseStatusError reports a provider response with a status other than
+// 200 OK. The body is cut to an excerpt: it can be a proxy's error page far
+// longer than any provider error, and the error is logged and kept with the
+// run.
+func responseStatusError(status int, body []byte) error {
+	return fmt.Errorf("API error (status %d): %s", status, responseExcerpt(string(body)))
+}
+
+// responseParseError reports a 200 OK response that is not the provider's
+// JSON, such as a proxy's sign-in page, with an excerpt of the body.
+func responseParseError(status int, body []byte, err error) error {
+	excerpt := responseExcerpt(string(body))
+	if excerpt == "" {
+		return fmt.Errorf("failed to parse response (status %d): %w", status, err)
+	}
+	return fmt.Errorf("failed to parse response (status %d): %w; response excerpt: %q", status, err, excerpt)
 }
 
 func isRetryableStatus(status int) bool {

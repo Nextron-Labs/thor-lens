@@ -136,7 +136,7 @@ Every provider accepts:
 | `enabled` | Makes the provider available for default selection. |
 | `api_key` | Provider credential; use an environment-variable reference where practical. |
 | `model` | Provider-specific model identifier. |
-| `base_url` | Optional endpoint override. |
+| `base_url` | Optional endpoint override. A trailing `/` is ignored. |
 
 `ollama` additionally accepts `cloud`. Local mode normally uses
 `http://localhost:11434` and calls Ollama's native chat API, `/api/chat`
@@ -198,6 +198,18 @@ per model call. If no attempt is left, the retry is cut off as well, or the
 model rejects the larger limit, the call fails with an error that names
 `llm.max_output_tokens` and its value. Reasoning models count their hidden reasoning against the same limit
 and can stop before they write any answer, so they usually need a higher value.
+
+The answer to a structured request is the first JSON object in the model's
+text that fits the expected structure. Prose, code fences, or a value of
+another shape before it are passed over, and so is reasoning that the model
+writes before `</think>` when the server does not separate it: a draft of the
+answer there never counts. A JSON object that is broken or cut off is not
+searched for a smaller object inside it; the answer counts as malformed
+structured output.
+
+A provider response larger than 8 MiB fails the request without a retry.
+Errors quote at most the first 1,024 characters of a provider response, for
+example of a proxy's error page.
 
 ## Evidence context limits
 

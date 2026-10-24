@@ -21,6 +21,12 @@ const (
 	structuredResponseExcerptLimit = 1024
 
 	jsonOnlyInstruction = "You MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+
+	// A reasoning model whose server does not separate reasoning from the
+	// answer writes it first, between these tags. Some chat templates put
+	// the opening tag in the prompt, so only the closing tag is certain.
+	reasoningStartTag = "<think>"
+	reasoningEndTag   = "</think>"
 )
 
 var (
@@ -102,15 +108,10 @@ func chatStructuredWithRetries(
 				return nil, err
 			}
 			lastErr = err
+		} else if err := decodeStructuredResponse(completion.Text, schema); err != nil {
+			lastErr = err
 		} else {
-			cleaned := cleanJSONResponse(completion.Text)
-			if strings.TrimSpace(cleaned) == "" {
-				lastErr = emptyResponseError("structured call returned no JSON")
-			} else if err := unmarshalFresh([]byte(cleaned), schema); err != nil {
-				lastErr = fmt.Errorf("invalid JSON: %w", err)
-			} else {
-				return schema, nil
-			}
+			return schema, nil
 		}
 
 		if completion.Truncated {
@@ -191,6 +192,116 @@ func unmarshalFresh(data []byte, schema interface{}) error {
 	}
 	target.Elem().Set(fresh.Elem())
 	return nil
+}
+
+// decodeStructuredResponse decodes a model answer into schema. The answer is
+// the first JSON object or array in text that decodes into schema, so prose,
+// a placeholder such as {json}, or a value of another shape before it does
+// not hide it, and code fences need no special case. Each bracket group is
+// tried as a whole and passed over as a whole, and the search ends at one
+// that is not closed, so no part of a broken or cut-off answer is taken for
+// the answer. Reasoning is not the answer: a group that ends before the first
+// </think>, or starts after an unclosed <think>, is passed over, such as a
+// draft of the answer.
+func decodeStructuredResponse(text string, schema interface{}) error {
+	reasoningEnd := strings.Index(text, reasoningEndTag)
+	limit := len(text)
+	if reasoningEnd < 0 {
+		if start := strings.Index(text, reasoningStartTag); start >= 0 {
+			limit = start
+		}
+	}
+
+	// The error reported is that of the longest candidate, the most likely
+	// attempt at the answer.
+	var bestErr error
+	bestLength := 0
+	for start := 0; start < limit; {
+		offset := strings.IndexAny(text[start:limit], "{[")
+		if offset < 0 {
+			break
+		}
+		start += offset
+
+		candidate := text[start:]
+		closed := false
+		if length := bracketGroupEnd(candidate); length >= 0 {
+			candidate, closed = candidate[:length], true
+		}
+		end := start + len(candidate)
+		if end <= reasoningEnd {
+			// A group inside the reasoning, such as a draft of the answer.
+			start = end
+			continue
+		}
+
+		err := unmarshalFresh([]byte(candidate), schema)
+		if err == nil {
+			return nil
+		}
+		if start < reasoningEnd {
+			// A bracket in the reasoning that the reasoning does not close.
+			start = reasoningEnd + len(reasoningEndTag)
+			continue
+		}
+		if bestErr == nil || len(candidate) > bestLength {
+			bestErr, bestLength = err, len(candidate)
+		}
+		if !closed {
+			// The rest of the text is inside this group.
+			break
+		}
+		start = end
+	}
+
+	if bestErr == nil {
+		if reasoningEnd >= 0 || limit < len(text) {
+			return errors.New("invalid JSON: no JSON object or array after the reasoning")
+		}
+		return errors.New("invalid JSON: no JSON object or array")
+	}
+	return fmt.Errorf("invalid JSON: %w", bestErr)
+}
+
+// bracketGroupEnd returns the length of the bracket group that s starts
+// with, not counting brackets in JSON strings, or -1 when the group is not
+// closed or a bracket closes it that does not match.
+func bracketGroupEnd(s string) int {
+	var closers []byte
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			closers = append(closers, '}')
+		case '[':
+			closers = append(closers, ']')
+		case '}', ']':
+			if len(closers) == 0 || closers[len(closers)-1] != c {
+				return -1
+			}
+			closers = closers[:len(closers)-1]
+			if len(closers) == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 func correctiveJSONMessage(originalMessage, previousResponse string, previousErr error) string {

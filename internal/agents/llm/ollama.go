@@ -178,12 +178,12 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 	}
 
 	if statusCode != http.StatusOK {
-		return chatCompletion{}, fmt.Errorf("API error (status %d): %s", statusCode, string(respBody))
+		return chatCompletion{}, responseStatusError(statusCode, respBody)
 	}
 
 	var chatResp ollamaChatResponse
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to parse response: %w", err)
+		return chatCompletion{}, responseParseError(statusCode, respBody, err)
 	}
 	c.telemetry.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0)
 	if chatResp.Error != "" {
