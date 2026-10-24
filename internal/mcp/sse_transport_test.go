@@ -25,10 +25,10 @@ import (
 // there is answered on the stream instead of in the POST response.
 
 // sseTestServer serves handler.ServeSSE the way the web server does: at
-// /mcp/sse and /mcp/message, advertising http://<host>/mcp as its base URL.
-// Like caseRuntime.acquireRequest, it ties every request context to a runtime
-// context; deactivate ends that context, which is what a case deactivation
-// does to the open MCP requests (internal/server tests that part).
+// /mcp/sse and /mcp/message. Like caseRuntime.acquireRequest, it ties every
+// request context to a runtime context; deactivate ends that context, which
+// is what a case deactivation does to the open MCP requests (internal/server
+// tests that part).
 type sseTestServer struct {
 	url        string
 	deactivate context.CancelFunc
@@ -38,7 +38,7 @@ func newSSETestServer(t *testing.T, handler *Handler) *sseTestServer {
 	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
 	base := "http://" + server.Listener.Addr().String()
-	transport := handler.ServeSSE(base + "/mcp")
+	transport := handler.ServeSSE()
 	runtime, deactivate := context.WithCancel(context.Background())
 	route := func(w http.ResponseWriter, request *http.Request) {
 		ctx, cancel := context.WithCancel(request.Context())
@@ -202,9 +202,8 @@ func TestSSETransportRoundTrip(t *testing.T) {
 		t.Fatalf("GET /mcp/sse = %d %q, want 200 text/event-stream", stream.response.StatusCode, stream.response.Header.Get("Content-Type"))
 	}
 
-	// The endpoint is on the same origin and carries only the session ID.
-	// Whether the event spells it as an absolute URL (today) or a path does
-	// not matter to a client that resolves it against the stream URL.
+	// The endpoint, resolved against the stream URL, is on the same origin and
+	// carries only the session ID.
 	endpoint := stream.messageEndpoint(t)
 	streamURL := stream.response.Request.URL
 	if endpoint.Scheme != streamURL.Scheme || endpoint.Host != streamURL.Host || endpoint.Path != "/mcp/message" {

@@ -216,6 +216,15 @@ Older clients can use the compatibility transport:
 - `POST /mcp/message?sessionId=...` sends messages for that stream.
 - `POST /mcp/sse` is accepted as a Streamable HTTP compatibility alias.
 
+The stream's first event, `endpoint`, names the message endpoint by its path,
+`/mcp/message?sessionId=<id>`. A client resolves it against the URL it
+connected to, as the MCP SDKs do, so it keeps that URL's host and port, also
+through an SSH tunnel on another local port. Earlier versions sent the
+absolute `http://127.0.0.1:<server port>/mcp/message?...`, which sent a client
+behind such a tunnel to the wrong port; the MCP SDKs, and mcp-go's client,
+refuse an endpoint whose host or port differs from the stream's, so such a
+client, or one that connected to `localhost`, could not start a session.
+
 Prefer `/mcp` for new client configurations.
 
 ### Stdio

@@ -195,12 +195,19 @@ func (h *Handler) ServeStdio() error {
 	return server.ServeStdio(h.server)
 }
 
-// ServeSSE returns the SSE handler for HTTP integration
-func (h *Handler) ServeSSE(baseURL string) *server.SSEServer {
+// ServeSSE returns the legacy SSE transport for the routes /mcp/sse (the event
+// stream) and /mcp/message. Its endpoint event names the message endpoint by
+// path, /mcp/message?sessionId=<id>, which a client resolves against the URL it
+// connected to and so reaches the same host and port, also through an SSH
+// tunnel on another local port. An absolute URL with the server's own port
+// sent such a client to the wrong port, and the MCP SDKs refuse an endpoint on
+// an origin other than the stream's.
+func (h *Handler) ServeSSE() *server.SSEServer {
 	return server.NewSSEServer(h.server,
+		server.WithStaticBasePath("/mcp"),
 		server.WithSSEEndpoint("/sse"),
 		server.WithMessageEndpoint("/message"),
-		server.WithBaseURL(baseURL),
+		server.WithUseFullURLForMessageEndpoint(false),
 	)
 }
 
