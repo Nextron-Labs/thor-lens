@@ -56,6 +56,8 @@ import type {
   BookmarkAnnotation,
   CaseAnnotationType,
   CaseEvent,
+  CaseEventsFilter,
+  CaseEventsResponse,
   CaseDispositionReason,
   CaseLane,
   CaseLaneTotals,
@@ -84,6 +86,8 @@ interface CaseViewProps {
 }
 
 const PAGE_SIZE = 50;
+// The most case events the server returns for one request.
+const MAX_CASE_EVENTS_LIMIT = 200;
 const UNDO_DISMISSAL_DURATION_MS = 3000;
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['assessment', 'comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
@@ -152,6 +156,34 @@ function responseLaneTotals(
     [selectedLane]: selectedTotal,
     dismissed: selectedLane === 'dismissed' ? selectedTotal : dismissedTotal,
   };
+}
+
+// Loads the first count case events, in as many requests as the server's
+// limit needs. The answer carries the totals of the last request.
+async function loadCaseEvents(
+  filter: Omit<CaseEventsFilter, 'limit' | 'offset'>,
+  count: number,
+  signal: AbortSignal,
+): Promise<CaseEventsResponse> {
+  const events: CaseEvent[] = [];
+  const loadedIDs = new Set<string>();
+  for (let offset = 0; ;) {
+    const data = await api.getCaseEvents({
+      ...filter,
+      limit: Math.min(count - offset, MAX_CASE_EVENTS_LIMIT),
+      offset,
+    }, signal);
+    const page = data.events || [];
+    offset += page.length;
+    for (const event of page) {
+      if (loadedIDs.has(event.event_id)) continue;
+      loadedIDs.add(event.event_id);
+      events.push(event);
+    }
+    if (!data.has_more || page.length === 0 || offset >= count) {
+      return { ...data, events };
+    }
+  }
 }
 
 function formatDayKey(event: CaseEvent): string {
@@ -801,14 +833,18 @@ export function CaseView({
     pageAbortRef.current = controller;
     setLoading(true);
     setError(null);
-    api.getCaseEvents({
+    // A decision, an annotation change or Refresh reloads the shown cards: as
+    // many as are loaded, so the analyst keeps their place. A new query starts
+    // with the first page.
+    const count = displayedDatasetKeyRef.current === datasetKey
+      ? Math.max(PAGE_SIZE, events.length)
+      : PAGE_SIZE;
+    loadCaseEvents({
       types: queryTypes,
       categories,
       lane,
       sortDirection,
-      limit: PAGE_SIZE,
-      offset: 0,
-    }, controller.signal).then((data) => {
+    }, count, controller.signal).then((data) => {
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
       setEvents(data.events || []);
       setTotal(data.total || 0);

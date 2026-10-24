@@ -254,7 +254,8 @@ in the evidence store and can be restored; this is different from deleting a
 saved case on the setup page.
 
 The Case view keeps its lane, filters, sort order, loaded items, and scroll
-position across view switches.
+position across view switches. A dismissal, a restore, or an annotation change
+reloads as many items as were loaded, so the list stays where the analyst was.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
