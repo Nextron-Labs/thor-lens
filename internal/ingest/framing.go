@@ -11,9 +11,11 @@ import (
 var errFrameTooLarge = errors.New("syslog frame exceeds configured size limit")
 
 // readFrame supports RFC6587 octet-counting ("<length> <message>") and the
-// commonly deployed non-transparent newline framing. Empty newline frames are
-// ignored by the caller. grow is called with the number of bytes the frame
-// buffer is about to add, before they are allocated; its error ends the read.
+// commonly deployed non-transparent newline framing. Only digits followed by
+// a space are a length; a line of digits alone is a newline frame. Empty
+// newline frames are ignored by the caller. grow is called with the number of
+// bytes the frame buffer is about to add, before they are allocated; its error
+// ends the read.
 //
 // An oversized frame is skipped without buffering it. readFrame returns the
 // bare errFrameTooLarge once the whole frame is consumed, so the next frame
@@ -55,6 +57,13 @@ func readFrame(reader *bufio.Reader, maxBytes int, grow func(int) error) ([]byte
 					return raw, fmt.Errorf("truncated RFC6587 payload: %w", readErr)
 				}
 				return frame, nil
+			}
+			if next == '\n' {
+				// A line of digits alone is a newline frame, not a length.
+				if len(digits) > maxBytes {
+					return nil, errFrameTooLarge
+				}
+				return appendFrame(nil, digits, len(digits), grow)
 			}
 			if next < '0' || next > '9' {
 				prefix := append(digits, next)
