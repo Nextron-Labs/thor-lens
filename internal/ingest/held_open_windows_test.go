@@ -78,6 +78,23 @@ func TestWindowsRefusesToReplaceOrRemoveAFileThatIsHeldOpen(t *testing.T) {
 	}
 }
 
+func TestWindowsSharingConflictsAreTransient(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want bool
+	}{
+		{&os.LinkError{Op: "rename", Old: "old", New: "new", Err: windows.ERROR_ACCESS_DENIED}, true},
+		{&os.LinkError{Op: "rename", Old: "old", New: "new", Err: windows.ERROR_SHARING_VIOLATION}, true},
+		{&os.PathError{Op: "remove", Path: "path", Err: windows.ERROR_SHARING_VIOLATION}, true},
+		{&os.PathError{Op: "remove", Path: "path", Err: windows.ERROR_FILE_NOT_FOUND}, false},
+		{&os.LinkError{Op: "rename", Old: "old", New: "new", Err: windows.ERROR_DISK_FULL}, false},
+	} {
+		if got := isTransientFileError(test.err); got != test.want {
+			t.Errorf("isTransientFileError(%v) = %t, want %t", test.err, got, test.want)
+		}
+	}
+}
+
 func TestCheckpointWaitsForAnotherHandleOnTheManifest(t *testing.T) {
 	receiver, err := Open(Config{CasesDir: t.TempDir(), CaseName: "held-manifest", ListenAddress: "127.0.0.1:0"})
 	if err != nil {
