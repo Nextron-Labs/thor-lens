@@ -82,6 +82,44 @@ function BudgetCounter({
   );
 }
 
+// The runtime counter owns the 1 Hz clock of an active run, so a tick
+// re-renders this counter and not the whole card.
+function RuntimeBudgetCounter({
+  startedAt,
+  completedAt,
+  active,
+  limit,
+}: {
+  startedAt: string;
+  completedAt?: string;
+  active: boolean;
+  limit: number;
+}) {
+  const [clockNow, setClockNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setClockNow(Date.now());
+    if (!active) return;
+    const interval = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [active]);
+
+  const started = new Date(startedAt).getTime();
+  const finished = completedAt ? new Date(completedAt).getTime() : clockNow;
+  const elapsedSeconds = Number.isFinite(started) && Number.isFinite(finished)
+    ? Math.max(0, Math.floor((finished - started) / 1000))
+    : 0;
+
+  return (
+    <BudgetCounter
+      label="Runtime"
+      value={`${formatBudgetDuration(elapsedSeconds)} / ${formatBudgetDuration(limit)}`}
+      used={elapsedSeconds}
+      limit={limit}
+    />
+  );
+}
+
 function getStatusColor(status: AgentRun['status']): string {
   switch (status) {
     case 'running':
@@ -156,7 +194,6 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
-  const [clockNow, setClockNow] = useState(() => Date.now());
 
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
@@ -165,13 +202,6 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
   const completedSteps = run.steps?.filter((s) => s.status === 'completed').length || 0;
   const currentStep = run.steps?.find((s) => s.status === 'running');
   const stepProgress = totalSteps > 0 ? (completedSteps / totalSteps) * 100 : 0;
-
-  useEffect(() => {
-    setClockNow(Date.now());
-    if (!isActive) return;
-    const interval = setInterval(() => setClockNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [isActive, run.run_id]);
 
   // Poll for thinking log and progress when running
   useEffect(() => {
@@ -363,11 +393,6 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
       : 0,
   } : null;
 
-  const startedAt = new Date(run.started_at).getTime();
-  const finishedAt = run.completed_at ? new Date(run.completed_at).getTime() : clockNow;
-  const elapsedSeconds = Number.isFinite(startedAt) && Number.isFinite(finishedAt)
-    ? Math.max(0, Math.floor((finishedAt - startedAt) / 1000))
-    : 0;
   const actionCount = (run.stats?.tags_applied || 0)
     + (run.stats?.comments_added || 0)
     + (run.stats?.bookmarks_set || 0);
@@ -523,10 +548,10 @@ export function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: A
             }}
           >
             <Group gap="lg" wrap="wrap">
-              <BudgetCounter
-                label="Runtime"
-                value={`${formatBudgetDuration(elapsedSeconds)} / ${formatBudgetDuration(run.limits.max_runtime_seconds)}`}
-                used={elapsedSeconds}
+              <RuntimeBudgetCounter
+                startedAt={run.started_at}
+                completedAt={run.completed_at}
+                active={isActive}
                 limit={run.limits.max_runtime_seconds}
               />
               <BudgetCounter
