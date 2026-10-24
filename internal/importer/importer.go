@@ -1113,9 +1113,11 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 
 	// Extract title and entity
 	title := handler.ExtractTitle(record.Object)
-	entity := handler.ExtractEntity(record.Object)
+	var entity string
 	if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
 		entity = reasonAware.ExtractEntityWithReasons(record.Object, record.Reasons)
+	} else {
+		entity = handler.ExtractEntity(record.Object)
 	}
 
 	// Convert to raw JSON strings
@@ -1201,7 +1203,7 @@ func sortTimestampCandidates(candidates []timeline.TimestampCandidate) {
 // on a non-empty serialized string. null, empty arrays/objects, scalar values,
 // whitespace, and malformed JSON are not detection-bearing evidence.
 func hasNonEmptyReasons(raw string) bool {
-	if strings.TrimSpace(raw) == "" {
+	if trimmed := strings.TrimSpace(raw); trimmed == "" || trimmed == "null" {
 		return false
 	}
 	var value interface{}

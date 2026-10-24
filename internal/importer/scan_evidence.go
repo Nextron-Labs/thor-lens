@@ -69,7 +69,9 @@ type accumulatedFileScan struct {
 // and when t is nil. It reads nothing else of t, so the parse workers call it
 // in parallel and the collector passes its result to Record.
 func (t *fileScanEvidenceTracker) Envelope(format LogFormat, raw string) *fileScanEnvelope {
-	if t == nil || (format != FormatThorLog && format != FormatAuditTrail) {
+	// Without a log_version key a line is no v3 record. Legacy audit trails
+	// hold nothing else and are not decoded here at all.
+	if t == nil || (format != FormatThorLog && format != FormatAuditTrail) || !mayHoldJSONKey(raw, "log_version") {
 		return nil
 	}
 	var envelope fileScanEnvelope
@@ -122,7 +124,10 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 				Type: record.envelope.Type, Module: record.envelope.Module,
 				Message: record.envelope.Message,
 			}
-			_ = json.Unmarshal(record.envelope.Fields, &message.Fields)
+			// observeMessage reads the fields of Init messages alone.
+			if message.Type == auditMessageType && message.Module == "Init" {
+				_ = json.Unmarshal(record.envelope.Fields, &message.Fields)
+			}
 			identity.observeMessage(message)
 			auditIdentities[record.fileOrder] = identity
 			record.envelope.Meta = fileScanMeta{
