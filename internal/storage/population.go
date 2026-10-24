@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -301,10 +302,13 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	}
 	result.Condition.ExactPredicates = normalizedPredicates
 
+	// The per-scan groups also yield the totals and the host summaries.
 	cte, args, argNum := populationFilteredCTE(query.Filter, normalizedPredicates)
-	if err := e.loadPopulationTotals(ctx, cte, args, &result.Matches, &result.Unattributed); err != nil {
+	matchedScans, err := e.loadPopulationScanMatches(ctx, cte, args)
+	if err != nil {
 		return nil, err
 	}
+	result.Matches, result.Unattributed = populationTotalsFromScanMatches(matchedScans)
 
 	scans := ListPopulationScans(query.Meta)
 	scans = filterPopulationScans(scans, query.Filter)
@@ -318,16 +322,9 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 		result.Warnings = append(result.Warnings, "No reliable scan population metadata is available in this scope; matching evidence remains queryable, but prevalence has no completed eligible denominator.")
 	}
 
-	matchedScans, err := e.loadPopulationScanMatches(ctx, cte, args)
-	if err != nil {
-		return nil, err
-	}
 	result.Cohorts = buildPopulationCohorts(scans, matchedScans)
 
-	hosts, hasMore, err := e.loadPopulationHosts(ctx, cte, args, argNum, limits.HostSummaries, limits.HostOffset, scans, matchedScans)
-	if err != nil {
-		return nil, err
-	}
+	hosts, hasMore := populationHostsFromScanMatches(matchedScans, limits.HostSummaries, limits.HostOffset, scans)
 	result.Hosts = hosts
 	result.HostsTotal = result.Matches.AffectedHosts
 	result.HostsOffset = limits.HostOffset
@@ -766,11 +763,18 @@ func (e *DuckDBEngine) loadPopulationTotals(ctx context.Context, cte string, arg
 	)
 }
 
+// populationScanMatch is the evidence of one (normalized hostname, scan_id)
+// group. Every source-record key embeds the raw hostname and scan_id, so each
+// key belongs to exactly one group and distinct source-record counts add up
+// across groups.
 type populationScanMatch struct {
 	hostnameKey string
 	hostname    string
 	scanID      string
 	counts      PopulationMatchCounts
+	// scored is false when every score in the group is NULL; counts.MaxScore
+	// is then 0, as COALESCE(MAX(score), 0) reports it.
+	scored bool
 }
 
 func (e *DuckDBEngine) loadPopulationScanMatches(ctx context.Context, cte string, args []interface{}) ([]populationScanMatch, error) {
@@ -778,7 +782,7 @@ func (e *DuckDBEngine) loadPopulationScanMatches(ctx context.Context, cte string
 		SELECT population_hostname_key, MIN(hostname), population_scan_key,
 			COUNT(*), COUNT(DISTINCT population_source_record_key),
 			COUNT(DISTINCT population_source_record_key) FILTER (WHERE population_detection_bearing),
-			COALESCE(MAX(score), 0)
+			MAX(score)
 		FROM filtered_rows
 		GROUP BY population_hostname_key, population_scan_key
 		ORDER BY population_hostname_key, population_scan_key`
@@ -790,11 +794,13 @@ func (e *DuckDBEngine) loadPopulationScanMatches(ctx context.Context, cte string
 	var result []populationScanMatch
 	for rows.Next() {
 		var match populationScanMatch
+		var maxScore sql.NullFloat64
 		if err := rows.Scan(&match.hostnameKey, &match.hostname, &match.scanID,
 			&match.counts.TimelineRows, &match.counts.SourceRecords,
-			&match.counts.DetectionBearingSourceRecords, &match.counts.MaxScore); err != nil {
+			&match.counts.DetectionBearingSourceRecords, &maxScore); err != nil {
 			return nil, err
 		}
+		match.counts.MaxScore, match.scored = maxScore.Float64, maxScore.Valid
 		if match.hostnameKey != "" {
 			match.counts.AffectedHosts = 1
 		}
@@ -804,6 +810,40 @@ func (e *DuckDBEngine) loadPopulationScanMatches(ctx context.Context, cte string
 		result = append(result, match)
 	}
 	return result, rows.Err()
+}
+
+// populationTotalsFromScanMatches adds the scan groups up to the totals of the
+// whole condition. A scan identity is counted by its hostname and scan_id
+// joined with a NUL byte, as the SQL it replaces did.
+func populationTotalsFromScanMatches(matches []populationScanMatch) (PopulationMatchCounts, PopulationUnattributedCounts) {
+	var totals PopulationMatchCounts
+	var unattributed PopulationUnattributedCounts
+	hosts := make(map[string]struct{})
+	scans := make(map[string]struct{})
+	scored := false
+	for _, match := range matches {
+		totals.TimelineRows += match.counts.TimelineRows
+		totals.SourceRecords += match.counts.SourceRecords
+		totals.DetectionBearingSourceRecords += match.counts.DetectionBearingSourceRecords
+		if match.scored && (!scored || match.counts.MaxScore > totals.MaxScore) {
+			totals.MaxScore, scored = match.counts.MaxScore, true
+		}
+		if match.hostnameKey == "" {
+			unattributed.TimelineRowsWithoutHostname += match.counts.TimelineRows
+			unattributed.SourceRecordsWithoutHostname += match.counts.SourceRecords
+		} else {
+			hosts[match.hostnameKey] = struct{}{}
+		}
+		if match.hostnameKey == "" || match.scanID == "" {
+			unattributed.TimelineRowsWithoutScanIdentity += match.counts.TimelineRows
+			unattributed.SourceRecordsWithoutScanIdentity += match.counts.SourceRecords
+		} else {
+			scans[match.hostnameKey+"\x00"+match.scanID] = struct{}{}
+		}
+	}
+	totals.AffectedHosts = int64(len(hosts))
+	totals.AffectedScans = int64(len(scans))
+	return totals, unattributed
 }
 
 const (
@@ -884,42 +924,57 @@ func addPopulationMatchCounts(target *PopulationMatchCounts, value PopulationMat
 	}
 }
 
-func (e *DuckDBEngine) loadPopulationHosts(ctx context.Context, cte string, args []interface{}, argNum, limit, offset int, scans []PopulationScanSummary, matches []populationScanMatch) ([]PopulationHostSummary, bool, error) {
-	query := cte + fmt.Sprintf(`
-		SELECT population_hostname_key, MIN(hostname), COUNT(*),
-			COUNT(DISTINCT population_source_record_key),
-			COUNT(DISTINCT population_source_record_key) FILTER (WHERE population_detection_bearing),
-			COUNT(DISTINCT CASE WHEN population_scan_key <> '' THEN population_scan_key END),
-			COALESCE(MAX(score), 0)
-		FROM filtered_rows
-		WHERE population_hostname_key <> ''
-		GROUP BY population_hostname_key
-		ORDER BY MAX(score) DESC, COUNT(DISTINCT population_source_record_key) DESC, population_hostname_key
-		LIMIT $%d OFFSET $%d`, argNum, argNum+1)
-	queryArgs := append(append([]interface{}{}, args...), limit+1, offset)
-	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
-	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
+// populationHostsFromScanMatches pages the hosts of the scan groups: highest
+// maximum score first (a host without any score last, where DuckDB orders a
+// NULL), then most source records, then hostname key.
+func populationHostsFromScanMatches(matches []populationScanMatch, limit, offset int, scans []PopulationScanSummary) ([]PopulationHostSummary, bool) {
 	type hostResult struct {
 		key     string
+		scored  bool
 		summary PopulationHostSummary
 	}
 	var raw []hostResult
-	for rows.Next() {
-		var item hostResult
-		item.summary.ScanStates = make(map[string]int64)
-		if err := rows.Scan(&item.key, &item.summary.Hostname, &item.summary.TimelineRows,
-			&item.summary.SourceRecords, &item.summary.DetectionBearingSourceRecords,
-			&item.summary.MatchedScans, &item.summary.MaxScore); err != nil {
-			return nil, false, err
+	byKey := make(map[string]int)
+	for _, match := range matches {
+		if match.hostnameKey == "" {
+			continue
 		}
-		raw = append(raw, item)
+		index, ok := byKey[match.hostnameKey]
+		if !ok {
+			index = len(raw)
+			byKey[match.hostnameKey] = index
+			raw = append(raw, hostResult{key: match.hostnameKey, summary: PopulationHostSummary{
+				Hostname: match.hostname, ScanStates: make(map[string]int64),
+			}})
+		}
+		item := &raw[index]
+		if match.hostname < item.summary.Hostname {
+			item.summary.Hostname = match.hostname
+		}
+		item.summary.TimelineRows += match.counts.TimelineRows
+		item.summary.SourceRecords += match.counts.SourceRecords
+		item.summary.DetectionBearingSourceRecords += match.counts.DetectionBearingSourceRecords
+		if match.scanID != "" {
+			item.summary.MatchedScans++
+		}
+		if match.scored && (!item.scored || match.counts.MaxScore > item.summary.MaxScore) {
+			item.summary.MaxScore, item.scored = match.counts.MaxScore, true
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
+	sort.Slice(raw, func(i, j int) bool {
+		left, right := raw[i], raw[j]
+		if left.scored != right.scored {
+			return left.scored
+		}
+		if left.summary.MaxScore != right.summary.MaxScore {
+			return left.summary.MaxScore > right.summary.MaxScore
+		}
+		if left.summary.SourceRecords != right.summary.SourceRecords {
+			return left.summary.SourceRecords > right.summary.SourceRecords
+		}
+		return left.key < right.key
+	})
+	raw = raw[min(offset, len(raw)):]
 	hasMore := len(raw) > limit
 	if hasMore {
 		raw = raw[:limit]
@@ -955,7 +1010,7 @@ func (e *DuckDBEngine) loadPopulationHosts(ctx context.Context, cte string, args
 			host.ScanStates[string(ScanStateUnknown)]++
 		}
 	}
-	return result, hasMore, nil
+	return result, hasMore
 }
 
 func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistribution, error) {

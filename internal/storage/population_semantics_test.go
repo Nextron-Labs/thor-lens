@@ -134,6 +134,29 @@ func TestAnalyzePopulationHostPagingHasStableTieBreaker(t *testing.T) {
 	}
 }
 
+// TestPopulationScanGroupsTreatAMissingScoreAsSQLNull pins the NULL semantics
+// of the SQL that the scan groups replace: a group without any score adds
+// nothing to the maximum, which falls back to 0, and its host sorts after
+// every scored host, as DuckDB orders a NULL maximum last.
+func TestPopulationScanGroupsTreatAMissingScoreAsSQLNull(t *testing.T) {
+	unscored := populationSemanticMatch("HOST-A", "scan-a")
+	negative := populationSemanticMatch("HOST-B", "scan-b")
+	negative.counts.MaxScore, negative.scored = -5, true
+
+	totals, _ := populationTotalsFromScanMatches([]populationScanMatch{unscored})
+	if totals.MaxScore != 0 {
+		t.Fatalf("unscored maximum = %v, want 0", totals.MaxScore)
+	}
+	totals, _ = populationTotalsFromScanMatches([]populationScanMatch{unscored, negative})
+	if totals.MaxScore != -5 {
+		t.Fatalf("maximum over an unscored and a negative group = %v, want -5", totals.MaxScore)
+	}
+	hosts, hasMore := populationHostsFromScanMatches([]populationScanMatch{unscored, negative}, 10, 0, nil)
+	if hasMore || len(hosts) != 2 || hosts[0].Hostname != "HOST-B" || hosts[1].Hostname != "HOST-A" || hosts[1].MaxScore != 0 {
+		t.Fatalf("hosts = %#v, want the scored host first and the unscored host last with maximum 0", hosts)
+	}
+}
+
 func TestPopulationExactObjectPathsAreScalarAndInjectionSafe(t *testing.T) {
 	valid, err := normalizePopulationExactPredicates([]PopulationExactPredicate{
 		{Field: "object.FileInfo.Size", Value: "42"},
