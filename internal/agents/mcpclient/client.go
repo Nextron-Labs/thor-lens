@@ -103,41 +103,20 @@ func (c *Client) applyAnnotationProvenance(args map[string]interface{}) {
 	applyAnnotationProvenanceArgs(args, provenance)
 }
 
+// applyAnnotationProvenanceArgs adds the provenance fields that are set to
+// args. The json tags of AnnotationProvenance are the annotation tools'
+// argument names, and omitempty leaves out the fields that are not set.
 func applyAnnotationProvenanceArgs(args map[string]interface{}, provenance AnnotationProvenance) {
 	if provenance.RunID == "" || provenance.ScenarioID == "" {
 		return
 	}
-	args["run_id"] = provenance.RunID
-	args["scenario_id"] = provenance.ScenarioID
-	if provenance.SeedEventID != "" {
-		args["seed_event_id"] = provenance.SeedEventID
-	}
-	if provenance.ParentEventID != "" {
-		args["parent_event_id"] = provenance.ParentEventID
-	}
-	if provenance.Relationship != "" {
-		args["relationship"] = provenance.Relationship
-	}
-	if provenance.RelationType != "" {
-		args["relation_type"] = provenance.RelationType
-	}
-	if len(provenance.EvidenceEventIDs) > 0 {
-		args["evidence_event_ids"] = provenance.EvidenceEventIDs
-	}
-	if provenance.CandidateFamily != "" {
-		args["candidate_family"] = provenance.CandidateFamily
-	}
-	if provenance.Severity != "" {
-		args["severity"] = provenance.Severity
-	}
-	if provenance.Disposition != "" {
-		args["disposition"] = provenance.Disposition
-	}
-	if provenance.GateVersion != "" {
-		args["gate_version"] = provenance.GateVersion
-	}
-	if provenance.Reason != "" {
-		args["reason"] = provenance.Reason
+	// Strings and string slices always encode, and an encoded struct decodes
+	// into a map.
+	encoded, _ := json.Marshal(provenance)
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(encoded, &fields)
+	for name, value := range fields {
+		args[name] = value
 	}
 }
 
@@ -430,16 +409,25 @@ func (c *Client) SearchEventsPage(ctx context.Context, params SearchParams) (*Se
 	}
 
 	var response SearchEventsPage
-	if err := json.Unmarshal(result, &response); err != nil {
-		// Try as direct array
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		return &SearchEventsPage{Events: events}, nil
+	if err := decodeEventList(result, &response, &response.Events); err != nil {
+		return nil, err
 	}
-
 	return &response, nil
+}
+
+// decodeEventList decodes the result of a tool that lists events into page,
+// an object with an events field and the tool's metadata. A bare array of
+// events, the result of servers before the object, is decoded into events,
+// page's events field, and leaves the metadata zero.
+func decodeEventList(raw json.RawMessage, page any, events *[]Event) error {
+	err := json.Unmarshal(raw, page)
+	if err == nil {
+		return nil
+	}
+	if json.Unmarshal(raw, events) != nil {
+		return fmt.Errorf("failed to parse events: %w", err)
+	}
+	return nil
 }
 
 // GetHighScoreEvents gets events with score above threshold
@@ -472,14 +460,9 @@ func (c *Client) getHighScoreEventsPage(ctx context.Context, minScore, limit, of
 	}
 
 	var response highScoreEventsPage
-	if err := json.Unmarshal(result, &response); err != nil {
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		response.Events = events
+	if err := decodeEventList(result, &response, &response.Events); err != nil {
+		return nil, err
 	}
-
 	return &response, nil
 }
 
@@ -600,55 +583,15 @@ func (c *Client) GetEventsAroundTimeWithLimit(ctx context.Context, eventID strin
 		return nil, err
 	}
 
+	// The tool lists its events flat, with no reference, entity or temporal
+	// groups.
 	var response struct {
-		Events           []Event `json:"events"`
-		ReferenceMatches struct {
-			Events []Event `json:"events"`
-		} `json:"reference_matches"`
-		EntityMatches struct {
-			Events []Event `json:"events"`
-		} `json:"entity_matches"`
-		TemporalMatches struct {
-			Events []Event `json:"events"`
-		} `json:"temporal_matches"`
+		Events []Event `json:"events"`
 	}
-	if err := json.Unmarshal(result, &response); err != nil {
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		return events, nil
+	if err := decodeEventList(result, &response, &response.Events); err != nil {
+		return nil, err
 	}
-
-	if len(response.Events) > 0 {
-		return response.Events, nil
-	}
-
-	seen := make(map[string]bool)
-	events := make([]Event, 0, len(response.ReferenceMatches.Events)+len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
-	for _, event := range response.ReferenceMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-	for _, event := range response.EntityMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-	for _, event := range response.TemporalMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-
-	return events, nil
+	return response.Events, nil
 }
 
 // AddTag adds a tag to an event
@@ -800,7 +743,13 @@ func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string
 	if err != nil {
 		return nil, err
 	}
+	return decodeRelated(result)
+}
 
+// decodeRelated decodes a find_related_events result: the reference, entity
+// and temporal matches, in that order and each event once, or the flat list
+// of events of a server that sends one.
+func decodeRelated(raw json.RawMessage) ([]Event, error) {
 	var response struct {
 		Events           []Event `json:"events"`
 		ReferenceMatches struct {
@@ -813,42 +762,24 @@ func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string
 			Events []Event `json:"events"`
 		} `json:"temporal_matches"`
 	}
-	if err := json.Unmarshal(result, &response); err != nil {
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		return events, nil
+	if err := decodeEventList(raw, &response, &response.Events); err != nil {
+		return nil, err
 	}
-
 	if len(response.Events) > 0 {
 		return response.Events, nil
 	}
 
+	groups := [][]Event{response.ReferenceMatches.Events, response.EntityMatches.Events, response.TemporalMatches.Events}
+	events := make([]Event, 0, len(groups[0])+len(groups[1])+len(groups[2]))
 	seen := make(map[string]bool)
-	events := make([]Event, 0, len(response.ReferenceMatches.Events)+len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
-	for _, event := range response.ReferenceMatches.Events {
-		if seen[event.EventID] {
-			continue
+	for _, group := range groups {
+		for _, event := range group {
+			if !seen[event.EventID] {
+				seen[event.EventID] = true
+				events = append(events, event)
+			}
 		}
-		seen[event.EventID] = true
-		events = append(events, event)
 	}
-	for _, event := range response.EntityMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-	for _, event := range response.TemporalMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-
 	return events, nil
 }
 
