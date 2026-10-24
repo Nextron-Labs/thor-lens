@@ -1,11 +1,24 @@
 // @vitest-environment jsdom
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactElement } from 'react';
 import { MantineProvider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ScoreBucket, TimeBucket } from '../api/types';
 import { theme } from '../theme';
 import { TimelineHistogram } from './TimelineHistogram';
+
+// Every bar sits in its own Tooltip, so counting the Tooltips that wrap a
+// bucket cell counts bar renders. The real Tooltip still renders.
+const renders = vi.hoisted(() => ({ bars: 0 }));
+vi.mock('@mantine/core', async (importOriginal) => {
+  const mantine = await importOriginal<typeof import('@mantine/core')>();
+  function CountingTooltip(props: ComponentProps<typeof mantine.Tooltip>) {
+    const child = props.children as ReactElement<Record<string, unknown>>;
+    if (child.props['data-timeline-bucket'] !== undefined) renders.bars += 1;
+    return <mantine.Tooltip {...props} />;
+  }
+  return { ...mantine, Tooltip: Object.assign(CountingTooltip, mantine.Tooltip) };
+});
 
 type HistogramProps = ComponentProps<typeof TimelineHistogram>;
 
@@ -452,3 +465,62 @@ describe('TimelineHistogram bars', () => {
   });
 });
 
+// Hourly buckets with timeline points from three hosts.
+function hourlyBuckets(count: number): TimeBucket[] {
+  return Array.from({ length: count }, (_, index) => {
+    const hostname_counts = { alpha: (index * 7) % 11, beta: (index * 5) % 13, gamma: index % 3 };
+    const total = hostname_counts.alpha + hostname_counts.beta + hostname_counts.gamma;
+    return {
+      bucket: new Date(Date.UTC(2024, 2, 1, index)).toISOString().replace('.000Z', 'Z'),
+      total,
+      type_counts: { file: total },
+      hostname_counts,
+      max_score: (index * 17) % 100,
+    };
+  });
+}
+
+describe('TimelineHistogram bar re-renders', () => {
+  function renderHourly() {
+    // Two days of hourly bars.
+    renderHistogram({ buckets: hourlyBuckets(48), bucketSize: 'hour', comparedHostnames: ['gamma', 'alpha'] });
+    expect(bucketCells()).toHaveLength(48);
+  }
+
+  it('re-renders only the bar that a drag step adds to the selection', () => {
+    renderHourly();
+    const { container, xOf } = stubContainerBox();
+    fireEvent.mouseDown(container, { button: 0, clientX: xOf(10) });
+
+    renders.bars = 0;
+    fireEvent.mouseMove(container, { clientX: xOf(11) });
+    fireEvent.mouseMove(container, { clientX: xOf(12) });
+    fireEvent.mouseMove(container, { clientX: xOf(13) });
+
+    expect(renders.bars).toBe(3);
+    expect(selectionState().filter((state) => state.startsWith('1 '))).toHaveLength(4);
+  });
+
+  it('re-renders only the two bars whose tab stop moves', () => {
+    renderHourly();
+    act(() => bucketCells()[0].focus());
+
+    renders.bars = 0;
+    fireEvent.keyDown(bucketCells()[0], { key: 'ArrowRight' });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+
+    expect(renders.bars).toBe(6);
+    expect(document.activeElement).toBe(bucketCells()[3]);
+  });
+
+  it('does not re-render the bars when the chart height changes', () => {
+    renderHourly();
+
+    renders.bars = 0;
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize timeline height' }), { key: 'ArrowDown' });
+
+    expect(renders.bars).toBe(0);
+    expect(bucketCells()[0].parentElement!.style.height).toBe('130px');
+  });
+});
