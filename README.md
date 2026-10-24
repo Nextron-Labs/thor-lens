@@ -107,6 +107,14 @@ The command-line import workflow remains available for scripts and batch work:
 ./thorlens serve --case ./cases/investigation1
 ```
 
+`thorlens` prints an error as one `Error: ...` line on stderr and exits with `1`
+when a command fails, for example on a missing log file, an existing case, or an
+interrupted import. A mistake in the command line exits with `2`: an unknown
+command or flag, a missing or invalid flag value, an invalid combination of
+flags, or an argument that is not a flag. The command's usage follows the error
+for an unknown command or flag, a flag value of the wrong type, a missing
+required flag, and an unexpected argument.
+
 `make build` builds the web UI and the main `thorlens` binary. Build the standalone agent CLI separately with:
 
 ```bash

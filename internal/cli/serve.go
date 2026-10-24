@@ -62,6 +62,7 @@ When MCP is enabled, both HTTP transport (at /mcp) and SSE transport (at /mcp/ss
     --ingest-sender-address lens.example.org:9443 \
     --ingest-tls-cert ./receiver.crt --ingest-tls-key ./receiver.key \
     --ingest-allow-cidr 10.20.0.0/16`,
+	Args: noArguments("open a case with --case"),
 	RunE: runServe,
 }
 
@@ -110,7 +111,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 func validateServeOptions(caseDir string, mcpStdio bool) error {
 	if caseDir == "" {
 		if mcpStdio {
-			return fmt.Errorf("--case is required when --mcp-stdio is used")
+			return usageErrorf("--case is required when --mcp-stdio is used")
 		}
 		return nil
 	}
@@ -132,7 +133,10 @@ func validateServeConfig(cfg server.Config) error {
 	if err := validateServeOptions(cfg.CaseDir, cfg.MCPStdio); err != nil {
 		return err
 	}
-	return server.ValidateConfig(cfg)
+	if err := server.ValidateConfig(cfg); err != nil {
+		return &usageError{err: err}
+	}
+	return nil
 }
 
 func buildServerConfig() server.Config {

@@ -60,6 +60,7 @@ the new one is published instead.`,
   thorlens import --log ./audit.jsonl.zst --case demo
   thorlens import --log ./audit.jsonl --case demo --replace
   thorlens import --log ./audit.jsonl --case demo --replace --discard-previous`,
+	Args: noArguments("pass each log file with its own --log, or use --log-dir"),
 	RunE: runImport,
 }
 
@@ -139,16 +140,19 @@ func runImport(cmd *cobra.Command, args []string) error {
 	}
 
 	if len(paths) == 0 {
-		return fmt.Errorf("no log files specified; use --log or --log-dir")
+		return usageErrorf("no log files specified; use --log or --log-dir")
 	}
 	if importWorkers < 1 {
-		return fmt.Errorf("workers must be at least 1")
+		return usageErrorf("--workers must be at least 1")
 	}
 	if err := timeline.ValidateCaseName(importCase); err != nil {
-		return err
+		return usageErrorf("invalid --case: %w", err)
 	}
 	if importDiscardPrevious && !importReplace {
-		return fmt.Errorf("--discard-previous requires --replace")
+		return usageErrorf("--discard-previous requires --replace")
+	}
+	if err := importer.ValidateLogTimezone(importLogTimezone); err != nil {
+		return usageErrorf("invalid --log-timezone: %w", err)
 	}
 
 	// Validate all files exist
