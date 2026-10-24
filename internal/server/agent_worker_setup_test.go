@@ -295,6 +295,11 @@ func TestEffectiveRunLimitsMatrix(t *testing.T) {
 			want: status.AgentRunLimits{MaxRuntimeSeconds: 420, MaxLLMCalls: 7, MaxActions: 77, MaxSteps: 70, MaxDepth: 3},
 		},
 		{
+			name:     "steps follow the discovery cap",
+			scenario: &scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxTodos: 2500}},
+			want:     status.AgentRunLimits{MaxRuntimeSeconds: 1800, MaxLLMCalls: 100, MaxActions: 500, MaxSteps: 2500, MaxDepth: 4},
+		},
+		{
 			name:      "requested actions win over the scenario",
 			scenario:  &scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxTotalActions: 77}},
 			requested: 3,

@@ -92,6 +92,7 @@ type Limits struct {
 	MaxRuntime       time.Duration
 	MaxLLMCalls      int
 	MaxActions       int
+	MaxTodos         int
 	MaxSteps         int
 	MaxDepth         int
 	PatternThreshold int
@@ -101,13 +102,14 @@ type Limits struct {
 // --max-actions or the API's max_actions) wins over the scenario's
 // max_total_actions; every other limit comes from the scenario. A limit that
 // is unset, not positive, or (max_runtime) unparsable takes the engine's
-// default.
+// default, except max_steps, which then takes the run's todo budget, as
+// NewEngine does.
 func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 	limits := Limits{
 		MaxRuntime:       engine.DefaultMaxRuntime,
 		MaxLLMCalls:      engine.DefaultMaxLLMCalls,
 		MaxActions:       engine.DefaultMaxActions,
-		MaxSteps:         engine.DefaultMaxSteps,
+		MaxTodos:         engine.DefaultMaxTodos,
 		MaxDepth:         engine.DefaultMaxDepth,
 		PatternThreshold: engine.DefaultPatternThreshold,
 	}
@@ -121,6 +123,9 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 		if sc.Limits.MaxTotalActions > 0 {
 			limits.MaxActions = sc.Limits.MaxTotalActions
 		}
+		if sc.Limits.MaxTodos > 0 {
+			limits.MaxTodos = sc.Limits.MaxTodos
+		}
 		if sc.Limits.MaxSteps > 0 {
 			limits.MaxSteps = sc.Limits.MaxSteps
 		}
@@ -130,6 +135,9 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 		if sc.Limits.SkipPatternThreshold > 0 {
 			limits.PatternThreshold = sc.Limits.SkipPatternThreshold
 		}
+	}
+	if limits.MaxSteps <= 0 {
+		limits.MaxSteps = limits.MaxTodos
 	}
 	if requestedMaxActions > 0 {
 		limits.MaxActions = requestedMaxActions
@@ -163,6 +171,7 @@ func BuildEngineConfig(cfg *config.Config, provider Provider, limits Limits, opt
 		MaxRuntime:         limits.MaxRuntime,
 		MaxLLMCalls:        limits.MaxLLMCalls,
 		MaxActions:         limits.MaxActions,
+		MaxTodos:           limits.MaxTodos,
 		MaxSteps:           limits.MaxSteps,
 		MaxDepth:           limits.MaxDepth,
 		PatternThreshold:   limits.PatternThreshold,

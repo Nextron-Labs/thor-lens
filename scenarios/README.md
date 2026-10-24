@@ -117,6 +117,7 @@ limits:
   max_total_actions: 100
   max_runtime: 10m
   max_steps: 50
+  max_todos: 200
   max_llm_calls: 40
   max_depth: 4
   skip_pattern_threshold: 5
@@ -131,10 +132,20 @@ than zero to override the default.
 |---|---|---:|
 | `max_total_actions` | Maximum combined tags, comments, and bookmarks | `500` |
 | `max_runtime` | Maximum wall-clock runtime | `30m` |
-| `max_steps` | Maximum investigation task attempts | `1000` |
+| `max_steps` | Maximum investigation task attempts, retries included | `max_todos` |
+| `max_todos` | Maximum investigation tasks a run may queue (its discovery cap) | `1000` |
 | `max_llm_calls` | Maximum model calls | `100` |
 | `max_depth` | Maximum context/follow-up depth | `4` |
 | `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` |
+
+`max_todos` counts every task a run queues, whether or not it is processed. A
+task discovered after the cap is reached is not queued; a duplicate of queued,
+processed, or failed work does not count. The first refused task is logged and
+named in the investigation trace, the run finishes the work already queued,
+and it then ends partial with the reason
+`discovery cap (N todos); M discovered todos were not queued`. A scenario that
+sets `max_steps` above `max_todos` can use the extra steps only for retries.
+The built-in scenarios do not set `max_todos`, so they keep the cap of `1000`.
 
 ## Deterministic discovery
 

@@ -2676,7 +2676,7 @@ func (e *Engine) noteDiscoveryCapRefusal(todo TodoItem, refused int) {
 		Int("max_todos", e.limits.maxTodos).
 		Msg("Discovery cap reached; further discovered todos are not queued")
 	e.thinkingLog.AddWithContext(PhaseSkipping, "Discovery cap reached",
-		fmt.Sprintf("The run queues at most %d todos; discovered work beyond that is not queued, and the run ends partial", e.limits.maxTodos),
+		fmt.Sprintf("The run queues at most %d todos (the scenario's limits.max_todos); discovered work beyond that is not queued, and the run ends partial", e.limits.maxTodos),
 		todo.EventID, "")
 }
 

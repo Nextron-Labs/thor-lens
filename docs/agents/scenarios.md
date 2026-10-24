@@ -156,17 +156,19 @@ operational abuse.
 
 ## Limits and outcomes
 
-The scenario controls maximum wall time, task attempts, model calls, annotation
-actions, relationship depth, and repeated-pattern handling. Missing, zero, or
-negative numeric limits use runtime defaults; `max_runtime` uses Go duration
-syntax such as `30s`, `10m`, or `1h30m`.
+The scenario controls maximum wall time, task attempts, queued tasks, model
+calls, annotation actions, relationship depth, and repeated-pattern handling.
+Missing, zero, or negative numeric limits use runtime defaults; `max_runtime`
+uses Go duration syntax such as `30s`, `10m`, or `1h30m`.
 
 The effective defaults and validated `score_shadow` ranges are listed in
 [`../../scenarios/README.md`](../../scenarios/README.md#limits).
 
 Runs can finish as completed, partial, failed, or cancelled. A partial outcome
 preserves useful completed work while making the limiting or failure condition
-visible. Dry runs perform retrieval and model analysis but do not mutate case
+visible. A run whose discovery cap (`max_todos`) kept a discovered task out of
+the queue ends partial at that limit even when every queued task completed.
+Dry runs perform retrieval and model analysis but do not mutate case
 annotations.
 
 The engine checks model proposals before it acts on them. An invalid annotation
