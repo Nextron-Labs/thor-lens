@@ -1,13 +1,54 @@
 // @vitest-environment jsdom
-import { useCallback, useRef, useState } from 'react';
+import { createRef, useCallback, useRef, useState } from 'react';
 import { MantineProvider } from '@mantine/core';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventDetail, ReferenceTargetResponse } from '../api/types';
 import { theme } from '../theme';
 import { CompactDetailDrawer } from './CompactDetailDrawer';
 import { DetailPane } from './DetailPane';
 import { EventContextMenu } from './EventContextMenu';
+
+// Counts how often a comment's Markdown is parsed and a stored record is
+// pretty-printed or highlighted, so a test can tell what an interaction rebuilt.
+// Both pass through to the real code.
+const renderWork = vi.hoisted(() => ({ markdown: 0, prettified: 0, highlighted: 0 }));
+vi.mock('react-markdown', async (importOriginal) => {
+  const original = await importOriginal<typeof import('react-markdown')>();
+  return {
+    ...original,
+    default: (options: Parameters<typeof original.default>[0]) => {
+      renderWork.markdown += 1;
+      return original.default(options);
+    },
+  };
+});
+vi.mock('../utils/rawJson', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../utils/rawJson')>();
+  return {
+    ...original,
+    prettifyJSON: (json: string | undefined) => {
+      renderWork.prettified += 1;
+      return original.prettifyJSON(json);
+    },
+    formatJSON: (json: string | undefined) => {
+      renderWork.highlighted += 1;
+      return original.formatJSON(json);
+    },
+  };
+});
+
+function countRenderWork(action: () => void) {
+  Object.assign(renderWork, { markdown: 0, prettified: 0, highlighted: 0 });
+  action();
+  return { ...renderWork };
+}
+
+async function countRenderWorkAsync(action: () => Promise<void>) {
+  Object.assign(renderWork, { markdown: 0, prettified: 0, highlighted: 0 });
+  await action();
+  return { ...renderWork };
+}
 
 // These tests mount the evidence details the way App does: one DetailPane
 // shows the top of an inspector stack, following a reference pushes the
@@ -50,24 +91,28 @@ interface Annotation {
 
 let comments: Annotation[];
 let tags: Annotation[];
-// Answers an Add Comment click; the default saves at once.
+// Answer an Add Comment click and an added tag; the defaults save at once.
 let saveComment: (annotation: Annotation) => void | Promise<void>;
+let saveTag: (annotation: Annotation) => void | Promise<void>;
 
 function Inspector({
   root = LOADER,
   compact = false,
   initiallyOpen = true,
+  tagInputRef: givenTagInputRef,
 }: {
   root?: EventDetail;
   compact?: boolean;
   initiallyOpen?: boolean;
+  tagInputRef?: React.RefObject<HTMLInputElement>;
 }) {
   const [stack, setStack] = useState<EventDetail[]>([root]);
   const [open, setOpen] = useState(initiallyOpen);
   // Stable, like App's closeDetailPanel.
   const close = useCallback(() => setOpen(false), []);
   const [menu, setMenu] = useState<{ event: EventDetail; x: number; y: number } | null>(null);
-  const tagInputRef = useRef<HTMLInputElement>(null!);
+  const ownTagInputRef = useRef<HTMLInputElement>(null!);
+  const tagInputRef = givenTagInputRef ?? ownTagInputRef;
   const event = stack[stack.length - 1];
   const parentEvent = stack.length > 1 ? stack[stack.length - 2] : undefined;
 
@@ -78,7 +123,7 @@ function Inspector({
       comparedHostnames={[]}
       tagInputRef={tagInputRef}
       onClose={close}
-      onAddTag={(tag) => { tags.push({ eventId: event.event_id, text: tag }); }}
+      onAddTag={(tag) => saveTag({ eventId: event.event_id, text: tag })}
       onRemoveTag={() => {}}
       onAddComment={(comment) => saveComment({ eventId: event.event_id, text: comment })}
       onToggleBookmark={() => {}}
@@ -144,6 +189,7 @@ beforeEach(() => {
   comments = [];
   tags = [];
   saveComment = (annotation) => { comments.push(annotation); };
+  saveTag = (annotation) => { tags.push(annotation); };
   // The only request the pane makes here resolves the loader's reference.
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
@@ -168,7 +214,7 @@ afterEach(() => {
 
 const commentBox = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Add a comment (markdown supported)...');
 const tagBox = () => screen.getByPlaceholderText<HTMLInputElement>('Add tag...');
-const addCommentButton = () => screen.getByRole('button', { name: 'Add Comment' });
+const addCommentButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add Comment' });
 
 function typeDrafts(comment: string, tag: string) {
   fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
@@ -279,8 +325,567 @@ describe('DetailPane comments', () => {
         }],
       }),
     });
+    fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
 
     expect(screen.getByText('2024-03-05 07:08:09 UTC')).toBeTruthy();
+  });
+});
+
+// An event that fills every tab.
+const RICH_ID = '00000000000000d4';
+const RICH_SUBJECT = {
+  path: 'C:\\Temp\\implant.exe',
+  size: 1024,
+  hashes: { md5: 'abc', sha256: 'def' },
+  signed: false,
+  owner: null,
+};
+const RICH_REASONS = [{
+  summary: 'YARA match',
+  signature: {
+    rule_name: 'Implant_Loader',
+    score: 85,
+    description: 'Detects the loader',
+    tags: ['T1059'],
+  },
+  matched: [{ data: 'evil-string', field: 'content', offset: 16 }],
+}];
+const RICH = detail(RICH_ID, 'implant', {
+  time_basis: 'file_mtime',
+  observed_at: '2024-01-10T12:05:00Z',
+  record_kind: 'finding',
+  level: 'Alert',
+  module: 'Filescan',
+  scan_id: 'scan-1',
+  scan_state: 'partial',
+  scan_first_received_at: '2024-01-10T12:01:00Z',
+  scan_last_received_at: '2024-01-10T12:02:00Z',
+  source_file: 'thor.jsonl',
+  source_line: 42,
+  score: 85,
+  raw_object: JSON.stringify(RICH_SUBJECT),
+  raw_reasons: JSON.stringify(RICH_REASONS),
+  raw_references: JSON.stringify([{ target_id: PAYLOAD_TARGET, relation_name: 'drops' }]),
+  raw_record: JSON.stringify({ time: '2024-01-10T12:00:00Z', module: 'Filescan', score: 85, subject: RICH_SUBJECT }),
+  comments: [
+    {
+      id: 4,
+      event_id: RICH_ID,
+      comment: '### Triage\nSeen on **host1**, see [ticket](https://example.com/t/4).\n\n- `run key`\n- *scheduled*\n\n> from the analyst',
+      category: 'human',
+      created_at: '2024-03-05T07:08:09Z',
+    },
+    {
+      id: 5,
+      event_id: RICH_ID,
+      comment: '[AI agent] Likely a **dropper**.\n\n> quoted [source](https://example.com/s/5)',
+      category: 'agent',
+      created_at: '2024-03-05T08:00:00Z',
+      provenance: { run_id: 'run-1', scenario_id: 'triage', seed_event_id: RICH_ID },
+    },
+  ],
+  ai_assessments: [{
+    event_id: RICH_ID,
+    verdict: 'malicious',
+    confidence: 0.85,
+    summary: 'Loader drops an implant',
+    scenario_id: 'triage',
+    run_id: 'run-1',
+    provider: 'test',
+    model: 'model-1',
+    assessed_at: '2024-03-05T09:00:00Z',
+    evidence_event_ids: [PAYLOAD.event_id],
+  }],
+});
+
+const pretty = (json: string) => JSON.stringify(JSON.parse(json), null, 2);
+// Testing Library skips hidden elements, so this is the panel of the tab that is shown.
+const shownPanel = () => screen.getByRole('tabpanel');
+const showTab = (name: string | RegExp) => fireEvent.click(screen.getByRole('tab', { name }));
+const copyButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Cop(y|ied) evidence details$/ });
+// Each field label of a field grid with its value, in order.
+const fieldPairs = (container: HTMLElement) => Array.from(container.querySelectorAll('dt'))
+  .map((term) => [term.textContent, term.nextElementSibling?.textContent]);
+
+describe('DetailPane tabs', () => {
+  it('shows the overview fields', () => {
+    renderInspector({ root: RICH });
+    const panel = shownPanel();
+
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Overview');
+    expect(within(panel).getByText('Evidence overview')).toBeTruthy();
+    expect(within(panel).getByText('Critical')).toBeTruthy();
+    expect(within(panel).getByText('Aggregated score from findings')).toBeTruthy();
+    expect(within(panel).getByText('host1')).toBeTruthy();
+    expect(fieldPairs(panel)).toEqual([
+      ['Type', 'file'],
+      ['Timeline Time', '2024-01-10T12:00:00.000Z'],
+      ['Time Kind', 'MODIFIED'],
+      ['Time Basis', 'file_mtime'],
+      ['Observed At', '2024-01-10 12:05:00 UTC'],
+      ['Record Role', 'finding'],
+      ['Level', 'Alert'],
+      ['Module', 'Filescan'],
+      ['Scan Id', 'scan-1'],
+      ['Source Record', 'thor.jsonl:42'],
+      ['Entity', 'C:\\Temp\\implant.exe'],
+      ['Object Id', `object-${RICH_ID}`],
+    ]);
+  });
+
+  it('shows the assessments', () => {
+    renderInspector({ root: RICH });
+    showTab(/Assessments/);
+
+    expect(within(shownPanel()).getByText('Loader drops an implant')).toBeTruthy();
+  });
+
+  it('shows the comments with their author, time and Markdown', () => {
+    renderInspector({ root: RICH });
+    showTab(/Comments/);
+    const panel = shownPanel();
+
+    expect(within(panel).getByText(/^Comments are free-form notes/).textContent)
+      .toBe('Comments are free-form notes. This event also has 1 structured AI assessment.');
+    expect(within(panel).getAllByText(/^(Analyst|AI agent)$/).map((badge) => badge.textContent))
+      .toEqual(['Analyst', 'AI agent']);
+    expect(within(panel).getAllByText(/^#\d+$/).map((id) => id.textContent)).toEqual(['#4', '#5']);
+    expect(within(panel).getByText('2024-03-05 07:08:09 UTC')).toBeTruthy();
+    expect(within(panel).getByText('2024-03-05 08:00:00 UTC')).toBeTruthy();
+
+    expect(within(panel).getByText('Triage')).toBeTruthy();
+    expect(within(panel).getByText('host1').tagName).toBe('STRONG');
+    expect(within(panel).getByText('run key').tagName).toBe('CODE');
+    expect(within(panel).getByText('scheduled').tagName).toBe('EM');
+    expect(within(panel).getAllByRole('listitem').map((item) => item.textContent))
+      .toEqual(['run key', 'scheduled']);
+    // Analyst comments are green and agent comments blue, down to their quotes and links.
+    const cardStyle = (id: string) => within(panel).getByText(id).closest('[style*="border-left"]')?.getAttribute('style');
+    const quoteStyle = (text: string) => within(panel).getByText(text).parentElement?.getAttribute('style');
+    expect(cardStyle('#4')).toContain('border-left: 3px solid var(--mantine-color-forensicGreen-6)');
+    expect(cardStyle('#5')).toContain('border-left: 3px solid var(--mantine-color-forensicBlue-6)');
+    expect(quoteStyle('from the analyst')).toContain('border-left: 3px solid var(--mantine-color-forensicGreen-6)');
+    expect(quoteStyle('quoted')).toContain('border-left: 3px solid var(--mantine-color-forensicBlue-6)');
+    // The agent prefix is not repeated in the text.
+    expect(within(panel).getByText('dropper').parentElement?.textContent).toBe('Likely a dropper.');
+
+    const links = within(panel).getAllByRole('link').map((link) => ({
+      text: link.textContent,
+      href: link.getAttribute('href'),
+      target: link.getAttribute('target'),
+      rel: link.getAttribute('rel'),
+      style: link.getAttribute('style'),
+    }));
+    expect(links).toEqual([
+      {
+        text: 'ticket',
+        href: 'https://example.com/t/4',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        style: expect.stringContaining('forensicGreen'),
+      },
+      {
+        text: 'source',
+        href: 'https://example.com/s/5',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        style: expect.stringContaining('forensicBlue'),
+      },
+    ]);
+    // Only the agent's comment offers its evidence.
+    expect(within(panel).getAllByRole('button').map((button) => button.textContent))
+      .toEqual(['View Assessments', 'Investigation details', 'Add Comment']);
+  });
+
+  it('switches from the comments note to the assessments', () => {
+    renderInspector({ root: RICH });
+    showTab(/Comments/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View Assessments' }));
+
+    expect(screen.getByRole('tab', { selected: true }).textContent).toMatch(/^Assessments/);
+    expect(within(shownPanel()).getByText('Loader drops an implant')).toBeTruthy();
+  });
+
+  it('says when there are no comments', () => {
+    renderInspector();
+    showTab(/Comments/);
+
+    expect(within(shownPanel()).getByText('No free-form comments yet')).toBeTruthy();
+  });
+
+  it('shows the subject fields', () => {
+    renderInspector({ root: RICH });
+    showTab('Subject');
+    const panel = shownPanel();
+
+    expect(within(panel).getByText('Subject details')).toBeTruthy();
+    expect(within(panel).getByText('Hashes')).toBeTruthy();
+    expect(within(panel).getByText('2 fields')).toBeTruthy();
+    expect(fieldPairs(panel)).toEqual([
+      ['Path', 'C:\\Temp\\implant.exe'],
+      ['Size', '1024'],
+      ['Signed', 'False'],
+      ['Owner', 'Not set'],
+      ['Md5', 'abc'],
+      ['Sha256', 'def'],
+    ]);
+  });
+
+  it('shows the detection reasons', () => {
+    renderInspector({ root: RICH });
+    showTab('Reasons');
+    const panel = shownPanel();
+
+    expect(within(panel).getByText('Detection reasons')).toBeTruthy();
+    expect(within(panel).getByText('Finding 1')).toBeTruthy();
+    expect(within(panel).getByText('Implant_Loader')).toBeTruthy();
+    expect(within(panel).getByText('Detects the loader')).toBeTruthy();
+    expect(within(panel).getByLabelText('Score 85')).toBeTruthy();
+    expect(within(panel).getByText('evil-string')).toBeTruthy();
+    expect(within(panel).getByText('content').parentElement?.textContent).toBe('field content');
+    expect(within(panel).getByText('16').parentElement?.textContent).toBe('offset 16');
+    expect(within(panel).getByText('T1059')).toBeTruthy();
+  });
+
+  it('shows the references', () => {
+    renderInspector({ root: RICH });
+    showTab('Refs');
+    const panel = shownPanel();
+
+    expect(within(panel).getByText('Related objects')).toBeTruthy();
+    expect(within(panel).getByText('Reference 1')).toBeTruthy();
+    expect(within(panel).getByText('drops')).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: `Open referenced object ${PAYLOAD_TARGET}` })).toBeTruthy();
+  });
+
+  it('shows the raw record, highlighted', () => {
+    renderInspector({ root: RICH });
+    showTab('Raw JSON');
+    const panel = shownPanel();
+
+    expect(panel.textContent).toBe(pretty(RICH.raw_record!));
+    expect(Array.from(panel.querySelectorAll('.json-key'), (key) => key.textContent)).toEqual([
+      '"time":', '"module":', '"score":', '"subject":',
+      '"path":', '"size":', '"hashes":', '"md5":', '"sha256":', '"signed":', '"owner":',
+    ]);
+  });
+
+  it('says when a legacy case has no raw record', () => {
+    renderInspector();
+    showTab('Raw JSON');
+
+    expect(shownPanel().textContent).toBe(
+      'Raw JSON is not available for this legacy case. Re-import the original log to preserve complete records.',
+    );
+  });
+
+  it('shows each event on the tab it was last shown on', async () => {
+    renderInspector();
+    const shownTab = () => screen.getByRole('tab', { selected: true }).textContent;
+
+    // Following the reference leaves the loader on Refs.
+    await followReferenceToPayload();
+    showTab('Reasons');
+    fireEvent.click(screen.getByRole('button', { name: 'Back to loader' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Back to loader' })).toBeNull());
+    expect(shownTab()).toBe('Refs');
+
+    fireEvent.click(screen.getByRole('button', { name: `Open referenced object ${PAYLOAD_TARGET}` }));
+    await screen.findByRole('button', { name: 'Back to loader' });
+    expect(shownTab()).toBe('Reasons');
+  });
+});
+
+describe('DetailPane copy', () => {
+  let clipboardWrites: string[];
+
+  function stubClipboard(writeText: (text: string) => Promise<void> = async (text) => { clipboardWrites.push(text); }) {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  }
+
+  async function copyShownTab() {
+    await act(async () => { fireEvent.click(copyButton()); });
+    return clipboardWrites[clipboardWrites.length - 1];
+  }
+
+  beforeEach(() => {
+    clipboardWrites = [];
+    stubClipboard();
+  });
+
+  afterEach(() => {
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+
+  it('copies what the shown tab shows', async () => {
+    renderInspector({ root: RICH });
+    const copied: Record<string, string | undefined> = {};
+    const tabs: Array<[string, string | RegExp]> = [
+      ['overview', 'Overview'],
+      ['assessments', /Assessments/],
+      ['comments', /Comments/],
+      ['subject', 'Subject'],
+      ['reasons', 'Reasons'],
+      ['refs', 'Refs'],
+      ['raw', 'Raw JSON'],
+    ];
+    for (const [key, name] of tabs) {
+      showTab(name);
+      copied[key] = await copyShownTab();
+    }
+
+    expect(copied).toEqual({
+      overview: [
+        'Type: file',
+        'Timeline time: 2024-01-10T12:00:00.000Z',
+        'Time kind: MODIFIED',
+        'Time basis: file_mtime',
+        'Observed at: 2024-01-10 12:05:00 UTC',
+        'Record role: finding',
+        'Hostname: host1',
+        'Module: Filescan',
+        'Scan ID: scan-1',
+        'Source scan status: partial',
+        'First record received: 2024-01-10 12:01:00 UTC',
+        'Last record received: 2024-01-10 12:02:00 UTC',
+        'Source: thor.jsonl:42',
+        'Entity: C:\\Temp\\implant.exe',
+        `Object ID: object-${RICH_ID}`,
+      ].join('\n'),
+      assessments: [
+        'Verdict: malicious',
+        'Confidence: 85%',
+        'Summary: Loader drops an implant',
+        'Scenario: triage',
+        'Run: run-1',
+        'Provider: test',
+        'Model: model-1',
+        'Assessed at: 2024-03-05 09:00:00 UTC',
+        `Evidence event IDs: ${PAYLOAD.event_id}`,
+      ].join('\n'),
+      comments: [
+        'Analyst, 2024-03-05 07:08:09 UTC (comment #4)',
+        RICH.comments![0].comment,
+        '',
+        'AI agent, 2024-03-05 08:00:00 UTC (comment #5)',
+        'Likely a **dropper**.\n\n> quoted [source](https://example.com/s/5)',
+      ].join('\n'),
+      subject: pretty(RICH.raw_object!),
+      reasons: pretty(RICH.raw_reasons!),
+      refs: pretty(RICH.raw_references!),
+      raw: pretty(RICH.raw_record!),
+    });
+    expect(copyButton().getAttribute('aria-label')).toBe('Copied evidence details');
+  });
+
+  it('copies stored text that is not JSON as it is, and offers no copy of an empty tab', async () => {
+    renderInspector({
+      root: detail('00000000000000e5', 'sparse', {
+        raw_object: 'not json',
+        raw_reasons: '[]',
+        raw_record: '  ',
+      }),
+    });
+    const copied: Record<string, string | false | undefined> = {};
+    const tabs: Array<[string, string | RegExp]> = [
+      ['overview', 'Overview'],
+      ['comments', /Comments/],
+      ['subject', 'Subject'],
+      ['reasons', 'Reasons'],
+      ['raw', 'Raw JSON'],
+    ];
+    for (const [key, name] of tabs) {
+      showTab(name);
+      copied[key] = copyButton().disabled ? false : await copyShownTab();
+    }
+
+    expect(copied).toEqual({
+      overview: expect.stringMatching(/^Type: file\n/),
+      comments: false,
+      subject: 'not json',
+      reasons: '[]',
+      raw: false,
+    });
+  });
+
+  it('offers no copy of an empty subject or a missing raw record', () => {
+    renderInspector({ root: detail('00000000000000e6', 'legacy', { raw_object: '' }) });
+
+    showTab('Subject');
+    expect(copyButton().disabled).toBe(true);
+    showTab('Raw JSON');
+    expect(copyButton().disabled).toBe(true);
+  });
+
+  it('says when the details could not be copied', async () => {
+    stubClipboard(async () => { throw new Error('denied'); });
+    renderInspector({ root: RICH });
+
+    await copyShownTab();
+
+    expect(screen.getByRole('alert').textContent)
+      .toBe('The details could not be copied automatically. Select and copy them manually.');
+    expect(copyButton().getAttribute('aria-label')).toBe('Copy evidence details');
+  });
+});
+
+describe('DetailPane annotation fields', () => {
+  it('keeps typed text while another tab is shown', () => {
+    renderInspector();
+    typeDrafts('Drops the payload', 'dropper');
+
+    showTab('Raw JSON');
+    showTab(/Comments/);
+
+    expect({ comment: commentBox().value, tag: tagBox().value })
+      .toEqual({ comment: 'Drops the payload', tag: 'dropper' });
+  });
+
+  it('adds a trimmed tag on Enter or Add and empties the field', async () => {
+    renderInspector();
+
+    fireEvent.change(tagBox(), { target: { value: '  dropper ' } });
+    fireEvent.keyDown(tagBox(), { key: 'Enter' });
+    await waitFor(() => expect(tagBox().value).toBe(''));
+    fireEvent.change(tagBox(), { target: { value: 'loader' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(tagBox().value).toBe(''));
+    fireEvent.change(tagBox(), { target: { value: '   ' } });
+    fireEvent.keyDown(tagBox(), { key: 'Enter' });
+
+    expect(tags).toEqual([
+      { eventId: LOADER.event_id, text: 'dropper' },
+      { eventId: LOADER.event_id, text: 'loader' },
+    ]);
+  });
+
+  it('adds a suggested tag at once', () => {
+    renderInspector();
+
+    fireEvent.click(screen.getByRole('button', { name: 'suspicious' }));
+
+    expect(tags).toEqual([{ eventId: LOADER.event_id, text: 'suspicious' }]);
+  });
+
+  it('adds a trimmed comment and offers Add Comment only for text', async () => {
+    renderInspector();
+    showTab(/Comments/);
+
+    expect(addCommentButton().disabled).toBe(true);
+    fireEvent.change(commentBox(), { target: { value: '   ' } });
+    expect(addCommentButton().disabled).toBe(true);
+    fireEvent.change(commentBox(), { target: { value: ' Drops the payload\n' } });
+    expect(addCommentButton().disabled).toBe(false);
+    fireEvent.click(addCommentButton());
+    await waitFor(() => expect(commentBox().value).toBe(''));
+
+    expect(comments).toEqual([{ eventId: LOADER.event_id, text: 'Drops the payload' }]);
+  });
+
+  it('says why a tag was rejected until the text changes', async () => {
+    saveTag = () => { throw new Error('Tag is longer than 64 bytes'); };
+    renderInspector();
+
+    fireEvent.change(tagBox(), { target: { value: 'dropper' } });
+    fireEvent.keyDown(tagBox(), { key: 'Enter' });
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Tag is longer than 64 bytes');
+    expect(tagBox().value).toBe('dropper');
+    expect(tagBox().getAttribute('aria-invalid')).toBe('true');
+    fireEvent.change(tagBox(), { target: { value: 'droppe' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(tagBox().getAttribute('aria-invalid')).toBe('false');
+  });
+
+  it('says why a comment was rejected until the text changes', async () => {
+    saveComment = () => { throw new Error('Comment is longer than 10000 characters'); };
+    renderInspector();
+    showTab(/Comments/);
+
+    fireEvent.change(commentBox(), { target: { value: 'Drops the payload' } });
+    fireEvent.click(addCommentButton());
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Comment is longer than 10000 characters');
+    expect(commentBox().value).toBe('Drops the payload');
+    expect(commentBox().getAttribute('aria-invalid')).toBe('true');
+    fireEvent.change(commentBox(), { target: { value: 'Drops the payload.' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(commentBox().getAttribute('aria-invalid')).toBe('false');
+  });
+
+  it('gives App the tag field for its keyboard shortcut', () => {
+    const tagInputRef = createRef<HTMLInputElement>() as React.RefObject<HTMLInputElement>;
+    renderInspector({ tagInputRef });
+
+    expect(tagInputRef.current).toBe(tagBox());
+  });
+});
+
+describe('DetailPane render work', () => {
+  it('parses no comment and formats no record while a tag or comment is typed', () => {
+    renderInspector({ root: RICH });
+    showTab(/Comments/);
+    const typingOnComments = countRenderWork(() => {
+      fireEvent.change(commentBox(), { target: { value: 'Drops' } });
+      fireEvent.change(tagBox(), { target: { value: 'd' } });
+    });
+    showTab('Raw JSON');
+    const typingOnRaw = countRenderWork(() => {
+      fireEvent.change(tagBox(), { target: { value: 'dr' } });
+    });
+
+    expect({ typingOnComments, typingOnRaw }).toEqual({
+      typingOnComments: { markdown: 0, prettified: 0, highlighted: 0 },
+      typingOnRaw: { markdown: 0, prettified: 0, highlighted: 0 },
+    });
+  });
+
+  it('builds only the tab that is shown', () => {
+    const opening = countRenderWork(() => renderInspector({ root: RICH }));
+    const shown = shownPanel();
+    const hiddenPanels = screen.getAllByRole('tabpanel', { hidden: true }).filter((panel) => panel !== shown);
+
+    expect(opening).toEqual({ markdown: 0, prettified: 0, highlighted: 0 });
+    expect(hiddenPanels.map((panel) => panel.childElementCount)).toEqual([0, 0, 0, 0, 0, 0]);
+  });
+
+  it('pretty-prints the raw record for Copy only when Copy is clicked', async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => { copied.push(text); } },
+      configurable: true,
+    });
+    try {
+      renderInspector({ root: RICH });
+
+      const showingRaw = countRenderWork(() => showTab('Raw JSON'));
+      const copying = await countRenderWorkAsync(() => act(async () => { fireEvent.click(copyButton()); }));
+
+      expect({ showingRaw, copying }).toEqual({
+        showingRaw: { markdown: 0, prettified: 0, highlighted: 1 },
+        copying: { markdown: 0, prettified: 1, highlighted: 0 },
+      });
+      expect(copied).toEqual([pretty(RICH.raw_record!)]);
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('parses no comment again when the pane renders again', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} }, configurable: true });
+    try {
+      renderInspector({ root: RICH });
+      showTab(/Comments/);
+
+      // The Copy click renders the pane again to say "Copied".
+      const copying = await countRenderWorkAsync(() => act(async () => { fireEvent.click(copyButton()); }));
+
+      expect(copyButton().getAttribute('aria-label')).toBe('Copied evidence details');
+      expect(copying).toEqual({ markdown: 0, prettified: 0, highlighted: 0 });
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
   });
 });
 

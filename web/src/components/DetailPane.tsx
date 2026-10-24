@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { memo, useState, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   Box,
   Alert,
@@ -29,7 +29,7 @@ import {
   IconArrowLeft,
   IconExternalLink,
 } from '@tabler/icons-react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import type {
   AnnotationProvenance,
   Comment,
@@ -94,6 +94,80 @@ function isAIComment(comment: Comment): boolean {
   return comment.category === 'agent' || comment.comment.startsWith(AI_COMMENT_PREFIX);
 }
 
+// The Markdown element map of each comment author. It is built once: a map
+// created per render gives React new element types every time, so it would
+// rebuild each comment's DOM instead of keeping it.
+function markdownComponents(color: string, borderColor: string): Components {
+  return {
+    p: ({ children }) => <Text size="sm" mb="xs" style={{ marginTop: 0 }}>{children}</Text>,
+    h1: ({ children }) => <Text size="lg" fw={700} mb="xs" mt="md">{children}</Text>,
+    h2: ({ children }) => <Text size="md" fw={600} mb="xs" mt="md">{children}</Text>,
+    h3: ({ children }) => <Text size="sm" fw={600} mb="xs" mt="md">{children}</Text>,
+    ul: ({ children }) => <Box component="ul" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
+    ol: ({ children }) => <Box component="ol" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
+    li: ({ children }) => <Text component="li" size="sm" mb={2}>{children}</Text>,
+    code: ({ children }) => (
+      <Box
+        component="code"
+        p="2px 4px"
+        style={{
+          background: 'var(--mantine-color-dark-5)',
+          borderRadius: 'var(--mantine-radius-xs)',
+          fontSize: 12,
+          fontFamily: 'monospace',
+        }}
+      >
+        {children}
+      </Box>
+    ),
+    pre: ({ children }) => (
+      <Box
+        component="pre"
+        p="xs"
+        mb="xs"
+        style={{
+          background: 'var(--mantine-color-dark-5)',
+          borderRadius: 'var(--mantine-radius-xs)',
+          overflow: 'auto',
+          fontSize: 11,
+          fontFamily: 'monospace',
+        }}
+      >
+        {children}
+      </Box>
+    ),
+    blockquote: ({ children }) => (
+      <Box
+        pl="sm"
+        ml="sm"
+        style={{
+          borderLeft: `3px solid ${borderColor}`,
+          fontStyle: 'italic',
+        }}
+      >
+        {children}
+      </Box>
+    ),
+    a: ({ children, href }) => (
+      <Text
+        component="a"
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        c={color}
+        style={{ textDecoration: 'underline' }}
+      >
+        {children}
+      </Text>
+    ),
+    strong: ({ children }) => <Text component="strong" fw={600}>{children}</Text>,
+    em: ({ children }) => <Text component="em" fs="italic">{children}</Text>,
+  };
+}
+
+const AI_COMMENT_MARKDOWN = markdownComponents('forensicBlue', 'var(--mantine-color-forensicBlue-6)');
+const ANALYST_COMMENT_MARKDOWN = markdownComponents('forensicGreen', 'var(--mantine-color-forensicGreen-6)');
+
 function getCommentPresentation(comment: Comment) {
   const isAI = isAIComment(comment);
   return {
@@ -107,9 +181,75 @@ function getCommentPresentation(comment: Comment) {
     background: isAI
       ? 'color-mix(in srgb, var(--mantine-color-forensicBlue-9) 30%, var(--mantine-color-dark-6))'
       : 'color-mix(in srgb, var(--mantine-color-forensicGreen-9) 28%, var(--mantine-color-dark-6))',
+    markdown: isAI ? AI_COMMENT_MARKDOWN : ANALYST_COMMENT_MARKDOWN,
     text: getCommentDisplayText(comment),
   };
 }
+
+interface CommentCardProps {
+  comment: Comment;
+  currentEventId: string;
+  onSelectRelatedEvent: DetailPaneProps['onSelectRelatedEvent'];
+}
+
+// Memoized: the pane renders again for a Copy click or a save, and parsing
+// every comment's Markdown again is the Comments tab's main cost.
+const CommentCard = memo(function CommentCard({
+  comment,
+  currentEventId,
+  onSelectRelatedEvent,
+}: CommentCardProps) {
+  const presentation = getCommentPresentation(comment);
+  return (
+    <Box
+      p="sm"
+      style={{
+        background: presentation.background,
+        borderRadius: 'var(--mantine-radius-sm)',
+        borderLeft: `3px solid ${presentation.borderColor}`,
+        boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.03)',
+      }}
+    >
+      <Group justify="space-between" mb="xs" align="center">
+        <Group gap="xs">
+          <Badge
+            size="sm"
+            variant="light"
+            color={presentation.color}
+            leftSection={presentation.icon}
+            styles={{ section: { display: 'flex', alignItems: 'center' } }}
+          >
+            {presentation.label}
+          </Badge>
+          <Text size="xs" c="dimmed" ff="monospace">
+            #{comment.id}
+          </Text>
+        </Group>
+        <Text size="xs" c="dimmed">
+          {formatUtcDateTime(comment.created_at)}
+        </Text>
+      </Group>
+      <Box
+        style={{
+          fontSize: 13,
+          lineHeight: 1.6,
+          color: 'var(--mantine-color-gray-0)',
+        }}
+      >
+        <ReactMarkdown components={presentation.markdown}>
+          {presentation.text}
+        </ReactMarkdown>
+      </Box>
+      {presentation.isAI ? (
+        <EvidenceDisclosure
+          provenance={comment.provenance}
+          currentEventId={currentEventId}
+          onSelectEvent={(relatedEvent) => onSelectRelatedEvent(relatedEvent)}
+        />
+      ) : null}
+    </Box>
+  );
+});
 
 function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenance) {
   if (!provenance) {
@@ -280,12 +420,157 @@ function getDetailContent(event: EventDetail, tab: string): string {
   }
 }
 
+// Whether getDetailContent(event, tab) has anything to copy, without building
+// the text: a raw record can be megabytes, so the text is built on a Copy click.
+function hasDetailContent(event: EventDetail, tab: string): boolean {
+  switch (tab) {
+    case 'overview':
+      return true;
+    case 'subject':
+      return Boolean(event.raw_object?.trim());
+    case 'raw':
+      return Boolean(event.raw_record?.trim());
+    case 'reasons':
+      return Boolean(event.raw_reasons?.trim());
+    case 'refs':
+      return Boolean(event.raw_references?.trim());
+    case 'assessments':
+      return Boolean(event.ai_assessments?.length);
+    case 'comments':
+      return Boolean(event.comments?.length);
+    default:
+      return false;
+  }
+}
+
 interface AnnotationDraft {
   tag: string;
   comment: string;
 }
 
 const EMPTY_DRAFT: AnnotationDraft = { tag: '', comment: '' };
+
+// Unsent text belongs to the event it was typed for: a referenced event
+// shows its own draft, and Back restores this one. The drafts live outside
+// React state so that a keystroke re-renders only its field, not the pane
+// with every tab; the pane reads a draft when it is saved.
+interface AnnotationDrafts {
+  get: (eventId: string, field: keyof AnnotationDraft) => string;
+  update: (eventId: string, field: keyof AnnotationDraft, update: (draft: string) => string) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createAnnotationDrafts(): AnnotationDrafts {
+  // Only events with unsent text keep an entry.
+  const drafts = new Map<string, AnnotationDraft>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (eventId, field) => drafts.get(eventId)?.[field] ?? '',
+    update: (eventId, field, update) => {
+      if (!eventId) return;
+      const previous = drafts.get(eventId) ?? EMPTY_DRAFT;
+      const next = { ...previous, [field]: update(previous[field]) };
+      if (next[field] === previous[field]) return;
+      if (next.tag || next.comment) drafts.set(eventId, next);
+      else drafts.delete(eventId);
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+function useAnnotationDraft(drafts: AnnotationDrafts, eventId: string, field: keyof AnnotationDraft) {
+  return useSyncExternalStore(drafts.subscribe, () => drafts.get(eventId, field));
+}
+
+interface TagComposerProps {
+  drafts: AnnotationDrafts;
+  eventId: string;
+  inputRef: React.RefObject<HTMLInputElement>;
+  error: string | null;
+  onClearError: () => void;
+  onAdd: () => void;
+}
+
+function TagComposer({ drafts, eventId, inputRef, error, onClearError, onAdd }: TagComposerProps) {
+  const tag = useAnnotationDraft(drafts, eventId, 'tag');
+  return (
+    <TextInput
+      ref={inputRef}
+      placeholder="Add tag..."
+      size="xs"
+      value={tag}
+      onChange={(e) => {
+        const { value } = e.target;
+        drafts.update(eventId, 'tag', () => value);
+        if (error) onClearError();
+      }}
+      onKeyDown={(e) => e.key === 'Enter' && onAdd()}
+      error={Boolean(error)}
+      style={{ flex: 1 }}
+    />
+  );
+}
+
+interface CommentComposerProps {
+  drafts: AnnotationDrafts;
+  eventId: string;
+  error: string | null;
+  saving: boolean;
+  onClearError: () => void;
+  onAdd: () => void;
+}
+
+function CommentComposer({ drafts, eventId, error, saving, onClearError, onAdd }: CommentComposerProps) {
+  const comment = useAnnotationDraft(drafts, eventId, 'comment');
+  return (
+    <Box
+      p="sm"
+      style={{
+        borderTop: '1px solid var(--mantine-color-dark-5)',
+        background: 'var(--mantine-color-dark-7)',
+      }}
+    >
+      <Stack gap="xs">
+        <Textarea
+          placeholder="Add a comment (markdown supported)..."
+          size="xs"
+          value={comment}
+          onChange={(e) => {
+            const { value } = e.target;
+            drafts.update(eventId, 'comment', () => value);
+            if (error) onClearError();
+          }}
+          error={Boolean(error)}
+          minRows={2}
+          maxRows={6}
+          autosize
+          style={{ flex: 1 }}
+        />
+        {error && (
+          <Text size="xs" c="red" role="alert">{error}</Text>
+        )}
+        <Group justify="flex-end">
+          <Button
+            size="xs"
+            variant="filled"
+            color="forensicBlue"
+            onClick={onAdd}
+            disabled={!comment.trim()}
+            loading={saving}
+          >
+            Add Comment
+          </Button>
+        </Group>
+      </Stack>
+    </Box>
+  );
+}
 
 // Annotation writes can be rejected (a tag over 64 bytes, a comment over 10,000,
 // a case that changed in another tab). Report why and tell the caller, so a
@@ -326,9 +611,7 @@ export function DetailPane({
   onOpenContextMenu,
 }: DetailPaneProps) {
   const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
-  // Unsent text belongs to the event it was typed for: a referenced event
-  // shows its own draft, and Back restores this one.
-  const [draftsByEvent, setDraftsByEvent] = useState<Record<string, AnnotationDraft>>({});
+  const [drafts] = useState(createAnnotationDrafts);
   const [tagError, setTagError] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [savingTag, setSavingTag] = useState(false);
@@ -337,7 +620,6 @@ export function DetailPane({
   const copyStatusTimerRef = useRef<number | null>(null);
   const eventKey = event?.event_id || '';
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
-  const { tag: newTag, comment: newComment } = draftsByEvent[eventKey] ?? EMPTY_DRAFT;
   const referencesAvailable = hasReferences(event?.raw_references);
   const assessments = event?.ai_assessments || [];
   const assessmentsAvailable = assessments.length > 0;
@@ -356,23 +638,6 @@ export function DetailPane({
       ]);
     });
   }, [eventKey]);
-
-  // Only events with unsent text keep an entry.
-  const updateDraft = useCallback((
-    eventId: string,
-    field: keyof AnnotationDraft,
-    update: (draft: string) => string,
-  ) => {
-    if (!eventId) return;
-    setDraftsByEvent((current) => {
-      const previous = current[eventId] ?? EMPTY_DRAFT;
-      const next = { ...previous, [field]: update(previous[field]) };
-      const drafts = { ...current };
-      if (next.tag || next.comment) drafts[eventId] = next;
-      else delete drafts[eventId];
-      return drafts;
-    });
-  }, []);
 
   useEffect(() => {
     if (!onBack) return;
@@ -439,22 +704,22 @@ export function DetailPane({
   // event it was saved for.
   const handleAddTag = async () => {
     const eventId = eventKey;
-    const tag = newTag.trim();
+    const tag = drafts.get(eventId, 'tag').trim();
     if (!tag || savingTag) return;
     setSavingTag(true);
     if (await saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')) {
-      updateDraft(eventId, 'tag', (draft) => (draft.trim() === tag ? '' : draft));
+      drafts.update(eventId, 'tag', (draft) => (draft.trim() === tag ? '' : draft));
     }
     setSavingTag(false);
   };
 
   const handleAddComment = async () => {
     const eventId = eventKey;
-    const comment = newComment.trim();
+    const comment = drafts.get(eventId, 'comment').trim();
     if (!comment || savingComment) return;
     setSavingComment(true);
     if (await saveAnnotation(() => onAddComment(comment), setCommentError, 'Comment could not be saved')) {
-      updateDraft(eventId, 'comment', (draft) => (draft.trim() === comment ? '' : draft));
+      drafts.update(eventId, 'comment', (draft) => (draft.trim() === comment ? '' : draft));
     }
     setSavingComment(false);
   };
@@ -477,8 +742,8 @@ export function DetailPane({
     : undefined;
   // An empty tab (no comments, a legacy record without raw JSON) would overwrite the clipboard
   // with nothing, so its button is disabled instead.
-  const copyText = getDetailContent(event, visibleActiveTab || 'overview');
-  const canCopy = copyText.trim() !== '';
+  const copyTab = visibleActiveTab || 'overview';
+  const canCopy = hasDetailContent(event, copyTab);
 
   return (
     <Box
@@ -631,10 +896,13 @@ export function DetailPane({
         </Button>
       </Group>
 
-      {/* Tabs */}
+      {/* Tabs: only the shown one is built. Typed drafts and the tab choice live
+          in the pane, so they survive a tab switch; open sections and resolved
+          references inside a tab do not. */}
       <Tabs
         value={visibleActiveTab}
         onChange={handleActiveTabChange}
+        keepMounted={false}
         variant="default"
         styles={{
           root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 },
@@ -711,7 +979,7 @@ export function DetailPane({
                 color={copyStatus === 'copied' ? 'forensicGreen' : copyStatus === 'failed' ? 'red' : 'gray'}
                 size="sm"
                 disabled={!canCopy}
-                onClick={() => void handleCopyDetails(copyText)}
+                onClick={() => void handleCopyDetails(getDetailContent(event, copyTab))}
                 aria-label={copyStatus === 'copied' ? 'Copied evidence details' : 'Copy evidence details'}
               >
                 {copyStatus === 'copied' ? <IconCheck size={14} /> : <IconCopy size={14} />}
@@ -790,125 +1058,14 @@ export function DetailPane({
               ) : null}
               {event.comments && event.comments.length > 0 ? (
                 <Stack gap="md">
-                  {event.comments.map((comment) => {
-                    const presentation = getCommentPresentation(comment);
-                    return (
-                      <Box
-                        key={comment.id}
-                        p="sm"
-                        style={{
-                          background: presentation.background,
-                          borderRadius: 'var(--mantine-radius-sm)',
-                          borderLeft: `3px solid ${presentation.borderColor}`,
-                          boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.03)',
-                        }}
-                      >
-                        <Group justify="space-between" mb="xs" align="center">
-                          <Group gap="xs">
-                            <Badge
-                              size="sm"
-                              variant="light"
-                              color={presentation.color}
-                              leftSection={presentation.icon}
-                              styles={{ section: { display: 'flex', alignItems: 'center' } }}
-                            >
-                              {presentation.label}
-                            </Badge>
-                            <Text size="xs" c="dimmed" ff="monospace">
-                              #{comment.id}
-                            </Text>
-                          </Group>
-                          <Text size="xs" c="dimmed">
-                            {formatUtcDateTime(comment.created_at)}
-                          </Text>
-                        </Group>
-                        <Box
-                          style={{
-                            fontSize: 13,
-                            lineHeight: 1.6,
-                            color: 'var(--mantine-color-gray-0)',
-                          }}
-                        >
-                          <ReactMarkdown
-                            components={{
-                              p: ({ children }) => <Text size="sm" mb="xs" style={{ marginTop: 0 }}>{children}</Text>,
-                              h1: ({ children }) => <Text size="lg" fw={700} mb="xs" mt="md">{children}</Text>,
-                              h2: ({ children }) => <Text size="md" fw={600} mb="xs" mt="md">{children}</Text>,
-                              h3: ({ children }) => <Text size="sm" fw={600} mb="xs" mt="md">{children}</Text>,
-                              ul: ({ children }) => <Box component="ul" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
-                              ol: ({ children }) => <Box component="ol" style={{ marginLeft: 16, marginTop: 4, marginBottom: 8 }}>{children}</Box>,
-                              li: ({ children }) => <Text component="li" size="sm" mb={2}>{children}</Text>,
-                              code: ({ children }) => (
-                                <Box
-                                  component="code"
-                                  p="2px 4px"
-                                  style={{
-                                    background: 'var(--mantine-color-dark-5)',
-                                    borderRadius: 'var(--mantine-radius-xs)',
-                                    fontSize: 12,
-                                    fontFamily: 'monospace',
-                                  }}
-                                >
-                                  {children}
-                                </Box>
-                              ),
-                              pre: ({ children }) => (
-                                <Box
-                                  component="pre"
-                                  p="xs"
-                                  mb="xs"
-                                  style={{
-                                    background: 'var(--mantine-color-dark-5)',
-                                    borderRadius: 'var(--mantine-radius-xs)',
-                                    overflow: 'auto',
-                                    fontSize: 11,
-                                    fontFamily: 'monospace',
-                                  }}
-                                >
-                                  {children}
-                                </Box>
-                              ),
-                              blockquote: ({ children }) => (
-                                <Box
-                                  pl="sm"
-                                  ml="sm"
-                                  style={{
-                                    borderLeft: `3px solid ${presentation.borderColor}`,
-                                    fontStyle: 'italic',
-                                  }}
-                                >
-                                  {children}
-                                </Box>
-                              ),
-                              a: ({ children, href }) => (
-                                <Text
-                                  component="a"
-                                  href={href}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  c={presentation.color}
-                                  style={{ textDecoration: 'underline' }}
-                                >
-                                  {children}
-                                </Text>
-                              ),
-                              strong: ({ children }) => <Text component="strong" fw={600}>{children}</Text>,
-                              em: ({ children }) => <Text component="em" fs="italic">{children}</Text>,
-                            }}
-                          >
-                            {presentation.text}
-                          </ReactMarkdown>
-                        </Box>
-                        {presentation.isAI ? (
-                          <EvidenceDisclosure
-                            provenance={comment.provenance}
-                            currentEventId={event.event_id}
-                            onSelectEvent={(relatedEvent) => onSelectRelatedEvent(relatedEvent)}
-                          />
-                        ) : null}
-                      </Box>
-                    );
-                  })}
+                  {event.comments.map((comment) => (
+                    <CommentCard
+                      key={comment.id}
+                      comment={comment}
+                      currentEventId={event.event_id}
+                      onSelectRelatedEvent={onSelectRelatedEvent}
+                    />
+                  ))}
                 </Stack>
               ) : (
                 <Box
@@ -929,48 +1086,16 @@ export function DetailPane({
                 </Box>
               )}
             </ScrollArea>
-            
+
             {/* Comment input */}
-            <Box
-              p="sm"
-              style={{
-                borderTop: '1px solid var(--mantine-color-dark-5)',
-                background: 'var(--mantine-color-dark-7)',
-              }}
-            >
-              <Stack gap="xs">
-                <Textarea
-                  placeholder="Add a comment (markdown supported)..."
-                  size="xs"
-                  value={newComment}
-                  onChange={(e) => {
-                    const { value } = e.target;
-                    updateDraft(eventKey, 'comment', () => value);
-                    setCommentError(null);
-                  }}
-                  error={Boolean(commentError)}
-                  minRows={2}
-                  maxRows={6}
-                  autosize
-                  style={{ flex: 1 }}
-                />
-                {commentError && (
-                  <Text size="xs" c="red" role="alert">{commentError}</Text>
-                )}
-                <Group justify="flex-end">
-                  <Button
-                    size="xs"
-                    variant="filled"
-                    color="forensicBlue"
-                    onClick={handleAddComment}
-                    disabled={!newComment.trim()}
-                    loading={savingComment}
-                  >
-                    Add Comment
-                  </Button>
-                </Group>
-              </Stack>
-            </Box>
+            <CommentComposer
+              drafts={drafts}
+              eventId={eventKey}
+              error={commentError}
+              saving={savingComment}
+              onClearError={() => setCommentError(null)}
+              onAdd={handleAddComment}
+            />
           </Box>
         </GuardedTabPanel>
 
@@ -1000,8 +1125,7 @@ export function DetailPane({
         <GuardedTabPanel value="raw" resetKey={eventKey} plainText={() => getDetailContent(event, 'raw')}>
           <ScrollArea h="100%" p="sm" scrollbarSize={6}>
             {event.raw_record ? (
-              // Inactive panels stay mounted, so only build the highlighted record while shown.
-              visibleActiveTab === 'raw' && <RawRecordView raw={event.raw_record} />
+              <RawRecordView raw={event.raw_record} />
             ) : (
               <Alert color="gray" variant="light">
                 Raw JSON is not available for this legacy case. Re-import the original log to preserve complete records.
@@ -1014,19 +1138,13 @@ export function DetailPane({
       {/* Annotation controls */}
       <Box px="sm" py="xs" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
         <Group gap="xs" mb="xs">
-          <TextInput
-            ref={tagInputRef}
-            placeholder="Add tag..."
-            size="xs"
-            value={newTag}
-            onChange={(e) => {
-              const { value } = e.target;
-              updateDraft(eventKey, 'tag', () => value);
-              setTagError(null);
-            }}
-            onKeyDown={(e) => e.key === 'Enter' && handleAddTag()}
-            error={Boolean(tagError)}
-            style={{ flex: 1 }}
+          <TagComposer
+            drafts={drafts}
+            eventId={eventKey}
+            inputRef={tagInputRef}
+            error={tagError}
+            onClearError={() => setTagError(null)}
+            onAdd={handleAddTag}
           />
           <Button size="xs" variant="filled" color="forensicBlue" onClick={handleAddTag} loading={savingTag}>
             Add
