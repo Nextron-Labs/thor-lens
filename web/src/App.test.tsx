@@ -1086,7 +1086,9 @@ describe('App keyboard shortcuts', () => {
   });
 });
 
-describe('App view switches', () => {
+// These tests mount every view and walk between them; on a CI runner one took
+// 5.3 s, past Vitest's 5 s default.
+describe('App view switches', { timeout: 15_000 }, () => {
   // The Timeline's full-table queries: the event list, the facet counts and
   // the histogram.
   const TIMELINE_QUERIES = ['/api/events', '/api/filtered-counts', '/api/buckets-by-type'];
