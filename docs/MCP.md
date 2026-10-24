@@ -102,6 +102,11 @@ the shared listener; `--mcp-port 0` disables MCP while leaving the web
 application running. Built-in agent runs work through MCP, so that server
 refuses to start them (HTTP 503).
 
+The endpoint is stateless: every `POST /mcp` carries its own request and gets
+its answer. `GET /mcp` opens an event stream on which THOR Lens sends nothing,
+and `DELETE /mcp` answers 200 without ending anything, because there is no
+session.
+
 ### Remote access through SSH
 
 The HTTP and MCP listeners are loopback-only by default. This prevents another
@@ -198,7 +203,10 @@ tools can read case evidence and create or modify analyst annotations.
 The MCP initialize response includes short analyst-workflow instructions. It
 directs clients to begin with `get_case_info`, preserve partial-scan semantics,
 keep population commonness distinct from forensic relationships, and retain
-annotation attribution and provenance.
+annotation attribution and provenance. It advertises the `tools` and
+`resources` capabilities without `listChanged` or `subscribe`: the catalogue
+does not change while a case is active, THOR Lens sends no notifications, and
+it does not implement `resources/subscribe`.
 
 ### SSE compatibility
 

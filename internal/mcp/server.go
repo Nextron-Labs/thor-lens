@@ -94,8 +94,11 @@ func NewHandlerWithCaseActivationID(
 	h.server = server.NewMCPServer(
 		ServerName,
 		version.Version,
-		server.WithToolCapabilities(true),
-		server.WithResourceCapabilities(true, false),
+		// Advertise no list_changed notifications and no resources/subscribe:
+		// the catalogue is fixed while a case is active, the server sends no
+		// notifications, and mcp-go does not implement resources/subscribe.
+		server.WithToolCapabilities(false),
+		server.WithResourceCapabilities(false, false),
 		server.WithInstructions(serverInstructions),
 		// The first registered middleware is the outermost one. Recovery goes
 		// first so a panic anywhere below it, including the lifecycle wrapper
