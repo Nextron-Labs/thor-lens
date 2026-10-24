@@ -1,9 +1,21 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+
+// The version the UI shows. `make build-release` sets THORLENS_VERSION to the
+// version it builds into the binary. Other builds show the release line from
+// internal/version/VERSION, which the binary embeds too, so that rebuilding
+// the committed bundle does not change it.
+const appVersion =
+  process.env.THORLENS_VERSION?.trim() ||
+  readFileSync(new URL('../internal/version/VERSION', import.meta.url), 'utf8').trim()
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __THORLENS_VERSION__: JSON.stringify(appVersion),
+  },
   server: {
     port: 5173,
     proxy: {

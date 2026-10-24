@@ -40,15 +40,20 @@ func TestRunRejectsInvalidWorkerCount(t *testing.T) {
 		t.Fatalf("write fixture: %v", err)
 	}
 
-	_, err := Run(Config{
-		LogPaths:  []string{logPath},
-		CaseName:  "invalid-workers",
-		CaseDir:   filepath.Join(dir, "case"),
-		EventsDir: filepath.Join(dir, "case", "events"),
-		Workers:   0,
-	})
-	if err == nil || !strings.Contains(err.Error(), "workers must be at least 1") {
-		t.Fatalf("Run() error = %v, want worker validation error", err)
+	for _, workers := range []int{0, 65} {
+		_, err := Run(Config{
+			LogPaths:  []string{logPath},
+			CaseName:  "invalid-workers",
+			CaseDir:   filepath.Join(dir, "case"),
+			EventsDir: filepath.Join(dir, "case", "events"),
+			Workers:   workers,
+		})
+		if err == nil || !strings.Contains(err.Error(), "workers must be between 1 and 64") {
+			t.Errorf("Run() with %d workers: error = %v, want worker validation error", workers, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "case")); !os.IsNotExist(err) {
+		t.Errorf("a rejected import created the case: %v", err)
 	}
 }
 

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/importer"
 )
 
 const replaceTestAuditLine = `{"id":"file:C:\\Temp\\evil.exe","object":{"type":"file","path":"C:\\Temp\\evil.exe"},"timestamps":{"MODIFIED":"2026-01-08T14:05:07.123456789Z"},"reasons":[{"signature":{"score":80}}],"references":null}`
@@ -188,5 +191,46 @@ func TestRunImportRejectsDiscardPreviousWithoutReplace(t *testing.T) {
 	}
 	if _, statErr := os.Stat(casesDir); !os.IsNotExist(statErr) {
 		t.Errorf("a rejected command still created %s: %v", casesDir, statErr)
+	}
+}
+
+// A case that an older version created under a name that Windows refuses can
+// still be replaced: the Windows rules apply only to a case that the import
+// creates.
+func TestRunImportReplacesCaseWhoseNameWindowsRefuses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot create the case directory")
+	}
+	resetImportFlags := captureImportFlags()
+	defer resetImportFlags()
+
+	dir := t.TempDir()
+	casesDir := filepath.Join(dir, "cases")
+	logPath := filepath.Join(dir, "audit.jsonl")
+	if err := os.WriteFile(logPath, []byte(replaceTestAuditLine+"\n"), 0o644); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	if _, err := importer.Run(importer.Config{
+		LogPaths: []string{logPath}, CaseName: "a:b", CaseDir: filepath.Join(casesDir, "a:b"),
+		Workers: 1, LogTimezone: "UTC",
+	}); err != nil {
+		t.Fatalf("create the existing case: %v", err)
+	}
+	importLogPaths = []string{logPath}
+	importLogDir = ""
+	importCase = "a:b"
+	importCasesDir = casesDir
+	importWorkers = 1
+	importLogTimezone = "UTC"
+	importReplace = false
+	importDiscardPrevious = false
+
+	if _, _, err := runImportCommand(t); err == nil || !strings.Contains(err.Error(), "use --replace") {
+		t.Fatalf("import over the existing case: error = %v, want the --replace hint", err)
+	}
+	importReplace = true
+	importDiscardPrevious = true
+	if _, _, err := runImportCommand(t); err != nil {
+		t.Fatalf("import --replace of the existing case: %v", err)
 	}
 }

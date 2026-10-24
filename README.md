@@ -107,6 +107,14 @@ The command-line import workflow remains available for scripts and batch work:
 ./thorlens serve --case ./cases/investigation1
 ```
 
+`thorlens` prints an error as one `Error: ...` line on stderr and exits with `1`
+when a command fails, for example on a missing log file, an existing case, or an
+interrupted import. A mistake in the command line exits with `2`: an unknown
+command or flag, a missing or invalid flag value, an invalid combination of
+flags, or an argument that is not a flag. The command's usage follows the error
+for an unknown command or flag, a flag value of the wrong type, a missing
+required flag, and an unexpected argument.
+
 `make build` builds the web UI and the main `thorlens` binary. Build the standalone agent CLI separately with:
 
 ```bash
@@ -213,9 +221,9 @@ Import options:
 |--------|-------------|
 | `--log, -l` | Path to a THOR log file. Can be specified more than once. |
 | `--log-dir` | Import all supported log files from a directory. |
-| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. |
+| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
-| `--workers, -w` | Number of parallel workers. Default: `4`. |
+| `--workers, -w` | Number of parallel workers, from `1` to `64`. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. The previous case directory, with its tags and comments, is kept; see [Replacing a case](#replacing-a-case). |
 | `--discard-previous` | With `--replace`, delete the previous case after the new one is published instead of keeping it. Requires `--replace`. |
 | `--log-timezone` | Timezone for extracted log-line timestamps without an offset. Accepts an IANA name such as `Europe/Berlin` or `Local`. Default: `Local`. |
@@ -600,7 +608,7 @@ instructions for an AI client running on another system.
 | `make build-frontend` | Install frontend dependencies and build the React UI into the Go binary's embedded assets. |
 | `make build-backend` | Build `./thorlens`. |
 | `make build-agents` | Build `./thorlens-agents`. |
-| `make build-release` | Build `./thorlens` with version info from Git. |
+| `make build-release` | Build the web UI and `./thorlens` with one version: the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |

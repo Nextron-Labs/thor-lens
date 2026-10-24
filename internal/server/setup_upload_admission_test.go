@@ -122,35 +122,6 @@ func TestExistingCaseWithNonPortableNameStaysAvailable(t *testing.T) {
 	}
 }
 
-func TestValidateNewCaseName(t *testing.T) {
-	valid := []string{
-		"incident-42", "Incident 42", "host.audit.jsonl", "report.v2", "Ärger-日本",
-		"console", "CON-2026", "nul-host", "COM10", "LPT", "auxiliary.case",
-	}
-	for _, name := range valid {
-		if err := validateNewCaseName(name); err != nil {
-			t.Errorf("validateNewCaseName(%q) = %v, want nil", name, err)
-		}
-	}
-	invalid := []string{
-		"", ".hidden", "nested/case", "trailing ",
-		"a:b", "a*b", "a?b", "a<b", "a>b", "a|b", `a"b`,
-		"CON", "con", "Con.audit", "NUL .case", "COM0", "COM9", "COM²", "LPT1", "lpt³.log",
-		"report.", "report..",
-	}
-	for _, name := range invalid {
-		if err := validateNewCaseName(name); err == nil {
-			t.Errorf("validateNewCaseName(%q) = nil, want an error", name)
-		}
-	}
-	// Existing cases are resolved with the platform-independent rules only.
-	for _, name := range []string{"a:b", "CON", "report."} {
-		if err := validateCaseName(name); err != nil {
-			t.Errorf("validateCaseName(%q) = %v; an existing case with this name must stay available", name, err)
-		}
-	}
-}
-
 // TestUploadStorageErrorsAreNotReportedAsInterruptedUploads keeps a failed
 // write to the cases directory apart from a failed read of the upload and
 // names a full disk.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
@@ -59,6 +60,7 @@ the new one is published instead.`,
   thorlens import --log ./audit.jsonl.zst --case demo
   thorlens import --log ./audit.jsonl --case demo --replace
   thorlens import --log ./audit.jsonl --case demo --replace --discard-previous`,
+	Args: noArguments("pass each log file with its own --log, or use --log-dir"),
 	RunE: runImport,
 }
 
@@ -67,10 +69,10 @@ func init() {
 	importCmd.Flags().StringVar(&importLogDir, "log-dir", "", "Import all log files from a directory")
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
 	importCmd.Flags().StringVar(&importCasesDir, "cases-dir", defaultCasesDir, "Directory in which to create the case")
-	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, "Number of parallel workers")
+	importCmd.Flags().IntVarP(&importWorkers, "workers", "w", 4, fmt.Sprintf("Number of parallel workers (1-%d)", importer.MaxWorkers))
 	importCmd.Flags().BoolVar(&importReplace, "replace", false, "Replace an existing case after a successful staged import; the previous case is kept in a hidden sibling directory")
 	importCmd.Flags().BoolVar(&importDiscardPrevious, "discard-previous", false, "With --replace, delete the previous case, including its tags and comments, after the new case is published")
-	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for log timestamps without an offset (IANA name or Local)")
+	importCmd.Flags().StringVar(&importLogTimezone, "log-timezone", importer.DefaultLogTimezone, "Timezone for zone-less timestamps extracted from log lines (IANA name or Local)")
 
 	importCmd.MarkFlagRequired("case")
 }
@@ -138,16 +140,28 @@ func runImport(cmd *cobra.Command, args []string) error {
 	}
 
 	if len(paths) == 0 {
-		return fmt.Errorf("no log files specified; use --log or --log-dir")
+		return usageErrorf("no log files specified; use --log or --log-dir")
 	}
-	if importWorkers < 1 {
-		return fmt.Errorf("workers must be at least 1")
+	if importWorkers < 1 || importWorkers > importer.MaxWorkers {
+		return usageErrorf("--workers must be between 1 and %d", importer.MaxWorkers)
 	}
-	if err := validateCaseName(importCase); err != nil {
-		return err
+	if err := timeline.ValidateCaseName(importCase); err != nil {
+		return usageErrorf("invalid --case: %w", err)
+	}
+	caseDir := filepath.Join(importCasesDir, importCase)
+	if _, err := os.Lstat(caseDir); os.IsNotExist(err) {
+		// A new case must also be a valid Windows folder name, as for a
+		// browser import. An existing case keeps its name, so --replace still
+		// works for one that an older version created.
+		if err := timeline.ValidateNewCaseName(importCase); err != nil {
+			return usageErrorf("invalid --case: %w", err)
+		}
 	}
 	if importDiscardPrevious && !importReplace {
-		return fmt.Errorf("--discard-previous requires --replace")
+		return usageErrorf("--discard-previous requires --replace")
+	}
+	if err := importer.ValidateLogTimezone(importLogTimezone); err != nil {
+		return usageErrorf("invalid --log-timezone: %w", err)
 	}
 
 	// Validate all files exist
@@ -157,7 +171,6 @@ func runImport(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	caseDir := filepath.Join(importCasesDir, importCase)
 	eventsDir := filepath.Join(caseDir, "events")
 
 	log.Info().
@@ -211,7 +224,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 		Int64("detection_bearing_source_records", result.DetectionBearingSourceRecords).
 		Int64("untimed_rows", result.UntimedRows).
 		Int64("parse_errors", result.ParseErrors).
-		Dur("duration", duration).
+		Str("duration", duration.Round(time.Millisecond).String()).
 		Msg("Import complete")
 
 	// Keep warning-bearing summaries on stderr with the import log so stream
@@ -376,29 +389,4 @@ func printPreviousCaseKept(w io.Writer, previousCaseDir string) {
 	}
 	fmt.Fprintf(w, "\n  Previous case kept:             %s\n", previousCaseDir)
 	fmt.Fprintln(w, "    It holds the old tags, comments, and event files; delete it when you no longer need them.")
-}
-
-func validateCaseName(name string) error {
-	if name != strings.TrimSpace(name) {
-		return fmt.Errorf("case name must not start or end with whitespace")
-	}
-	if len(name) > 128 {
-		return fmt.Errorf("case name must be 128 characters or fewer")
-	}
-	clean := filepath.Clean(name)
-	if strings.TrimSpace(name) == "" || clean == "." {
-		return fmt.Errorf("case name is required")
-	}
-	if clean == ".." || strings.HasPrefix(name, ".") {
-		return fmt.Errorf("case name must not be a relative or hidden path")
-	}
-	if filepath.IsAbs(name) || clean != filepath.Base(clean) || strings.ContainsAny(name, `/\\`) {
-		return fmt.Errorf("case name must not contain path separators")
-	}
-	for _, character := range name {
-		if character < 0x20 || character == 0x7f {
-			return fmt.Errorf("case name must not contain control characters")
-		}
-	}
-	return nil
 }
