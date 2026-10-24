@@ -32,12 +32,20 @@ const (
 	// each field to 32 KiB by default, and a cut field is no longer the JSON
 	// the engine decodes.
 	completeRawFields = 0
+	// defaultMaxResponseBytes bounds the response body read into memory.
+	// The largest legitimate response is get_event with complete raw fields:
+	// the import loads records of up to 64 MiB, and raw_record (the record)
+	// plus raw_object, raw_reasons and raw_references (parts of it), escaped
+	// twice (the tool's JSON text inside the JSON-RPC body), come to at most
+	// about three times the record, so about 192 MiB.
+	defaultMaxResponseBytes = 256 << 20
 )
 
 // Client is an MCP client that communicates with THOR Lens MCP server
 type Client struct {
 	baseURL          string
 	httpClient       *http.Client
+	maxResponseBytes int
 	requestCounter   atomic.Uint64
 	annotationMu     sync.RWMutex
 	annotation       AnnotationProvenance
@@ -62,6 +70,7 @@ func NewClient(serverURL string) *Client {
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
+		maxResponseBytes: defaultMaxResponseBytes,
 	}
 }
 
@@ -211,9 +220,13 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, int64(c.maxResponseBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(respBody) > c.maxResponseBytes {
+		return nil, fmt.Errorf("MCP response body (status %d) is larger than %d MiB: %s…",
+			resp.StatusCode, c.maxResponseBytes>>20, prefix(respBody, maxErrorBodyBytes))
 	}
 
 	log.Trace().
@@ -290,11 +303,20 @@ func snippet(body []byte, limit int) string {
 	if len(body) <= limit {
 		return string(body)
 	}
+	return fmt.Sprintf("%s…(%d bytes)", prefix(body, limit), len(body))
+}
+
+// prefix returns the first bytes of body, at most limit, cut at a character
+// boundary.
+func prefix(body []byte, limit int) []byte {
+	if len(body) <= limit {
+		return body
+	}
 	cut := limit
 	for cut > 0 && !utf8.RuneStart(body[cut]) {
 		cut--
 	}
-	return fmt.Sprintf("%s…(%d bytes)", body[:cut], len(body))
+	return body[:cut]
 }
 
 func (c *Client) acquireInitialCaseBinding(ctx context.Context) (func(), error) {

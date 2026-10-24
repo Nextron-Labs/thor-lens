@@ -1246,6 +1246,64 @@ func TestCallToolErrorsTruncateEmbeddedBodies(t *testing.T) {
 	}
 }
 
+// The client reads at most maxResponseBytes of a response, so a misbehaving
+// server or proxy cannot make it hold an unbounded body, and the error quotes
+// only the start of the body.
+func TestCallToolRejectsAResponseBodyOverTheLimit(t *testing.T) {
+	const limit = 1 << 20
+	page := "<!doctype html><html>" + strings.Repeat("<p>filler</p>", limit/13) + "</html>"
+	tests := []struct {
+		name    string
+		status  int
+		body    []byte
+		wantErr string
+	}{
+		{name: "result at the limit", status: http.StatusOK, body: rpcResponseOfSize(t, limit)},
+		{name: "result one byte over the limit", status: http.StatusOK, body: rpcResponseOfSize(t, limit+1),
+			wantErr: `MCP response body (status 200) is larger than 1 MiB: {"jsonrpc":"2.0","id":1,`},
+		{name: "error page over the limit", status: http.StatusBadGateway, body: []byte(page),
+			wantErr: "MCP response body (status 502) is larger than 1 MiB: <!doctype html><html><p>filler</p>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write(tt.body)
+			}))
+			defer server.Close()
+			client := NewClient(server.URL)
+			client.maxResponseBytes = limit
+
+			_, err := client.CallTool(context.Background(), "get_case_info", nil)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("CallTool() of a %d-byte response error = %v, want success", len(tt.body), err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+				t.Fatalf("CallTool() of a %d-byte response error = %.400v, want prefix %q", len(tt.body), err, tt.wantErr)
+			}
+			if len(err.Error()) > 512 {
+				t.Fatalf("error has %d bytes, want the quoted body capped at 256", len(err.Error()))
+			}
+		})
+	}
+}
+
+// rpcResponseOfSize returns a JSON-RPC tools/call response of exactly size
+// bytes: a text result that is a JSON object padded to fit.
+func rpcResponseOfSize(t *testing.T, size int) []byte {
+	t.Helper()
+	head := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"pad\":\"`
+	tail := `\"}"}]}}`
+	padding := size - len(head) - len(tail)
+	if padding < 0 {
+		t.Fatalf("a response cannot be %d bytes", size)
+	}
+	return []byte(head + strings.Repeat("x", padding) + tail)
+}
+
 func TestSnippet(t *testing.T) {
 	tests := []struct {
 		name  string
