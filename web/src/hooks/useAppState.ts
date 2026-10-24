@@ -122,6 +122,13 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
+// "a", "a and b", "a, b and c".
+function joinParts(parts: string[]): string {
+  return parts.length > 1
+    ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+    : parts[0];
+}
+
 function liveMetaSignature(meta: CaseMeta): string {
   return JSON.stringify({
     dataRevision: meta.ingestion?.data_revision ?? meta.data_version,
@@ -193,6 +200,9 @@ export interface AppStateOptions {
 export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [meta, setMeta] = useState<CaseMeta | null>(null);
   const [initialMetaSettled, setInitialMetaSettled] = useState(false);
+  // Counts the case loads: retryBootstrap starts another.
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [uiConfig, setUiConfig] = useState<UIConfig>(DEFAULT_CONFIG);
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
   const [scoreBuckets, setScoreBuckets] = useState<ScoreBucket[]>([]);
@@ -268,7 +278,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const exclusionFilterKey = JSON.stringify(exclusionFilters);
   const eventListRequestId = useRef(0);
   const eventDetailRequestId = useRef(0);
-  const tagRefreshRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
   const eventListAbortController = useRef<AbortController | null>(null);
   const eventPageAbortController = useRef<AbortController | null>(null);
@@ -280,7 +289,11 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   // The facet counts fall back to the metadata's totals. They read it here: a
   // metadata update alone must not reload them.
   const metaRef = useRef<CaseMeta | null>(null);
+  // Set once a facet counts answer has applied. The case-wide hostname counts
+  // of the case load only stand in until then.
+  const facetCountsAppliedRef = useRef(false);
   const eventDetailAbortController = useRef<AbortController | null>(null);
+  const tagRefreshAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
 
   useEffect(() => {
@@ -296,13 +309,14 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     histogramAbortController.current?.abort();
     liveMetaAbortController.current?.abort();
     eventDetailAbortController.current?.abort();
+    tagRefreshAbortController.current?.abort();
     eventListAbortController.current = null;
     eventPageAbortController.current = null;
     filteredCountsAbortController.current = null;
     histogramAbortController.current = null;
     liveMetaAbortController.current = null;
     eventDetailAbortController.current = null;
-    tagRefreshRequestId.current += 1;
+    tagRefreshAbortController.current = null;
   }, []);
 
   const clearSelection = useCallback(() => {
@@ -496,32 +510,61 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
   }, [bucketSizeOverrideIsValid]);
 
-  // Load initial data
+  // Load the case. Each answer applies on its own: a failed request keeps its
+  // default (or the value of an earlier attempt). The tag and hostname counts
+  // reload with the Timeline, so only the failures that leave the case
+  // misrepresented are reported: no metadata, the default date window, or no
+  // exclusions listed while the server applies them.
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     async function init() {
-      try {
-        const [metaData, configData, tagsData, exclusionsData, hostnameData] = await Promise.all([
-          api.getMeta(),
-          api.getConfig(),
-          api.getAllTags(),
-          api.getExclusionFilters(),
-          api.getHostnameCounts(),
-        ]);
+      const [metaResult, configResult, tagsResult, exclusionsResult, hostnameResult] = await Promise.allSettled([
+        api.getMeta(signal),
+        api.getConfig(signal),
+        api.getAllTags(signal),
+        api.getExclusionFilters(signal),
+        api.getHostnameCounts(signal),
+      ]);
+      if (signal.aborted) return;
+      if (metaResult.status === 'fulfilled') {
+        const metaData = metaResult.value;
         liveDataRevisionRef.current = metaData.ingestion?.data_revision ?? metaData.data_version;
         liveMetaSignatureRef.current = liveMetaSignature(metaData);
         metaRef.current = metaData;
         setMeta(metaData);
-        setUiConfig(configData);
-        setAllTags(tagsData || {});
-        setExclusionFilters(exclusionsData || []);
-        setHostnameCounts(hostnameData || {});
-      } catch (err) {
-        console.error('Failed to load initial data:', err);
-      } finally {
-        setInitialMetaSettled(true);
       }
+      if (configResult.status === 'fulfilled') setUiConfig(configResult.value);
+      if (tagsResult.status === 'fulfilled') setAllTags(tagsResult.value || {});
+      if (exclusionsResult.status === 'fulfilled') setExclusionFilters(exclusionsResult.value || []);
+      if (hostnameResult.status === 'fulfilled' && !facetCountsAppliedRef.current) {
+        setHostnameCounts(hostnameResult.value || {});
+      }
+
+      for (const result of [metaResult, configResult, tagsResult, exclusionsResult, hostnameResult]) {
+        if (result.status === 'rejected') console.error('Failed to load initial data:', result.reason);
+      }
+      const failures = ([
+        ['the case metadata', metaResult],
+        ['the Timeline settings', configResult],
+        ['the saved exclusion filters', exclusionsResult],
+      ] as const).flatMap(([part, result]) => (result.status === 'rejected' ? [{ part, reason: result.reason }] : []));
+      if (failures.length > 0) {
+        const { reason } = failures[0];
+        setBootstrapError(`Could not load ${joinParts(failures.map(({ part }) => part))}: ${
+          reason instanceof Error ? reason.message : 'the request failed'
+        }`);
+      }
+      setInitialMetaSettled(true);
     }
-    init();
+    void init();
+    return () => controller.abort();
+  }, [bootstrapAttempt]);
+
+  // Loads the case again after a failure. The error clears while it loads.
+  const retryBootstrap = useCallback(() => {
+    setBootstrapError(null);
+    setBootstrapAttempt((attempt) => attempt + 1);
   }, []);
 
   // Loads the histogram of the query's mode, with the unfiltered baseline while
@@ -624,6 +667,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       );
     } finally {
       if (filteredCountsAbortController.current === controller) {
+        facetCountsAppliedRef.current = true;
         setObjectTypeCountsReady(true);
       }
     }
@@ -818,15 +862,27 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, [countsFilter, loadFilteredCounts]);
 
   // Tag operations
+  // Reloads the tag facet; a newer reload aborts this one. A failure keeps the
+  // current counts and only logs: the reload runs after tag writes that
+  // succeeded and from the Refresh button, and neither should fail because of it.
   const refreshTags = useCallback(async () => {
-    const requestId = tagRefreshRequestId.current + 1;
-    tagRefreshRequestId.current = requestId;
-    const tags = await api.getAllTags();
-    if (requestId === tagRefreshRequestId.current) {
+    tagRefreshAbortController.current?.abort();
+    const controller = new AbortController();
+    tagRefreshAbortController.current = controller;
+    try {
+      const tags = await api.getAllTags(controller.signal);
+      if (controller.signal.aborted) return;
       // The Timeline polls tags every 5 s: keep the previous object when the
       // counts are unchanged so the poll does not re-render the whole tree.
       const nextTags = tags || {};
       setAllTags((previous) => (shallowEqual(previous, nextTags) ? previous : nextTags));
+    } catch (err) {
+      if (isAbortError(err)) return;
+      console.warn('Failed to refresh Timeline tags:', err);
+    } finally {
+      if (tagRefreshAbortController.current === controller) {
+        tagRefreshAbortController.current = null;
+      }
     }
   }, []);
 
@@ -837,9 +893,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     const wasShown = timelineShownRef.current;
     timelineShownRef.current = timelineActive;
     if (!timelineActive || wasShown) return;
-    void refreshTags().catch((err: unknown) => {
-      console.warn('Failed to refresh Timeline tags:', err);
-    });
+    void refreshTags();
     const selected = selectedEventRef.current;
     if (selected && !eventDetailAbortController.current) {
       void loadEventDetail(selected.event_id);
@@ -1086,6 +1140,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   return {
     // Data
     meta,
+    bootstrapError,
+    retryBootstrap,
     uiConfig,
     buckets,
     scoreBuckets,

@@ -382,6 +382,56 @@ describe('useAppState requests', () => {
       expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, sort_by: sortBy })]);
       expect(result.current.loading).toBe(false);
     });
+
+    it.each([
+      '/api/config',
+      '/api/tags',
+      '/api/exclusion-filters',
+      '/api/hostname-counts',
+    ])('opens the case and keeps the other answers when %s fails', async (path) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const config = { timeline_min_date: '2010-01-01T00:00:00Z', timeline_future_days: 3 };
+      const saved: ExclusionFilter[] = [
+        { id: 1, pattern: 'noise.exe', filter_type: 'entity', created_at: '2026-06-01T00:00:00Z' },
+      ];
+      server.route('GET /api/config', () => config);
+      server.route('GET /api/tags', () => ({ t1: 1 }));
+      server.route('GET /api/exclusion-filters', () => saved);
+      server.route('GET /api/hostname-counts', () => ({ 'host-1': 4 }));
+      server.route(`GET ${path}`, () => new Reply(500, { error: 'busy' }));
+      // A hidden Timeline sends no facet counts that would replace the
+      // case-wide hostname counts.
+      const { result } = await mount({ timelineActive: false });
+
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.uiConfig).toEqual(path === '/api/config' ? CONFIG : config);
+      expect(result.current.allTags).toEqual(path === '/api/tags' ? {} : { t1: 1 });
+      expect(result.current.exclusionFilters).toEqual(path === '/api/exclusion-filters' ? [] : saved);
+      expect(result.current.hostnameCounts).toEqual(path === '/api/hostname-counts' ? {} : { 'host-1': 4 });
+    });
+
+    it('shows the case-wide hostname counts while the Timeline is hidden', async () => {
+      server.route('GET /api/hostname-counts', () => ({ 'host-1': 4, 'host-2': 1 }));
+      const { result } = await mount({ timelineActive: false });
+
+      expect(result.current.hostnameCounts).toEqual({ 'host-1': 4, 'host-2': 1 });
+    });
+
+    it('keeps the filtered hostname counts when the case-wide counts answer later', async () => {
+      server.route('GET /api/filtered-counts', () => ({
+        object_types: {},
+        time_kinds: {},
+        hostnames: { 'host-1': 2 },
+      }));
+      server.hold('GET /api/hostname-counts');
+      const { result } = await mount();
+      expect(result.current.hostnameCounts).toEqual({ 'host-1': 2 });
+
+      await answer(server.pending('GET /api/hostname-counts')[0], { 'host-1': 5, 'host-2': 3 });
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.hostnameCounts).toEqual({ 'host-1': 2 });
+    });
   });
 
   describe('filters', () => {
@@ -1126,6 +1176,83 @@ describe('useAppState requests', () => {
       expect(result.current.facetCountsLoadError).toBe('API error: 500 Internal Server Error: busy');
       expect(result.current.objectTypeCountsReady).toBe(true);
     });
+
+    it('reports a failed metadata load and loads the case again on retry', async () => {
+      server.route('GET /api/meta', () => new Reply(500, { error: 'database is locked' }));
+      const { result } = await mount({ timelineActive: false });
+      expect(result.current.meta).toBeNull();
+      expect(result.current.bootstrapError).toBe(
+        'Could not load the case metadata: API error: 500 Internal Server Error: database is locked',
+      );
+      server.take();
+
+      server.route('GET /api/meta', () => META);
+      act(() => result.current.retryBootstrap());
+      expect(result.current.bootstrapError).toBeNull();
+      await settle();
+      expect(server.take()).toEqual(BOOTSTRAP);
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.bootstrapError).toBeNull();
+    });
+
+    it.each<[string[], string | null]>([
+      [['/api/config'], 'Could not load the Timeline settings: API error: 500 Internal Server Error: busy'],
+      [['/api/exclusion-filters'], 'Could not load the saved exclusion filters: API error: 500 Internal Server Error: busy'],
+      [
+        ['/api/meta', '/api/config', '/api/exclusion-filters'],
+        'Could not load the case metadata, the Timeline settings and the saved exclusion filters: API error: 500 Internal Server Error: busy',
+      ],
+      // The Timeline reloads both, so their defaults mislead no one for long.
+      [['/api/tags', '/api/hostname-counts'], null],
+    ])('reports the failed parts of the case load: %j', async (paths, expected) => {
+      for (const path of paths) server.route(`GET ${path}`, () => new Reply(500, { error: 'busy' }));
+      const { result } = await mount({ timelineActive: false });
+
+      expect(result.current.bootstrapError).toBe(expected);
+    });
+
+    it('keeps the answers of an earlier attempt when a retry fails', async () => {
+      const saved: ExclusionFilter[] = [
+        { id: 1, pattern: 'noise.exe', filter_type: 'entity', created_at: '2026-06-01T00:00:00Z' },
+      ];
+      server.route('GET /api/meta', () => new Reply(500, { error: 'busy' }));
+      server.route('GET /api/exclusion-filters', () => saved);
+      const { result } = await mount({ timelineActive: false });
+      expect(result.current.exclusionFilters).toEqual(saved);
+
+      server.route('GET /api/meta', () => META);
+      server.route('GET /api/exclusion-filters', () => new Reply(500, { error: 'busy' }));
+      await run(() => result.current.retryBootstrap());
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.exclusionFilters).toEqual(saved);
+      expect(result.current.bootstrapError).toBe(
+        'Could not load the saved exclusion filters: API error: 500 Internal Server Error: busy',
+      );
+    });
+
+    it('keeps the tag counts when a tag refresh fails, and the refresh still resolves', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      server.route('GET /api/tags', () => ({ t1: 1 }));
+      server.route('POST /api/event/*', () => ({ created: true }));
+      const { result } = await mount();
+      expect(result.current.allTags).toEqual({ t1: 1 });
+
+      server.route('GET /api/tags', () => new Reply(500, { error: 'busy' }));
+      // The tag was added: a failed facet reload must not report the write as failed.
+      let added: Promise<unknown> | undefined;
+      await run(() => {
+        added = result.current.addTagToEvent('e1', 'evil').catch((error: unknown) => error);
+      });
+      expect(await added).toBe(true);
+
+      // The Refresh button does not handle a rejection.
+      let refreshed: Promise<unknown> | undefined;
+      await run(() => {
+        refreshed = result.current.refreshData().catch((error: unknown) => error);
+      });
+      expect(await refreshed).toBeUndefined();
+      expect(result.current.allTags).toEqual({ t1: 1 });
+    });
   });
 
   describe('superseded requests', () => {
@@ -1239,6 +1366,31 @@ describe('useAppState requests', () => {
       await answer(stale, eventDetail('e1'));
       expect(result.current.selectedEvent?.event_id).toBe('e2');
       expect(result.current.eventDetail?.event_id).toBe('e2');
+    });
+
+    it('aborts a superseded tag refresh and keeps the newer counts', async () => {
+      const { result } = await mount();
+      server.rejectAborted = false;
+      server.hold('GET /api/tags');
+
+      await run(() => result.current.refreshTags());
+      await run(() => result.current.refreshTags());
+      const [stale, current] = server.pending('GET /api/tags');
+      expect(stale.signal?.aborted).toBe(true);
+
+      await answer(current, { b: 2 });
+      await answer(stale, { a: 1 });
+      expect(result.current.allTags).toEqual({ b: 2 });
+    });
+
+    it('aborts the case requests when it unmounts', async () => {
+      for (const request of BOOTSTRAP) server.hold(`GET ${request.path}`);
+      const { unmount } = await mount({ timelineActive: false });
+      const pending = BOOTSTRAP.map((request) => server.pending(`GET ${request.path}`)[0]);
+      expect(pending).toHaveLength(5);
+
+      unmount();
+      expect(pending.map((request) => request.signal?.aborted)).toEqual([true, true, true, true, true]);
     });
   });
 });

@@ -1,0 +1,102 @@
+// @vitest-environment jsdom
+import { MantineProvider } from '@mantine/core';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { theme } from '../theme';
+import { AppErrorBoundary } from './AppErrorBoundary';
+import { KeyboardHints } from './KeyboardHints';
+
+const VISITS_KEY = 'thor-lens:keyboard-hint-visits:v1';
+const COLLAPSED_KEY = 'thor-lens:keyboard-hints-collapsed:v1';
+const SESSION_KEY = 'thor-lens:keyboard-hints-session-counted:v1';
+
+beforeAll(() => {
+  // Mantine needs browser APIs that jsdom does not implement.
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+});
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+// The app wraps everything in AppErrorBoundary, so an exception here replaces
+// the whole page with its error screen.
+function renderHints() {
+  return render(
+    <MantineProvider theme={theme} defaultColorScheme="dark">
+      <AppErrorBoundary>
+        <KeyboardHints />
+      </AppErrorBoundary>
+    </MantineProvider>,
+  );
+}
+
+const shown = () => Boolean(screen.queryByRole('button', { name: 'Collapse keyboard shortcuts' }));
+const collapsed = () => Boolean(screen.queryByRole('button', { name: 'Show keyboard shortcuts' }));
+
+describe('KeyboardHints', () => {
+  it('counts one visit per browser session', () => {
+    renderHints();
+    expect(shown()).toBe(true);
+    expect(window.localStorage.getItem(VISITS_KEY)).toBe('1');
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toBe('true');
+
+    // Another mount in the same session does not count.
+    cleanup();
+    renderHints();
+    expect(window.localStorage.getItem(VISITS_KEY)).toBe('1');
+  });
+
+  it('stays collapsed once collapsed', () => {
+    window.localStorage.setItem(COLLAPSED_KEY, 'true');
+    renderHints();
+    expect(collapsed()).toBe(true);
+    expect(shown()).toBe(false);
+  });
+
+  it('shows the hints without counting a visit when session storage is blocked', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Browsers that block site data throw on the property access itself.
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Access is denied for this document.', 'SecurityError');
+    });
+
+    renderHints();
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+    expect(shown()).toBe(true);
+    // useLocalStorage stores its default; the visit itself is not counted.
+    expect(window.localStorage.getItem(VISITS_KEY)).toBe('0');
+  });
+
+  it('shows the hints when session storage refuses the write', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function setItem(this: Storage) {
+      if (this === window.sessionStorage) {
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      }
+    });
+
+    renderHints();
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+    expect(shown()).toBe(true);
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+});

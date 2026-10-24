@@ -25,6 +25,9 @@ import type {
 
 const API_BASE = '/api';
 const GET_NETWORK_RETRY_DELAY_MS = 150;
+// Firefox and Safari can read a download's blob URL after click() returns;
+// FileSaver.js keeps it for 40 s.
+const DOWNLOAD_URL_LIFETIME_MS = 40_000;
 const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
 const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
 
@@ -59,7 +62,10 @@ async function apiResponseError(res: Response): Promise<Error> {
   return new Error(`API error: ${detail}`);
 }
 
-async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+// The request helpers of the API modules. Both send the case binding and turn
+// an error answer into an Error with the server's message; fetchJSON also
+// reads the JSON body and repeats a GET once after a network error.
+export async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   const response = await fetchWithCaseBinding(input, options);
   if (!response.ok) {
     throw await apiResponseError(response);
@@ -67,7 +73,7 @@ async function fetchOK(input: RequestInfo | URL, options?: RequestInit): Promise
   return response;
 }
 
-async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const method = (options?.method || 'GET').toUpperCase();
   let res: Response;
   try {
@@ -294,8 +300,8 @@ export async function getOperations(signal?: AbortSignal): Promise<OperationsRes
 }
 
 // UI Config
-export async function getConfig(): Promise<UIConfig> {
-  return fetchJSON<UIConfig>(`${API_BASE}/config`);
+export async function getConfig(signal?: AbortSignal): Promise<UIConfig> {
+  return fetchJSON<UIConfig>(`${API_BASE}/config`, { signal });
 }
 
 export async function saveConfig(config: UIConfig): Promise<void> {
@@ -446,7 +452,7 @@ export async function downloadCaseExport(
     link.download = filename;
     link.click();
   } finally {
-    window.setTimeout(() => URL.revokeObjectURL(objectURL), 0);
+    window.setTimeout(() => URL.revokeObjectURL(objectURL), DOWNLOAD_URL_LIFETIME_MS);
   }
 }
 
@@ -493,8 +499,8 @@ export async function resolveReferenceTarget(
 }
 
 // Tags
-export async function getAllTags(): Promise<Record<string, number>> {
-  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`, { cache: 'no-store' });
+export async function getAllTags(signal?: AbortSignal): Promise<Record<string, number>> {
+  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`, { cache: 'no-store', signal });
 }
 
 export async function clearAllTags(): Promise<void> {
@@ -545,8 +551,8 @@ export async function addComment(eventId: string, comment: string): Promise<void
 }
 
 // Exclusion filters
-export async function getExclusionFilters(): Promise<ExclusionFilter[]> {
-  return fetchJSON<ExclusionFilter[]>(`${API_BASE}/exclusion-filters`);
+export async function getExclusionFilters(signal?: AbortSignal): Promise<ExclusionFilter[]> {
+  return fetchJSON<ExclusionFilter[]>(`${API_BASE}/exclusion-filters`, { signal });
 }
 
 // created is false when the pattern was already saved; id is then the existing filter's.

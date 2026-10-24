@@ -22,8 +22,14 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
     if (countedVisit.current) return;
     countedVisit.current = true;
     const sessionKey = 'thor-lens:keyboard-hints-session-counted:v1';
-    if (window.sessionStorage.getItem(sessionKey)) return;
-    window.sessionStorage.setItem(sessionKey, 'true');
+    try {
+      if (window.sessionStorage.getItem(sessionKey)) return;
+      window.sessionStorage.setItem(sessionKey, 'true');
+    } catch {
+      // Blocked or full storage throws (even on access). Without it every
+      // mount would count as a visit: count none.
+      return;
+    }
     const nextVisitCount = visitCount + 1;
     setVisitCount(nextVisitCount);
     if (nextVisitCount >= 3) {
