@@ -336,3 +336,19 @@ func TestHelpVersionAndImportExitZero(t *testing.T) {
 		})
 	}
 }
+
+// The import log gives the duration with its unit, like the summary does.
+func TestImportLogsItsDurationWithAUnit(t *testing.T) {
+	t.Parallel()
+	result := runThorlens(t, evidenceDir(t), "import", "--log", "audit.jsonl", "--case", "demo")
+	if result.exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", result.exitCode, result.stderr)
+	}
+	complete := regexp.MustCompile(`Import complete .*\bduration=(\S+)`).FindStringSubmatch(result.stderr)
+	if complete == nil {
+		t.Fatalf("no Import complete line with a duration:\n%s", result.stderr)
+	}
+	if _, err := time.ParseDuration(complete[1]); err != nil {
+		t.Errorf("Import complete logs duration=%s, want a duration with its unit", complete[1])
+	}
+}
