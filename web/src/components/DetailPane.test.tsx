@@ -325,6 +325,7 @@ describe('DetailPane comments', () => {
         }],
       }),
     });
+    fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
 
     expect(screen.getByText('2024-03-05 07:08:09 UTC')).toBeTruthy();
   });

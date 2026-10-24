@@ -280,6 +280,29 @@ function getDetailContent(event: EventDetail, tab: string): string {
   }
 }
 
+// Whether getDetailContent(event, tab) has anything to copy, without building
+// the text: a raw record can be megabytes, so the text is built on a Copy click.
+function hasDetailContent(event: EventDetail, tab: string): boolean {
+  switch (tab) {
+    case 'overview':
+      return true;
+    case 'subject':
+      return Boolean(event.raw_object?.trim());
+    case 'raw':
+      return Boolean(event.raw_record?.trim());
+    case 'reasons':
+      return Boolean(event.raw_reasons?.trim());
+    case 'refs':
+      return Boolean(event.raw_references?.trim());
+    case 'assessments':
+      return Boolean(event.ai_assessments?.length);
+    case 'comments':
+      return Boolean(event.comments?.length);
+    default:
+      return false;
+  }
+}
+
 interface AnnotationDraft {
   tag: string;
   comment: string;
@@ -579,8 +602,8 @@ export function DetailPane({
     : undefined;
   // An empty tab (no comments, a legacy record without raw JSON) would overwrite the clipboard
   // with nothing, so its button is disabled instead.
-  const copyText = getDetailContent(event, visibleActiveTab || 'overview');
-  const canCopy = copyText.trim() !== '';
+  const copyTab = visibleActiveTab || 'overview';
+  const canCopy = hasDetailContent(event, copyTab);
 
   return (
     <Box
@@ -733,10 +756,13 @@ export function DetailPane({
         </Button>
       </Group>
 
-      {/* Tabs */}
+      {/* Tabs: only the shown one is built. Typed drafts and the tab choice live
+          in the pane, so they survive a tab switch; open sections and resolved
+          references inside a tab do not. */}
       <Tabs
         value={visibleActiveTab}
         onChange={handleActiveTabChange}
+        keepMounted={false}
         variant="default"
         styles={{
           root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 },
@@ -813,7 +839,7 @@ export function DetailPane({
                 color={copyStatus === 'copied' ? 'forensicGreen' : copyStatus === 'failed' ? 'red' : 'gray'}
                 size="sm"
                 disabled={!canCopy}
-                onClick={() => void handleCopyDetails(copyText)}
+                onClick={() => void handleCopyDetails(getDetailContent(event, copyTab))}
                 aria-label={copyStatus === 'copied' ? 'Copied evidence details' : 'Copy evidence details'}
               >
                 {copyStatus === 'copied' ? <IconCheck size={14} /> : <IconCopy size={14} />}
@@ -1070,8 +1096,7 @@ export function DetailPane({
         <GuardedTabPanel value="raw" resetKey={eventKey} plainText={() => getDetailContent(event, 'raw')}>
           <ScrollArea h="100%" p="sm" scrollbarSize={6}>
             {event.raw_record ? (
-              // Inactive panels stay mounted, so only build the highlighted record while shown.
-              visibleActiveTab === 'raw' && <RawRecordView raw={event.raw_record} />
+              <RawRecordView raw={event.raw_record} />
             ) : (
               <Alert color="gray" variant="light">
                 Raw JSON is not available for this legacy case. Re-import the original log to preserve complete records.
