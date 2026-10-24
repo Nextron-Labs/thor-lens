@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -372,6 +373,87 @@ func TestSSESessionEndsWhenTheCaseDeactivates(t *testing.T) {
 	waitForMCPHandlerSignal(t, closed, "Close to return after the SSE tool call")
 	if got := handler.ActiveRequestCount(); got != 0 {
 		t.Fatalf("active request count after Close = %d, want 0", got)
+	}
+}
+
+// forwardTCP forwards a new loopback port to target, the way the SSH tunnel
+// in docs/MCP.md does (ssh -L 127.0.0.1:18080:127.0.0.1:8080), and returns
+// the new host:port. A client behind it connects to a port the server does not
+// listen on.
+func forwardTCP(t *testing.T, target string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var open []net.Conn
+	go func() {
+		for {
+			local, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			remote, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = local.Close()
+				continue
+			}
+			mu.Lock()
+			open = append(open, local, remote)
+			mu.Unlock()
+			go func() { _, _ = io.Copy(remote, local); _ = remote.Close() }()
+			go func() { _, _ = io.Copy(local, remote); _ = local.Close() }()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range open {
+			_ = conn.Close()
+		}
+	})
+	return listener.Addr().String()
+}
+
+// The endpoint event names the message endpoint by its path, which a client
+// resolves against the URL it connected to and so keeps that URL's host and
+// port. An absolute URL built from the server's own port sends a client behind
+// a tunnel on another local port to the wrong port; mcp-go's SSE client, like
+// the TypeScript and Python SDKs, refuses such an endpoint as another origin.
+func TestSSEEndpointEventIsRelative(t *testing.T) {
+	handler := newContractHandler(t)
+	server := newSSETestServer(t, handler)
+	stream := openSSEStream(t, t.Context(), server.url+"/mcp/sse")
+	event := stream.next(t)
+	endpoint, err := url.Parse(event.data)
+	if event.name != "endpoint" || err != nil || endpoint.Scheme != "" || endpoint.Host != "" ||
+		endpoint.Path != "/mcp/message" || endpoint.Query().Get("sessionId") == "" {
+		t.Errorf("endpoint event = %+v, want the path /mcp/message?sessionId=<id>", event)
+	}
+
+	tunnel := forwardTCP(t, strings.TrimPrefix(server.url, "http://"))
+	client, err := mcpclient.NewSSEMCPClient("http://" + tunnel + "/mcp/sse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("mcp-go SSE client through a tunnel on port %s: Start: %v", tunnel, err)
+	}
+	defer client.Close()
+	initialize := mcpgo.InitializeRequest{}
+	initialize.Params.ProtocolVersion = mcpgo.LATEST_PROTOCOL_VERSION
+	initialize.Params.ClientInfo = mcpgo.Implementation{Name: "sse-tunnel-test", Version: "1"}
+	if _, err := client.Initialize(ctx, initialize); err != nil {
+		t.Fatalf("Initialize through the tunnel: %v", err)
+	}
+	call := mcpgo.CallToolRequest{}
+	call.Params.Name = "get_case_info"
+	if result, err := client.CallTool(ctx, call); err != nil || result.IsError {
+		t.Fatalf("CallTool get_case_info through the tunnel = %+v, %v", result, err)
 	}
 }
 
