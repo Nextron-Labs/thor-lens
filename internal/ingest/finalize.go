@@ -216,6 +216,13 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 
 	r.processMu.Lock()
 	r.mu.Lock()
+	if r.closed {
+		// Close released the session lock, so another receiver may own the
+		// session and its manifest now.
+		r.mu.Unlock()
+		r.processMu.Unlock()
+		return ErrClosed
+	}
 	switch r.state.Lifecycle {
 	case LifecyclePublished:
 		r.mu.Unlock()
