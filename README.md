@@ -608,7 +608,7 @@ instructions for an AI client running on another system.
 | `make build-frontend` | Install frontend dependencies and build the React UI into the Go binary's embedded assets. |
 | `make build-backend` | Build `./thorlens`. |
 | `make build-agents` | Build `./thorlens-agents`. |
-| `make build-release` | Build `./thorlens` with version info from Git. |
+| `make build-release` | Build the web UI and `./thorlens` with one version: the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |

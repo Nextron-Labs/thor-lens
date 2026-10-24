@@ -8,6 +8,15 @@
 # Default target
 all: build
 
+# The version: the release line from internal/version/VERSION, the only place
+# that names it, and the commit, such as 0.7-4f3d2e6. The binaries get it with
+# -X; build-release builds it into the web UI as well. Other builds show the
+# release line in the web UI, so that rebuilding the committed bundle does not
+# change it. Override it for a release: make build-release THORLENS_VERSION=0.8.0
+THORLENS_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+THORLENS_VERSION ?= $(shell cat internal/version/VERSION)$(if $(THORLENS_COMMIT),-$(THORLENS_COMMIT))
+GO_LDFLAGS = -X github.com/NextronSystems/thor-lens/internal/version.Version=$(THORLENS_VERSION)
+
 # Full build (frontend + backend). The backend must start only after Vite has
 # finished replacing the directory that Go embeds, including under `make -j`.
 build: build-frontend
@@ -32,19 +41,20 @@ build-frontend: install
 # Build backend (Go)
 build-backend:
 	@echo "🔨 Building backend..."
-	go build -o thorlens ./cmd/thorlens
+	go build -ldflags "$(GO_LDFLAGS)" -o thorlens ./cmd/thorlens
 	@echo "   Output: thorlens"
 
 # Build agents binary
 build-agents:
 	@echo "🔨 Building agents binary..."
-	go build -o thorlens-agents ./cmd/thorlens-agents
+	go build -ldflags "$(GO_LDFLAGS)" -o thorlens-agents ./cmd/thorlens-agents
 	@echo "   Output: thorlens-agents"
 
-# Build with version info
+# Build with the same THORLENS_VERSION in the web UI and the binary
+build-release: export THORLENS_VERSION := $(THORLENS_VERSION)
 build-release: build-frontend
-	@echo "🔨 Building release binary..."
-	go build -ldflags "-X github.com/NextronSystems/thor-lens/internal/version.Version=$$(git describe --tags --always --dirty 2>/dev/null || echo dev)" -o thorlens ./cmd/thorlens
+	@echo "🔨 Building release binary $(THORLENS_VERSION)..."
+	go build -ldflags "$(GO_LDFLAGS)" -o thorlens ./cmd/thorlens
 
 # Clean build artifacts
 clean:
@@ -119,7 +129,7 @@ help:
 	@echo "  build-frontend Build the React frontend for embedding"
 	@echo "  build-backend  Build Go backend"
 	@echo "  build-agents   Build agents binary (thorlens-agents)"
-	@echo "  build-release  Build with version info from git"
+	@echo "  build-release  Build with one version in the UI and binary (THORLENS_VERSION)"
 	@echo "  rebuild        Quick rebuild after changes"
 	@echo "  install        Install frontend dependencies only"
 	@echo ""

@@ -8,8 +8,8 @@ import (
 )
 
 // The release line, such as 0.7, is named only in the file VERSION, which the
-// Makefile and the web build read as well. A test binary carries no commit, so
-// its version is the release line.
+// Makefile and the web build read as well. A build that the Makefile did not
+// stamp with -ldflags -X, such as this test, reports the release line.
 func TestVersionIsTheReleaseLineFromTheVersionFile(t *testing.T) {
 	data, err := os.ReadFile("VERSION")
 	if err != nil {
