@@ -190,7 +190,9 @@ are aliases for `--remote-log`, so the equivalent target option is
 `--syslog lens.example.org:9443:JSON:TCPTLS`.
 
 `SYSLOGJSON` is accepted as well. THOR Lens handles newline-delimited TCP
-framing and RFC 6587 octet-counted frames.
+framing and RFC 6587 octet-counted frames. Digits are an RFC 6587 length only
+when a space follows them. A line of digits alone is a newline-delimited frame,
+and it is rejected like any other line that holds no THOR record.
 
 UDP is deliberately not supported. A receiver cannot reliably detect a lost
 UDP datagram, so UDP absence cannot support a defensible completeness claim.

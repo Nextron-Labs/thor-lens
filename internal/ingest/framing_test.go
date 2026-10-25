@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 // unbudgeted lets readFrame allocate frame buffers without a frame budget.
@@ -93,6 +95,148 @@ func TestReadFrameSkipsAnOversizedFrameAndReadsTheNextOne(t *testing.T) {
 			}
 		})
 	}
+}
+
+// readFrames reads input with readFrame until it fails and returns the
+// frames and the error.
+func readFrames(input string, maxBytes int) ([]string, error) {
+	reader := bufio.NewReaderSize(strings.NewReader(input), 16)
+	var frames []string
+	for {
+		frame, err := readFrame(reader, maxBytes, unbudgeted)
+		if err != nil {
+			return frames, err
+		}
+		frames = append(frames, string(frame))
+	}
+}
+
+func TestReadFrameDigitsOnlyLine(t *testing.T) {
+	for name, test := range map[string]struct {
+		input  string
+		frames []string
+	}{
+		"before a record":    {"123\n{\"a\":1}\n", []string{"123", `{"a":1}`}},
+		"after a record":     {"{\"a\":1}\n42\n{\"b\":2}\n", []string{`{"a":1}`, "42", `{"b":2}`}},
+		"crlf":               {"123\r\n{\"a\":1}\r\n", []string{"123", `{"a":1}`}},
+		"before a blank":     {"7\n\nlast\n", []string{"7", "", "last"}},
+		"nineteen digits":    {"1234567890123456789\nnext\n", []string{"1234567890123456789", "next"}},
+		"before octet frame": {"9\n3 abc", []string{"9", "abc"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			frames, err := readFrames(test.input, 1024)
+			if !errors.Is(err, io.EOF) || !slices.Equal(frames, test.frames) {
+				t.Fatalf("frames = %q, %v; want %q, EOF", frames, err, test.frames)
+			}
+		})
+	}
+	// A line of digits must not take the frame size limit from the next
+	// line: a record of the maximum size after it is still read.
+	record := strings.Repeat("x", 8)
+	frames, err := readFrames("12\n"+record+"\n123456789\n"+record+"\n", 8)
+	if !slices.Equal(frames, []string{"12", record}) || err != errFrameTooLarge {
+		t.Fatalf("frames = %q, %v; want %q and the bare errFrameTooLarge for the nine digits", frames, err, []string{"12", record})
+	}
+}
+
+// A line of digits alone is a frame of its own, rejected like any other line
+// without a JSON object, and the record after it is the next frame.
+func TestReceiverRejectsADigitsOnlyLineAsItsOwnFrame(t *testing.T) {
+	receiver, cancel, serveDone := startTestReceiver(t, Config{
+		CasesDir: t.TempDir(), CaseName: "digits-only-line", ListenAddress: "127.0.0.1:0", MaxRecordBytes: minimumRecordBytes,
+	})
+	defer func() { cancel(); receiver.Close(); <-serveDone }()
+	small := v3Record("THOR message", "Info", "Startup", "HOST", "scan", "started", `{}`)
+	largest := v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "finding", `{"pad":""}`)
+	largest = strings.Replace(largest, `"pad":""`, `"pad":"`+strings.Repeat("x", minimumRecordBytes-len(largest))+`"`, 1)
+	connection := dialReceiver(t, receiver)
+	if _, err := fmt.Fprintf(connection, "42\n%s\n7\n%s\n", largest, small); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = connection.Close()
+	snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
+		return snapshot.ActiveConnections == 0 && snapshot.Records+snapshot.Rejected >= 2
+	})
+	if snapshot.Records != 2 || snapshot.Rejected != 2 || snapshot.Diagnostics != 2 {
+		t.Fatalf("records=%d rejected=%d diagnostics=%d; want both records and the two digit lines rejected",
+			snapshot.Records, snapshot.Rejected, snapshot.Diagnostics)
+	}
+}
+
+// TestExtractJSONPayloadTakesLinearTimeOnBraceHeavyFrames bounds the time
+// for 1 MiB brace-heavy frames. A search that tries each '{' with a pass
+// over the rest of the frame takes minutes for them.
+func TestExtractJSONPayloadTakesLinearTimeOnBraceHeavyFrames(t *testing.T) {
+	const limit = 5 * time.Second
+	for _, shape := range braceHeavyFrames {
+		t.Run(shape.name, func(t *testing.T) {
+			input := []byte(shape.frame(1 << 20))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = extractJSONPayload(input)
+			}()
+			select {
+			case <-done:
+			case <-time.After(limit):
+				t.Fatalf("extractJSONPayload took more than %v for a %d-byte frame", limit, len(input))
+			}
+		})
+	}
+}
+
+// FuzzReadFrame reads input without spaces, so no frame is octet-counted:
+// each line is one frame, without a carriage return before its newline.
+func FuzzReadFrame(f *testing.F) {
+	f.Add([]byte("123\n{\"a\":1}\n"))
+	f.Add([]byte("first\r\n\n\r\nlast"))
+	f.Add([]byte("12345678901234567890123\nnext\n"))
+	f.Add([]byte(strings.Repeat("x", 40) + "\nabc\r\n9\r\n0"))
+	f.Add([]byte("1234567890123456\n12345678901234567\n12\r"))
+	f.Fuzz(func(t *testing.T, input []byte) {
+		const maximum = 16
+		input = bytes.ReplaceAll(input, []byte{' '}, []byte{'_'})
+		reader := bufio.NewReaderSize(bytes.NewReader(input), 16)
+		for _, line := range bytes.SplitAfter(input, []byte{'\n'}) {
+			if len(line) == 0 {
+				break
+			}
+			charged := 0
+			frame, err := readFrame(reader, maximum, func(n int) error { charged += n; return nil })
+			terminated := line[len(line)-1] == '\n'
+			want := line
+			if terminated {
+				want = bytes.TrimSuffix(line[:len(line)-1], []byte{'\r'})
+			}
+			digits := 0
+			for digits < len(line) && line[digits] >= '0' && line[digits] <= '9' {
+				digits++
+			}
+			switch {
+			case digits >= 20 || (digits > 0 && digits == len(line)):
+				// An overlong or unterminated length; the stream cannot be
+				// followed past it.
+				if err == nil {
+					t.Fatalf("line %q: frame %q without an error", line, frame)
+				}
+				return
+			case len(want) > maximum:
+				if !errors.Is(err, errFrameTooLarge) || (terminated && err != errFrameTooLarge) {
+					t.Fatalf("line %q: error = %v, want errFrameTooLarge", line, err)
+				}
+				if !terminated {
+					return
+				}
+			case err != nil || !bytes.Equal(frame, want):
+				t.Fatalf("line %q: frame = %q, %v; want %q", line, frame, err, want)
+			case charged < len(frame):
+				t.Fatalf("line %q: %d bytes charged for a frame of %d", line, charged, len(frame))
+			}
+		}
+		if frame, err := readFrame(reader, maximum, unbudgeted); !errors.Is(err, io.EOF) {
+			t.Fatalf("after the last line: frame = %q, %v; want EOF", frame, err)
+		}
+	})
 }
 
 func TestReadFrameReportsAnOversizedFrameCutOffByAConnectionError(t *testing.T) {
@@ -187,7 +331,7 @@ func FuzzExtractJSONPayloadDoesNotPanic(f *testing.F) {
 	f.Add([]byte(`{"log_version":"v3.0.0","type":"THOR message"}`))
 	f.Add([]byte{0xff, '{', '}', '\n'})
 	f.Fuzz(func(t *testing.T, input []byte) {
-		if len(input) > 64<<10 {
+		if len(input) > defaultMaxRecordBytes {
 			t.Skip()
 		}
 		_, _ = extractJSONPayload(bytes.Clone(input))
