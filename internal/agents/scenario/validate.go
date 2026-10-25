@@ -9,37 +9,60 @@ import (
 
 // ValidateScenarioFile validates a scenario YAML file
 func ValidateScenarioFile(path string) error {
+	_, err := loadScenarioFile(path)
+	return err
+}
+
+// loadScenarioFile loads a scenario YAML file and validates it.
+func loadScenarioFile(path string) (*Scenario, error) {
 	// Check file exists and has .yaml/.yml extension
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext != ".yaml" && ext != ".yml" {
-		return fmt.Errorf("scenario file must have .yaml or .yml extension")
+		return nil, fmt.Errorf("scenario file must have .yaml or .yml extension")
 	}
 
 	// Load and validate
 	scenario, err := LoadScenario(path)
 	if err != nil {
-		return fmt.Errorf("failed to load scenario: %w", err)
+		return nil, fmt.Errorf("failed to load scenario: %w", err)
 	}
 
 	if err := scenario.Validate(); err != nil {
-		return fmt.Errorf("scenario validation failed: %w", err)
+		return nil, fmt.Errorf("scenario validation failed: %w", err)
 	}
 
-	return nil
+	return scenario, nil
+}
+
+// LoadedScenario is a scenario file that LoadDir loaded and validated.
+type LoadedScenario struct {
+	Path     string
+	Scenario *Scenario
 }
 
 // ValidateScenarioDir validates all scenario files in a directory recursively
+// and returns the paths of the valid ones; see LoadDir.
+func ValidateScenarioDir(dir string) ([]string, []error) {
+	scenarios, errs := LoadDir(dir)
+	var paths []string
+	for _, loaded := range scenarios {
+		paths = append(paths, loaded.Path)
+	}
+	return paths, errs
+}
+
+// LoadDir loads and validates all scenario files in a directory recursively
 // Searches subdirectories like built-in/ and custom/
 // Skips sub-directories that start with "." or "test-" (for test fixtures);
 // dir itself is always scanned, whatever it is called ("." included)
 // Returns empty list (not error) if directory doesn't exist
-func ValidateScenarioDir(dir string) ([]string, []error) {
-	var allValidFiles []string
+func LoadDir(dir string) ([]LoadedScenario, []error) {
+	var allScenarios []LoadedScenario
 	var allErrors []error
 
 	// Check if directory exists - if not, return empty (not an error)
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return []string{}, []error{}
+		return []LoadedScenario{}, []error{}
 	}
 
 	// Recursively walk directory
@@ -66,10 +89,10 @@ func ValidateScenarioDir(dir string) ([]string, []error) {
 		}
 
 		// Validate the scenario file
-		if err := ValidateScenarioFile(path); err != nil {
+		if scenario, err := loadScenarioFile(path); err != nil {
 			allErrors = append(allErrors, fmt.Errorf("%s: %w", path, err))
 		} else {
-			allValidFiles = append(allValidFiles, path)
+			allScenarios = append(allScenarios, LoadedScenario{Path: path, Scenario: scenario})
 		}
 
 		return nil
@@ -79,5 +102,5 @@ func ValidateScenarioDir(dir string) ([]string, []error) {
 		allErrors = append(allErrors, fmt.Errorf("failed to walk directory: %w", err))
 	}
 
-	return allValidFiles, allErrors
+	return allScenarios, allErrors
 }

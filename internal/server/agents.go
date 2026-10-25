@@ -820,12 +820,11 @@ func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Sce
 func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	log.Debug().Str("dir", s.scenarioDir).Msg("ListScenarios called")
 
-	validFiles, validationErrors := scenario.ValidateScenarioDir(s.scenarioDir)
+	loadedScenarios, validationErrors := scenario.LoadDir(s.scenarioDir)
 	log.Debug().
-		Int("valid_files", len(validFiles)).
+		Int("valid_files", len(loadedScenarios)).
 		Int("validation_errors", len(validationErrors)).
-		Strs("files", validFiles).
-		Msg("ValidateScenarioDir result")
+		Msg("LoadDir result")
 
 	// Convert validation errors to strings for API response
 	// Initialize as empty slice (not nil) so JSON marshals to [] not null
@@ -836,10 +835,10 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 		log.Warn().Err(err).Msg("Scenario validation error")
 	}
 
-	// If directory doesn't exist, ValidateScenarioDir returns empty list (not error)
+	// If directory doesn't exist, LoadDir returns empty list (not error)
 	// Log a warning but don't return error
 	directoryExists := true
-	if len(validFiles) == 0 {
+	if len(loadedScenarios) == 0 {
 		if _, err := os.Stat(s.scenarioDir); os.IsNotExist(err) {
 			directoryExists = false
 			log.Warn().Str("dir", s.scenarioDir).Msg("Scenario directory does not exist")
@@ -850,7 +849,10 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	scenarios := make([]scenario.ScenarioInfo, 0)
 	loadErrors := make([]string, 0)
 
-	for _, file := range validFiles {
+	for _, loaded := range loadedScenarios {
+		// A link to a file outside the directory, or to one without a YAML
+		// extension, loads, but a run cannot start from it.
+		file, sc := loaded.Path, loaded.Scenario
 		resolvedFile, err := s.resolveScenarioPath(file)
 		if err != nil {
 			loadErr := fmt.Sprintf("%s: invalid scenario path - %v", file, err)
@@ -863,23 +865,6 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			loadErr := fmt.Sprintf("%s: invalid scenario path - %v", file, err)
 			loadErrors = append(loadErrors, loadErr)
 			log.Warn().Err(err).Str("file", file).Msg("Could not create scenario client path")
-			continue
-		}
-
-		log.Debug().Str("file", resolvedFile).Msg("Loading scenario")
-		sc, err := scenario.LoadScenario(resolvedFile)
-		if err != nil {
-			loadErr := fmt.Sprintf("%s: failed to load - %v", file, err)
-			loadErrors = append(loadErrors, loadErr)
-			log.Warn().Err(err).Str("file", file).Msg("Failed to load scenario")
-			continue
-		}
-
-		// Validate the loaded scenario
-		if err := sc.Validate(); err != nil {
-			validateErr := fmt.Sprintf("%s: validation failed - %v", file, err)
-			loadErrors = append(loadErrors, validateErr)
-			log.Warn().Err(err).Str("file", file).Msg("Scenario validation failed")
 			continue
 		}
 
