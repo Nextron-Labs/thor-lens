@@ -43,6 +43,7 @@ type networkIngestionReceiver interface {
 	Close() error
 	Snapshot() ingest.Snapshot
 	Finalize(context.Context, bool) error
+	CheckFinalize(bool, []ingest.ScanRemoval) error
 	CommittedCheckpoint() (ingest.Checkpoint, error)
 	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
 	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)

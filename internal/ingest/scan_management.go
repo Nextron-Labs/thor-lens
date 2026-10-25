@@ -3,6 +3,7 @@ package ingest
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -132,6 +133,24 @@ func (r *Receiver) unchangedScanRemovalsLocked(expected []ScanRemoval) ([]string
 		current[index] = removal
 	}
 	return keys, current, nil
+}
+
+// manifestWithoutScans returns state as RemoveScansIfUnchanged leaves it
+// once the scans with these keys are removed, for a summary: the copy
+// shares everything with state except its scan and source maps.
+func manifestWithoutScans(state manifest, keys []string) manifest {
+	next := state
+	next.Scans = maps.Clone(state.Scans)
+	next.Sources = maps.Clone(state.Sources)
+	for _, key := range keys {
+		if source := next.Sources[key]; source != nil {
+			next.Records = subtractFloor(next.Records, source.Records)
+			next.Bytes = subtractFloor(next.Bytes, source.Bytes)
+		}
+		delete(next.Scans, key)
+		delete(next.Sources, key)
+	}
+	return next
 }
 
 // RestoreScans aborts a removal by RemoveScansIfUnchanged after a live-case
