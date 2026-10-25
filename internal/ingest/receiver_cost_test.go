@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,55 @@ func BenchmarkReceiverCheckpoint(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+		})
+	}
+}
+
+// BenchmarkReceiverAppendLatency measures how long each record of one sender
+// takes to be received while a second sender sends to another scan and the
+// flush loop runs, with the given number of other sources. Group checkpoints
+// run by either sender or by the flush loop rewrite the manifest, and the
+// percentiles show how long records wait for them. records/s counts the
+// records of both senders.
+func BenchmarkReceiverAppendLatency(b *testing.B) {
+	for _, sources := range []int{1000, 10000} {
+		b.Run(fmt.Sprintf("sources=%d", sources), func(b *testing.B) {
+			receiver := openReceiverWithScans(b, sources, true)
+			measured := []byte(v3Record("THOR assessment", "Info", "Files", "MEASURED", "scan", "record", costRecordFields))
+			other := []byte(v3Record("THOR assessment", "Info", "Files", "OTHER", "scan", "record", costRecordFields))
+			base := receivedRecords(receiver)
+			stop := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						receiver.processFrame(other)
+					}
+				}
+			}()
+			latencies := make([]time.Duration, b.N)
+			b.ResetTimer()
+			for index := range b.N {
+				start := time.Now()
+				receiver.processFrame(measured)
+				latencies[index] = time.Since(start)
+			}
+			b.StopTimer()
+			close(stop)
+			<-done
+			slices.Sort(latencies)
+			quantile := func(q float64) float64 {
+				return float64(latencies[int(q*float64(len(latencies)-1))].Microseconds())
+			}
+			b.ReportMetric(quantile(0.5), "p50-us")
+			b.ReportMetric(quantile(0.9), "p90-us")
+			b.ReportMetric(quantile(0.99), "p99-us")
+			b.ReportMetric(float64(latencies[len(latencies)-1].Microseconds()), "max-us")
+			b.ReportMetric(float64(receivedRecords(receiver)-base)/b.Elapsed().Seconds(), "records/s")
 		})
 	}
 }
