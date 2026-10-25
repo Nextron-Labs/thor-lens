@@ -514,79 +514,71 @@ func (s *Scenario) validateMissionOrSteps() error {
 	return nil
 }
 
+// stepField is a field that a legacy step of some type must set.
+type stepField struct {
+	name  string
+	isSet func(Step) bool
+}
+
+var (
+	stepInputVar   = stepField{"input_var", func(step Step) bool { return step.InputVar != "" }}
+	stepOutputVar  = stepField{"output_var", func(step Step) bool { return step.OutputVar != "" }}
+	stepMCPTool    = stepField{"mcp_tool", func(step Step) bool { return step.MCPTool != "" }}
+	stepOutputFile = stepField{"output_file", func(step Step) bool { return step.OutputFile != "" }}
+)
+
+// requiredStepFields maps each legacy step type to the fields such a step
+// must set, in the order they are checked. validateStep checks the method of
+// a decide step and the actions of an act step after them.
+var requiredStepFields = map[string][]stepField{
+	"query":  {stepMCPTool, stepOutputVar},
+	"expand": {stepInputVar, stepMCPTool, stepOutputVar},
+	"decide": {stepInputVar, stepOutputVar},
+	"act":    {stepInputVar},
+	"report": {stepOutputFile},
+}
+
 // validateSteps checks the legacy steps.
 func (s *Scenario) validateSteps() error {
-	validStepTypes := map[string]bool{
-		"query":  true,
-		"expand": true,
-		"decide": true,
-		"act":    true,
-		"report": true,
+	for i, step := range s.Steps {
+		if err := validateStep(i+1, step); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateStep checks legacy step number n, counted from 1.
+func validateStep(n int, step Step) error {
+	if step.Type == "" {
+		return fmt.Errorf("step %d: type is required", n)
+	}
+	required, known := requiredStepFields[step.Type]
+	if !known {
+		return fmt.Errorf("step %d: invalid type '%s' (must be one of: query, expand, decide, act, report)", n, step.Type)
+	}
+	if step.Name == "" {
+		return fmt.Errorf("step %d: name is required", n)
+	}
+	for _, field := range required {
+		if !field.isSet(step) {
+			return fmt.Errorf("step %d (%s): %s is required for %s steps", n, step.Name, field.name, step.Type)
+		}
 	}
 
-	for i, step := range s.Steps {
-		if step.Type == "" {
-			return fmt.Errorf("step %d: type is required", i+1)
+	switch step.Type {
+	case "decide":
+		switch {
+		case step.Method == "":
+			return fmt.Errorf("step %d (%s): method is required for decide steps (llm or deterministic)", n, step.Name)
+		case step.Method == "llm" && step.LLM == nil:
+			return fmt.Errorf("step %d (%s): llm config is required when method is 'llm'", n, step.Name)
+		case step.Method == "deterministic" && step.Deterministic == nil:
+			return fmt.Errorf("step %d (%s): deterministic config is required when method is 'deterministic'", n, step.Name)
 		}
-
-		if !validStepTypes[step.Type] {
-			return fmt.Errorf("step %d: invalid type '%s' (must be one of: query, expand, decide, act, report)", i+1, step.Type)
-		}
-
-		if step.Name == "" {
-			return fmt.Errorf("step %d: name is required", i+1)
-		}
-
-		// Type-specific validation
-		switch step.Type {
-		case "query":
-			if step.MCPTool == "" {
-				return fmt.Errorf("step %d (%s): mcp_tool is required for query steps", i+1, step.Name)
-			}
-			if step.OutputVar == "" {
-				return fmt.Errorf("step %d (%s): output_var is required for query steps", i+1, step.Name)
-			}
-
-		case "expand":
-			if step.InputVar == "" {
-				return fmt.Errorf("step %d (%s): input_var is required for expand steps", i+1, step.Name)
-			}
-			if step.MCPTool == "" {
-				return fmt.Errorf("step %d (%s): mcp_tool is required for expand steps", i+1, step.Name)
-			}
-			if step.OutputVar == "" {
-				return fmt.Errorf("step %d (%s): output_var is required for expand steps", i+1, step.Name)
-			}
-
-		case "decide":
-			if step.InputVar == "" {
-				return fmt.Errorf("step %d (%s): input_var is required for decide steps", i+1, step.Name)
-			}
-			if step.OutputVar == "" {
-				return fmt.Errorf("step %d (%s): output_var is required for decide steps", i+1, step.Name)
-			}
-			if step.Method == "" {
-				return fmt.Errorf("step %d (%s): method is required for decide steps (llm or deterministic)", i+1, step.Name)
-			}
-			if step.Method == "llm" && step.LLM == nil {
-				return fmt.Errorf("step %d (%s): llm config is required when method is 'llm'", i+1, step.Name)
-			}
-			if step.Method == "deterministic" && step.Deterministic == nil {
-				return fmt.Errorf("step %d (%s): deterministic config is required when method is 'deterministic'", i+1, step.Name)
-			}
-
-		case "act":
-			if step.InputVar == "" {
-				return fmt.Errorf("step %d (%s): input_var is required for act steps", i+1, step.Name)
-			}
-			if len(step.Actions) == 0 {
-				return fmt.Errorf("step %d (%s): actions are required for act steps", i+1, step.Name)
-			}
-
-		case "report":
-			if step.OutputFile == "" {
-				return fmt.Errorf("step %d (%s): output_file is required for report steps", i+1, step.Name)
-			}
+	case "act":
+		if len(step.Actions) == 0 {
+			return fmt.Errorf("step %d (%s): actions are required for act steps", n, step.Name)
 		}
 	}
 	return nil
