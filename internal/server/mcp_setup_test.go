@@ -139,15 +139,16 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 
 func TestMCPPortTopology(t *testing.T) {
 	tests := []struct {
-		name       string
-		cfg        Config
-		wantPort   int
-		wantEnable bool
-		wantOnWeb  bool
+		name         string
+		cfg          Config
+		wantPort     int
+		wantEnable   bool
+		wantOnWeb    bool
+		wantEndpoint string
 	}{
-		{name: "default same port", cfg: Config{Port: 8080, MCPPort: -1}, wantPort: 8080, wantEnable: true, wantOnWeb: true},
-		{name: "explicit same port", cfg: Config{Port: 8080, MCPPort: 8080}, wantPort: 8080, wantEnable: true, wantOnWeb: true},
-		{name: "separate port", cfg: Config{Port: 8080, MCPPort: 9091}, wantPort: 9091, wantEnable: true, wantOnWeb: false},
+		{name: "default same port", cfg: Config{Port: 8080, MCPPort: -1}, wantPort: 8080, wantEnable: true, wantOnWeb: true, wantEndpoint: "http://127.0.0.1:8080/mcp"},
+		{name: "explicit same port", cfg: Config{Port: 8080, MCPPort: 8080}, wantPort: 8080, wantEnable: true, wantOnWeb: true, wantEndpoint: "http://127.0.0.1:8080/mcp"},
+		{name: "separate port", cfg: Config{Port: 8080, MCPPort: 9091}, wantPort: 9091, wantEnable: true, wantOnWeb: false, wantEndpoint: "http://127.0.0.1:9091/mcp"},
 		{name: "disabled", cfg: Config{Port: 8080, MCPPort: 0}, wantPort: 0, wantEnable: false, wantOnWeb: false},
 	}
 	for _, test := range tests {
@@ -155,6 +156,9 @@ func TestMCPPortTopology(t *testing.T) {
 			port, enabled := configuredMCPPort(test.cfg)
 			if port != test.wantPort || enabled != test.wantEnable || mcpServedOnWebPort(test.cfg) != test.wantOnWeb {
 				t.Fatalf("topology = port %d enabled %v on-web %v", port, enabled, mcpServedOnWebPort(test.cfg))
+			}
+			if endpoint, enabled := MCPEndpoint(test.cfg); endpoint != test.wantEndpoint || enabled != test.wantEnable {
+				t.Fatalf("MCPEndpoint() = %q, %v; want %q, %v", endpoint, enabled, test.wantEndpoint, test.wantEnable)
 			}
 		})
 	}

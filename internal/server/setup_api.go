@@ -290,11 +290,7 @@ func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 }
 
 func mcpSetupState(cfg Config) mcpSetupDTO {
-	port, enabled := configuredMCPPort(cfg)
-	endpoint := ""
-	if enabled {
-		endpoint = fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
-	}
+	endpoint, enabled := MCPEndpoint(cfg)
 	return mcpSetupDTO{
 		Enabled:        enabled,
 		Endpoint:       endpoint,

@@ -196,6 +196,16 @@ func configuredMCPPort(cfg Config) (int, bool) {
 	return cfg.Port, true
 }
 
+// MCPEndpoint returns the Streamable HTTP endpoint at which a server with cfg
+// serves MCP, or false when cfg disables MCP.
+func MCPEndpoint(cfg Config) (string, bool) {
+	port, enabled := configuredMCPPort(cfg)
+	if !enabled {
+		return "", false
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d/mcp", port), true
+}
+
 func mcpServedOnWebPort(cfg Config) bool {
 	port, enabled := configuredMCPPort(cfg)
 	return enabled && port == cfg.Port
