@@ -219,7 +219,7 @@ func (r *Receiver) DiscardRemovedScanSource(scanRef string) error {
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != removed.Bytes {
 			return fmt.Errorf("removed scan source does not match tombstone")
 		}
-		if err := os.Remove(path); err != nil {
+		if err := removeWithRetry(path); err != nil {
 			return fmt.Errorf("discard removed scan source: %w", err)
 		}
 		if err := syncDirectory(filepath.Dir(path)); err != nil {

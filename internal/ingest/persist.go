@@ -277,7 +277,7 @@ func saveManifest(sessionDir string, state manifest) error {
 	if err := temp.Close(); err != nil {
 		return fmt.Errorf("close temporary ingestion manifest: %w", err)
 	}
-	if err := os.Rename(temp.Name(), filepath.Join(sessionDir, manifestFileName)); err != nil {
+	if err := renameWithRetry(temp.Name(), filepath.Join(sessionDir, manifestFileName)); err != nil {
 		return fmt.Errorf("publish ingestion manifest: %w", err)
 	}
 	removeTemp = false
@@ -678,7 +678,7 @@ func (r *Receiver) setAsideTornSpool(relative string) error {
 		return err
 	}
 	aside := path + ".cut-" + hex.EncodeToString(suffix[:])
-	if err := os.Rename(path, aside); err != nil {
+	if err := renameWithRetry(path, aside); err != nil {
 		return err
 	}
 	log.Warn().Str("case", r.cfg.CaseName).Str("spool", relative).Str("kept_as", filepath.Base(aside)).

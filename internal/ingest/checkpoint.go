@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync/atomic"
+	"time"
 )
 
 // manifestPublications counts saveManifest calls in this process. Each call
@@ -44,12 +45,29 @@ func (r *Receiver) CommittedCheckpoint() (Checkpoint, error) {
 }
 
 func readCommittedManifest(sessionDir, caseName string) (manifest, error) {
-	path := filepath.Join(sessionDir, manifestFileName)
-	info, err := os.Lstat(path)
+	return readCommittedManifestFile(filepath.Join(sessionDir, manifestFileName), caseName, os.ReadFile, isTransientFileError, time.Sleep)
+}
+
+// readCommittedManifestFile reads the manifest at path with read. This read
+// runs without a receiver lock, so on Windows it can overlap saveManifest
+// renaming a new manifest over the file, and inspecting or opening the file
+// then fails with a sharing violation or access denied. Both steps retry the
+// errors that transient accepts, as renameWithRetry does; elsewhere transient
+// accepts none and each step runs once.
+func readCommittedManifestFile(path, caseName string, read func(string) ([]byte, error), transient func(error) bool, sleep func(time.Duration)) (manifest, error) {
+	var info os.FileInfo
+	err := retryTransient(func() (err error) {
+		info, err = os.Lstat(path)
+		return err
+	}, transient, sleep)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		return manifest{}, fmt.Errorf("inspect committed ingestion manifest")
 	}
-	data, err := os.ReadFile(path)
+	var data []byte
+	err = retryTransient(func() (err error) {
+		data, err = read(path)
+		return err
+	}, transient, sleep)
 	if err != nil {
 		return manifest{}, fmt.Errorf("read committed ingestion manifest")
 	}

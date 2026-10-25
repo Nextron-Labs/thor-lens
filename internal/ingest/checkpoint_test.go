@@ -218,6 +218,53 @@ func TestCommittedGenerationAnnouncesOnlyPublishedManifests(t *testing.T) {
 	}
 }
 
+// On Windows, reading the manifest fails while saveManifest renames a new one
+// over it (TestCommittedGenerationAnnouncesOnlyPublishedManifests failed
+// there). The committed read retries the errors that the classifier accepts
+// and fails at once on any other.
+func TestCommittedManifestReadRetriesTransientErrors(t *testing.T) {
+	sessionDir := t.TempDir()
+	state, err := newManifest("live-case")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Records = 7
+	if err := saveManifest(sessionDir, state); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(sessionDir, manifestFileName)
+
+	var calls int
+	var slept []time.Duration
+	read := func(name string) ([]byte, error) {
+		calls++
+		if calls <= 2 {
+			return nil, errHeldByAnotherHandle
+		}
+		return os.ReadFile(name)
+	}
+	got, err := readCommittedManifestFile(path, "live-case", read, transientForTest, recordSleeps(&slept))
+	if err != nil || got.Records != 7 {
+		t.Fatalf("read after two transient errors = %d records, %v; want 7 records", got.Records, err)
+	}
+	if calls != 3 || len(slept) != 2 {
+		t.Errorf("read %d times and slept %d times, want 3 and 2", calls, len(slept))
+	}
+
+	calls, slept = 0, nil
+	read = func(string) ([]byte, error) {
+		calls++
+		return nil, errNotTransient
+	}
+	if _, err := readCommittedManifestFile(path, "live-case", read, transientForTest, recordSleeps(&slept)); err == nil ||
+		err.Error() != "read committed ingestion manifest" {
+		t.Errorf("read with a permanent error = %v, want the read error", err)
+	}
+	if calls != 1 || len(slept) != 0 {
+		t.Errorf("a permanent error was read %d times with %d sleeps, want once", calls, len(slept))
+	}
+}
+
 // The manifest is written compact. A manifest that an earlier version wrote
 // indented still opens, and the next checkpoint writes it compact.
 func TestManifestIsCompactAndStillOpensIndented(t *testing.T) {
