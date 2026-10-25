@@ -115,3 +115,43 @@ func TestMayHoldJSONTextRejectsLinesWithoutTheText(t *testing.T) {
 		}
 	}
 }
+
+func TestMayHoldNonStringJSONMemberForEveryMemberEncodingJSONRejects(t *testing.T) {
+	random := rand.New(rand.NewSource(1))
+	values := []string{`5`, `-0.5`, `true`, `false`, `[]`, `["file"]`, `{}`, `{"type":"file"}`}
+	space := func() string { return []string{"", " ", "\t", "\r\n "}[random.Intn(4)] }
+	for range 5000 {
+		key := spellJSON(random, "type", true)
+		line := `{"path":"C:\\type","` + key + `"` + space() + ":" + space() + values[random.Intn(len(values))] + `,"type":"file"}`
+		var header struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &header); err == nil {
+			t.Fatalf("encoding/json reads %s without an error", line)
+		}
+		if !mayHoldNonStringJSONMember(line, "type") {
+			t.Fatalf("mayHoldNonStringJSONMember(%s) = false", line)
+		}
+	}
+}
+
+func TestMayHoldNonStringJSONMemberRejectsTextsWithoutSuchAMember(t *testing.T) {
+	for _, test := range []struct {
+		line  string
+		holds bool
+	}{
+		{`{"type":"file","path":"C:\\type"}`, false},
+		{`{"type" : null,"Type":"file"}`, false},
+		{`{"handle_type":5,"logon_type":2,"types":3,"type":"file"}`, false},
+		{`{"type":"log line","line":"\"type\": 5"}`, false},
+		{`{"type":"file","note":"\u003e\u00a9"}`, false},
+		{`{"type":5}`, true},
+		{"{\"TYPE\" :\n true}", true},
+		{`{"type":"file","permissions":{"type":[1]}}`, true},
+		{`{"typ\u0065":"file"}`, true},
+	} {
+		if got := mayHoldNonStringJSONMember(test.line, "type"); got != test.holds {
+			t.Errorf("mayHoldNonStringJSONMember(%s) = %t, want %t", test.line, got, test.holds)
+		}
+	}
+}

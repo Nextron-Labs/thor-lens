@@ -111,15 +111,14 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		}
 	}
 
-	// Determine object type
+	// Determine object type. The type and the handler calls below share one
+	// decode of the subject.
 	objectType := module
+	subject := types.NewObject(tl.Subject)
 	if (tl.Type == "THOR finding" || tl.Type == "THOR assessment") && tl.Subject != nil {
 		// v3 findings: use subject.type if available
-		var subjectHeader struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(tl.Subject, &subjectHeader); err == nil && subjectHeader.Type != "" {
-			objectType = subjectHeader.Type
+		if subjectType, err := readObjectType(subject); err == nil && subjectType != "" {
+			objectType = subjectType
 		}
 	} else if tl.Type == "THOR message" {
 		objectType = "message"
@@ -143,9 +142,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 	// The first non-empty of: the reason-aware entity of the subject, the
 	// subject's entity, an entity field of the whole line. Each is computed
 	// only when the ones before it are empty: the last decodes the line again.
-	// The handler calls share one decode of the subject.
 	handler := registry.Get(objectType)
-	subject := types.NewObject(tl.Subject)
 	entity := ""
 	if len(tl.Subject) > 0 && string(tl.Subject) != "null" {
 		if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {

@@ -1027,8 +1027,10 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 		return nil, nil, fmt.Errorf("%w: audit record has no object", errUnsupportedRecordSchema)
 	}
 
-	// Get object type for routing
-	objectType, err := record.GetObjectType()
+	// Get object type for routing. The type and the handler calls below share
+	// one decode of the object.
+	object := types.NewObject(record.Object)
+	objectType, err := readObjectType(object)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: invalid audit object: %v", errUnsupportedRecordSchema, err)
 	}
@@ -1061,10 +1063,8 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 		}
 	}
 
-	// Get type handler. The handler calls below share one decode of the
-	// object.
+	// Get type handler
 	handler := registry.Get(objectType)
-	object := types.NewObject(record.Object)
 
 	// OBSERVED is THOR's fallback scan timestamp, not an artifact or activity
 	// timestamp. Preserve it separately and still allow source log grammars to
