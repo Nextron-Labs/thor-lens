@@ -174,6 +174,37 @@ func TestPopulationExactObjectPathsAreScalarAndInjectionSafe(t *testing.T) {
 	}
 }
 
+// TestPopulationExactFieldsNormalizeToOneSpelling pins the exact-field
+// grammar: a normalized column in any case becomes its lower-case name, and
+// an object path keeps the spelling of its one to four keys.
+func TestPopulationExactFieldsNormalizeToOneSpelling(t *testing.T) {
+	key64 := "k" + strings.Repeat("0", 63)
+	for raw, want := range map[string]string{
+		"Object_Type": "object_type", " title ": "title", "ENTITY": "entity", "Module": "module",
+		"level": "level", "Record_Kind": "record_kind", "OBJECT_ID": "object_id",
+		"OBJECT.Path": "object.Path", " Object.FileInfo.SHA256 ": "object.FileInfo.SHA256",
+		"object.a.b.c.d": "object.a.b.c.d", "object._x9": "object._x9", "object." + key64: "object." + key64,
+	} {
+		normalized, err := normalizePopulationExactPredicates([]PopulationExactPredicate{{Field: raw, Value: "x"}})
+		if err != nil || len(normalized) != 1 || normalized[0].Field != want {
+			t.Errorf("field %q = %#v, %v; want %q", raw, normalized, err, want)
+		}
+	}
+	for _, raw := range []string{"", " "} {
+		if _, err := normalizePopulationExactPredicates([]PopulationExactPredicate{{Field: raw, Value: "x"}}); err == nil || !strings.Contains(err.Error(), "require non-empty field and value") {
+			t.Errorf("field %q error = %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"hostname", "object", "objectx.path", "object.a.b.c.d.e", "object.", "object.1a", "object.a-b",
+		"object.a..b", "object.päth", "object." + strings.Repeat("k", 65),
+	} {
+		if _, err := normalizePopulationExactPredicates([]PopulationExactPredicate{{Field: raw, Value: "x"}}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unsupported population exact field %q", raw)) {
+			t.Errorf("field %q error = %v", raw, err)
+		}
+	}
+}
+
 func TestAnalyzePopulationExactObjectPathsMatchNumberAndBoolean(t *testing.T) {
 	caseDir := t.TempDir()
 	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
