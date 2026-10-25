@@ -32,7 +32,7 @@ test -f "${fixture_path}"
 
 "${repository_root}/thorlens" --help | grep --fixed-strings 'Available Commands:' >/dev/null
 "${repository_root}/thorlens" --version | grep --fixed-strings 'thorlens version' >/dev/null
-"${repository_root}/thorlens" import --help | grep --fixed-strings -- '--log strings' >/dev/null
+"${repository_root}/thorlens" import --help | grep --fixed-strings -- '--log stringArray' >/dev/null
 "${repository_root}/thorlens" serve --help | grep --fixed-strings -- '--case string' >/dev/null
 "${repository_root}/thorlens-agents" --help | grep --fixed-strings 'validate' >/dev/null
 "${repository_root}/thorlens-agents" --version | grep --fixed-strings 'thorlens-agents version' >/dev/null
