@@ -91,12 +91,9 @@ func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.Cal
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	events := make([]EventResponse, 0, len(result.Events))
-	for i := range result.Events {
-		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
-			return annotationLoadError(err), nil
-		}
-		events = append(events, toEventResponse(&result.Events[i]))
+	events, err := h.eventResponses(ctx, result.Events)
+	if err != nil {
+		return annotationLoadError(err), nil
 	}
 
 	return toolResult(map[string]interface{}{

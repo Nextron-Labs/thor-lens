@@ -270,6 +270,29 @@ func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.Even
 	return nil
 }
 
+// eventResponse enriches row (enrichWithAnnotations) and returns its list
+// summary.
+func (h *Handler) eventResponse(ctx context.Context, row *storage.EventRow) (EventResponse, error) {
+	if err := h.enrichWithAnnotations(ctx, row); err != nil {
+		return EventResponse{}, err
+	}
+	return toEventResponse(row), nil
+}
+
+// eventResponses returns the enriched list summaries of rows, in order, and
+// fails as soon as one row cannot be enriched.
+func (h *Handler) eventResponses(ctx context.Context, rows []storage.EventRow) ([]EventResponse, error) {
+	events := make([]EventResponse, 0, len(rows))
+	for i := range rows {
+		event, err := h.eventResponse(ctx, &rows[i])
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, nil
+}
+
 // annotationLoadError reports that a list could not be enriched.
 func annotationLoadError(err error) *mcp.CallToolResult {
 	return toolError("Failed to load event annotations", map[string]interface{}{"details": err.Error()})
