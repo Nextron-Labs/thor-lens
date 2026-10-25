@@ -67,11 +67,13 @@ type anthropicResponse struct {
 
 // Chat sends a generic chat message and returns the response.
 func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	completion, err := c.complete(ctx, systemPrompt, userMessage, c.maxTokens)
+	completion, err := c.complete(ctx, systemPrompt, userMessage, false, c.maxTokens)
 	return completion.Text, err
 }
 
-func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessage string, maxTokens int) (chatCompletion, error) {
+// complete ignores structured: the Messages API has no JSON mode, so the
+// system prompt alone asks for JSON.
+func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessage string, _ bool, maxTokens int) (chatCompletion, error) {
 	req := anthropicRequest{
 		Model:     c.model,
 		MaxTokens: maxTokens,
@@ -149,7 +151,9 @@ func (c *AnthropicClient) ChatStructured(ctx context.Context, systemPrompt, user
 		schema,
 		c.structuredOutputRetries,
 		c.maxTokens,
-		c.complete,
+		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
+			return c.complete(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
+		},
 	)
 }
 

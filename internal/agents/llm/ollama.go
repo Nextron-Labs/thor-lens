@@ -118,11 +118,11 @@ type ollamaChatResponse struct {
 
 // Chat sends a generic chat message and returns the response.
 func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	completion, err := c.doChat(ctx, systemPrompt, userMessage, false, c.maxTokens)
+	completion, err := c.complete(ctx, systemPrompt, userMessage, false, c.maxTokens)
 	return completion.Text, err
 }
 
-func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
+func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
 	messages := []ollamaMessage{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		messages = append(messages, ollamaMessage{Role: "system", Content: systemPrompt})
@@ -237,7 +237,7 @@ func (c *OllamaClient) ChatStructured(ctx context.Context, systemPrompt, userMes
 		c.structuredOutputRetries,
 		c.maxTokens,
 		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			return c.doChat(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
+			return c.complete(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
 		},
 	)
 }

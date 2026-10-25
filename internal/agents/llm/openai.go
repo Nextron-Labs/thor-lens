@@ -79,19 +79,17 @@ type chatResponse struct {
 
 // Chat sends a generic chat message and returns the response
 func (c *OpenAIClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	messages := []chatMessage{
-		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: userMessage},
-	}
-
-	completion, err := c.doChat(ctx, messages, false, c.maxTokens)
+	completion, err := c.complete(ctx, systemPrompt, userMessage, false, c.maxTokens)
 	return completion.Text, err
 }
 
-func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, structured bool, maxTokens int) (chatCompletion, error) {
+func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
 	req := chatRequest{
-		Model:    c.model,
-		Messages: messages,
+		Model: c.model,
+		Messages: []chatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userMessage},
+		},
 	}
 	if c.useLegacyMaxTokens {
 		req.MaxTokens = maxTokens
@@ -188,11 +186,7 @@ func (c *OpenAIClient) ChatStructured(ctx context.Context, systemPrompt, userMes
 		c.structuredOutputRetries,
 		c.maxTokens,
 		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			messages := []chatMessage{
-				{Role: "system", Content: structuredSystemPrompt},
-				{Role: "user", Content: structuredUserMessage},
-			}
-			return c.doChat(ctx, messages, true, maxTokens)
+			return c.complete(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
 		},
 	)
 }
