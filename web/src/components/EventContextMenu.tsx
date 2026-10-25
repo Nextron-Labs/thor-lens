@@ -179,12 +179,8 @@ export function EventContextMenu({
             key={`${element.type}-${element.value}`}
             leftSection={element.icon}
             onClick={() => {
-              const val = element.value;
+              onShowRelatedElement(element.value);
               onClose();
-              // Use setTimeout to ensure menu closes first, then apply filter
-              setTimeout(() => {
-                onShowRelatedElement(val);
-              }, 0);
             }}
           >
             <Text size="xs" lineClamp={1} maw={220}>

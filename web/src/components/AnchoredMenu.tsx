@@ -24,7 +24,8 @@ const MENU_STYLES = {
   },
 };
 
-// The open menu of the event context menu and the text selection menu.
+// The open menu of the event context menu and the text selection menu. An
+// item runs its action first; the menu closes afterwards.
 export function AnchoredMenu({ x, y, centered = false, onClose, dropdownRef, children }: AnchoredMenuProps) {
   return (
     <Box
