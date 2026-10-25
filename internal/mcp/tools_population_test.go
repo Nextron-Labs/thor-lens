@@ -306,6 +306,43 @@ func TestMCPPopulationSelectorRejectsAmbiguousOrScoreOnlyConditions(t *testing.T
 	}
 }
 
+// TestMCPPopulationConditionRefusesContradictoryExactFields pins that two
+// condition.exact keys naming one field with different values are refused.
+// The predicates are combined with AND, so they could match no event, and
+// the empty result would read as an absence.
+func TestMCPPopulationConditionRefusesContradictoryExactFields(t *testing.T) {
+	handler := newPopulationContractHandler(t)
+	tool := handler.server.GetTool("get_event_statistics")
+	if tool == nil {
+		t.Fatal("get_event_statistics is not registered")
+	}
+	for name, test := range map[string]struct {
+		exact map[string]any
+		field string
+		keys  []any
+	}{
+		"column in two cases":      {map[string]any{"title": "TeamViewer finding", "Title": "Other finding"}, "title", []any{"Title", "title"}},
+		"column with space":        {map[string]any{"module": "Files", " module ": "Registry"}, "module", []any{" module ", "module"}},
+		"object prefix in 2 cases": {map[string]any{"object.ProductName": "TeamViewer", "OBJECT.ProductName": "Other"}, "object.ProductName", []any{"OBJECT.ProductName", "object.ProductName"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := tool.Handler(context.Background(), callArgs(map[string]any{"condition": map[string]any{"exact": test.exact}}))
+			result = mustCall(t, result, err)
+			if !result.IsError {
+				var response eventStatisticsResponse
+				decodeToolResult(t, result, &response)
+				t.Fatalf("contradictory exact fields %v succeeded with predicates %v and %d source records", test.exact, response.Condition.ExactPredicates, response.Matches.SourceRecords)
+			}
+			var refusal map[string]any
+			decodeToolError(t, result, &refusal)
+			keys, _ := refusal["keys"].([]any)
+			if refusal["error"] != "condition.exact gives one field two values" || refusal["field"] != test.field || len(keys) != 2 || keys[0] != test.keys[0] || keys[1] != test.keys[1] {
+				t.Fatalf("refusal = %#v, want field %q and keys %v", refusal, test.field, test.keys)
+			}
+		})
+	}
+}
+
 func TestMCPPopulationResultEnforcesByteBound(t *testing.T) {
 	result := populationToolResult(map[string]string{"value": strings.Repeat("x", maxPopulationResponseBytes)})
 	if result == nil || !result.IsError || result.StructuredContent != nil {
