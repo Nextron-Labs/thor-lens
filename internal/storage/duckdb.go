@@ -1778,20 +1778,32 @@ func boundScanIdentity(identity ScanIdentity) ScanIdentity {
 	}
 }
 
+// appendScanIdentityPredicate matches the events of the listed scans. The
+// identities travel in one JSON parameter and form a table that DuckDB joins
+// once. One OR term per scan made it compare every event with every scan, and
+// two parameters per scan cost binding time that grows with the square of
+// their number.
 func appendScanIdentityPredicate(args []interface{}, argNum int, identities []ScanIdentity) (string, []interface{}, int) {
-	parts := make([]string, 0, len(identities))
-	for _, identity := range identities {
-		parts = append(parts, fmt.Sprintf(
-			"(%s = $%d AND %s = $%d)", scanIdentityHostnameSQL, argNum, scanIdentityScanIDSQL, argNum+1,
-		))
-		bound := boundScanIdentity(identity)
-		args = append(args, bound.Hostname, bound.ScanID)
-		argNum += 2
-	}
-	if len(parts) == 0 {
+	if len(identities) == 0 {
 		return "FALSE", args, argNum
 	}
-	return "(" + strings.Join(parts, " OR ") + ")", args, argNum
+	type jsonScanIdentity struct {
+		Hostname string `json:"identity_hostname"`
+		ScanID   string `json:"identity_scan_id"`
+	}
+	rows := make([]jsonScanIdentity, 0, len(identities))
+	for _, identity := range identities {
+		rows = append(rows, jsonScanIdentity(boundScanIdentity(identity)))
+	}
+	// A slice of string pairs always encodes.
+	encoded, _ := json.Marshal(rows)
+	predicate := fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM (SELECT unnest(from_json($%d, "+
+			`'[{"identity_hostname":"VARCHAR","identity_scan_id":"VARCHAR"}]'`+
+			")) AS scan_identity) WHERE scan_identity.identity_hostname = %s AND scan_identity.identity_scan_id = %s)",
+		argNum, scanIdentityHostnameSQL, scanIdentityScanIDSQL,
+	)
+	return predicate, append(args, string(encoded)), argNum + 1
 }
 
 func appendDetectionBearingFilter(query string, detectionBearing *bool) string {
