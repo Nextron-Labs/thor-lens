@@ -3,6 +3,7 @@ import { IconInfoCircle } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 import { getHostnameColor } from '../theme';
 import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
+import { scanIsComplete } from '../utils/ingestScan';
 
 function formatSourceFormat(value?: string): string {
   switch (value) {
@@ -50,7 +51,7 @@ export function CaseSummaryPopover({
   const completionConfirmed = ingestionCompletion === 'reported_complete'
     && ingestionCoverage === 'count_consistent';
   const scans = ingestion?.scans || [];
-  const scansReportedComplete = scans.filter((scan) => scan.finish_observed === true).length;
+  const scansReportedComplete = scans.filter(scanIsComplete).length;
 
   // The size middleware caps the dropdown at the viewport space next to the
   // trigger. The inner stack scrolls instead of the dropdown so the arrow, which

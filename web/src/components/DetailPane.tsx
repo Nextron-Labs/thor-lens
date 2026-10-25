@@ -38,6 +38,7 @@ import type {
   TagAnnotation,
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
+import { assessmentConfidencePercent } from '../utils/assessmentConfidence';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { prettifyJSON } from '../utils/rawJson';
 import { getThorScoreColor } from '../utils/thorScore';
@@ -375,14 +376,11 @@ function getDetailContent(event: EventDetail, tab: string): string {
       return prettifyJSON(event.raw_references);
     case 'assessments':
       return (event.ai_assessments || []).map((assessment) => {
-        const confidence = assessment.confidence <= 1
-          ? assessment.confidence * 100
-          : assessment.confidence;
         const assessedAt = assessment.assessed_at
           || assessment.created_at;
         return [
           `Verdict: ${assessment.verdict}`,
-          `Confidence: ${Math.round(Math.max(0, Math.min(100, confidence)))}%`,
+          `Confidence: ${assessmentConfidencePercent(assessment.confidence)}%`,
           `Summary: ${assessment.summary}`,
           assessment.scenario_id ? `Scenario: ${assessment.scenario_id}` : '',
           assessment.scenario_version ? `Scenario version: ${assessment.scenario_version}` : '',
