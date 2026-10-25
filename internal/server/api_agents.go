@@ -341,14 +341,23 @@ func (h *APIHandler) HandleDeleteAgentRun(w http.ResponseWriter, r *http.Request
 	writeJSON(w, map[string]string{"status": "deleted"})
 }
 
-// HandleGetAgentRunSteps gets steps for a run
+// HandleGetAgentRunSteps gets steps for a run: 404 for a run that does not
+// exist, an empty list for a run without steps.
 func (h *APIHandler) HandleGetAgentRunSteps(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("run_id")
+	// The steps query finds nothing for an unknown run, so look the run up.
+	if _, err := h.agentService.GetRunStatus(runID); err != nil {
+		writeError(w, agentErrorStatus(err), err.Error())
+		return
+	}
 
 	steps, err := h.agentService.GetRunSteps(runID)
 	if err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
 		return
+	}
+	if steps == nil {
+		steps = []status.AgentStep{}
 	}
 
 	writeJSON(w, steps)
