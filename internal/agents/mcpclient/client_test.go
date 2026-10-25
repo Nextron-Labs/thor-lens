@@ -278,6 +278,227 @@ func TestFindRelatedEventsWithWindowPreservesRequestedWindow(t *testing.T) {
 	}
 }
 
+// A find_related_events result that lists its events flat is taken as it is,
+// and an event that a group repeats is listed once.
+func TestFindRelatedEventsPrefersAFlatListAndListsEachEventOnce(t *testing.T) {
+	tests := []struct {
+		name   string
+		result string
+		want   []string
+	}{
+		{
+			name:   "flat list beside the groups",
+			result: `{"events":[{"event_id":"flat"}],"reference_matches":{"events":[{"event_id":"grouped"}]}}`,
+			want:   []string{"flat"},
+		},
+		{
+			name:   "event repeated within a group",
+			result: `{"reference_matches":{"events":[{"event_id":"r"},{"event_id":"r"},{"event_id":"s"}]},"entity_matches":{"events":[{"event_id":"s"}]}}`,
+			want:   []string{"r", "s"},
+		},
+		{
+			name:   "no matches",
+			result: `{"reference_matches":{"events":[]},"entity_matches":{"events":[]},"temporal_matches":{"events":[]}}`,
+			want:   []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newMCPTestServer(t, func(toolCallRequest) string { return tt.result })
+			defer server.Close()
+
+			events, err := NewClient(server.URL).FindRelatedEventsWithWindow(context.Background(), "pivot", 5, 10)
+			if err != nil {
+				t.Fatalf("FindRelatedEventsWithWindow() error = %v", err)
+			}
+			if got := eventIDs(events); fmt.Sprint(got) != fmt.Sprint(tt.want) {
+				t.Fatalf("events = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// get_events_around_time answers with one flat list of events and its count,
+// total and has_more.
+func TestGetEventsAroundTimeSendsWindowAndLimitAndReadsTheEventList(t *testing.T) {
+	var calls []toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		calls = append(calls, req)
+		return `{"events":[{"event_id":"pivot"},{"event_id":"before","score":70}],"count":2,"total":120,"has_more":true,` +
+			`"center":"2026-01-08T14:05:07Z","window_minutes":5,"from":"2026-01-08T14:00:07Z","to":"2026-01-08T14:10:07Z","exclusions_applied":false}`
+	})
+	defer server.Close()
+	client := NewClient(server.URL)
+	ctx := context.Background()
+
+	withLimit, err := client.GetEventsAroundTimeWithLimit(ctx, "pivot", 5, 2)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTimeWithLimit() error = %v", err)
+	}
+	withDefault, err := client.GetEventsAroundTime(ctx, "pivot", 30)
+	if err != nil {
+		t.Fatalf("GetEventsAroundTime() error = %v", err)
+	}
+	for _, events := range [][]Event{withLimit, withDefault} {
+		if got := eventIDs(events); fmt.Sprint(got) != "[pivot before]" || events[1].Score != 70 {
+			t.Fatalf("events = %v (%#v), want [pivot before]", got, events)
+		}
+	}
+
+	want := []map[string]interface{}{
+		{"event_id": "pivot", "window_minutes": 5.0, "limit": 2.0},
+		{"event_id": "pivot", "window_minutes": 30.0},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %d, want %d", len(calls), len(want))
+	}
+	for index, call := range calls {
+		if call.Params.Name != "get_events_around_time" || fmt.Sprint(call.Params.Arguments) != fmt.Sprint(want[index]) {
+			t.Errorf("call %d = %s %v, want get_events_around_time %v", index, call.Params.Name, call.Params.Arguments, want[index])
+		}
+	}
+}
+
+// A neighborhood cut at the limit must not look complete: the result keeps
+// the window's total and has_more.
+func TestGetEventsAroundTimeResultReportsATruncatedWindow(t *testing.T) {
+	tests := []struct {
+		name        string
+		result      string
+		wantEvents  int
+		wantTotal   int
+		wantHasMore bool
+	}{
+		{name: "cut at the limit", result: `{"events":[{"event_id":"a"}],"count":1,"total":120,"has_more":true}`, wantEvents: 1, wantTotal: 120, wantHasMore: true},
+		{name: "complete", result: `{"events":[{"event_id":"a"},{"event_id":"b"}],"count":2,"total":2,"has_more":false}`, wantEvents: 2, wantTotal: 2},
+		{name: "bare array of an older server", result: `[{"event_id":"a"}]`, wantEvents: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newMCPTestServer(t, func(toolCallRequest) string { return tt.result })
+			defer server.Close()
+
+			result, err := NewClient(server.URL).GetEventsAroundTimeResult(context.Background(), "a", 30, 1)
+			if err != nil {
+				t.Fatalf("GetEventsAroundTimeResult() error = %v", err)
+			}
+			if len(result.Events) != tt.wantEvents || result.Total != tt.wantTotal || result.HasMore != tt.wantHasMore {
+				t.Fatalf("result = %d events, total %d, has_more %t; want %d events, total %d, has_more %t",
+					len(result.Events), result.Total, result.HasMore, tt.wantEvents, tt.wantTotal, tt.wantHasMore)
+			}
+		})
+	}
+}
+
+// find_related_events reports per group whether it left matches out and why,
+// and where it searched; the merged event list alone hides all of it.
+func TestFindRelatedEventsResultReportsGroupsAndScope(t *testing.T) {
+	server := newMCPTestServer(t, func(toolCallRequest) string {
+		return `{
+			"source_event":{"event_id":"pivot"},
+			"scope":{"mode":"source_scan","hostname":"HOST-A","scan_id":"scan-a",
+				"reference_matches":"case_for_explicit_references; source_scan_for_shared_characteristics",
+				"entity_matches":"source_scan","temporal_matches":"source_scan","note":"restricted to the pivot source scan"},
+			"reference_matches":{"events":[{"event_id":"r1"},{"event_id":"r2"}],"count":2,"has_more":true,
+				"warning":"searched the first 64 of 70 reference targets"},
+			"entity_matches":{"events":[],"count":0,"has_more":true,"reason":"result limit reached by reference matches"},
+			"temporal_matches":{"events":[],"count":0,"has_more":true,"window_minutes":60,"available":true,
+				"reason":"result limit reached by reference matches"},
+			"total_related":2,"exclusions_applied":false
+		}`
+	})
+	defer server.Close()
+
+	result, err := NewClient(server.URL).FindRelatedEventsResult(context.Background(), "pivot", 60, 2)
+	if err != nil {
+		t.Fatalf("FindRelatedEventsResult() error = %v", err)
+	}
+	if got := eventIDs(result.Events); fmt.Sprint(got) != "[r1 r2]" {
+		t.Fatalf("events = %v, want [r1 r2]", got)
+	}
+	if !result.ReferenceMatches.HasMore || result.ReferenceMatches.Warning != "searched the first 64 of 70 reference targets" {
+		t.Fatalf("reference matches = %+v, want has_more and the warning", result.ReferenceMatches)
+	}
+	for name, group := range map[string]RelatedEventMatches{"entity": result.EntityMatches, "temporal": result.TemporalMatches} {
+		if !group.HasMore || group.Reason != "result limit reached by reference matches" {
+			t.Fatalf("%s matches = %+v, want has_more and the reason", name, group)
+		}
+	}
+	if scope := result.Scope; scope.Mode != "source_scan" || scope.Hostname != "HOST-A" || scope.ScanID != "scan-a" ||
+		scope.EntityMatches != "source_scan" || scope.TemporalMatches != "source_scan" || scope.Note == "" ||
+		!strings.HasPrefix(scope.ReferenceMatches, "case_for_explicit_references") {
+		t.Fatalf("scope = %+v", scope)
+	}
+}
+
+// Every tool that lists events also accepts the bare array of events that
+// servers answered with before the result became an object.
+func TestEventListToolsAcceptAnObjectOrABareArray(t *testing.T) {
+	calls := []struct {
+		tool string
+		call func(*Client) ([]Event, error)
+	}{
+		{"search_events", func(c *Client) ([]Event, error) {
+			return c.SearchEvents(context.Background(), SearchParams{Query: "evil"})
+		}},
+		{"get_high_score_events", func(c *Client) ([]Event, error) {
+			return c.GetHighScoreEvents(context.Background(), 50, 10)
+		}},
+		{"get_events_around_time", func(c *Client) ([]Event, error) {
+			return c.GetEventsAroundTimeWithLimit(context.Background(), "pivot", 5, 10)
+		}},
+		{"find_related_events", func(c *Client) ([]Event, error) {
+			return c.FindRelatedEventsWithWindow(context.Background(), "pivot", 5, 10)
+		}},
+	}
+	results := []struct {
+		name    string
+		result  string
+		want    []string
+		wantErr string
+	}{
+		{name: "object", result: `{"events":[{"event_id":"a"},{"event_id":"b"}],"has_more":false}`, want: []string{"a", "b"}},
+		{name: "bare array", result: `[{"event_id":"a"},{"event_id":"b"}]`, want: []string{"a", "b"}},
+		{name: "string", result: `"no events"`, wantErr: "failed to parse events: json: cannot unmarshal string"},
+		{name: "events of the wrong type", result: `{"events":"a"}`, wantErr: "failed to parse events: json: cannot unmarshal string"},
+	}
+	for _, call := range calls {
+		for _, tt := range results {
+			t.Run(call.tool+"/"+tt.name, func(t *testing.T) {
+				server := newMCPTestServer(t, func(req toolCallRequest) string {
+					if req.Params.Name != call.tool {
+						t.Errorf("tool = %q, want %q", req.Params.Name, call.tool)
+					}
+					return tt.result
+				})
+				defer server.Close()
+
+				events, err := call.call(NewClient(server.URL))
+				if tt.wantErr != "" {
+					if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+						t.Fatalf("error = %v, want prefix %q", err, tt.wantErr)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("error = %v", err)
+				}
+				if got := eventIDs(events); fmt.Sprint(got) != fmt.Sprint(tt.want) {
+					t.Fatalf("events = %v, want %v", got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+func eventIDs(events []Event) []string {
+	ids := make([]string, 0, len(events))
+	for _, event := range events {
+		ids = append(ids, event.EventID)
+	}
+	return ids
+}
+
 func TestGetLogLineNeighborhoodUsesPivotAndParsesMatchMetadata(t *testing.T) {
 	var receivedArgs map[string]interface{}
 	server := newMCPTestServer(t, func(req toolCallRequest) string {
@@ -684,6 +905,42 @@ func TestAnnotationCallsOmitIncompleteProvenance(t *testing.T) {
 	}
 }
 
+// The annotation tools reject arguments they do not declare and the server
+// stores what it receives, so a provenance field that is not set is left out
+// rather than sent empty.
+func TestAnnotationCallsSendOnlyTheProvenanceFieldsThatAreSet(t *testing.T) {
+	var calls []toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		calls = append(calls, req)
+		return `{}`
+	})
+	defer server.Close()
+
+	client := NewClient(server.URL)
+	provenance := AnnotationProvenance{RunID: "run-7", ScenarioID: "scenario-7", Severity: "high", EvidenceEventIDs: []string{}}
+	client.SetAnnotationProvenance(provenance)
+	ctx := context.Background()
+	if err := client.AddComment(ctx, "event-1", "note"); err != nil {
+		t.Fatalf("AddComment() error = %v", err)
+	}
+	if err := client.ApplyAgentAnnotationBundle(ctx, "event-1", []string{"tag"}, "note", false, "", provenance); err != nil {
+		t.Fatalf("ApplyAgentAnnotationBundle() error = %v", err)
+	}
+
+	want := []map[string]interface{}{
+		{"event_id": "event-1", "comment": "note", "run_id": "run-7", "scenario_id": "scenario-7", "severity": "high"},
+		{"event_id": "event-1", "tags": []interface{}{"tag"}, "comment": "note", "bookmark": false, "run_id": "run-7", "scenario_id": "scenario-7", "severity": "high"},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %d, want %d", len(calls), len(want))
+	}
+	for index, call := range calls {
+		if fmt.Sprint(call.Params.Arguments) != fmt.Sprint(want[index]) {
+			t.Errorf("%s arguments = %v, want %v", call.Params.Name, call.Params.Arguments, want[index])
+		}
+	}
+}
+
 func TestConcurrentCallToolUsesUniqueRequestIDs(t *testing.T) {
 	const callCount = 32
 	var mu sync.Mutex
@@ -987,6 +1244,64 @@ func TestCallToolErrorsTruncateEmbeddedBodies(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The client reads at most maxResponseBytes of a response, so a misbehaving
+// server or proxy cannot make it hold an unbounded body, and the error quotes
+// only the start of the body.
+func TestCallToolRejectsAResponseBodyOverTheLimit(t *testing.T) {
+	const limit = 1 << 20
+	page := "<!doctype html><html>" + strings.Repeat("<p>filler</p>", limit/13) + "</html>"
+	tests := []struct {
+		name    string
+		status  int
+		body    []byte
+		wantErr string
+	}{
+		{name: "result at the limit", status: http.StatusOK, body: rpcResponseOfSize(t, limit)},
+		{name: "result one byte over the limit", status: http.StatusOK, body: rpcResponseOfSize(t, limit+1),
+			wantErr: `MCP response body (status 200) is larger than 1 MiB: {"jsonrpc":"2.0","id":1,`},
+		{name: "error page over the limit", status: http.StatusBadGateway, body: []byte(page),
+			wantErr: "MCP response body (status 502) is larger than 1 MiB: <!doctype html><html><p>filler</p>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write(tt.body)
+			}))
+			defer server.Close()
+			client := NewClient(server.URL)
+			client.maxResponseBytes = limit
+
+			_, err := client.CallTool(context.Background(), "get_case_info", nil)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("CallTool() of a %d-byte response error = %v, want success", len(tt.body), err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+				t.Fatalf("CallTool() of a %d-byte response error = %.400v, want prefix %q", len(tt.body), err, tt.wantErr)
+			}
+			if len(err.Error()) > 512 {
+				t.Fatalf("error has %d bytes, want the quoted body capped at 256", len(err.Error()))
+			}
+		})
+	}
+}
+
+// rpcResponseOfSize returns a JSON-RPC tools/call response of exactly size
+// bytes: a text result that is a JSON object padded to fit.
+func rpcResponseOfSize(t *testing.T, size int) []byte {
+	t.Helper()
+	head := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"pad\":\"`
+	tail := `\"}"}]}}`
+	padding := size - len(head) - len(tail)
+	if padding < 0 {
+		t.Fatalf("a response cannot be %d bytes", size)
+	}
+	return []byte(head + strings.Repeat("x", padding) + tail)
 }
 
 func TestSnippet(t *testing.T) {
