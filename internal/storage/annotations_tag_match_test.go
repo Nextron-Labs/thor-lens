@@ -2,7 +2,9 @@ package storage
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"unicode"
 )
 
 // Older versions stored a tag as sent, blanks included: the web API until July
@@ -75,6 +77,40 @@ func TestTagRemovalAndLookupMatchTagsStoredWithBlanks(t *testing.T) {
 		}
 		if !slices.Equal(remaining, test.remaining) {
 			t.Errorf("tags of %s after removing %q = %q, want %q", test.eventID, test.tag, remaining, test.remaining)
+		}
+	}
+}
+
+// SQL trims a stored tag with trim(tag, blanks) and Go trims a requested one
+// with TrimTag. Both must remove the same characters, and only around the
+// tag, or a tag and the request for it could differ by a blank that one side
+// left.
+func TestSQLTrimRemovesTheBlanksTrimTagRemoves(t *testing.T) {
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if listed := strings.ContainsRune(blanks, r); listed != unicode.IsSpace(r) {
+			t.Errorf("%U: listed in blanks = %v, unicode.IsSpace = %v", r, listed, !listed)
+		}
+	}
+
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	values := []string{
+		// U+2026 and U+00A9 share their first UTF-8 bytes with blanks.
+		"\u2026tag\u2026", "\u00a9tag\u00a9", "\u00a0 \t mixed \u3000\n",
+	}
+	for _, r := range blanks {
+		values = append(values, string(r)+"in"+string(r)+"side"+string(r))
+	}
+	for _, value := range values {
+		var trimmed string
+		if err := store.db.QueryRow("SELECT trim(?, ?)", value, blanks).Scan(&trimmed); err != nil {
+			t.Fatalf("SELECT trim(%q) error = %v", value, err)
+		}
+		if want := TrimTag(value); trimmed != want {
+			t.Errorf("SQL trim(%q) = %q, TrimTag = %q", value, trimmed, want)
 		}
 	}
 }

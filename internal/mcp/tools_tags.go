@@ -169,7 +169,8 @@ func (h *Handler) handleRemoveTag(ctx context.Context, request mcp.CallToolReque
 		return toolError("event_id is required"), nil
 	}
 
-	tag := mcp.ParseString(request, "tag", "")
+	// The tag is trimmed as add_tag trims it, also for the reply.
+	tag := storage.TrimTag(mcp.ParseString(request, "tag", ""))
 	if tag == "" {
 		return toolError("tag is required"), nil
 	}

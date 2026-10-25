@@ -977,6 +977,14 @@ Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/exclusion-filters` answers with the saved filter's `id` and `"created": false`;
 a client must not undo such an add by removing that tag or filter.
 
+`POST /api/event/{id}/tags` stores a tag without the blanks around it.
+`DELETE /api/event/{id}/tags/{tag}` and the `tag` and `tags` filters of the
+event lists compare tags the same way, the stored ones included: deleting
+`%20x%20` removes the tag `x`, and a tag that an earlier version stored with
+blanks is removed and found under its trimmed spelling too. Earlier versions
+compared the stored tag exactly, so such a delete answered `ok` and removed
+nothing.
+
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per
 THOR scan. `GET /api/app-state` leaves both out of `active_case.ingestion`, and
