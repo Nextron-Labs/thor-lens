@@ -354,6 +354,22 @@ but pauses receiver auto-activation for the rest of the process. A case can
 still be opened manually to restore MCP access; restarting restores automatic
 receiver binding.
 
+Lens collects committed records into larger batches instead of publishing one
+per checkpoint: it publishes the waiting records once they amount to 4 MiB, or
+5 seconds after it first found them waiting, whichever comes first. Each batch
+writes one Parquet file per month its events fall into, and every query reads
+every file, so fewer, larger batches keep a long-running case fast. A record
+therefore becomes queryable up to about 5 seconds after its checkpoint, plus
+the time to normalize the batch; until then the **Network receiver** tab counts
+it as processing. The first batch of a case is published at once, so the case
+can be opened as soon as records arrive. Sealing projects every committed
+record before it publishes the case, a scan removal preview first projects the
+waiting records when the case does not hold all of that scan's records yet, and
+stopping the service projects the records Lens was holding back. Records
+committed but not yet projected when the process ended, for example in a
+crash, are projected as soon as the service starts again; the receive session
+is their durable copy.
+
 If Lens cannot process a committed checkpoint into the case, it keeps the
 received data and retries. Until a retry succeeds, the **Network receiver** tab
 shows **Newly received records are not ready for analysis** below its
@@ -472,8 +488,9 @@ the separate TCP/TLS listener, not to the HTTP API.
 
 - Input is limited to THOR JSON Log v3 (`v3.x`) records.
 - Records become queryable after their durable receive checkpoint has been
-  normalized into an immutable live batch. They are not exposed from an
-  uncommitted socket buffer or partial frame.
+  normalized into an immutable live batch, up to about 5 seconds after the
+  checkpoint (see above). They are not exposed from an uncommitted socket
+  buffer or partial frame.
 - The receiver reports what Lens observed. It does not claim that THOR is still
   running, failed, or reached a percentage of completion.
 - TCP provides ordered delivery and backpressure, but native Syslog has no

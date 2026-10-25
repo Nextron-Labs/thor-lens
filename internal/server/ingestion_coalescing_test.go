@@ -210,3 +210,136 @@ func TestRecordsCommittedButNotProjectedBeforeACrashAreProjectedAtTheNextStart(t
 	}
 	requireLiveCaseHoldsCommittedRecords(t, second.receiver, second.service.caseDir)
 }
+
+// coalescingTicks runs projection ticks of stack at offsets from one start
+// time and returns the materialized records after each.
+func coalescingTicks(t *testing.T, stack *idleTickStack) func(time.Duration) int64 {
+	start := time.Now()
+	return func(at time.Duration) int64 {
+		t.Helper()
+		if err := stack.service.projectDueAndMaybeActivate(context.Background(), start.Add(at)); err != nil {
+			t.Fatalf("projection tick at %s: %v", at, err)
+		}
+		return stack.service.state().Session.MaterializedRecords
+	}
+}
+
+// waitForCommittedRecords waits until the receiver of stack has committed
+// records and no sender is connected.
+func (s *idleTickStack) waitForCommittedRecords(t *testing.T, records int64) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		checkpoint, err := s.receiver.CommittedCheckpoint()
+		if err == nil && checkpoint.Summary.Records == records && s.receiver.Snapshot().ActiveConnections == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("receiver did not commit %d records: %v", records, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A tick projects the first batch of a case at once and then leaves small
+// backlogs until liveProjectionBacklogDelay after the tick that first left
+// them. While nothing new is committed, it does not read the checkpoint.
+func TestProjectionTickHoldsASmallBacklogUntilItIsDue(t *testing.T) {
+	stack := openIdleTickStack(t)
+	tick := coalescingTicks(t, stack)
+	stack.receiveScans(t, 0, 1)
+	if records := tick(0); records != 1 {
+		t.Fatalf("first batch: materialized records = %d, want 1 at once", records)
+	}
+
+	stack.receiveScans(t, 1, 1)
+	left := liveProjectionPollInterval
+	if records := tick(left); records != 1 {
+		t.Fatalf("a tick projected a small backlog at once: materialized records = %d, want 1", records)
+	}
+	reads := stack.counter.reads.Load()
+	if records := tick(left + liveProjectionBacklogDelay - time.Millisecond); records != 1 {
+		t.Fatalf("a tick projected a small backlog before its delay: materialized records = %d, want 1", records)
+	}
+	if reads := stack.counter.reads.Load() - reads; reads != 0 {
+		t.Errorf("a tick holding back an unchanged backlog read the checkpoint %d times, want 0", reads)
+	}
+	stack.receiveScans(t, 2, 1)
+	if records := tick(left + time.Second); records != 1 {
+		t.Fatalf("after a further commit: materialized records = %d, want 1", records)
+	}
+	if records := tick(left + liveProjectionBacklogDelay); records != 3 {
+		t.Fatalf("at the delay: materialized records = %d, want 3", records)
+	}
+
+	// The next backlog waits a whole delay from the tick that leaves it.
+	stack.receiveScans(t, 3, 1)
+	left += liveProjectionBacklogDelay + liveProjectionPollInterval
+	if records := tick(left); records != 3 {
+		t.Fatalf("the next small backlog was projected at once: materialized records = %d, want 3", records)
+	}
+	if records := tick(left + liveProjectionBacklogDelay); records != 4 {
+		t.Fatalf("the next backlog at its delay: materialized records = %d, want 4", records)
+	}
+}
+
+// A backlog of liveProjectionBacklogBytes is projected at once.
+func TestProjectionTickProjectsABacklogOfTheSizeLimitAtOnce(t *testing.T) {
+	stack := openIdleTickStack(t)
+	tick := coalescingTicks(t, stack)
+	stack.receiveScans(t, 0, 1)
+	if records := tick(0); records != 1 {
+		t.Fatalf("first batch: materialized records = %d, want 1", records)
+	}
+	large := func(count int) []string {
+		records := make([]string, count)
+		for index := range records {
+			records[index] = receivedScanTestRecord("THOR assessment", "Warning", "Files", "HOST-LARGE", "scan-large",
+				strings.Repeat("x", liveProjectionBacklogBytes/8), `{}`)
+		}
+		return records
+	}
+	address := stack.receiver.Snapshot().ListenAddress
+	sendReceivedScanTestRecords(t, address, large(7))
+	stack.waitForCommittedRecords(t, 8)
+	if records := tick(liveProjectionPollInterval); records != 1 {
+		t.Fatalf("a tick projected 7/8 of the size limit at once: materialized records = %d, want 1", records)
+	}
+	sendReceivedScanTestRecords(t, address, large(1))
+	stack.waitForCommittedRecords(t, 9)
+	if records := tick(2 * liveProjectionPollInterval); records != 9 {
+		t.Fatalf("a tick left a backlog of the size limit: materialized records = %d, want 9", records)
+	}
+}
+
+// While the projection retries a failure, a tick projects at once.
+func TestProjectionTickRetriesAFailureAtOnce(t *testing.T) {
+	stack := openIdleTickStack(t)
+	tick := coalescingTicks(t, stack)
+	stack.receiveScans(t, 0, 1)
+	tick(0)
+	stack.receiveScans(t, 1, 1)
+	if records := tick(liveProjectionPollInterval); records != 1 {
+		t.Fatalf("materialized records = %d, want the small backlog held back", records)
+	}
+	stack.service.setProjectionFailure()
+	if records := tick(2 * liveProjectionPollInterval); records != 2 {
+		t.Fatalf("a tick retrying a failure held the backlog back: materialized records = %d, want 2", records)
+	}
+}
+
+// Close projects the records that the loop held back.
+func TestCloseProjectsTheRecordsTheLoopHeldBack(t *testing.T) {
+	stack := openIdleTickStack(t)
+	tick := coalescingTicks(t, stack)
+	stack.receiveScans(t, 0, 1)
+	tick(0)
+	stack.receiveScans(t, 1, 2)
+	if records := tick(liveProjectionPollInterval); records != 1 {
+		t.Fatalf("materialized records = %d, want the small backlog held back", records)
+	}
+	if err := stack.service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requireLiveCaseHoldsCommittedRecords(t, stack.receiver, stack.service.caseDir)
+}

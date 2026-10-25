@@ -528,9 +528,10 @@ security, lifecycle, recovery, and finalization details.
 The receiver keeps transport state, ingestion health, THOR-reported completion,
 and report-count coverage separate. A closed or inactive connection therefore
 never proves that THOR finished. Durable records are normalized into immutable
-case batches as they arrive, so the case can be opened and queried from the UI
-and MCP before every scan finishes. An event already received is valid evidence;
-the still-changing scan population is what remains provisional.
+case batches within seconds of their arrival, so the case can be opened and
+queried from the UI and MCP before every scan finishes. An event already
+received is valid evidence; the still-changing scan population is what remains
+provisional.
 
 When the receiver is started without an explicit `--case`, Lens automatically
 activates its destination as the service case after the first non-empty batch
