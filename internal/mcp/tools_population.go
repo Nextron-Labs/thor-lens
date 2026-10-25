@@ -552,67 +552,87 @@ func (h *Handler) parsePopulationSelector(ctx context.Context, request mcp.CallT
 			"hint": "Use event_id for an exact pivot fingerprint, or condition for an explicit text/exact filter.",
 		})
 	}
-	selector := &populationToolSelector{filter: storage.EventsFilter{IncludeUntimed: true}}
+	var selector *populationToolSelector
+	var resultErr *mcp.CallToolResult
 	if eventID != "" {
-		if invalid := h.validateEventID(ctx, eventID); invalid != nil {
-			return nil, invalid
-		}
-		event, err := h.query.GetEventDetailContext(ctx, eventID)
-		if err != nil {
-			return nil, eventLookupError(eventID, err)
-		}
-		fields, arrayErr := parseStrictStringArray(request, "match_fields")
-		if arrayErr != nil {
-			return nil, arrayErr
-		}
-		if len(fields) == 0 {
-			fields = defaultPopulationPivotFields
-		}
-		if len(fields) > 4 {
-			return nil, toolError("match_fields accepts at most 4 fields")
-		}
-		seen := make(map[string]struct{}, len(fields))
-		for _, rawField := range fields {
-			field, fieldErr := storage.NormalizePopulationExactField(rawField)
-			if fieldErr != nil {
-				return nil, toolError("Invalid match field", map[string]interface{}{"field": rawField, "details": fieldErr.Error()})
-			}
-			if _, duplicate := seen[field]; duplicate {
-				continue
-			}
-			value, err := populationPivotFieldValue(event, field)
-			if err != nil {
-				return nil, toolError("Pivot field is unavailable", map[string]interface{}{
-					"event_id": eventID, "field": field, "details": err.Error(),
-					"hint": "Choose one or more non-empty exact fields or scalar object paths. The default entity pivot requires a non-empty stored entity.",
-				})
-			}
-			seen[field] = struct{}{}
-			selector.exact = append(selector.exact, storage.PopulationExactPredicate{Field: field, Value: value})
-			selector.response.MatchFields = append(selector.response.MatchFields, field)
-		}
-		selector.response.Mode = "pivot_exact"
-		selector.response.PivotEventID = eventID
-		selector.response.Comparison = "case_insensitive_trimmed_exact_values; object_path_keys_are_case_sensitive"
-		selector.response.SemanticClaim = "shared_characteristics_only"
-		selector.response.Warning = "Matches share the reported exact characteristics. This does not prove semantic equivalence or a forensic relationship."
+		selector, resultErr = h.pivotPopulationSelector(ctx, request, eventID)
 	} else {
-		if mcp.ParseArgument(request, "match_fields", nil) != nil {
-			return nil, toolError("match_fields is only valid with event_id")
-		}
-		condition, ok := rawCondition.(map[string]interface{})
-		if !ok {
-			return nil, toolError("condition must be a JSON object")
-		}
-		if resultErr := parseExplicitPopulationCondition(condition, selector); resultErr != nil {
-			return nil, resultErr
-		}
+		selector, resultErr = conditionPopulationSelector(request, rawCondition)
+	}
+	if resultErr != nil {
+		return nil, resultErr
 	}
 	exclusionsSet, resultErr := h.applyPopulationExclusions(request, &selector.filter)
 	if resultErr != nil {
 		return nil, resultErr
 	}
 	selector.exclusionsSet = exclusionsSet
+	return selector, nil
+}
+
+// pivotPopulationSelector selects the events that share the pivot event's
+// values of match_fields.
+func (h *Handler) pivotPopulationSelector(ctx context.Context, request mcp.CallToolRequest, eventID string) (*populationToolSelector, *mcp.CallToolResult) {
+	selector := &populationToolSelector{filter: storage.EventsFilter{IncludeUntimed: true}}
+	if invalid := h.validateEventID(ctx, eventID); invalid != nil {
+		return nil, invalid
+	}
+	event, err := h.query.GetEventDetailContext(ctx, eventID)
+	if err != nil {
+		return nil, eventLookupError(eventID, err)
+	}
+	fields, arrayErr := parseStrictStringArray(request, "match_fields")
+	if arrayErr != nil {
+		return nil, arrayErr
+	}
+	if len(fields) == 0 {
+		fields = defaultPopulationPivotFields
+	}
+	if len(fields) > 4 {
+		return nil, toolError("match_fields accepts at most 4 fields")
+	}
+	seen := make(map[string]struct{}, len(fields))
+	for _, rawField := range fields {
+		field, fieldErr := storage.NormalizePopulationExactField(rawField)
+		if fieldErr != nil {
+			return nil, toolError("Invalid match field", map[string]interface{}{"field": rawField, "details": fieldErr.Error()})
+		}
+		if _, duplicate := seen[field]; duplicate {
+			continue
+		}
+		value, err := populationPivotFieldValue(event, field)
+		if err != nil {
+			return nil, toolError("Pivot field is unavailable", map[string]interface{}{
+				"event_id": eventID, "field": field, "details": err.Error(),
+				"hint": "Choose one or more non-empty exact fields or scalar object paths. The default entity pivot requires a non-empty stored entity.",
+			})
+		}
+		seen[field] = struct{}{}
+		selector.exact = append(selector.exact, storage.PopulationExactPredicate{Field: field, Value: value})
+		selector.response.MatchFields = append(selector.response.MatchFields, field)
+	}
+	selector.response.Mode = "pivot_exact"
+	selector.response.PivotEventID = eventID
+	selector.response.Comparison = "case_insensitive_trimmed_exact_values; object_path_keys_are_case_sensitive"
+	selector.response.SemanticClaim = "shared_characteristics_only"
+	selector.response.Warning = "Matches share the reported exact characteristics. This does not prove semantic equivalence or a forensic relationship."
+	return selector, nil
+}
+
+// conditionPopulationSelector selects the events that match an explicit
+// condition.
+func conditionPopulationSelector(request mcp.CallToolRequest, rawCondition any) (*populationToolSelector, *mcp.CallToolResult) {
+	if mcp.ParseArgument(request, "match_fields", nil) != nil {
+		return nil, toolError("match_fields is only valid with event_id")
+	}
+	condition, ok := rawCondition.(map[string]interface{})
+	if !ok {
+		return nil, toolError("condition must be a JSON object")
+	}
+	selector := &populationToolSelector{filter: storage.EventsFilter{IncludeUntimed: true}}
+	if resultErr := parseExplicitPopulationCondition(condition, selector); resultErr != nil {
+		return nil, resultErr
+	}
 	return selector, nil
 }
 
