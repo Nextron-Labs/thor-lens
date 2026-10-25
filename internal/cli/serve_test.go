@@ -230,6 +230,7 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 		want string
 	}{
 		{name: "same port", cfg: server.Config{Port: 8080, MCPPort: -1}, want: "MCP:  http://127.0.0.1:8080/mcp"},
+		{name: "explicit same port", cfg: server.Config{Port: 8080, MCPPort: 8080}, want: "MCP:  http://127.0.0.1:8080/mcp"},
 		{name: "separate port", cfg: server.Config{Port: 8080, MCPPort: 9091}, want: "MCP:  http://127.0.0.1:9091/mcp"},
 	}
 	for _, test := range tests {
@@ -244,6 +245,15 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 				t.Fatalf("banner still advertises the compatibility route:\n%s", stdout.String())
 			}
 		})
+	}
+}
+
+func TestPrintServeBannerOmitsDisabledMCP(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 0, CaseDir: "/evidence/cases/incident"})
+	if strings.Contains(stdout.String(), "MCP:") || strings.Contains(stdout.String(), "/mcp") {
+		t.Fatalf("banner advertises MCP although it is disabled:\n%s", stdout.String())
 	}
 }
 
