@@ -48,6 +48,7 @@ type caseMetaCacheEntry struct {
 
 // load returns the metadata of caseDir for a caller that holds a lease on
 // generation, decoding meta.json only when the cached entry does not match.
+// Operations, which runs without a lease, passes the current generation.
 func (c *caseMetaCache) load(caseDir string, generation uint64) (*timeline.CaseMeta, *storage.ScanStateResolver, error) {
 	file, err := os.Open(filepath.Join(caseDir, "meta.json"))
 	if err != nil {
