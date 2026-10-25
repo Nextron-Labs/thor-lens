@@ -414,7 +414,7 @@ describe('DetailPane tabs', () => {
 
     expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Overview');
     expect(within(panel).getByText('Evidence overview')).toBeTruthy();
-    expect(within(panel).getByText('Critical')).toBeTruthy();
+    expect(within(panel).getByText('Aggregated score from findings').previousElementSibling?.textContent).toBe('Alert');
     expect(within(panel).getByText('Aggregated score from findings')).toBeTruthy();
     expect(within(panel).getByText('host1')).toBeTruthy();
     expect(fieldPairs(panel)).toEqual([
@@ -430,6 +430,23 @@ describe('DetailPane tabs', () => {
       ['Source Record', 'thor.jsonl:42'],
       ['Entity', 'C:\\Temp\\implant.exe'],
       ['Object Id', `object-${RICH_ID}`],
+    ]);
+  });
+
+  it('colours the score badge of the header by its band', () => {
+    const headerBadge = (score: number) => {
+      renderInspector({ root: detail('00000000000000c1', `score-${score}`, { score }) });
+      const badge = screen.getByText(`score-${score}`).parentElement!.firstElementChild as HTMLElement;
+      const shown = [badge.textContent, badge.style.getPropertyValue('--badge-bg')];
+      cleanup();
+      return shown;
+    };
+    expect([12, 35, 45, 75, 90].map(headerBadge)).toEqual([
+      ['12', 'var(--mantine-color-dark-3)'],
+      ['35', 'var(--mantine-color-forensicGreen-4)'],
+      ['45', 'var(--mantine-color-forensicBlue-4)'],
+      ['75', 'var(--mantine-color-forensicYellow-5)'],
+      ['90', 'var(--mantine-color-red-6)'],
     ]);
   });
 

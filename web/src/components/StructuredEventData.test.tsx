@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+import { MantineProvider } from '@mantine/core';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { theme } from '../theme';
+import { OverviewDetails, ReasonsDetails } from './StructuredEventData';
+
+beforeAll(() => {
+  // Mantine needs browser APIs that jsdom does not implement.
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+});
+
+afterEach(cleanup);
+
+function renderOverview(score: number) {
+  render(
+    <MantineProvider theme={theme} env="test">
+      <OverviewDetails
+        score={score}
+        objectType="file"
+        time="2024-01-10T12:00:00Z"
+        timeKind="MODIFIED"
+        comparedHostnames={[]}
+        entity="C:\Temp\loader.exe"
+        objectId="object-1"
+      />
+    </MantineProvider>,
+  );
+}
+
+// The score card at the top of the overview: its border, the score badge and
+// the label next to it.
+function scoreCard() {
+  const card = document.querySelector<HTMLElement>('.overview-score-card');
+  if (!card) throw new Error('the overview shows no score card');
+  const badge = card.querySelector<HTMLElement>('.overview-score-badge')!;
+  const label = within(card).getByText('Aggregated score from findings').previousElementSibling;
+  return {
+    score: badge.textContent,
+    label: label?.textContent,
+    badge: badge.style.backgroundColor,
+    border: card.style.borderLeftColor,
+  };
+}
+
+const UNSCORED = 'var(--mantine-color-dark-3)';
+const INFO = 'var(--mantine-color-forensicGreen-4)';
+const NOTICE = 'var(--mantine-color-forensicBlue-4)';
+const WARNING = 'var(--mantine-color-forensicYellow-5)';
+const ALERT = 'var(--mantine-color-red-6)';
+
+describe('OverviewDetails score card', () => {
+  // The label names the band whose colour the card shows, at the bounds of
+  // the histogram legend: 0–20, 21–39, 40–59, 60–80, 81–100.
+  it.each([
+    { score: 12, shown: '12', label: 'Unscored', color: UNSCORED },
+    { score: 20, shown: '20', label: 'Unscored', color: UNSCORED },
+    { score: 20.4, shown: '20', label: 'Unscored', color: UNSCORED },
+    { score: 21, shown: '21', label: 'Info', color: INFO },
+    { score: 35, shown: '35', label: 'Info', color: INFO },
+    { score: 39, shown: '39', label: 'Info', color: INFO },
+    { score: 40, shown: '40', label: 'Notice', color: NOTICE },
+    { score: 45, shown: '45', label: 'Notice', color: NOTICE },
+    { score: 59, shown: '59', label: 'Notice', color: NOTICE },
+    { score: 60, shown: '60', label: 'Warning', color: WARNING },
+    { score: 75, shown: '75', label: 'Warning', color: WARNING },
+    { score: 80, shown: '80', label: 'Warning', color: WARNING },
+    { score: 80.5, shown: '81', label: 'Alert', color: ALERT },
+    { score: 90, shown: '90', label: 'Alert', color: ALERT },
+    { score: 100, shown: '100', label: 'Alert', color: ALERT },
+  ])('labels $score "$label" in the colour of its band', ({ score, shown, label, color }) => {
+    renderOverview(score);
+    expect(scoreCard()).toEqual({ score: shown, label, badge: color, border: color });
+  });
+
+  it('shows no score card for an unscored event', () => {
+    renderOverview(0);
+    expect(document.querySelector('.overview-score-card')).toBeNull();
+  });
+});
+
+describe('ReasonsDetails score badges', () => {
+  it('colours each finding score by its band', () => {
+    render(
+      <MantineProvider theme={theme} env="test">
+        <ReasonsDetails
+          raw={JSON.stringify([10, 30, 50, 70, 90].map((score) => ({ summary: `Score ${score} rule`, score })))}
+        />
+      </MantineProvider>,
+    );
+    const colors = [10, 30, 50, 70, 90].map((score) => screen.getByLabelText(`Score ${score}`).style.backgroundColor);
+    expect(colors).toEqual([UNSCORED, INFO, NOTICE, WARNING, ALERT]);
+  });
+});
