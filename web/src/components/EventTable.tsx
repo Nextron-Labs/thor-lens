@@ -6,7 +6,7 @@ import type { EventSummary, ExclusionFilter } from '../api/types';
 import type { EventSortMode, Filters } from '../hooks/useAppState';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime, formatUtcDateTime } from '../utils/eventTime';
-import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { getThorScoreColor } from '../utils/thorScore';
 import { ActiveFilterSummary } from './ActiveFilterSummary';
 
 const MIN_COLUMN_WIDTH = 50;
@@ -87,18 +87,6 @@ function sameColumns(left: Set<ColumnId>, right: Set<ColumnId>): boolean {
 
 function minimumColumnWidth(columnId: ColumnId): number {
   return columnId === 'score' ? MIN_SCORE_COLUMN_WIDTH : MIN_COLUMN_WIDTH;
-}
-
-const SCORE_BAND_COLORS = {
-  unscored: 'var(--mantine-color-dark-4)',
-  info: 'var(--mantine-color-forensicGreen-4)',
-  notice: 'var(--mantine-color-forensicBlue-4)',
-  warning: 'var(--mantine-color-forensicYellow-5)',
-  alert: 'var(--mantine-color-red-6)',
-} satisfies Record<ThorScoreBand, string>;
-
-function getScoreColor(score: number): string {
-  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 // Get color for THOR severity level
@@ -218,7 +206,7 @@ const EventRow = memo(function EventRow({
               size="xs"
               variant="filled"
               style={{
-                backgroundColor: getScoreColor(event.score),
+                backgroundColor: getThorScoreColor(event.score, 'css'),
                 color: '#000',
                 fontWeight: 600,
                 minWidth: 30,

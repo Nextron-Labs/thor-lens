@@ -67,7 +67,7 @@ import type {
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
-import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { getThorScoreColor } from '../utils/thorScore';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
@@ -177,18 +177,6 @@ function formatEventClock(event: CaseEvent): string {
   const date = new Date(event.ts);
   if (Number.isNaN(date.getTime())) return '—';
   return date.toISOString().slice(11, 16);
-}
-
-const SCORE_BAND_COLORS = {
-  unscored: 'dark.4',
-  info: 'forensicGreen.4',
-  notice: 'forensicBlue.4',
-  warning: 'forensicYellow.5',
-  alert: 'red.6',
-} satisfies Record<ThorScoreBand, string>;
-
-function scoreColor(score: number): string {
-  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 function categoryColor(category: AnnotationCategory): 'forensicGreen' | 'forensicBlue' {
@@ -575,7 +563,7 @@ function CaseEventCard({
         </UnstyledButton>
         <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
           {event.score > 0 && (
-            <Badge size="sm" variant="filled" color={scoreColor(event.score)}>
+            <Badge size="sm" variant="filled" color={getThorScoreColor(event.score, 'token')}>
               {Math.round(event.score)}
             </Badge>
           )}
