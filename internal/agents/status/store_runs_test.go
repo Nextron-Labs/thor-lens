@@ -1,6 +1,7 @@
 package status
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -204,6 +205,25 @@ func TestStatusStoreReadsRunWithoutStatsRow(t *testing.T) {
 	if len(runs) != 2 || byID["run-orphan"].Stats != nil ||
 		byID["run-ok"].Stats == nil || byID["run-ok"].Stats.EventsAnalyzed != 4 {
 		t.Fatalf("listed runs = %#v", runs)
+	}
+}
+
+// DeleteRun reports a run that does not exist, so the API can answer 404
+// instead of reporting a deletion that did not happen.
+func TestStatusStoreDeleteRunReportsUnknownRun(t *testing.T) {
+	store := newRunTestStore(t)
+
+	if err := store.DeleteRun("run-unknown"); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("DeleteRun(unknown run) error = %v, want ErrRunNotFound", err)
+	}
+	if err := store.CreateRun("run-delete", "Delete run", "delete.yaml", false); err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	if err := store.DeleteRun("run-delete"); err != nil {
+		t.Fatalf("DeleteRun() error = %v", err)
+	}
+	if err := store.DeleteRun("run-delete"); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("DeleteRun(deleted run) error = %v, want ErrRunNotFound", err)
 	}
 }
 

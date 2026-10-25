@@ -524,3 +524,228 @@ describe('TimelineHistogram bar re-renders', () => {
     expect(bucketCells()[0].parentElement!.style.height).toBe('130px');
   });
 });
+
+// The server returns only the buckets that hold timeline points.
+function pointsAt(...buckets: string[]): TimeBucket[] {
+  return buckets.map((bucket) => ({
+    bucket,
+    total: 5,
+    type_counts: { file: 5 },
+    hostname_counts: { alpha: 5 },
+    max_score: 40,
+  }));
+}
+
+// Each bar's time and timeline points, from the start of its label.
+function barTimes() {
+  return bucketCells().map((cell) => cell.getAttribute('aria-label')!.split(', ').slice(0, 2).join(', '));
+}
+
+describe('TimelineHistogram empty buckets', () => {
+  it('draws the empty days between the days with timeline points', () => {
+    renderHistogram({ buckets: pointsAt('2024-02-28T00:00:00Z', '2024-03-02T00:00:00Z') });
+
+    expect(barTimes()).toEqual([
+      '2024-02-28 UTC, 5 selected of 5 total timeline points',
+      '2024-02-29 UTC, 0 selected of 0 total timeline points',
+      '2024-03-01 UTC, 0 selected of 0 total timeline points',
+      '2024-03-02 UTC, 5 selected of 5 total timeline points',
+    ]);
+  });
+
+  it.each([
+    ['minute', ['2024-03-01T23:58:00Z', '2024-03-02T00:01:00Z'], [
+      '2024-03-01 23:58 UTC', '2024-03-01 23:59 UTC', '2024-03-02 00:00 UTC', '2024-03-02 00:01 UTC',
+    ]],
+    ['hour', ['2024-03-01T22:00:00Z', '2024-03-02T01:00:00Z'], [
+      '2024-03-01 22:00 UTC', '2024-03-01 23:00 UTC', '2024-03-02 00:00 UTC', '2024-03-02 01:00 UTC',
+    ]],
+    // Week buckets start on Monday.
+    ['week', ['2024-02-19T00:00:00Z', '2024-03-11T00:00:00Z'], [
+      'Week of 2024-02-19 UTC', 'Week of 2024-02-26 UTC', 'Week of 2024-03-04 UTC', 'Week of 2024-03-11 UTC',
+    ]],
+    ['month', ['2023-11-01T00:00:00Z', '2024-02-01T00:00:00Z'], [
+      'November 2023 UTC', 'December 2023 UTC', 'January 2024 UTC', 'February 2024 UTC',
+    ]],
+    ['year', ['2019-01-01T00:00:00Z', '2022-01-01T00:00:00Z'], ['2019 UTC', '2020 UTC', '2021 UTC', '2022 UTC']],
+  ])('steps through the empty %s buckets', (bucketSize, buckets, labels) => {
+    renderHistogram({ buckets: pointsAt(...buckets), bucketSize });
+
+    expect(bucketCells().map((cell) => cell.getAttribute('aria-label')!.split(', ')[0])).toEqual(labels);
+  });
+
+  it('draws the whole range the investigator set', () => {
+    renderHistogram({
+      buckets: pointsAt('2024-03-03T00:00:00Z'),
+      from: '2024-03-01T12:00:00',
+      to: '2024-03-05T23:59:59.999999999',
+    });
+
+    expect(barTimes()).toEqual([
+      '2024-03-01 UTC, 0 selected of 0 total timeline points',
+      '2024-03-02 UTC, 0 selected of 0 total timeline points',
+      '2024-03-03 UTC, 5 selected of 5 total timeline points',
+      '2024-03-04 UTC, 0 selected of 0 total timeline points',
+      '2024-03-05 UTC, 0 selected of 0 total timeline points',
+    ]);
+  });
+
+  it.each([
+    ['minute', '2024-03-01T10:01:00Z', '2024-03-01T10:00:30', '2024-03-01T10:02:10', [
+      '2024-03-01 10:00 UTC', '2024-03-01 10:01 UTC', '2024-03-01 10:02 UTC',
+    ]],
+    ['hour', '2024-03-01T11:00:00Z', '2024-03-01T10:30:00', '2024-03-01T12:10:00', [
+      '2024-03-01 10:00 UTC', '2024-03-01 11:00 UTC', '2024-03-01 12:00 UTC',
+    ]],
+    // 2024-03-01 is a Friday: its week starts on Monday, 2024-02-26.
+    ['week', '2024-03-04T00:00:00Z', '2024-03-01T00:00:00', '2024-03-12T00:00:00', [
+      'Week of 2024-02-26 UTC', 'Week of 2024-03-04 UTC', 'Week of 2024-03-11 UTC',
+    ]],
+    ['month', '2024-02-01T00:00:00Z', '2024-01-15T00:00:00', '2024-03-02T00:00:00', [
+      'January 2024 UTC', 'February 2024 UTC', 'March 2024 UTC',
+    ]],
+    ['year', '2020-01-01T00:00:00Z', '2019-06-01T00:00:00', '2021-02-01T00:00:00', ['2019 UTC', '2020 UTC', '2021 UTC']],
+  ])('starts and ends a %s range with the buckets that hold its ends', (bucketSize, bucket, from, to, labels) => {
+    renderHistogram({ buckets: pointsAt(bucket), bucketSize, from, to });
+
+    expect(bucketCells().map((cell) => cell.getAttribute('aria-label')!.split(', ')[0])).toEqual(labels);
+  });
+
+  it('draws a bucket missing from the baseline like an empty one', () => {
+    renderHistogram({ buckets: COUNT_FILTERED, baselineBuckets: COUNT_BASELINE });
+    const explicit = bucketCells().map(describeBar);
+    cleanup();
+
+    renderHistogram({
+      buckets: COUNT_FILTERED,
+      baselineBuckets: COUNT_BASELINE.filter((bucket) => bucket.total > 0),
+    });
+
+    expect(bucketCells().map(describeBar)).toEqual(explicit);
+  });
+
+  it('draws the empty score buckets between the scored ones', () => {
+    renderHistogram({ histogramMode: 'score', scoreBuckets: SCORE_FILTERED });
+
+    expect(barTimes()).toEqual([
+      '2024-03-01 UTC, 10 selected of 10 total timeline points',
+      '2024-03-02 UTC, 0 selected of 0 total timeline points',
+      '2024-03-03 UTC, 0 selected of 0 total timeline points',
+      '2024-03-04 UTC, 120 selected of 120 total timeline points',
+    ]);
+  });
+
+  // 800 px hold 264 bars of 2 px with 1 px gaps.
+  it.each([
+    [263, 264],
+    [264, 2],
+  ])("keeps the server's bars when the empty ones would not fit: %i hours apart", (hours, bars) => {
+    const last = new Date(Date.UTC(2024, 2, 1, hours)).toISOString().replace('.000Z', 'Z');
+    renderHistogram({ buckets: pointsAt('2024-03-01T00:00:00Z', last), bucketSize: 'hour' });
+
+    expect(bucketCells()).toHaveLength(bars);
+  });
+
+  it('selects only the days the dragged bars cover', () => {
+    const onBrushSelectionChange = vi.fn();
+    renderHistogram({
+      buckets: pointsAt('2024-03-01T00:00:00Z', '2024-03-04T00:00:00Z'),
+      onBrushSelectionChange,
+    });
+    const { container, xOf } = stubContainerBox();
+
+    fireEvent.mouseDown(container, { button: 0, clientX: xOf(0) });
+    fireEvent.mouseMove(container, { clientX: xOf(1) });
+    fireEvent.mouseUp(document);
+
+    expect(onBrushSelectionChange).toHaveBeenCalledWith({
+      from: '2024-03-01T00:00:00',
+      to: '2024-03-02T23:59:59.999999999',
+    });
+  });
+});
+
+// The axis labels sit in a box that is centred under the bars like the bars
+// themselves and is at least as wide as they are. Each label: its text, its
+// column (start, centre, end), its alignment and its shift.
+function axisLabels(firstLabel: string) {
+  const box = screen.getByText(firstLabel).parentElement!;
+  return {
+    box,
+    row: box.parentElement!,
+    labels: [...box.children].map((label) => {
+      const style = (label as HTMLElement).style;
+      return [label.textContent, style.gridColumn, style.textAlign, style.left];
+    }),
+  };
+}
+
+describe('TimelineHistogram axis', () => {
+  it('names the first, middle and last bar at the edges and the centre of the bars', () => {
+    // Four bars of 24 px with 1 px gaps. The centre lies between the second
+    // and the third bar: the middle label moves half a bar to the second.
+    renderHistogram({ buckets: COUNT_BASELINE });
+
+    const { box, row, labels } = axisLabels('2024-03-01 UTC');
+    expect(labels).toEqual([
+      ['2024-03-01 UTC', '1', 'left', ''],
+      ['2024-03-02 UTC', '2', 'center', '-12.5px'],
+      ['2024-03-04 UTC', '3', 'right', ''],
+    ]);
+    expect(box.style.minWidth).toBe('99px');
+    // The same centre as the bars: the chart's 4 px padding, centred content.
+    expect(row.style.justifyContent).toBe('center');
+    expect(row.style.padding).toBe('0px 4px');
+  });
+
+  it('spans the chart when the bars fill it', () => {
+    renderHistogram({ buckets: hourlyBuckets(48), bucketSize: 'hour' });
+
+    const { box, labels } = axisLabels('2024-03-01 00:00 UTC');
+    expect(labels.map(([text]) => text)).toEqual([
+      '2024-03-01 00:00 UTC',
+      '2024-03-01 23:00 UTC',
+      '2024-03-02 23:00 UTC',
+    ]);
+    expect(Number.parseFloat(box.style.minWidth)).toBeCloseTo(792);
+  });
+
+  it.each([
+    [1, [['2024-03-01 UTC', '2', 'center', '']]],
+    [2, [['2024-03-01 UTC', '1', 'left', ''], ['2024-03-02 UTC', '3', 'right', '']]],
+    [3, [['2024-03-01 UTC', '1', 'left', ''], ['2024-03-02 UTC', '2', 'center', ''], ['2024-03-03 UTC', '3', 'right', '']]],
+  ])('places the labels of %i bars', (count, expected) => {
+    renderHistogram({ buckets: COUNT_BASELINE.slice(0, count) });
+
+    expect(axisLabels('2024-03-01 UTC').labels).toEqual(expected);
+  });
+
+  it('shows the dragged range and its length under the chart, outside the box that clips the bars', () => {
+    renderHistogram({ buckets: COUNT_BASELINE });
+    const { container, xOf } = stubContainerBox();
+
+    fireEvent.mouseDown(container, { button: 0, clientX: xOf(1) });
+    fireEvent.mouseMove(container, { clientX: xOf(2) });
+
+    const length = screen.getByText('2 days');
+    expect(container.style.overflow).toBe('hidden');
+    expect(container.contains(length)).toBe(false);
+    const { row } = axisLabels('2024-03-01 UTC');
+    expect(row.contains(length)).toBe(true);
+    expect(row.textContent).toContain('2024-03-02 00:00 UTC2 days2024-03-03 23:59 UTC');
+
+    fireEvent.mouseUp(document);
+    expect(screen.queryByText('2 days')).toBeNull();
+  });
+
+  it('shows a selection that is not the visible range under the chart', () => {
+    renderHistogram({
+      buckets: COUNT_BASELINE,
+      brushSelection: { from: '2024-03-02T00:00:00', to: '2024-03-02T23:59:59.999999999' },
+    });
+
+    const length = screen.getByText('1 day');
+    expect(bucketCells()[0].parentElement!.contains(length)).toBe(false);
+    expect(axisLabels('2024-03-01 UTC').row.contains(length)).toBe(true);
+  });
+});

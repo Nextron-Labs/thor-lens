@@ -32,12 +32,20 @@ const (
 	// each field to 32 KiB by default, and a cut field is no longer the JSON
 	// the engine decodes.
 	completeRawFields = 0
+	// defaultMaxResponseBytes bounds the response body read into memory.
+	// The largest legitimate response is get_event with complete raw fields:
+	// the import loads records of up to 64 MiB, and raw_record (the record)
+	// plus raw_object, raw_reasons and raw_references (parts of it), escaped
+	// twice (the tool's JSON text inside the JSON-RPC body), come to at most
+	// about three times the record, so about 192 MiB.
+	defaultMaxResponseBytes = 256 << 20
 )
 
 // Client is an MCP client that communicates with THOR Lens MCP server
 type Client struct {
 	baseURL          string
 	httpClient       *http.Client
+	maxResponseBytes int
 	requestCounter   atomic.Uint64
 	annotationMu     sync.RWMutex
 	annotation       AnnotationProvenance
@@ -62,6 +70,7 @@ func NewClient(serverURL string) *Client {
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
+		maxResponseBytes: defaultMaxResponseBytes,
 	}
 }
 
@@ -103,41 +112,20 @@ func (c *Client) applyAnnotationProvenance(args map[string]interface{}) {
 	applyAnnotationProvenanceArgs(args, provenance)
 }
 
+// applyAnnotationProvenanceArgs adds the provenance fields that are set to
+// args. The json tags of AnnotationProvenance are the annotation tools'
+// argument names, and omitempty leaves out the fields that are not set.
 func applyAnnotationProvenanceArgs(args map[string]interface{}, provenance AnnotationProvenance) {
 	if provenance.RunID == "" || provenance.ScenarioID == "" {
 		return
 	}
-	args["run_id"] = provenance.RunID
-	args["scenario_id"] = provenance.ScenarioID
-	if provenance.SeedEventID != "" {
-		args["seed_event_id"] = provenance.SeedEventID
-	}
-	if provenance.ParentEventID != "" {
-		args["parent_event_id"] = provenance.ParentEventID
-	}
-	if provenance.Relationship != "" {
-		args["relationship"] = provenance.Relationship
-	}
-	if provenance.RelationType != "" {
-		args["relation_type"] = provenance.RelationType
-	}
-	if len(provenance.EvidenceEventIDs) > 0 {
-		args["evidence_event_ids"] = provenance.EvidenceEventIDs
-	}
-	if provenance.CandidateFamily != "" {
-		args["candidate_family"] = provenance.CandidateFamily
-	}
-	if provenance.Severity != "" {
-		args["severity"] = provenance.Severity
-	}
-	if provenance.Disposition != "" {
-		args["disposition"] = provenance.Disposition
-	}
-	if provenance.GateVersion != "" {
-		args["gate_version"] = provenance.GateVersion
-	}
-	if provenance.Reason != "" {
-		args["reason"] = provenance.Reason
+	// Strings and string slices always encode, and an encoded struct decodes
+	// into a map.
+	encoded, _ := json.Marshal(provenance)
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(encoded, &fields)
+	for name, value := range fields {
+		args[name] = value
 	}
 }
 
@@ -232,9 +220,13 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, int64(c.maxResponseBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(respBody) > c.maxResponseBytes {
+		return nil, fmt.Errorf("MCP response body (status %d) is larger than %d MiB: %s…",
+			resp.StatusCode, c.maxResponseBytes>>20, prefix(respBody, maxErrorBodyBytes))
 	}
 
 	log.Trace().
@@ -311,11 +303,20 @@ func snippet(body []byte, limit int) string {
 	if len(body) <= limit {
 		return string(body)
 	}
+	return fmt.Sprintf("%s…(%d bytes)", prefix(body, limit), len(body))
+}
+
+// prefix returns the first bytes of body, at most limit, cut at a character
+// boundary.
+func prefix(body []byte, limit int) []byte {
+	if len(body) <= limit {
+		return body
+	}
 	cut := limit
 	for cut > 0 && !utf8.RuneStart(body[cut]) {
 		cut--
 	}
-	return fmt.Sprintf("%s…(%d bytes)", body[:cut], len(body))
+	return body[:cut]
 }
 
 func (c *Client) acquireInitialCaseBinding(ctx context.Context) (func(), error) {
@@ -430,16 +431,25 @@ func (c *Client) SearchEventsPage(ctx context.Context, params SearchParams) (*Se
 	}
 
 	var response SearchEventsPage
-	if err := json.Unmarshal(result, &response); err != nil {
-		// Try as direct array
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		return &SearchEventsPage{Events: events}, nil
+	if err := decodeEventList(result, &response, &response.Events); err != nil {
+		return nil, err
 	}
-
 	return &response, nil
+}
+
+// decodeEventList decodes the result of a tool that lists events into page,
+// an object with an events field and the tool's metadata. A bare array of
+// events, the result of servers before the object, is decoded into events,
+// page's events field, and leaves the metadata zero.
+func decodeEventList(raw json.RawMessage, page any, events *[]Event) error {
+	err := json.Unmarshal(raw, page)
+	if err == nil {
+		return nil
+	}
+	if json.Unmarshal(raw, events) != nil {
+		return fmt.Errorf("failed to parse events: %w", err)
+	}
+	return nil
 }
 
 // GetHighScoreEvents gets events with score above threshold
@@ -472,14 +482,9 @@ func (c *Client) getHighScoreEventsPage(ctx context.Context, minScore, limit, of
 	}
 
 	var response highScoreEventsPage
-	if err := json.Unmarshal(result, &response); err != nil {
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		response.Events = events
+	if err := decodeEventList(result, &response, &response.Events); err != nil {
+		return nil, err
 	}
-
 	return &response, nil
 }
 
@@ -587,6 +592,17 @@ func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, window
 
 // GetEventsAroundTimeWithLimit gets a bounded temporal neighborhood.
 func (c *Client) GetEventsAroundTimeWithLimit(ctx context.Context, eventID string, windowMins, limit int) ([]Event, error) {
+	result, err := c.GetEventsAroundTimeResult(ctx, eventID, windowMins, limit)
+	if err != nil {
+		return nil, err
+	}
+	return result.Events, nil
+}
+
+// GetEventsAroundTimeResult gets a bounded temporal neighborhood with the
+// number of events in the window and whether the limit left some out. A zero
+// limit retains the MCP server's default.
+func (c *Client) GetEventsAroundTimeResult(ctx context.Context, eventID string, windowMins, limit int) (*EventsAroundTimeResult, error) {
 	args := map[string]interface{}{
 		"event_id":       eventID,
 		"window_minutes": windowMins,
@@ -595,60 +611,18 @@ func (c *Client) GetEventsAroundTimeWithLimit(ctx context.Context, eventID strin
 		args["limit"] = limit
 	}
 
-	result, err := c.CallTool(ctx, "get_events_around_time", args)
+	raw, err := c.CallTool(ctx, "get_events_around_time", args)
 	if err != nil {
 		return nil, err
 	}
 
-	var response struct {
-		Events           []Event `json:"events"`
-		ReferenceMatches struct {
-			Events []Event `json:"events"`
-		} `json:"reference_matches"`
-		EntityMatches struct {
-			Events []Event `json:"events"`
-		} `json:"entity_matches"`
-		TemporalMatches struct {
-			Events []Event `json:"events"`
-		} `json:"temporal_matches"`
+	// The tool lists its events flat, with no reference, entity or temporal
+	// groups.
+	var result EventsAroundTimeResult
+	if err := decodeEventList(raw, &result, &result.Events); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(result, &response); err != nil {
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		return events, nil
-	}
-
-	if len(response.Events) > 0 {
-		return response.Events, nil
-	}
-
-	seen := make(map[string]bool)
-	events := make([]Event, 0, len(response.ReferenceMatches.Events)+len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
-	for _, event := range response.ReferenceMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-	for _, event := range response.EntityMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-	for _, event := range response.TemporalMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-
-	return events, nil
+	return &result, nil
 }
 
 // AddTag adds a tag to an event
@@ -786,6 +760,16 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 // while preserving the exact temporal window requested by the caller. A zero
 // window or limit omits the argument and retains the MCP server's default.
 func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string, timeWindowMinutes, limit int) ([]Event, error) {
+	result, err := c.FindRelatedEventsResult(ctx, eventID, timeWindowMinutes, limit)
+	if err != nil {
+		return nil, err
+	}
+	return result.Events, nil
+}
+
+// FindRelatedEventsResult is FindRelatedEventsWithWindow with the matches of
+// each group, whether a group left matches out, and the scope of the search.
+func (c *Client) FindRelatedEventsResult(ctx context.Context, eventID string, timeWindowMinutes, limit int) (*RelatedEventsResult, error) {
 	args := map[string]interface{}{
 		"event_id": eventID,
 	}
@@ -796,60 +780,37 @@ func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string
 		args["time_window_minutes"] = timeWindowMinutes
 	}
 
-	result, err := c.CallTool(ctx, "find_related_events", args)
+	raw, err := c.CallTool(ctx, "find_related_events", args)
 	if err != nil {
 		return nil, err
 	}
+	return decodeRelated(raw)
+}
 
-	var response struct {
-		Events           []Event `json:"events"`
-		ReferenceMatches struct {
-			Events []Event `json:"events"`
-		} `json:"reference_matches"`
-		EntityMatches struct {
-			Events []Event `json:"events"`
-		} `json:"entity_matches"`
-		TemporalMatches struct {
-			Events []Event `json:"events"`
-		} `json:"temporal_matches"`
+// decodeRelated decodes a find_related_events result. Its Events are the
+// reference, entity and temporal matches, in that order and each event once,
+// unless the result lists its events flat.
+func decodeRelated(raw json.RawMessage) (*RelatedEventsResult, error) {
+	var result RelatedEventsResult
+	if err := decodeEventList(raw, &result, &result.Events); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(result, &response); err != nil {
-		var events []Event
-		if err2 := json.Unmarshal(result, &events); err2 != nil {
-			return nil, fmt.Errorf("failed to parse events: %w", err)
-		}
-		return events, nil
+	if len(result.Events) > 0 {
+		return &result, nil
 	}
 
-	if len(response.Events) > 0 {
-		return response.Events, nil
-	}
-
+	groups := [][]Event{result.ReferenceMatches.Events, result.EntityMatches.Events, result.TemporalMatches.Events}
+	result.Events = make([]Event, 0, len(groups[0])+len(groups[1])+len(groups[2]))
 	seen := make(map[string]bool)
-	events := make([]Event, 0, len(response.ReferenceMatches.Events)+len(response.EntityMatches.Events)+len(response.TemporalMatches.Events))
-	for _, event := range response.ReferenceMatches.Events {
-		if seen[event.EventID] {
-			continue
+	for _, group := range groups {
+		for _, event := range group {
+			if !seen[event.EventID] {
+				seen[event.EventID] = true
+				result.Events = append(result.Events, event)
+			}
 		}
-		seen[event.EventID] = true
-		events = append(events, event)
 	}
-	for _, event := range response.EntityMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-	for _, event := range response.TemporalMatches.Events {
-		if seen[event.EventID] {
-			continue
-		}
-		seen[event.EventID] = true
-		events = append(events, event)
-	}
-
-	return events, nil
+	return &result, nil
 }
 
 // GetLogLineNeighborhood returns timed and untimed log-line events from the

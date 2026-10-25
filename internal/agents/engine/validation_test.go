@@ -259,4 +259,11 @@ func TestInvestigationStateDeduplicatesAndCapsTodos(t *testing.T) {
 	if got := state.GetProgress().TotalDiscovered; got != 2 {
 		t.Fatalf("TotalDiscovered = %d, want 2", got)
 	}
+	// A duplicate at the cap is known work, not work the cap refused.
+	if state.AddTodoWithLimit(todo, 2) {
+		t.Fatal("AddTodoWithLimit() accepted duplicate queued event at the cap")
+	}
+	if got := state.GetStats().TodosRefused; got != 1 {
+		t.Fatalf("TodosRefused = %d, want 1 (the third todo only)", got)
+	}
 }

@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -181,12 +185,69 @@ func firstLiveLineBoundary(path string, start, target int64, maxRecordBytes int)
 	}
 }
 
+// normalizeRanges reads the records of the planned ranges, parses them with
+// the parse workers and then accounts them, writes their diagnostics and
+// collects their events in the order of the ranges, so that a batch does not
+// depend on which worker parsed which record.
 func (l *LiveCase) normalizeRanges(ctx context.Context, planned []plannedLiveRange) ([]timeline.Event, liveDelta, []byte, []liveSourceRange, error) {
-	registry := types.NewRegistryWithLogLocation(l.location)
+	lines, ranges, inputBytes, err := l.readLiveRanges(ctx, planned)
+	if err != nil {
+		return nil, liveDelta{}, nil, nil, err
+	}
+	parsedLines, err := l.parseLiveLines(ctx, lines)
+	if err != nil {
+		return nil, liveDelta{}, nil, nil, err
+	}
 	delta := newLiveDelta()
-	var events []timeline.Event
+	delta.Result.InputBytes = inputBytes
+	hostnames := make(map[string]struct{})
+	eventCount := 0
+	for index := range parsedLines {
+		eventCount += len(parsedLines[index].events)
+	}
+	events := make([]timeline.Event, 0, eventCount)
 	var diagnostics bytes.Buffer
 	encoder := json.NewEncoder(&diagnostics)
+	for index, line := range lines {
+		parsed := parsedLines[index]
+		if parsed.diagnostic != nil {
+			eventID := ""
+			if len(parsed.events) > 0 {
+				eventID = parsed.events[0].EventID
+			}
+			if err := encoder.Encode(ImportDiagnosticRecord{
+				SourceFile: line.source, Format: line.format.String(), Line: line.work.lineNum,
+				Kind: parsed.diagnostic.kind, Error: parsed.diagnostic.message,
+				Preserved: true, Fallback: parsed.fallback, EventID: eventID,
+				RawSHA256: sha256Hex(line.work.line), RawLine: line.work.line,
+			}); err != nil {
+				return nil, liveDelta{}, nil, nil, fmt.Errorf("encode live import diagnostic: %w", err)
+			}
+		}
+		accumulateLiveParsedLine(&delta, hostnames, parsed)
+		events = append(events, parsed.events...)
+		parsedLines[index] = parsedLine{} // the events are copied; free the parse
+	}
+	delta.Hostnames = slices.Sorted(maps.Keys(hostnames))
+	if delta.Result.Diagnostics > 0 {
+		delta.Result.ParseErrorReport = importDiagnosticReportName
+	}
+	return events, delta, diagnostics.Bytes(), ranges, nil
+}
+
+// liveLine is one record of a batch, read but not parsed yet.
+type liveLine struct {
+	work   lineWork
+	format LogFormat
+	source string
+}
+
+// readLiveRanges reads every record of the planned ranges in order. It
+// returns them with the ranges, which now end at their last line, and the
+// bytes the ranges hold.
+func (l *LiveCase) readLiveRanges(ctx context.Context, planned []plannedLiveRange) ([]liveLine, []liveSourceRange, int64, error) {
+	var lines []liveLine
+	var inputBytes int64
 	ranges := make([]liveSourceRange, 0, len(planned))
 	for _, item := range planned {
 		format := FormatThorLog
@@ -195,7 +256,7 @@ func (l *LiveCase) normalizeRanges(ctx context.Context, planned []plannedLiveRan
 		}
 		file, err := os.Open(item.source.Path)
 		if err != nil {
-			return nil, liveDelta{}, nil, nil, fmt.Errorf("open live source: %w", err)
+			return nil, nil, 0, fmt.Errorf("open live source: %w", err)
 		}
 		length := item.range_.EndByte - item.range_.StartByte
 		reader := bufio.NewReaderSize(io.NewSectionReader(file, item.range_.StartByte, length), 64<<10)
@@ -204,67 +265,85 @@ func (l *LiveCase) normalizeRanges(ctx context.Context, planned []plannedLiveRan
 		for consumed < length {
 			if err := ctx.Err(); err != nil {
 				_ = file.Close()
-				return nil, liveDelta{}, nil, nil, err
+				return nil, nil, 0, err
 			}
 			physical, readErr := reader.ReadString('\n')
 			if len(physical) == 0 || physical[len(physical)-1] != '\n' {
 				_ = file.Close()
-				return nil, liveDelta{}, nil, nil, fmt.Errorf("committed live source prefix contains an incomplete record")
+				return nil, nil, 0, fmt.Errorf("committed live source prefix contains an incomplete record")
 			}
 			if len(physical) > l.cfg.MaxRecordBytes+2 {
 				_ = file.Close()
-				return nil, liveDelta{}, nil, nil, fmt.Errorf("committed live source record exceeds configured limit")
+				return nil, nil, 0, fmt.Errorf("committed live source record exceeds configured limit")
 			}
 			consumed += int64(len(physical))
 			lineNumber++
 			line := strings.TrimSuffix(physical, "\n")
 			line = strings.TrimSuffix(line, "\r")
-			work := lineWork{
-				lineNum: lineNumber, line: line, sourceFile: item.source.Path,
-				sourceIdentity: item.source.Name, sourceProvenance: item.source.Name,
-			}
-			parsed := parseInputLine(l.cfg.CaseName, format, work, registry)
-			for index := range parsed.events {
-				storage.NormalizeEventTimestamps(&parsed.events[index])
-			}
-			assignSourceEventIDs(l.cfg.CaseName, work, parsed.events)
-			if parsed.diagnostic != nil {
-				eventID := ""
-				if len(parsed.events) > 0 {
-					eventID = parsed.events[0].EventID
-				}
-				if err := encoder.Encode(ImportDiagnosticRecord{
-					SourceFile: item.source.Name, Format: format.String(), Line: lineNumber,
-					Kind: parsed.diagnostic.kind, Error: parsed.diagnostic.message,
-					Preserved: true, Fallback: parsed.fallback, EventID: eventID,
-					RawSHA256: sha256Hex(line), RawLine: line,
-				}); err != nil {
-					_ = file.Close()
-					return nil, liveDelta{}, nil, nil, fmt.Errorf("encode live import diagnostic: %w", err)
-				}
-			}
-			accumulateLiveParsedLine(&delta, parsed)
-			events = append(events, parsed.events...)
+			lines = append(lines, liveLine{
+				work: lineWork{
+					lineNum: lineNumber, line: line, sourceFile: item.source.Path,
+					sourceIdentity: item.source.Name, sourceProvenance: item.source.Name,
+				},
+				format: format, source: item.source.Name,
+			})
 			if readErr != nil && readErr != io.EOF {
 				_ = file.Close()
-				return nil, liveDelta{}, nil, nil, fmt.Errorf("read committed live source: %w", readErr)
+				return nil, nil, 0, fmt.Errorf("read committed live source: %w", readErr)
 			}
 		}
 		if closeErr := file.Close(); closeErr != nil {
-			return nil, liveDelta{}, nil, nil, fmt.Errorf("close live source: %w", closeErr)
+			return nil, nil, 0, fmt.Errorf("close live source: %w", closeErr)
 		}
 		if consumed != length {
-			return nil, liveDelta{}, nil, nil, fmt.Errorf("committed live source range accounting mismatch")
+			return nil, nil, 0, fmt.Errorf("committed live source range accounting mismatch")
 		}
-		delta.Result.InputBytes += consumed
+		inputBytes += consumed
 		item.range_.EndLine = lineNumber
 		ranges = append(ranges, item.range_)
 	}
-	sort.Strings(delta.Hostnames)
-	if delta.Result.Diagnostics > 0 {
-		delta.Result.ParseErrorReport = importDiagnosticReportName
+	return lines, ranges, inputBytes, nil
+}
+
+// parseLiveLines parses lines with up to cfg.Workers goroutines. Result i is
+// the parse of line i, whichever worker took it. A cancelled context stops
+// the workers, and the batch is then not published.
+func (l *LiveCase) parseLiveLines(ctx context.Context, lines []liveLine) ([]parsedLine, error) {
+	registry := types.NewRegistryWithLogLocation(l.location)
+	parsed := make([]parsedLine, len(lines))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range max(1, min(l.cfg.Workers, len(lines))) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				index := int(next.Add(1) - 1)
+				if index >= len(lines) {
+					return
+				}
+				parsed[index] = parseLiveLine(l.cfg.CaseName, lines[index], registry)
+			}
+		}()
 	}
-	return events, delta, diagnostics.Bytes(), ranges, nil
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+// parseLiveLine does the work on a record that depends on nothing but the
+// record: it parses it, normalizes the times of its events and gives them
+// their IDs, and tells whether an assessment of it has detection reasons.
+func parseLiveLine(caseName string, line liveLine, registry *types.Registry) parsedLine {
+	parsed := parseInputLine(caseName, line.format, line.work, registry)
+	for index := range parsed.events {
+		storage.NormalizeEventTimestamps(&parsed.events[index])
+	}
+	assignSourceEventIDs(caseName, line.work, parsed.events)
+	parsed.detectionBearing = detectionBearing(parsed.events)
+	return parsed
 }
 
 func newLiveDelta() liveDelta {
@@ -278,19 +357,17 @@ func newLiveDelta() liveDelta {
 	}
 }
 
-func accumulateLiveParsedLine(delta *liveDelta, parsed parsedLine) {
+// accumulateLiveParsedLine adds one parsed line to the delta of its batch and
+// its host names to hostnames, the set of the batch that becomes
+// delta.Hostnames once every line is added.
+func accumulateLiveParsedLine(delta *liveDelta, hostnames map[string]struct{}, parsed parsedLine) {
 	delta.Result.InputLines++
 	delta.Result.SourceRecords++
 	if len(parsed.events) > 0 {
 		delta.Result.SourceObjectTypeCounts[parsed.events[0].ObjectType]++
 	}
-	hostnames := make(map[string]struct{})
-	for _, existing := range delta.Hostnames {
-		hostnames[existing] = struct{}{}
-	}
 	assessmentRecord := false
 	timedAssessmentRecord := false
-	detectionBearingRecord := false
 	for _, event := range parsed.events {
 		delta.ObjectTypeCounts[event.ObjectType]++
 		if event.TimeBasis != "" {
@@ -329,21 +406,14 @@ func accumulateLiveParsedLine(delta *liveDelta, parsed parsedLine) {
 			if !timeline.IsUntimedEvent(event) {
 				timedAssessmentRecord = true
 			}
-			if hasNonEmptyReasons(event.RawReasons) {
-				detectionBearingRecord = true
-			}
 		}
-	}
-	delta.Hostnames = delta.Hostnames[:0]
-	for hostname := range hostnames {
-		delta.Hostnames = append(delta.Hostnames, hostname)
 	}
 	if assessmentRecord {
 		delta.Result.AssessmentSourceRecords++
 		if timedAssessmentRecord {
 			delta.Result.TimedAssessmentRecords++
 		}
-		if detectionBearingRecord {
+		if parsed.detectionBearing {
 			delta.Result.DetectionBearingSourceRecords++
 		}
 	}

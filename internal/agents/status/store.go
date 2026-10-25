@@ -36,8 +36,14 @@ type StatusStore struct {
 	db *sql.DB
 }
 
-// ErrRunNotFound is wrapped by GetRun's error when no run has the ID.
+// ErrRunNotFound is wrapped by the error of GetRun and DeleteRun when no run
+// has the ID.
 var ErrRunNotFound = errors.New("run not found")
+
+// ErrStatsNotFound is wrapped by GetRunStats's error when the run has no stats
+// row: no run has the ID, or the run was created before its stats row was
+// created with it.
+var ErrStatsNotFound = errors.New("stats not found for run")
 
 // sqliteDSN returns the go-sqlite3 DSN that opens the database file dbPath with
 // the given connection parameters. go-sqlite3 splits the DSN at the first '?',
@@ -772,7 +778,7 @@ func (s *StatusStore) GetRunStats(runID string) (*AgentStats, error) {
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("stats not found for run: %s", runID)
+			return nil, fmt.Errorf("%w: %s", ErrStatsNotFound, runID)
 		}
 		return nil, fmt.Errorf("failed to get stats: %w", err)
 	}
@@ -977,9 +983,16 @@ func (s *StatusStore) AddLog(runID string, stepIndex *int, level, message string
 // DeleteRun deletes a run and all associated data (steps, stats, logs)
 // Foreign key CASCADE will automatically delete related records
 func (s *StatusStore) DeleteRun(runID string) error {
-	_, err := s.db.Exec("DELETE FROM agent_runs WHERE run_id = ?", runID)
+	result, err := s.db.Exec("DELETE FROM agent_runs WHERE run_id = ?", runID)
 	if err != nil {
 		return fmt.Errorf("failed to delete run: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to delete run: %w", err)
+	}
+	if deleted == 0 {
+		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 	}
 	return nil
 }

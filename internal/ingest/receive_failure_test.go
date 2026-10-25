@@ -193,6 +193,9 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 		persisted func(*manifest)
 		// damage changes the committed spool before Open.
 		damage func(*testing.T, string)
+		// marker leaves an empty stop marker before Open, as an earlier run
+		// does that could not write the manifest or the marker's message.
+		marker bool
 		// act runs after Open, with the committed spool's path.
 		act     func(*testing.T, *Receiver, string)
 		sealErr error
@@ -247,6 +250,21 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 			want:   receiveFailed, wantHealth: HealthFailed, onDisk: LifecycleOpen,
 		},
 		{
+			name: "stop marker resumes", marker: true,
+			want: LifecycleOpen, listening: true, wantHealth: HealthDegraded, onDisk: LifecycleOpen,
+		},
+		{
+			name:      "stop marker after a seal attempt is sealed again",
+			persisted: persisted(LifecycleFinalizationFailed, HealthHealthy, "case finalization failed", true),
+			marker:    true,
+			want:      LifecycleFinalizationFailed, wantHealth: HealthDegraded, onDisk: LifecycleFinalizationFailed,
+		},
+		{
+			// The marker is in the manifest before the spools are checked.
+			name: "stop marker with a damaged spool stays stopped", marker: true, damage: damageSpool,
+			want: receiveFailed, wantHealth: HealthFailed, onDisk: receiveFailed,
+		},
+		{
 			name: "seal that finds a damaged spool stops receiving",
 			act: func(t *testing.T, receiver *Receiver, spool string) {
 				damageSpool(t, spool)
@@ -275,11 +293,20 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 			if test.damage != nil {
 				test.damage(t, spool)
 			}
+			marker := filepath.Join(sessionDir, receiveStopFileName)
+			if test.marker {
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			receiver, err := Open(cfg)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
 			defer receiver.Close()
+			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+				t.Errorf("stop marker after Open: %v, want it removed", err)
+			}
 			if test.act != nil {
 				test.act(t, receiver, spool)
 			}
@@ -342,4 +369,146 @@ func makeFileReadOnly(t *testing.T, path string) func() {
 		t.Skip("file permissions are not enforced for this user")
 	}
 	return restore
+}
+
+// A receive failure while records wait for the next checkpoint must survive a
+// restart. The previous checkpoint stays the recovery boundary, so the restart
+// replays the records after it, but receipt did stop: records sent meanwhile
+// may be missing, so the session must not report healthy. Each case fails in a
+// different place and then stops as a crash would, so only what was written at
+// the failure itself can tell the restart.
+func TestReceiveFailureWithRecordsPendingIsNotHealthyAfterRestart(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// fail makes the receiver fail and returns a function that clears the
+		// fault. spool is scan-a's spool, which has a record after the last
+		// checkpoint; scan-b's spool is not listed yet.
+		fail    func(t *testing.T, receiver *Receiver, spool string) (restore func())
+		message string
+		// manifestReplaced is set where the failure leaves no manifest to read.
+		manifestReplaced bool
+	}{
+		{
+			name: "spool append",
+			fail: func(t *testing.T, receiver *Receiver, spool string) func() {
+				restore := makeFileReadOnly(t, spool)
+				receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST-A", "scan-a", "lost", `{}`)))
+				return restore
+			},
+			message: "could not persist received THOR record",
+		},
+		{
+			// The checkpoint cannot open a dirty spool to sync it, while the
+			// manifest is still writable.
+			name: "spool sync at a checkpoint",
+			fail: func(t *testing.T, receiver *Receiver, spool string) func() {
+				restore := makeFileReadOnly(t, spool)
+				if err := receiver.Finalize(context.Background(), true); err == nil {
+					t.Error("seal with an unwritable spool succeeded")
+				}
+				return restore
+			},
+			message: "could not checkpoint received records for finalization",
+		},
+		{
+			// A directory in the manifest's place refuses the rename that
+			// publishes a checkpoint, as a rename refused on Windows or a full
+			// disk refuses a new manifest. The session directory still takes a
+			// small file.
+			name: "manifest write", manifestReplaced: true,
+			fail: func(t *testing.T, receiver *Receiver, _ string) func() {
+				path := filepath.Join(receiver.sessionDir, manifestFileName)
+				saved := path + ".saved"
+				if err := os.Rename(path, saved); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(path, "blocker"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := receiver.Finalize(context.Background(), true); err == nil {
+					t.Error("seal with an unpublishable manifest succeeded")
+				}
+				return func() {
+					if err := os.RemoveAll(path); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(saved, path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			message: "could not checkpoint received records for finalization",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			cfg := Config{
+				CasesDir: t.TempDir(), CaseName: "pending-failure", ListenAddress: "127.0.0.1:0",
+				Finalize: func(context.Context, FinalizeRequest) error { return nil },
+			}
+			receiver, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer receiver.Close()
+			receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", "HOST-A", "scan-a", "started", `{}`)))
+			receiver.mu.Lock()
+			err = receiver.flushLocked()
+			receiver.mu.Unlock()
+			if err != nil {
+				t.Fatalf("checkpoint: %v", err)
+			}
+			receiver.stopFlushLoop()
+			receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST-A", "scan-a", "pending", `{}`)))
+			receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", "HOST-B", "scan-b", "started", `{}`)))
+
+			restore := test.fail(t, receiver, spoolOf(t, receiver, "HOST-A", "scan-a"))
+			if snapshot := receiver.Snapshot(); snapshot.Lifecycle != receiveFailed || snapshot.Health != HealthFailed ||
+				snapshot.Error != test.message {
+				t.Fatalf("after the failure: lifecycle=%s health=%s error=%q, want %s failed %q",
+					snapshot.Lifecycle, snapshot.Health, snapshot.Error, receiveFailed, test.message)
+			}
+			if !test.manifestReplaced {
+				// The stop is recorded on the last checkpoint, not on the
+				// records received after it.
+				if disk := readManifest(t, receiver.sessionDir); disk.Lifecycle != receiveFailed ||
+					disk.Health != HealthFailed || disk.Error != test.message || disk.Records != 1 {
+					t.Errorf("manifest after the failure: lifecycle=%s health=%s error=%q records=%d, want %s failed %q records=1",
+						disk.Lifecycle, disk.Health, disk.Error, disk.Records, receiveFailed, test.message)
+				}
+			}
+			crash(t, receiver)
+			restore()
+
+			recovered, err := Open(cfg)
+			if err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			defer recovered.Close()
+			snapshot := recovered.Snapshot()
+			listening := snapshot.Transport != TransportClosed && snapshot.ListenAddress != ""
+			if snapshot.Lifecycle != LifecycleOpen || !listening || snapshot.Health != HealthDegraded ||
+				snapshot.Error != "" || snapshot.Records != 3 {
+				t.Errorf("after restart: lifecycle=%s listening=%t health=%s error=%q records=%d, want open listening=true health=degraded error=\"\" records=3",
+					snapshot.Lifecycle, listening, snapshot.Health, snapshot.Error, snapshot.Records)
+			}
+			if disk := readManifest(t, recovered.sessionDir); disk.Lifecycle != LifecycleOpen ||
+				disk.Health != HealthDegraded || disk.Records != 3 {
+				t.Errorf("manifest after restart: lifecycle=%s health=%s records=%d, want open degraded records=3",
+					disk.Lifecycle, disk.Health, disk.Records)
+			}
+			if entry := logs.find("continues a session whose receipt stopped"); entry == nil || entry["reason"] != test.message {
+				t.Errorf("resume log = %v, want one with reason %q", entry, test.message)
+			}
+			entries, err := os.ReadDir(recovered.sessionDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if name := entry.Name(); name != manifestFileName && name != sessionLockFileName && name != "sources" {
+					t.Errorf("session directory keeps %s after the restart", name)
+				}
+			}
+		})
+	}
 }

@@ -59,6 +59,12 @@ func validateLiveConfig(cfg LiveConfig) (LiveConfig, *time.Location, error) {
 	if cfg.MaxRecordBytes < 1024 || cfg.MaxRecordBytes > 64<<20 {
 		return LiveConfig{}, nil, fmt.Errorf("live record byte limit must be between 1024 and 67108864")
 	}
+	if cfg.Workers == 0 {
+		cfg.Workers = defaultLiveWorkers
+	}
+	if cfg.Workers < 1 || cfg.Workers > MaxWorkers {
+		return LiveConfig{}, nil, fmt.Errorf("live workers must be between 1 and %d", MaxWorkers)
+	}
 	location, timezone, err := resolveLogTimezone(cfg.LogTimezone)
 	if err != nil {
 		return LiveConfig{}, nil, err

@@ -943,6 +943,10 @@ The web UI uses these local API groups:
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
+The API handlers answer an error with its status and the JSON body
+`{"error": "<message>"}`. A response that the server cannot encode as JSON,
+for example one that holds a NaN, answers `500` with such an error.
+
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the remaining
 files: `400` for an invalid name or timezone, `409` for a taken name, an
@@ -960,7 +964,11 @@ scenarios start answers `200` and lists the others in `failed`; a batch where
 none starts answers the status that all its failures share, `400` when they
 differ but are all the request's, and `500` otherwise. Pause, resume, and stop
 answer `404` for a run that is not active and `409` for a run that cannot
-pause or resume now. The scenario editor's `GET` and `PUT
+pause or resume now. `GET /api/agents/runs/{id}`, its `/thinking`, `/stats`
+and `/annotations`, `POST /api/agents/runs/{id}/revert-annotations` and
+`DELETE /api/agents/runs/{id}` answer `404` for a run that does not exist;
+these and `/steps` answer `500` when the run history cannot be read or
+written. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 

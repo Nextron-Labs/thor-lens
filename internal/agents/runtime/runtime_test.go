@@ -190,7 +190,7 @@ func TestProviderNameOfAnUnknownProviderIsItsID(t *testing.T) {
 }
 
 func TestResolveLimits(t *testing.T) {
-	defaults := Limits{MaxRuntime: 30 * time.Minute, MaxLLMCalls: 100, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5}
+	defaults := Limits{MaxRuntime: 30 * time.Minute, MaxLLMCalls: 100, MaxActions: 500, MaxTodos: 1000, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5}
 	withLimits := func(limits scenario.ScenarioLimits) *scenario.Scenario {
 		return &scenario.Scenario{Limits: &limits}
 	}
@@ -207,25 +207,30 @@ func TestResolveLimits(t *testing.T) {
 		{
 			name: "scenario limits",
 			scenario: withLimits(scenario.ScenarioLimits{
-				MaxRuntime: "7m", MaxLLMCalls: 7, MaxTotalActions: 77, MaxSteps: 70, MaxDepth: 3, SkipPatternThreshold: 6,
+				MaxRuntime: "7m", MaxLLMCalls: 7, MaxTotalActions: 77, MaxTodos: 50, MaxSteps: 70, MaxDepth: 3, SkipPatternThreshold: 6,
 			}),
-			want: Limits{MaxRuntime: 7 * time.Minute, MaxLLMCalls: 7, MaxActions: 77, MaxSteps: 70, MaxDepth: 3, PatternThreshold: 6},
+			want: Limits{MaxRuntime: 7 * time.Minute, MaxLLMCalls: 7, MaxActions: 77, MaxTodos: 50, MaxSteps: 70, MaxDepth: 3, PatternThreshold: 6},
+		},
+		{
+			name:     "steps follow the todo budget",
+			scenario: withLimits(scenario.ScenarioLimits{MaxTodos: 50}),
+			want:     Limits{MaxRuntime: 30 * time.Minute, MaxLLMCalls: 100, MaxActions: 500, MaxTodos: 50, MaxSteps: 50, MaxDepth: 4, PatternThreshold: 5},
 		},
 		{
 			name:      "requested actions win over the scenario",
 			scenario:  withLimits(scenario.ScenarioLimits{MaxTotalActions: 77}),
 			requested: 3,
-			want:      Limits{MaxRuntime: 30 * time.Minute, MaxLLMCalls: 100, MaxActions: 3, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5},
+			want:      Limits{MaxRuntime: 30 * time.Minute, MaxLLMCalls: 100, MaxActions: 3, MaxTodos: 1000, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5},
 		},
 		{
 			name:      "requested actions without scenario",
 			requested: 3,
-			want:      Limits{MaxRuntime: 30 * time.Minute, MaxLLMCalls: 100, MaxActions: 3, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5},
+			want:      Limits{MaxRuntime: 30 * time.Minute, MaxLLMCalls: 100, MaxActions: 3, MaxTodos: 1000, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5},
 		},
 		{
 			name: "unusable values fall back to the defaults",
 			scenario: withLimits(scenario.ScenarioLimits{
-				MaxRuntime: "-5m", MaxLLMCalls: -1, MaxTotalActions: -1, MaxSteps: -1, MaxDepth: -1, SkipPatternThreshold: -1,
+				MaxRuntime: "-5m", MaxLLMCalls: -1, MaxTotalActions: -1, MaxTodos: -1, MaxSteps: -1, MaxDepth: -1, SkipPatternThreshold: -1,
 			}),
 			requested: -4,
 			want:      defaults,
@@ -234,7 +239,7 @@ func TestResolveLimits(t *testing.T) {
 		{
 			name:     "fractional runtime is kept exactly",
 			scenario: withLimits(scenario.ScenarioLimits{MaxRuntime: "1500ms"}),
-			want:     Limits{MaxRuntime: 1500 * time.Millisecond, MaxLLMCalls: 100, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5},
+			want:     Limits{MaxRuntime: 1500 * time.Millisecond, MaxLLMCalls: 100, MaxActions: 500, MaxTodos: 1000, MaxSteps: 1000, MaxDepth: 4, PatternThreshold: 5},
 		},
 	}
 	for _, tt := range tests {
@@ -254,6 +259,7 @@ func TestResolveLimitsUsesTheEngineDefaults(t *testing.T) {
 		MaxRuntime:       engine.DefaultMaxRuntime,
 		MaxLLMCalls:      engine.DefaultMaxLLMCalls,
 		MaxActions:       engine.DefaultMaxActions,
+		MaxTodos:         engine.DefaultMaxTodos,
 		MaxSteps:         engine.DefaultMaxSteps,
 		MaxDepth:         engine.DefaultMaxDepth,
 		PatternThreshold: engine.DefaultPatternThreshold,
@@ -263,10 +269,46 @@ func TestResolveLimitsUsesTheEngineDefaults(t *testing.T) {
 	}
 }
 
+// A scenario's limits.max_todos is the engine's discovery cap, and a scenario
+// without max_steps gets as many steps as it may queue todos, as NewEngine
+// does for a configuration without a step budget.
+func TestScenarioMaxTodosReachesTheEngine(t *testing.T) {
+	tests := []struct {
+		name      string
+		limits    string
+		wantTodos int
+		wantSteps int
+	}{
+		{name: "no limits", wantTodos: 1000, wantSteps: 1000},
+		{name: "steps only", limits: "  max_steps: 1440\n", wantTodos: 1000, wantSteps: 1440},
+		{name: "todos only", limits: "  max_todos: 2500\n", wantTodos: 2500, wantSteps: 2500},
+		{name: "todos and steps", limits: "  max_todos: 2500\n  max_steps: 3240\n", wantTodos: 2500, wantSteps: 3240},
+		{name: "unusable todos", limits: "  max_todos: -1\n", wantTodos: 1000, wantSteps: 1000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			yaml := "id: s\nname: S\nmission: m\n"
+			if tt.limits != "" {
+				yaml += "limits:\n  max_total_actions: 10\n" + tt.limits
+			}
+			sc, err := scenario.ParseScenario([]byte(yaml))
+			if err != nil {
+				t.Fatalf("ParseScenario() error = %v", err)
+			}
+
+			got := BuildEngineConfig(&config.Config{}, Provider{}, ResolveLimits(sc, 0), EngineOptions{})
+
+			if got.MaxTodos != tt.wantTodos || got.MaxSteps != tt.wantSteps {
+				t.Fatalf("engine MaxTodos = %d, MaxSteps = %d; want %d, %d", got.MaxTodos, got.MaxSteps, tt.wantTodos, tt.wantSteps)
+			}
+		})
+	}
+}
+
 func TestBuildEngineConfig(t *testing.T) {
 	cfg := &config.Config{DefaultProvider: "ollama"}
 	provider := Provider{ID: llm.ProviderOllama, Config: llm.ProviderConfig{Model: "test-model", MaxTokens: 64}}
-	limits := Limits{MaxRuntime: 7 * time.Minute, MaxLLMCalls: 7, MaxActions: 77, MaxSteps: 70, MaxDepth: 3, PatternThreshold: 6}
+	limits := Limits{MaxRuntime: 7 * time.Minute, MaxLLMCalls: 7, MaxActions: 77, MaxTodos: 50, MaxSteps: 70, MaxDepth: 3, PatternThreshold: 6}
 	recorded := false
 	recorder := func(context.Context, engine.EventAssessment) (engine.AssessmentWriteOutcome, error) {
 		recorded = true
@@ -296,6 +338,7 @@ func TestBuildEngineConfig(t *testing.T) {
 		MaxRuntime:       7 * time.Minute,
 		MaxLLMCalls:      7,
 		MaxActions:       77,
+		MaxTodos:         50,
 		MaxSteps:         70,
 		MaxDepth:         3,
 		PatternThreshold: 6,

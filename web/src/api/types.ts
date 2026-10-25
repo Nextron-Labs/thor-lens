@@ -753,6 +753,7 @@ export interface ScenarioLimits {
   max_total_actions: number;
   max_runtime?: string;
   max_steps?: number;
+  max_todos?: number;
   max_llm_calls?: number;
   max_depth?: number;
   skip_pattern_threshold?: number;

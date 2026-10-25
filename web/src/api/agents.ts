@@ -11,16 +11,16 @@ import { fetchJSON, fetchOK } from './client';
 const API_BASE = '/api';
 
 // List all agent runs
-export async function listAgentRuns(statusFilter?: string): Promise<AgentRun[]> {
+export async function listAgentRuns(statusFilter?: string, signal?: AbortSignal): Promise<AgentRun[]> {
   const url = statusFilter
     ? `${API_BASE}/agents/runs?status=${statusFilter}`
     : `${API_BASE}/agents/runs`;
-  return fetchJSON<AgentRun[]>(url);
+  return fetchJSON<AgentRun[]>(url, { signal });
 }
 
 // Get a single agent run
-export async function getAgentRun(runId: string): Promise<AgentRun> {
-  return fetchJSON<AgentRun>(`${API_BASE}/agents/runs/${runId}`);
+export async function getAgentRun(runId: string, signal?: AbortSignal): Promise<AgentRun> {
+  return fetchJSON<AgentRun>(`${API_BASE}/agents/runs/${runId}`, { signal });
 }
 
 // Start a single agent run
@@ -126,13 +126,17 @@ export async function revertAgentRunAnnotations(runId: string): Promise<{
 }
 
 // Get thinking log for a run
-export async function getAgentThinking(runId: string, limit = 50): Promise<ThinkingLogResponse> {
-  return fetchJSON<ThinkingLogResponse>(`${API_BASE}/agents/runs/${runId}/thinking?limit=${limit}`);
+export async function getAgentThinking(
+  runId: string,
+  limit = 50,
+  signal?: AbortSignal,
+): Promise<ThinkingLogResponse> {
+  return fetchJSON<ThinkingLogResponse>(`${API_BASE}/agents/runs/${runId}/thinking?limit=${limit}`, { signal });
 }
 
 // Get progress for a run
-export async function getAgentProgress(runId: string): Promise<AgentProgress> {
-  return fetchJSON<AgentProgress>(`${API_BASE}/agents/runs/${runId}/progress`);
+export async function getAgentProgress(runId: string, signal?: AbortSignal): Promise<AgentProgress> {
+  return fetchJSON<AgentProgress>(`${API_BASE}/agents/runs/${runId}/progress`, { signal });
 }
 
 // Types for thinking log

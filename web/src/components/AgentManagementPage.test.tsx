@@ -8,7 +8,7 @@ import { theme } from '../theme';
 import { AgentManagementPage } from './AgentManagementPage';
 
 // The page runs against a fake server: every fetch goes to a route the test
-// defines. Intervals and Date are faked, so a poll or a clock tick runs only
+// defines. Timers and Date are faked, so a poll or a clock tick runs only
 // when a test advances the clock.
 
 // Every run card renders exactly one Mantine Card, and nothing else on the
@@ -50,10 +50,13 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = () => {};
 });
 
+// A handler answers with a body, or with a Response for an error, or with a
+// promise of either to hold the answer until the test sends it.
 type Handler = (search: URLSearchParams) => unknown;
 
 let routes = new Map<string, Handler>();
 let requests: string[] = [];
+let queries: string[] = [];
 let unrouted: string[] = [];
 
 function route(key: string, handler: Handler) {
@@ -64,19 +67,55 @@ function requestsTo(key: string): number {
   return requests.filter((request) => request === key).length;
 }
 
-async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
-  const url = new URL(String(input), window.location.href);
-  const key = `${(init.method ?? 'GET').toUpperCase()} ${url.pathname}`;
-  requests.push(key);
+function abortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+async function answer(key: string, search: URLSearchParams): Promise<Response> {
   const handler = routes.get(key);
   if (!handler) {
     unrouted.push(key);
     return new Response(JSON.stringify({ error: `no test route for ${key}` }), { status: 404 });
   }
+  const body = await handler(search);
+  if (body instanceof Response) return body;
   // A new body on every request, like the server: equal runs are equal by
   // value, never by identity.
-  return new Response(JSON.stringify(handler(url.searchParams)), {
+  return new Response(JSON.stringify(body), {
     status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+// Like the browser's fetch, an aborted request rejects at once.
+async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(String(input), window.location.href);
+  const key = `${(init.method ?? 'GET').toUpperCase()} ${url.pathname}`;
+  requests.push(key);
+  queries.push(`${key}${url.search}`);
+  const { signal } = init;
+  if (signal?.aborted) throw abortError();
+  const reply = answer(key, url.searchParams);
+  if (!signal) return reply;
+  return new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(abortError()), { once: true });
+    reply.then(resolve, reject);
+  });
+}
+
+// An answer the test sends when it is ready to observe the state before it.
+function heldReply() {
+  let resolve!: (body: unknown) => void;
+  const promise = new Promise<unknown>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+function serverError(): Response {
+  return new Response(JSON.stringify({ error: 'agent store unavailable' }), {
+    status: 500,
+    statusText: 'Internal Server Error',
     headers: { 'Content-Type': 'application/json' },
   });
 }
@@ -150,7 +189,7 @@ function renderPage() {
 async function settle() {
   for (let round = 0; round < 3; round += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await vi.advanceTimersByTimeAsync(0);
     });
   }
 }
@@ -183,10 +222,11 @@ function setPageHidden(hidden: boolean) {
 beforeEach(() => {
   routes = new Map();
   requests = [];
+  queries = [];
   unrouted = [];
   cardRenders.count = 0;
   onAnnotationsChanged.mockReset();
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   vi.setSystemTime(now);
   vi.stubGlobal('fetch', fakeFetch);
   pageHidden = false;
@@ -320,7 +360,7 @@ describe('AgentManagementPage run cards', () => {
 
     openTab(/Scenarios/);
     await settle();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Scenario YAML' }), {
       target: { value: 'name: Edited scenario\n' },
     });
@@ -334,5 +374,137 @@ describe('AgentManagementPage run cards', () => {
       .toBe('name: Edited scenario\n');
     expect(screen.getByText('Unsaved')).toBeTruthy();
     expect(requestsTo('GET /api/agents/scenarios')).toBe(1);
+  });
+});
+
+describe('AgentManagementPage polls', () => {
+  it('starts no list poll while the previous one is still loading', async () => {
+    // A pending run keeps the list polling, and has no live trace poll.
+    serveRuns(() => [agentRun('run-queued', 'pending')]);
+    renderPage();
+    await settle();
+    expect(requestsTo('GET /api/agents/runs')).toBe(1);
+
+    const slowList = heldReply();
+    route('GET /api/agents/runs', () => slowList.promise);
+    await advance(3000);
+    expect(requestsTo('GET /api/agents/runs')).toBe(2);
+
+    // The server is slow: no other poll starts while this one waits.
+    await advance(6000);
+    expect(requestsTo('GET /api/agents/runs')).toBe(2);
+
+    // The next poll comes one interval after the answer.
+    route('GET /api/agents/runs', () => [agentRun('run-queued', 'pending')]);
+    await act(async () => {
+      slowList.resolve([agentRun('run-queued', 'pending')]);
+    });
+    await settle();
+    await advance(2999);
+    expect(requestsTo('GET /api/agents/runs')).toBe(2);
+    await advance(1);
+    expect(requestsTo('GET /api/agents/runs')).toBe(3);
+  });
+
+  it('pauses the list poll while the page is hidden', async () => {
+    let queued = agentRun('run-queued', 'pending');
+    serveRuns(() => [queued]);
+    renderPage();
+    await settle();
+
+    // An agent annotates while the page is hidden.
+    setPageHidden(true);
+    queued = agentRun('run-queued', 'pending', {
+      stats: { events_analyzed: 10, tags_applied: 2, comments_added: 2, bookmarks_set: 0, llm_calls: 3 },
+    });
+    await advance(9000);
+    expect(requestsTo('GET /api/agents/runs')).toBe(1);
+    expect(onAnnotationsChanged).not.toHaveBeenCalled();
+
+    // Coming back loads the list at once and reports the new annotations,
+    // then polls on the interval again.
+    setPageHidden(false);
+    await settle();
+    expect(requestsTo('GET /api/agents/runs')).toBe(2);
+    expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+    await advance(3000);
+    expect(requestsTo('GET /api/agents/runs')).toBe(3);
+  });
+
+  it('starts no live trace poll while the previous one is still loading', async () => {
+    serveRuns(() => [agentRun('run-active', 'running')]);
+    renderPage();
+    await settle();
+    const tracePolls = () => requestsTo('GET /api/agents/runs/run-active/thinking');
+    expect(tracePolls()).toBe(1);
+
+    const slowTrace = heldReply();
+    route('GET /api/agents/runs/run-active/thinking', () => slowTrace.promise);
+    await advance(2000);
+    expect(tracePolls()).toBe(2);
+    await advance(4000);
+    expect(tracePolls()).toBe(2);
+  });
+
+  it('backs off the live trace poll while it fails', async () => {
+    serveRuns(() => [agentRun('run-active', 'running')]);
+    route('GET /api/agents/runs/run-active/progress', () => serverError());
+    renderPage();
+    await settle();
+    const progressPolls = () => requestsTo('GET /api/agents/runs/run-active/progress');
+    expect(progressPolls()).toBe(1);
+
+    // After the first failure the poll waits 2 s, then 4 s, then 8 s.
+    await advance(2000);
+    expect(progressPolls()).toBe(2);
+    await advance(3999);
+    expect(progressPolls()).toBe(2);
+    await advance(1);
+    expect(progressPolls()).toBe(3);
+    await advance(7999);
+    expect(progressPolls()).toBe(3);
+    await advance(1);
+    expect(progressPolls()).toBe(4);
+
+    // An answer ends the back-off.
+    serveRuns(() => [agentRun('run-active', 'running')]);
+    await advance(16_000);
+    expect(progressPolls()).toBe(5);
+    await advance(2000);
+    expect(progressPolls()).toBe(6);
+  });
+
+  it('loads the persisted trace of a run that ended during a live trace poll', async () => {
+    let status: AgentRun['status'] = 'running';
+    serveRuns(() => [agentRun('run-x', status)]);
+    const liveTrace = heldReply();
+    route('GET /api/agents/runs/run-x/thinking', (search) => (search.get('limit') === '20'
+      ? liveTrace.promise
+      : {
+        entries: [{ timestamp: now.toISOString(), phase: 'complete', summary: 'Persisted entry' }],
+        count: 1,
+      }));
+    renderPage();
+    await settle();
+    openTab(/All/);
+    await settle();
+
+    // The run ends while the card waits for its live trace.
+    status = 'completed';
+    await advance(3000);
+    expect(screen.getByRole('button', { name: /Investigation Trace/ })).toBeTruthy();
+    await act(async () => {
+      liveTrace.resolve({
+        entries: [{ timestamp: now.toISOString(), phase: 'analyzing', summary: 'Live entry' }],
+        count: 1,
+      });
+    });
+    await settle();
+
+    fireEvent.click(screen.getByRole('button', { name: /Investigation Trace/ }));
+    await settle();
+    expect(queries).toContain('GET /api/agents/runs/run-x/thinking?limit=201');
+    expect(screen.getByText('Persisted entry')).toBeTruthy();
+    expect(screen.queryByText('Live entry')).toBeNull();
   });
 });

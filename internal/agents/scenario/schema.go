@@ -124,6 +124,7 @@ type ScenarioLimits struct {
 	MaxTotalActions      int    `yaml:"max_total_actions" json:"max_total_actions"`
 	MaxRuntime           string `yaml:"max_runtime,omitempty" json:"max_runtime,omitempty"` // e.g., "8m", "1h"
 	MaxSteps             int    `yaml:"max_steps,omitempty" json:"max_steps,omitempty"`
+	MaxTodos             int    `yaml:"max_todos,omitempty" json:"max_todos,omitempty"` // discovery cap: todos a run may queue
 	MaxLLMCalls          int    `yaml:"max_llm_calls,omitempty" json:"max_llm_calls,omitempty"`
 	MaxDepth             int    `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`                           // how deep to follow links/references/entities
 	SkipPatternThreshold int    `yaml:"skip_pattern_threshold,omitempty" json:"skip_pattern_threshold,omitempty"` // Skip after N similar findings

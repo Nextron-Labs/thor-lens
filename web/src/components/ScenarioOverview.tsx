@@ -4,6 +4,7 @@ import type { ScenarioAnnotationContext, ScenarioInfo, ScenarioLimits } from '..
 const LIMIT_FIELDS: ReadonlyArray<[keyof ScenarioLimits, string]> = [
   ['max_runtime', 'Runtime'],
   ['max_steps', 'Max steps'],
+  ['max_todos', 'Max todos'],
   ['max_llm_calls', 'LLM calls'],
   ['max_depth', 'Depth'],
   ['max_total_actions', 'Annotation actions'],

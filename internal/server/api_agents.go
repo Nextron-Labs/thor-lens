@@ -21,7 +21,7 @@ func agentErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, errAgentInvalidRequest):
 		return http.StatusBadRequest
-	case errors.Is(err, errAgentNotFound), errors.Is(err, status.ErrRunNotFound):
+	case errors.Is(err, errAgentNotFound), errors.Is(err, status.ErrRunNotFound), errors.Is(err, status.ErrStatsNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, errAgentConflict):
 		return http.StatusConflict
@@ -309,7 +309,7 @@ func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Reque
 
 	entries, err := h.agentService.GetThinkingLog(runID, limit)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -338,7 +338,7 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 		return
 	}
 	if _, err := h.agentService.GetRunStatus(runID); err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -391,7 +391,7 @@ func (h *APIHandler) HandleRevertAgentRunAnnotations(w http.ResponseWriter, r *h
 	}
 	run, err := h.agentService.GetRunStatus(runID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 	if run.Status == "pending" || run.Status == "running" {
@@ -471,7 +471,7 @@ func (h *APIHandler) HandleDeleteAgentRun(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := h.agentService.DeleteRun(runID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -493,7 +493,7 @@ func (h *APIHandler) HandleGetAgentRunSteps(w http.ResponseWriter, r *http.Reque
 
 	steps, err := h.agentService.GetRunSteps(runID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -515,7 +515,7 @@ func (h *APIHandler) HandleGetAgentRunStats(w http.ResponseWriter, r *http.Reque
 
 	stats, err := h.agentService.GetRunStats(runID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 

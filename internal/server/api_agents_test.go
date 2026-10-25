@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
 const testMissionScenario = `version: "1"
@@ -361,6 +363,93 @@ func TestAgentRunControlStatusCodes(t *testing.T) {
 	requireAgentStatus(t, "stop run without a worker, store closed",
 		serveAgentRequest(handler.HandleStopAgentRun, http.MethodPost, "/api/agents/runs/run-unknown/stop", "run-unknown", ""),
 		http.StatusInternalServerError)
+}
+
+// requireAgentError checks the status and that the body is the API's JSON
+// error: {"error": "<message>"}.
+func requireAgentError(t *testing.T, what string, response *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	var body struct {
+		Error string `json:"error"`
+	}
+	if response.Code != want {
+		t.Errorf("%s: status = %d, want %d; body=%s", what, response.Code, want, response.Body.String())
+	} else if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error == "" {
+		t.Errorf("%s: body = %q, want a JSON error (decode error %v)", what, response.Body.String(), err)
+	}
+}
+
+// TestAgentRunReadAndDeleteStatusCodes covers the run's thinking, steps,
+// stats, annotations, revert and delete endpoints: 404 for a run that does not
+// exist, and 500 when the status store fails. Steps answer an empty list for an
+// unknown run, so only their store failure is pinned here.
+func TestAgentRunReadAndDeleteStatusCodes(t *testing.T) {
+	caseDir := t.TempDir()
+	store, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+	for _, runID := range []string{"run-done", "run-delete"} {
+		if err := store.CreateRunWithScenarioID(runID, "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpdateRunStatus(runID, "completed", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := &APIHandler{
+		annotations: annotations,
+		agentService: &AgentService{
+			statusStore: store,
+			workers:     make(map[string]*AgentWorker),
+		},
+	}
+	thinking := func(runID string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleGetAgentThinking, http.MethodGet, "/api/agents/runs/"+runID+"/thinking", runID, "")
+	}
+	steps := func(runID string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleGetAgentRunSteps, http.MethodGet, "/api/agents/runs/"+runID+"/steps", runID, "")
+	}
+	stats := func(runID string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleGetAgentRunStats, http.MethodGet, "/api/agents/runs/"+runID+"/stats", runID, "")
+	}
+	runAnnotations := func(runID string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleGetAgentRunAnnotations, http.MethodGet, "/api/agents/runs/"+runID+"/annotations", runID, "")
+	}
+	revert := func(runID string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleRevertAgentRunAnnotations, http.MethodPost, "/api/agents/runs/"+runID+"/revert-annotations", runID, "")
+	}
+	deleteRun := func(runID string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleDeleteAgentRun, http.MethodDelete, "/api/agents/runs/"+runID, runID, "")
+	}
+
+	requireAgentError(t, "thinking, unknown run", thinking("run-unknown"), http.StatusNotFound)
+	requireAgentError(t, "stats, unknown run", stats("run-unknown"), http.StatusNotFound)
+	requireAgentError(t, "annotations, unknown run", runAnnotations("run-unknown"), http.StatusNotFound)
+	requireAgentError(t, "revert, unknown run", revert("run-unknown"), http.StatusNotFound)
+	requireAgentError(t, "delete, unknown run", deleteRun("run-unknown"), http.StatusNotFound)
+
+	requireAgentStatus(t, "delete", deleteRun("run-delete"), http.StatusOK)
+	if _, err := store.GetRun("run-delete"); !errors.Is(err, status.ErrRunNotFound) {
+		t.Errorf("GetRun() after delete error = %v, want ErrRunNotFound", err)
+	}
+	requireAgentError(t, "delete, deleted run", deleteRun("run-delete"), http.StatusNotFound)
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("close status store: %v", err)
+	}
+	requireAgentError(t, "thinking, store closed", thinking("run-done"), http.StatusInternalServerError)
+	requireAgentError(t, "steps, store closed", steps("run-done"), http.StatusInternalServerError)
+	requireAgentError(t, "stats, store closed", stats("run-done"), http.StatusInternalServerError)
+	requireAgentError(t, "annotations, store closed", runAnnotations("run-done"), http.StatusInternalServerError)
+	requireAgentError(t, "revert, store closed", revert("run-done"), http.StatusInternalServerError)
+	requireAgentError(t, "delete, store closed", deleteRun("run-done"), http.StatusInternalServerError)
 }
 
 func TestScenarioEditorStatusCodes(t *testing.T) {

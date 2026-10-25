@@ -166,6 +166,95 @@ func TestFinalizeCleanupPrevalidatesEveryScanThenRemovesAndSeals(t *testing.T) {
 
 func boolPointer(value bool) *bool { return &value }
 
+// One seal removes at most maxFinalizeCleanupScans scans. More previews than
+// that, such as a seal review that was opened again or a single-scan removal
+// preview, must not evict the confirmations of the scans the seal removes.
+func TestSealCleanupKeepsConfirmationsAfterMorePreviewsThanOneSealRemoves(t *testing.T) {
+	const failedAttempts = 300
+	stack := openProjectionReconcileStack(t, filepath.Join(t.TempDir(), "cases"), nil)
+	records := receivedCompleteScanTestRecords("HOST-A", "successful-retry")
+	for attempt := range failedAttempts {
+		scanID := fmt.Sprintf("failed-%03d", attempt)
+		records = append(records,
+			receivedScanTestRecord("THOR message", "Info", "Startup", "HOST-A", scanID, "THOR startup", `{}`),
+			receivedScanTestRecord("THOR message", "Error", "Init", "HOST-A", scanID, "startup failed", `{}`),
+		)
+	}
+	sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress, records)
+	// Every attempt is a spool of its own: receiving them can take longer
+	// than waitForCommittedRecords waits.
+	deadline := time.Now().Add(time.Minute)
+	for {
+		checkpoint, err := stack.receiver.CommittedCheckpoint()
+		if err == nil && stack.receiver.Snapshot().ActiveConnections == 0 && checkpoint.Summary.Records == int64(len(records)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("receiver committed %d of %d records", checkpoint.Summary.Records, len(records))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := stack.service.projectCommitted(context.Background()); err != nil {
+		t.Fatalf("project received scans: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	stack.host.registerRoutes(mux)
+	var cleanup []finalizeScanCleanupRequest
+	for _, scan := range stack.receiver.Snapshot().Scans {
+		if scan.ScanID == "successful-retry" {
+			continue
+		}
+		request := httptest.NewRequest(http.MethodPost,
+			"/api/ingest/scans/"+url.PathEscape(scan.ScanRef)+"/removal-preview", nil)
+		request.Header.Set(setupRequestHeader, "1")
+		response := serveSetupRequest(mux, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("preview %s = %d %s", scan.ScanID, response.Code, response.Body.String())
+		}
+		var preview scanRemovalPreviewDTO
+		decodeSetupResponse(t, response, &preview)
+		if !preview.Removable || preview.ConfirmationToken == "" {
+			t.Fatalf("preview %s = %#v", scan.ScanID, preview)
+		}
+		cleanup = append(cleanup, finalizeScanCleanupRequest{
+			ScanRef: scan.ScanRef, ConfirmationToken: preview.ConfirmationToken,
+		})
+	}
+	if len(cleanup) != failedAttempts {
+		t.Fatalf("previewed %d failed attempts, want %d", len(cleanup), failedAttempts)
+	}
+	// Failed attempts remain after the seal, so it allows a partial case as
+	// the seal review does then.
+	seal := func(cleanup []finalizeScanCleanupRequest) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(finalizeIngestionRequest{AllowPartial: boolPointer(true), CleanupScans: cleanup})
+		request := httptest.NewRequest(http.MethodPost, "/api/ingest/finalize", bytes.NewReader(body))
+		request.Header.Set(setupRequestHeader, "1")
+		return serveSetupRequest(mux, request)
+	}
+
+	// More cleanup scans than one seal removes are refused before anything
+	// changes.
+	if response := seal(cleanup); response.Code != http.StatusBadRequest ||
+		!strings.Contains(response.Body.String(), fmt.Sprintf("at most %d", maxFinalizeCleanupScans)) {
+		t.Fatalf("seal with %d cleanup scans = %d %s, want 400", len(cleanup), response.Code, response.Body.String())
+	}
+	if snapshot := stack.receiver.Snapshot(); snapshot.Lifecycle != ingest.LifecycleOpen || len(snapshot.Scans) != failedAttempts+1 {
+		t.Fatalf("refused seal changed the receiver: lifecycle=%s scans=%d", snapshot.Lifecycle, len(snapshot.Scans))
+	}
+
+	// The first scans previewed still hold valid confirmations.
+	if response := seal(cleanup[:maxFinalizeCleanupScans]); response.Code != http.StatusOK {
+		t.Fatalf("seal with the first %d previewed scans = %d %s, want 200",
+			maxFinalizeCleanupScans, response.Code, response.Body.String())
+	}
+	after := stack.receiver.Snapshot()
+	if want := failedAttempts + 1 - maxFinalizeCleanupScans; after.Lifecycle != ingest.LifecyclePublished || len(after.Scans) != want {
+		t.Fatalf("receiver after the seal: lifecycle=%s scans=%d, want published with %d scans",
+			after.Lifecycle, len(after.Scans), want)
+	}
+}
+
 func TestReceivedCompletedScanRemovalRebuildsActiveLiveCaseAndKeepsOtherScan(t *testing.T) {
 	casesDir := filepath.Join(t.TempDir(), "cases")
 	host, err := newCaseHost(Config{

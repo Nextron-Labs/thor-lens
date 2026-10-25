@@ -48,11 +48,21 @@ type Receiver struct {
 	transportErrors   atomic.Int64
 	framePermits      chan struct{}
 	frameBudget       *frameBudget
+	// interruptedConnections and discardedFrames count the sender connections
+	// the receiver ended itself by stopping, and the frames it had started to
+	// read on them. They are neither transport errors nor rejected evidence;
+	// Close logs them.
+	interruptedConnections atomic.Int64
+	discardedFrames        atomic.Int64
 
 	dirtySources   map[string]struct{}
 	dirtyManifest  bool
 	pendingRecords int
 	persistFailed  bool
+	// stopUnrecorded is set when failLocked could write neither the stop on
+	// the manifest nor the stop marker. The flush loop tries again when the
+	// receiver closes.
+	stopUnrecorded bool
 	flushStop      chan struct{}
 	flushDone      chan struct{}
 	flushStopOnce  sync.Once
@@ -99,6 +109,9 @@ func Open(cfg Config) (*Receiver, error) {
 
 	state, created, err := loadOrCreateManifest(sessionDir, normalized.CaseName, normalized.CaseNameAutomatic)
 	if err != nil {
+		return nil, err
+	}
+	if err := adoptReceiveStopMarker(sessionDir, &state); err != nil {
 		return nil, err
 	}
 	receiver := &Receiver{
@@ -506,7 +519,7 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 		err := tlsConnection.HandshakeContext(handshakeContext)
 		cancel()
 		if err != nil {
-			r.recordTransportError()
+			r.recordConnectionError()
 			return
 		}
 	}
@@ -525,7 +538,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	_ = connection.SetReadDeadline(time.Time{})
 	if _, err := reader.Peek(1); err != nil {
 		if !errors.Is(err, io.EOF) {
-			r.recordTransportError()
+			r.recordConnectionError()
 		}
 		return false
 	}
@@ -551,9 +564,13 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 		// The bare error means readFrame consumed the whole frame, so the next
 		// frame starts at the reader's position.
 		return err == errFrameTooLarge
-	case errors.Is(err, ErrClosed):
-		return false
 	case errors.Is(err, io.EOF) && len(frame) == 0:
+		return false
+	case err != nil && r.stopping():
+		// The receiver closed the connection, or stopped the frame's wait for
+		// budget (ErrClosed), while the frame was being read. The frame is
+		// incomplete because of the receiver, so it is not a rejected frame.
+		r.recordInterruptedConnection(true)
 		return false
 	case err != nil && len(frame) == 0:
 		r.recordTransportError()
@@ -564,6 +581,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	select {
 	case r.framePermits <- struct{}{}:
 	case <-r.shutdown:
+		r.recordInterruptedConnection(true)
 		return false
 	}
 	defer func() { <-r.framePermits }()
@@ -831,6 +849,35 @@ func (r *Receiver) recordTransportError() {
 	r.transportErrors.Add(1)
 }
 
+// stopping reports whether Close or a receive failure is stopping the
+// receiver. Both close r.shutdown before they close the connections, so a
+// connection error seen afterwards is the receiver's own doing.
+func (r *Receiver) stopping() bool {
+	select {
+	case <-r.shutdown:
+		return true
+	default:
+		return false
+	}
+}
+
+// recordConnectionError counts a connection that failed outside a frame: a
+// transport error, unless the receiver is stopping and ended it itself.
+func (r *Receiver) recordConnectionError() {
+	if r.stopping() {
+		r.recordInterruptedConnection(false)
+		return
+	}
+	r.recordTransportError()
+}
+
+func (r *Receiver) recordInterruptedConnection(frameDiscarded bool) {
+	r.interruptedConnections.Add(1)
+	if frameDiscarded {
+		r.discardedFrames.Add(1)
+	}
+}
+
 func (r *Receiver) checkpointTransportLocked() {
 	r.state.DeniedConnections = r.deniedConnections.Load()
 	r.state.TransportErrors = r.transportErrors.Load()
@@ -847,11 +894,13 @@ func (r *Receiver) failLocked(message string, cause error) {
 	// The previous manifest remains the recovery boundary and any surviving
 	// spool tail will be replayed on restart. Once persistFailed is set,
 	// flushLocked refuses to checkpoint, so neither the flush loop nor
-	// Finalize nor Close writes the in-memory state.
-	if !r.dirtyManifest && !r.persistFailed {
-		_ = saveManifest(r.sessionDir, r.state)
+	// Finalize nor Close writes the in-memory state. Only the stop itself is
+	// recorded on that manifest, so that a restart does not report the
+	// session healthy.
+	if !r.persistFailed {
+		r.persistFailed = true
+		r.recordReceiveStopLocked()
 	}
-	r.persistFailed = true
 	if r.listener != nil {
 		_ = r.listener.Close()
 		r.listener = nil
@@ -920,6 +969,13 @@ func (r *Receiver) Close() error {
 	r.mu.Unlock()
 	r.shutdownOnce.Do(func() { close(r.shutdown) })
 	r.closeNetwork()
+	if connections := r.interruptedConnections.Load(); connections > 0 {
+		// Whatever these senders had not sent completely is lost: THOR does not
+		// resend, and Report-count coverage shows the gap once a scan reports.
+		log.Warn().Str("case", r.cfg.CaseName).Int64("connections", connections).
+			Int64("discarded_frames", r.discardedFrames.Load()).
+			Msg("Network ingestion receiver stopped while THOR senders were connected; records still in transit were not received")
+	}
 	r.stopFlushLoop()
 	r.processMu.Lock()
 	r.mu.Lock()

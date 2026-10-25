@@ -124,7 +124,9 @@ The receiver accepts up to 1,024 concurrent senders by default. Size that limit
 for the intended assessment population with `--ingest-max-connections`; values
 from 1 through 65,536 are accepted. Refused or transport-failed connections are
 shown separately from evidence coverage so network noise cannot masquerade as
-missing accepted records.
+missing accepted records. A connection that Lens ends itself, because the
+service stops or receiving stops, is not a transport error (see
+[Session and storage model](#session-and-storage-model)).
 
 Every open sender connection holds a file descriptor. If the process reaches its
 open-file limit, the receiver keeps listening: it retries after a pause that
@@ -138,9 +140,11 @@ are still arriving share 32 MiB (eight records) by default. A frame takes its
 share as its bytes arrive, so a sender that stops in the middle of a frame holds
 only what it has sent and does not delay other senders. An oversized frame is
 skipped without being buffered, up to its RFC 6587 length or the next newline,
-and the connection continues with the next frame. An oversized or
-incomplete frame is counted as rejected evidence, changes receiver health, and
-prevents clean finalization rather than being ignored.
+and the connection continues with the next frame. An oversized frame, or one
+that the sender leaves incomplete, is counted as rejected evidence, changes
+receiver health, and prevents clean finalization rather than being ignored. A
+frame that is incomplete only because Lens stopped while reading it is not
+rejected evidence.
 
 If received log-line content contains timestamps without an offset, set their
 case-wide interpretation explicitly when it is not UTC:
@@ -190,7 +194,9 @@ are aliases for `--remote-log`, so the equivalent target option is
 `--syslog lens.example.org:9443:JSON:TCPTLS`.
 
 `SYSLOGJSON` is accepted as well. THOR Lens handles newline-delimited TCP
-framing and RFC 6587 octet-counted frames.
+framing and RFC 6587 octet-counted frames. Digits are an RFC 6587 length only
+when a space follows them. A line of digits alone is a newline-delimited frame,
+and it is rejected like any other line that holds no THOR record.
 
 UDP is deliberately not supported. A receiver cannot reliably detect a lost
 UDP datagram, so UDP absence cannot support a defensible completeness claim.
@@ -293,6 +299,18 @@ can be read, is renamed to `<spool>.cut-<id>` next to the spools and counted as
 a diagnostic; the scan's next record starts a new spool. The receiver sends no
 acknowledgement, so a sender never resends records that a crash lost.
 
+Stopping the service, or a receive failure, ends the connections of senders
+that are still connected. These are not counted as transport errors, and a
+frame that Lens was still reading on one of them is discarded rather than kept
+as a rejected frame, so it neither changes receiver health nor blocks a clean
+seal. Records still in transit are lost all the same, because the sender does
+not resend them. A scan that loses records this way shows it in its completion
+or coverage: either its finish message never arrives, or THOR's Report totals
+no longer match the records received. When the receiver closes, the service log
+records one warning, `Network ingestion receiver stopped while THOR senders
+were connected; records still in transit were not received`, with the number
+of `connections` it ended and of `discarded_frames`.
+
 If Lens cannot store received data (a full or failing disk), a spool no longer
 matches its checkpoint, or a spool that the checkpoint does not list does not
 start with a record of the scan it is named after, it stops receiving from all senders
@@ -301,7 +319,15 @@ up to the last checkpoint is kept, and sealing is refused in this state because
 the process can no longer checkpoint safely. Fix the cause and restart the
 service: if the spools validate, the session receives again from its last
 checkpoint. Receiver health then stays at least degraded, because records sent
-while receipt was stopped may be missing. A session whose seal had already
+while receipt was stopped may be missing. Lens records the stop on the last
+checkpoint as it happens, without the records received after that checkpoint,
+which the restart replays. If the manifest itself cannot be written, Lens
+leaves a `receive-failed` file in the session directory instead, which the next
+start moves into the manifest; if neither can be written, it tries once more
+when the service stops, so fix the cause before you stop the service where you
+can. Only if no attempt succeeds, on a read-only or failing file system for
+example, does the restarted session report the health of its last checkpoint,
+and the log says so. A session whose seal had already
 started is offered for sealing again instead. Sessions that an earlier version
 marked `finalization_failed` before any seal started (a receive failure or a
 case-name clash) resume the same way.
@@ -339,7 +365,9 @@ committed records, and seals the existing case metadata. It does not re-import
 or replace the case, and an already open timeline does not need to be reopened.
 Once Lens accepts a seal request, the seal runs to completion even if the
 browser tab is closed or reloaded; it is bounded at 30 minutes. A seal that
-fails is shown as **Sealing failed** and can be tried again.
+fails is shown as **Sealing failed** and can be tried again. A seal request that
+arrives once the service has begun to stop is refused with `409 Conflict` and
+changes nothing; the session can be sealed after the next start.
 
 ### Received scan management
 
@@ -395,7 +423,10 @@ connection, annotation reference, and active-agent guard before changing any
 scan. It then removes the confirmed set in one durable receiver checkpoint,
 rebuilds the live projection once, and seals only after cleanup succeeds. This
 supports the common workflow of removing failed attempts after successful
-same-host retries without a sequence of separate rebuilds.
+same-host retries without a sequence of separate rebuilds. One seal removes at
+most 256 scans. When more attempts qualify, the review checks and offers the
+first 256 in the order it lists them; remove the others under **Received
+scans** before sealing, or keep them.
 
 After a receive case is sealed, a later receiver without an explicit case name
 uses the next free daily suffix. Use `--ingest-case` when separate populations
@@ -422,6 +453,8 @@ The browser uses these loopback-only control-plane endpoints:
 
   Every cleanup entry is prevalidated before any is removed. A stale, blocked,
   connected, or referenced scan prevents both cleanup and finalization.
+  `cleanup_scans` holds at most 256 entries; a longer list is refused with
+  `400 Bad Request` before anything changes.
 - `POST /api/ingest/scans/{scan_ref}/removal-preview` checks whether a
   disconnected scan can be removed and returns a short-lived
   confirmation token plus its impact.
