@@ -9,7 +9,7 @@ export type EventTimeState = 'timed' | 'untimed' | 'invalid';
 const LATEST_SENTINEL_YEAR = 1601;
 const TIME_ZONE_SUFFIX = /(?:Z|[+-]\d{2}:?\d{2})$/;
 
-function parseAsUtc(value: string): Date {
+export function parseAsUtc(value: string): Date {
   const normalized = value.trim().replace(' ', 'T');
   return new Date(TIME_ZONE_SUFFIX.test(normalized) ? normalized : `${normalized}Z`);
 }

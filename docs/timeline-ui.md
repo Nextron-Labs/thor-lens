@@ -154,6 +154,28 @@ of the latest evidence in the last bar. Back and forward controls traverse recen
 selections, and **Clear selection** returns to the current case range. The
 histogram height is also resizable.
 
+The automatic bar size fits the range the bars can cover. Without a selected
+range, that is the case's timeline evidence inside the configured date window,
+so a case with three days of evidence opens with hour or day bars rather than
+one month bar for the whole window. A selected range is used as it is. The
+histogram still queries the whole configured window, and it loads once the
+case's metadata is known. When no evidence lies inside the window, the window
+sets the bar size.
+
+Each bar keeps its place in time: buckets without timeline points between the
+first and the last bar are drawn as empty slots, and so are those from the
+start to the end of a selected range. A long quiet stretch is visible as such,
+and a drag selects exactly the slots it covers. If the slots would not fit the
+chart's width, which can happen only when no bar size fits the range, the
+histogram shows just the buckets with timeline points, side by side.
+
+The labels under the chart name the first, the middle, and the last bar. The
+first label starts at the left edge of the first bar, the last ends at the right
+edge of the last bar, and the middle label sits under its bar. When there are
+only a few bars, the labels sit just outside them. While you drag a selection,
+or while a selection differs from the visible range, its start, length, and end
+are shown over the middle of the labels.
+
 ### Evidence table and inspection
 
 The table loads evidence incrementally and supports timeline-time,

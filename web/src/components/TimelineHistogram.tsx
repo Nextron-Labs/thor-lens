@@ -278,8 +278,21 @@ function getLogScaledHeightPercent(value: number, maxValue: number): number {
   return (Math.log1p(value) / Math.log1p(maxValue)) * 100;
 }
 
-function getBucketRangeEnd(bucketTime: string, bucketSize: string): Date {
-  const date = parseUtcTimelineDateTime(bucketTime);
+// How many bars of the minimum width fit a chart this wide.
+function maxBarsForWidth(width: number): number {
+  const availableWidth = Math.max(0, width - HISTOGRAM_HORIZONTAL_PADDING);
+  return Math.max(
+    1,
+    Math.floor(
+      (availableWidth + HISTOGRAM_BAR_GAP)
+        / (MIN_HISTOGRAM_BAR_WIDTH + HISTOGRAM_BAR_GAP),
+    ),
+  );
+}
+
+// The start of the bucket after the one that starts at `start`.
+function getNextBucketStart(start: Date, bucketSize: string): Date {
+  const date = new Date(start);
   switch (bucketSize) {
     case 'minute':
       date.setUTCMinutes(date.getUTCMinutes() + 1);
@@ -299,8 +312,92 @@ function getBucketRangeEnd(bucketTime: string, bucketSize: string): Date {
     default:
       date.setUTCDate(date.getUTCDate() + 1);
   }
+  return date;
+}
+
+function getBucketRangeEnd(bucketTime: string, bucketSize: string): Date {
+  const date = getNextBucketStart(parseUtcTimelineDateTime(bucketTime), bucketSize);
   date.setUTCSeconds(date.getUTCSeconds() - 1);
   return date;
+}
+
+function emptyCountBucket(bucket: string): TimeBucket {
+  return { bucket, total: 0, type_counts: {}, hostname_counts: {}, max_score: 0 };
+}
+
+function emptyScoreBucket(bucket: string): ScoreBucket {
+  return { bucket, max_score: 0, sum_score: 0, count: 0, hostname_counts: {} };
+}
+
+// The start of the bucket that holds `time`, as the server buckets it: in UTC,
+// with weeks from Monday.
+function getBucketStart(time: Date, bucketSize: string): Date {
+  const date = new Date(time);
+  date.setUTCSeconds(0, 0);
+  switch (bucketSize) {
+    case 'minute':
+      break;
+    case 'hour':
+      date.setUTCMinutes(0);
+      break;
+    case 'week':
+      date.setUTCHours(0, 0);
+      date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+      break;
+    case 'month':
+      date.setUTCHours(0, 0);
+      date.setUTCDate(1);
+      break;
+    case 'year':
+      date.setUTCHours(0, 0);
+      date.setUTCMonth(0, 1);
+      break;
+    default:
+      date.setUTCHours(0, 0);
+  }
+  return date;
+}
+
+// The server returns only the buckets that hold timeline points. The chart
+// draws the empty buckets between them too, and from the start to the end of
+// a range the investigator set, so each bar keeps its place in time and a
+// quiet stretch shows as one. When the bars would not fit the chart, or a
+// bucket time cannot be read, it draws the server's buckets.
+function withEmptyBuckets<T extends { bucket: string }>(
+  buckets: T[],
+  bucketSize: string,
+  maxBars: number,
+  emptyBucket: (bucket: string) => T,
+  rangeFrom: string | null,
+  rangeTo: string | null,
+): T[] {
+  if (buckets.length === 0) return buckets;
+  const times = buckets.map((bucket) => parseUtcTimelineDateTime(bucket.bucket).getTime());
+  if (!times.every(Number.isFinite)) return buckets;
+  const rangeBucket = (value: string | null) => (
+    value ? getBucketStart(parseUtcTimelineDateTime(value), bucketSize).getTime() : Number.NaN
+  );
+  const fromBucket = rangeBucket(rangeFrom);
+  const toBucket = rangeBucket(rangeTo);
+  const firstSlot = Number.isFinite(fromBucket) ? Math.min(times[0], fromBucket) : times[0];
+  const lastBucket = times[times.length - 1];
+  const lastSlot = Number.isFinite(toBucket) ? Math.max(lastBucket, toBucket) : lastBucket;
+
+  const filled: T[] = [];
+  let slot = new Date(firstSlot);
+  let index = 0;
+  while (index < buckets.length || slot.getTime() <= lastSlot) {
+    if (filled.length >= maxBars) return buckets;
+    if (index < buckets.length && times[index] <= slot.getTime()) {
+      filled.push(buckets[index]);
+      slot = getNextBucketStart(new Date(times[index]), bucketSize);
+      index += 1;
+    } else {
+      filled.push(emptyBucket(slot.toISOString().replace('.000Z', 'Z')));
+      slot = getNextBucketStart(slot, bucketSize);
+    }
+  }
+  return filled.length === buckets.length ? buckets : filled;
 }
 
 function CountBucketTooltip({
@@ -627,16 +724,8 @@ export function TimelineHistogram({
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const width = entry.contentRect.width;
-        const availableWidth = Math.max(0, width - HISTOGRAM_HORIZONTAL_PADDING);
-        const maxBuckets = Math.max(
-          1,
-          Math.floor(
-            (availableWidth + HISTOGRAM_BAR_GAP)
-              / (MIN_HISTOGRAM_BAR_WIDTH + HISTOGRAM_BAR_GAP),
-          ),
-        );
         setContainerWidth(width);
-        onMaxBucketsChange(maxBuckets);
+        onMaxBucketsChange(maxBarsForWidth(width));
       }
     });
 
@@ -652,8 +741,29 @@ export function TimelineHistogram({
     () => new Map(scoreBuckets.map((bucket) => [bucket.bucket, bucket])),
     [scoreBuckets],
   );
-  const displayCountBuckets = baselineBuckets.length > 0 ? baselineBuckets : buckets;
-  const displayScoreBuckets = baselineScoreBuckets.length > 0 ? baselineScoreBuckets : scoreBuckets;
+  const maxBars = maxBarsForWidth(containerWidth);
+  const displayCountBuckets = useMemo(
+    () => withEmptyBuckets(
+      baselineBuckets.length > 0 ? baselineBuckets : buckets,
+      bucketSize,
+      maxBars,
+      emptyCountBucket,
+      from,
+      to,
+    ),
+    [baselineBuckets, bucketSize, buckets, from, maxBars, to],
+  );
+  const displayScoreBuckets = useMemo(
+    () => withEmptyBuckets(
+      baselineScoreBuckets.length > 0 ? baselineScoreBuckets : scoreBuckets,
+      bucketSize,
+      maxBars,
+      emptyScoreBucket,
+      from,
+      to,
+    ),
+    [baselineScoreBuckets, bucketSize, from, maxBars, scoreBuckets, to],
+  );
   const hasCountBaseline = baselineBuckets.length > 0;
   const hasScoreBaseline = baselineScoreBuckets.length > 0;
 
@@ -854,19 +964,16 @@ export function TimelineHistogram({
       Math.min(MAX_HISTOGRAM_BAR_WIDTH, widthPerBar),
     );
   }, [currentBuckets.length, containerWidth]);
+  // The width the bars take up, centred in the chart.
+  const barsWidth = currentBuckets.length * barWidth
+    + Math.max(0, currentBuckets.length - 1) * HISTOGRAM_BAR_GAP;
 
   const barModels = useMemo((): HistogramBarModel[] => {
     if (histogramMode === 'count') {
       // Count mode: bar height is event count; color is highest severity in the bucket.
       return displayCountBuckets.map((totalBucket) => {
         const bucket = hasCountBaseline
-          ? countBucketsByTime.get(totalBucket.bucket) || {
-              bucket: totalBucket.bucket,
-              total: 0,
-              type_counts: {},
-              hostname_counts: {},
-              max_score: 0,
-            }
+          ? countBucketsByTime.get(totalBucket.bucket) || emptyCountBucket(totalBucket.bucket)
           : totalBucket;
         return {
           mode: 'count',
@@ -895,13 +1002,7 @@ export function TimelineHistogram({
     // Score mode: bar height is summed score; color is highest severity in the bucket.
     return displayScoreBuckets.map((totalBucket) => {
       const bucket = hasScoreBaseline
-        ? scoreBucketsByTime.get(totalBucket.bucket) || {
-            bucket: totalBucket.bucket,
-            max_score: 0,
-            sum_score: 0,
-            count: 0,
-            hostname_counts: {},
-          }
+        ? scoreBucketsByTime.get(totalBucket.bucket) || emptyScoreBucket(totalBucket.bucket)
         : totalBucket;
       return {
         mode: 'score',
@@ -953,15 +1054,13 @@ export function TimelineHistogram({
     const padding = HISTOGRAM_HORIZONTAL_PADDING / 2;
     const gap = HISTOGRAM_BAR_GAP;
     const availableWidth = rect.width - HISTOGRAM_HORIZONTAL_PADDING;
-    const contentWidth = currentBuckets.length * barWidth
-      + (currentBuckets.length - 1) * gap;
-    const contentLeft = padding + Math.max(0, (availableWidth - contentWidth) / 2);
+    const contentLeft = padding + Math.max(0, (availableWidth - barsWidth) / 2);
     const x = e.clientX - rect.left - contentLeft;
     const index = Math.floor(x / (barWidth + gap));
     
     // Clamp to valid range
     return Math.max(0, Math.min(currentBuckets.length - 1, index));
-  }, [currentBuckets.length, barWidth]);
+  }, [currentBuckets.length, barWidth, barsWidth]);
 
   // Handle brush selection mouse events - now works on container level
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
@@ -1138,16 +1237,22 @@ export function TimelineHistogram({
     ? `${formatUtcDateTime(caseMinDate)} to ${formatUtcDateTime(caseMaxDate)}`
     : null;
   const configuredDateWindowActive = !fullCaseRange && !from && !to;
+  // The first and last bar are named at the edges of the bars, the middle one
+  // at their centre (the axis columns), and a single bar at its centre.
   const axisLabels = useMemo(() => {
     if (currentBuckets.length === 0) return [];
-    const indices = Array.from(new Set([
-      0,
-      Math.floor((currentBuckets.length - 1) / 2),
-      currentBuckets.length - 1,
-    ]));
-    return indices.map((index) => ({
-      index,
-      label: formatBucketLabel(currentBuckets[index].bucket, bucketSize),
+    const last = currentBuckets.length - 1;
+    const middle = Math.floor(last / 2);
+    const placed = last === 0
+      ? [{ index: 0, column: 2, align: 'center' as const }]
+      : [
+          { index: 0, column: 1, align: 'left' as const },
+          ...(middle > 0 ? [{ index: middle, column: 2, align: 'center' as const }] : []),
+          { index: last, column: 3, align: 'right' as const },
+        ];
+    return placed.map((placement) => ({
+      ...placement,
+      label: formatBucketLabel(currentBuckets[placement.index].bucket, bucketSize),
     }));
   }, [currentBuckets, bucketSize]);
 
@@ -1415,33 +1520,68 @@ export function TimelineHistogram({
             );
           })
         )}
+      </Box>
 
-        {/* Selection overlay with labels */}
-        {currentSelection && (
+      {/* The axis row has the chart's padding and centres its labels the way
+          the chart centres its bars, in a box at least as wide as the bars.
+          A selection's range and length show over the labels: the chart
+          clips anything drawn outside it. */}
+      {axisLabels.length > 0 ? (
+        <Box
+          style={{
+            position: 'relative',
+            display: 'flex',
+            justifyContent: 'center',
+            padding: `0 ${HISTOGRAM_HORIZONTAL_PADDING / 2}px`,
+            marginTop: 2,
+          }}
+        >
           <Box
             style={{
-              position: 'absolute',
-              bottom: 0,
-              left: 0,
-              right: 0,
-              pointerEvents: 'none',
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr)',
+              columnGap: 8,
+              minWidth: Math.min(barsWidth, containerWidth),
+              maxWidth: '100%',
             }}
           >
-            {/* Selection info bar */}
+            {axisLabels.map(({ index, label, column, align }) => (
+              <Text
+                key={index}
+                size="xs"
+                c="dimmed"
+                ff="monospace"
+                truncate
+                style={{
+                  gridColumn: column,
+                  textAlign: align,
+                  // With an even number of bars the centre lies between two:
+                  // the middle label moves under the centre of the one it names.
+                  ...(column === 2 && currentBuckets.length % 2 === 0
+                    ? { position: 'relative', left: -(barWidth + HISTOGRAM_BAR_GAP) / 2 }
+                    : null),
+                }}
+              >
+                {label}
+              </Text>
+            ))}
+          </Box>
+          {currentSelection ? (
             <Box
               style={{
                 position: 'absolute',
-                bottom: -24,
+                top: '50%',
                 left: '50%',
-                transform: 'translateX(-50%)',
+                transform: 'translate(-50%, -50%)',
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
                 background: 'var(--mantine-color-forensicBlue-9)',
                 border: '1px solid var(--mantine-color-forensicBlue-5)',
                 borderRadius: 4,
-                padding: '2px 8px',
+                padding: '0 8px',
                 whiteSpace: 'nowrap',
+                pointerEvents: 'none',
                 zIndex: 10,
               }}
             >
@@ -1452,7 +1592,7 @@ export function TimelineHistogram({
                 style={{
                   background: 'var(--mantine-color-forensicBlue-5)',
                   borderRadius: 4,
-                  padding: '1px 6px',
+                  padding: '0 6px',
                 }}
               >
                 <Text size="xs" fw={600} c="white">
@@ -1463,18 +1603,8 @@ export function TimelineHistogram({
                 {formatUtcDateTime(currentSelection.to, false)}
               </Text>
             </Box>
-          </Box>
-        )}
-      </Box>
-
-      {axisLabels.length > 0 ? (
-        <Group justify="space-between" gap="xs" px={4} mt={2} wrap="nowrap">
-          {axisLabels.map(({ index, label }) => (
-            <Text key={index} size="xs" c="dimmed" ff="monospace" truncate>
-              {label}
-            </Text>
-          ))}
-        </Group>
+          ) : null}
+        </Box>
       ) : null}
 
       {/* Resize handle */}
