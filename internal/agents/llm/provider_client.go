@@ -49,6 +49,39 @@ func newProviderClient(config ProviderConfig, provider Provider, baseURL, model 
 	}
 }
 
+// postJSON sends request to path under the base URL and decodes a 200 OK
+// response into response. setHeaders adds the provider's authentication.
+func (c *providerClient) postJSON(ctx context.Context, path string, request, response interface{}, setHeaders func(*http.Request)) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+path, body, c.requestAttempts, func(req *http.Request) {
+		c.telemetry.recordHTTPRequest()
+		setHeaders(req)
+	})
+	if err != nil {
+		return fmt.Errorf("failed to send request: %w", err)
+	}
+
+	if statusCode != http.StatusOK {
+		return responseStatusError(statusCode, respBody)
+	}
+
+	if err := json.Unmarshal(respBody, response); err != nil {
+		return responseParseError(statusCode, respBody, err)
+	}
+	return nil
+}
+
+// setBearerToken authenticates a request with the API key, when one is set.
+func (c *providerClient) setBearerToken(req *http.Request) {
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+}
+
 // Chat sends a generic chat message and returns the response.
 func (c *providerClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
 	completion, err := c.send(ctx, systemPrompt, userMessage, false, c.maxTokens)

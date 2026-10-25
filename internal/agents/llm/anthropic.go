@@ -2,7 +2,6 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -79,27 +78,12 @@ func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessag
 		},
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/v1/messages", body, c.requestAttempts, func(req *http.Request) {
-		c.telemetry.recordHTTPRequest()
+	var anthropicResp anthropicResponse
+	if err := c.postJSON(ctx, "/v1/messages", req, &anthropicResp, func(req *http.Request) {
 		req.Header.Set("x-api-key", c.apiKey)
 		req.Header.Set("anthropic-version", anthropicAPIVersion)
-	})
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
-	}
-
-	if statusCode != http.StatusOK {
-		return chatCompletion{}, responseStatusError(statusCode, respBody)
-	}
-
-	var anthropicResp anthropicResponse
-	if err := json.Unmarshal(respBody, &anthropicResp); err != nil {
-		return chatCompletion{}, responseParseError(statusCode, respBody, err)
+	}); err != nil {
+		return chatCompletion{}, err
 	}
 	if anthropicResp.Usage != nil {
 		inputTokens := anthropicResp.Usage.InputTokens +

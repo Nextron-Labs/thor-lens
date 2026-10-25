@@ -2,9 +2,7 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync/atomic"
 
@@ -138,28 +136,9 @@ func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage s
 		req.Format = "json"
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat", body, c.requestAttempts, func(req *http.Request) {
-		c.telemetry.recordHTTPRequest()
-		if c.apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.apiKey)
-		}
-	})
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
-	}
-
-	if statusCode != http.StatusOK {
-		return chatCompletion{}, responseStatusError(statusCode, respBody)
-	}
-
 	var chatResp ollamaChatResponse
-	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return chatCompletion{}, responseParseError(statusCode, respBody, err)
+	if err := c.postJSON(ctx, "/chat", req, &chatResp, c.setBearerToken); err != nil {
+		return chatCompletion{}, err
 	}
 	c.telemetry.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0)
 	if chatResp.Error != "" {

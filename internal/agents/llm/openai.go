@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -96,28 +95,9 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 		req.ResponseFormat = &chatResponseFormat{Type: "json_object"}
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat/completions", body, c.requestAttempts, func(req *http.Request) {
-		c.telemetry.recordHTTPRequest()
-		if c.apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.apiKey)
-		}
-	})
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
-	}
-
-	if statusCode != http.StatusOK {
-		return chatCompletion{}, responseStatusError(statusCode, respBody)
-	}
-
 	var chatResp chatResponse
-	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return chatCompletion{}, responseParseError(statusCode, respBody, err)
+	if err := c.postJSON(ctx, "/chat/completions", req, &chatResp, c.setBearerToken); err != nil {
+		return chatCompletion{}, err
 	}
 	if chatResp.Usage != nil {
 		inputTokens := chatResp.Usage.PromptTokens
