@@ -82,6 +82,11 @@ const EMPTY_SCAN_LIST_HEIGHT = 220;
 const MAX_SCAN_LIST_HEIGHT = 496;
 const SCAN_TABLE_HEADER_HEIGHT = 56;
 const ESTIMATED_SCAN_ROW_HEIGHT = 88;
+// One seal removes at most this many scans (maxFinalizeCleanupScans on the
+// server), so the seal review checks only that many cleanup candidates.
+const MAX_SEAL_CLEANUP_SCANS = 256;
+// Removal checks the seal review keeps in flight.
+const CLEANUP_PREVIEW_CONCURRENCY = 4;
 // Constructing an Intl formatter costs far more than formatting with one, and
 // the scans table formats several timestamps per row on every render.
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
@@ -760,6 +765,7 @@ function SealScanReview({
   groups,
   cleanupPreviews,
   previewsPending,
+  uncheckedRefs,
   selectedRefs,
   disabled,
   onToggle,
@@ -767,6 +773,8 @@ function SealScanReview({
   groups: HostScanReview[];
   cleanupPreviews: Record<string, CleanupPreviewState>;
   previewsPending: boolean;
+  // Cleanup candidates beyond the most one seal removes: not checked.
+  uncheckedRefs: ReadonlySet<string>;
   selectedRefs: string[];
   disabled: boolean;
   onToggle: (scanRef: string, selected: boolean) => void;
@@ -816,15 +824,18 @@ function SealScanReview({
                   && preview?.removable === true
                   && preview.confirmation_token,
                 );
+                const unchecked = Boolean(scanRef && uncheckedRefs.has(scanRef));
                 const removalReason = !hostCovered
                   ? 'Keep this attempt: this host has no successful completed scan.'
                   : previewState?.error
                     ? previewState.error
                     : preview?.removable === false
                       ? preview.blocking_reason || 'This attempt cannot be removed.'
-                      : scanRef
-                        ? undefined
-                        : 'This attempt has no stable scan reference and cannot be removed.';
+                      : !scanRef
+                        ? 'This attempt has no stable scan reference and cannot be removed.'
+                        : unchecked
+                          ? `Not checked: one seal removes at most ${formatCount(MAX_SEAL_CLEANUP_SCANS)} scan attempts.`
+                          : undefined;
                 const attemptKey = scanRowKey(attempt, index);
                 return (
                   <Paper key={attemptKey} p="xs" bg="dark.7" withBorder>
@@ -879,7 +890,7 @@ function SealScanReview({
                             Removing it would leave no completed evidence source for this host.
                           </Text>
                         )}
-                        {hostCovered && previewsPending && !previewState ? (
+                        {hostCovered && previewsPending && !previewState && !unchecked ? (
                           <Text size="xs" c="dimmed" mt={4}>Checking removal safety…</Text>
                         ) : removalReason ? (
                           <Text size="xs" c={previewState?.error ? 'red.3' : 'orange.3'} mt={4}>
@@ -974,7 +985,9 @@ export function NetworkIngestPanel({
     () => hostScanReviews.filter((group) => group.attemptsNeedingReview.length > 0),
     [hostScanReviews],
   );
-  const cleanupCandidateScans = useMemo(() => {
+  // The review checks and offers the first candidates in the order it lists
+  // them, as many as one seal removes.
+  const { cleanupCandidateScans, uncheckedCleanupRefs } = useMemo(() => {
     const candidates = new Map<string, IngestScanSummary>();
     scanReviewGroups.forEach((group) => {
       if (group.successfulScans.length === 0) return;
@@ -982,7 +995,10 @@ export function NetworkIngestPanel({
         if (scan.scan_ref) candidates.set(scan.scan_ref, scan);
       });
     });
-    return [...candidates.values()];
+    return {
+      cleanupCandidateScans: [...candidates.values()].slice(0, MAX_SEAL_CLEANUP_SCANS),
+      uncheckedCleanupRefs: new Set([...candidates.keys()].slice(MAX_SEAL_CLEANUP_SCANS)),
+    };
   }, [scanReviewGroups]);
 
   useEffect(() => {
@@ -1163,19 +1179,27 @@ export function NetworkIngestPanel({
       return;
     }
     setCleanupPreviewsPending(true);
-    const candidates = cleanupCandidateScans.flatMap((scan) => (
-      scan.scan_ref ? [[scan.scan_ref, scan] as const] : []
-    ));
-    const results: Array<readonly [string, CleanupPreviewState]> = await Promise.all(
-      candidates.map(async ([scanRef]) => {
-      try {
-        const preview = await api.previewNetworkIngestScanRemoval(scanRef);
-        return [scanRef, { preview }] as const;
-      } catch (error: unknown) {
-        return [scanRef, { error: readableError(error) }] as const;
+    const scanRefs = cleanupCandidateScans.flatMap((scan) => (scan.scan_ref ? [scan.scan_ref] : []));
+    const results: Array<readonly [string, CleanupPreviewState]> = [];
+    // The server checks one removal at a time. Keep a few checks in flight,
+    // and start none once this review is closed or reopened.
+    let nextIndex = 0;
+    const checkNextScans = async () => {
+      while (nextIndex < scanRefs.length && cleanupPreviewSequenceRef.current === sequence) {
+        const scanRef = scanRefs[nextIndex];
+        nextIndex += 1;
+        try {
+          const preview = await api.previewNetworkIngestScanRemoval(scanRef);
+          results.push([scanRef, { preview }]);
+        } catch (error: unknown) {
+          results.push([scanRef, { error: readableError(error) }]);
+        }
       }
-      }),
-    );
+    };
+    await Promise.all(Array.from(
+      { length: Math.min(CLEANUP_PREVIEW_CONCURRENCY, scanRefs.length) },
+      checkNextScans,
+    ));
     if (cleanupPreviewSequenceRef.current !== sequence) return;
     setCleanupPreviews(Object.fromEntries(results));
     if (results.length > 0 && results.every(([, result]) => result.error)) {
@@ -2327,6 +2351,14 @@ export function NetworkIngestPanel({
                   <Text size="xs" c="dimmed">
                     Cleanup is offered only when the same host already has a successful scan.
                   </Text>
+                  {uncheckedCleanupRefs.size > 0 ? (
+                    <Text size="xs" c="orange.3" mt={4}>
+                      Removal is checked for the first {formatCount(cleanupCandidateScans.length)} of{' '}
+                      {formatCount(cleanupCandidateScans.length + uncheckedCleanupRefs.size)} cleanup
+                      candidates: one seal removes at most {formatCount(MAX_SEAL_CLEANUP_SCANS)} scan
+                      attempts. Remove others under Received scans before sealing, or keep them.
+                    </Text>
+                  ) : null}
                 </Box>
                 {removableCleanupRefs.length > 0 ? (
                   <Button
@@ -2346,6 +2378,7 @@ export function NetworkIngestPanel({
                   groups={scanReviewGroups}
                   cleanupPreviews={cleanupPreviews}
                   previewsPending={cleanupPreviewsPending}
+                  uncheckedRefs={uncheckedCleanupRefs}
                   selectedRefs={selectedCleanupRefs}
                   disabled={finalizePending}
                   onToggle={toggleCleanupSelection}

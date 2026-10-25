@@ -18,8 +18,12 @@ import (
 )
 
 const (
-	scanRemovalTokenTTL  = 10 * time.Minute
-	maxScanRemovalTokens = 256
+	scanRemovalTokenTTL = 10 * time.Minute
+	// Beyond this bound the oldest token is evicted. It keeps the tokens of a
+	// full seal cleanup (maxFinalizeCleanupScans) valid while other previews
+	// are issued: a reopened seal review, another browser tab or single-scan
+	// removal previews.
+	maxScanRemovalTokens = 4 * maxFinalizeCleanupScans
 	scanRemovalTimeout   = 30 * time.Minute
 )
 
