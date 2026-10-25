@@ -36,6 +36,22 @@ interface EvidenceScopeBarProps {
   onOpenFilters: () => void;
 }
 
+// The rows the untimed shortcut opens: with record roles App filters the
+// untimed assessments, otherwise every untimed row. An assessment record
+// without a timeline time is exactly one untimed row. fully_untimed_rows
+// also counts unparsed records, other diagnostics and messages without an
+// observation time.
+function untimedShortcutRows(meta: CaseMeta | null, recordRoleSemanticsAvailable: boolean): number {
+  if (!recordRoleSemanticsAvailable) {
+    return meta?.fully_untimed_rows
+      ?? Math.max(0, (meta?.untimed_rows || 0) - (meta?.observation_only_rows || 0));
+  }
+  const assessmentRecords = meta?.assessment_source_records;
+  const timedAssessmentRecords = meta?.timed_assessment_records;
+  if (assessmentRecords === undefined || timedAssessmentRecords === undefined) return 0;
+  return Math.max(0, assessmentRecords - timedAssessmentRecords);
+}
+
 export function EvidenceScopeBar({
   meta,
   totalEvents,
@@ -61,8 +77,7 @@ export function EvidenceScopeBar({
   const timelinePoints = meta?.timeline_timed_rows
     ?? Math.max(0, (meta?.timeline_rows || 0) - (meta?.untimed_rows || 0));
   const scanActivityRows = meta?.observation_only_rows || 0;
-  const untimedAssessmentRows = meta?.fully_untimed_rows
-    ?? Math.max(0, (meta?.untimed_rows || 0) - scanActivityRows);
+  const untimedAssessmentRows = untimedShortcutRows(meta, recordRoleSemanticsAvailable);
   const assessmentRecords = meta?.assessment_source_records;
   const timedAssessmentRecords = meta?.timed_assessment_records;
   const detectionBearingRecords = meta?.detection_bearing_source_records || 0;
