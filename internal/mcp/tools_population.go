@@ -3,7 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -234,21 +238,24 @@ var defaultPopulationPivotFields = []string{"object_type", "entity"}
 // populationExactFieldsDescription names the exact fields a selector accepts.
 var populationExactFieldsDescription = strings.Join(storage.PopulationExactFields(), ", ") + ", or a safe scalar " + storage.PopulationObjectFieldSyntax
 
+// populationConditionProperties is the input schema of the condition
+// argument. Its keys are the only keys decodePopulationCondition accepts.
+var populationConditionProperties = map[string]any{
+	"query": map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
+	"exact": map[string]any{
+		"type": "object", "description": "One to four exact characteristic predicates; keys are " + populationExactFieldsDescription,
+		"additionalProperties": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxProperties": 4,
+	},
+	"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
+	"max_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
+	"detection_bearing": map[string]any{"type": "boolean"},
+}
+
 func populationSelectorToolOptions() []mcp.ToolOption {
-	conditionProperties := map[string]any{
-		"query": map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
-		"exact": map[string]any{
-			"type": "object", "description": "One to four exact characteristic predicates; keys are " + populationExactFieldsDescription,
-			"additionalProperties": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxProperties": 4,
-		},
-		"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
-		"max_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
-		"detection_bearing": map[string]any{"type": "boolean"},
-	}
 	return []mcp.ToolOption{
 		mcp.WithString("event_id", mcp.Description("Pivot event. Mutually exclusive with condition. Defaults to exact object_type + the stored normalized entity used by population queries.")),
 		mcp.WithArray("match_fields", mcp.Description("Optional exact pivot fields (1-4): "+populationExactFieldsDescription), mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(4), mcp.UniqueItems(true)),
-		mcp.WithObject("condition", mcp.Description("Explicit filter. Mutually exclusive with event_id and must contain query or exact predicates."), mcp.Properties(conditionProperties), mcp.AdditionalProperties(false)),
+		mcp.WithObject("condition", mcp.Description("Explicit filter. Mutually exclusive with event_id and must contain query or exact predicates."), mcp.Properties(populationConditionProperties), mcp.AdditionalProperties(false)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
 	}
 }
@@ -625,125 +632,134 @@ func conditionPopulationSelector(request mcp.CallToolRequest, rawCondition any) 
 	if mcp.ParseArgument(request, "match_fields", nil) != nil {
 		return nil, toolError("match_fields is only valid with event_id")
 	}
-	condition, ok := rawCondition.(map[string]interface{})
-	if !ok {
-		return nil, toolError("condition must be a JSON object")
-	}
-	selector := &populationToolSelector{filter: storage.EventsFilter{IncludeUntimed: true}}
-	if resultErr := parseExplicitPopulationCondition(condition, selector); resultErr != nil {
+	condition, resultErr := decodePopulationCondition(rawCondition)
+	if resultErr != nil {
 		return nil, resultErr
+	}
+	query := ""
+	if condition.Query != nil {
+		query = strings.TrimSpace(*condition.Query)
+	}
+	exact, resultErr := populationConditionExact(condition.Exact)
+	if resultErr != nil {
+		return nil, resultErr
+	}
+	if resultErr := condition.validate(query, len(exact)); resultErr != nil {
+		return nil, resultErr
+	}
+	selector := &populationToolSelector{
+		filter: storage.EventsFilter{IncludeUntimed: true, Search: query, MaxScore: condition.MaxScore, DetectionBearing: condition.DetectionBearing},
+		exact:  exact,
+		response: populationSelectorResponse{
+			Mode: "explicit_filter", Query: query, Exact: append([]storage.PopulationExactPredicate(nil), exact...),
+			Comparison:    "exact_values_are_case_insensitive_trimmed; object_path_keys_are_case_sensitive; query_is_case_insensitive_substring",
+			SemanticClaim: "filter_matches_only",
+			Warning:       "Matching this explicit filter does not establish semantic equivalence or a forensic relationship.",
+		},
+	}
+	if condition.MinScore != nil {
+		selector.filter.MinScore = *condition.MinScore
 	}
 	return selector, nil
 }
 
-func parseExplicitPopulationCondition(condition map[string]interface{}, selector *populationToolSelector) *mcp.CallToolResult {
-	allowed := map[string]struct{}{"query": {}, "exact": {}, "min_score": {}, "max_score": {}, "detection_bearing": {}}
-	for key := range condition {
-		if _, ok := allowed[key]; !ok {
-			return toolError("condition contains an unsupported field", map[string]interface{}{"field": key})
+// populationConditionArguments is the decoded condition argument; a nil
+// field was absent or null. The exact values stay untyped, so a refusal can
+// name the key whose value is not a string.
+type populationConditionArguments struct {
+	Query            *string        `json:"query"`
+	Exact            map[string]any `json:"exact"`
+	MinScore         *float64       `json:"min_score"`
+	MaxScore         *float64       `json:"max_score"`
+	DetectionBearing *bool          `json:"detection_bearing"`
+}
+
+// decodePopulationCondition decodes the condition argument. It refuses a key
+// the input schema does not list before decoding: encoding/json matches keys
+// case-insensitively, so it would read "Query" as query, or let it replace
+// query.
+func decodePopulationCondition(raw any) (populationConditionArguments, *mcp.CallToolResult) {
+	var condition populationConditionArguments
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return condition, toolError("condition must be a JSON object")
+	}
+	for _, key := range slices.Sorted(maps.Keys(object)) {
+		if _, ok := populationConditionProperties[key]; !ok {
+			return condition, toolError("condition contains an unsupported field", map[string]interface{}{"field": key})
 		}
 	}
-	query := ""
-	if raw, present := condition["query"]; present && raw != nil {
-		var ok bool
-		query, ok = raw.(string)
-		if !ok {
-			return toolError("condition.query must be a string")
-		}
+	encoded, err := json.Marshal(object)
+	if err == nil {
+		err = json.Unmarshal(encoded, &condition)
 	}
-	query = strings.TrimSpace(query)
-	if len(query) > 512 {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return condition, toolError(fmt.Sprintf("condition.%s must be %s", typeErr.Field, jsonTypeName(typeErr.Type.Kind())))
+	}
+	if err != nil {
+		return condition, toolError("condition must be a JSON object", map[string]interface{}{"details": err.Error()})
+	}
+	return condition, nil
+}
+
+// jsonTypeName names the JSON type that decodes into a Go value of kind.
+func jsonTypeName(kind reflect.Kind) string {
+	switch kind {
+	case reflect.String:
+		return "a string"
+	case reflect.Float64:
+		return "a number"
+	case reflect.Bool:
+		return "a boolean"
+	default:
+		return "a JSON object"
+	}
+}
+
+// validate checks a condition's trimmed query and score bounds.
+func (condition populationConditionArguments) validate(query string, exactPredicates int) *mcp.CallToolResult {
+	minScore, maxScore := condition.MinScore, condition.MaxScore
+	switch {
+	case len(query) > 512:
 		return toolError("condition.query must be 512 characters or fewer")
-	}
-	selector.filter.Search = query
-	if raw, ok := condition["exact"]; ok && raw != nil {
-		exact, ok := raw.(map[string]interface{})
-		if !ok {
-			return toolError("condition.exact must be a JSON object")
-		}
-		if len(exact) > 4 {
-			return toolError("condition.exact accepts at most 4 predicates")
-		}
-		for field, rawValue := range exact {
-			value, ok := rawValue.(string)
-			value = strings.TrimSpace(value)
-			if !ok || value == "" {
-				return toolError("condition.exact values must be non-empty strings", map[string]interface{}{"field": field})
-			}
-			if len(value) > maxPopulationExactValueBytes {
-				return toolError("condition.exact value is too long", map[string]interface{}{"field": field, "max_bytes": maxPopulationExactValueBytes})
-			}
-			normalizedField, fieldErr := storage.NormalizePopulationExactField(field)
-			if fieldErr != nil {
-				return toolError("condition.exact contains an unsupported field", map[string]interface{}{"field": field, "details": fieldErr.Error()})
-			}
-			selector.exact = append(selector.exact, storage.PopulationExactPredicate{Field: normalizedField, Value: value})
-		}
-	}
-	if query == "" && len(selector.exact) == 0 {
+	case query == "" && exactPredicates == 0:
 		return toolError("condition requires query or at least one exact predicate", map[string]interface{}{
 			"hint": "Score bounds alone do not define a finding or characteristic.",
 		})
+	case minScore != nil && (*minScore < 0 || *minScore > 100):
+		return toolError("condition.min_score must be between 0 and 100")
+	case maxScore != nil && (*maxScore < 0 || *maxScore > 100):
+		return toolError("condition.max_score must be between 0 and 100")
+	case minScore != nil && maxScore != nil && *minScore > *maxScore:
+		return toolError("condition.min_score must be less than or equal to condition.max_score")
 	}
-	minScore, present, err := populationNumber(condition, "min_score")
-	if err != nil {
-		return toolError(err.Error())
-	}
-	if present {
-		if minScore < 0 || minScore > 100 {
-			return toolError("condition.min_score must be between 0 and 100")
-		}
-		selector.filter.MinScore = minScore
-	}
-	maxScore, maxPresent, err := populationNumber(condition, "max_score")
-	if err != nil {
-		return toolError(err.Error())
-	}
-	if maxPresent {
-		if maxScore < 0 || maxScore > 100 {
-			return toolError("condition.max_score must be between 0 and 100")
-		}
-		if minScore > maxScore {
-			return toolError("condition.min_score must be less than or equal to condition.max_score")
-		}
-		selector.filter.MaxScore = &maxScore
-	}
-	if raw, present := condition["detection_bearing"]; present {
-		value, ok := raw.(bool)
-		if !ok {
-			return toolError("condition.detection_bearing must be a boolean")
-		}
-		selector.filter.DetectionBearing = &value
-	}
-	selector.response.Mode = "explicit_filter"
-	selector.response.Query = query
-	selector.response.Exact = append([]storage.PopulationExactPredicate(nil), selector.exact...)
-	selector.response.Comparison = "exact_values_are_case_insensitive_trimmed; object_path_keys_are_case_sensitive; query_is_case_insensitive_substring"
-	selector.response.SemanticClaim = "filter_matches_only"
-	selector.response.Warning = "Matching this explicit filter does not establish semantic equivalence or a forensic relationship."
 	return nil
 }
 
-func populationNumber(values map[string]interface{}, key string) (float64, bool, error) {
-	raw, present := values[key]
-	if !present || raw == nil {
-		return 0, false, nil
+// populationConditionExact normalizes the exact predicates of a condition.
+// It reads the keys in order, so a refusal does not depend on map order.
+func populationConditionExact(values map[string]any) ([]storage.PopulationExactPredicate, *mcp.CallToolResult) {
+	if len(values) > 4 {
+		return nil, toolError("condition.exact accepts at most 4 predicates")
 	}
-	switch value := raw.(type) {
-	case float64:
-		return value, true, nil
-	case float32:
-		return float64(value), true, nil
-	case int:
-		return float64(value), true, nil
-	case int64:
-		return float64(value), true, nil
-	case json.Number:
-		parsed, err := value.Float64()
-		return parsed, true, err
-	default:
-		return 0, true, fmt.Errorf("condition.%s must be a number", key)
+	var exact []storage.PopulationExactPredicate
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		value, ok := values[key].(string)
+		value = strings.TrimSpace(value)
+		if !ok || value == "" {
+			return nil, toolError("condition.exact values must be non-empty strings", map[string]interface{}{"field": key})
+		}
+		if len(value) > maxPopulationExactValueBytes {
+			return nil, toolError("condition.exact value is too long", map[string]interface{}{"field": key, "max_bytes": maxPopulationExactValueBytes})
+		}
+		field, fieldErr := storage.NormalizePopulationExactField(key)
+		if fieldErr != nil {
+			return nil, toolError("condition.exact contains an unsupported field", map[string]interface{}{"field": key, "details": fieldErr.Error()})
+		}
+		exact = append(exact, storage.PopulationExactPredicate{Field: field, Value: value})
 	}
+	return exact, nil
 }
 
 // populationPivotFieldValue reads an exact field of the pivot event. The

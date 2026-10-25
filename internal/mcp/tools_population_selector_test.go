@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -239,6 +241,10 @@ func TestMCPPopulationConditionAccepts(t *testing.T) {
 		"detection bearing": {map[string]any{"exact": map[string]any{"object_type": "file"}, "detection_bearing": false}, func(r eventStatisticsResponse) bool {
 			return r.Condition.DetectionBearing != nil && !*r.Condition.DetectionBearing && r.Matches.SourceRecords == 2
 		}},
+		// Like every other key, a null detection_bearing is absent.
+		"null detection bearing": {map[string]any{"query": "TeamViewer", "detection_bearing": nil}, func(r eventStatisticsResponse) bool {
+			return r.Condition.DetectionBearing == nil && r.Matches.SourceRecords == 2
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var response eventStatisticsResponse
@@ -273,6 +279,7 @@ func TestMCPPopulationConditionRefusals(t *testing.T) {
 		"condition array":        {map[string]any{"condition": []any{query}}, "condition must be a JSON object", nil},
 		"unknown key":            {withQuery("hostname", "HOST-A"), "condition contains an unsupported field", map[string]any{"field": "hostname"}},
 		"key in another case":    {map[string]any{"condition": map[string]any{"Query": "TeamViewer"}}, "condition contains an unsupported field", map[string]any{"field": "Query"}},
+		"key folding to a key":   {withQuery("min_ſcore", 90), "condition contains an unsupported field", map[string]any{"field": "min_ſcore"}},
 		"non-string query":       {map[string]any{"condition": map[string]any{"query": 42}}, "condition.query must be a string", nil},
 		"long query":             {map[string]any{"condition": map[string]any{"query": strings.Repeat("q", 513)}}, "condition.query must be 512 characters or fewer", nil},
 		"exact string":           {map[string]any{"condition": map[string]any{"exact": "object_type=file"}}, "condition.exact must be a JSON object", nil},
@@ -309,6 +316,20 @@ func TestMCPPopulationConditionRefusals(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMCPPopulationConditionSchemaListsTheDecodedKeys pins that the input
+// schema of condition, whose keys decoding accepts, names every decoded key.
+func TestMCPPopulationConditionSchemaListsTheDecodedKeys(t *testing.T) {
+	var decoded []string
+	arguments := reflect.TypeFor[populationConditionArguments]()
+	for index := range arguments.NumField() {
+		decoded = append(decoded, arguments.Field(index).Tag.Get("json"))
+	}
+	slices.Sort(decoded)
+	if schema := slices.Sorted(maps.Keys(populationConditionProperties)); !slices.Equal(schema, decoded) {
+		t.Fatalf("condition schema keys = %v, decoded keys = %v", schema, decoded)
 	}
 }
 
