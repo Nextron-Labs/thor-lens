@@ -68,6 +68,13 @@ const TEXT_ENTRY_OR_MODAL_SELECTOR =
 const WIDGET_SELECTOR =
   'button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="slider"], [role="separator"]';
 
+// Narrow screens show the evidence details in a modal dialog over the
+// timeline (CompactDetailDrawer). While it is open, only the shortcuts for
+// the event it shows act: the others would move the selection, search,
+// range or exclusions behind it, and the dialog closes on Escape itself.
+const EVIDENCE_DIALOG_SELECTOR = '[data-evidence-dialog]';
+const EVIDENCE_DIALOG_KEYS = new Set(['b', 't']);
+
 export function useKeyboard(
   handlers: KeyboardHandlers,
   enabled: boolean = true
@@ -94,6 +101,9 @@ export function useKeyboard(
       }
       const widgetKey = e.key === 'Enter' || e.key === 'Escape' || e.key.startsWith('Arrow');
       if (widgetKey && target?.closest(WIDGET_SELECTOR)) {
+        return;
+      }
+      if (!EVIDENCE_DIALOG_KEYS.has(e.key) && document.querySelector(EVIDENCE_DIALOG_SELECTOR)) {
         return;
       }
 

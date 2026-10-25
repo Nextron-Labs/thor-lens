@@ -67,6 +67,9 @@ export function CompactDetailDrawer({ opened, onClose, children }: CompactDetail
             role="dialog"
             aria-modal="true"
             aria-label="Evidence details"
+            // While it is open, useKeyboard keeps only the timeline shortcuts
+            // for the event shown here.
+            data-evidence-dialog
             tabIndex={-1}
             style={{
               width: 'min(620px, 94vw)',
