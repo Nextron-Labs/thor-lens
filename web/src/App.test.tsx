@@ -978,6 +978,61 @@ describe('App untimed evidence shortcut', () => {
   });
 });
 
+describe('App right-click menus', () => {
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+  });
+
+  function select(element: Element) {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  // The event menu offers the related-event pivots; the selection menu
+  // copies the selected text.
+  const openMenus = () => screen.queryAllByRole('menu').map((menu) => (
+    within(menu).queryByRole('menuitem', { name: 'Copy string' }) ? 'selection' : 'event'
+  ));
+
+  it('opens only the event menu on a table row while text is selected', async () => {
+    await renderTimeline();
+    select(screen.getByText('Event 1 title'));
+
+    fireEvent.contextMenu(screen.getByText('Event 0 title'));
+
+    await screen.findByRole('menuitem', { name: 'Based on time' });
+    expect(openMenus()).toEqual(['event']);
+  });
+
+  it('opens only the event menu on selected text in the evidence details', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByText('Event 0 title'));
+    await screen.findByRole('tab', { name: 'Overview' });
+    // The title in the details header; the other one is in the table row.
+    const title = screen.getAllByText('Event 0 title').find((node) => !node.closest('[aria-selected]'))!;
+    select(title);
+
+    fireEvent.contextMenu(title);
+
+    await screen.findByRole('menuitem', { name: 'Based on time' });
+    expect(openMenus()).toEqual(['event']);
+  });
+
+  it('opens the selection menu on selected text outside the evidence', async () => {
+    await renderTimeline();
+    const resultCount = screen.getByText('3 table results');
+    select(resultCount);
+
+    fireEvent.contextMenu(resultCount);
+
+    await screen.findByRole('menuitem', { name: 'Copy string' });
+    expect(openMenus()).toEqual(['selection']);
+  });
+});
+
 describe('App facet semantics', () => {
   // App shows the assessment presets and the Time Basis column when the case
   // metadata or the filtered counts carry a meaningful record role or time

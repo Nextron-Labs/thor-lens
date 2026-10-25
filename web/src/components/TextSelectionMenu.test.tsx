@@ -34,6 +34,8 @@ function renderPage() {
     <MantineProvider theme={theme} defaultColorScheme="dark">
       <p>{PATH}</p>
       <p>Unselected text</p>
+      {/* Like a table row or the evidence details, which open the event menu. */}
+      <p onContextMenu={(event) => event.preventDefault()}>Evidence row</p>
       <TextSelectionMenu {...handlers} />
     </MantineProvider>,
   );
@@ -89,6 +91,24 @@ describe('TextSelectionMenu', () => {
     const nativeMenuShown = fireEvent.contextMenu(screen.getByText('Unselected text'));
 
     expect({ nativeMenuShown, menu: menu() }).toEqual({ nativeMenuShown: true, menu: null });
+  });
+
+  it('leaves a right-click on selected text to an element that opens its own menu', () => {
+    renderPage();
+    select('Evidence row');
+
+    fireEvent.contextMenu(screen.getByText('Evidence row'));
+
+    expect(menu()).toBeNull();
+  });
+
+  it('closes when an element opens its own menu', () => {
+    renderPage();
+    openMenu();
+
+    fireEvent.contextMenu(screen.getByText('Evidence row'));
+
+    expect(menu()).toBeNull();
   });
 
   it.each<[string, (handlers: ReturnType<typeof renderPage>) => unknown[][]]>([
