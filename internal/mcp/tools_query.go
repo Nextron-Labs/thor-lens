@@ -137,8 +137,6 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 		Hostname:              mcp.ParseString(request, "hostname", ""),
 		SortBy:                sortBy,
 		SortDescending:        mcp.ParseBoolean(request, "sort_descending", false),
-		Limit:                 requestedLimit + 1,
-		Offset:                offset,
 	}
 
 	// Parse time_kinds
@@ -176,36 +174,13 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 	}
 	filter.ExclusionPatterns = patterns
 
-	// Execute query
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to search events", map[string]interface{}{"details": err.Error()}), nil
+	page, failure := h.pageEvents(ctx, filter, requestedLimit, offset, "Failed to search events")
+	if failure != nil {
+		return failure, nil
 	}
-
-	hasMore := len(result.Events) > requestedLimit
-	if hasMore {
-		result.Events = result.Events[:requestedLimit]
-	}
-
-	// Enrich with annotations
-	events, err := h.eventResponses(ctx, result.Events)
-	if err != nil {
-		return annotationLoadError(err), nil
-	}
-
-	response := map[string]interface{}{
-		"events":            events,
-		"count":             len(events),
-		"offset":            offset,
-		"limit":             requestedLimit,
-		"has_more":          hasMore,
-		"data_version":      snapshot.generation,
-		"exclusion_version": exclusionVersion,
-	}
-	if hasMore {
-		response["next_offset"] = offset + len(events)
-	}
-
+	response := page.fields(offset, requestedLimit)
+	response["data_version"] = snapshot.generation
+	response["exclusion_version"] = exclusionVersion
 	return toolResult(response), nil
 }
 
@@ -393,38 +368,15 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 		ExclusionPatterns: patterns,
 		SortBy:            "score",
 		SortDescending:    true,
-		Limit:             limit + 1,
-		Offset:            offset,
 	}
 
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to get high score events", map[string]interface{}{"details": err.Error()}), nil
+	page, failure := h.pageEvents(ctx, filter, limit, offset, "Failed to get high score events")
+	if failure != nil {
+		return failure, nil
 	}
-
-	hasMore := len(result.Events) > limit
-	if hasMore {
-		result.Events = result.Events[:limit]
-	}
-
-	events, err := h.eventResponses(ctx, result.Events)
-	if err != nil {
-		return annotationLoadError(err), nil
-	}
-
-	response := map[string]interface{}{
-		"events":             events,
-		"count":              len(events),
-		"min_score":          minScore,
-		"offset":             offset,
-		"limit":              limit,
-		"has_more":           hasMore,
-		"exclusions_applied": len(patterns) > 0,
-	}
-	if hasMore {
-		response["next_offset"] = offset + len(events)
-	}
-
+	response := page.fields(offset, limit)
+	response["min_score"] = minScore
+	response["exclusions_applied"] = len(patterns) > 0
 	return toolResult(response), nil
 }
 

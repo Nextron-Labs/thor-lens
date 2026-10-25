@@ -293,6 +293,45 @@ func (h *Handler) eventResponses(ctx context.Context, rows []storage.EventRow) (
 	return events, nil
 }
 
+// eventPage is one page of enriched event summaries.
+type eventPage struct {
+	events  []EventResponse
+	hasMore bool
+}
+
+// pageEvents reads at most limit events of filter from offset on and enriches
+// them; GetEventsContext reports whether more events follow. A failed query is
+// reported under failure, a failed enrichment as annotationLoadError.
+func (h *Handler) pageEvents(ctx context.Context, filter storage.EventsFilter, limit, offset int, failure string) (eventPage, *mcp.CallToolResult) {
+	filter.Limit, filter.Offset = limit, offset
+	result, err := h.query.GetEventsContext(ctx, filter)
+	if err != nil {
+		return eventPage{}, toolError(failure, map[string]interface{}{"details": err.Error()})
+	}
+	events, err := h.eventResponses(ctx, result.Events)
+	if err != nil {
+		return eventPage{}, annotationLoadError(err)
+	}
+	return eventPage{events: events, hasMore: result.HasMore}, nil
+}
+
+// fields returns the paging fields of a page read from offset with limit:
+// events, count, offset, limit, has_more and, when more events follow,
+// next_offset.
+func (page eventPage) fields(offset, limit int) map[string]interface{} {
+	fields := map[string]interface{}{
+		"events":   page.events,
+		"count":    len(page.events),
+		"offset":   offset,
+		"limit":    limit,
+		"has_more": page.hasMore,
+	}
+	if page.hasMore {
+		fields["next_offset"] = offset + len(page.events)
+	}
+	return fields
+}
+
 // annotationLoadError reports that a list could not be enriched.
 func annotationLoadError(err error) *mcp.CallToolResult {
 	return toolError("Failed to load event annotations", map[string]interface{}{"details": err.Error()})

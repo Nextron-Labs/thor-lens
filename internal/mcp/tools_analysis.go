@@ -301,29 +301,17 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 		Search:            mcp.ParseString(request, "query", ""),
 		MinScore:          minScore,
 		ExclusionPatterns: patterns,
-		Limit:             limit + 1,
 	}
 
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to get activity", map[string]interface{}{"details": err.Error()}), nil
+	page, failure := h.pageEvents(ctx, filter, limit, 0, "Failed to get activity")
+	if failure != nil {
+		return failure, nil
 	}
-
-	hasMore := len(result.Events) > limit
-	if hasMore {
-		result.Events = result.Events[:limit]
-	}
-
-	events, err := h.eventResponses(ctx, result.Events)
-	if err != nil {
-		return annotationLoadError(err), nil
-	}
-
 	return toolResult(map[string]interface{}{
-		"events":             events,
-		"count":              len(events),
+		"events":             page.events,
+		"count":              len(page.events),
 		"object_types":       objectTypes,
-		"has_more":           hasMore,
+		"has_more":           page.hasMore,
 		"exclusions_applied": len(patterns) > 0,
 	}), nil
 }
