@@ -53,8 +53,10 @@ mission: |
 ```
 
 Mission-based scenarios are the only executable format. Legacy `steps` can be
-parsed for compatibility, but the server and standalone CLI reject a step-only
-scenario; steps attached to a mission are not executed.
+parsed for compatibility, but steps attached to a mission are not executed,
+and a scenario with steps and no mission fails validation: the editor does
+not save it, and the scenario list and `thorlens-agents validate` report it as
+invalid.
 
 ## Authoring principles
 

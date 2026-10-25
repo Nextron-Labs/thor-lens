@@ -287,7 +287,9 @@ func (s *Scenario) Validate() error {
 	for _, validate := range []func() error{
 		s.validateDeterministicDiscovery,
 		s.validateScoreShadow,
-		s.validateMissionOrSteps,
+		s.validateGoals,
+		s.validateLimits,
+		s.validateMission,
 		s.validateSteps,
 	} {
 		if err := validate(); err != nil {
@@ -493,25 +495,37 @@ func validateUniqueID(list, item string, index int, id string, seen map[string]s
 	return nil
 }
 
-// validateMissionOrSteps requires a mission or steps and checks the
-// max_runtime of a mission.
-func (s *Scenario) validateMissionOrSteps() error {
-	// Scenario must have either mission OR steps (or both, but at least one)
-	hasMission := s.Mission != ""
-	hasSteps := len(s.Steps) > 0
-
-	if !hasMission && !hasSteps {
-		return fmt.Errorf("scenario must have either a 'mission' field or 'steps' array (or both)")
-	}
-
-	// If mission is present, validate max_runtime is reasonable
-	if hasMission && s.Limits != nil && s.Limits.MaxRuntime != "" {
-		_, err := s.Limits.ParseMaxRuntime()
-		if err != nil {
-			return fmt.Errorf("invalid max_runtime format: %w", err)
+// validateGoals requires every goal to have an ID that no other goal has,
+// ignoring case and surrounding whitespace as for family IDs.
+func (s *Scenario) validateGoals() error {
+	seen := make(map[string]struct{}, len(s.Goals))
+	for index, goal := range s.Goals {
+		if err := validateUniqueID("goals", "goal", index, goal.ID, seen); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// validateLimits checks that max_runtime, when set, parses as a Go duration.
+// A zero or negative duration selects the runtime default.
+func (s *Scenario) validateLimits() error {
+	if _, err := s.Limits.ParseMaxRuntime(); err != nil {
+		return fmt.Errorf("invalid max_runtime format: %w", err)
+	}
+	return nil
+}
+
+// validateMission requires a mission. The mission engine is the only runner,
+// so steps without a mission cannot run.
+func (s *Scenario) validateMission() error {
+	if s.Mission != "" {
+		return nil
+	}
+	if len(s.Steps) > 0 {
+		return fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
+	}
+	return fmt.Errorf("scenario must have a 'mission' field")
 }
 
 // stepField is a field that a legacy step of some type must set.
