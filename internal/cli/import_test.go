@@ -126,6 +126,87 @@ func TestPrintImportSummaryExplainsWarningsAndPreservation(t *testing.T) {
 	}
 }
 
+// TestPrintImportSummaryReportsRecordedAndDerivedCounts pins the record and
+// row counts of the summary. A result without source records or the time
+// split of the rows derives them as /api/meta, the case list and
+// get_case_info do.
+func TestPrintImportSummaryReportsRecordedAndDerivedCounts(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		counters importer.Counters
+		want     []string
+		absent   []string
+	}{
+		{
+			name: "counts recorded by the importer",
+			counters: importer.Counters{
+				InputLines: 4, NormalizedLines: 4, SourceRecords: 3, TimelineRows: 6, UntimedRows: 2,
+				TimelineTimedRows: 4, ObservationOnlyRows: 1, FullyUntimedRows: 1,
+			},
+			want: []string{
+				"Source records read:             3\n", "Timeline points:                  4\n",
+				"Observation-only scan rows:       1\n", "Evidence without timeline time:   1\n",
+			},
+		},
+		{
+			name:     "no source records and no time split",
+			counters: importer.Counters{InputLines: 4, NormalizedLines: 4, TimelineRows: 6, UntimedRows: 2},
+			want: []string{
+				"Source records read:             4\n", "Timeline points:                  4\n",
+				"Evidence without timeline time:   2\n",
+			},
+			absent: []string{"Observation-only scan rows:"},
+		},
+		{
+			name:     "no source records",
+			counters: importer.Counters{InputLines: 5, NormalizedLines: 5, TimelineRows: 3, TimelineTimedRows: 3},
+			want:     []string{"Source records read:             5\n", "Timeline points:                  3\n"},
+			absent:   []string{"Observation-only scan rows:", "Evidence without timeline time:"},
+		},
+		{
+			name:     "no time split",
+			counters: importer.Counters{InputLines: 3, NormalizedLines: 3, SourceRecords: 2, TimelineRows: 5, UntimedRows: 1},
+			want: []string{
+				"Source records read:             2\n", "Timeline points:                  4\n",
+				"Evidence without timeline time:   1\n",
+			},
+		},
+		{
+			name: "observation-only rows are a recorded time split",
+			counters: importer.Counters{
+				InputLines: 2, NormalizedLines: 2, SourceRecords: 2, TimelineRows: 2, UntimedRows: 2, ObservationOnlyRows: 2,
+			},
+			want: []string{
+				"Source records read:             2\n", "Timeline points:                  0\n",
+				"Observation-only scan rows:       2\n",
+			},
+			absent: []string{"Evidence without timeline time:"},
+		},
+		{
+			name:     "blank lines are not source records",
+			counters: importer.Counters{InputLines: 6, BlankLines: 2, NormalizedLines: 4, TimelineRows: 4},
+			want:     []string{"Source records read:             4\n", "Timeline points:                  4\n"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			printImportSummary(&output, "counts", filepath.Join("cases", "counts"), []string{"counts.jsonl"}, "UTC", time.Second,
+				&importer.Result{Counters: test.counters})
+			text := output.String()
+			for _, want := range test.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("summary does not contain %q:\n%s", want, text)
+				}
+			}
+			for _, absent := range test.absent {
+				if strings.Contains(text, absent) {
+					t.Errorf("summary contains %q:\n%s", absent, text)
+				}
+			}
+		})
+	}
+}
+
 func TestCalculateImportOutcomeCountsDoesNotDoubleCountDiagnostics(t *testing.T) {
 	counts := calculateImportOutcomeCounts(&importer.Result{Counters: importer.Counters{
 		InputLines:      3,
