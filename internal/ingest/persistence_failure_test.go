@@ -19,13 +19,16 @@ import (
 // A failed checkpoint stops the receiver. Once the fault clears, neither the
 // periodic flush, a seal retry nor Close may write the failed receiver's
 // in-memory state: the last good manifest stays the recovery boundary, and
-// reopening replays the spool tail from it. The log names the underlying
+// reopening replays the spool tail from it. The stop itself is recorded on
+// that manifest once it can be written again, at the latest when the receiver
+// stops, so the reopened session is not healthy. The log names the underlying
 // error while the public error stays redacted.
 func TestPersistenceFailureKeepsLastCheckpointAndLogsCause(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		// keepFlushLoop leaves the periodic checkpoint running after the
-		// failure. Otherwise it is stopped, so only action could write.
+		// failure. Otherwise it is stopped once the fault cleared, so after
+		// that only action could write.
 		keepFlushLoop bool
 		action        func(*testing.T, *Receiver)
 	}{
@@ -77,16 +80,17 @@ func TestPersistenceFailureKeepsLastCheckpointAndLogsCause(t *testing.T) {
 			failed := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
 				return snapshot.Lifecycle == LifecycleReceiveFailed
 			})
+			restore()
 			if !test.keepFlushLoop {
 				receiver.stopFlushLoop()
 			}
-			restore()
 			test.action(t, receiver)
 			_ = receiver.Close()
 
-			if disk := readManifest(t, receiver.sessionDir); disk.Records != 1 || disk.Lifecycle != LifecycleOpen {
-				t.Errorf("manifest after the fault cleared: records=%d lifecycle=%s, want the last checkpoint (records=1 lifecycle=open)",
-					disk.Records, disk.Lifecycle)
+			if disk := readManifest(t, receiver.sessionDir); disk.Records != 1 || disk.Lifecycle != LifecycleReceiveFailed ||
+				disk.Error != "could not checkpoint received THOR records" {
+				t.Errorf("manifest after the fault cleared: records=%d lifecycle=%s error=%q, want the last checkpoint (records=1) with the stop",
+					disk.Records, disk.Lifecycle, disk.Error)
 			}
 			if failed.Error != "could not checkpoint received THOR records" {
 				t.Errorf("public error = %q, want the redacted call-site text", failed.Error)
@@ -97,6 +101,11 @@ func TestPersistenceFailureKeepsLastCheckpointAndLogsCause(t *testing.T) {
 				!strings.Contains(cause, "permission denied") || !strings.Contains(cause, receiver.sessionDir) {
 				t.Errorf("logged failure = %v, want level error and the underlying error with its path", entry)
 			}
+			// The read-only directory took neither the stop nor the stop marker
+			// until the fault cleared.
+			if entry := logs.find("could not record that receiving stopped"); entry == nil || entry["level"] != "error" {
+				t.Errorf("logged unrecorded stop = %v, want level error; logs:\n%s", entry, logs)
+			}
 
 			// Reopening replays the spool tail after the last checkpoint.
 			recovered, err := Open(cfg)
@@ -104,8 +113,8 @@ func TestPersistenceFailureKeepsLastCheckpointAndLogsCause(t *testing.T) {
 				t.Fatalf("reopen: %v", err)
 			}
 			defer recovered.Close()
-			if snapshot := recovered.Snapshot(); snapshot.Records != 2 || snapshot.Lifecycle != LifecycleOpen || snapshot.Health != HealthHealthy {
-				t.Errorf("reopened receiver: records=%d lifecycle=%s health=%s, want records=2 lifecycle=open health=healthy",
+			if snapshot := recovered.Snapshot(); snapshot.Records != 2 || snapshot.Lifecycle != LifecycleOpen || snapshot.Health != HealthDegraded {
+				t.Errorf("reopened receiver: records=%d lifecycle=%s health=%s, want records=2 lifecycle=open health=degraded",
 					snapshot.Records, snapshot.Lifecycle, snapshot.Health)
 			}
 		})
