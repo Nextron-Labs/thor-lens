@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EventSummary } from '../api/types';
 import { theme } from '../theme';
@@ -70,17 +70,20 @@ describe('EventContextMenu', () => {
     expect(items()).toEqual(['Based on location (disabled)', 'Based on time', 'Based on element (no data) (disabled)']);
   });
 
+  // Each pivot acts within its click, and the menu closes afterwards.
   it.each<[string, 'onShowRelatedLocation' | 'onShowRelatedTime' | 'onShowRelatedElement', string]>([
     ['Based on location', 'onShowRelatedLocation', 'C:\\Users\\Admin\\'],
     ['Based on time', 'onShowRelatedTime', '2024-01-10T12:00:00Z'],
     ['Filename: payload.exe', 'onShowRelatedElement', 'payload.exe'],
-  ])('"%s" shows the related events and closes the menu', async (name, handler, value) => {
+  ])('"%s" shows the related events, then closes the menu', (name, handler, value) => {
     const handlers = renderMenu();
+    const calls: string[] = [];
+    handlers[handler].mockImplementation((argument: string) => { calls.push(`${handler} ${argument}`); });
+    handlers.onClose.mockImplementation(() => { calls.push('onClose'); });
 
     fireEvent.click(screen.getByRole('menuitem', { name }));
 
-    await waitFor(() => expect(handlers[handler]).toHaveBeenCalledWith(value));
-    expect(handlers.onClose).toHaveBeenCalled();
+    expect([...new Set(calls)]).toEqual([`${handler} ${value}`, 'onClose']);
   });
 
   it('closes on Escape', () => {
