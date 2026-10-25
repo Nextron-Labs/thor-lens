@@ -286,16 +286,7 @@ func printImportSummary(
 	result *importer.Result,
 ) {
 	counts := calculateImportOutcomeCounts(result)
-	sourceRecords := result.SourceRecords
-	if sourceRecords == 0 && result.InputLines > 0 {
-		sourceRecords = result.InputLines - result.BlankLines
-	}
-	timelineTimedRows := result.TimelineTimedRows
-	fullyUntimedRows := result.FullyUntimedRows
-	if timelineTimedRows == 0 && result.ObservationOnlyRows == 0 && fullyUntimedRows == 0 && result.TimelineRows > 0 {
-		timelineTimedRows = result.TimelineRows - result.UntimedRows
-		fullyUntimedRows = result.UntimedRows
-	}
+	normalized := result.NormalizedSourceCounts()
 	heading := "IMPORT COMPLETED SUCCESSFULLY"
 	if counts.NeedsReview > 0 || counts.Unparsed > 0 || counts.Lost > 0 {
 		heading = "IMPORT COMPLETED WITH WARNINGS"
@@ -332,7 +323,7 @@ func printImportSummary(
 			filepath.Base(fr.Path), fr.Format.String(), fr.InputLines-fr.BlankLines, fr.TimelineRows, suffix)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "  Source records read:             %d\n", sourceRecords)
+	fmt.Fprintf(w, "  Source records read:             %d\n", normalized.SourceRecords)
 	if result.BlankLines > 0 {
 		fmt.Fprintf(w, "  Blank lines skipped:             %d\n", result.BlankLines)
 	}
@@ -345,12 +336,12 @@ func printImportSummary(
 	fmt.Fprintf(w, "  Records lost:                     %d\n", counts.Lost)
 	fmt.Fprintf(w, "  Total records needing review:     %d\n", counts.NeedsReview)
 	fmt.Fprintf(w, "  Persisted event rows:             %d\n", result.TimelineRows)
-	fmt.Fprintf(w, "  Timeline points:                  %d\n", timelineTimedRows)
+	fmt.Fprintf(w, "  Timeline points:                  %d\n", normalized.TimelineTimedRows)
 	if result.ObservationOnlyRows > 0 {
 		fmt.Fprintf(w, "  Observation-only scan rows:       %d\n", result.ObservationOnlyRows)
 	}
-	if fullyUntimedRows > 0 {
-		fmt.Fprintf(w, "  Evidence without timeline time:   %d\n", fullyUntimedRows)
+	if normalized.FullyUntimedRows > 0 {
+		fmt.Fprintf(w, "  Evidence without timeline time:   %d\n", normalized.FullyUntimedRows)
 	}
 	if result.AssessmentSourceRecords > 0 {
 		fmt.Fprintf(w, "  Assessment source records:        %d\n", result.AssessmentSourceRecords)

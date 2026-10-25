@@ -145,17 +145,7 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 	meta := snapshot.meta
 
 	counts := meta.ObjectTypeCounts
-	sourceRecords := meta.SourceRecords
-	if sourceRecords == 0 && meta.InputLines > 0 {
-		sourceRecords = meta.InputLines - meta.BlankLines
-	}
-	timelineTimedRows := meta.TimelineTimedRows
-	observationOnlyRows := meta.ObservationOnlyRows
-	fullyUntimedRows := meta.FullyUntimedRows
-	if timelineTimedRows == 0 && observationOnlyRows == 0 && fullyUntimedRows == 0 && meta.TimelineRows > 0 {
-		timelineTimedRows = meta.TimelineRows - meta.UntimedRows
-		fullyUntimedRows = meta.UntimedRows
-	}
+	normalized := meta.NormalizedSourceCounts()
 	sourceObjectTypeCounts := meta.SourceObjectTypeCounts
 
 	response := map[string]interface{}{
@@ -173,10 +163,10 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 		"timeline_rows":                    meta.TimelineRows,
 		"expanded_event_rows":              meta.TimelineRows,
 		"untimed_rows":                     meta.UntimedRows,
-		"source_records":                   sourceRecords,
-		"timeline_timed_rows":              timelineTimedRows,
-		"observation_only_rows":            observationOnlyRows,
-		"fully_untimed_rows":               fullyUntimedRows,
+		"source_records":                   normalized.SourceRecords,
+		"timeline_timed_rows":              normalized.TimelineTimedRows,
+		"observation_only_rows":            meta.ObservationOnlyRows,
+		"fully_untimed_rows":               normalized.FullyUntimedRows,
 		"assessment_source_records":        meta.AssessmentSourceRecords,
 		"timed_assessment_records":         meta.TimedAssessmentRecords,
 		"detection_bearing_source_records": meta.DetectionBearingSourceRecords,
