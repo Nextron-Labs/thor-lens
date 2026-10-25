@@ -348,6 +348,53 @@ func TestAnnotationReadersReadOneSnapshot(t *testing.T) {
 	}
 }
 
+// The readers take no write lock: a writer that holds its transaction open
+// neither blocks them (they would fail with "database is locked" after the
+// busy timeout) nor shows them its uncommitted rows.
+func TestAnnotationReadersDoNotWaitForWriters(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	seedAnnotationReaderEvents(t, store)
+	want, err := store.GetEventAnnotationsFullBatch(annotationReaderEventIDs)
+	if err != nil {
+		t.Fatalf("GetEventAnnotationsFullBatch() error = %v", err)
+	}
+
+	writer, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("open a second store: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	tx, err := writer.db.Begin() // BEGIN IMMEDIATE: holds the write lock
+	if err != nil {
+		t.Fatalf("begin the writer's transaction: %v", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO tags (event_id, tag, category) VALUES ('event-mixed', 'uncommitted', 'human')"); err != nil {
+		t.Fatalf("write inside the open transaction: %v", err)
+	}
+
+	got, err := store.GetEventAnnotationsFullBatch(annotationReaderEventIDs)
+	if err != nil {
+		t.Fatalf("GetEventAnnotationsFullBatch() while a writer holds its transaction: %v", err)
+	}
+	for _, eventID := range annotationReaderEventIDs {
+		if got, want := annotationsJSON(t, got[eventID]), annotationsJSON(t, want[eventID]); got != want {
+			t.Errorf("%s while a writer holds its transaction = %s\nwant the committed state = %s", eventID, got, want)
+		}
+	}
+	if _, err := store.GetEventAnnotationsBatch(annotationReaderEventIDs); err != nil {
+		t.Fatalf("GetEventAnnotationsBatch() while a writer holds its transaction: %v", err)
+	}
+	if _, err := store.GetEventAnnotations("event-mixed"); err != nil {
+		t.Fatalf("GetEventAnnotations() while a writer holds its transaction: %v", err)
+	}
+}
+
 // BenchmarkEventAnnotationsBatch times the batch readers on a case with 5,000
 // annotated events, each with a human and an agent tag, a human and an agent
 // comment, and one or two bookmarks, all agent annotations with provenance:
