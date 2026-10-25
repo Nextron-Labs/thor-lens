@@ -247,16 +247,36 @@ func newSessionID() (string, error) {
 }
 
 func saveManifest(sessionDir string, state manifest) error {
-	defer manifestPublications.Add(1)
+	data, err := encodeManifest(state)
+	if err != nil {
+		return err
+	}
+	temp, err := writeManifestFile(sessionDir, data)
+	if err != nil {
+		return err
+	}
+	if err := renameManifest(sessionDir, temp); err != nil {
+		return err
+	}
+	return syncManifestDirectory(sessionDir)
+}
+
+func encodeManifest(state manifest) ([]byte, error) {
 	// Compact: every group checkpoint rewrites the whole manifest, and
 	// indenting it doubles the encoding time and adds 40% to its size.
 	data, err := json.Marshal(state)
 	if err != nil {
-		return fmt.Errorf("encode ingestion manifest: %w", err)
+		return nil, fmt.Errorf("encode ingestion manifest: %w", err)
 	}
+	return data, nil
+}
+
+// writeManifestFile writes data to a new synced temporary file in sessionDir
+// and returns its path, for renameManifest.
+func writeManifestFile(sessionDir string, data []byte) (string, error) {
 	temp, err := os.CreateTemp(sessionDir, ".manifest-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("create temporary ingestion manifest: %w", err)
 	}
 	removeTemp := true
 	defer func() {
@@ -266,21 +286,34 @@ func saveManifest(sessionDir string, state manifest) error {
 		}
 	}()
 	if err := temp.Chmod(0o600); err != nil {
-		return fmt.Errorf("protect temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("protect temporary ingestion manifest: %w", err)
 	}
 	if _, err := temp.Write(data); err != nil {
-		return fmt.Errorf("write temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("write temporary ingestion manifest: %w", err)
 	}
 	if err := temp.Sync(); err != nil {
-		return fmt.Errorf("sync temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("sync temporary ingestion manifest: %w", err)
 	}
 	if err := temp.Close(); err != nil {
-		return fmt.Errorf("close temporary ingestion manifest: %w", err)
-	}
-	if err := renameWithRetry(temp.Name(), filepath.Join(sessionDir, manifestFileName)); err != nil {
-		return fmt.Errorf("publish ingestion manifest: %w", err)
+		return "", fmt.Errorf("close temporary ingestion manifest: %w", err)
 	}
 	removeTemp = false
+	return temp.Name(), nil
+}
+
+// renameManifest replaces the manifest in sessionDir with the temporary file
+// temp, or removes temp if it cannot.
+func renameManifest(sessionDir, temp string) error {
+	defer manifestPublications.Add(1)
+	if err := renameWithRetry(temp, filepath.Join(sessionDir, manifestFileName)); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("publish ingestion manifest: %w", err)
+	}
+	return nil
+}
+
+// syncManifestDirectory makes the rename of a manifest durable.
+func syncManifestDirectory(sessionDir string) error {
 	if err := syncDirectory(sessionDir); err != nil {
 		return fmt.Errorf("sync ingestion session directory: %w", err)
 	}

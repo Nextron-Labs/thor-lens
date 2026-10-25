@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// manifestPublications counts saveManifest calls in this process. Each call
+// manifestPublications counts renameManifest calls in this process. Each call
 // adds one when it returns, after it has replaced the manifest file or failed
 // to, so a new manifest is in place before the count announces it.
 var manifestPublications atomic.Uint64
