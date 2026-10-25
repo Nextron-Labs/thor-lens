@@ -375,8 +375,28 @@ func (s *AgentService) ResumeRun(runID string) error {
 	return agentErrorf(errAgentConflict, "engine not available for run: %s", runID)
 }
 
+// ThinkingLogEntry is one entry of a run's thinking log as the API sends it,
+// from the live engine or from the stored trace. Only stored entries have a
+// Sequence. The fields are in alphabetical order, the order the API has always
+// sent them in.
+type ThinkingLogEntry struct {
+	Decision    string         `json:"decision"`
+	Details     string         `json:"details"`
+	EventID     string         `json:"event_id"`
+	Kind        string         `json:"kind"`
+	Metadata    map[string]any `json:"metadata"`
+	Phase       string         `json:"phase"`
+	Query       string         `json:"query"`
+	ResultCount *int           `json:"result_count,omitempty"`
+	Sequence    *int64         `json:"sequence,omitempty"`
+	Summary     string         `json:"summary"`
+	Timestamp   time.Time      `json:"timestamp"`
+	TodoID      string         `json:"todo_id"`
+	ToolName    string         `json:"tool_name"`
+}
+
 // GetThinkingLog returns the thinking log for a run
-func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]interface{}, error) {
+func (s *AgentService) GetThinkingLog(runID string, limit int) ([]ThinkingLogEntry, error) {
 	s.mu.RLock()
 	worker, exists := s.workers[runID]
 	s.mu.RUnlock()
@@ -385,24 +405,13 @@ func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]int
 		eng := worker.getEngine()
 		if eng != nil {
 			entries := eng.GetThinkingLog().GetRecent(limit)
-			result := make([]map[string]interface{}, 0, len(entries))
+			result := make([]ThinkingLogEntry, 0, len(entries))
 			for _, e := range entries {
-				result = append(result, map[string]interface{}{
-					"timestamp": e.Timestamp,
-					"phase":     e.Phase,
-					"kind":      e.Kind,
-					"summary":   e.Summary,
-					"details":   e.Details,
-					"event_id":  e.EventID,
-					"todo_id":   e.TodoID,
-					"tool_name": e.ToolName,
-					"query":     e.Query,
-					"decision":  e.Decision,
-					"metadata":  e.Metadata,
+				result = append(result, ThinkingLogEntry{
+					Decision: e.Decision, Details: e.Details, EventID: e.EventID, Kind: e.Kind,
+					Metadata: e.Metadata, Phase: string(e.Phase), Query: e.Query, ResultCount: e.ResultCount,
+					Summary: e.Summary, Timestamp: e.Timestamp, TodoID: e.TodoID, ToolName: e.ToolName,
 				})
-				if e.ResultCount != nil {
-					result[len(result)-1]["result_count"] = *e.ResultCount
-				}
 			}
 			return result, nil
 		}
@@ -417,26 +426,14 @@ func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]int
 	if err != nil {
 		return nil, err
 	}
-	result := make([]map[string]interface{}, 0, len(entries))
+	result := make([]ThinkingLogEntry, 0, len(entries))
 	for _, entry := range entries {
-		item := map[string]interface{}{
-			"sequence":  entry.Sequence,
-			"timestamp": entry.Timestamp,
-			"phase":     entry.Phase,
-			"kind":      entry.Kind,
-			"summary":   entry.Summary,
-			"details":   entry.Details,
-			"event_id":  entry.EventID,
-			"todo_id":   entry.TodoID,
-			"tool_name": entry.ToolName,
-			"query":     entry.Query,
-			"decision":  entry.Decision,
-			"metadata":  entry.Metadata,
-		}
-		if entry.ResultCount != nil {
-			item["result_count"] = *entry.ResultCount
-		}
-		result = append(result, item)
+		result = append(result, ThinkingLogEntry{
+			Decision: entry.Decision, Details: entry.Details, EventID: entry.EventID, Kind: entry.Kind,
+			Metadata: entry.Metadata, Phase: entry.Phase, Query: entry.Query, ResultCount: entry.ResultCount,
+			Sequence: &entry.Sequence, Summary: entry.Summary, Timestamp: entry.Timestamp,
+			TodoID: entry.TodoID, ToolName: entry.ToolName,
+		})
 	}
 	return result, nil
 }

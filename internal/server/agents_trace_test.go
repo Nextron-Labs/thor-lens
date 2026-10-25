@@ -41,7 +41,7 @@ func TestAgentServiceReturnsPersistedThinkingAfterCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetThinkingLog() error = %v", err)
 	}
-	if len(entries) != 1 || entries[0]["kind"] != "query" || entries[0]["query"] != "score_min=60" {
+	if len(entries) != 1 || entries[0].Kind != "query" || entries[0].Query != "score_min=60" {
 		t.Fatalf("persisted thinking entries = %#v", entries)
 	}
 }
