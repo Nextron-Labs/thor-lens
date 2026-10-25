@@ -127,6 +127,62 @@ func BenchmarkReceiverCheckpoint(b *testing.B) {
 	}
 }
 
+// BenchmarkReceiverCheckpointLockWait runs the group checkpoint of the flush
+// loop back to back, with one dirty spool and the given number of sources,
+// while another goroutine takes r.mu in a loop as each record does. It
+// reports how long that goroutine waited for r.mu: the part of a checkpoint
+// that still holds it. BenchmarkReceiverCheckpoint holds it throughout.
+func BenchmarkReceiverCheckpointLockWait(b *testing.B) {
+	for _, sources := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprintf("sources=%d", sources), func(b *testing.B) {
+			receiver := openReceiverWithScans(b, sources, true)
+			receiver.stopFlushLoop()
+			var dirty string
+			for _, source := range receiver.state.Sources {
+				dirty = source.RelativePath
+				break
+			}
+			stop := make(chan struct{})
+			waited := make(chan []time.Duration)
+			go func() {
+				var waits []time.Duration
+				for {
+					select {
+					case <-stop:
+						waited <- waits
+						return
+					default:
+					}
+					start := time.Now()
+					receiver.mu.Lock()
+					waits = append(waits, time.Since(start))
+					receiver.mu.Unlock()
+				}
+			}()
+			b.ResetTimer()
+			for range b.N {
+				receiver.mu.Lock()
+				receiver.dirtyManifest = true
+				receiver.dirtySources[dirty] = struct{}{}
+				request := receiver.checkpointRequestLocked("could not checkpoint received THOR records")
+				receiver.mu.Unlock()
+				receiver.processMu.RLock()
+				receiver.checkpoint(request)
+				receiver.processMu.RUnlock()
+			}
+			b.StopTimer()
+			close(stop)
+			waits := <-waited
+			slices.Sort(waits)
+			b.ReportMetric(float64(waits[len(waits)-1].Microseconds())/1000, "max-wait-ms")
+			b.ReportMetric(float64(waits[len(waits)*999/1000].Microseconds())/1000, "p99.9-wait-ms")
+			if snapshot := receiver.Snapshot(); snapshot.Lifecycle != LifecycleOpen {
+				b.Fatalf("checkpoints failed: %s", snapshot.Error)
+			}
+		})
+	}
+}
+
 // BenchmarkReceiverAppendLatency measures how long each record of one sender
 // takes to be received while a second sender sends to another scan and the
 // flush loop runs, with the given number of other sources. Group checkpoints
