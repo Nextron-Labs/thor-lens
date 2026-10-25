@@ -661,14 +661,20 @@ sibling, `cases/.replaced-<name>-<UTC time>/`; see [Replacing a case](#replacing
 cases/<name>/
 ├── meta.json                # Import metadata
 ├── events/                  # Partitioned Parquet timeline events
-│   ├── date=2024-11-14/
+│   ├── month=2024-11-01/
 │   │   └── part-0000.parquet
 │   └── ...
 ├── annotations.sqlite       # Analyst work, dispositions, and structured AI assessments
 ├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
+├── ui_config.json           # Timeline settings, once saved in the Settings dialog
 ├── .thorlens.lock           # Advisory lock held while a THOR Lens service has the case open
-└── diagnostics/             # Import diagnostics when needed
+└── import_diagnostics.jsonl # Import diagnostics when needed
 ```
+
+A case received over the network keeps its events in immutable batches,
+`events/batches/<batch>/month=<month>/part-0000.parquet`, and its projection
+state in `.live/`; its receive session stays in `cases/.incoming/<name>/` (see
+[Network ingestion](docs/network-ingestion.md#session-and-storage-model)).
 
 A case is open in one THOR Lens service at a time. The service holds an advisory lock
 on `.thorlens.lock` from activation until it deactivates the case or exits; the
@@ -923,11 +929,11 @@ currently written by THOR Lens worker runs.
 
 ## HTTP API
 
-The web UI uses these local API groups:
+The local HTTP API has these route groups; the web UI uses most of them:
 
 | Group | Routes |
 |-------|--------|
-| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
@@ -939,7 +945,7 @@ The web UI uses these local API groups:
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
-| Exports | `POST /api/export/selection/{id}`, `POST /api/export/query`, and `GET /api/case-events/export` with `csv`, `html`, or `pdf` format |
+| Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
