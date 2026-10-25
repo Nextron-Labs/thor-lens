@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { createRef, useCallback, useRef, useState } from 'react';
-import { MantineProvider } from '@mantine/core';
+import { MantineProvider, Slider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventDetail, ReferenceTargetResponse } from '../api/types';
+import { DEFAULT_FILTERS } from '../hooks/useAppState';
 import { theme } from '../theme';
 import { CompactDetailDrawer } from './CompactDetailDrawer';
 import { DetailPane } from './DetailPane';
 import { EventContextMenu } from './EventContextMenu';
+import { EventTable } from './EventTable';
 
 // Counts how often a comment's Markdown is parsed and a stored record is
 // pretty-printed or highlighted, so a test can tell what an interaction rebuilt.
@@ -594,6 +596,67 @@ describe('DetailPane tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: `Open referenced object ${PAYLOAD_TARGET}` }));
     await screen.findByRole('button', { name: 'Back to loader' });
     expect(shownTab()).toBe('Reasons');
+  });
+});
+
+// The Timeline shows the event table and the filters' score slider next to
+// the details pane, whose Back keys listen on the whole document.
+function renderTimelineControls() {
+  return render(
+    <MantineProvider theme={theme} defaultColorScheme="dark">
+      <EventTable
+        events={[LOADER, PAYLOAD]}
+        selectedEventId={PAYLOAD.event_id}
+        loading={false}
+        loadingMore={false}
+        hasMore={false}
+        filters={DEFAULT_FILTERS}
+        sortMode="time-desc"
+        exclusionFilters={[]}
+        onSelectEvent={() => {}}
+        onLoadMore={() => {}}
+        onSortModeChange={() => {}}
+        caseStorageKey="case"
+        multiHost={false}
+        comparedHostnames={[]}
+        hostnameAvailable={false}
+        semanticTimeAvailable={false}
+        recordRoleSemanticsAvailable={false}
+        observationTimeAvailable={false}
+        observationFocused={false}
+        standardLog={false}
+      />
+      <Slider thumbLabel="Minimum score" defaultValue={50} step={5} />
+    </MantineProvider>,
+  );
+}
+
+describe('DetailPane Back keys', () => {
+  const backShown = () => Boolean(screen.queryByRole('button', { name: 'Back to loader' }));
+
+  it.each([
+    ['a column-resize separator', () => screen.getByRole('separator', { name: 'Resize Title column' }), '210'],
+    ['a slider', () => screen.getByRole('slider', { name: 'Minimum score' }), '45'],
+  ])('leaves ArrowLeft and Escape to %s while a reference is open', async (_name, control, narrowed) => {
+    // The event table keeps its column widths there.
+    window.localStorage.clear();
+    renderInspector();
+    await followReferenceToPayload();
+    renderTimelineControls();
+    act(() => control().focus());
+
+    fireEvent.keyDown(control(), { key: 'ArrowLeft' });
+    const afterArrowLeft = { back: backShown(), value: control().getAttribute('aria-valuenow') };
+    fireEvent.keyDown(control(), { key: 'Escape' });
+    expect({ afterArrowLeft, backAfterEscape: backShown() }).toEqual({
+      afterArrowLeft: { back: true, value: narrowed },
+      backAfterEscape: true,
+    });
+
+    // Outside a control, ArrowLeft still goes back.
+    act(() => control().blur());
+    fireEvent.keyDown(document.body, { key: 'ArrowLeft' });
+    await waitFor(() => expect(backShown()).toBe(false));
   });
 });
 
