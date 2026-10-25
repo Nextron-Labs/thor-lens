@@ -487,6 +487,40 @@ function useAnnotationDraft(drafts: AnnotationDrafts, eventId: string, field: ke
   return useSyncExternalStore(drafts.subscribe, () => drafts.get(eventId, field));
 }
 
+interface SaveState {
+  saving: boolean;
+  error: string | null;
+}
+
+const IDLE_SAVE: SaveState = { saving: false, error: null };
+
+// A save belongs to the event it was started for, like its draft: another
+// event shows its own Add buttons and errors, and a save that finishes after
+// the pane moved on reports to the event it was made for. Only events with a
+// save running or failed keep an entry.
+type SavesByEvent = Record<string, Partial<Record<keyof AnnotationDraft, SaveState>>>;
+
+function getSave(saves: SavesByEvent, eventId: string, field: keyof AnnotationDraft): SaveState {
+  return saves[eventId]?.[field] ?? IDLE_SAVE;
+}
+
+function updateSave(
+  saves: SavesByEvent,
+  eventId: string,
+  field: keyof AnnotationDraft,
+  update: Partial<SaveState>,
+): SavesByEvent {
+  if (!eventId) return saves;
+  const previous = getSave(saves, eventId, field);
+  const next = { ...previous, ...update };
+  if (next.saving === previous.saving && next.error === previous.error) return saves;
+  const fields = { ...saves[eventId], [field]: next };
+  if (!next.saving && !next.error) delete fields[field];
+  const updated = { ...saves, [eventId]: fields };
+  if (Object.keys(fields).length === 0) delete updated[eventId];
+  return updated;
+}
+
 interface TagComposerProps {
   drafts: AnnotationDrafts;
   eventId: string;
@@ -611,13 +645,22 @@ export function DetailPane({
 }: DetailPaneProps) {
   const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
   const [drafts] = useState(createAnnotationDrafts);
-  const [tagError, setTagError] = useState<string | null>(null);
-  const [commentError, setCommentError] = useState<string | null>(null);
-  const [savingTag, setSavingTag] = useState(false);
-  const [savingComment, setSavingComment] = useState(false);
+  const [savesByEvent, setSavesByEvent] = useState<SavesByEvent>({});
   const [copyStatus, setCopyStatus] = useState<'copied' | 'failed' | null>(null);
   const copyStatusTimerRef = useRef<number | null>(null);
   const eventKey = event?.event_id || '';
+  // The saves of the shown event. The setters write to the event of the
+  // render they come from, so a handler that is still awaiting its save when
+  // the pane moved on reports to the event it was started for.
+  const { saving: savingTag, error: tagError } = getSave(savesByEvent, eventKey, 'tag');
+  const { saving: savingComment, error: commentError } = getSave(savesByEvent, eventKey, 'comment');
+  const setSave = (field: keyof AnnotationDraft, update: Partial<SaveState>) => {
+    setSavesByEvent((current) => updateSave(current, eventKey, field, update));
+  };
+  const setSavingTag = (saving: boolean) => setSave('tag', { saving });
+  const setTagError = (error: string | null) => setSave('tag', { error });
+  const setSavingComment = (saving: boolean) => setSave('comment', { saving });
+  const setCommentError = (error: string | null) => setSave('comment', { error });
   const activeTab = (eventKey ? activeTabsByEvent[eventKey] : null) ?? 'overview';
   const referencesAvailable = hasReferences(event?.raw_references);
   const assessments = event?.ai_assessments || [];
@@ -673,10 +716,8 @@ export function DetailPane({
     [event, onOpenContextMenu]
   );
 
-  // A previous event's rejection message does not belong to this one.
+  // A previous event's copy result does not belong to this one.
   useEffect(() => {
-    setTagError(null);
-    setCommentError(null);
     setCopyStatus(null);
   }, [eventKey]);
 
