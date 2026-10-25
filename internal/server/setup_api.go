@@ -91,65 +91,85 @@ type mcpSetupDTO struct {
 }
 
 type importJobDTO struct {
-	ID                            string        `json:"id"`
-	Status                        string        `json:"status"`
-	Phase                         string        `json:"phase"`
-	CaseName                      string        `json:"case_name"`
-	FileName                      string        `json:"file_name"`
-	FileNames                     []string      `json:"file_names"`
-	FileCount                     int           `json:"file_count"`
-	CurrentFile                   string        `json:"current_file,omitempty"`
-	CurrentFileIndex              int           `json:"current_file_index,omitempty"`
-	TotalBytes                    int64         `json:"total_bytes"`
-	ProcessedBytes                int64         `json:"processed_bytes"`
-	InputLines                    int64         `json:"input_lines"`
-	TimelineRows                  int64         `json:"timeline_rows"`
-	SourceRecords                 int64         `json:"source_records"`
-	TimelineTimedRows             int64         `json:"timeline_timed_rows"`
-	ObservationOnlyRows           int64         `json:"observation_only_rows"`
-	FullyUntimedRows              int64         `json:"fully_untimed_rows"`
-	AssessmentSourceRecords       int64         `json:"assessment_source_records"`
-	TimedAssessmentRecords        int64         `json:"timed_assessment_records"`
-	DetectionBearingSourceRecords int64         `json:"detection_bearing_source_records"`
-	Diagnostics                   int64         `json:"diagnostics"`
-	Error                         string        `json:"error,omitempty"`
-	Result                        *importResult `json:"result,omitempty"`
+	ID               string   `json:"id"`
+	Status           string   `json:"status"`
+	Phase            string   `json:"phase"`
+	CaseName         string   `json:"case_name"`
+	FileName         string   `json:"file_name"`
+	FileNames        []string `json:"file_names"`
+	FileCount        int      `json:"file_count"`
+	CurrentFile      string   `json:"current_file,omitempty"`
+	CurrentFileIndex int      `json:"current_file_index,omitempty"`
+	TotalBytes       int64    `json:"total_bytes"`
+	ProcessedBytes   int64    `json:"processed_bytes"`
+	InputLines       int64    `json:"input_lines"`
+	TimelineRows     int64    `json:"timeline_rows"`
+	sourceCounts
+	Diagnostics int64         `json:"diagnostics"`
+	Error       string        `json:"error,omitempty"`
+	Result      *importResult `json:"result,omitempty"`
 }
 
 type importResult struct {
-	InputLines                    int64              `json:"input_lines"`
-	ImportedNormally              int64              `json:"imported_normally"`
-	ImportedWithWarnings          int64              `json:"imported_with_warnings"`
-	Unparsed                      int64              `json:"unparsed"`
-	Lost                          int64              `json:"lost"`
-	TimelineRows                  int64              `json:"timeline_rows"`
-	UntimedRows                   int64              `json:"untimed_rows"`
-	SourceRecords                 int64              `json:"source_records"`
-	TimelineTimedRows             int64              `json:"timeline_timed_rows"`
-	ObservationOnlyRows           int64              `json:"observation_only_rows"`
-	FullyUntimedRows              int64              `json:"fully_untimed_rows"`
-	AssessmentSourceRecords       int64              `json:"assessment_source_records"`
-	TimedAssessmentRecords        int64              `json:"timed_assessment_records"`
-	DetectionBearingSourceRecords int64              `json:"detection_bearing_source_records"`
-	Diagnostics                   int64              `json:"diagnostics"`
-	DurationMS                    int64              `json:"duration_ms"`
-	FileResults                   []importFileResult `json:"file_results"`
+	InputLines           int64 `json:"input_lines"`
+	ImportedNormally     int64 `json:"imported_normally"`
+	ImportedWithWarnings int64 `json:"imported_with_warnings"`
+	Unparsed             int64 `json:"unparsed"`
+	Lost                 int64 `json:"lost"`
+	TimelineRows         int64 `json:"timeline_rows"`
+	UntimedRows          int64 `json:"untimed_rows"`
+	sourceCounts
+	Diagnostics int64              `json:"diagnostics"`
+	DurationMS  int64              `json:"duration_ms"`
+	FileResults []importFileResult `json:"file_results"`
 }
 
 type importFileResult struct {
-	FileName                      string `json:"file_name"`
-	Format                        string `json:"format"`
-	InputLines                    int64  `json:"input_lines"`
-	TimelineRows                  int64  `json:"timeline_rows"`
-	UntimedRows                   int64  `json:"untimed_rows"`
-	SourceRecords                 int64  `json:"source_records"`
-	TimelineTimedRows             int64  `json:"timeline_timed_rows"`
-	ObservationOnlyRows           int64  `json:"observation_only_rows"`
-	FullyUntimedRows              int64  `json:"fully_untimed_rows"`
-	AssessmentSourceRecords       int64  `json:"assessment_source_records"`
-	TimedAssessmentRecords        int64  `json:"timed_assessment_records"`
-	DetectionBearingSourceRecords int64  `json:"detection_bearing_source_records"`
-	Unparsed                      int64  `json:"unparsed"`
+	FileName     string `json:"file_name"`
+	Format       string `json:"format"`
+	InputLines   int64  `json:"input_lines"`
+	TimelineRows int64  `json:"timeline_rows"`
+	UntimedRows  int64  `json:"untimed_rows"`
+	sourceCounts
+	Unparsed int64 `json:"unparsed"`
+}
+
+// sourceCounts are the source-record counts that an import job, its result
+// and its file results report under the same keys. Each embeds them right
+// after its timeline row counts, which keeps every key of its encoding in
+// place. A case summary omits zero counts and declares its own.
+type sourceCounts struct {
+	SourceRecords                 int64 `json:"source_records"`
+	TimelineTimedRows             int64 `json:"timeline_timed_rows"`
+	ObservationOnlyRows           int64 `json:"observation_only_rows"`
+	FullyUntimedRows              int64 `json:"fully_untimed_rows"`
+	AssessmentSourceRecords       int64 `json:"assessment_source_records"`
+	TimedAssessmentRecords        int64 `json:"timed_assessment_records"`
+	DetectionBearingSourceRecords int64 `json:"detection_bearing_source_records"`
+}
+
+func countersSourceCounts(counters importer.Counters) sourceCounts {
+	return sourceCounts{
+		SourceRecords:                 counters.SourceRecords,
+		TimelineTimedRows:             counters.TimelineTimedRows,
+		ObservationOnlyRows:           counters.ObservationOnlyRows,
+		FullyUntimedRows:              counters.FullyUntimedRows,
+		AssessmentSourceRecords:       counters.AssessmentSourceRecords,
+		TimedAssessmentRecords:        counters.TimedAssessmentRecords,
+		DetectionBearingSourceRecords: counters.DetectionBearingSourceRecords,
+	}
+}
+
+func progressSourceCounts(progress importer.Progress) sourceCounts {
+	return sourceCounts{
+		SourceRecords:                 progress.SourceRecords,
+		TimelineTimedRows:             progress.TimelineTimedRows,
+		ObservationOnlyRows:           progress.ObservationOnlyRows,
+		FullyUntimedRows:              progress.FullyUntimedRows,
+		AssessmentSourceRecords:       progress.AssessmentSourceRecords,
+		TimedAssessmentRecords:        progress.TimedAssessmentRecords,
+		DetectionBearingSourceRecords: progress.DetectionBearingSourceRecords,
+	}
 }
 
 type importJobState struct {
@@ -199,13 +219,7 @@ func (s *importJobState) applyProgress(progress importer.Progress) {
 		}
 		current.InputLines = progress.InputLines
 		current.TimelineRows = progress.TimelineRows
-		current.SourceRecords = progress.SourceRecords
-		current.TimelineTimedRows = progress.TimelineTimedRows
-		current.ObservationOnlyRows = progress.ObservationOnlyRows
-		current.FullyUntimedRows = progress.FullyUntimedRows
-		current.AssessmentSourceRecords = progress.AssessmentSourceRecords
-		current.TimedAssessmentRecords = progress.TimedAssessmentRecords
-		current.DetectionBearingSourceRecords = progress.DetectionBearingSourceRecords
+		current.sourceCounts = progressSourceCounts(progress)
 		current.Diagnostics = progress.Diagnostics
 	})
 }
@@ -1217,13 +1231,7 @@ func (h *caseHost) runImport(job *importJobState) {
 		current.ProcessedBytes = current.TotalBytes
 		current.InputLines = result.InputLines
 		current.TimelineRows = result.TimelineRows
-		current.SourceRecords = result.SourceRecords
-		current.TimelineTimedRows = result.TimelineTimedRows
-		current.ObservationOnlyRows = result.ObservationOnlyRows
-		current.FullyUntimedRows = result.FullyUntimedRows
-		current.AssessmentSourceRecords = result.AssessmentSourceRecords
-		current.TimedAssessmentRecords = result.TimedAssessmentRecords
-		current.DetectionBearingSourceRecords = result.DetectionBearingSourceRecords
+		current.sourceCounts = countersSourceCounts(result.Counters)
 		current.Diagnostics = result.Diagnostics
 	})
 	webResult := buildImportResult(result, time.Since(job.startedAt))
@@ -1292,39 +1300,27 @@ func buildImportResult(result *importer.Result, duration time.Duration) *importR
 	fileResults := make([]importFileResult, 0, len(result.FileResults))
 	for _, file := range result.FileResults {
 		fileResults = append(fileResults, importFileResult{
-			FileName:                      filepath.Base(file.Path),
-			Format:                        file.Format.String(),
-			InputLines:                    file.InputLines,
-			TimelineRows:                  file.TimelineRows,
-			UntimedRows:                   file.UntimedRows,
-			SourceRecords:                 file.SourceRecords,
-			TimelineTimedRows:             file.TimelineTimedRows,
-			ObservationOnlyRows:           file.ObservationOnlyRows,
-			FullyUntimedRows:              file.FullyUntimedRows,
-			AssessmentSourceRecords:       file.AssessmentSourceRecords,
-			TimedAssessmentRecords:        file.TimedAssessmentRecords,
-			DetectionBearingSourceRecords: file.DetectionBearingSourceRecords,
-			Unparsed:                      file.FallbackLines,
+			FileName:     filepath.Base(file.Path),
+			Format:       file.Format.String(),
+			InputLines:   file.InputLines,
+			TimelineRows: file.TimelineRows,
+			UntimedRows:  file.UntimedRows,
+			sourceCounts: countersSourceCounts(file.Counters),
+			Unparsed:     file.FallbackLines,
 		})
 	}
 	return &importResult{
-		InputLines:                    result.InputLines,
-		ImportedNormally:              counts.ImportedNormally,
-		ImportedWithWarnings:          counts.ImportedWithWarnings,
-		Unparsed:                      counts.Unparsed,
-		Lost:                          counts.Lost,
-		TimelineRows:                  result.TimelineRows,
-		UntimedRows:                   result.UntimedRows,
-		SourceRecords:                 result.SourceRecords,
-		TimelineTimedRows:             result.TimelineTimedRows,
-		ObservationOnlyRows:           result.ObservationOnlyRows,
-		FullyUntimedRows:              result.FullyUntimedRows,
-		AssessmentSourceRecords:       result.AssessmentSourceRecords,
-		TimedAssessmentRecords:        result.TimedAssessmentRecords,
-		DetectionBearingSourceRecords: result.DetectionBearingSourceRecords,
-		Diagnostics:                   result.Diagnostics,
-		DurationMS:                    duration.Milliseconds(),
-		FileResults:                   fileResults,
+		InputLines:           result.InputLines,
+		ImportedNormally:     counts.ImportedNormally,
+		ImportedWithWarnings: counts.ImportedWithWarnings,
+		Unparsed:             counts.Unparsed,
+		Lost:                 counts.Lost,
+		TimelineRows:         result.TimelineRows,
+		UntimedRows:          result.UntimedRows,
+		sourceCounts:         countersSourceCounts(result.Counters),
+		Diagnostics:          result.Diagnostics,
+		DurationMS:           duration.Milliseconds(),
+		FileResults:          fileResults,
 	}
 }
 
