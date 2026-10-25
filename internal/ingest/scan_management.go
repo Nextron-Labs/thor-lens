@@ -46,41 +46,9 @@ func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval
 	defer r.processMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.scanMutationStateErrorLocked(); err != nil {
+	keys, current, err := r.unchangedScanRemovalsLocked(expected)
+	if err != nil {
 		return nil, err
-	}
-
-	connectionCounts := r.scanConnectionCountsLocked()
-	keys := make([]string, len(expected))
-	current := make([]ScanRemoval, len(expected))
-	seen := make(map[string]struct{}, len(expected))
-	for index, candidate := range expected {
-		if candidate.ScanRef == "" {
-			return nil, ErrScanNotFound
-		}
-		if _, duplicate := seen[candidate.ScanRef]; duplicate {
-			return nil, ErrScanRemovalConflict
-		}
-		seen[candidate.ScanRef] = struct{}{}
-		key, scan := scanKeyForRef(r.state, candidate.ScanRef)
-		if scan == nil {
-			if removedScanForRef(r.state, candidate.ScanRef) != nil {
-				return nil, ErrScanRemoved
-			}
-			return nil, ErrScanNotFound
-		}
-		removal, err := r.scanRemovalLocked(key, scan, connectionCounts)
-		if err != nil {
-			return nil, err
-		}
-		if removal.Connected || removal.ActiveConnections > 0 {
-			return nil, ErrScanConnected
-		}
-		if !sameScanRemovalVersion(removal, candidate) {
-			return nil, ErrScanRemovalConflict
-		}
-		keys[index] = key
-		current[index] = removal
 	}
 
 	r.checkpointTransportLocked()
@@ -121,6 +89,49 @@ func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval
 	}
 	r.state = next
 	return current, nil
+}
+
+// unchangedScanRemovalsLocked returns the manifest keys and current removals
+// of the expected scans, or the error RemoveScansIfUnchanged refuses them
+// with. The caller holds r.mu.
+func (r *Receiver) unchangedScanRemovalsLocked(expected []ScanRemoval) ([]string, []ScanRemoval, error) {
+	if err := r.scanMutationStateErrorLocked(); err != nil {
+		return nil, nil, err
+	}
+
+	connectionCounts := r.scanConnectionCountsLocked()
+	keys := make([]string, len(expected))
+	current := make([]ScanRemoval, len(expected))
+	seen := make(map[string]struct{}, len(expected))
+	for index, candidate := range expected {
+		if candidate.ScanRef == "" {
+			return nil, nil, ErrScanNotFound
+		}
+		if _, duplicate := seen[candidate.ScanRef]; duplicate {
+			return nil, nil, ErrScanRemovalConflict
+		}
+		seen[candidate.ScanRef] = struct{}{}
+		key, scan := scanKeyForRef(r.state, candidate.ScanRef)
+		if scan == nil {
+			if removedScanForRef(r.state, candidate.ScanRef) != nil {
+				return nil, nil, ErrScanRemoved
+			}
+			return nil, nil, ErrScanNotFound
+		}
+		removal, err := r.scanRemovalLocked(key, scan, connectionCounts)
+		if err != nil {
+			return nil, nil, err
+		}
+		if removal.Connected || removal.ActiveConnections > 0 {
+			return nil, nil, ErrScanConnected
+		}
+		if !sameScanRemovalVersion(removal, candidate) {
+			return nil, nil, ErrScanRemovalConflict
+		}
+		keys[index] = key
+		current[index] = removal
+	}
+	return keys, current, nil
 }
 
 // RestoreScans aborts a removal by RemoveScansIfUnchanged after a live-case

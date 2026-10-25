@@ -253,18 +253,10 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 		r.processMu.Unlock()
 		return fmt.Errorf("checkpoint received records for finalization")
 	}
-	summary := r.summaryLocked()
-	if summary.Records == 0 && summary.Diagnostics == 0 {
+	if err := finalizeRefusal(r.summaryLocked(), allowPartial); err != nil {
 		r.mu.Unlock()
 		r.processMu.Unlock()
-		return ErrNoRecords
-	}
-	if !allowPartial && (summary.Completeness != CompletenessReportedComplete ||
-		summary.Coverage != CoverageConsistent || summary.Health != HealthHealthy ||
-		summary.IdentifiedScans == 0 || summary.PopulationEligibleScans != summary.IdentifiedScans) {
-		r.mu.Unlock()
-		r.processMu.Unlock()
-		return ErrIncomplete
+		return err
 	}
 	if err := r.validateCommittedSpoolsLocked(); err != nil {
 		// Sealing again would fail the same check. Stop receipt; a restart
@@ -315,6 +307,20 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 	r.mu.Unlock()
 	if persistErr != nil {
 		return fmt.Errorf("persist published receiver state")
+	}
+	return nil
+}
+
+// finalizeRefusal is the error Finalize refuses a session with this summary
+// with: one without records, or one that is not complete unless allowPartial.
+func finalizeRefusal(summary Summary, allowPartial bool) error {
+	if summary.Records == 0 && summary.Diagnostics == 0 {
+		return ErrNoRecords
+	}
+	if !allowPartial && (summary.Completeness != CompletenessReportedComplete ||
+		summary.Coverage != CoverageConsistent || summary.Health != HealthHealthy ||
+		summary.IdentifiedScans == 0 || summary.PopulationEligibleScans != summary.IdentifiedScans) {
+		return ErrIncomplete
 	}
 	return nil
 }
