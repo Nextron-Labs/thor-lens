@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
 
@@ -286,7 +287,7 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 		return Config{}, nil, fmt.Errorf("resolve cases directory: %w", err)
 	}
 	cfg.CasesDir = absCasesDir
-	if err := validateCaseName(cfg.CaseName); err != nil {
+	if err := ValidateReceiverCaseName(cfg.CasesDir, cfg.CaseName); err != nil {
 		return Config{}, nil, err
 	}
 	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
@@ -342,20 +343,25 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 	return cfg, prefixes, nil
 }
 
-func validateCaseName(name string) error {
-	if name == "" || name != strings.TrimSpace(name) {
-		return fmt.Errorf("case name is required and must not have surrounding whitespace")
+// ValidateReceiverCaseName checks the case name of a receiver that writes below
+// casesDir. A new case must also be a valid Windows folder name, as for import
+// --case and browser imports. A name that a receive session or a case directory
+// already uses needs only the general rules, so a session that an older version
+// started under such a name can still receive and be sealed.
+func ValidateReceiverCaseName(casesDir, caseName string) error {
+	if err := timeline.ValidateCaseName(caseName); err != nil {
+		return err
 	}
-	if len(name) > 128 || name == "." || name == ".." || strings.HasPrefix(name, ".") ||
-		filepath.IsAbs(name) || filepath.Clean(name) != filepath.Base(name) || strings.ContainsAny(name, `/\\`) {
-		return fmt.Errorf("case name is not a safe directory name")
+	if strings.TrimSpace(casesDir) == "" {
+		casesDir = "cases"
 	}
-	for _, character := range name {
-		if character < 0x20 || character == 0x7f {
-			return fmt.Errorf("case name must not contain control characters")
+	for _, path := range []string{filepath.Join(casesDir, ".incoming", caseName), filepath.Join(casesDir, caseName)} {
+		// Sessions and cases are directories; nothing else makes the name exist.
+		if info, err := os.Lstat(path); err == nil && info.IsDir() {
+			return nil
 		}
 	}
-	return nil
+	return timeline.ValidateNewCaseName(caseName)
 }
 
 func isLoopbackHost(host string) bool {
