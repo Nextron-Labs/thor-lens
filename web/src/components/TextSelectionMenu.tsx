@@ -83,9 +83,11 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
 
     // On right-click: if text is selected show our menu (with Copy) instead of the native one;
     // if nothing is selected, close our menu and let the native context menu through.
+    // A table row or the evidence details that opened its own menu has prevented the
+    // default already: close ours as well, so only one menu is open.
     const handleContextMenu = (e: MouseEvent) => {
       const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && sel.toString().trim()) {
+      if (!e.defaultPrevented && sel && !sel.isCollapsed && sel.toString().trim()) {
         const selectedText = sel.toString().trim();
         if (selectedText.length >= 2 && selectedText.length <= 500) {
           e.preventDefault();
