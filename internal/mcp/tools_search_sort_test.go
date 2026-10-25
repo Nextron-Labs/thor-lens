@@ -1,19 +1,18 @@
 package mcp
 
 import (
-	"context"
 	"strconv"
 	"testing"
 )
 
 func TestSearchEventsSupportsExplicitScoreDescendingOrder(t *testing.T) {
 	handler := newContractHandler(t)
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"include_untimed": true,
 		"sort_by":         "score",
 		"sort_descending": true,
 		"limit":           10,
-	}))
+	})
 	var response struct {
 		Events      []EventResponse `json:"events"`
 		DataVersion uint64          `json:"data_version"`
@@ -34,9 +33,9 @@ func TestSearchEventsSupportsExplicitScoreDescendingOrder(t *testing.T) {
 
 func TestSearchEventsRejectsMismatchedPaginationDataVersion(t *testing.T) {
 	handler := newContractHandler(t)
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"data_version": "999999",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("handleSearchEvents() transport error = %v", err)
 	}
@@ -47,11 +46,11 @@ func TestSearchEventsRejectsMismatchedPaginationDataVersion(t *testing.T) {
 
 func TestSearchEventsAcceptsDeterministicDiscoveryOrder(t *testing.T) {
 	handler := newContractHandler(t)
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"sort_by":         "discovery",
 		"sort_descending": true,
 		"limit":           1,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("handleSearchEvents() transport error = %v", err)
 	}
@@ -67,14 +66,14 @@ func TestSearchEventsAcceptsDeterministicDiscoveryOrder(t *testing.T) {
 		t.Fatalf("first discovery page = %#v, want one event and a versioned next page", first)
 	}
 
-	result, err = handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err = callTool(handler, "search_events", map[string]any{
 		"sort_by":           "discovery",
 		"sort_descending":   true,
 		"data_version":      strconv.FormatUint(first.DataVersion, 10),
 		"exclusion_version": first.ExclusionVersion,
 		"limit":             1,
 		"offset":            first.NextOffset,
-	}))
+	})
 	var second struct {
 		Events []EventResponse `json:"events"`
 	}
@@ -86,9 +85,9 @@ func TestSearchEventsAcceptsDeterministicDiscoveryOrder(t *testing.T) {
 
 func TestSearchEventsRejectsPaginationAfterExclusionFiltersChange(t *testing.T) {
 	handler := newContractHandler(t)
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"limit": 1,
-	}))
+	})
 	var first struct {
 		DataVersion      uint64 `json:"data_version"`
 		ExclusionVersion string `json:"exclusion_version"`
@@ -102,12 +101,12 @@ func TestSearchEventsRejectsPaginationAfterExclusionFiltersChange(t *testing.T) 
 		t.Fatalf("AddExclusionFilter() error = %v", err)
 	}
 
-	result, err = handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err = callTool(handler, "search_events", map[string]any{
 		"data_version":      strconv.FormatUint(first.DataVersion, 10),
 		"exclusion_version": first.ExclusionVersion,
 		"limit":             1,
 		"offset":            first.NextOffset,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("handleSearchEvents() transport error = %v", err)
 	}
@@ -118,9 +117,9 @@ func TestSearchEventsRejectsPaginationAfterExclusionFiltersChange(t *testing.T) 
 
 func TestSearchEventsRejectsUnknownSortOrder(t *testing.T) {
 	handler := newContractHandler(t)
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"sort_by": "random",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("handleSearchEvents() transport error = %v", err)
 	}

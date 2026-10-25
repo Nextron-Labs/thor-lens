@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -46,7 +45,7 @@ func (b relatedBranchSummary) matchBases() []string {
 func findRelated(t *testing.T, handler *Handler, args map[string]any) relatedRankingResponse {
 	t.Helper()
 	var response relatedRankingResponse
-	result, err := handler.handleFindRelatedEvents(context.Background(), callArgs(args))
+	result, err := callTool(handler, "find_related_events", args)
 	decodeToolResult(t, mustCall(t, result, err), &response)
 	return response
 }

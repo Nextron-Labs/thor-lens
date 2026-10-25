@@ -88,12 +88,14 @@ func TestGetEventsByIDsReadsTheEventsInOneQuery(t *testing.T) {
 		for _, id := range eventIDs {
 			requested = append(requested, id)
 		}
-		ctx := &statementCountingContext{Context: context.Background()}
+		counting := &statementCountingContext{Context: context.Background()}
+		ctx, release := leasedContext(t, handler, counting)
+		defer release()
 		result, err := handler.handleGetEventsByIDs(ctx, callArgs(map[string]any{"event_ids": requested}))
 		if mustCall(t, result, err).IsError {
 			t.Fatalf("get_events_by_ids %v failed: %#v", eventIDs, result.Content)
 		}
-		return ctx.calls.Load()
+		return counting.calls.Load()
 	}
 
 	single := contextChecks(ids[:1])

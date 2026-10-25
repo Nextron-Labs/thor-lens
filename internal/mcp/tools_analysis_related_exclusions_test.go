@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -19,7 +18,7 @@ type relatedExclusionsResponse struct {
 func findRelatedWithExclusions(t *testing.T, handler *Handler, args map[string]any) relatedExclusionsResponse {
 	t.Helper()
 	var response relatedExclusionsResponse
-	result, err := handler.handleFindRelatedEvents(context.Background(), callArgs(args))
+	result, err := callTool(handler, "find_related_events", args)
 	decodeToolResult(t, mustCall(t, result, err), &response)
 	return response
 }

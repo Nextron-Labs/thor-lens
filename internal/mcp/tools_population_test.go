@@ -413,11 +413,13 @@ func TestMCPPopulationToolsAdvertiseReadOnlyClosedWorldContracts(t *testing.T) {
 
 func TestMCPPopulationContextSurfacesDegradedScanEvidence(t *testing.T) {
 	handler := newPopulationContractHandler(t)
-	if err := handler.query.Close(); err != nil {
-		t.Fatal(err)
-	}
+	// A cancelled call fails the scan evidence query under its lease.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctx, release := leasedContext(t, handler, cancelled)
+	defer release()
 
-	population := handler.populationContext(context.Background())
+	population := handler.populationContext(ctx)
 	if population.ScanEvidenceStatus != "metadata_only_degraded" || population.DenominatorScope != "not_available_due_to_scan_evidence_query_failure" {
 		t.Fatalf("degraded population context = %#v", population)
 	}

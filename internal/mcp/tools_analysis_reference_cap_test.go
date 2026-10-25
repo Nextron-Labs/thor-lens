@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -40,10 +39,10 @@ func findRelatedReferenceMatches(t *testing.T, targetCount int) referenceCapTool
 	t.Helper()
 	handler := newContractHandlerFromContent(t, referenceCapFixture(targetCount), "")
 	var response referenceCapToolResponse
-	result, err := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "find_related_events", map[string]any{
 		"event_id": eventIDForObject(t, handler, "ref-source"),
 		"limit":    50,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 	return response
 }

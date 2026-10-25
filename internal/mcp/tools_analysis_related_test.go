@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -44,10 +43,10 @@ func TestFindRelatedEventsTraversesReferencesForUntimedSource(t *testing.T) {
 	sourceID := eventIDForObject(t, handler, "untimed-source")
 
 	var response relatedEventsToolResponse
-	result, err := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "find_related_events", map[string]any{
 		"event_id": sourceID,
 		"limit":    10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 
 	if response.ReferenceMatches.Count != 3 || len(response.ReferenceMatches.Events) != 3 {
@@ -95,10 +94,10 @@ func TestFindRelatedEventsIncludesSharedObjectTimestamps(t *testing.T) {
 	sourceID := eventIDForObjectAndTimeKind(t, handler, "multi-time-object", "CREATED")
 
 	var response relatedEventsToolResponse
-	result, err := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "find_related_events", map[string]any{
 		"event_id": sourceID,
 		"limit":    1,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 
 	if response.ReferenceMatches.Count != 1 {
@@ -127,11 +126,11 @@ func TestFindRelatedEventsBalancesEntityAndNearestTemporalMatches(t *testing.T) 
 	sourceID := eventIDForObject(t, handler, "timed-source")
 
 	var response relatedEventsToolResponse
-	result, err := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "find_related_events", map[string]any{
 		"event_id":            sourceID,
 		"time_window_minutes": 5,
 		"limit":               4,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 
 	if response.ReferenceMatches.Count != 0 {
@@ -166,9 +165,9 @@ func TestFindRelatedEventsScopesInferredBranchesToPivotScan(t *testing.T) {
 	}
 
 	var response relatedEventsToolResponse
-	result, callErr := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+	result, callErr := callTool(handler, "find_related_events", map[string]any{
 		"event_id": events.Events[0].EventID, "time_window_minutes": 5, "limit": 10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, callErr), &response)
 
 	if response.Scope.Mode != "source_scan" || response.Scope.Hostname != "HOST-A" || response.Scope.ScanID != "scan-a" ||
@@ -259,9 +258,9 @@ func TestFindRelatedEventsKeepsInferredMatchesInsideTheCompositeScanIdentity(t *
 	relatedTo := func(pivot timeline.Event) relatedEventsToolResponse {
 		t.Helper()
 		var response relatedEventsToolResponse
-		result, callErr := handler.handleFindRelatedEvents(context.Background(), callArgs(map[string]any{
+		result, callErr := callTool(handler, "find_related_events", map[string]any{
 			"event_id": pivot.EventID, "time_window_minutes": 5, "limit": 20,
-		}))
+		})
 		decodeToolResult(t, mustCall(t, result, callErr), &response)
 		return response
 	}
