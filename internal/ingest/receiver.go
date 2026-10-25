@@ -43,6 +43,13 @@ type Receiver struct {
 	connectionsWG sync.WaitGroup
 	processMu     sync.RWMutex
 	finalizeMu    sync.Mutex
+	// flushMu keeps one group checkpoint in flight outside r.mu, and writeMu
+	// keeps the spool syncs and manifest writes of two checkpoints apart (see
+	// checkpoint). writeFailed is guarded by writeMu. Lock order: finalizeMu,
+	// processMu, flushMu, mu, writeMu.
+	flushMu     sync.Mutex
+	writeMu     sync.Mutex
+	writeFailed bool
 
 	deniedConnections atomic.Int64
 	transportErrors   atomic.Int64
@@ -58,7 +65,13 @@ type Receiver struct {
 	dirtySources   map[string]struct{}
 	dirtyManifest  bool
 	pendingRecords int
-	persistFailed  bool
+	// generation counts the receiver states fixed for a checkpoint,
+	// publishedGeneration is the newest one renamed into place, and inFlight
+	// is the one a checkpoint prepares outside r.mu, if any.
+	generation          uint64
+	publishedGeneration uint64
+	inFlight            *checkpointSnapshot
+	persistFailed       bool
 	// stopUnrecorded is set when failLocked could write neither the stop on
 	// the manifest nor the stop marker. The flush loop tries again when the
 	// receiver closes.
@@ -495,11 +508,7 @@ func (r *Receiver) addConnection(connection net.Conn) bool {
 		return false
 	}
 	r.state.ConnectionsAccepted++
-	if err := r.markDirtyLocked(nil); err != nil {
-		r.connectionsMu.Unlock()
-		r.failLocked("could not checkpoint accepted connection", err)
-		return false
-	}
+	r.markDirtyLocked(nil)
 	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{})}
 	r.connectionsWG.Add(1)
 	r.connectionsMu.Unlock()
@@ -595,8 +604,12 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	return true
 }
 
+// processFrameFrom receives one frame. The caller holds processMu for reading,
+// which a checkpoint that the frame asks for needs.
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	payload, envelope, err := parseRecord(frame)
+	var checkpoint checkpointRequest
+	defer r.checkpointIfRequested(&checkpoint)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.Lifecycle != LifecycleOpen {
@@ -620,8 +633,8 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		}
 		r.state.LastReceivedAt = timePointer(now)
 		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
-		if saveErr := r.markDirtyLocked(r.state.Diagnostic); saveErr != nil {
-			r.failLocked("could not checkpoint receiver diagnostic", saveErr)
+		if r.markDirtyLocked(r.state.Diagnostic) {
+			checkpoint = r.checkpointRequestLocked("could not checkpoint receiver diagnostic")
 		}
 		return
 	}
@@ -632,9 +645,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 			now := time.Now().UTC()
 			removed.IgnoredRecords++
 			removed.LastIgnoredAt = timePointer(now)
-			if saveErr := r.markDirtyLocked(nil); saveErr != nil {
-				r.failLocked("could not checkpoint ignored removed scan record", saveErr)
-			}
+			r.markDirtyLocked(nil)
 			return
 		}
 	}
@@ -670,16 +681,12 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
 	}
-	if saveErr := r.markDirtyLocked(source); saveErr != nil {
-		r.failLocked("could not checkpoint received THOR record", saveErr)
-		return
-	}
-	if finishObserved, _, _, _ := exactFinishEvidence(envelope); finishObserved {
+	if r.markDirtyLocked(source) {
+		checkpoint = r.checkpointRequestLocked("could not checkpoint received THOR record")
+	} else if finishObserved, _, _, _ := exactFinishEvidence(envelope); finishObserved {
 		// A completion marker is lifecycle evidence, so force the current group
 		// (including all records before the footer) across the durable boundary.
-		if err := r.flushLocked(); err != nil {
-			r.failLocked("could not checkpoint THOR completion evidence", err)
-		}
+		checkpoint = r.checkpointRequestLocked("could not checkpoint THOR completion evidence")
 	}
 }
 
@@ -808,12 +815,14 @@ func (r *Receiver) recordUnpersistedRejection() {
 	r.state.Rejected++
 	r.state.Diagnostics++
 	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
-	if err := r.markDirtyLocked(nil); err != nil {
-		r.failLocked("could not checkpoint receiver rejection", err)
-	}
+	r.markDirtyLocked(nil)
 }
 
+// recordDiagnosticFrame keeps a frame that is not a record. The caller holds
+// processMu for reading, which a checkpoint that the frame asks for needs.
 func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
+	var checkpoint checkpointRequest
+	defer r.checkpointIfRequested(&checkpoint)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.Lifecycle != LifecycleOpen {
@@ -836,8 +845,8 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 	}
 	r.state.LastReceivedAt = timePointer(now)
 	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
-	if err := r.markDirtyLocked(r.state.Diagnostic); err != nil {
-		r.failLocked("could not checkpoint receiver diagnostic", err)
+	if r.markDirtyLocked(r.state.Diagnostic) {
+		checkpoint = r.checkpointRequestLocked("could not checkpoint receiver diagnostic")
 	}
 }
 
@@ -887,6 +896,11 @@ func (r *Receiver) checkpointTransportLocked() {
 // redacted public error; cause is only logged, because it can name local paths.
 func (r *Receiver) failLocked(message string, cause error) {
 	log.Error().Err(cause).Str("case", r.cfg.CaseName).Msg("Network ingestion persistence failed: " + message)
+	if r.persistFailed {
+		// A checkpoint outside r.mu can fail after another failure stopped
+		// receipt. The first failure's error stays, as on the manifest.
+		return
+	}
 	r.state.Health = HealthFailed
 	r.state.Lifecycle = LifecycleReceiveFailed
 	r.state.Error = message
@@ -894,13 +908,12 @@ func (r *Receiver) failLocked(message string, cause error) {
 	// The previous manifest remains the recovery boundary and any surviving
 	// spool tail will be replayed on restart. Once persistFailed is set,
 	// flushLocked refuses to checkpoint, so neither the flush loop nor
-	// Finalize nor Close writes the in-memory state. Only the stop itself is
+	// Finalize nor Close writes the in-memory state, and a checkpoint that
+	// was being prepared outside r.mu is dropped. Only the stop itself is
 	// recorded on that manifest, so that a restart does not report the
 	// session healthy.
-	if !r.persistFailed {
-		r.persistFailed = true
-		r.recordReceiveStopLocked()
-	}
+	r.persistFailed = true
+	r.recordReceiveStopLocked()
 	if r.listener != nil {
 		_ = r.listener.Close()
 		r.listener = nil
