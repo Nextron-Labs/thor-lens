@@ -143,14 +143,16 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 	// The first non-empty of: the reason-aware entity of the subject, the
 	// subject's entity, an entity field of the whole line. Each is computed
 	// only when the ones before it are empty: the last decodes the line again.
+	// The handler calls share one decode of the subject.
 	handler := registry.Get(objectType)
+	subject := types.NewObject(tl.Subject)
 	entity := ""
 	if len(tl.Subject) > 0 && string(tl.Subject) != "null" {
 		if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
-			entity = reasonAware.ExtractEntityWithReasons(tl.Subject, tl.Reasons)
+			entity = reasonAware.ExtractEntityWithReasons(subject, tl.Reasons)
 		}
 		if entity == "" {
-			entity = handler.ExtractEntity(tl.Subject)
+			entity = handler.ExtractEntity(subject)
 		}
 	}
 	if entity == "" {
@@ -183,7 +185,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 			rawReferences = string(adaptedReferences)
 		}
 		var invalidSources []string
-		candidates, invalidSources = extractStandardV3Timestamps(objectType, tl.Subject, adaptedReferences, handler)
+		candidates, invalidSources = extractStandardV3Timestamps(objectType, subject, adaptedReferences, handler)
 		if len(invalidSources) > 0 && diagnostic == nil {
 			diagnostic = &lineDiagnostic{
 				kind: diagnosticInvalidTimestamp,

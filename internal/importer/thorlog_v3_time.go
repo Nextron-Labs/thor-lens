@@ -208,11 +208,11 @@ func standardV3FileTimeSpecs(prefix []string, timeKindPrefix string) []standardV
 // existing strict, origin-aware grammars shared with audit-trail imports.
 func extractStandardV3Timestamps(
 	objectType string,
-	subject json.RawMessage,
+	subject *types.Object,
 	references json.RawMessage,
 	handler types.TypeHandler,
 ) ([]standardV3TimestampCandidate, []string) {
-	if len(subject) == 0 || string(subject) == "null" {
+	if raw := subject.Raw(); len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
 
@@ -241,10 +241,8 @@ func extractStandardV3Timestamps(
 		return nil, nil
 	}
 
-	var root interface{}
-	if err := json.Unmarshal(subject, &root); err != nil {
-		return nil, nil
-	}
+	// A subject that is not a JSON object has no fields, so no path matches.
+	root := interface{}(subject.Fields())
 
 	var candidates []standardV3TimestampCandidate
 	var invalidSources []string
@@ -294,11 +292,9 @@ func extractStandardV3Timestamps(
 	return normalizeStandardV3Candidates(candidates), sortedUniqueStrings(invalidSources)
 }
 
-func extractStandardV3EventlogTimestamp(subject json.RawMessage) ([]standardV3TimestampCandidate, []string) {
-	var root interface{}
-	if err := json.Unmarshal(subject, &root); err != nil {
-		return nil, nil
-	}
+func extractStandardV3EventlogTimestamp(subject *types.Object) ([]standardV3TimestampCandidate, []string) {
+	// A subject that is not a JSON object has no fields, so no path matches.
+	root := interface{}(subject.Fields())
 
 	paths := []struct {
 		path     []string

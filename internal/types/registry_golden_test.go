@@ -252,7 +252,8 @@ func TestHandlersMatchGoldenOutput(t *testing.T) {
 	}
 }
 
-func handlerGoldenOutputOf(handler TypeHandler, object json.RawMessage, withObjectTimestamps bool) handlerGoldenOutput {
+func handlerGoldenOutputOf(handler TypeHandler, text json.RawMessage, withObjectTimestamps bool) handlerGoldenOutput {
+	object := NewObject(text)
 	output := handlerGoldenOutput{
 		Title:          handlerTitle(handler, object),
 		Entity:         handlerEntity(handler, object),
@@ -278,15 +279,15 @@ func handlerGoldenOutputOf(handler TypeHandler, object json.RawMessage, withObje
 
 // The handler calls of the golden test, in one place.
 
-func handlerTitle(handler TypeHandler, object json.RawMessage) string {
+func handlerTitle(handler TypeHandler, object *Object) string {
 	return handler.ExtractTitle(object)
 }
 
-func handlerEntity(handler TypeHandler, object json.RawMessage) string {
+func handlerEntity(handler TypeHandler, object *Object) string {
 	return handler.ExtractEntity(object)
 }
 
-func handlerReasonEntity(handler TypeHandler, object, reasons json.RawMessage) (string, bool) {
+func handlerReasonEntity(handler TypeHandler, object *Object, reasons json.RawMessage) (string, bool) {
 	reasonAware, ok := handler.(ReasonAwareTypeHandler)
 	if !ok {
 		return "", false
@@ -294,14 +295,14 @@ func handlerReasonEntity(handler TypeHandler, object, reasons json.RawMessage) (
 	return reasonAware.ExtractEntityWithReasons(object, reasons), true
 }
 
-func handlerTimestamps(handler TypeHandler, object json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
+func handlerTimestamps(handler TypeHandler, object *Object, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
 	if referenceAware, ok := handler.(ReferenceAwareTypeHandler); ok && references != nil {
 		return referenceAware.ExtractTimestampsWithReferences(object, timestamps, references)
 	}
 	return handler.ExtractTimestamps(object, timestamps)
 }
 
-func objectTimestamps(object json.RawMessage) []timeline.TimestampCandidate {
+func objectTimestamps(object *Object) []timeline.TimestampCandidate {
 	return ExtractObjectTimestamps(object)
 }
 

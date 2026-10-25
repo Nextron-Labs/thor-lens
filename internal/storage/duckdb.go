@@ -129,9 +129,10 @@ var entityRegistry = eventtypes.NewRegistry()
 func canonicalEntity(storedEntity, objectType, rawObject, rawReasons string) string {
 	if strings.TrimSpace(rawObject) != "" {
 		handler := entityRegistry.Get(objectType)
-		derived := handler.ExtractEntity(json.RawMessage(rawObject))
+		object := eventtypes.NewObject(json.RawMessage(rawObject))
+		derived := handler.ExtractEntity(object)
 		if reasonAware, ok := handler.(eventtypes.ReasonAwareTypeHandler); ok {
-			derived = reasonAware.ExtractEntityWithReasons(json.RawMessage(rawObject), json.RawMessage(rawReasons))
+			derived = reasonAware.ExtractEntityWithReasons(object, json.RawMessage(rawReasons))
 		}
 		if strings.TrimSpace(derived) != "" {
 			return derived

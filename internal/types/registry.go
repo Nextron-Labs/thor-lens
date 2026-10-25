@@ -15,27 +15,27 @@ import (
 // TypeHandler defines the interface for object-type-specific extraction
 type TypeHandler interface {
 	// ExtractTimestamps extracts timestamp candidates from the object and timestamps map
-	ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate
+	ExtractTimestamps(obj *Object, timestamps map[string]string) []timeline.TimestampCandidate
 
 	// ExtractTitle returns a short summary for the list view
-	ExtractTitle(obj json.RawMessage) string
+	ExtractTitle(obj *Object) string
 
 	// ExtractEntity returns the primary entity (path, name, PID, etc.)
-	ExtractEntity(obj json.RawMessage) string
+	ExtractEntity(obj *Object) string
 }
 
 // ReferenceAwareTypeHandler can use audit-trail origin references when a
 // timestamp syntax is only meaningful for a particular source file. This is
 // optional so existing handlers and callers keep the compact TypeHandler API.
 type ReferenceAwareTypeHandler interface {
-	ExtractTimestampsWithReferences(obj json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate
+	ExtractTimestampsWithReferences(obj *Object, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate
 }
 
 // ReasonAwareTypeHandler can derive a display entity from detection reasons in
 // addition to the reportable object. This is optional because most object types
 // have a stable primary entity in the object itself.
 type ReasonAwareTypeHandler interface {
-	ExtractEntityWithReasons(obj json.RawMessage, reasons json.RawMessage) string
+	ExtractEntityWithReasons(obj *Object, reasons json.RawMessage) string
 }
 
 // Registry holds type handlers indexed by object.type
@@ -129,9 +129,11 @@ func extractTimestampsFromMap(timestamps map[string]string, source string) []tim
 
 // ExtractObjectTimestamps extracts timestamp-looking fields from an object when
 // the audit-trail envelope did not provide normalized root timestamps.
-func ExtractObjectTimestamps(obj json.RawMessage) []timeline.TimestampCandidate {
+func ExtractObjectTimestamps(obj *Object) []timeline.TimestampCandidate {
 	var value interface{}
-	if err := json.Unmarshal(obj, &value); err != nil {
+	if fields := obj.Fields(); fields != nil {
+		value = fields
+	} else if err := json.Unmarshal(obj.Raw(), &value); err != nil {
 		return nil
 	}
 
@@ -251,49 +253,73 @@ func parseWindowsFiletime(raw string) (time.Time, bool) {
 	return time.Unix(0, nanos).UTC(), true
 }
 
-// getStringField extracts a string field from JSON
-func getStringField(obj json.RawMessage, field string) string {
-	var m map[string]interface{}
-	if err := json.Unmarshal(obj, &m); err != nil {
-		return ""
-	}
-
-	// Handle nested fields with dot notation
-	parts := strings.Split(field, ".")
-	current := interface{}(m)
-
-	for _, part := range parts {
-		if cm, ok := current.(map[string]interface{}); ok {
-			current = cm[part]
-		} else {
-			return ""
-		}
-	}
-
-	if s, ok := current.(string); ok {
-		return s
-	}
-	return ""
+// Object is a reportable object, such as the object of an audit-trail record
+// or the subject of a JSON log v3 assessment, as the handlers read it. Its
+// JSON text is decoded once, when a handler first reads a field, so the
+// title, entity and timestamps of a record share one decode. A nil Object
+// has no text. An Object is not safe for concurrent use.
+type Object struct {
+	raw     json.RawMessage
+	fields  map[string]interface{}
+	decoded bool
 }
 
-// getScalarField extracts a string, number, or boolean field from JSON.
-func getScalarField(obj json.RawMessage, field string) string {
-	var m map[string]interface{}
-	if err := json.Unmarshal(obj, &m); err != nil {
-		return ""
-	}
+// NewObject returns the object whose JSON text is raw.
+func NewObject(raw json.RawMessage) *Object {
+	return &Object{raw: raw}
+}
 
-	parts := strings.Split(field, ".")
-	current := interface{}(m)
-	for _, part := range parts {
-		cm, ok := current.(map[string]interface{})
-		if !ok {
-			return ""
+// Raw returns the JSON text of the object.
+func (o *Object) Raw() json.RawMessage {
+	if o == nil {
+		return nil
+	}
+	return o.raw
+}
+
+// Fields returns the fields of the object as encoding/json decodes its text
+// into a map[string]interface{}, or nil when the text is not a JSON object.
+// Callers must not modify the map.
+func (o *Object) Fields() map[string]interface{} {
+	if o == nil {
+		return nil
+	}
+	if !o.decoded {
+		o.decoded = true
+		if json.Unmarshal(o.raw, &o.fields) != nil {
+			o.fields = nil
 		}
-		current = cm[part]
 	}
+	return o.fields
+}
 
-	return scalarValue(current)
+// value returns the value of field, whose levels are separated by dots, or
+// nil when the object has none.
+func (o *Object) value(field string) interface{} {
+	current := interface{}(o.Fields())
+	for {
+		part, rest, nested := strings.Cut(field, ".")
+		object, ok := current.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		current = object[part]
+		if !nested {
+			return current
+		}
+		field = rest
+	}
+}
+
+// getStringField returns the string value of field, or "" when it has none.
+func getStringField(obj *Object, field string) string {
+	value, _ := obj.value(field).(string)
+	return value
+}
+
+// getScalarField returns the string, number or boolean value of field.
+func getScalarField(obj *Object, field string) string {
+	return scalarValue(obj.value(field))
 }
 
 func scalarValue(value interface{}) string {
@@ -310,7 +336,7 @@ func scalarValue(value interface{}) string {
 }
 
 // firstStringField returns the first non-empty string value of fields.
-func firstStringField(obj json.RawMessage, fields ...string) string {
+func firstStringField(obj *Object, fields ...string) string {
 	for _, field := range fields {
 		if value := getStringField(obj, field); value != "" {
 			return value
@@ -319,7 +345,7 @@ func firstStringField(obj json.RawMessage, fields ...string) string {
 	return ""
 }
 
-func firstScalarField(obj json.RawMessage, fields ...string) string {
+func firstScalarField(obj *Object, fields ...string) string {
 	for _, field := range fields {
 		if value := getScalarField(obj, field); value != "" {
 			return value
@@ -328,22 +354,8 @@ func firstScalarField(obj json.RawMessage, fields ...string) string {
 	return ""
 }
 
-func getMapField(obj json.RawMessage, field string) map[string]interface{} {
-	var m map[string]interface{}
-	if err := json.Unmarshal(obj, &m); err != nil {
-		return nil
-	}
-
-	current := interface{}(m)
-	for _, part := range strings.Split(field, ".") {
-		cm, ok := current.(map[string]interface{})
-		if !ok {
-			return nil
-		}
-		current = cm[part]
-	}
-
-	result, _ := current.(map[string]interface{})
+func getMapField(obj *Object, field string) map[string]interface{} {
+	result, _ := obj.value(field).(map[string]interface{})
 	return result
 }
 
@@ -418,15 +430,15 @@ func formatEndpoint(host, port string) string {
 // DefaultHandler is the fallback handler for unknown types
 type DefaultHandler struct{}
 
-func (h *DefaultHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+func (h *DefaultHandler) ExtractTimestamps(obj *Object, timestamps map[string]string) []timeline.TimestampCandidate {
 	return extractTimestampsFromMap(timestamps, "timestamps")
 }
 
-func (h *DefaultHandler) ExtractTitle(obj json.RawMessage) string {
+func (h *DefaultHandler) ExtractTitle(obj *Object) string {
 	return getStringField(obj, "type")
 }
 
-func (h *DefaultHandler) ExtractEntity(obj json.RawMessage) string {
+func (h *DefaultHandler) ExtractEntity(obj *Object) string {
 	// Try common entity fields at root level first
 	for _, field := range []string{"path", "name", "pipe", "key", "value", "command", "url"} {
 		if v := getStringField(obj, field); v != "" {
@@ -466,9 +478,9 @@ type typeSpec struct {
 	// title is the title when titleOf is nil or finds none.
 	title string
 	// titleOf reads a title from the object and reports whether it found one.
-	titleOf func(obj json.RawMessage) (string, bool)
+	titleOf func(obj *Object) (string, bool)
 	// entity reads the entity from the object.
-	entity func(obj json.RawMessage) string
+	entity func(obj *Object) string
 }
 
 // typeSpecs holds the object types read by specHandler. Event-log entries,
@@ -507,24 +519,24 @@ var typeSpecs = map[string]typeSpec{
 }
 
 // firstString reads the first non-empty string value of fields as it is.
-func firstString(fields ...string) func(json.RawMessage) string {
-	return func(obj json.RawMessage) string {
+func firstString(fields ...string) func(*Object) string {
+	return func(obj *Object) string {
 		return firstStringField(obj, fields...)
 	}
 }
 
 // firstScalar reads the first non-empty scalar value of fields: a trimmed
 // string, a number or a boolean.
-func firstScalar(fields ...string) func(json.RawMessage) string {
-	return func(obj json.RawMessage) string {
+func firstScalar(fields ...string) func(*Object) string {
+	return func(obj *Object) string {
 		return firstScalarField(obj, fields...)
 	}
 }
 
 // titleFrom returns a title reader that finds a title when read returns a
 // value: prefix followed by the value, formatted with format if it is set.
-func titleFrom(prefix string, read func(json.RawMessage) string, format func(string) string) func(json.RawMessage) (string, bool) {
-	return func(obj json.RawMessage) (string, bool) {
+func titleFrom(prefix string, read func(*Object) string, format func(string) string) func(*Object) (string, bool) {
+	return func(obj *Object) (string, bool) {
 		value := read(obj)
 		if value == "" {
 			return "", false
@@ -545,11 +557,11 @@ type specHandler struct {
 // THOR writes an object's times there with normalized kinds, such as CREATED,
 // MODIFIED and IMAGE_ACCESSED; reading nested copies such as file_times as
 // well would duplicate them.
-func (h *specHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+func (h *specHandler) ExtractTimestamps(obj *Object, timestamps map[string]string) []timeline.TimestampCandidate {
 	return extractTimestampsFromMap(timestamps, "timestamps")
 }
 
-func (h *specHandler) ExtractTitle(obj json.RawMessage) string {
+func (h *specHandler) ExtractTitle(obj *Object) string {
 	if h.spec.titleOf != nil {
 		if title, ok := h.spec.titleOf(obj); ok {
 			return title
@@ -558,7 +570,7 @@ func (h *specHandler) ExtractTitle(obj json.RawMessage) string {
 	return h.spec.title
 }
 
-func (h *specHandler) ExtractEntity(obj json.RawMessage) string {
+func (h *specHandler) ExtractEntity(obj *Object) string {
 	return h.spec.entity(obj)
 }
 
@@ -571,7 +583,7 @@ func basename(path string) string {
 	return path
 }
 
-func processConnectionEntity(obj json.RawMessage) string {
+func processConnectionEntity(obj *Object) string {
 	remoteIP := getScalarField(obj, "remote_ip")
 	remotePort := getScalarField(obj, "remote_port")
 	if remotePort != "" {
@@ -586,13 +598,10 @@ func processConnectionEntity(obj json.RawMessage) string {
 
 // scheduledTaskEntity returns the first element of the "commands" array,
 // then "command", then "path".
-func scheduledTaskEntity(obj json.RawMessage) string {
-	var m map[string]interface{}
-	if err := json.Unmarshal(obj, &m); err == nil {
-		if commands, ok := m["commands"].([]interface{}); ok && len(commands) > 0 {
-			if cmd, ok := commands[0].(string); ok {
-				return cmd
-			}
+func scheduledTaskEntity(obj *Object) string {
+	if commands, ok := obj.value("commands").([]interface{}); ok && len(commands) > 0 {
+		if cmd, ok := commands[0].(string); ok {
+			return cmd
 		}
 	}
 	return firstStringField(obj, "command", "path")
@@ -601,11 +610,11 @@ func scheduledTaskEntity(obj json.RawMessage) string {
 // RegistryHandler handles "registry key" and "registry value" objects
 type RegistryHandler struct{}
 
-func (h *RegistryHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+func (h *RegistryHandler) ExtractTimestamps(obj *Object, timestamps map[string]string) []timeline.TimestampCandidate {
 	return extractTimestampsFromMap(timestamps, "timestamps")
 }
 
-func (h *RegistryHandler) ExtractTitle(obj json.RawMessage) string {
+func (h *RegistryHandler) ExtractTitle(obj *Object) string {
 	key := getStringField(obj, "key")
 	if key != "" {
 		// Get just the last part of the key
@@ -617,11 +626,11 @@ func (h *RegistryHandler) ExtractTitle(obj json.RawMessage) string {
 	return "registry"
 }
 
-func (h *RegistryHandler) ExtractEntity(obj json.RawMessage) string {
+func (h *RegistryHandler) ExtractEntity(obj *Object) string {
 	return getStringField(obj, "key")
 }
 
-func (h *RegistryHandler) ExtractEntityWithReasons(obj json.RawMessage, reasons json.RawMessage) string {
+func (h *RegistryHandler) ExtractEntityWithReasons(obj *Object, reasons json.RawMessage) string {
 	if !strings.EqualFold(getStringField(obj, "type"), "registry value") {
 		return h.ExtractEntity(obj)
 	}
@@ -685,7 +694,7 @@ type entityReasonMatch struct {
 	Field string      `json:"field"`
 }
 
-func (h *EventlogHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+func (h *EventlogHandler) ExtractTimestamps(obj *Object, timestamps map[string]string) []timeline.TimestampCandidate {
 	candidates := extractTimestampsFromMap(timestamps, "timestamps")
 
 	// The provider-native timestamp is the canonical occurrence time for a
@@ -711,7 +720,7 @@ func (h *EventlogHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[
 	return candidates
 }
 
-func (h *EventlogHandler) ExtractTitle(obj json.RawMessage) string {
+func (h *EventlogHandler) ExtractTitle(obj *Object) string {
 	provider := firstScalarField(obj, "entry.Provider_Name", "provider")
 	eventID := firstScalarField(obj, "entry.EventID", "event_id")
 	if provider != "" && eventID != "" {
@@ -723,7 +732,7 @@ func (h *EventlogHandler) ExtractTitle(obj json.RawMessage) string {
 	return "eventlog"
 }
 
-func (h *EventlogHandler) ExtractEntity(obj json.RawMessage) string {
+func (h *EventlogHandler) ExtractEntity(obj *Object) string {
 	if summary := summarizeMultiline(getStringField(obj, "entry.Data_3"), 3, 200); summary != "" {
 		return summary
 	}
@@ -790,7 +799,7 @@ func isEventlogSystemField(field string) bool {
 // entries. Event-log payload fields vary by provider and event ID, while THOR's
 // reasons consistently describe why the record was selected. The highest-score
 // summary leads, followed by up to five relevant, de-duplicated match values.
-func (h *EventlogHandler) ExtractEntityWithReasons(obj json.RawMessage, reasons json.RawMessage) string {
+func (h *EventlogHandler) ExtractEntityWithReasons(obj *Object, reasons json.RawMessage) string {
 	if entity := formatEventlogReasonEntity(reasons); entity != "" {
 		return entity
 	}
@@ -997,18 +1006,18 @@ var (
 	ymdLogTimestampSpelling = strings.NewReplacer(",", ".", " +", "+", " -", "-")
 )
 
-func (h *LogLineHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
+func (h *LogLineHandler) ExtractTimestamps(obj *Object, timestamps map[string]string) []timeline.TimestampCandidate {
 	return h.extractTimestamps(obj, timestamps, nil)
 }
 
 // ExtractTimestampsWithReferences gates source-specific timestamp grammars on
 // the file that produced the line. A generic application log that happens to
 // resemble an AnyDesk or Apache line must remain untimed.
-func (h *LogLineHandler) ExtractTimestampsWithReferences(obj json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
+func (h *LogLineHandler) ExtractTimestampsWithReferences(obj *Object, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
 	return h.extractTimestamps(obj, timestamps, references)
 }
 
-func (h *LogLineHandler) extractTimestamps(obj json.RawMessage, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
+func (h *LogLineHandler) extractTimestamps(obj *Object, timestamps map[string]string, references json.RawMessage) []timeline.TimestampCandidate {
 	candidates := extractTimestampsFromMap(timestamps, "timestamps")
 	if len(candidates) > 0 {
 		return candidates
@@ -1206,15 +1215,15 @@ func parseFractionalTimestampInLocation(value string, location *time.Location) (
 	return time.ParseInLocation("2006-01-02 15:04:05", value, location)
 }
 
-func (h *LogLineHandler) ExtractTitle(obj json.RawMessage) string {
+func (h *LogLineHandler) ExtractTitle(obj *Object) string {
 	return "log"
 }
 
-func (h *LogLineHandler) ExtractEntity(obj json.RawMessage) string {
+func (h *LogLineHandler) ExtractEntity(obj *Object) string {
 	return getStringField(obj, "line")
 }
 
-func networkShareEntity(obj json.RawMessage) string {
+func networkShareEntity(obj *Object) string {
 	name := getStringField(obj, "name")
 	path := getStringField(obj, "path")
 	if name != "" && path != "" {
@@ -1227,8 +1236,9 @@ func networkShareEntity(obj json.RawMessage) string {
 }
 
 // firewallRuleEntity summarizes a firewall rule: its name, direction,
-// protocol, ports and program.
-func firewallRuleEntity(obj json.RawMessage) string {
+// protocol, ports and program. It decodes the rule into a struct, which
+// matches keys ignoring case, so it reads the JSON text again.
+func firewallRuleEntity(obj *Object) string {
 	var rule struct {
 		Name        string        `json:"name"`
 		Path        string        `json:"path"`
@@ -1237,7 +1247,7 @@ func firewallRuleEntity(obj json.RawMessage) string {
 		LocalPorts  []interface{} `json:"local_ports"`
 		RemotePorts []interface{} `json:"remote_ports"`
 	}
-	if json.Unmarshal(obj, &rule) != nil {
+	if json.Unmarshal(obj.Raw(), &rule) != nil {
 		return getStringField(obj, "name")
 	}
 
@@ -1275,7 +1285,7 @@ func scalarSlice(values []interface{}) []string {
 	return result
 }
 
-func environmentVariableEntity(obj json.RawMessage) string {
+func environmentVariableEntity(obj *Object) string {
 	variable := firstScalarField(obj, "variable", "name")
 	value := getScalarField(obj, "value")
 	if variable != "" && value != "" {
@@ -1287,7 +1297,7 @@ func environmentVariableEntity(obj json.RawMessage) string {
 	return value
 }
 
-func lsaSessionEntity(obj json.RawMessage) string {
+func lsaSessionEntity(obj *Object) string {
 	user := getStringField(obj, "user")
 	domain := getStringField(obj, "domain")
 	if user != "" && domain != "" {
@@ -1301,7 +1311,7 @@ func lsaSessionEntity(obj json.RawMessage) string {
 
 // webHistoryEntity returns the downloaded file of a web download, and
 // otherwise the URL.
-func webHistoryEntity(obj json.RawMessage) string {
+func webHistoryEntity(obj *Object) string {
 	if strings.EqualFold(getStringField(obj, "type"), "web download") {
 		if path := getStringField(obj, "file.path"); path != "" {
 			return path
@@ -1312,7 +1322,7 @@ func webHistoryEntity(obj json.RawMessage) string {
 
 // shimCacheSummaryEntity counts the entries of an aggregate shim cache
 // record.
-func shimCacheSummaryEntity(obj json.RawMessage) string {
+func shimCacheSummaryEntity(obj *Object) string {
 	entries := getScalarField(obj, "entries")
 	if entries == "1" {
 		return "1 entry"
@@ -1325,7 +1335,7 @@ func shimCacheSummaryEntity(obj json.RawMessage) string {
 
 // shimDatabaseEntity names the application and executable of a shim
 // database entry.
-func shimDatabaseEntity(obj json.RawMessage) string {
+func shimDatabaseEntity(obj *Object) string {
 	entry := getMapField(obj, "entry")
 	if len(entry) == 0 {
 		if entity := firstScalarField(obj, "name", "path"); entity != "" {
