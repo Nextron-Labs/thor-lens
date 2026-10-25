@@ -15,6 +15,7 @@ import {
 } from '@tabler/icons-react';
 import type { CaseMeta, ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
+import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
 import { getActiveFilters } from '../utils/filterSummary';
 import { CaseSummaryPopover } from './CaseSummaryPopover';
 
@@ -58,8 +59,7 @@ export function EvidenceScopeBar({
   const visibleFilters = activeFilters.slice(0, compact ? 1 : 3);
   const hiddenFilterCount = activeFilters.length - visibleFilters.length;
   const sourceRecords = meta?.source_records ?? meta?.input_lines ?? 0;
-  const timelinePoints = meta?.timeline_timed_rows
-    ?? Math.max(0, (meta?.timeline_rows || 0) - (meta?.untimed_rows || 0));
+  const timelinePoints = timelinePointCount(meta ?? {});
   const scanActivityRows = meta?.observation_only_rows || 0;
   const untimedAssessmentRows = meta?.fully_untimed_rows
     ?? Math.max(0, (meta?.untimed_rows || 0) - scanActivityRows);
@@ -131,7 +131,7 @@ export function EvidenceScopeBar({
                 {coverageAvailable
                   ? compact
                     ? `${timedAssessmentRecords.toLocaleString()}/${assessmentRecords.toLocaleString()} timed`
-                    : `${timedAssessmentRecords.toLocaleString()} / ${assessmentRecords.toLocaleString()} assessments timed (${assessmentRecords > 0 ? ((timedAssessmentRecords / assessmentRecords) * 100).toFixed(1) : '0.0'}%)`
+                    : `${timedAssessmentRecords.toLocaleString()} / ${assessmentRecords.toLocaleString()} assessments timed (${timedAssessmentPercent(timedAssessmentRecords, assessmentRecords)}%)`
                   : compact
                     ? `${sourceRecords.toLocaleString()} → ${timelinePoints.toLocaleString()}`
                     : `${sourceRecords.toLocaleString()} records → ${timelinePoints.toLocaleString()} timeline points`}

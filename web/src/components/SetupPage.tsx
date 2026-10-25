@@ -56,6 +56,7 @@ import type {
 } from '../api/types';
 import { useImportJob } from '../hooks/useImportJob';
 import { useLauncherState } from '../hooks/useLauncherState';
+import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
 import { formatBytes, formatCount } from '../utils/format';
 import {
   ACTIVE_IMPORT_STATUSES,
@@ -184,15 +185,17 @@ function ImportSummary({
   const fullyUntimedRows = result?.fully_untimed_rows
     ?? job.fully_untimed_rows
     ?? Math.max(0, (result?.untimed_rows ?? 0) - observationOnlyRows);
-  const timelinePoints = result?.timeline_timed_rows
-    ?? job.timeline_timed_rows
-    ?? Math.max(0, (result?.timeline_rows ?? job.timeline_rows) - (result?.untimed_rows ?? 0));
+  const timelinePoints = timelinePointCount({
+    timeline_timed_rows: result?.timeline_timed_rows ?? job.timeline_timed_rows,
+    timeline_rows: result?.timeline_rows ?? job.timeline_rows,
+    untimed_rows: result?.untimed_rows,
+  });
   const assessmentRecords = result?.assessment_source_records ?? job.assessment_source_records;
   const timedAssessmentRecords = result?.timed_assessment_records ?? job.timed_assessment_records;
   const detectionBearingRecords = result?.detection_bearing_source_records
     ?? job.detection_bearing_source_records;
   const assessmentCoverage = assessmentRecords !== undefined && assessmentRecords > 0 && timedAssessmentRecords !== undefined
-    ? `${formatCount(timedAssessmentRecords)} / ${formatCount(assessmentRecords)} (${assessmentRecords > 0 ? ((timedAssessmentRecords / assessmentRecords) * 100).toFixed(1) : '0.0'}%)`
+    ? `${formatCount(timedAssessmentRecords)} / ${formatCount(assessmentRecords)} (${timedAssessmentPercent(timedAssessmentRecords, assessmentRecords)}%)`
     : '—';
 
   return (
@@ -266,7 +269,7 @@ function ImportSummary({
                       <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.assessment_source_records) : '—'}</Table.Td>
                       <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.timed_assessment_records) : '—'}</Table.Td>
                       <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.detection_bearing_source_records) : '—'}</Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.timeline_timed_rows ?? Math.max(0, fileResult.timeline_rows - fileResult.untimed_rows))}</Table.Td>
+                      <Table.Td ta="right">{formatCount(timelinePointCount(fileResult))}</Table.Td>
                       <Table.Td ta="right">{formatCount(fileResult.fully_untimed_rows ?? Math.max(0, fileResult.untimed_rows - (fileResult.observation_only_rows ?? 0)))}</Table.Td>
                       <Table.Td ta="right">{formatCount(fileResult.observation_only_rows ?? 0)}</Table.Td>
                       <Table.Td ta="right">{formatCount(fileResult.timeline_rows)}</Table.Td>

@@ -2,6 +2,7 @@ import { ActionIcon, Badge, Box, Divider, Group, Popover, ScrollArea, Stack, Tex
 import { IconInfoCircle } from '@tabler/icons-react';
 import type { CaseMeta } from '../api/types';
 import { getHostnameColor } from '../theme';
+import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
 
 function formatSourceFormat(value?: string): string {
   switch (value) {
@@ -40,7 +41,7 @@ export function CaseSummaryPopover({
     && assessments !== undefined
     && assessments > 0
     && timedAssessments !== undefined
-    ? `${timedAssessments.toLocaleString()} / ${assessments.toLocaleString()} (${((timedAssessments / assessments) * 100).toFixed(1)}%)`
+    ? `${timedAssessments.toLocaleString()} / ${assessments.toLocaleString()} (${timedAssessmentPercent(timedAssessments, assessments)}%)`
     : null;
   const ingestion = meta.ingestion?.network_received ? meta.ingestion : null;
   const ingestionCompletion = ingestion?.completeness;
@@ -137,7 +138,7 @@ export function CaseSummaryPopover({
           ) : null}
           <SummaryRow
             label="Timeline points"
-            value={(meta.timeline_timed_rows ?? Math.max(0, meta.timeline_rows - (meta.untimed_rows || 0))).toLocaleString()}
+            value={timelinePointCount(meta).toLocaleString()}
           />
           {meta.observation_only_rows !== undefined ? (
             <SummaryRow label="Scan messages" value={meta.observation_only_rows.toLocaleString()} />

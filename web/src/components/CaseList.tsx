@@ -27,6 +27,7 @@ import {
 } from '@tabler/icons-react';
 import type { Ref } from 'react';
 import type { CaseSummary } from '../api/types';
+import { timedAssessmentPercent } from '../utils/caseCoverage';
 import { formatCount } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import { scanState } from '../utils/ingestScan';
@@ -81,7 +82,7 @@ function CaseListItem({
     (scan) => scanState(scan, ingestionLifecycle) === 'complete',
   ).length;
   const assessmentCoverage = existingCase.assessment_source_records
-    ? `${formatCount(existingCase.timed_assessment_records)} / ${formatCount(existingCase.assessment_source_records)} assessments timed (${(((existingCase.timed_assessment_records || 0) / existingCase.assessment_source_records) * 100).toFixed(1)}%)`
+    ? `${formatCount(existingCase.timed_assessment_records)} / ${formatCount(existingCase.assessment_source_records)} assessments timed (${timedAssessmentPercent(existingCase.timed_assessment_records || 0, existingCase.assessment_source_records)}%)`
     : null;
   const receiverBound = receiverBoundCaseName !== ''
     && existingCase.name.trim().toLowerCase() === receiverBoundCaseName;

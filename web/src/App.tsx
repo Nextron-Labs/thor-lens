@@ -23,6 +23,7 @@ import { useAppState, type EventSortMode, type Filters } from './hooks/useAppSta
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
+import { timelinePointCount } from './utils/caseCoverage';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -894,8 +895,7 @@ function App({
     ) {
       return null;
     }
-    const totalTimelinePoints = meta.timeline_timed_rows
-      ?? Math.max(0, meta.timeline_rows - (meta.untimed_rows || 0));
+    const totalTimelinePoints = timelinePointCount(meta);
     const metadataMinYear = new Date(meta.min_ts ?? '').getUTCFullYear();
     if (
       meta.timeline_timed_rows == null
