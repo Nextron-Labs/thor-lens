@@ -124,7 +124,9 @@ The receiver accepts up to 1,024 concurrent senders by default. Size that limit
 for the intended assessment population with `--ingest-max-connections`; values
 from 1 through 65,536 are accepted. Refused or transport-failed connections are
 shown separately from evidence coverage so network noise cannot masquerade as
-missing accepted records.
+missing accepted records. A connection that Lens ends itself, because the
+service stops or receiving stops, is not a transport error (see
+[Session and storage model](#session-and-storage-model)).
 
 Every open sender connection holds a file descriptor. If the process reaches its
 open-file limit, the receiver keeps listening: it retries after a pause that
@@ -138,9 +140,11 @@ are still arriving share 32 MiB (eight records) by default. A frame takes its
 share as its bytes arrive, so a sender that stops in the middle of a frame holds
 only what it has sent and does not delay other senders. An oversized frame is
 skipped without being buffered, up to its RFC 6587 length or the next newline,
-and the connection continues with the next frame. An oversized or
-incomplete frame is counted as rejected evidence, changes receiver health, and
-prevents clean finalization rather than being ignored.
+and the connection continues with the next frame. An oversized frame, or one
+that the sender leaves incomplete, is counted as rejected evidence, changes
+receiver health, and prevents clean finalization rather than being ignored. A
+frame that is incomplete only because Lens stopped while reading it is not
+rejected evidence.
 
 If received log-line content contains timestamps without an offset, set their
 case-wide interpretation explicitly when it is not UTC:
@@ -295,6 +299,18 @@ can be read, is renamed to `<spool>.cut-<id>` next to the spools and counted as
 a diagnostic; the scan's next record starts a new spool. The receiver sends no
 acknowledgement, so a sender never resends records that a crash lost.
 
+Stopping the service, or a receive failure, ends the connections of senders
+that are still connected. These are not counted as transport errors, and a
+frame that Lens was still reading on one of them is discarded rather than kept
+as a rejected frame, so it neither changes receiver health nor blocks a clean
+seal. Records still in transit are lost all the same, because the sender does
+not resend them. A scan that loses records this way shows it in its completion
+or coverage: either its finish message never arrives, or THOR's Report totals
+no longer match the records received. When the receiver closes, the service log
+records one warning, `Network ingestion receiver stopped while THOR senders
+were connected; records still in transit were not received`, with the number
+of `connections` it ended and of `discarded_frames`.
+
 If Lens cannot store received data (a full or failing disk), a spool no longer
 matches its checkpoint, or a spool that the checkpoint does not list does not
 start with a record of the scan it is named after, it stops receiving from all senders
@@ -341,7 +357,9 @@ committed records, and seals the existing case metadata. It does not re-import
 or replace the case, and an already open timeline does not need to be reopened.
 Once Lens accepts a seal request, the seal runs to completion even if the
 browser tab is closed or reloaded; it is bounded at 30 minutes. A seal that
-fails is shown as **Sealing failed** and can be tried again.
+fails is shown as **Sealing failed** and can be tried again. A seal request that
+arrives once the service has begun to stop is refused with `409 Conflict` and
+changes nothing; the session can be sealed after the next start.
 
 ### Received scan management
 
