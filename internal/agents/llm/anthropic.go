@@ -14,14 +14,7 @@ const anthropicAPIVersion = "2023-06-01"
 
 // AnthropicClient implements the LLM Client interface using Anthropic's Messages API.
 type AnthropicClient struct {
-	apiKey                  string
-	model                   string
-	baseURL                 string
-	maxTokens               int
-	requestAttempts         int
-	structuredOutputRetries int
-	httpClient              *http.Client
-	telemetry               *telemetryTracker
+	providerClient
 }
 
 // NewAnthropicClient creates a new Anthropic client.
@@ -31,27 +24,13 @@ func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
 		baseURL = "https://api.anthropic.com"
 	}
 
-	maxTokens := config.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 4096
-	}
-
 	model := config.Model
 	if model == "" {
 		model = agentconfig.DefaultAnthropicModel
 	}
 
 	return &AnthropicClient{
-		apiKey:                  config.APIKey,
-		model:                   model,
-		baseURL:                 baseURL,
-		maxTokens:               maxTokens,
-		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
-		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
-		httpClient: &http.Client{
-			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
-		},
-		telemetry: newTelemetryTracker(ProviderAnthropic, model),
+		providerClient: newProviderClient(config, ProviderAnthropic, baseURL, model),
 	}
 }
 

@@ -13,15 +13,8 @@ import (
 
 // OpenAIClient implements the LLM Client interface using OpenAI API
 type OpenAIClient struct {
-	apiKey                  string
-	model                   string
-	baseURL                 string
-	maxTokens               int
-	useLegacyMaxTokens      bool
-	requestAttempts         int
-	structuredOutputRetries int
-	httpClient              *http.Client
-	telemetry               *telemetryTracker
+	providerClient
+	useLegacyMaxTokens bool
 }
 
 func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
@@ -30,28 +23,14 @@ func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 		baseURL = "https://api.openai.com/v1"
 	}
 
-	maxTokens := config.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 4096
-	}
-
 	model := config.Model
 	if model == "" {
 		model = agentconfig.DefaultOpenAIModel
 	}
 
 	return &OpenAIClient{
-		apiKey:                  config.APIKey,
-		model:                   model,
-		baseURL:                 baseURL,
-		maxTokens:               maxTokens,
-		useLegacyMaxTokens:      config.useLegacyMaxTokens,
-		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
-		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
-		httpClient: &http.Client{
-			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
-		},
-		telemetry: newTelemetryTracker(provider, model),
+		providerClient:     newProviderClient(config, provider, baseURL, model),
+		useLegacyMaxTokens: config.useLegacyMaxTokens,
 	}
 }
 

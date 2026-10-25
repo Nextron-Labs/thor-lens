@@ -34,14 +34,7 @@ var ollamaPromptReserveChars = max(len(ParseMissionSystemPrompt), len(AnalyzeEve
 
 // OllamaClient implements the LLM Client interface using Ollama's native API.
 type OllamaClient struct {
-	apiKey                  string
-	model                   string
-	baseURL                 string
-	maxTokens               int
-	requestAttempts         int
-	structuredOutputRetries int
-	httpClient              *http.Client
-	telemetry               *telemetryTracker
+	providerClient
 	// evidenceTokens is the evidence budget a local client sizes num_ctx
 	// for. Zero leaves the context window to the server (Ollama Cloud runs
 	// models at their maximum context).
@@ -62,22 +55,9 @@ func NewOllamaClient(config ProviderConfig) *OllamaClient {
 	if model == "" {
 		model = agentconfig.DefaultOllamaCloudModel
 	}
-	maxTokens := config.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 4096
-	}
 
 	return &OllamaClient{
-		apiKey:                  config.APIKey,
-		model:                   model,
-		baseURL:                 baseURL,
-		maxTokens:               maxTokens,
-		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
-		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
-		httpClient: &http.Client{
-			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
-		},
-		telemetry: newTelemetryTracker(ProviderOllama, model),
+		providerClient: newProviderClient(config, ProviderOllama, baseURL, model),
 	}
 }
 
