@@ -284,162 +284,189 @@ func (s *Scenario) Validate() error {
 		return fmt.Errorf("score_shadow and deterministic_discovery are mutually exclusive")
 	}
 
-	if discovery := s.DeterministicDiscovery; discovery != nil {
-		if discovery.PageSize < 0 || discovery.PageSize > 500 {
-			return fmt.Errorf("deterministic_discovery.page_size must be between 0 and 500")
+	for _, validate := range []func() error{
+		s.validateDeterministicDiscovery,
+		s.validateScoreShadow,
+		s.validateMissionOrSteps,
+		s.validateSteps,
+	} {
+		if err := validate(); err != nil {
+			return err
 		}
-		if discovery.MaxPagesPerQuery < 0 || discovery.MaxPagesPerQuery > 20 {
-			return fmt.Errorf("deterministic_discovery.max_pages_per_query must be between 0 and 20")
+	}
+	return nil
+}
+
+// validateDeterministicDiscovery checks the deterministic_discovery policy.
+func (s *Scenario) validateDeterministicDiscovery() error {
+	discovery := s.DeterministicDiscovery
+	if discovery == nil {
+		return nil
+	}
+	if discovery.PageSize < 0 || discovery.PageSize > 500 {
+		return fmt.Errorf("deterministic_discovery.page_size must be between 0 and 500")
+	}
+	if discovery.MaxPagesPerQuery < 0 || discovery.MaxPagesPerQuery > 20 {
+		return fmt.Errorf("deterministic_discovery.max_pages_per_query must be between 0 and 20")
+	}
+	if len(discovery.Families) == 0 {
+		return fmt.Errorf("deterministic_discovery.families must not be empty")
+	}
+	if len(discovery.Families) > 32 {
+		return fmt.Errorf("deterministic_discovery.families must contain at most 32 entries")
+	}
+
+	seenFamilies := make(map[string]struct{}, len(discovery.Families))
+	totalQuota := 0
+	totalQueries := 0
+	for index, family := range discovery.Families {
+		familyID := strings.TrimSpace(family.ID)
+		if familyID == "" {
+			return fmt.Errorf("deterministic_discovery.families[%d].id is required", index)
 		}
-		if len(discovery.Families) == 0 {
-			return fmt.Errorf("deterministic_discovery.families must not be empty")
+		familyKey := strings.ToLower(familyID)
+		if _, exists := seenFamilies[familyKey]; exists {
+			return fmt.Errorf("deterministic_discovery family id %q is duplicated", family.ID)
 		}
-		if len(discovery.Families) > 32 {
-			return fmt.Errorf("deterministic_discovery.families must contain at most 32 entries")
+		seenFamilies[familyKey] = struct{}{}
+
+		if family.Quota < 1 || family.Quota > 50 {
+			return fmt.Errorf("deterministic_discovery family %q quota must be between 1 and 50", family.ID)
+		}
+		totalQuota += family.Quota
+		if len(family.Queries) == 0 || len(family.Queries) > 32 {
+			return fmt.Errorf("deterministic_discovery family %q must have between 1 and 32 queries", family.ID)
+		}
+		totalQueries += len(family.Queries)
+		for queryIndex, query := range family.Queries {
+			if strings.TrimSpace(query.Text) == "" {
+				return fmt.Errorf("deterministic_discovery family %q query %d text is required", family.ID, queryIndex)
+			}
+			if query.ObjectType != "" && strings.TrimSpace(query.ObjectType) == "" {
+				return fmt.Errorf("deterministic_discovery family %q query %d object_type must not be whitespace", family.ID, queryIndex)
+			}
+			if query.ObjectType != "" && len(family.ObjectTypes) > 0 && !containsCaseInsensitive(family.ObjectTypes, query.ObjectType) {
+				return fmt.Errorf("deterministic_discovery family %q query %d object_type %q is not included in object_types", family.ID, queryIndex, query.ObjectType)
+			}
 		}
 
-		seenFamilies := make(map[string]struct{}, len(discovery.Families))
-		totalQuota := 0
-		totalQueries := 0
-		for index, family := range discovery.Families {
+		if len(family.MatchTerms) == 0 || len(family.MatchTerms) > 64 {
+			return fmt.Errorf("deterministic_discovery family %q must have between 1 and 64 match_terms", family.ID)
+		}
+		if len(family.ObjectTypes) > 32 {
+			return fmt.Errorf("deterministic_discovery family %q must contain at most 32 object_types", family.ID)
+		}
+		if len(family.Modules) > 32 {
+			return fmt.Errorf("deterministic_discovery family %q must contain at most 32 modules", family.ID)
+		}
+		fields := []struct {
+			name   string
+			values []string
+		}{
+			{name: "match_terms", values: family.MatchTerms},
+			{name: "object_types", values: family.ObjectTypes},
+			{name: "modules", values: family.Modules},
+		}
+		for _, field := range fields {
+			seenValues := make(map[string]struct{}, len(field.values))
+			for valueIndex, value := range field.values {
+				trimmed := strings.TrimSpace(value)
+				if trimmed == "" {
+					return fmt.Errorf("deterministic_discovery family %q %s[%d] must not be empty", family.ID, field.name, valueIndex)
+				}
+				key := strings.ToLower(trimmed)
+				if _, exists := seenValues[key]; exists {
+					return fmt.Errorf("deterministic_discovery family %q %s value %q is duplicated", family.ID, field.name, value)
+				}
+				seenValues[key] = struct{}{}
+			}
+		}
+	}
+	if totalQuota > 500 {
+		return fmt.Errorf("deterministic_discovery family quotas total %d; maximum is 500", totalQuota)
+	}
+	if totalQueries > 128 {
+		return fmt.Errorf("deterministic_discovery contains %d queries; maximum is 128", totalQueries)
+	}
+	return nil
+}
+
+// validateScoreShadow checks the score_shadow policy.
+func (s *Scenario) validateScoreShadow() error {
+	if s.ScoreShadow == nil {
+		return nil
+	}
+	if s.ScoreShadow.SeedMinScore < 1 || s.ScoreShadow.SeedMinScore > 100 {
+		return fmt.Errorf("score_shadow.seed_min_score must be between 1 and 100")
+	}
+	if s.ScoreShadow.ChildMaxScore < 0 || s.ScoreShadow.ChildMaxScore >= s.ScoreShadow.SeedMinScore {
+		return fmt.Errorf("score_shadow.child_max_score must be between 0 and seed_min_score-1")
+	}
+	if s.ScoreShadow.MaxSeedFindings < 0 || s.ScoreShadow.MaxSeedFindings > 500 {
+		return fmt.Errorf("score_shadow.max_seed_findings must be between 0 and 500")
+	}
+	if s.ScoreShadow.MaxChildrenPerSeed < 0 || s.ScoreShadow.MaxChildrenPerSeed > 50 {
+		return fmt.Errorf("score_shadow.max_children_per_seed must be between 0 and 50")
+	}
+	if s.ScoreShadow.MaxFollowUpsPerSeed < 0 || s.ScoreShadow.MaxFollowUpsPerSeed > 100 {
+		return fmt.Errorf("score_shadow.max_followups_per_seed must be between 0 and 100")
+	}
+	if harvest := s.ScoreShadow.CandidateHarvest; harvest != nil {
+		if harvest.PageSize < 0 || harvest.PageSize > 500 {
+			return fmt.Errorf("score_shadow.candidate_harvest.page_size must be between 0 and 500")
+		}
+		if harvest.MaxPagesPerQuery < 0 || harvest.MaxPagesPerQuery > 20 {
+			return fmt.Errorf("score_shadow.candidate_harvest.max_pages_per_query must be between 0 and 20")
+		}
+		if len(harvest.Families) == 0 {
+			return fmt.Errorf("score_shadow.candidate_harvest.families must not be empty")
+		}
+		if len(harvest.Families) > 32 {
+			return fmt.Errorf("score_shadow.candidate_harvest.families must contain at most 32 entries")
+		}
+		seenFamilies := make(map[string]struct{}, len(harvest.Families))
+		for index, family := range harvest.Families {
 			familyID := strings.TrimSpace(family.ID)
 			if familyID == "" {
-				return fmt.Errorf("deterministic_discovery.families[%d].id is required", index)
+				return fmt.Errorf("score_shadow.candidate_harvest.families[%d].id is required", index)
 			}
 			familyKey := strings.ToLower(familyID)
 			if _, exists := seenFamilies[familyKey]; exists {
-				return fmt.Errorf("deterministic_discovery family id %q is duplicated", family.ID)
+				return fmt.Errorf("score_shadow.candidate_harvest family id %q is duplicated", family.ID)
 			}
 			seenFamilies[familyKey] = struct{}{}
-
 			if family.Quota < 1 || family.Quota > 50 {
-				return fmt.Errorf("deterministic_discovery family %q quota must be between 1 and 50", family.ID)
+				return fmt.Errorf("score_shadow.candidate_harvest family %q quota must be between 1 and 50", family.ID)
 			}
-			totalQuota += family.Quota
 			if len(family.Queries) == 0 || len(family.Queries) > 32 {
-				return fmt.Errorf("deterministic_discovery family %q must have between 1 and 32 queries", family.ID)
+				return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 32 queries", family.ID)
 			}
-			totalQueries += len(family.Queries)
-			for queryIndex, query := range family.Queries {
-				if strings.TrimSpace(query.Text) == "" {
-					return fmt.Errorf("deterministic_discovery family %q query %d text is required", family.ID, queryIndex)
-				}
-				if query.ObjectType != "" && strings.TrimSpace(query.ObjectType) == "" {
-					return fmt.Errorf("deterministic_discovery family %q query %d object_type must not be whitespace", family.ID, queryIndex)
-				}
-				if query.ObjectType != "" && len(family.ObjectTypes) > 0 && !containsCaseInsensitive(family.ObjectTypes, query.ObjectType) {
-					return fmt.Errorf("deterministic_discovery family %q query %d object_type %q is not included in object_types", family.ID, queryIndex, query.ObjectType)
-				}
-			}
-
 			if len(family.MatchTerms) == 0 || len(family.MatchTerms) > 64 {
-				return fmt.Errorf("deterministic_discovery family %q must have between 1 and 64 match_terms", family.ID)
+				return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 64 match_terms", family.ID)
 			}
-			if len(family.ObjectTypes) > 32 {
-				return fmt.Errorf("deterministic_discovery family %q must contain at most 32 object_types", family.ID)
+			if len(family.SeedTerms) > 64 {
+				return fmt.Errorf("score_shadow.candidate_harvest family %q must contain at most 64 seed_terms", family.ID)
 			}
-			if len(family.Modules) > 32 {
-				return fmt.Errorf("deterministic_discovery family %q must contain at most 32 modules", family.ID)
+			if family.MaxDerivedSeedQueries < 0 || family.MaxDerivedSeedQueries > 32 {
+				return fmt.Errorf("score_shadow.candidate_harvest family %q max_derived_seed_queries must be between 0 and 32", family.ID)
 			}
-			fields := []struct {
-				name   string
-				values []string
-			}{
-				{name: "match_terms", values: family.MatchTerms},
-				{name: "object_types", values: family.ObjectTypes},
-				{name: "modules", values: family.Modules},
+			if family.DeriveSeedQueries && len(family.SeedTerms) == 0 {
+				return fmt.Errorf("score_shadow.candidate_harvest family %q requires seed_terms when derive_seed_queries is enabled", family.ID)
 			}
-			for _, field := range fields {
-				seenValues := make(map[string]struct{}, len(field.values))
-				for valueIndex, value := range field.values {
-					trimmed := strings.TrimSpace(value)
-					if trimmed == "" {
-						return fmt.Errorf("deterministic_discovery family %q %s[%d] must not be empty", family.ID, field.name, valueIndex)
-					}
-					key := strings.ToLower(trimmed)
-					if _, exists := seenValues[key]; exists {
-						return fmt.Errorf("deterministic_discovery family %q %s value %q is duplicated", family.ID, field.name, value)
-					}
-					seenValues[key] = struct{}{}
-				}
-			}
-		}
-		if totalQuota > 500 {
-			return fmt.Errorf("deterministic_discovery family quotas total %d; maximum is 500", totalQuota)
-		}
-		if totalQueries > 128 {
-			return fmt.Errorf("deterministic_discovery contains %d queries; maximum is 128", totalQueries)
-		}
-	}
-
-	if s.ScoreShadow != nil {
-		if s.ScoreShadow.SeedMinScore < 1 || s.ScoreShadow.SeedMinScore > 100 {
-			return fmt.Errorf("score_shadow.seed_min_score must be between 1 and 100")
-		}
-		if s.ScoreShadow.ChildMaxScore < 0 || s.ScoreShadow.ChildMaxScore >= s.ScoreShadow.SeedMinScore {
-			return fmt.Errorf("score_shadow.child_max_score must be between 0 and seed_min_score-1")
-		}
-		if s.ScoreShadow.MaxSeedFindings < 0 || s.ScoreShadow.MaxSeedFindings > 500 {
-			return fmt.Errorf("score_shadow.max_seed_findings must be between 0 and 500")
-		}
-		if s.ScoreShadow.MaxChildrenPerSeed < 0 || s.ScoreShadow.MaxChildrenPerSeed > 50 {
-			return fmt.Errorf("score_shadow.max_children_per_seed must be between 0 and 50")
-		}
-		if s.ScoreShadow.MaxFollowUpsPerSeed < 0 || s.ScoreShadow.MaxFollowUpsPerSeed > 100 {
-			return fmt.Errorf("score_shadow.max_followups_per_seed must be between 0 and 100")
-		}
-		if harvest := s.ScoreShadow.CandidateHarvest; harvest != nil {
-			if harvest.PageSize < 0 || harvest.PageSize > 500 {
-				return fmt.Errorf("score_shadow.candidate_harvest.page_size must be between 0 and 500")
-			}
-			if harvest.MaxPagesPerQuery < 0 || harvest.MaxPagesPerQuery > 20 {
-				return fmt.Errorf("score_shadow.candidate_harvest.max_pages_per_query must be between 0 and 20")
-			}
-			if len(harvest.Families) == 0 {
-				return fmt.Errorf("score_shadow.candidate_harvest.families must not be empty")
-			}
-			if len(harvest.Families) > 32 {
-				return fmt.Errorf("score_shadow.candidate_harvest.families must contain at most 32 entries")
-			}
-			seenFamilies := make(map[string]struct{}, len(harvest.Families))
-			for index, family := range harvest.Families {
-				familyID := strings.TrimSpace(family.ID)
-				if familyID == "" {
-					return fmt.Errorf("score_shadow.candidate_harvest.families[%d].id is required", index)
-				}
-				familyKey := strings.ToLower(familyID)
-				if _, exists := seenFamilies[familyKey]; exists {
-					return fmt.Errorf("score_shadow.candidate_harvest family id %q is duplicated", family.ID)
-				}
-				seenFamilies[familyKey] = struct{}{}
-				if family.Quota < 1 || family.Quota > 50 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q quota must be between 1 and 50", family.ID)
-				}
-				if len(family.Queries) == 0 || len(family.Queries) > 32 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 32 queries", family.ID)
-				}
-				if len(family.MatchTerms) == 0 || len(family.MatchTerms) > 64 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 64 match_terms", family.ID)
-				}
-				if len(family.SeedTerms) > 64 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q must contain at most 64 seed_terms", family.ID)
-				}
-				if family.MaxDerivedSeedQueries < 0 || family.MaxDerivedSeedQueries > 32 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q max_derived_seed_queries must be between 0 and 32", family.ID)
-				}
-				if family.DeriveSeedQueries && len(family.SeedTerms) == 0 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q requires seed_terms when derive_seed_queries is enabled", family.ID)
-				}
-				values := append(append(append([]string(nil), family.Queries...), family.MatchTerms...), family.SeedTerms...)
-				for _, value := range values {
-					if strings.TrimSpace(value) == "" {
-						return fmt.Errorf("score_shadow.candidate_harvest family %q contains an empty query, match term, or seed term", family.ID)
-					}
+			values := append(append(append([]string(nil), family.Queries...), family.MatchTerms...), family.SeedTerms...)
+			for _, value := range values {
+				if strings.TrimSpace(value) == "" {
+					return fmt.Errorf("score_shadow.candidate_harvest family %q contains an empty query, match term, or seed term", family.ID)
 				}
 			}
 		}
 	}
+	return nil
+}
 
+// validateMissionOrSteps requires a mission or steps and checks the
+// max_runtime of a mission.
+func (s *Scenario) validateMissionOrSteps() error {
 	// Scenario must have either mission OR steps (or both, but at least one)
 	hasMission := s.Mission != ""
 	hasSteps := len(s.Steps) > 0
@@ -455,12 +482,11 @@ func (s *Scenario) Validate() error {
 			return fmt.Errorf("invalid max_runtime format: %w", err)
 		}
 	}
+	return nil
+}
 
-	// If steps are present, validate them
-	if !hasSteps {
-		return nil // Mission-based scenario, skip step validation
-	}
-
+// validateSteps checks the legacy steps.
+func (s *Scenario) validateSteps() error {
 	validStepTypes := map[string]bool{
 		"query":  true,
 		"expand": true,
@@ -534,7 +560,6 @@ func (s *Scenario) Validate() error {
 			}
 		}
 	}
-
 	return nil
 }
 
