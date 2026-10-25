@@ -243,7 +243,7 @@ var populationExactFieldsDescription = strings.Join(storage.PopulationExactField
 var populationConditionProperties = map[string]any{
 	"query": map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
 	"exact": map[string]any{
-		"type": "object", "description": "One to four exact characteristic predicates; keys are " + populationExactFieldsDescription,
+		"type": "object", "description": "One to four exact characteristic predicates that must all match, one value per field; keys are " + populationExactFieldsDescription,
 		"additionalProperties": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxProperties": 4,
 	},
 	"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
@@ -739,11 +739,18 @@ func (condition populationConditionArguments) validate(query string, exactPredic
 
 // populationConditionExact normalizes the exact predicates of a condition.
 // It reads the keys in order, so a refusal does not depend on map order.
+// Two keys can name one field ("title" and "Title"): the second is dropped
+// when it gives the same value and refused when it gives another, because
+// the predicates must all match and two values for one field match nothing.
 func populationConditionExact(values map[string]any) ([]storage.PopulationExactPredicate, *mcp.CallToolResult) {
 	if len(values) > 4 {
 		return nil, toolError("condition.exact accepts at most 4 predicates")
 	}
 	var exact []storage.PopulationExactPredicate
+	// The first key of each field, with its value lower-cased as storage
+	// compares predicate values.
+	type namedValue struct{ key, lowerValue string }
+	byField := make(map[string]namedValue, len(values))
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		value, ok := values[key].(string)
 		value = strings.TrimSpace(value)
@@ -757,6 +764,16 @@ func populationConditionExact(values map[string]any) ([]storage.PopulationExactP
 		if fieldErr != nil {
 			return nil, toolError("condition.exact contains an unsupported field", map[string]interface{}{"field": key, "details": fieldErr.Error()})
 		}
+		if earlier, named := byField[field]; named {
+			if earlier.lowerValue != strings.ToLower(value) {
+				return nil, toolError("condition.exact gives one field two values", map[string]interface{}{
+					"field": field, "keys": []string{earlier.key, key},
+					"hint": "Exact predicates must all match, so two values for one field match no event. Give each field one key.",
+				})
+			}
+			continue
+		}
+		byField[field] = namedValue{key: key, lowerValue: strings.ToLower(value)}
 		exact = append(exact, storage.PopulationExactPredicate{Field: field, Value: value})
 	}
 	return exact, nil

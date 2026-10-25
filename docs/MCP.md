@@ -538,7 +538,9 @@ equal that type's entry. Both sides apply the same saved exclusion filters, so
 - `condition` is an explicit JSON object. It accepts `query`, an `exact`
   object containing up to four exact predicates, `min_score`, `max_score`, and
   `detection_bearing`. It must contain `query` or at least one exact predicate;
-  score bounds alone are rejected.
+  score bounds alone are rejected. The exact predicates must all match, so two
+  keys that name the same field (`title` and `Title`, say) must give the same
+  value; different values are rejected.
 - Exact strings are compared case-insensitively after trimming. `query` is a
   case-insensitive substring search. A text hit is never described as an
   equivalent finding. JSON keys in an `object.<path>` field retain their
