@@ -58,6 +58,8 @@ interface DetailPaneProps {
   showScanStatus?: boolean;
   comparedHostnames: string[];
   tagInputRef: React.RefObject<HTMLInputElement>;
+  // Focuses the tag field when the pane mounts (in a dialog, too).
+  autoFocusTag?: boolean;
   onClose: () => void;
   onAddTag: (tag: string) => void | Promise<void>;
   onRemoveTag: (tag: string) => void | Promise<void>;
@@ -491,16 +493,20 @@ interface TagComposerProps {
   drafts: AnnotationDrafts;
   eventId: string;
   inputRef: React.RefObject<HTMLInputElement>;
+  autoFocus: boolean;
   error: string | null;
   onClearError: () => void;
   onAdd: () => void;
 }
 
-function TagComposer({ drafts, eventId, inputRef, error, onClearError, onAdd }: TagComposerProps) {
+function TagComposer({ drafts, eventId, inputRef, autoFocus, error, onClearError, onAdd }: TagComposerProps) {
   const tag = useAnnotationDraft(drafts, eventId, 'tag');
   return (
     <TextInput
       ref={inputRef}
+      // data-autofocus is where a dialog's focus trap puts the focus.
+      autoFocus={autoFocus}
+      data-autofocus={autoFocus || undefined}
       placeholder="Add tag..."
       size="xs"
       value={tag}
@@ -594,6 +600,7 @@ export function DetailPane({
   showScanStatus = false,
   comparedHostnames,
   tagInputRef,
+  autoFocusTag = false,
   onClose,
   onAddTag,
   onRemoveTag,
@@ -1141,6 +1148,7 @@ export function DetailPane({
             drafts={drafts}
             eventId={eventKey}
             inputRef={tagInputRef}
+            autoFocus={autoFocusTag}
             error={tagError}
             onClearError={() => setTagError(null)}
             onAdd={handleAddTag}

@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Alert, Box, Button, Group, Text } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import type { ViewMode } from '../App';
@@ -38,7 +38,7 @@ interface PageShellProps {
 
 // The frame every case view shares. It stays mounted across view switches,
 // so the header, the live status, the settings and the undo toast keep their
-// state; the view content is keyed by the view and remounts on every switch.
+// state. The children decide which views stay mounted while hidden.
 export function PageShell({
   currentView,
   meta,
@@ -94,7 +94,7 @@ export function PageShell({
         </Alert>
       ) : null}
 
-      <Fragment key={currentView}>{children}</Fragment>
+      {children}
 
       <SettingsModal
         opened={settingsOpen}

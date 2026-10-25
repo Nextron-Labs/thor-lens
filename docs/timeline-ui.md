@@ -95,6 +95,17 @@ instead of using the desktop resizable columns. The details drawer keeps
 keyboard focus inside it; `Esc` closes it unless focus is in a text field or an
 open menu.
 
+Switching to another view and back keeps the Timeline as it was left: the
+loaded rows and their scroll position, the expanded filter sections, and the
+histogram. It queries again only when its filters changed meanwhile (a pivot
+from the Case view, for example) or new data arrived in a live case; the tag
+counts and the open details refresh. Annotations changed meanwhile (Case view
+decisions, the details, agent runs reported in Agents, clearing tags, and any
+change of the tag counts) reload the loaded rows in place, keeping their number
+and scroll position. Only comments and bookmarks written outside this page, by
+an MCP client or an agent run while Agents is not open, wait for the refresh
+button.
+
 ### Filters
 
 The evidence table supports:
@@ -268,6 +279,10 @@ incorrect AI interpretation, optionally adding a note. Dismissed items remain
 in the evidence store and can be restored; this is different from deleting a
 saved case on the setup page.
 
+The Case view keeps its lane, filters, sort order, loaded items, and scroll
+position across view switches. A dismissal, a restore, or an annotation change
+reloads as many items as were loaded, so the list stays where the analyst was.
+
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
 
@@ -295,8 +310,8 @@ not intercept Command/Ctrl/Alt combinations.
 | `Enter` or `Right` | Open/show details for the selected event. |
 | `Left` or `Esc` | Go back in reference inspection or close details. |
 | `b` | Toggle the analyst bookmark. |
-| `t` | Focus the tag input. |
-| `/` | Focus evidence search. |
+| `t` | Focus the tag input; opens the closed details of the selected event first. |
+| `/` | Focus evidence search; on narrower screens it opens the filters drawer first. |
 | `f` | Add the selected entity to exclusions. |
 | `p` | Add its parent path to exclusions. |
 | `d` | Clear the histogram selection. |

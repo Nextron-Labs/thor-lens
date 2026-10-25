@@ -1020,7 +1020,7 @@ describe('useAppState requests', () => {
       ]);
     });
 
-    it('does not query while the Timeline is hidden and reloads when it is shown', async () => {
+    it('does not query while the Timeline is hidden and, shown again, queries what changed', async () => {
       const { result, rerender } = await mount({ timelineActive: false });
       expect(server.take()).toEqual(BOOTSTRAP);
 
@@ -1037,17 +1037,113 @@ describe('useAppState requests', () => {
         get('/api/tags'),
       ]);
 
+      // Nothing changed while it was hidden: it keeps its rows and pages, and
+      // only the tag facet, which other views change, reloads.
       rerender({ caseName: 'case-a', timelineActive: false });
       await settle();
       rerender({ caseName: 'case-a', timelineActive: true });
       await settle();
+      expect(server.take()).toEqual([get('/api/tags')]);
+    });
+
+    it('reloads a hidden live Timeline once when it is shown after new data arrived', async () => {
+      let revision = 1;
+      server.route('GET /api/meta', () => ({
+        ...META,
+        ingestion: { network_received: true, lifecycle: 'open', data_revision: revision },
+      }));
+      const { rerender } = await mount();
+      server.take();
+
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      revision = 2;
+      await advance(5_000);
+      revision = 3;
+      await advance(5_000);
+      expect(server.take()).toEqual([get('/api/meta'), get('/api/meta')]);
+
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
       expect(server.take()).toEqual([
-        histogram({ ...HISTOGRAM_SCOPE, min_score: '40' }),
         histogram(HISTOGRAM_SCOPE),
-        list({ ...LIST_SCOPE, min_score: '40', ...SORT }),
-        counts({ ...LIST_SCOPE, min_score: '40' }),
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
         get('/api/tags'),
       ]);
+    });
+
+    it('reloads the rows a hidden Timeline loaded once after annotations changed', async () => {
+      const rows = Array.from({ length: 120 }, (_, index) => event(`e${index}`));
+      server.route('GET /api/events', (request) => {
+        const offset = Number(request.params.offset || 0);
+        const limit = Number(request.params.limit);
+        return page(rows.slice(offset, offset + limit), {
+          total: rows.length,
+          offset,
+          has_more: offset + limit < rows.length,
+        });
+      });
+      server.route('POST /api/event/*', () => ({ created: true }));
+      const { result, rerender } = await mount();
+      await run(() => result.current.loadMoreEvents());
+      expect(result.current.events).toHaveLength(120);
+
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      await run(() => result.current.addTagToEvent('e1', 'seen'));
+      await run(() => result.current.addTagToEvent('e2', 'seen'));
+      rows[1] = event('e1', { tags: ['seen'] });
+      server.take();
+
+      // The loaded rows, in one request; the facet counts and the histogram
+      // do not show annotations while no annotation filter is active.
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take()).toEqual([
+        list({ ...LIST_SCOPE, ...SORT, limit: '120' }),
+        get('/api/tags'),
+      ]);
+      expect(result.current.events).toHaveLength(120);
+      expect(result.current.events[1].tags).toEqual(['seen']);
+      expect(result.current.hasMore).toBe(false);
+    });
+
+    it('reloads the rows when tags changed outside this page while the Timeline was hidden', async () => {
+      let tags: Record<string, number> = {};
+      server.route('GET /api/tags', () => tags);
+      const { rerender } = await mount();
+      server.take();
+
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      // An MCP client or a background agent run tags an event.
+      tags = { reviewed: 1 };
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take()).toEqual([get('/api/tags'), list({ ...LIST_SCOPE, ...SORT })]);
+    });
+
+    it('also reloads the counts and the histogram of a hidden Timeline with an annotation filter', async () => {
+      const { result, rerender } = await mount();
+      server.take();
+      await run(() => result.current.resetFilters({ bookmarkedBy: ['human'] }));
+      const filtered = server.take();
+      expect(filtered.map(({ path }) => path)).toEqual([
+        '/api/buckets-by-type',
+        '/api/buckets-by-type',
+        '/api/events',
+        '/api/filtered-counts',
+      ]);
+
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      await run(() => result.current.setHumanBookmark('e1', true));
+      server.take();
+
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take()).toEqual([...filtered, get('/api/tags')]);
     });
 
     it('reloads nothing for a live metadata update without new data', async () => {
