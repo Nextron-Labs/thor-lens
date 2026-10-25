@@ -189,7 +189,10 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 		logic = "or"
 	}
 
-	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil

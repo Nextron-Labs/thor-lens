@@ -95,7 +95,10 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 			}), nil
 		}
 	}
-	requestedLimit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	requestedLimit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	offset := mcp.ParseInt(request, "offset", 0)
 	if offset < 0 {
 		return toolError("offset must be zero or greater"), nil
@@ -330,7 +333,10 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	if windowMinutes <= 0 {
 		return toolError("window_minutes must be greater than zero"), nil
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 50, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -372,7 +378,10 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	offset := mcp.ParseInt(request, "offset", 0)
 	if offset < 0 {
 		return toolError("offset must be zero or greater"), nil

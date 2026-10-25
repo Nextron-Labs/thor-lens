@@ -56,7 +56,10 @@ func (h *Handler) handleListBookmarks(ctx context.Context, request mcp.CallToolR
 
 // handleGetBookmarkedEvents handles the get_bookmarked_events tool
 func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get bookmarked event IDs
 	eventIDs, err := h.annotations.GetBookmarkedEventIDs()

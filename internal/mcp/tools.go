@@ -101,17 +101,6 @@ func parseStringArray(request mcp.CallToolRequest, key string) []string {
 	return nil
 }
 
-// clampLimit ensures limit is within bounds
-func clampLimit(limit, maxLimit int) int {
-	if limit <= 0 {
-		return DefaultLimit
-	}
-	if limit > maxLimit {
-		return maxLimit
-	}
-	return limit
-}
-
 func parseStrictStringArray(request mcp.CallToolRequest, key string) ([]string, *mcp.CallToolResult) {
 	raw := mcp.ParseArgument(request, key, nil)
 	if raw == nil {
@@ -137,6 +126,10 @@ func parseStrictStringArray(request mcp.CallToolRequest, key string) ([]string, 
 	}
 }
 
+// parsePositiveBoundedArgument is the limit rule of the MCP tools: the
+// integer argument name, fallback when it is absent, at most maximum, and an
+// error below one. The tools declare the same bounds in their input schema,
+// so the argument gate already refuses a value outside them.
 func parsePositiveBoundedArgument(request mcp.CallToolRequest, name string, fallback, maximum int) (int, *mcp.CallToolResult) {
 	value := mcp.ParseInt(request, name, fallback)
 	if value <= 0 {

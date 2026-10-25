@@ -201,3 +201,25 @@ func TestToolArgumentLosslessConversionsAndRequestMeta(t *testing.T) {
 		t.Fatalf("get_case_info with _meta inside arguments failed: %#v", result)
 	}
 }
+
+// TestLimitArgumentsDeclareTheirBounds checks that every limit argument
+// declares an integer of at least one and a maximum, so the argument gate
+// refuses what parsePositiveBoundedArgument would otherwise have to handle.
+func TestLimitArgumentsDeclareTheirBounds(t *testing.T) {
+	handler := newContractHandler(t)
+	checked := 0
+	for name, tool := range handler.server.ListTools() {
+		for argument, schema := range compileToolArguments(tool.Tool.InputSchema).properties {
+			if argument != "limit" && !strings.HasSuffix(argument, "_limit") {
+				continue
+			}
+			checked++
+			if schema.kind != "integer" || schema.minimum == nil || *schema.minimum != 1 || schema.maximum == nil {
+				t.Errorf("%s.%s is not declared as an integer from 1 to a maximum: %#v", name, argument, schema)
+			}
+		}
+	}
+	if checked < 15 {
+		t.Fatalf("checked %d limit arguments, want every one of at least 15", checked)
+	}
+}

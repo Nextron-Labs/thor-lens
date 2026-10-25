@@ -131,7 +131,10 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 	if radius > maxLogLineRadius {
 		radius = maxLogLineRadius
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 50, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	includePivot := mcp.ParseBoolean(request, "include_pivot", false)
 	maxRaw := maxRawBytes(request)
 
@@ -240,7 +243,10 @@ func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolReque
 func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	objectType := mcp.ParseString(request, "object_type", "")
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
-	limit := mcp.ParseInt(request, "limit", 25)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 25, maxTopEntitiesLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -273,7 +279,10 @@ func (h *Handler) handleGetRegistryActivity(ctx context.Context, request mcp.Cal
 }
 
 func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallToolRequest, objectTypes []string) (*mcp.CallToolResult, error) {
-	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
@@ -416,7 +425,10 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	if timeWindowMinutes <= 0 {
 		return toolError("time_window_minutes must be greater than zero"), nil
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 50, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get the source event
 	sourceEvent, err := h.query.GetEventDetailContext(ctx, eventID)
