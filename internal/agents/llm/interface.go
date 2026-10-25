@@ -141,8 +141,9 @@ type InvestigationContext struct {
 	ScoreShadow            bool       `json:"score_shadow,omitempty"`
 	SeedMinScore           float64    `json:"seed_min_score,omitempty"`
 	ChildMaxScore          float64    `json:"child_max_score,omitempty"`
-	// EvidenceGaps names the context queries that failed for this event, so
-	// missing evidence is not mistaken for the absence of related activity.
+	// EvidenceGaps names the context queries that failed or were cut short
+	// for this event, so missing evidence is not mistaken for the absence of
+	// related activity.
 	EvidenceGaps []string `json:"evidence_gaps,omitempty"`
 }
 
