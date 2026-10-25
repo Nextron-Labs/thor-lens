@@ -353,6 +353,38 @@ func TestAutomaticReceiverCaseSkipsSessionsWithoutUsableManifest(t *testing.T) {
 	}
 }
 
+// TestAutomaticReceiverCaseSkipsSessionTheReceiverCannotOpen: the identity
+// fields of this manifest are intact, but the receiver cannot decode its
+// sources and refuses the session. Resuming it would stop the service from
+// starting on every attempt.
+func TestAutomaticReceiverCaseSkipsSessionTheReceiverCannotOpen(t *testing.T) {
+	casesDir := t.TempDir()
+	name := "live-thor-network-2026-08-22"
+	sessionDir := filepath.Join(casesDir, ".incoming", name)
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":1,"session_id":"s","case_name":"` + name + `","auto_managed":true,"lifecycle":"open","sources":[]}`
+	if err := os.WriteFile(filepath.Join(sessionDir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := selectAutomaticReceiverCase(casesDir, receiverCaseTestTime())
+	if err != nil {
+		t.Fatalf("selectAutomaticReceiverCase() error = %v", err)
+	}
+	if want := "live-thor-network-2026-08-23"; got != want {
+		t.Errorf("selected case = %q, want a new session %q", got, want)
+	}
+	receiver, err := ingest.Open(ingest.Config{
+		CasesDir: casesDir, CaseName: name, CaseNameAutomatic: true, ListenAddress: "127.0.0.1:0",
+	})
+	if err == nil {
+		_ = receiver.Close()
+		t.Fatal("the receiver opened a session whose manifest it cannot decode")
+	}
+}
+
 func writeAutomaticReceiverManifest(
 	t *testing.T,
 	casesDir, caseName, sessionID string,
