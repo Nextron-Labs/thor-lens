@@ -582,6 +582,54 @@ func (s *AgentService) MarkRunAnnotationsReverted(runID, revertStatus string) er
 	return s.statusStore.MarkRunAnnotationsReverted(runID, revertStatus)
 }
 
+// RevertRunAnnotations undoes the case annotations attributable to one
+// terminal live run and records that on the run, which keeps its trace and
+// provenance for audit. It returns "completed", or "partial" when annotations
+// were skipped, and what the revert did.
+func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.AgentAnnotationRevertResult, error) {
+	s.mu.RLock()
+	annotations := s.annotations
+	s.mu.RUnlock()
+	if annotations == nil {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentUnavailable, "Annotations store not available")
+	}
+
+	run, err := s.GetRunStatus(runID)
+	if err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	if run.Status == "pending" || run.Status == "running" {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "stop the agent run before undoing its annotations")
+	}
+	if run.DryRun {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentInvalidRequest, "dry runs do not change case annotations")
+	}
+	if run.AnnotationRevertStatus != "" {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "annotations for this run have already been undone")
+	}
+
+	result, err := annotations.RevertAgentAnnotations(runID)
+	if err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
+		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
+	if observedAnnotations == 0 && run.Stats != nil {
+		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
+		if legacyActions > 0 {
+			result.Skipped = legacyActions
+		}
+	}
+	revertStatus := "completed"
+	if result.Skipped > 0 {
+		revertStatus = "partial"
+	}
+	if err := s.MarkRunAnnotationsReverted(runID, revertStatus); err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	return revertStatus, result, nil
+}
+
 // DeleteRun deletes a run from the database
 // If the run is currently active, it will be stopped first
 func (s *AgentService) DeleteRun(runID string) error {

@@ -304,49 +304,9 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 // HandleRevertAgentRunAnnotations undoes the case annotations attributable to
 // one terminal live run while retaining its trace and provenance for audit.
 func (h *APIHandler) HandleRevertAgentRunAnnotations(w http.ResponseWriter, r *http.Request) {
-	if h.annotations == nil {
-		writeError(w, http.StatusServiceUnavailable, "Annotations store not available")
-		return
-	}
-
-	runID := r.PathValue("run_id")
-	run, err := h.agentService.GetRunStatus(runID)
+	revertStatus, result, err := h.agentService.RevertRunAnnotations(r.PathValue("run_id"))
 	if err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
-		return
-	}
-	if run.Status == "pending" || run.Status == "running" {
-		writeError(w, http.StatusConflict, "stop the agent run before undoing its annotations")
-		return
-	}
-	if run.DryRun {
-		writeError(w, http.StatusBadRequest, "dry runs do not change case annotations")
-		return
-	}
-	if run.AnnotationRevertStatus != "" {
-		writeError(w, http.StatusConflict, "annotations for this run have already been undone")
-		return
-	}
-
-	result, err := h.annotations.RevertAgentAnnotations(runID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
-		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
-	if observedAnnotations == 0 && run.Stats != nil {
-		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
-		if legacyActions > 0 {
-			result.Skipped = legacyActions
-		}
-	}
-	revertStatus := "completed"
-	if result.Skipped > 0 {
-		revertStatus = "partial"
-	}
-	if err := h.agentService.MarkRunAnnotationsReverted(runID, revertStatus); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
