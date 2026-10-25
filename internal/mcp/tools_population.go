@@ -894,17 +894,6 @@ func safeRatio(numerator, denominator int64) *float64 {
 	return &value
 }
 
-func parsePositiveBoundedArgument(request mcp.CallToolRequest, name string, fallback, maximum int) (int, *mcp.CallToolResult) {
-	value := mcp.ParseInt(request, name, fallback)
-	if value <= 0 {
-		return 0, toolError(name + " must be greater than zero")
-	}
-	if value > maximum {
-		value = maximum
-	}
-	return value, nil
-}
-
 func parseScanStateArray(request mcp.CallToolRequest, key string) (map[string]struct{}, *mcp.CallToolResult) {
 	values, resultErr := parseStrictStringArray(request, key)
 	if resultErr != nil {
@@ -922,31 +911,6 @@ func parseScanStateArray(request mcp.CallToolRequest, key string) (map[string]st
 		result[value] = struct{}{}
 	}
 	return result, nil
-}
-
-func parseStrictStringArray(request mcp.CallToolRequest, key string) ([]string, *mcp.CallToolResult) {
-	raw := mcp.ParseArgument(request, key, nil)
-	if raw == nil {
-		return nil, nil
-	}
-	switch values := raw.(type) {
-	case []string:
-		result := make([]string, len(values))
-		copy(result, values)
-		return result, nil
-	case []interface{}:
-		result := make([]string, 0, len(values))
-		for _, rawValue := range values {
-			value, ok := rawValue.(string)
-			if !ok {
-				return nil, toolError(key + " must be an array of strings")
-			}
-			result = append(result, value)
-		}
-		return result, nil
-	default:
-		return nil, toolError(key + " must be an array of strings")
-	}
 }
 
 func filterPopulationScanResponses(scans []storage.PopulationScanSummary, hostname, scanID string, states map[string]struct{}, eligible *bool) []populationScanResponse {

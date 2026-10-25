@@ -112,6 +112,42 @@ func clampLimit(limit, maxLimit int) int {
 	return limit
 }
 
+func parseStrictStringArray(request mcp.CallToolRequest, key string) ([]string, *mcp.CallToolResult) {
+	raw := mcp.ParseArgument(request, key, nil)
+	if raw == nil {
+		return nil, nil
+	}
+	switch values := raw.(type) {
+	case []string:
+		result := make([]string, len(values))
+		copy(result, values)
+		return result, nil
+	case []interface{}:
+		result := make([]string, 0, len(values))
+		for _, rawValue := range values {
+			value, ok := rawValue.(string)
+			if !ok {
+				return nil, toolError(key + " must be an array of strings")
+			}
+			result = append(result, value)
+		}
+		return result, nil
+	default:
+		return nil, toolError(key + " must be an array of strings")
+	}
+}
+
+func parsePositiveBoundedArgument(request mcp.CallToolRequest, name string, fallback, maximum int) (int, *mcp.CallToolResult) {
+	value := mcp.ParseInt(request, name, fallback)
+	if value <= 0 {
+		return 0, toolError(name + " must be greater than zero")
+	}
+	if value > maximum {
+		value = maximum
+	}
+	return value, nil
+}
+
 // validateEventID checks that the event_id looks valid and exists in the Parquet data.
 // Returns nil on success, or a *mcp.CallToolResult error to return directly.
 func (h *Handler) validateEventID(ctx context.Context, eventID string) *mcp.CallToolResult {
