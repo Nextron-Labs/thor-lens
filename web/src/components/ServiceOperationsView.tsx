@@ -28,6 +28,7 @@ import {
 } from '@tabler/icons-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
+import { usePolling } from '../hooks/usePolling';
 import type {
   CaseMeta,
   IngestScanSummary,
@@ -432,15 +433,20 @@ export function ServiceOperationsView({
   const abortRef = useRef<AbortController | null>(null);
   const requestIDRef = useRef(0);
 
+  // Loads the dashboard. The poll passes its signal, so that stopping the
+  // poll aborts the load. Resolves to false when neither the case capacity
+  // nor the receiver status loaded, so that the poll backs off.
   const loadDashboard = useCallback(async (
     initial = false,
     refreshServiceState = false,
+    signal?: AbortSignal,
   ) => {
     const requestID = requestIDRef.current + 1;
     requestIDRef.current = requestID;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    signal?.addEventListener('abort', () => controller.abort(), { once: true });
     if (initial) setInitialLoading(true);
     else setRefreshing(true);
 
@@ -452,7 +458,8 @@ export function ServiceOperationsView({
         : Promise.resolve(),
     ]);
 
-    if (controller.signal.aborted || requestID !== requestIDRef.current) return;
+    // An aborted or replaced load did not fail.
+    if (controller.signal.aborted || requestID !== requestIDRef.current) return true;
 
     const errors: string[] = [];
     if (operationsResult.status === 'fulfilled') {
@@ -477,39 +484,22 @@ export function ServiceOperationsView({
     setLastRefreshAt(new Date());
     setInitialLoading(false);
     setRefreshing(false);
+    return operationsResult.status === 'fulfilled' || ingestResult.status === 'fulfilled';
   }, [onRefreshServiceState]);
 
-  useEffect(() => {
-    let stopped = false;
-    let timer: number | undefined;
+  // The first poll for a case, again once its metadata arrives, is its
+  // initial load.
+  const caseName = meta?.case_name ?? '';
+  const polledCaseRef = useRef<string | null>(null);
+  const pollDashboard = useCallback((signal: AbortSignal) => {
+    const initial = polledCaseRef.current !== caseName;
+    polledCaseRef.current = caseName;
+    return loadDashboard(initial, false, signal);
+  }, [caseName, loadDashboard]);
+  usePolling(pollDashboard, { baseMs: POLL_INTERVAL_MS });
 
-    const schedule = () => {
-      if (stopped || document.visibilityState !== 'visible') return;
-      timer = window.setTimeout(() => void poll(false), POLL_INTERVAL_MS);
-    };
-    const poll = async (initial: boolean) => {
-      if (stopped || document.visibilityState !== 'visible') return;
-      await loadDashboard(initial, false);
-      schedule();
-    };
-    const handleVisibilityChange = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      if (document.visibilityState === 'visible') {
-        void poll(false);
-      } else {
-        abortRef.current?.abort();
-      }
-    };
-
-    void poll(true);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      stopped = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      abortRef.current?.abort();
-    };
-  }, [loadDashboard, meta?.case_name]);
+  // Leaving the view aborts a manual refresh that is still loading.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const operationCaseMatches = operations
     && normalizeCaseName(operations.case_name) === normalizeCaseName(meta?.case_name);

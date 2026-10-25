@@ -18,6 +18,7 @@ import { AgentTaskModal } from './AgentTaskModal';
 import { ScenarioManager } from './ScenarioManager';
 import { listAgentRuns, getAgentRun } from '../api/agents';
 import type { AgentRun } from '../api/types';
+import { usePolling } from '../hooks/usePolling';
 
 function EmptyRuns({
   title,
@@ -92,15 +93,17 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const annotationSnapshotRef = useRef<string | null>(null);
 
-  const loadRuns = useCallback(async () => {
+  // Loads the run list. The poll passes its signal: an aborted load changes
+  // nothing. A failed load resolves to false, so that the poll backs off.
+  const loadRuns = useCallback(async (signal?: AbortSignal) => {
     try {
-      const data = await listAgentRuns();
+      const data = await listAgentRuns(undefined, signal);
       // Enrich runs with full details
       const enriched = await Promise.all(
         data.map(async (run) => {
           if (run.status === 'running' || run.status === 'pending') {
             try {
-              return await getAgentRun(run.run_id);
+              return await getAgentRun(run.run_id, signal);
             } catch {
               return run;
             }
@@ -108,6 +111,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
           return run;
         })
       );
+      if (signal?.aborted) return;
       const annotationSnapshot = [...enriched]
         .sort((left, right) => left.run_id.localeCompare(right.run_id))
         .map((run) => [
@@ -130,11 +134,13 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
         });
       }
     } catch (err) {
+      if (signal?.aborted) return;
       console.error('Failed to load agent runs:', err);
       // Keep the last loaded list; polling continues and clears the error.
       setLoadError(err instanceof Error ? err.message : 'Failed to load agent runs');
+      return false;
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [onAnnotationsChanged]);
 
@@ -154,17 +160,10 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
     loadRuns();
   }, [loadRuns]);
 
-  // Auto-refresh for active runs
-  useEffect(() => {
-    const hasActiveRuns = runs.some((r) => r.status === 'running' || r.status === 'pending');
-    if (!hasActiveRuns) return;
-
-    const interval = setInterval(() => {
-      loadRuns();
-    }, 3000); // Poll every 3 seconds
-
-    return () => clearInterval(interval);
-  }, [runs, loadRuns]);
+  // Poll every 3 seconds while a run is active. The page has just loaded the
+  // list when one becomes active, so the first poll waits.
+  const hasActiveRuns = runs.some((r) => r.status === 'running' || r.status === 'pending');
+  usePolling(loadRuns, { baseMs: 3000, enabled: hasActiveRuns, immediate: false });
 
   const historyUnavailable = loadError !== null && runs.length === 0;
   const activeRuns = runs.filter((r) => r.status === 'running' || r.status === 'pending');
@@ -226,7 +225,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
               variant="subtle"
               color="gray"
               size="xs"
-              onClick={loadRuns}
+              onClick={() => void loadRuns()}
               loading={loading}
             >
               Refresh

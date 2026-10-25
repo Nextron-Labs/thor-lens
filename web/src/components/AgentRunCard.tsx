@@ -1,4 +1,4 @@
-import { memo, useState, useEffect } from 'react';
+import { memo, useCallback, useState, useEffect } from 'react';
 import {
   Alert,
   Box,
@@ -40,6 +40,7 @@ import {
   type ThinkingEntry,
   type AgentProgress,
 } from '../api/agents';
+import { usePolling } from '../hooks/usePolling';
 
 interface AgentRunCardProps {
   run: AgentRun;
@@ -205,43 +206,36 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
   const currentStep = run.steps?.find((s) => s.status === 'running');
   const stepProgress = totalSteps > 0 ? (completedSteps / totalSteps) * 100 : 0;
 
-  // Poll for thinking log and progress when running. A hidden page skips the
-  // poll and fetches once when it is shown again.
+  // Poll for thinking log and progress every 2 s when running. A hidden page
+  // skips the poll and fetches once when it is shown again. When the run
+  // ends, the poll stops and aborts its request: a late live answer must not
+  // stand in for the durable trace.
+  const loadLiveData = useCallback(async (signal: AbortSignal) => {
+    try {
+      const [thinkingData, progressData] = await Promise.all([
+        getAgentThinking(run.run_id, 20, signal),
+        getAgentProgress(run.run_id, signal),
+      ]);
+      if (signal.aborted) return;
+      setThinkingLog(thinkingData.entries || []);
+      setThinkingLoaded(true);
+      setThinkingError(null);
+      setThinkingTruncated(false);
+      setProgress(progressData);
+      setIsPaused(progressData.control_state === 'paused');
+    } catch (err) {
+      if (signal.aborted) return;
+      // Run might have completed
+      console.debug('Failed to fetch agent data:', err);
+      return false;
+    }
+  }, [run.run_id]);
+  usePolling(loadLiveData, { baseMs: 2000, enabled: isRunning });
+
   useEffect(() => {
     if (!isRunning) return;
-
-    const fetchData = async () => {
-      if (document.hidden) return;
-      try {
-        const [thinkingData, progressData] = await Promise.all([
-          getAgentThinking(run.run_id, 20),
-          getAgentProgress(run.run_id),
-        ]);
-        setThinkingLog(thinkingData.entries || []);
-        setThinkingLoaded(true);
-        setThinkingError(null);
-        setThinkingTruncated(false);
-        setProgress(progressData);
-        setIsPaused(progressData.control_state === 'paused');
-      } catch (err) {
-        // Run might have completed
-        console.debug('Failed to fetch agent data:', err);
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (!document.hidden) void fetchData();
-    };
-
-    fetchData();
-    const interval = setInterval(fetchData, 2000);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      // Force one durable-trace refresh if this active run becomes terminal.
-      setThinkingLoaded(false);
-    };
+    // Force one durable-trace refresh if this active run becomes terminal.
+    return () => setThinkingLoaded(false);
   }, [run.run_id, isRunning]);
 
   // Completed workers are removed from memory, but their operational trace is
