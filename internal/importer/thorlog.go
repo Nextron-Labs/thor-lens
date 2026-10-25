@@ -84,6 +84,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		if tl.Meta.Time != "" {
 			if parsed, err := parseTimestamp(tl.Meta.Time); err == nil {
 				observedAt = &parsed
+				diagnostic = observedAtOutsideStorageDiagnostic("meta.time", tl.Meta.Time, parsed)
 			} else {
 				diagnostic = &lineDiagnostic{
 					kind:    diagnosticInvalidTimestamp,

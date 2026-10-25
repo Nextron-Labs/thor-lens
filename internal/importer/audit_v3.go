@@ -96,6 +96,7 @@ func processAuditMessageLine(caseName, line string) ([]timeline.Event, *lineDiag
 		if observed, err := parseTimestamp(message.Time); err == nil {
 			if !isStandardV3SentinelTimestamp(observed) {
 				base.ObservedAt = &observed
+				diagnostic = observedAtOutsideStorageDiagnostic("time", message.Time, observed)
 			}
 		} else {
 			diagnostic = &lineDiagnostic{
