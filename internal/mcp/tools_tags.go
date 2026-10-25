@@ -124,8 +124,8 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 	}
 
 	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
-	if provenanceError != "" {
-		return toolError(provenanceError), nil
+	if provenanceError != nil {
+		return provenanceError, nil
 	}
 	var err error
 	if hasProvenance {
@@ -179,7 +179,10 @@ func (h *Handler) handleRemoveTag(ctx context.Context, request mcp.CallToolReque
 
 // handleGetEventsByTags handles the get_events_by_tags tool
 func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	tags := parseStringArray(request, "tags")
+	tags, errResult := parseStrictStringArray(request, "tags")
+	if errResult != nil {
+		return errResult, nil
+	}
 	if len(tags) == 0 {
 		return toolError("tags is required"), nil
 	}
@@ -249,7 +252,10 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 
 // handleBulkAddTag handles the bulk_add_tag tool
 func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	eventIDs := parseStringArray(request, "event_ids")
+	eventIDs, errResult := parseStrictStringArray(request, "event_ids")
+	if errResult != nil {
+		return errResult, nil
+	}
 	if len(eventIDs) == 0 {
 		return toolError("event_ids is required"), nil
 	}

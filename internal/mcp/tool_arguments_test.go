@@ -223,3 +223,25 @@ func TestLimitArgumentsDeclareTheirBounds(t *testing.T) {
 		t.Fatalf("checked %d limit arguments, want every one of at least 15", checked)
 	}
 }
+
+// TestArrayArgumentsDeclareStringItems checks that every array argument
+// declares string items, so the argument gate refuses what
+// parseStrictStringArray would otherwise have to handle.
+func TestArrayArgumentsDeclareStringItems(t *testing.T) {
+	handler := newContractHandler(t)
+	checked := 0
+	for name, tool := range handler.server.ListTools() {
+		for argument, schema := range compileToolArguments(tool.Tool.InputSchema).properties {
+			if schema.kind != "array" {
+				continue
+			}
+			checked++
+			if schema.items == nil || schema.items.kind != "string" {
+				t.Errorf("%s.%s does not declare string items: %#v", name, argument, schema)
+			}
+		}
+	}
+	if checked < 9 {
+		t.Fatalf("checked %d array arguments, want every one of at least 9", checked)
+	}
+}

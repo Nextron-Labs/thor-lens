@@ -243,7 +243,10 @@ func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolReques
 
 // handleGetEventsByIDs handles the get_events_by_ids tool
 func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	eventIDs := parseStringArray(request, "event_ids")
+	eventIDs, errResult := parseStrictStringArray(request, "event_ids")
+	if errResult != nil {
+		return errResult, nil
+	}
 	if len(eventIDs) == 0 {
 		return toolError("event_ids is required"), nil
 	}

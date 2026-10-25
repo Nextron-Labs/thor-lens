@@ -124,8 +124,8 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 	}
 
 	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
-	if provenanceError != "" {
-		return toolError(provenanceError), nil
+	if provenanceError != nil {
+		return provenanceError, nil
 	}
 	var err error
 	if hasProvenance {

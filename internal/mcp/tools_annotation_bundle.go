@@ -34,9 +34,9 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 		return errResult, nil
 	}
 
-	tags, tagsError := parseAnnotationStringArray(request, "tags")
-	if tagsError != "" {
-		return toolError(tagsError), nil
+	tags, errResult := parseStrictStringArray(request, "tags")
+	if errResult != nil {
+		return errResult, nil
 	}
 	for index, tag := range tags {
 		normalized, errResult := normalizeTextArgument(fmt.Sprintf("tags[%d]", index), tag, storage.NormalizeTag)
@@ -56,8 +56,8 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 	}
 
 	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
-	if provenanceError != "" {
-		return toolError(provenanceError), nil
+	if provenanceError != nil {
+		return provenanceError, nil
 	}
 	if !hasProvenance {
 		return toolError("complete score-shadow-v1 provenance is required"), nil

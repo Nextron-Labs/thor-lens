@@ -10,10 +10,13 @@ import (
 // parseAnnotationProvenance returns no provenance for legacy callers. Agent
 // callers must provide both run_id and scenario_id; partial attribution is
 // rejected rather than silently producing annotations that cannot be audited.
-func parseAnnotationProvenance(request mcp.CallToolRequest) (storage.AnnotationProvenance, bool, string) {
-	evidenceEventIDs, evidenceError := parseAnnotationStringArray(request, "evidence_event_ids")
-	if evidenceError != "" {
-		return storage.AnnotationProvenance{}, false, evidenceError
+func parseAnnotationProvenance(request mcp.CallToolRequest) (storage.AnnotationProvenance, bool, *mcp.CallToolResult) {
+	evidenceEventIDs, errResult := parseStrictStringArray(request, "evidence_event_ids")
+	if errResult != nil {
+		return storage.AnnotationProvenance{}, false, errResult
+	}
+	for index := range evidenceEventIDs {
+		evidenceEventIDs[index] = strings.TrimSpace(evidenceEventIDs[index])
 	}
 	provenance := storage.AnnotationProvenance{
 		RunID:            strings.TrimSpace(mcp.ParseString(request, "run_id", "")),
@@ -33,12 +36,12 @@ func parseAnnotationProvenance(request mcp.CallToolRequest) (storage.AnnotationP
 		provenance.ParentEventID == "" && provenance.Relationship == "" && provenance.RelationType == "" &&
 		len(provenance.EvidenceEventIDs) == 0 && provenance.CandidateFamily == "" && provenance.Severity == "" &&
 		provenance.Disposition == "" && provenance.GateVersion == "" && provenance.Reason == "" {
-		return storage.AnnotationProvenance{}, false, ""
+		return storage.AnnotationProvenance{}, false, nil
 	}
 	if provenance.RunID == "" || provenance.ScenarioID == "" {
-		return storage.AnnotationProvenance{}, false, "run_id and scenario_id are both required when annotation provenance is supplied"
+		return storage.AnnotationProvenance{}, false, toolError("run_id and scenario_id are both required when annotation provenance is supplied")
 	}
-	return provenance, true, ""
+	return provenance, true, nil
 }
 
 func annotationProvenanceToolOptions() []mcp.ToolOption {
@@ -56,33 +59,4 @@ func annotationProvenanceToolOptions() []mcp.ToolOption {
 		mcp.WithString("gate_version", mcp.Description("Mutation gate contract version")),
 		mcp.WithString("reason", mcp.Description("Concise reason for applying the annotation")),
 	}
-}
-
-func parseAnnotationStringArray(request mcp.CallToolRequest, key string) ([]string, string) {
-	value := mcp.ParseArgument(request, key, nil)
-	if value == nil {
-		return nil, ""
-	}
-	var raw []interface{}
-	switch typed := value.(type) {
-	case []interface{}:
-		raw = typed
-	case []string:
-		result := make([]string, len(typed))
-		for index, item := range typed {
-			result[index] = strings.TrimSpace(item)
-		}
-		return result, ""
-	default:
-		return nil, key + " must be an array of strings"
-	}
-	result := make([]string, 0, len(raw))
-	for _, item := range raw {
-		text, ok := item.(string)
-		if !ok {
-			return nil, key + " must contain only strings"
-		}
-		result = append(result, strings.TrimSpace(text))
-	}
-	return result, ""
 }

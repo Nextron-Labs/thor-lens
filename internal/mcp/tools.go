@@ -80,27 +80,9 @@ func sortedCountNames(counts map[string]int64) []string {
 	return names
 }
 
-// parseStringArray extracts a string array argument from the request
-func parseStringArray(request mcp.CallToolRequest, key string) []string {
-	val := mcp.ParseArgument(request, key, nil)
-	if val == nil {
-		return nil
-	}
-	switch arr := val.(type) {
-	case []interface{}:
-		result := make([]string, 0, len(arr))
-		for _, item := range arr {
-			if s, ok := item.(string); ok {
-				result = append(result, s)
-			}
-		}
-		return result
-	case []string:
-		return arr
-	}
-	return nil
-}
-
+// parseStrictStringArray reads the string array argument key, nil when it is
+// absent. Any other value is an error; the argument gate refuses it before a
+// handler runs, because every array argument declares string items.
 func parseStrictStringArray(request mcp.CallToolRequest, key string) ([]string, *mcp.CallToolResult) {
 	raw := mcp.ParseArgument(request, key, nil)
 	if raw == nil {
