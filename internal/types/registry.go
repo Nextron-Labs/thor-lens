@@ -62,41 +62,13 @@ func NewRegistryWithLogLocation(logLocation *time.Location) *Registry {
 		fallback: &DefaultHandler{},
 	}
 
-	// Register handlers for known types
-	r.Register("file", &FileHandler{})
-	r.Register("process", &ProcessHandler{})
-	r.Register("process handle", &ProcessHandleHandler{})
-	r.Register("process connection", &ProcessConnectionHandler{})
-	r.Register("process start", &ProcessStartHandler{})
-	r.Register("Windows service", &ServiceHandler{})
-	r.Register("scheduled task", &ScheduledTaskHandler{})
+	for objectType, spec := range typeSpecs {
+		r.Register(objectType, &specHandler{spec: spec})
+	}
 	r.Register("registry key", &RegistryHandler{})
 	r.Register("registry value", &RegistryHandler{})
 	r.Register("eventlog entry", &EventlogHandler{})
 	r.Register("log line", &LogLineHandler{defaultLocation: logLocation})
-	r.Register("autorun entry", &AutorunHandler{})
-	r.Register("named pipe", &NamedPipeHandler{})
-	r.Register("network share", &NetworkShareHandler{})
-	r.Register("firewall rule", &FirewallHandler{})
-	r.Register("environment variable", &EnvVarHandler{})
-	r.Register("Windows user", &UserHandler{})
-	r.Register("user profile", &UserProfileHandler{})
-	r.Register("logged in user", &UserHandler{})
-	r.Register("LSA session", &LSASessionHandler{})
-	r.Register("web page visit", &WebHistoryHandler{})
-	r.Register("web download", &WebHistoryHandler{})
-	r.Register("jump list entry", &JumpListHandler{})
-	r.Register("shellbag entry", &ShellbagHandler{})
-	r.Register("AmCache entry", &AmCacheHandler{})
-	r.Register("shim cache entry", &ShimCacheHandler{})
-	r.Register("shim cache", &ShimCacheSummaryHandler{})
-	r.Register("shim database entry", &ShimDatabaseHandler{})
-	r.Register("SRUM Resource Usage Entry", &SRUMHandler{})
-	r.Register("PowerShell module analysis cache module entry", &PSModuleCacheHandler{})
-	r.Register("WMI startup command", &WMIHandler{})
-	r.Register("WMI element", &WMIHandler{})
-	r.Register("antivirus exclusion", &AntivirusHandler{})
-	r.Register("hotfix summary", &HotfixHandler{})
 
 	return r
 }
@@ -337,6 +309,16 @@ func scalarValue(value interface{}) string {
 	}
 }
 
+// firstStringField returns the first non-empty string value of fields.
+func firstStringField(obj json.RawMessage, fields ...string) string {
+	for _, field := range fields {
+		if value := getStringField(obj, field); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func firstScalarField(obj json.RawMessage, fields ...string) string {
 	for _, field := range fields {
 		if value := getScalarField(obj, field); value != "" {
@@ -477,22 +459,107 @@ func (h *DefaultHandler) ExtractEntity(obj json.RawMessage) string {
 	return getStringField(obj, "executable.path")
 }
 
-// FileHandler handles "file" objects
-type FileHandler struct{}
+// typeSpec describes an object type whose handler needs no code of its own:
+// its timestamps are those of the record's timestamps map, its title is fixed
+// or read from one field, and its entity is read from the object.
+type typeSpec struct {
+	// title is the title when titleOf is nil or finds none.
+	title string
+	// titleOf reads a title from the object and reports whether it found one.
+	titleOf func(obj json.RawMessage) (string, bool)
+	// entity reads the entity from the object.
+	entity func(obj json.RawMessage) string
+}
 
-func (h *FileHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	// THOR already extracts all relevant timestamps to the root "timestamps" field
-	// with normalized keys like MODIFIED, CREATED, ACCESSED
-	// No need to extract from nested file_times (which would create duplicates)
+// typeSpecs holds the object types read by specHandler. Event-log entries,
+// log lines and registry keys and values have handlers of their own.
+var typeSpecs = map[string]typeSpec{
+	"file":                      {title: "file", titleOf: titleFrom("", firstString("path"), basename), entity: firstString("path")},
+	"process":                   {title: "process", titleOf: titleFrom("", firstString("name"), nil), entity: firstString("command", "name")},
+	"process handle":            {title: "process handle", titleOf: titleFrom("handle: ", firstString("handle_type"), nil), entity: firstScalar("name", "handle_name", "handle")},
+	"process connection":        {title: "connection", entity: processConnectionEntity},
+	"process start":             {title: "process start", titleOf: titleFrom("", firstString("process"), basename), entity: firstScalar("process", "command", "name")},
+	"Windows service":           {title: "service", titleOf: titleFrom("svc: ", firstScalar("key_name", "service_name", "name"), nil), entity: firstString("image.path", "service_name", "path")},
+	"scheduled task":            {title: "scheduled task", titleOf: titleFrom("task: ", firstString("name"), nil), entity: scheduledTaskEntity},
+	"autorun entry":             {title: "autorun", entity: firstString("launch_string", "image.path")},
+	"named pipe":                {title: "pipe", entity: firstString("pipe")},
+	"network share":             {title: "share", entity: networkShareEntity},
+	"firewall rule":             {title: "firewall", entity: firewallRuleEntity},
+	"environment variable":      {title: "env", entity: environmentVariableEntity},
+	"Windows user":              {title: "user", entity: firstString("user", "name")},
+	"user profile":              {title: "profile", entity: firstString("user", "path")},
+	"logged in user":            {title: "user", entity: firstString("user", "name")},
+	"LSA session":               {title: "LSA session", titleOf: titleFrom("", firstString("session_type"), nil), entity: lsaSessionEntity},
+	"web page visit":            {title: "web", entity: webHistoryEntity},
+	"web download":              {title: "web", entity: webHistoryEntity},
+	"jump list entry":           {title: "jumplist", entity: firstString("path")},
+	"shellbag entry":            {title: "shellbag", entity: firstString("path")},
+	"AmCache entry":             {title: "amcache", entity: firstString("path", "file.path")},
+	"shim cache entry":          {title: "shimcache", entity: firstString("path")},
+	"shim cache":                {title: "shim cache summary", entity: shimCacheSummaryEntity},
+	"shim database entry":       {title: "shimdb", entity: shimDatabaseEntity},
+	"SRUM Resource Usage Entry": {title: "srum", entity: firstString("app_info", "app")},
+	"PowerShell module analysis cache module entry": {title: "ps-module", entity: firstScalar("command", "path")},
+	"WMI startup command":                           {title: "wmi", entity: firstScalar("command", "event_filter_name", "event_consumer_name", "key", "event_filter")},
+	"WMI element":                                   {title: "wmi", entity: firstScalar("command", "event_filter_name", "event_consumer_name", "key", "event_filter")},
+	"antivirus exclusion":                           {title: "av-exclusion", entity: firstString("exclusion", "path")},
+	"hotfix summary":                                {title: "hotfix", entity: firstScalar("hotfix_id", "last_hotfix")},
+}
+
+// firstString reads the first non-empty string value of fields as it is.
+func firstString(fields ...string) func(json.RawMessage) string {
+	return func(obj json.RawMessage) string {
+		return firstStringField(obj, fields...)
+	}
+}
+
+// firstScalar reads the first non-empty scalar value of fields: a trimmed
+// string, a number or a boolean.
+func firstScalar(fields ...string) func(json.RawMessage) string {
+	return func(obj json.RawMessage) string {
+		return firstScalarField(obj, fields...)
+	}
+}
+
+// titleFrom returns a title reader that finds a title when read returns a
+// value: prefix followed by the value, formatted with format if it is set.
+func titleFrom(prefix string, read func(json.RawMessage) string, format func(string) string) func(json.RawMessage) (string, bool) {
+	return func(obj json.RawMessage) (string, bool) {
+		value := read(obj)
+		if value == "" {
+			return "", false
+		}
+		if format != nil {
+			value = format(value)
+		}
+		return prefix + value, true
+	}
+}
+
+// specHandler handles the object types of typeSpecs.
+type specHandler struct {
+	spec typeSpec
+}
+
+// ExtractTimestamps returns the timestamps of the record's timestamps map.
+// THOR writes an object's times there with normalized kinds, such as CREATED,
+// MODIFIED and IMAGE_ACCESSED; reading nested copies such as file_times as
+// well would duplicate them.
+func (h *specHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
 	return extractTimestampsFromMap(timestamps, "timestamps")
 }
 
-func (h *FileHandler) ExtractTitle(obj json.RawMessage) string {
-	path := getStringField(obj, "path")
-	if path != "" {
-		return basename(path)
+func (h *specHandler) ExtractTitle(obj json.RawMessage) string {
+	if h.spec.titleOf != nil {
+		if title, ok := h.spec.titleOf(obj); ok {
+			return title
+		}
 	}
-	return "file"
+	return h.spec.title
+}
+
+func (h *specHandler) ExtractEntity(obj json.RawMessage) string {
+	return h.spec.entity(obj)
 }
 
 // basename returns the last component of a path, handling both / and \ separators
@@ -504,85 +571,7 @@ func basename(path string) string {
 	return path
 }
 
-func (h *FileHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "path")
-}
-
-// ProcessHandler handles "process" objects
-type ProcessHandler struct{}
-
-func (h *ProcessHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	// THOR already extracts all relevant timestamps to root "timestamps" field:
-	// CREATED (process creation time) and IMAGE_* (image file times)
-	// No need to extract from nested object.created or object.image.file_times
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ProcessHandler) ExtractTitle(obj json.RawMessage) string {
-	name := getStringField(obj, "name")
-	if name != "" {
-		return name
-	}
-	return "process"
-}
-
-func (h *ProcessHandler) ExtractEntity(obj json.RawMessage) string {
-	cmd := getStringField(obj, "command")
-	if cmd != "" {
-		return cmd
-	}
-	return getStringField(obj, "name")
-}
-
-// ProcessHandleHandler handles "process handle" objects
-type ProcessHandleHandler struct{}
-
-func (h *ProcessHandleHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ProcessHandleHandler) ExtractTitle(obj json.RawMessage) string {
-	handleType := getStringField(obj, "handle_type")
-	if handleType != "" {
-		return "handle: " + handleType
-	}
-	return "process handle"
-}
-
-func (h *ProcessHandleHandler) ExtractEntity(obj json.RawMessage) string {
-	return firstScalarField(obj, "name", "handle_name", "handle")
-}
-
-// ProcessStartHandler handles process execution history records.
-type ProcessStartHandler struct{}
-
-func (h *ProcessStartHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ProcessStartHandler) ExtractTitle(obj json.RawMessage) string {
-	if process := getStringField(obj, "process"); process != "" {
-		return basename(process)
-	}
-	return "process start"
-}
-
-func (h *ProcessStartHandler) ExtractEntity(obj json.RawMessage) string {
-	return firstScalarField(obj, "process", "command", "name")
-}
-
-// ProcessConnectionHandler handles "process connection" objects
-type ProcessConnectionHandler struct{}
-
-func (h *ProcessConnectionHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ProcessConnectionHandler) ExtractTitle(obj json.RawMessage) string {
-	return "connection"
-}
-
-func (h *ProcessConnectionHandler) ExtractEntity(obj json.RawMessage) string {
+func processConnectionEntity(obj json.RawMessage) string {
 	remoteIP := getScalarField(obj, "remote_ip")
 	remotePort := getScalarField(obj, "remote_port")
 	if remotePort != "" {
@@ -595,50 +584,9 @@ func (h *ProcessConnectionHandler) ExtractEntity(obj json.RawMessage) string {
 	)
 }
 
-// ServiceHandler handles "Windows service" objects
-type ServiceHandler struct{}
-
-func (h *ServiceHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ServiceHandler) ExtractTitle(obj json.RawMessage) string {
-	name := firstScalarField(obj, "key_name", "service_name", "name")
-	if name != "" {
-		return "svc: " + name
-	}
-	return "service"
-}
-
-func (h *ServiceHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try image.path first (the actual binary path), then service_name
-	if path := getStringField(obj, "image.path"); path != "" {
-		return path
-	}
-	if name := getStringField(obj, "service_name"); name != "" {
-		return name
-	}
-	return getStringField(obj, "path")
-}
-
-// ScheduledTaskHandler handles "scheduled task" objects
-type ScheduledTaskHandler struct{}
-
-func (h *ScheduledTaskHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	// Include all timestamps including NEXTRUN for completeness
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ScheduledTaskHandler) ExtractTitle(obj json.RawMessage) string {
-	name := getStringField(obj, "name")
-	if name != "" {
-		return "task: " + name
-	}
-	return "scheduled task"
-}
-
-func (h *ScheduledTaskHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try "commands" array first (get first element), then "command", then "path"
+// scheduledTaskEntity returns the first element of the "commands" array,
+// then "command", then "path".
+func scheduledTaskEntity(obj json.RawMessage) string {
 	var m map[string]interface{}
 	if err := json.Unmarshal(obj, &m); err == nil {
 		if commands, ok := m["commands"].([]interface{}); ok && len(commands) > 0 {
@@ -647,10 +595,7 @@ func (h *ScheduledTaskHandler) ExtractEntity(obj json.RawMessage) string {
 			}
 		}
 	}
-	if cmd := getStringField(obj, "command"); cmd != "" {
-		return cmd
-	}
-	return getStringField(obj, "path")
+	return firstStringField(obj, "command", "path")
 }
 
 // RegistryHandler handles "registry key" and "registry value" objects
@@ -1269,52 +1214,7 @@ func (h *LogLineHandler) ExtractEntity(obj json.RawMessage) string {
 	return getStringField(obj, "line")
 }
 
-// AutorunHandler handles "autorun entry" objects
-type AutorunHandler struct{}
-
-func (h *AutorunHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *AutorunHandler) ExtractTitle(obj json.RawMessage) string {
-	return "autorun"
-}
-
-func (h *AutorunHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try launch_string first, then image.path
-	if ls := getStringField(obj, "launch_string"); ls != "" {
-		return ls
-	}
-	return getStringField(obj, "image.path")
-}
-
-// NamedPipeHandler handles "named pipe" objects
-type NamedPipeHandler struct{}
-
-func (h *NamedPipeHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *NamedPipeHandler) ExtractTitle(obj json.RawMessage) string {
-	return "pipe"
-}
-
-func (h *NamedPipeHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "pipe")
-}
-
-// NetworkShareHandler handles "network share" objects
-type NetworkShareHandler struct{}
-
-func (h *NetworkShareHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *NetworkShareHandler) ExtractTitle(obj json.RawMessage) string {
-	return "share"
-}
-
-func (h *NetworkShareHandler) ExtractEntity(obj json.RawMessage) string {
+func networkShareEntity(obj json.RawMessage) string {
 	name := getStringField(obj, "name")
 	path := getStringField(obj, "path")
 	if name != "" && path != "" {
@@ -1326,18 +1226,9 @@ func (h *NetworkShareHandler) ExtractEntity(obj json.RawMessage) string {
 	return path
 }
 
-// FirewallHandler handles "firewall rule" objects
-type FirewallHandler struct{}
-
-func (h *FirewallHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *FirewallHandler) ExtractTitle(obj json.RawMessage) string {
-	return "firewall"
-}
-
-func (h *FirewallHandler) ExtractEntity(obj json.RawMessage) string {
+// firewallRuleEntity summarizes a firewall rule: its name, direction,
+// protocol, ports and program.
+func firewallRuleEntity(obj json.RawMessage) string {
 	var rule struct {
 		Name        string        `json:"name"`
 		Path        string        `json:"path"`
@@ -1384,18 +1275,7 @@ func scalarSlice(values []interface{}) []string {
 	return result
 }
 
-// EnvVarHandler handles "environment variable" objects
-type EnvVarHandler struct{}
-
-func (h *EnvVarHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *EnvVarHandler) ExtractTitle(obj json.RawMessage) string {
-	return "env"
-}
-
-func (h *EnvVarHandler) ExtractEntity(obj json.RawMessage) string {
+func environmentVariableEntity(obj json.RawMessage) string {
 	variable := firstScalarField(obj, "variable", "name")
 	value := getScalarField(obj, "value")
 	if variable != "" && value != "" {
@@ -1407,21 +1287,7 @@ func (h *EnvVarHandler) ExtractEntity(obj json.RawMessage) string {
 	return value
 }
 
-// LSASessionHandler handles interactive and network logon sessions.
-type LSASessionHandler struct{}
-
-func (h *LSASessionHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *LSASessionHandler) ExtractTitle(obj json.RawMessage) string {
-	if sessionType := getStringField(obj, "session_type"); sessionType != "" {
-		return sessionType
-	}
-	return "LSA session"
-}
-
-func (h *LSASessionHandler) ExtractEntity(obj json.RawMessage) string {
+func lsaSessionEntity(obj json.RawMessage) string {
 	user := getStringField(obj, "user")
 	domain := getStringField(obj, "domain")
 	if user != "" && domain != "" {
@@ -1433,56 +1299,9 @@ func (h *LSASessionHandler) ExtractEntity(obj json.RawMessage) string {
 	return firstScalarField(obj, "lsa_session", "server")
 }
 
-// UserHandler handles "Windows user" and "logged in user" objects
-type UserHandler struct{}
-
-func (h *UserHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *UserHandler) ExtractTitle(obj json.RawMessage) string {
-	return "user"
-}
-
-func (h *UserHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try "user" first (Windows user), then "name" (logged in user)
-	if user := getStringField(obj, "user"); user != "" {
-		return user
-	}
-	return getStringField(obj, "name")
-}
-
-// UserProfileHandler handles "user profile" objects
-type UserProfileHandler struct{}
-
-func (h *UserProfileHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *UserProfileHandler) ExtractTitle(obj json.RawMessage) string {
-	return "profile"
-}
-
-func (h *UserProfileHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try "user" first (more common), then "path"
-	if user := getStringField(obj, "user"); user != "" {
-		return user
-	}
-	return getStringField(obj, "path")
-}
-
-// WebHistoryHandler handles "web page visit" and "web download" objects
-type WebHistoryHandler struct{}
-
-func (h *WebHistoryHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *WebHistoryHandler) ExtractTitle(obj json.RawMessage) string {
-	return "web"
-}
-
-func (h *WebHistoryHandler) ExtractEntity(obj json.RawMessage) string {
+// webHistoryEntity returns the downloaded file of a web download, and
+// otherwise the URL.
+func webHistoryEntity(obj json.RawMessage) string {
 	if strings.EqualFold(getStringField(obj, "type"), "web download") {
 		if path := getStringField(obj, "file.path"); path != "" {
 			return path
@@ -1491,82 +1310,9 @@ func (h *WebHistoryHandler) ExtractEntity(obj json.RawMessage) string {
 	return getStringField(obj, "url")
 }
 
-// JumpListHandler handles "jump list entry" objects
-type JumpListHandler struct{}
-
-func (h *JumpListHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *JumpListHandler) ExtractTitle(obj json.RawMessage) string {
-	return "jumplist"
-}
-
-func (h *JumpListHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "path")
-}
-
-// ShellbagHandler handles "shellbag entry" objects
-type ShellbagHandler struct{}
-
-func (h *ShellbagHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ShellbagHandler) ExtractTitle(obj json.RawMessage) string {
-	return "shellbag"
-}
-
-func (h *ShellbagHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "path")
-}
-
-// AmCacheHandler handles "AmCache entry" objects
-type AmCacheHandler struct{}
-
-func (h *AmCacheHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *AmCacheHandler) ExtractTitle(obj json.RawMessage) string {
-	return "amcache"
-}
-
-func (h *AmCacheHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try path at root level first, then check nested file.path
-	if path := getStringField(obj, "path"); path != "" {
-		return path
-	}
-	return getStringField(obj, "file.path")
-}
-
-// ShimCacheHandler handles "shim cache entry" and "shim cache" objects
-type ShimCacheHandler struct{}
-
-func (h *ShimCacheHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ShimCacheHandler) ExtractTitle(obj json.RawMessage) string {
-	return "shimcache"
-}
-
-func (h *ShimCacheHandler) ExtractEntity(obj json.RawMessage) string {
-	return getStringField(obj, "path")
-}
-
-// ShimCacheSummaryHandler handles aggregate shim cache metadata records.
-type ShimCacheSummaryHandler struct{}
-
-func (h *ShimCacheSummaryHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ShimCacheSummaryHandler) ExtractTitle(obj json.RawMessage) string {
-	return "shim cache summary"
-}
-
-func (h *ShimCacheSummaryHandler) ExtractEntity(obj json.RawMessage) string {
+// shimCacheSummaryEntity counts the entries of an aggregate shim cache
+// record.
+func shimCacheSummaryEntity(obj json.RawMessage) string {
 	entries := getScalarField(obj, "entries")
 	if entries == "1" {
 		return "1 entry"
@@ -1577,18 +1323,9 @@ func (h *ShimCacheSummaryHandler) ExtractEntity(obj json.RawMessage) string {
 	return getScalarField(obj, "last_known_entries")
 }
 
-// ShimDatabaseHandler handles "shim database entry" objects
-type ShimDatabaseHandler struct{}
-
-func (h *ShimDatabaseHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *ShimDatabaseHandler) ExtractTitle(obj json.RawMessage) string {
-	return "shimdb"
-}
-
-func (h *ShimDatabaseHandler) ExtractEntity(obj json.RawMessage) string {
+// shimDatabaseEntity names the application and executable of a shim
+// database entry.
+func shimDatabaseEntity(obj json.RawMessage) string {
 	entry := getMapField(obj, "entry")
 	if len(entry) == 0 {
 		if entity := firstScalarField(obj, "name", "path"); entity != "" {
@@ -1615,94 +1352,4 @@ func (h *ShimDatabaseHandler) ExtractEntity(obj json.RawMessage) string {
 		return key + "=" + value
 	}
 	return "shim database metadata"
-}
-
-// SRUMHandler handles "SRUM Resource Usage Entry" objects
-type SRUMHandler struct{}
-
-func (h *SRUMHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *SRUMHandler) ExtractTitle(obj json.RawMessage) string {
-	return "srum"
-}
-
-func (h *SRUMHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try "app_info" first (the app identifier), then "app"
-	if app := getStringField(obj, "app_info"); app != "" {
-		return app
-	}
-	return getStringField(obj, "app")
-}
-
-// PSModuleCacheHandler handles "PowerShell module analysis cache module entry" objects
-type PSModuleCacheHandler struct{}
-
-func (h *PSModuleCacheHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *PSModuleCacheHandler) ExtractTitle(obj json.RawMessage) string {
-	return "ps-module"
-}
-
-func (h *PSModuleCacheHandler) ExtractEntity(obj json.RawMessage) string {
-	return firstScalarField(obj, "command", "path")
-}
-
-// WMIHandler handles "WMI startup command" and "WMI element" objects
-type WMIHandler struct{}
-
-func (h *WMIHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *WMIHandler) ExtractTitle(obj json.RawMessage) string {
-	return "wmi"
-}
-
-func (h *WMIHandler) ExtractEntity(obj json.RawMessage) string {
-	return firstScalarField(
-		obj,
-		"command",
-		"event_filter_name",
-		"event_consumer_name",
-		"key",
-		"event_filter",
-	)
-}
-
-// AntivirusHandler handles "antivirus exclusion" objects
-type AntivirusHandler struct{}
-
-func (h *AntivirusHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *AntivirusHandler) ExtractTitle(obj json.RawMessage) string {
-	return "av-exclusion"
-}
-
-func (h *AntivirusHandler) ExtractEntity(obj json.RawMessage) string {
-	// Try "exclusion" first (the actual exclusion path), then "path"
-	if exclusion := getStringField(obj, "exclusion"); exclusion != "" {
-		return exclusion
-	}
-	return getStringField(obj, "path")
-}
-
-// HotfixHandler handles "hotfix summary" objects
-type HotfixHandler struct{}
-
-func (h *HotfixHandler) ExtractTimestamps(obj json.RawMessage, timestamps map[string]string) []timeline.TimestampCandidate {
-	return extractTimestampsFromMap(timestamps, "timestamps")
-}
-
-func (h *HotfixHandler) ExtractTitle(obj json.RawMessage) string {
-	return "hotfix"
-}
-
-func (h *HotfixHandler) ExtractEntity(obj json.RawMessage) string {
-	return firstScalarField(obj, "hotfix_id", "last_hotfix")
 }

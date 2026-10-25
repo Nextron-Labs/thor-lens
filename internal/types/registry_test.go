@@ -86,7 +86,7 @@ func TestFileHandler(t *testing.T) {
 		"MODIFIED": "2024-11-14T02:57:15Z",
 	}
 
-	handler := &FileHandler{}
+	handler := NewRegistry().Get("file")
 
 	// Test timestamp extraction
 	ts := handler.ExtractTimestamps(sampleObject, timestamps)
@@ -142,7 +142,7 @@ func TestProcessHandler(t *testing.T) {
 		"IMAGE_ACCESSED": "2025-04-10T05:43:19Z",
 	}
 
-	handler := &ProcessHandler{}
+	handler := NewRegistry().Get("process")
 
 	// Test timestamp extraction
 	ts := handler.ExtractTimestamps(sampleObject, timestamps)
@@ -1034,8 +1034,8 @@ func TestRegistry(t *testing.T) {
 
 	// Test known type
 	fileHandler := r.Get("file")
-	if _, ok := fileHandler.(*FileHandler); !ok {
-		t.Error("Registry.Get(file) should return FileHandler")
+	if _, ok := fileHandler.(*specHandler); !ok {
+		t.Error("Registry.Get(file) should return the file row of typeSpecs")
 	}
 
 	// Test unknown type - should return default
