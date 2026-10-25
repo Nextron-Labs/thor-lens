@@ -32,13 +32,28 @@ const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
 const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
 
 let caseAPIBinding: { caseName: string; activationID: string } | null = null;
+const caseAPIBindingListeners = new Set<() => void>();
 
 export function bindCaseAPIToAppState(appState: ServerAppState): void {
   const caseName = appState.active_case?.name?.trim() || '';
   const activationID = appState.mcp?.case_activation_id?.trim() || '';
+  const previous = caseAPIBinding;
   caseAPIBinding = appState.mode === 'ready' && caseName && activationID
     ? { caseName, activationID }
     : null;
+  if (caseAPIBinding?.caseName !== previous?.caseName
+    || caseAPIBinding?.activationID !== previous?.activationID) {
+    caseAPIBindingListeners.forEach((listener) => listener());
+  }
+}
+
+// Calls listener whenever the API is bound to another case activation or to
+// none, so that data kept for one case is not shown in the next.
+export function onCaseAPIBindingChange(listener: () => void): () => void {
+  caseAPIBindingListeners.add(listener);
+  return () => {
+    caseAPIBindingListeners.delete(listener);
+  };
 }
 
 export function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {

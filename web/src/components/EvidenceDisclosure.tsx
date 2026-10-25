@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   ActionIcon,
   Badge,
@@ -37,12 +37,48 @@ interface EvidenceDisclosureProps {
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
 }
 
+// The fields a row shows, and those a caller needs to open the event. They do
+// not change for an event, unlike its comments, assessments and tags. The
+// rest of a detail, which can hold a stored record of megabytes, is not kept.
+type EvidencePreview = Pick<
+  EventDetail,
+  | 'event_id'
+  | 'object_id'
+  | 'ts'
+  | 'ts_precision'
+  | 'time_kind'
+  | 'observed_at'
+  | 'object_type'
+  | 'score'
+  | 'title'
+  | 'entity'
+  | 'hostname'
+>;
+
 interface EvidenceLoadState {
-  detail?: EventDetail;
+  preview?: EvidencePreview;
   error?: string;
 }
 
-const eventDetailRequests = new Map<string, Promise<EventDetail>>();
+// An evidence list has no upper bound: keep the previews of the events shown
+// last, and request a few at a time so the rest of the UI is not queued
+// behind them.
+const MAX_CACHED_PREVIEWS = 200;
+const MAX_PREVIEW_REQUESTS = 6;
+
+// Least recently used first: a Map iterates in insertion order.
+const cachedPreviews = new Map<string, EvidencePreview>();
+const runningPreviewRequests = new Map<string, Promise<EvidencePreview>>();
+const previewSlotWaiters: Array<() => void> = [];
+let previewSlotsInUse = 0;
+// Requests started before a case switch must not fill the next case's cache.
+let previewCaseGeneration = 0;
+
+api.onCaseAPIBindingChange(() => {
+  cachedPreviews.clear();
+  runningPreviewRequests.clear();
+  previewCaseGeneration += 1;
+});
 
 const SCORE_BAND_COLORS = {
   unscored: 'dark.4',
@@ -58,16 +94,93 @@ const ROLE_LABELS: Record<EvidenceRole, string> = {
   evidence: 'Evidence',
 };
 
-function getEventDetailCached(eventId: string): Promise<EventDetail> {
-  const cached = eventDetailRequests.get(eventId);
-  if (cached) return cached;
+function previewOf(detail: EventDetail): EvidencePreview {
+  return {
+    event_id: detail.event_id,
+    object_id: detail.object_id,
+    ts: detail.ts,
+    ts_precision: detail.ts_precision,
+    time_kind: detail.time_kind,
+    observed_at: detail.observed_at,
+    object_type: detail.object_type,
+    score: detail.score,
+    title: detail.title,
+    entity: detail.entity,
+    hostname: detail.hostname,
+  };
+}
 
-  const request = api.getEventDetail(eventId).catch((error: unknown) => {
-    eventDetailRequests.delete(eventId);
-    throw error;
-  });
-  eventDetailRequests.set(eventId, request);
+function cachedPreview(eventId: string): EvidencePreview | undefined {
+  const preview = cachedPreviews.get(eventId);
+  if (preview) {
+    cachedPreviews.delete(eventId);
+    cachedPreviews.set(eventId, preview);
+  }
+  return preview;
+}
+
+// Loads a preview now, or joins the request already running for it.
+function loadPreview(eventId: string): Promise<EvidencePreview> {
+  const cached = cachedPreview(eventId);
+  if (cached) return Promise.resolve(cached);
+  const running = runningPreviewRequests.get(eventId);
+  if (running) return running;
+
+  const generation = previewCaseGeneration;
+  const request = api.getEventDetail(eventId)
+    .then((detail) => {
+      const preview = previewOf(detail);
+      if (generation === previewCaseGeneration) {
+        cachedPreviews.set(eventId, preview);
+        if (cachedPreviews.size > MAX_CACHED_PREVIEWS) {
+          cachedPreviews.delete(cachedPreviews.keys().next().value as string);
+        }
+      }
+      return preview;
+    })
+    .finally(() => {
+      if (runningPreviewRequests.get(eventId) === request) runningPreviewRequests.delete(eventId);
+    });
+  runningPreviewRequests.set(eventId, request);
   return request;
+}
+
+function acquirePreviewSlot(signal: AbortSignal): Promise<void> {
+  if (previewSlotsInUse < MAX_PREVIEW_REQUESTS) {
+    previewSlotsInUse += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const grant = () => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    };
+    const cancel = () => {
+      previewSlotWaiters.splice(previewSlotWaiters.indexOf(grant), 1);
+      reject(signal.reason);
+    };
+    previewSlotWaiters.push(grant);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
+
+function releasePreviewSlot() {
+  const next = previewSlotWaiters.shift();
+  if (next) next();
+  else previewSlotsInUse -= 1;
+}
+
+// Loads a preview for an open disclosure once one of the request slots is
+// free. A disclosure that closes leaves the queue through signal.
+async function queuePreview(eventId: string, signal: AbortSignal): Promise<EvidencePreview> {
+  const cached = cachedPreview(eventId);
+  if (cached) return cached;
+  await acquirePreviewSlot(signal);
+  try {
+    return await loadPreview(eventId);
+  } finally {
+    releasePreviewSlot();
+  }
 }
 
 function shortEventId(eventId: string): string {
@@ -91,7 +204,7 @@ function EvidenceRoles({ roles }: { roles: EvidenceRole[] }) {
   );
 }
 
-function EvidenceSummary({ detail }: { detail: EventDetail }) {
+function EvidenceSummary({ detail }: { detail: EvidencePreview }) {
   return (
     <Stack gap={3} style={{ minWidth: 0 }}>
       <Group gap={6} wrap="wrap">
@@ -166,7 +279,9 @@ function ProvenanceAudit({
   );
 }
 
-function EvidenceRow({
+// Memoized: previews arrive a few at a time, and each arrival re-renders only
+// its own row.
+const EvidenceRow = memo(function EvidenceRow({
   reference,
   state,
   selecting,
@@ -175,7 +290,7 @@ function EvidenceRow({
   reference: EvidenceReference;
   state?: EvidenceLoadState;
   selecting: boolean;
-  onSelect: () => void;
+  onSelect: (reference: EvidenceReference, shown?: EvidencePreview) => Promise<void>;
 }) {
   const copyLabel = `Copy evidence event ID ${reference.eventId}`;
 
@@ -191,15 +306,15 @@ function EvidenceRow({
       }}
     >
       <UnstyledButton
-        onClick={onSelect}
-        aria-label={`Open ${reference.roles.map((role) => ROLE_LABELS[role]).join(' and ')} event ${state?.detail?.title || reference.eventId}`}
+        onClick={() => void onSelect(reference, state?.preview)}
+        aria-label={`Open ${reference.roles.map((role) => ROLE_LABELS[role]).join(' and ')} event ${state?.preview?.title || reference.eventId}`}
         style={{ flex: 1, minWidth: 0, padding: '8px 10px', textAlign: 'left' }}
       >
         <Group gap="xs" wrap="nowrap" align="flex-start">
           <EvidenceRoles roles={reference.roles} />
           <Box style={{ flex: 1, minWidth: 0 }}>
-            {state?.detail ? (
-              <EvidenceSummary detail={state.detail} />
+            {state?.preview ? (
+              <EvidenceSummary detail={state.preview} />
             ) : state?.error ? (
               <Stack gap={2}>
                 <Text size="xs" c="forensicRed.3">Event details unavailable — select to retry</Text>
@@ -251,7 +366,7 @@ function EvidenceRow({
       </Box>
     </Box>
   );
-}
+});
 
 export function EvidenceDisclosure({
   provenance,
@@ -270,43 +385,43 @@ export function EvidenceDisclosure({
   useEffect(() => {
     if (!opened || references.length === 0) return;
 
-    let active = true;
-    void Promise.allSettled(
-      references.map(async (reference) => ({
-        eventId: reference.eventId,
-        detail: await getEventDetailCached(reference.eventId),
-      })),
-    ).then((results) => {
-      if (!active) return;
-      setLoadStates((current) => {
-        const next = { ...current };
-        results.forEach((result, index) => {
-          const eventId = references[index].eventId;
-          next[eventId] = result.status === 'fulfilled'
-            ? { detail: result.value.detail }
-            : { error: result.reason instanceof Error ? result.reason.message : 'Failed to load event' };
-        });
-        return next;
-      });
-    });
+    // Each row shows its summary as soon as it arrives.
+    const controller = new AbortController();
+    for (const { eventId } of references) {
+      queuePreview(eventId, controller.signal).then(
+        (preview) => {
+          if (controller.signal.aborted) return;
+          setLoadStates((current) => ({ ...current, [eventId]: { preview } }));
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted) return;
+          setLoadStates((current) => ({
+            ...current,
+            [eventId]: { error: error instanceof Error ? error.message : 'Failed to load event' },
+          }));
+        },
+      );
+    }
 
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [opened, references]);
 
-  if (references.length === 0 && !provenance) return null;
-
-  const selectReference = async (reference: EvidenceReference) => {
+  // A selected row loads at once, ahead of the queued previews. The caller
+  // gets the preview and loads the full detail itself.
+  const selectReference = useCallback(async (
+    reference: EvidenceReference,
+    shown?: EvidencePreview,
+  ) => {
     setSelectingEventId(reference.eventId);
     try {
-      const detail = loadStates[reference.eventId]?.detail
-        || await getEventDetailCached(reference.eventId);
+      const preview = shown || await loadPreview(reference.eventId);
       setLoadStates((current) => ({
         ...current,
-        [reference.eventId]: { detail },
+        [reference.eventId]: { preview },
       }));
-      await onSelectEvent(detail);
+      await onSelectEvent(preview);
     } catch (error) {
       setLoadStates((current) => ({
         ...current,
@@ -317,7 +432,9 @@ export function EvidenceDisclosure({
     } finally {
       setSelectingEventId((current) => current === reference.eventId ? null : current);
     }
-  };
+  }, [onSelectEvent]);
+
+  if (references.length === 0 && !provenance) return null;
 
   return (
     <Box
@@ -360,7 +477,7 @@ export function EvidenceDisclosure({
               reference={reference}
               state={loadStates[reference.eventId]}
               selecting={selectingEventId === reference.eventId}
-              onSelect={() => void selectReference(reference)}
+              onSelect={selectReference}
             />
           ))}
         </Stack>
