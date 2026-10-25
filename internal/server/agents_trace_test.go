@@ -378,6 +378,7 @@ func TestHandleRevertAgentRunAnnotationsKeepsAuditRun(t *testing.T) {
 		agentService: &AgentService{
 			statusStore: statusStore,
 			workers:     make(map[string]*AgentWorker),
+			annotations: annotations,
 		},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/agents/runs/"+runID+"/revert-annotations", nil)

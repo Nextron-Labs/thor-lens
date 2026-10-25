@@ -408,6 +408,7 @@ func TestAgentRunReadAndDeleteStatusCodes(t *testing.T) {
 		agentService: &AgentService{
 			statusStore: store,
 			workers:     make(map[string]*AgentWorker),
+			annotations: annotations,
 		},
 	}
 	thinking := func(runID string) *httptest.ResponseRecorder {
