@@ -219,7 +219,7 @@ Import options:
 
 | Option | Description |
 |--------|-------------|
-| `--log, -l` | Path to a THOR log file. Can be specified more than once. |
+| `--log, -l` | Path to a THOR log file. Repeat `--log` for each file. A comma is part of the path, so `--log a.jsonl,b.jsonl` names one file. |
 | `--log-dir` | Import all supported log files from a directory. |
 | `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |

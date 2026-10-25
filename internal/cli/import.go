@@ -65,7 +65,7 @@ the new one is published instead.`,
 }
 
 func init() {
-	importCmd.Flags().StringSliceVarP(&importLogPaths, "log", "l", nil, "Path to THOR log file(s) - can be specified multiple times")
+	importCmd.Flags().StringArrayVarP(&importLogPaths, "log", "l", nil, "Path to a THOR log file; repeat --log for each file (a comma is part of the path)")
 	importCmd.Flags().StringVar(&importLogDir, "log-dir", "", "Import all log files from a directory")
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
 	importCmd.Flags().StringVar(&importCasesDir, "cases-dir", defaultCasesDir, "Directory in which to create the case")
@@ -167,6 +167,10 @@ func runImport(cmd *cobra.Command, args []string) error {
 	// Validate all files exist
 	for _, p := range paths {
 		if _, err := os.Stat(p); os.IsNotExist(err) {
+			if strings.Contains(p, ",") {
+				// Before --log took one path per value, a comma separated paths.
+				return fmt.Errorf("log file not found: %s (--log takes one path; repeat --log for each file)", p)
+			}
 			return fmt.Errorf("log file not found: %s", p)
 		}
 	}
