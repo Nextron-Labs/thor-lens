@@ -49,9 +49,9 @@ func TestValidateScenarioMessages(t *testing.T) {
 			wantErr: "score_shadow and deterministic_discovery are mutually exclusive",
 		},
 		{
-			name:    "neither mission nor steps",
+			name:    "no mission",
 			mutate:  func(s *Scenario) { s.Mission = "" },
-			wantErr: "scenario must have either a 'mission' field or 'steps' array (or both)",
+			wantErr: "scenario must have a 'mission' field",
 		},
 		{
 			name:    "max_runtime that does not parse",
@@ -70,6 +70,76 @@ func TestValidateScenarioMessages(t *testing.T) {
 			test.mutate(scenario)
 			assertValidateError(t, scenario, test.wantErr)
 		})
+	}
+}
+
+// Every runner refuses a scenario without a mission, and the mission engine
+// does not run steps, so steps alone are not a runnable scenario.
+func TestValidateRefusesStepsWithoutAMission(t *testing.T) {
+	stepsOnly := validLegacyStepsScenario()
+	stepsOnly.Mission = ""
+	assertValidateError(t, stepsOnly, "step-based scenarios are not implemented; use a mission-based scenario")
+
+	scoreShadowSteps := validScoreShadowScenario()
+	scoreShadowSteps.Mission = ""
+	scoreShadowSteps.Steps = validLegacyStepsScenario().Steps
+	assertValidateError(t, scoreShadowSteps, "step-based scenarios are not implemented; use a mission-based scenario")
+}
+
+// max_runtime is checked whenever it is set, not only beside a mission.
+func TestValidateChecksMaxRuntimeWithoutAMission(t *testing.T) {
+	stepsOnly := validLegacyStepsScenario()
+	stepsOnly.Mission = ""
+	stepsOnly.Limits = &ScenarioLimits{MaxTotalActions: 10, MaxRuntime: "not-a-duration"}
+	assertValidateError(t, stepsOnly, `invalid max_runtime format: time: invalid duration "not-a-duration"`)
+
+	noMission := validMissionScenario()
+	noMission.Mission = ""
+	noMission.Limits = &ScenarioLimits{MaxRuntime: "not-a-duration"}
+	assertValidateError(t, noMission, `invalid max_runtime format: time: invalid duration "not-a-duration"`)
+}
+
+// Goal IDs follow the rule of family IDs: required, and unique ignoring case
+// and surrounding whitespace.
+func TestValidateGoalIDs(t *testing.T) {
+	tests := []struct {
+		name    string
+		goals   []ScenarioGoal
+		wantErr string
+	}{
+		{
+			name:    "no id",
+			goals:   []ScenarioGoal{{Description: "Find persistence"}},
+			wantErr: "goals[0].id is required",
+		},
+		{
+			name:    "blank id",
+			goals:   []ScenarioGoal{{ID: "find"}, {ID: " \t"}},
+			wantErr: "goals[1].id is required",
+		},
+		{
+			name:    "duplicate id",
+			goals:   []ScenarioGoal{{ID: "find"}, {ID: "report"}, {ID: "find"}},
+			wantErr: `goal id "find" is duplicated`,
+		},
+		{
+			name:    "duplicate ignoring case and blanks",
+			goals:   []ScenarioGoal{{ID: "find"}, {ID: " FIND "}},
+			wantErr: `goal id " FIND " is duplicated`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			scenario := validMissionScenario()
+			scenario.Goals = test.goals
+			assertValidateError(t, scenario, test.wantErr)
+		})
+	}
+
+	scenario := validMissionScenario()
+	scenario.Goals = []ScenarioGoal{{ID: "find"}, {ID: "find-more"}, {ID: "report"}}
+	if err := scenario.Validate(); err != nil {
+		t.Fatalf("Validate() with distinct goal IDs error = %v", err)
 	}
 }
 
