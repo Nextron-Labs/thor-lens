@@ -56,6 +56,12 @@ var caseCountsCases = []struct {
 		name: "no rows",
 		want: caseCounts{},
 	},
+	{
+		// The import summary already counts it this way.
+		name: "blank lines are not source records",
+		meta: timeline.CaseMeta{InputLines: 6, BlankLines: 2, TimelineRows: 4},
+		want: caseCounts{SourceRecords: 4, TimelineTimedRows: 4},
+	},
 }
 
 func TestHandleMetaReportsRecordedAndDerivedCounts(t *testing.T) {

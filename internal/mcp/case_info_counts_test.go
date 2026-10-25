@@ -57,6 +57,12 @@ func TestGetCaseInfoReportsRecordedAndDerivedCounts(t *testing.T) {
 			name: "no rows",
 			want: caseInfoCounts{},
 		},
+		{
+			// The import summary already counts it this way.
+			name:   "blank lines are not source records",
+			counts: timeline.CaseMeta{InputLines: 6, BlankLines: 2, TimelineRows: 4},
+			want:   caseInfoCounts{SourceRecords: 4, TimelineTimedRows: 4},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			writeCaseInfoCounts(t, handler, test.counts)
