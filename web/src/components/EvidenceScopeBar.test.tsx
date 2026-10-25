@@ -188,6 +188,50 @@ describe('EvidenceScopeBar shortcuts', () => {
     expect(shortcuts()).toEqual(['10 assessments', '4 no timeline time']);
   });
 
+  // With record roles the untimed shortcut opens the untimed assessments.
+  // Unparsed records and other diagnostics have no timeline time either, but
+  // they are not assessments.
+  it.each<[string, Partial<CaseMeta>, string[]]>([
+    [
+      'an audit trail with unparsed records',
+      {
+        input_lines: 17,
+        source_records: 17,
+        timeline_rows: 17,
+        untimed_rows: 11,
+        fully_untimed_rows: 6,
+        fallback_lines: 2,
+        import_diagnostics: 2,
+        record_kind_counts: { assessment: 10, diagnostic: 2, message: 5 },
+      },
+      ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages'],
+    ],
+    [
+      // Legacy records have no record role: the diagnostic role of the
+      // unparsed record is the only one.
+      'a legacy audit trail with an unparsed record',
+      {
+        input_lines: 4,
+        source_records: 4,
+        timeline_rows: 4,
+        timeline_timed_rows: 1,
+        untimed_rows: 3,
+        observation_only_rows: 0,
+        fully_untimed_rows: 3,
+        assessment_source_records: 0,
+        timed_assessment_records: 0,
+        detection_bearing_source_records: 0,
+        fallback_lines: 1,
+        import_diagnostics: 1,
+        record_kind_counts: { diagnostic: 1 },
+      },
+      [],
+    ],
+  ])('count only the untimed assessments of %s', (_, meta, expected) => {
+    renderBar({ meta: { ...META, ...meta } });
+    expect(shortcuts()).toEqual(expected);
+  });
+
   // Without record roles, the untimed shortcut shows every untimed row and
   // the assessment shortcuts are hidden.
   it('offer the untimed evidence of a case without record roles', async () => {
