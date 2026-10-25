@@ -330,12 +330,7 @@ func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest
 	if err != nil {
 		return toolError("case metadata is unavailable"), nil
 	}
-	var scanList *storage.PopulationScanList
-	if snapshot.lease != nil {
-		scanList, err = h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
-	} else {
-		scanList, err = h.query.ListPopulationScansContext(ctx, snapshot.meta.Ingestion, snapshot.generation)
-	}
+	scanList, err := h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
 	if err != nil {
 		return toolError("Failed to list source scans", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -398,12 +393,7 @@ func (h *Handler) handleListScans(ctx context.Context, request mcp.CallToolReque
 	if err != nil {
 		return toolError("case metadata is unavailable"), nil
 	}
-	var list *storage.PopulationScanList
-	if snapshot.lease != nil {
-		list, err = h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
-	} else {
-		list, err = h.query.ListPopulationScansContext(ctx, snapshot.meta.Ingestion, snapshot.generation)
-	}
+	list, err := h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
 	if err != nil {
 		return toolError("Failed to list source scans", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -858,10 +848,7 @@ func (h *Handler) runPopulationAnalysis(ctx context.Context, selector *populatio
 }
 
 func (h *Handler) analyzePopulationForSnapshot(ctx context.Context, snapshot *mcpQuerySnapshot, query storage.PopulationQuery) (*storage.PopulationAnalysis, error) {
-	if snapshot.lease != nil {
-		return h.query.AnalyzePopulationWithLeaseContext(ctx, snapshot.lease, query)
-	}
-	return h.query.AnalyzePopulationContext(ctx, query)
+	return h.query.AnalyzePopulationWithLeaseContext(ctx, snapshot.lease, query)
 }
 
 func populationCohortResponses(cohorts []storage.PopulationCohort) []populationCohortResponse {

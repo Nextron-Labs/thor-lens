@@ -73,12 +73,7 @@ func (h *Handler) populationContext(ctx context.Context) populationContext {
 	if err != nil || snapshot.meta == nil {
 		return result
 	}
-	var list *storage.PopulationScanList
-	if snapshot.lease != nil {
-		list, err = h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
-	} else {
-		list, err = h.query.ListPopulationScansContext(ctx, snapshot.meta.Ingestion, snapshot.generation)
-	}
+	list, err := h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
 	if err != nil || list == nil {
 		list = &storage.PopulationScanList{DataVersion: snapshot.generation, Scans: storage.ListPopulationScans(snapshot.meta.Ingestion)}
 		result = populationContextFromScanList(snapshot, list)
@@ -357,16 +352,15 @@ func requestedMCPDataVersion(request mcpgo.CallToolRequest) (uint64, error) {
 	return version, nil
 }
 
+// errNoQuerySnapshot reports a handler run outside addTool and the case-info
+// resource, the only callers that pin a query generation.
+var errNoQuerySnapshot = errors.New("the call holds no query-generation lease")
+
+// querySnapshot returns the case metadata and query-generation lease that
+// addTool or the case-info resource pinned for this call.
 func (h *Handler) querySnapshot(ctx context.Context) (*mcpQuerySnapshot, error) {
-	if snapshot, ok := ctx.Value(mcpSnapshotContextKey{}).(*mcpQuerySnapshot); ok && snapshot != nil {
+	if snapshot, ok := ctx.Value(mcpSnapshotContextKey{}).(*mcpQuerySnapshot); ok && snapshot != nil && snapshot.lease != nil {
 		return snapshot, nil
 	}
-	meta, err := timeline.LoadCaseMeta(h.caseDir)
-	if err != nil {
-		return nil, err
-	}
-	return &mcpQuerySnapshot{
-		meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion),
-		generation: h.query.CurrentQueryGeneration(),
-	}, nil
+	return nil, errNoQuerySnapshot
 }
