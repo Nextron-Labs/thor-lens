@@ -166,7 +166,7 @@ func TestUploadStorageErrorsAreNotReportedAsInterruptedUploads(t *testing.T) {
 		}
 		for _, test := range tests {
 			response := httptest.NewRecorder()
-			host.writeUploadStorageError(response, test.err, "could not stage uploaded file")
+			host.uploadStorageError(test.err, "could not stage uploaded file").write(response)
 			if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), test.want) {
 				t.Errorf("%s: status = %d, body = %s; want %d %q", test.name, response.Code, response.Body.String(), test.wantStatus, test.want)
 			}

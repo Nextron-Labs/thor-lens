@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -772,165 +773,10 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	stopInterrupting := h.interruptReadsOnShutdown(w)
 	defer stopInterrupting()
 
-	// The upload is reserved from its case_name field until its import is
-	// registered or the request ends, and released after its staging is
-	// removed.
-	reserved := false
-	defer func() {
-		if reserved {
-			h.releaseUploadCase()
-		}
-	}()
-	var uploadDir string
-	keepUpload := false
-	defer func() {
-		if !keepUpload && uploadDir != "" {
-			_ = os.RemoveAll(uploadDir)
-		}
-	}()
-
-	var caseName, logTimezone string
-	caseNameSet := false
-	sourcePaths := make([]string, 0, 4)
-	sourceNames := make([]string, 0, 4)
-	logicalSourceNames := make(map[string]string)
-	var totalSourceBytes int64
-	for {
-		part, nextErr := multipartReader.NextPart()
-		if errors.Is(nextErr, io.EOF) {
-			break
-		}
-		if nextErr != nil {
-			h.writeUploadReadError(w, "could not read multipart upload")
-			return
-		}
-
-		fieldName := part.FormName()
-		if fieldName == "file" && part.FileName() != "" {
-			if !caseNameSet {
-				_ = part.Close()
-				writeError(w, http.StatusBadRequest, "case_name must be provided before source files")
-				return
-			}
-			if len(sourcePaths) >= maxSetupImportFiles {
-				_ = part.Close()
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d source files can be imported at a time", maxSetupImportFiles))
-				return
-			}
-			sourceName, logicalName, nameErr := validateUploadedSourceName(part.FileName())
-			if nameErr != nil {
-				_ = part.Close()
-				writeError(w, http.StatusBadRequest, nameErr.Error())
-				return
-			}
-			if previous, exists := logicalSourceNames[logicalName]; exists {
-				_ = part.Close()
-				writeError(w, http.StatusBadRequest, fmt.Sprintf(
-					"source files %q and %q refer to the same logical source; use unique file names and upload only one plain, gzip, or Zstandard copy",
-					previous,
-					sourceName,
-				))
-				return
-			}
-
-			if uploadDir == "" {
-				uploadRoot := filepath.Join(h.casesDir, uploadStagingDir)
-				if err := os.MkdirAll(uploadRoot, 0o700); err != nil {
-					_ = part.Close()
-					h.writeUploadStorageError(w, err, "could not create upload directory")
-					return
-				}
-				uploadDir, err = os.MkdirTemp(uploadRoot, uploadStagingPattern)
-				if err != nil {
-					_ = part.Close()
-					h.writeUploadStorageError(w, err, "could not create upload staging directory")
-					return
-				}
-			}
-
-			sourcePath := filepath.Join(uploadDir, sourceName)
-			output, createErr := os.OpenFile(sourcePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-			if createErr != nil {
-				_ = part.Close()
-				h.writeUploadStorageError(w, createErr, "could not stage uploaded file")
-				return
-			}
-			sourceBytes, writeErr, readErr := copyUpload(output, part)
-			writeErr = errors.Join(writeErr, output.Close())
-			_ = part.Close()
-			if writeErr != nil {
-				h.writeUploadStorageError(w, writeErr, "could not stage uploaded file")
-				return
-			}
-			if readErr != nil {
-				h.writeUploadReadError(w, "upload was interrupted before the file was complete")
-				return
-			}
-			if sourceBytes == 0 {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("source file %q is empty", sourceName))
-				return
-			}
-			if totalSourceBytes > int64(^uint64(0)>>1)-sourceBytes {
-				writeError(w, http.StatusBadRequest, "combined source files are too large")
-				return
-			}
-			totalSourceBytes += sourceBytes
-			sourcePaths = append(sourcePaths, sourcePath)
-			sourceNames = append(sourceNames, sourceName)
-			logicalSourceNames[logicalName] = sourceName
-			continue
-		}
-
-		value, fieldErr := readSetupField(part)
-		_ = part.Close()
-		if fieldErr != nil {
-			writeError(w, http.StatusBadRequest, fieldErr.Error())
-			return
-		}
-		switch fieldName {
-		case "case_name":
-			if caseNameSet {
-				writeError(w, http.StatusBadRequest, "case_name must be provided exactly once")
-				return
-			}
-			caseName = strings.TrimSpace(value)
-			if err := timeline.ValidateNewCaseName(caseName); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			// The files follow this field: decide before any of them arrives.
-			if status, message := h.reserveUploadCase(caseName); status != 0 {
-				writeError(w, status, message)
-				return
-			}
-			reserved = true
-			caseNameSet = true
-		case "log_timezone":
-			if strings.TrimSpace(value) != "" {
-				if _, err := time.LoadLocation(value); err != nil {
-					writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid log timezone %q", value))
-					return
-				}
-			}
-			logTimezone = value
-		}
-	}
-
-	if err := timeline.ValidateCaseName(caseName); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if len(sourcePaths) == 0 {
-		writeError(w, http.StatusBadRequest, "at least one source file is required")
-		return
-	}
-	if strings.TrimSpace(logTimezone) == "" {
-		logTimezone = importer.DefaultLogTimezone
-	}
-
-	caseDir, err := h.caseDirForName(caseName)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	upload := &uploadedImport{host: h, logicalNames: make(map[string]string)}
+	defer upload.cleanup()
+	if apiErr := upload.receive(multipartReader); apiErr != nil {
+		apiErr.write(w)
 		return
 	}
 
@@ -939,67 +785,242 @@ func (h *caseHost) handleCreateImport(w http.ResponseWriter, r *http.Request) {
 	// another process that shares the cases directory may have created it.
 	h.importAdmission.Lock()
 	defer h.importAdmission.Unlock()
+	job, apiErr := h.registerImportJob(upload)
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(job.snapshot())
+}
+
+// uploadedImport is a browser upload as receive reads it: its form fields and
+// the source files staged in its upload directory.
+type uploadedImport struct {
+	host *caseHost
+
+	caseName    string
+	caseDir     string
+	logTimezone string
+	// uploadDir is created when the first source file arrives.
+	uploadDir   string
+	sourcePaths []string
+	sourceNames []string
+	totalBytes  int64
+	// logicalNames maps the logical source name of each staged file to the
+	// file's name.
+	logicalNames map[string]string
+
+	// reserved is set once the case_name field is accepted: the upload then
+	// holds the host's upload reservation until its import job replaces it.
+	reserved bool
+	// registered is set once an import job owns the staged files.
+	registered bool
+}
+
+// receive reads the multipart form of the upload: case_name, which must come
+// before the source files, the source files, which it stages, and
+// log_timezone.
+func (u *uploadedImport) receive(form *multipart.Reader) *apiError {
+	for {
+		part, err := form.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return u.host.uploadReadError("could not read multipart upload")
+		}
+		var apiErr *apiError
+		if part.FormName() == "file" && part.FileName() != "" {
+			apiErr = u.stageFile(part)
+		} else {
+			apiErr = u.receiveField(part)
+		}
+		if apiErr != nil {
+			return apiErr
+		}
+	}
+
+	if err := timeline.ValidateCaseName(u.caseName); err != nil {
+		return badRequest(err.Error())
+	}
+	if len(u.sourcePaths) == 0 {
+		return badRequest("at least one source file is required")
+	}
+	if strings.TrimSpace(u.logTimezone) == "" {
+		u.logTimezone = importer.DefaultLogTimezone
+	}
+	caseDir, err := u.host.caseDirForName(u.caseName)
+	if err != nil {
+		return badRequest(err.Error())
+	}
+	u.caseDir = caseDir
+	return nil
+}
+
+// receiveField reads a form field. Fields other than case_name and
+// log_timezone are ignored.
+func (u *uploadedImport) receiveField(part *multipart.Part) *apiError {
+	value, err := readSetupField(part)
+	_ = part.Close()
+	if err != nil {
+		return badRequest(err.Error())
+	}
+	switch part.FormName() {
+	case "case_name":
+		if u.reserved {
+			return badRequest("case_name must be provided exactly once")
+		}
+		u.caseName = strings.TrimSpace(value)
+		if err := timeline.ValidateNewCaseName(u.caseName); err != nil {
+			return badRequest(err.Error())
+		}
+		// The files follow this field: decide before any of them arrives.
+		if status, message := u.host.reserveUploadCase(u.caseName); status != 0 {
+			return &apiError{status: status, msg: message}
+		}
+		u.reserved = true
+	case "log_timezone":
+		if strings.TrimSpace(value) != "" {
+			if _, err := time.LoadLocation(value); err != nil {
+				return badRequest(fmt.Sprintf("invalid log timezone %q", value))
+			}
+		}
+		u.logTimezone = value
+	}
+	return nil
+}
+
+// stageFile copies a source file into the upload directory, which it creates
+// for the first file.
+func (u *uploadedImport) stageFile(part *multipart.Part) *apiError {
+	defer part.Close()
+	if !u.reserved {
+		return badRequest("case_name must be provided before source files")
+	}
+	if len(u.sourcePaths) >= maxSetupImportFiles {
+		return badRequest(fmt.Sprintf("at most %d source files can be imported at a time", maxSetupImportFiles))
+	}
+	sourceName, logicalName, err := validateUploadedSourceName(part.FileName())
+	if err != nil {
+		return badRequest(err.Error())
+	}
+	if previous, exists := u.logicalNames[logicalName]; exists {
+		return badRequest(fmt.Sprintf(
+			"source files %q and %q refer to the same logical source; use unique file names and upload only one plain, gzip, or Zstandard copy",
+			previous,
+			sourceName,
+		))
+	}
+
+	if u.uploadDir == "" {
+		uploadRoot := filepath.Join(u.host.casesDir, uploadStagingDir)
+		if err := os.MkdirAll(uploadRoot, 0o700); err != nil {
+			return u.host.uploadStorageError(err, "could not create upload directory")
+		}
+		uploadDir, err := os.MkdirTemp(uploadRoot, uploadStagingPattern)
+		if err != nil {
+			return u.host.uploadStorageError(err, "could not create upload staging directory")
+		}
+		u.uploadDir = uploadDir
+	}
+
+	sourcePath := filepath.Join(u.uploadDir, sourceName)
+	output, err := os.OpenFile(sourcePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return u.host.uploadStorageError(err, "could not stage uploaded file")
+	}
+	sourceBytes, writeErr, readErr := copyUpload(output, part)
+	writeErr = errors.Join(writeErr, output.Close())
+	if writeErr != nil {
+		return u.host.uploadStorageError(writeErr, "could not stage uploaded file")
+	}
+	if readErr != nil {
+		return u.host.uploadReadError("upload was interrupted before the file was complete")
+	}
+	if sourceBytes == 0 {
+		return badRequest(fmt.Sprintf("source file %q is empty", sourceName))
+	}
+	if u.totalBytes > int64(^uint64(0)>>1)-sourceBytes {
+		return badRequest("combined source files are too large")
+	}
+	u.totalBytes += sourceBytes
+	u.sourcePaths = append(u.sourcePaths, sourcePath)
+	u.sourceNames = append(u.sourceNames, sourceName)
+	u.logicalNames[logicalName] = sourceName
+	return nil
+}
+
+// cleanup removes the staged files and then ends the upload's reservation,
+// unless an import job took them over.
+func (u *uploadedImport) cleanup() {
+	if !u.registered && u.uploadDir != "" {
+		_ = os.RemoveAll(u.uploadDir)
+	}
+	if u.reserved {
+		u.host.releaseUploadCase()
+	}
+}
+
+// registerImportJob registers the import of a received upload and starts it.
+// The job takes over the upload's staged files and its reservation. The
+// caller holds importAdmission.
+func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *apiError) {
 	h.runtimeMu.RLock()
 	hasRuntime := h.runtime != nil
 	h.runtimeMu.RUnlock()
 	if hasRuntime {
-		writeError(w, http.StatusConflict, "a case is already active")
-		return
+		return nil, &apiError{status: http.StatusConflict, msg: "a case is already active"}
 	}
-	if _, err := os.Lstat(caseDir); err == nil {
-		writeError(w, http.StatusConflict, "a case with this name already exists")
-		return
+	if _, err := os.Lstat(upload.caseDir); err == nil {
+		return nil, &apiError{status: http.StatusConflict, msg: "a case with this name already exists"}
 	} else if !os.IsNotExist(err) {
-		writeError(w, http.StatusInternalServerError, "could not inspect destination case")
-		return
+		return nil, internalError("could not inspect destination case")
 	}
 
 	jobID, err := newImportJobID()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not create import job")
-		return
+		return nil, internalError("could not create import job")
 	}
 	job := &importJobState{
 		job: importJobDTO{
 			ID:         jobID,
 			Status:     "queued",
 			Phase:      "queued",
-			CaseName:   caseName,
-			FileName:   sourceNames[0],
-			FileNames:  append([]string(nil), sourceNames...),
-			FileCount:  len(sourceNames),
-			TotalBytes: totalSourceBytes,
+			CaseName:   upload.caseName,
+			FileName:   upload.sourceNames[0],
+			FileNames:  append([]string(nil), upload.sourceNames...),
+			FileCount:  len(upload.sourceNames),
+			TotalBytes: upload.totalBytes,
 		},
-		uploadDir:   uploadDir,
-		sourcePaths: append([]string(nil), sourcePaths...),
-		sourceNames: append([]string(nil), sourceNames...),
-		caseDir:     caseDir,
-		logTimezone: logTimezone,
+		uploadDir:   upload.uploadDir,
+		sourcePaths: append([]string(nil), upload.sourcePaths...),
+		sourceNames: append([]string(nil), upload.sourceNames...),
+		caseDir:     upload.caseDir,
+		logTimezone: upload.logTimezone,
 		startedAt:   time.Now(),
 	}
 	h.jobsMu.Lock()
 	if h.shutdownContext().Err() != nil {
 		h.jobsMu.Unlock()
-		writeError(w, http.StatusServiceUnavailable, uploadDiscardedOnShutdown)
-		return
+		return nil, &apiError{status: http.StatusServiceUnavailable, msg: uploadDiscardedOnShutdown}
 	}
 	h.jobs[jobID] = job
 	h.activeImportID = jobID
 	// The job replaces the reservation in one critical section, so that
 	// hasActiveImport sees one of them at every moment.
 	h.uploadReserved = false
-	reserved = false
+	upload.reserved = false
 	h.importWorkers.Add(1)
 	h.jobsMu.Unlock()
-	keepUpload = true
+	upload.registered = true
 
 	go func() {
 		defer h.importWorkers.Done()
 		h.runImport(job)
 	}()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(job.snapshot())
+	return job, nil
 }
 
 // uploadAdmissionConflict reports why no browser upload can be admitted now,
@@ -1080,15 +1101,14 @@ func (w *stagingWriter) Write(p []byte) (int, error) {
 // uploadDiskFull answers an upload that the cases directory has no room for.
 const uploadDiskFull = "not enough disk space in the cases directory to store the upload"
 
-// writeUploadStorageError answers an upload that could not be stored in the
-// cases directory. A full disk is named, since only the operator can fix it.
-func (h *caseHost) writeUploadStorageError(w http.ResponseWriter, err error, message string) {
+// uploadStorageError answers an upload that could not be stored in the cases
+// directory. A full disk is named, since only the operator can fix it.
+func (h *caseHost) uploadStorageError(err error, message string) *apiError {
 	log.Error().Err(err).Str("cases_dir", h.casesDir).Msg("Could not store a browser upload")
 	if isDiskFull(err) {
-		writeError(w, http.StatusInsufficientStorage, uploadDiskFull)
-		return
+		return &apiError{status: http.StatusInsufficientStorage, msg: uploadDiskFull}
 	}
-	writeError(w, http.StatusInternalServerError, message)
+	return internalError(message)
 }
 
 // uploadDiscardedOnShutdown answers an upload that a stopping service cut off.
@@ -1118,14 +1138,13 @@ func (h *caseHost) interruptReadsOnShutdown(w http.ResponseWriter) func() {
 	}
 }
 
-// writeUploadReadError answers an upload whose body could not be read. When
-// the service is stopping, the stop is the reason.
-func (h *caseHost) writeUploadReadError(w http.ResponseWriter, message string) {
+// uploadReadError answers an upload whose body could not be read. When the
+// service is stopping, the stop is the reason.
+func (h *caseHost) uploadReadError(message string) *apiError {
 	if h.shutdownContext().Err() != nil {
-		writeError(w, http.StatusServiceUnavailable, uploadDiscardedOnShutdown)
-		return
+		return &apiError{status: http.StatusServiceUnavailable, msg: uploadDiscardedOnShutdown}
 	}
-	writeError(w, http.StatusBadRequest, message)
+	return badRequest(message)
 }
 
 func validateUploadedSourceName(uploadedName string) (string, string, error) {
