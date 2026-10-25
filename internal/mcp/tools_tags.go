@@ -70,17 +70,8 @@ func (h *Handler) handleListTags(ctx context.Context, request mcp.CallToolReques
 	}
 
 	result := make([]tagCount, 0, len(counts))
-	for tag, count := range counts {
-		result = append(result, tagCount{Tag: tag, Count: count})
-	}
-
-	// Sort by count descending
-	for i := 0; i < len(result)-1; i++ {
-		for j := i + 1; j < len(result); j++ {
-			if result[i].Count < result[j].Count {
-				result[i], result[j] = result[j], result[i]
-			}
-		}
+	for _, tag := range sortedCountNames(counts) {
+		result = append(result, tagCount{Tag: tag, Count: counts[tag]})
 	}
 
 	return toolResult(map[string]interface{}{

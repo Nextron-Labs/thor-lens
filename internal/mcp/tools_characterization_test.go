@@ -83,7 +83,8 @@ func TestReadToolOutputs(t *testing.T) {
 		})
 	}
 
-	// The two tie-prone count lists have no stable order, so compare by name.
+	// Compare the two count lists by name; TestCountToolsListTiesInNameOrder
+	// checks their order.
 	for tool, want := range map[string]map[string]float64{
 		"get_object_type_counts": {"file": 1, "FileCheck": 1},
 		"get_time_kind_counts":   {"MODIFIED": 1, "LOGGED": 1},

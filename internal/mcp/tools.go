@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -60,6 +61,23 @@ func toolError(message string, details ...map[string]interface{}) *mcp.CallToolR
 		data, _ = json.Marshal(map[string]string{"error": message, "details": "failed to encode error details: " + err.Error()})
 	}
 	return mcp.NewToolResultError(string(data))
+}
+
+// sortedCountNames returns the names of counts, the highest count first and
+// equal counts in byte order of the name, so that every call lists them in
+// the same order.
+func sortedCountNames(counts map[string]int64) []string {
+	names := make([]string, 0, len(counts))
+	for name := range counts {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if counts[names[i]] != counts[names[j]] {
+			return counts[names[i]] > counts[names[j]]
+		}
+		return names[i] < names[j]
+	})
+	return names
 }
 
 // parseStringArray extracts a string array argument from the request
