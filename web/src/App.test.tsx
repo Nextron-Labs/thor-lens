@@ -979,6 +979,62 @@ describe('App keyboard shortcuts', () => {
     };
   }
 
+  // The compact layout shows the details in a dialog over the timeline.
+  describe('with the compact details open', () => {
+    let matchMedia: typeof window.matchMedia;
+    beforeEach(() => {
+      matchMedia = window.matchMedia;
+      window.matchMedia = (query: string) => ({
+        ...matchMedia(query),
+        matches: query === '(max-width: 68.75em)',
+      });
+    });
+    afterEach(() => {
+      window.matchMedia = matchMedia;
+    });
+
+    async function openCompactDetails() {
+      await renderTimeline();
+      fireEvent.click(screen.getByText('Event 0 title'));
+      const dialog = await screen.findByRole('dialog', { name: 'Evidence details' });
+      await within(dialog).findByPlaceholderText('Add tag...');
+      act(() => dialog.focus());
+      return dialog;
+    }
+
+    it('leaves the timeline behind them alone', async () => {
+      const dialog = await openCompactDetails();
+      fireEvent.change(within(dialog).getByPlaceholderText('Add tag...'), { target: { value: 'dropper' } });
+
+      for (const key of ['k', 'ArrowUp', 'j', 'ArrowDown', '/', 'd', 'f', 'p', 'c', 'Enter', 'ArrowRight', 'ArrowLeft']) {
+        fireEvent.keyDown(dialog, { key });
+      }
+
+      const details = screen.queryByRole('dialog', { name: 'Evidence details' });
+      expect({
+        selected: selectedTitles(),
+        shown: details && within(details).queryByText(/^Event \d+ title$/)?.textContent,
+        tagDraft: details && within(details).queryByPlaceholderText<HTMLInputElement>('Add tag...')?.value,
+        exclusions: requestBodies('POST', '/api/exclusion-filters'),
+      }).toEqual({
+        selected: ['Event 0 title'],
+        shown: 'Event 0 title',
+        tagDraft: 'dropper',
+        exclusions: [],
+      });
+    });
+
+    it('bookmarks and tags the event they show', async () => {
+      const dialog = await openCompactDetails();
+
+      fireEvent.keyDown(dialog, { key: 'b' });
+      await screen.findByText('Analyst bookmark added');
+      expect(requestsTo('PUT', `/api/event/${server.events[0].event_id}/bookmark`)).toHaveLength(1);
+      fireEvent.keyDown(dialog, { key: 't' });
+      expect(document.activeElement).toBe(within(dialog).getByPlaceholderText('Add tag...'));
+    });
+  });
+
   it.each(places)('moves the selection and opens and closes the details from the %s', async (place) => {
     const press = await openFirstEvent(place);
 
