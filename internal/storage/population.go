@@ -58,8 +58,8 @@ type PopulationQuery struct {
 }
 
 // PopulationExactPredicate adds an exact, case-insensitive characteristic to
-// a population condition. Field is either one of the normalized event columns
-// supported by populationExactColumn or an object.<key>[.<key>...] path. The
+// a population condition. Field is either one of PopulationExactFields or an
+// object.<key>[.<key>...] path (see NormalizePopulationExactField). The
 // latter is deliberately limited to simple object keys so callers cannot
 // inject JSONPath expressions or SQL fragments.
 type PopulationExactPredicate struct {
@@ -678,30 +678,64 @@ func appendPopulationHostnameFilter(query string, args []interface{}, argNum int
 	return appendListFilter(query, args, argNum, expression, values, "include", false)
 }
 
+// populationExactFields are the event columns an exact predicate can name.
+// Their names are written into the SQL, so the list must stay static.
+var populationExactFields = []string{"object_type", "title", "entity", "module", "level", "record_kind", "object_id"}
+
+// maxPopulationObjectPathKeys is the number of keys an object.<path> exact
+// field can have; populationObjectPathPattern allows the same.
+const maxPopulationObjectPathKeys = 4
+
+// PopulationObjectFieldSyntax describes the object.<path> exact fields that
+// NormalizePopulationExactField accepts.
+const PopulationObjectFieldSyntax = "object.<key>[.<key>...] (one to four simple, case-sensitive JSON keys)"
+
 var populationObjectPathPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3}$`)
+
+// PopulationExactFields returns the event columns an exact predicate can
+// name besides an object.<path> field.
+func PopulationExactFields() []string {
+	return slices.Clone(populationExactFields)
+}
+
+// NormalizePopulationExactField returns the one spelling of an exact
+// predicate field: an event column in lower case, or "object." followed by
+// one to four keys that each start with a letter or underscore and contain at
+// most 64 letters, digits or underscores. Surrounding space is ignored. The
+// keys keep their spelling because JSON object keys are case-sensitive.
+func NormalizePopulationExactField(raw string) (string, error) {
+	field := strings.TrimSpace(raw)
+	if field == "" {
+		return "", errors.New("field is empty")
+	}
+	lower := strings.ToLower(field)
+	if slices.Contains(populationExactFields, lower) {
+		return lower, nil
+	}
+	if !strings.HasPrefix(lower, "object.") {
+		return "", errors.New("supported fields are normalized event fields or object.<key>[.<key>...]")
+	}
+	suffix := field[len("object."):]
+	if strings.Count(suffix, ".") >= maxPopulationObjectPathKeys {
+		return "", errors.New("object paths support one to four simple keys")
+	}
+	if !populationObjectPathPattern.MatchString(suffix) {
+		return "", errors.New("object path keys must start with a letter or underscore and contain at most 64 letters, digits, or underscores")
+	}
+	return "object." + suffix, nil
+}
 
 func normalizePopulationExactPredicates(values []PopulationExactPredicate) ([]PopulationExactPredicate, error) {
 	result := make([]PopulationExactPredicate, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, predicate := range values {
-		rawField := strings.TrimSpace(predicate.Field)
-		lowerField := strings.ToLower(rawField)
-		field := lowerField
 		value := strings.TrimSpace(predicate.Value)
-		if field == "" || value == "" {
+		if strings.TrimSpace(predicate.Field) == "" || value == "" {
 			return nil, errors.New("population exact predicates require non-empty field and value")
 		}
-		if _, ok := populationExactColumn(field); !ok {
-			if !strings.HasPrefix(lowerField, "object.") {
-				return nil, fmt.Errorf("unsupported population exact field %q", predicate.Field)
-			}
-			// JSON object keys are case-sensitive. Normalize only the public
-			// namespace prefix and retain the caller's suffix verbatim.
-			suffix := rawField[len("object."):]
-			if !populationObjectPathPattern.MatchString(suffix) {
-				return nil, fmt.Errorf("unsupported population exact field %q", predicate.Field)
-			}
-			field = "object." + suffix
+		field, err := NormalizePopulationExactField(predicate.Field)
+		if err != nil {
+			return nil, fmt.Errorf("unsupported population exact field %q: %w", predicate.Field, err)
 		}
 		key := field + "\x00" + strings.ToLower(value)
 		if _, duplicate := seen[key]; duplicate {
@@ -720,12 +754,10 @@ func normalizePopulationExactPredicates(values []PopulationExactPredicate) ([]Po
 }
 
 func populationExactColumn(field string) (string, bool) {
-	switch field {
-	case "object_type", "title", "entity", "module", "level", "record_kind", "object_id":
+	if slices.Contains(populationExactFields, field) {
 		return field, true
-	default:
-		return "", false
 	}
+	return "", false
 }
 
 func appendPopulationExactPredicates(query string, args []interface{}, argNum int, predicates []PopulationExactPredicate) (string, []interface{}, int) {

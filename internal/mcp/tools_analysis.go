@@ -227,9 +227,9 @@ func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolReque
 		"count":   len(columns),
 		"population_analysis": map[string]interface{}{
 			"selector_modes":              []string{"pivot_exact", "explicit_filter"},
-			"pivot_default_match_fields":  []string{"object_type", "entity"},
-			"supported_exact_fields":      []string{"object_type", "title", "entity", "module", "level", "record_kind", "object_id"},
-			"scalar_object_field_syntax":  "object.<key>[.<key>...] (one to four simple, case-sensitive JSON keys)",
+			"pivot_default_match_fields":  defaultPopulationPivotFields,
+			"supported_exact_fields":      storage.PopulationExactFields(),
+			"scalar_object_field_syntax":  storage.PopulationObjectFieldSyntax,
 			"default_distribution_fields": []string{"object_type", "module", "entity", "title", "score_band", "path", "sha256", "sha1", "md5"},
 			"identity_units":              []string{"source_records", "hosts", "composite_hostname_scan_id"},
 			"relationship_note":           "Shared characteristics and prevalence are population observations, not forensic evidence relationships.",

@@ -189,10 +189,16 @@ func TestPopulationExactFieldsNormalizeToOneSpelling(t *testing.T) {
 		if err != nil || len(normalized) != 1 || normalized[0].Field != want {
 			t.Errorf("field %q = %#v, %v; want %q", raw, normalized, err, want)
 		}
+		if field, err := NormalizePopulationExactField(raw); err != nil || field != want {
+			t.Errorf("NormalizePopulationExactField(%q) = %q, %v; want %q", raw, field, err, want)
+		}
 	}
 	for _, raw := range []string{"", " "} {
 		if _, err := normalizePopulationExactPredicates([]PopulationExactPredicate{{Field: raw, Value: "x"}}); err == nil || !strings.Contains(err.Error(), "require non-empty field and value") {
 			t.Errorf("field %q error = %v", raw, err)
+		}
+		if _, err := NormalizePopulationExactField(raw); err == nil || err.Error() != "field is empty" {
+			t.Errorf("NormalizePopulationExactField(%q) error = %v", raw, err)
 		}
 	}
 	for _, raw := range []string{
@@ -202,6 +208,15 @@ func TestPopulationExactFieldsNormalizeToOneSpelling(t *testing.T) {
 		if _, err := normalizePopulationExactPredicates([]PopulationExactPredicate{{Field: raw, Value: "x"}}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unsupported population exact field %q", raw)) {
 			t.Errorf("field %q error = %v", raw, err)
 		}
+		if _, err := NormalizePopulationExactField(raw); err == nil {
+			t.Errorf("NormalizePopulationExactField(%q) was accepted", raw)
+		}
+	}
+
+	fields := PopulationExactFields()
+	fields[0] = "hostname"
+	if PopulationExactFields()[0] != "object_type" {
+		t.Fatal("PopulationExactFields returned the shared list")
 	}
 }
 

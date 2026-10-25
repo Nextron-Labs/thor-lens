@@ -190,6 +190,12 @@ func TestMCPPopulationPivotFieldValueReadsScalars(t *testing.T) {
 	if _, err := populationPivotFieldValue(&storage.EventRow{}, "module"); err == nil || err.Error() != "field is empty" {
 		t.Errorf("empty column error = %v", err)
 	}
+	// A column storage adds to its exact fields must be readable from a pivot.
+	for _, field := range storage.PopulationExactFields() {
+		if _, err := populationPivotFieldValue(event, field); err != nil {
+			t.Errorf("pivot cannot read exact field %q: %v", field, err)
+		}
+	}
 }
 
 // TestMCPPopulationConditionAccepts pins what an explicit condition accepts
