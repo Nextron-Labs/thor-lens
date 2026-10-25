@@ -36,6 +36,18 @@ interface EvidenceScopeBarProps {
   onOpenFilters: () => void;
 }
 
+// A one-click view of the scope bar. It is hidden without rows and filled
+// in its colour while the filters show its view.
+interface ScopeShortcut {
+  key: string;
+  rows: number;
+  label: string;
+  tooltip: string;
+  active: boolean;
+  activeColor: string;
+  onClick: () => void;
+}
+
 // The rows the untimed shortcut opens: with record roles App filters the
 // untimed assessments, otherwise every untimed row. An assessment record
 // without a timeline time is exactly one untimed row. fully_untimed_rows
@@ -97,6 +109,46 @@ export function EvidenceScopeBar({
       || filters.selectedRecordKinds.includes('assessment')
     );
   const showingScanActivity = filters.selectedRecordKinds.includes('message');
+  const shortcuts: ScopeShortcut[] = [
+    {
+      key: 'assessments',
+      rows: recordRoleSemanticsAvailable ? assessmentRecords ?? 0 : 0,
+      label: compact ? 'Assessments' : `${(assessmentRecords ?? 0).toLocaleString()} assessments`,
+      tooltip: 'Show all THOR assessment evidence',
+      active: showingAssessments,
+      activeColor: 'forensicBlue',
+      onClick: onShowAssessments,
+    },
+    {
+      key: 'detections',
+      rows: recordRoleSemanticsAvailable ? detectionBearingRecords : 0,
+      label: `${detectionBearingRecords.toLocaleString()} ${compact ? 'detections' : 'detection-bearing'}`,
+      tooltip: 'Show assessment records that contain one or more THOR detection reasons',
+      active: showingDetections,
+      activeColor: 'forensicYellow',
+      onClick: onShowDetections,
+    },
+    {
+      key: 'untimed',
+      rows: untimedAssessmentRows,
+      label: `${untimedAssessmentRows.toLocaleString()} ${compact ? 'no timeline' : 'no timeline time'}`,
+      tooltip: recordRoleSemanticsAvailable
+        ? 'Show assessments without an incident or artifact timestamp suitable for timeline placement. THOR observation times may still be available.'
+        : 'Show evidence without a usable timeline timestamp. THOR observation times may still be available.',
+      active: showingUntimedAssessments,
+      activeColor: 'forensicBlue',
+      onClick: onShowUntimed,
+    },
+    {
+      key: 'scan-activity',
+      rows: scanActivityRows,
+      label: `${scanActivityRows.toLocaleString()} ${compact ? 'scan' : 'scan messages'}`,
+      tooltip: 'Show THOR scan messages separately from incident-timeline evidence',
+      active: showingScanActivity,
+      activeColor: 'forensicBlue',
+      onClick: onShowScanActivity,
+    },
+  ];
   return (
     <Box
       px="sm"
@@ -154,64 +206,18 @@ export function EvidenceScopeBar({
             </Tooltip>
           ) : null}
 
-          {recordRoleSemanticsAvailable && assessmentRecords !== undefined && assessmentRecords > 0 ? (
-            <Tooltip label="Show all THOR assessment evidence" withArrow>
+          {shortcuts.filter((shortcut) => shortcut.rows > 0).map((shortcut) => (
+            <Tooltip key={shortcut.key} label={shortcut.tooltip} withArrow>
               <Button
                 size="compact-xs"
-                variant={showingAssessments ? 'filled' : 'subtle'}
-                color={showingAssessments ? 'forensicBlue' : 'gray'}
-                onClick={onShowAssessments}
+                variant={shortcut.active ? 'filled' : 'subtle'}
+                color={shortcut.active ? shortcut.activeColor : 'gray'}
+                onClick={shortcut.onClick}
               >
-                {compact ? 'Assessments' : `${assessmentRecords.toLocaleString()} assessments`}
+                {shortcut.label}
               </Button>
             </Tooltip>
-          ) : null}
-
-          {recordRoleSemanticsAvailable && detectionBearingRecords > 0 ? (
-            <Tooltip label="Show assessment records that contain one or more THOR detection reasons" withArrow>
-              <Button
-                size="compact-xs"
-                variant={showingDetections ? 'filled' : 'subtle'}
-                color={showingDetections ? 'forensicYellow' : 'gray'}
-                onClick={onShowDetections}
-              >
-                {detectionBearingRecords.toLocaleString()} {compact ? 'detections' : 'detection-bearing'}
-              </Button>
-            </Tooltip>
-          ) : null}
-
-          {untimedAssessmentRows > 0 ? (
-            <Tooltip
-              label={recordRoleSemanticsAvailable
-                ? 'Show assessments without an incident or artifact timestamp suitable for timeline placement. THOR observation times may still be available.'
-                : 'Show evidence without a usable timeline timestamp. THOR observation times may still be available.'}
-              withArrow
-            >
-              <Button
-                size="compact-xs"
-                variant={showingUntimedAssessments ? 'filled' : 'subtle'}
-                color={showingUntimedAssessments ? 'forensicBlue' : 'gray'}
-                onClick={onShowUntimed}
-              >
-                {untimedAssessmentRows.toLocaleString()} {compact
-                  ? 'no timeline'
-                  : 'no timeline time'}
-              </Button>
-            </Tooltip>
-          ) : null}
-
-          {scanActivityRows > 0 ? (
-            <Tooltip label="Show THOR scan messages separately from incident-timeline evidence" withArrow>
-              <Button
-                size="compact-xs"
-                variant={showingScanActivity ? 'filled' : 'subtle'}
-                color={showingScanActivity ? 'forensicBlue' : 'gray'}
-                onClick={onShowScanActivity}
-              >
-                {scanActivityRows.toLocaleString()} {compact ? 'scan' : 'scan messages'}
-              </Button>
-            </Tooltip>
-          ) : null}
+          ))}
 
           {hiddenEventsCount > 0 ? (
             <Badge size="sm" variant="light" color="forensicYellow" tt="none">
