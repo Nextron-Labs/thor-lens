@@ -2,7 +2,8 @@
 import { MantineProvider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AnnotationProvenance, EventDetail } from '../api/types';
+import { bindCaseAPIToAppState } from '../api/client';
+import type { AnnotationProvenance, EventDetail, MCPInfo, ServerAppState } from '../api/types';
 import { theme } from '../theme';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 
@@ -112,6 +113,10 @@ function evidence(eventIds: string[]): AnnotationProvenance {
 const toggle = () => screen.getByRole('button', { name: /^Evidence · \d+ related events?$/ });
 const openRow = (name: string) => screen.findByRole('button', { name: `Open Evidence event ${name}` });
 
+function readyCase(name: string, activationID: string): ServerAppState {
+  return { mode: 'ready', active_case: { name }, mcp: { case_activation_id: activationID } as MCPInfo };
+}
+
 function eventIds(prefix: string, count: number): string[] {
   return Array.from({ length: count }, (_, index) => `${prefix}-${String(index).padStart(3, '0')}`);
 }
@@ -181,6 +186,7 @@ afterEach(async () => {
   holdResponses = false;
   while (heldResponses.length > 0) respond();
   await settle();
+  bindCaseAPIToAppState({ mode: 'setup' });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -306,5 +312,126 @@ describe('EvidenceDisclosure previews', () => {
     await waitFor(() => expect(onSelectEvent).toHaveBeenCalledTimes(1));
     expect(onSelectEvent.mock.calls[0][0]).toMatchObject({ event_id: 'click-019', title: 'title click-019' });
     expect(requestedIds().filter((id) => id === 'click-019')).toHaveLength(1);
+  });
+});
+
+// An evidence list has no upper bound and a full detail can carry a
+// multi-megabyte record, comments and assessments; the rows show six fields.
+describe('EvidenceDisclosure preview loading', { timeout: 15_000 }, () => {
+  it('requests at most six previews at a time', async () => {
+    holdResponses = true;
+    const ids = eventIds('limit', 50);
+    renderDisclosure(evidence(ids));
+    fireEvent.click(toggle());
+    await settle();
+
+    expect(requests.length, 'requests in flight after opening 50 previews').toBe(6);
+
+    while (requests.length < ids.length || heldResponses.length > 0) {
+      await waitFor(() => expect(heldResponses.length).toBeGreaterThan(0));
+      respond();
+      await settle();
+    }
+    await waitFor(() => {
+      expect(rowLabels()).toEqual(ids.map((id) => `Open Evidence event title ${id}`));
+    });
+    expect(maxRequestsInFlight).toBe(6);
+    expect(requestedIds()).toEqual(ids);
+  });
+
+  it('stops the waiting previews when the disclosure closes', async () => {
+    holdResponses = true;
+    const ids = eventIds('close', 30);
+    renderDisclosure(evidence(ids));
+    fireEvent.click(toggle());
+    await settle();
+    expect(requestedIds(), 'requests after opening').toEqual(ids.slice(0, 6));
+
+    fireEvent.click(toggle());
+    while (heldResponses.length > 0) respond();
+    await settle();
+    expect(requestedIds(), 'requests after closing').toEqual(ids.slice(0, 6));
+
+    // Opening it again asks only for the previews it does not have yet.
+    holdResponses = false;
+    await showAll(ids);
+    expect(requestedIds()).toEqual(ids);
+  });
+
+  it('keeps the previews of the 200 events shown last', async () => {
+    const showOnce = async (ids: string[]) => {
+      const view = renderDisclosure(evidence(ids));
+      await showAll(ids);
+      view.unmount();
+    };
+    const a = eventIds('lru-a', 50);
+    const b = eventIds('lru-b', 50);
+    const c = eventIds('lru-c', 100);
+    const d = eventIds('lru-d', 50);
+    await showOnce(a);
+    await showOnce(b);
+    await showOnce(c);
+    // Shown again, a is now the most recent.
+    await showOnce(a);
+    expect(requests).toHaveLength(200);
+
+    // 250 events shown: the 200 shown last are kept...
+    await showOnce(d);
+    await showOnce(a);
+    await showOnce(c);
+    await showOnce(d);
+    expect(requests).toHaveLength(250);
+
+    // ...and b, shown least recently, is asked for again.
+    await showOnce(b);
+    expect(requestedIds().slice(250), 'requests for the 50 previews shown least recently').toEqual(b);
+  });
+
+  it('keeps only the preview fields of a related event', async () => {
+    const onSelectEvent = vi.fn();
+    renderDisclosure(evidence(['fields-a']), onSelectEvent);
+    fireEvent.click(toggle());
+    fireEvent.click(await openRow('title fields-a'));
+
+    await waitFor(() => expect(onSelectEvent).toHaveBeenCalledTimes(1));
+    const selected = onSelectEvent.mock.calls[0][0] as EventDetail;
+    const heavyFields = ['raw_object', 'raw_reasons', 'raw_references', 'raw_record', 'comments', 'ai_assessments'];
+    expect(heavyFields.filter((field) => field in selected)).toEqual([]);
+  });
+
+  it('asks for the previews again in another case', async () => {
+    const ids = eventIds('switch', 3);
+    bindCaseAPIToAppState(readyCase('case-a', 'act-a'));
+    const view = renderDisclosure(evidence(ids));
+    await showAll(ids);
+    view.unmount();
+
+    bindCaseAPIToAppState(readyCase('case-b', 'act-b'));
+    renderDisclosure(evidence(ids));
+    await showAll(ids);
+
+    expect(requests).toEqual([
+      ...ids.map((eventId) => ({ eventId, activationID: 'act-a' })),
+      ...ids.map((eventId) => ({ eventId, activationID: 'act-b' })),
+    ]);
+  });
+
+  it('does not keep a preview of the previous case that arrives after the switch', async () => {
+    holdResponses = true;
+    const ids = eventIds('late', 2);
+    bindCaseAPIToAppState(readyCase('case-a', 'act-a'));
+    const view = renderDisclosure(evidence(ids));
+    fireEvent.click(toggle());
+    await settle();
+    view.unmount();
+
+    bindCaseAPIToAppState(readyCase('case-b', 'act-b'));
+    holdResponses = false;
+    while (heldResponses.length > 0) respond();
+    await settle();
+    renderDisclosure(evidence(ids));
+    await showAll(ids);
+
+    expect(requests.map((request) => request.activationID)).toEqual(['act-a', 'act-a', 'act-b', 'act-b']);
   });
 });
