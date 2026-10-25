@@ -29,9 +29,11 @@ func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
 		model = agentconfig.DefaultAnthropicModel
 	}
 
-	return &AnthropicClient{
+	client := &AnthropicClient{
 		providerClient: newProviderClient(config, ProviderAnthropic, baseURL, model),
 	}
+	client.send = client.complete
+	return client
 }
 
 type anthropicRequest struct {
@@ -63,12 +65,6 @@ type anthropicResponse struct {
 		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 	} `json:"usage,omitempty"`
-}
-
-// Chat sends a generic chat message and returns the response.
-func (c *AnthropicClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	completion, err := c.complete(ctx, systemPrompt, userMessage, false, c.maxTokens)
-	return completion.Text, err
 }
 
 // complete ignores structured: the Messages API has no JSON mode, so the
@@ -135,73 +131,4 @@ func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessag
 	}
 
 	return chatCompletion{Text: strings.Join(textParts, "\n"), Truncated: truncated}, nil
-}
-
-// Telemetry returns cumulative transport attempts and provider-reported usage.
-func (c *AnthropicClient) Telemetry() ClientTelemetry {
-	return c.telemetry.snapshot()
-}
-
-// ChatStructured sends a chat message and parses JSON response into the provided schema.
-func (c *AnthropicClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
-	return chatStructuredWithRetries(
-		ctx,
-		systemPrompt,
-		userMessage,
-		schema,
-		c.structuredOutputRetries,
-		c.maxTokens,
-		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			return c.complete(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
-		},
-	)
-}
-
-// ParseMission extracts goals and initial todos from a mission description.
-func (c *AnthropicClient) ParseMission(ctx context.Context, mission string) (*MissionPlan, error) {
-	userMessage := fmt.Sprintf("Mission:\n%s", mission)
-
-	var plan MissionPlan
-	_, err := c.ChatStructured(ctx, ParseMissionSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
-}
-
-// AnalyzeEvent analyzes an event with its surrounding context.
-func (c *AnthropicClient) AnalyzeEvent(ctx context.Context, event EventData, context []EventData) (*Analysis, error) {
-	// Compact JSON is the encoding the engine measures against the evidence budget.
-	eventJSON, _ := json.Marshal(event)
-	contextJSON, _ := json.Marshal(context)
-
-	userMessage := fmt.Sprintf("Event to analyze:\n%s\n\nSurrounding context (%d events):\n%s",
-		string(eventJSON), len(context), string(contextJSON))
-
-	var analysis Analysis
-	_, err := c.ChatStructured(ctx, AnalyzeEventSystemPrompt, userMessage, &analysis)
-	if err != nil {
-		return nil, err
-	}
-
-	return &analysis, nil
-}
-
-// DecideActions determines what actions to take based on analysis.
-func (c *AnthropicClient) DecideActions(ctx context.Context, event EventData, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
-	eventJSON, _ := json.Marshal(event)
-	analysisJSON, _ := json.MarshalIndent(analysis, "", "  ")
-	goalsJSON, _ := json.MarshalIndent(goals, "", "  ")
-
-	userMessage := fmt.Sprintf("Analyzed event:\n%s\n\nAnalysis:\n%s\n\nInvestigation goals:\n%s",
-		string(eventJSON), string(analysisJSON), string(goalsJSON))
-
-	var plan ActionPlan
-	_, err := c.ChatStructured(ctx, DecideActionsSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
 }

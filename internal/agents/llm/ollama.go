@@ -56,9 +56,11 @@ func NewOllamaClient(config ProviderConfig) *OllamaClient {
 		model = agentconfig.DefaultOllamaCloudModel
 	}
 
-	return &OllamaClient{
+	client := &OllamaClient{
 		providerClient: newProviderClient(config, ProviderOllama, baseURL, model),
 	}
+	client.send = client.complete
+	return client
 }
 
 // newLocalOllama is a native client for a local Ollama server. Its
@@ -114,12 +116,6 @@ type ollamaChatResponse struct {
 	DoneReason      string `json:"done_reason,omitempty"`
 	PromptEvalCount int64  `json:"prompt_eval_count,omitempty"`
 	EvalCount       int64  `json:"eval_count,omitempty"`
-}
-
-// Chat sends a generic chat message and returns the response.
-func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	completion, err := c.complete(ctx, systemPrompt, userMessage, false, c.maxTokens)
-	return completion.Text, err
 }
 
 func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
@@ -220,73 +216,4 @@ func ollamaPromptCut(promptTokens int64, numCtx, estimated int) bool {
 	default:
 		return promptTokens < int64(estimated/2)
 	}
-}
-
-// Telemetry returns cumulative transport attempts and provider-reported usage.
-func (c *OllamaClient) Telemetry() ClientTelemetry {
-	return c.telemetry.snapshot()
-}
-
-// ChatStructured sends a chat message and parses JSON response into the provided schema.
-func (c *OllamaClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
-	return chatStructuredWithRetries(
-		ctx,
-		systemPrompt,
-		userMessage,
-		schema,
-		c.structuredOutputRetries,
-		c.maxTokens,
-		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			return c.complete(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
-		},
-	)
-}
-
-// ParseMission extracts goals and initial todos from a mission description.
-func (c *OllamaClient) ParseMission(ctx context.Context, mission string) (*MissionPlan, error) {
-	userMessage := fmt.Sprintf("Mission:\n%s", mission)
-
-	var plan MissionPlan
-	_, err := c.ChatStructured(ctx, ParseMissionSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
-}
-
-// AnalyzeEvent analyzes an event with its surrounding context.
-func (c *OllamaClient) AnalyzeEvent(ctx context.Context, event EventData, context []EventData) (*Analysis, error) {
-	// Compact JSON is the encoding the engine measures against the evidence budget.
-	eventJSON, _ := json.Marshal(event)
-	contextJSON, _ := json.Marshal(context)
-
-	userMessage := fmt.Sprintf("Event to analyze:\n%s\n\nSurrounding context (%d events):\n%s",
-		string(eventJSON), len(context), string(contextJSON))
-
-	var analysis Analysis
-	_, err := c.ChatStructured(ctx, AnalyzeEventSystemPrompt, userMessage, &analysis)
-	if err != nil {
-		return nil, err
-	}
-
-	return &analysis, nil
-}
-
-// DecideActions determines what actions to take based on analysis.
-func (c *OllamaClient) DecideActions(ctx context.Context, event EventData, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
-	eventJSON, _ := json.Marshal(event)
-	analysisJSON, _ := json.MarshalIndent(analysis, "", "  ")
-	goalsJSON, _ := json.MarshalIndent(goals, "", "  ")
-
-	userMessage := fmt.Sprintf("Analyzed event:\n%s\n\nAnalysis:\n%s\n\nInvestigation goals:\n%s",
-		string(eventJSON), string(analysisJSON), string(goalsJSON))
-
-	var plan ActionPlan
-	_, err := c.ChatStructured(ctx, DecideActionsSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
 }
