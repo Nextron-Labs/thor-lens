@@ -156,17 +156,19 @@ operational abuse.
 
 ## Limits and outcomes
 
-The scenario controls maximum wall time, task attempts, model calls, annotation
-actions, relationship depth, and repeated-pattern handling. Missing, zero, or
-negative numeric limits use runtime defaults; `max_runtime` uses Go duration
-syntax such as `30s`, `10m`, or `1h30m`.
+The scenario controls maximum wall time, task attempts, queued tasks, model
+calls, annotation actions, relationship depth, and repeated-pattern handling.
+Missing, zero, or negative numeric limits use runtime defaults; `max_runtime`
+uses Go duration syntax such as `30s`, `10m`, or `1h30m`.
 
 The effective defaults and validated `score_shadow` ranges are listed in
 [`../../scenarios/README.md`](../../scenarios/README.md#limits).
 
 Runs can finish as completed, partial, failed, or cancelled. A partial outcome
 preserves useful completed work while making the limiting or failure condition
-visible. Dry runs perform retrieval and model analysis but do not mutate case
+visible. A run whose discovery cap (`max_todos`) kept a discovered task out of
+the queue ends partial at that limit even when every queued task completed.
+Dry runs perform retrieval and model analysis but do not mutate case
 annotations.
 
 The engine checks model proposals before it acts on them. An invalid annotation
@@ -180,6 +182,18 @@ retried. An event ID is always read as text, so an all-digit ID is never
 replaced by the analyzed event. From the mission plan, the engine keeps at most
 three executable initial tasks, lowest priority number first, and drops the
 others with a trace entry; the run fails only when no executable task remains.
+
+The engine also bounds the reads the model requests. `get_high_score_events`
+always retrieves seeds in pages of 100, up to 500 events, so its `limit`
+argument is accepted but has no effect; every other `limit` is capped at 100.
+Only `search_events` passes `max_score` to the server.
+`get_events_around_time` and `find_related_events` accept it too, and a
+score-shadow branch applies its child score ceiling to them and to
+`get_log_line_neighborhood`. For these three the server first selects up to
+`limit` events (around a time, the ones nearest the pivot), and the engine
+then drops those above the ceiling. Such a result can hold fewer than `limit`
+events, and lower-scoring events outside the server's selection are not
+retrieved; a narrower window or `search_events` with `max_score` reaches them.
 
 ## Score-shadow scenarios
 

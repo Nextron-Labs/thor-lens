@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -68,5 +70,64 @@ func TestNewEngineAppliesDefaultPatternThreshold(t *testing.T) {
 		if eng.patternTracker.threshold != 5 {
 			t.Fatalf("pattern threshold for %d = %d, want 5", threshold, eng.patternTracker.threshold)
 		}
+	}
+}
+
+// A todo the discovery cap refuses is work the run never did, so the run ends
+// partial at that limit instead of reporting completion.
+func TestDiscoveryCapEndsTheRunPartial(t *testing.T) {
+	state := NewInvestigationState("run", "scenario", "mission", nil)
+	e := newLoopTestEngine(state)
+	e.limits.maxTodos = 3
+	added := 0
+	for i := range 6 {
+		if e.addTodo(TodoItem{Type: "expand", Source: "mission", Description: fmt.Sprintf("todo %d", i), Priority: i}) {
+			added++
+		}
+	}
+	if added != 3 {
+		t.Fatalf("added %d todos, want 3 under a cap of 3", added)
+	}
+
+	if err := e.investigationLoop(context.Background()); err != nil {
+		t.Fatalf("investigationLoop() error = %v", err)
+	}
+
+	if progress := state.GetProgress(); progress.Processed != 3 || progress.Pending != 0 {
+		t.Fatalf("progress = %+v, want the 3 queued todos processed", progress)
+	}
+	const wantReason = "limit reached: discovery cap (3 todos); 3 discovered todos were not queued"
+	if !e.LimitReached() || e.CompletionReason() != wantReason {
+		t.Fatalf("LimitReached() = %v, CompletionReason() = %q; want true, %q", e.LimitReached(), e.CompletionReason(), wantReason)
+	}
+	traced := 0
+	for _, entry := range e.thinkingLog.GetAll() {
+		if entry.Summary == "Discovery cap reached" {
+			traced++
+		}
+	}
+	if traced != 1 {
+		t.Fatalf("%d \"Discovery cap reached\" trace entries, want one for the first refused todo", traced)
+	}
+}
+
+// A run that queues exactly as many todos as the cap allows refused nothing,
+// so it completes.
+func TestDiscoveryCapFilledExactlyCompletes(t *testing.T) {
+	state := NewInvestigationState("run", "scenario", "mission", nil)
+	e := newLoopTestEngine(state)
+	e.limits.maxTodos = 3
+	for i := range 3 {
+		if !e.addTodo(TodoItem{Type: "expand", Source: "mission", Description: fmt.Sprintf("todo %d", i), Priority: i}) {
+			t.Fatalf("todo %d was refused under a cap of 3", i)
+		}
+	}
+
+	if err := e.investigationLoop(context.Background()); err != nil {
+		t.Fatalf("investigationLoop() error = %v", err)
+	}
+
+	if e.LimitReached() || e.CompletionReason() != "" {
+		t.Fatalf("LimitReached() = %v, CompletionReason() = %q; want a completed run", e.LimitReached(), e.CompletionReason())
 	}
 }

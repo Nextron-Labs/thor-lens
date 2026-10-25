@@ -259,8 +259,8 @@ func newRunEngine(cfg *agentconfig.Config, sc *scenario.Scenario) (*engine.Engin
 	debug("Using %s provider, model: %s", provider.Name(), provider.Config.Model)
 
 	limits := agentruntime.ResolveLimits(sc, runMaxActions)
-	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, maxSteps=%d, maxDepth=%d, patternThreshold=%d",
-		limits.MaxRuntime, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth, limits.PatternThreshold)
+	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, maxTodos=%d, maxSteps=%d, maxDepth=%d, patternThreshold=%d",
+		limits.MaxRuntime, limits.MaxLLMCalls, limits.MaxActions, limits.MaxTodos, limits.MaxSteps, limits.MaxDepth, limits.PatternThreshold)
 
 	// No AssessmentRecorder: the assessment store is not reachable over MCP.
 	engineCfg := agentruntime.BuildEngineConfig(cfg, provider, limits, agentruntime.EngineOptions{

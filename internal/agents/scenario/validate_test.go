@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -162,6 +163,25 @@ func TestDocumentedYAMLExamplesValidate(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// limits.max_todos is the run's discovery cap. The strict parser accepts it,
+// and the scenario list carries it to the Agent Management overview.
+func TestScenarioLimitsAcceptMaxTodos(t *testing.T) {
+	parsed, err := ParseScenario([]byte(validScenarioYAML + "limits:\n  max_total_actions: 10\n  max_todos: 2500\n"))
+	if err != nil {
+		t.Fatalf("ParseScenario() error = %v", err)
+	}
+	if err := parsed.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	encoded, err := json.Marshal(parsed.Limits)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	if !strings.Contains(string(encoded), `"max_todos":2500`) {
+		t.Fatalf("limits encode as %s, want max_todos 2500", encoded)
 	}
 }
 

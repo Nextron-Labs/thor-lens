@@ -148,6 +148,7 @@ type ExecutionStats struct {
 	TodosProcessed  int `json:"todos_processed"`
 	TodosSkipped    int `json:"todos_skipped"`
 	TodosFailed     int `json:"todos_failed"`
+	TodosRefused    int `json:"todos_refused"` // New todos the discovery cap kept out of the queue; duplicates do not count
 	StepsTaken      int `json:"steps_taken"`
 	MaxDepthReached int `json:"max_depth_reached"`
 }
@@ -207,18 +208,21 @@ func (s *InvestigationState) IsScoreShadowRootSeedRegistered(eventID string) boo
 	return registered
 }
 
-// AddTodoWithLimit adds an item unless it is a duplicate or the discovery cap is reached.
+// AddTodoWithLimit adds an item unless it is a duplicate or the discovery cap is
+// reached. A new item the cap refuses is counted in Stats.TodosRefused.
 func (s *InvestigationState) AddTodoWithLimit(item TodoItem, maxTotal int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if maxTotal > 0 && s.todoQueue.totalAdd >= maxTotal {
+	tracksEvent := item.EventID != "" && (item.Type == "investigate" || item.Type == "event")
+	if tracksEvent && (s.ProcessedEvents[item.EventID] || s.QueuedEvents[item.EventID] || s.failedEvents[item.EventID]) {
 		return false
 	}
-	if item.EventID != "" && (item.Type == "investigate" || item.Type == "event") {
-		if s.ProcessedEvents[item.EventID] || s.QueuedEvents[item.EventID] || s.failedEvents[item.EventID] {
-			return false
-		}
+	if maxTotal > 0 && s.todoQueue.totalAdd >= maxTotal {
+		s.Stats.TodosRefused++
+		return false
+	}
+	if tracksEvent {
 		s.QueuedEvents[item.EventID] = true
 	}
 

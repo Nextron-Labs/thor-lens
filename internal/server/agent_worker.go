@@ -607,16 +607,18 @@ func effectiveRunLimits(sc *scenario.Scenario, requestedMaxActions int) status.A
 }
 
 // engineLimits is the budget the engine runs with: the one recorded with the
-// run, plus the scenario's skip-pattern threshold, which the record does not
-// hold.
+// run, plus the scenario's discovery cap and skip-pattern threshold, which the
+// record does not hold.
 func (w *AgentWorker) engineLimits() agentruntime.Limits {
+	scenarioLimits := agentruntime.ResolveLimits(w.scenario, 0)
 	return agentruntime.Limits{
 		MaxRuntime:       time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
 		MaxLLMCalls:      w.limits.MaxLLMCalls,
 		MaxActions:       w.limits.MaxActions,
+		MaxTodos:         scenarioLimits.MaxTodos,
 		MaxSteps:         w.limits.MaxSteps,
 		MaxDepth:         w.limits.MaxDepth,
-		PatternThreshold: agentruntime.ResolveLimits(w.scenario, 0).PatternThreshold,
+		PatternThreshold: scenarioLimits.PatternThreshold,
 	}
 }
 
