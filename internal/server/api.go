@@ -147,7 +147,7 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 	counts := meta.ObjectTypeCounts
 	sourceRecords := meta.SourceRecords
 	if sourceRecords == 0 && meta.InputLines > 0 {
-		sourceRecords = meta.InputLines
+		sourceRecords = meta.InputLines - meta.BlankLines
 	}
 	timelineTimedRows := meta.TimelineTimedRows
 	observationOnlyRows := meta.ObservationOnlyRows

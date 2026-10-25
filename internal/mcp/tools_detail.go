@@ -103,7 +103,7 @@ func (h *Handler) buildCaseInfo(ctx context.Context) (CaseInfoResponse, error) {
 	meta := snapshot.meta
 	sourceRecords := meta.SourceRecords
 	if sourceRecords == 0 && meta.InputLines > 0 {
-		sourceRecords = meta.InputLines
+		sourceRecords = meta.InputLines - meta.BlankLines
 	}
 	timelineTimedRows := meta.TimelineTimedRows
 	fullyUntimedRows := meta.FullyUntimedRows

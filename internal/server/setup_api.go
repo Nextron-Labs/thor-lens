@@ -605,7 +605,7 @@ func (h *caseHost) listCasesWithLists(lists ingestionLists) ([]caseSummary, erro
 func summaryFromMeta(directoryName string, meta *timeline.CaseMeta, lists ingestionLists) caseSummary {
 	sourceRecords := meta.SourceRecords
 	if sourceRecords == 0 && meta.InputLines > 0 {
-		sourceRecords = meta.InputLines
+		sourceRecords = meta.InputLines - meta.BlankLines
 	}
 	timelineTimedRows := meta.TimelineTimedRows
 	fullyUntimedRows := meta.FullyUntimedRows
