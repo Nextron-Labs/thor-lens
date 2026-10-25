@@ -146,6 +146,10 @@ bucket API does not expose per-host score sums. Tooltips provide exact host
 counts and percentages, rank the five largest host contributions, and summarize
 the remainder instead of relying on color alone.
 
+Scores have the same color in every view, in the bands of the histogram legend:
+up to 20 unscored, 21–39 Info, 40–59 Notice, 60–80 Warning, and 81 or more
+Alert. The score card of the **Overview** tab names the band.
+
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
 year interval. Drag across the plot to select a range, click a bucket to zoom,
