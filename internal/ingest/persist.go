@@ -444,68 +444,17 @@ func (r *Receiver) recoverSpools() (valid bool, err error) {
 			return nil
 		}
 		if info.Size() > source.Bytes {
-			file, openErr := os.Open(path)
-			if openErr != nil {
+			partial, err := r.replaySpoolTail(path, info, source, diagnostic)
+			if err != nil {
 				failed = true
 				return nil
 			}
-			if _, seekErr := file.Seek(source.Bytes, io.SeekStart); seekErr != nil {
-				_ = file.Close()
+			addedDelimiter, err := delimitOrSyncSpool(path, partial)
+			if err != nil {
 				failed = true
 				return nil
 			}
-			partial, readErr := r.replayDurableTail(file, info.Size()-source.Bytes, source, diagnostic, info.ModTime().UTC())
-			closeErr := file.Close()
-			if readErr != nil || closeErr != nil {
-				failed = true
-				return nil
-			}
-			addedDelimiter := int64(0)
-			if partial {
-				appendFile, appendErr := openAppendNoFollow(path, 0o600)
-				if appendErr != nil {
-					failed = true
-					return nil
-				}
-				written, writeErr := appendFile.Write([]byte{'\n'})
-				if writeErr == nil && written != 1 {
-					writeErr = io.ErrShortWrite
-				}
-				if writeErr == nil {
-					writeErr = appendFile.Sync()
-				}
-				closeAppendErr := appendFile.Close()
-				if writeErr != nil || closeAppendErr != nil {
-					failed = true
-					return nil
-				}
-				addedDelimiter = 1
-			} else {
-				// The tail may have survived only in the OS page cache after the
-				// previous process died. Make it durable before advancing the
-				// manifest checkpoint to the observed physical EOF.
-				syncFile, syncOpenErr := openWriteNoFollow(path, 0o600)
-				if syncOpenErr != nil {
-					failed = true
-					return nil
-				}
-				syncErr := syncFile.Sync()
-				closeSyncErr := syncFile.Close()
-				if syncErr != nil || closeSyncErr != nil {
-					failed = true
-					return nil
-				}
-			}
-			delta := info.Size() - source.Bytes + addedDelimiter
-			r.state.Bytes += delta
-			source.Bytes = info.Size() + addedDelimiter
-			observed := info.ModTime().UTC()
-			if r.state.FirstReceivedAt == nil || observed.Before(*r.state.FirstReceivedAt) {
-				r.state.FirstReceivedAt = timePointer(observed)
-			}
-			if r.state.LastReceivedAt == nil || observed.After(*r.state.LastReceivedAt) {
-				r.state.LastReceivedAt = timePointer(observed)
-			}
+			r.advanceRecoveredSource(source, info.Size()+addedDelimiter, info.ModTime().UTC())
 			changed = true
 		}
 		return nil
@@ -560,6 +509,78 @@ func (r *Receiver) recoverSpools() (valid bool, err error) {
 		}
 	}
 	return true, nil
+}
+
+// replaySpoolTail reduces the tail of the spool at path beyond the checkpoint
+// of source into the manifest (see replayDurableTail). partial reports a tail
+// whose last line has no newline.
+func (r *Receiver) replaySpoolTail(path string, info os.FileInfo, source *manifestSource, diagnostic bool) (partial bool, err error) {
+	file, openErr := os.Open(path)
+	if openErr != nil {
+		return false, openErr
+	}
+	if _, seekErr := file.Seek(source.Bytes, io.SeekStart); seekErr != nil {
+		_ = file.Close()
+		return false, seekErr
+	}
+	partial, readErr := r.replayDurableTail(file, info.Size()-source.Bytes, source, diagnostic, info.ModTime().UTC())
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil {
+		return false, errors.Join(readErr, closeErr)
+	}
+	return partial, nil
+}
+
+// delimitOrSyncSpool makes the replayed tail of the spool at path durable
+// before the checkpoint advances past it. A partial tail is delimited first,
+// so that the next record starts on a line of its own; addedDelimiter is the
+// byte that adds.
+func delimitOrSyncSpool(path string, partial bool) (addedDelimiter int64, err error) {
+	if partial {
+		appendFile, appendErr := openAppendNoFollow(path, 0o600)
+		if appendErr != nil {
+			return 0, appendErr
+		}
+		written, writeErr := appendFile.Write([]byte{'\n'})
+		if writeErr == nil && written != 1 {
+			writeErr = io.ErrShortWrite
+		}
+		if writeErr == nil {
+			writeErr = appendFile.Sync()
+		}
+		closeAppendErr := appendFile.Close()
+		if writeErr != nil || closeAppendErr != nil {
+			return 0, errors.Join(writeErr, closeAppendErr)
+		}
+		return 1, nil
+	}
+	// The tail may have survived only in the OS page cache after the
+	// previous process died. Make it durable before advancing the
+	// manifest checkpoint to the observed physical EOF.
+	syncFile, syncOpenErr := openWriteNoFollow(path, 0o600)
+	if syncOpenErr != nil {
+		return 0, syncOpenErr
+	}
+	syncErr := syncFile.Sync()
+	closeSyncErr := syncFile.Close()
+	if syncErr != nil || closeSyncErr != nil {
+		return 0, errors.Join(syncErr, closeSyncErr)
+	}
+	return 0, nil
+}
+
+// advanceRecoveredSource advances the checkpoint of source to size, past its
+// replayed tail, which was received when its spool was last written: observed.
+func (r *Receiver) advanceRecoveredSource(source *manifestSource, size int64, observed time.Time) {
+	delta := size - source.Bytes
+	r.state.Bytes += delta
+	source.Bytes = size
+	if r.state.FirstReceivedAt == nil || observed.Before(*r.state.FirstReceivedAt) {
+		r.state.FirstReceivedAt = timePointer(observed)
+	}
+	if r.state.LastReceivedAt == nil || observed.After(*r.state.LastReceivedAt) {
+		r.state.LastReceivedAt = timePointer(observed)
+	}
 }
 
 // unlistedSpools returns a source for each spool in sources/ that the
