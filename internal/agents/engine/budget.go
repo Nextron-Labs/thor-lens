@@ -10,8 +10,7 @@ func (e *Engine) checkLimits() error {
 		return fmt.Errorf("%w: max LLM calls (%d)", ErrLimitReached, e.limits.maxLLMCalls)
 	}
 
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if actions >= e.limits.maxActions {
+	if actionsTaken(stats) >= e.limits.maxActions {
 		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
 	}
 
@@ -35,10 +34,14 @@ func (e *Engine) beginLLMCall() error {
 }
 
 func (e *Engine) ensureActionBudget() error {
-	stats := e.state.GetStats()
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if actions >= e.limits.maxActions {
+	if actionsTaken(e.state.GetStats()) >= e.limits.maxActions {
 		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
 	}
 	return nil
+}
+
+// actionsTaken is the number of annotation actions a run has written: its
+// tags, comments and bookmarks, which share the run's action budget.
+func actionsTaken(stats ExecutionStats) int {
+	return stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
 }
