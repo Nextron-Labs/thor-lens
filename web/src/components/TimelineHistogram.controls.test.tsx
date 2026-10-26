@@ -413,6 +413,28 @@ describe('TimelineHistogram chart states', () => {
     expect(onBrushSelectionChange).toHaveBeenCalledWith({ from: '2024-03-01T12:00:00', to: '2024-03-04T06:00:00.5' });
   });
 
+  // Outside the chart, the pointer moves over the page, not the chart.
+  it('extends a drag to the edge bar when the pointer leaves the chart', () => {
+    const onBrushSelectionChange = vi.fn();
+    renderHistogram({ buckets: COUNT_FILTERED, onBrushSelectionChange });
+    const { container, xOf } = stubContainerBox();
+
+    fireEvent.mouseDown(container, { button: 0, clientX: xOf(1) });
+    fireEvent.mouseMove(document.body, { clientX: 900 });
+    expect(selectedBars()).toEqual([false, true, true, true]);
+    fireEvent.mouseUp(document.body);
+
+    fireEvent.mouseDown(container, { button: 0, clientX: xOf(2) });
+    fireEvent.mouseMove(document.body, { clientX: -40 });
+    expect(selectedBars()).toEqual([true, true, true, false]);
+    fireEvent.mouseUp(document.body);
+
+    expect(onBrushSelectionChange.mock.calls).toEqual([
+      [{ from: '2024-03-02T00:00:00', to: '2024-03-04T23:59:59.999999999' }],
+      [{ from: '2024-03-01T00:00:00', to: '2024-03-03T23:59:59.999999999' }],
+    ]);
+  });
+
   it('marks every bar a committed selection reaches into', () => {
     renderHistogram({
       buckets: COUNT_FILTERED,
