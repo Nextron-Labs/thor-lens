@@ -662,6 +662,24 @@ describe('DetailPane tabs', () => {
     expect(within(shownPanel()).getByText('Loader drops an implant')).toBeTruthy();
   });
 
+  it('gives the comments note the role of a note, which is not read out at once', () => {
+    renderInspector({ root: RICH });
+    showTab(/Comments/);
+    const panel = shownPanel();
+
+    const note = within(panel).getByRole('note');
+    expect({
+      text: note.textContent,
+      // Still Mantine's Alert.
+      alert: note.className.includes('mantine-Alert-root'),
+      alerts: within(panel).queryAllByRole('alert').length,
+    }).toEqual({
+      text: 'Comments are free-form notes. This event also has 1 structured AI assessment.View Assessments',
+      alert: true,
+      alerts: 0,
+    });
+  });
+
   it('says when there are no comments', () => {
     renderInspector();
     showTab(/Comments/);
