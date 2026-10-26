@@ -308,7 +308,9 @@ audit. An agent tag or bookmark that was removed directly, for example with the
 MCP `remove_tag` or `remove_bookmark` tool, is no longer attributed to any run,
 so undoing a run never brings it back. Deleting run history does not
 automatically remove its annotations; use **Undo run changes** first when both
-should be cleaned up.
+should be cleaned up. Both actions ask for confirmation in a dialog, which also
+shows a failure; after an undo it lists how many annotations were removed,
+restored, and preserved.
 
 ### Standalone CLI
 
