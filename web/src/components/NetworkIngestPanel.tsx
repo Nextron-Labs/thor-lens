@@ -4,13 +4,10 @@ import {
   Badge,
   Box,
   Button,
-  Checkbox,
   Collapse,
   Group,
   Loader,
-  Modal,
   Paper,
-  ScrollArea,
   SimpleGrid,
   Stack,
   Text,
@@ -28,7 +25,6 @@ import {
   IconInfoCircle,
   IconNetwork,
   IconRefresh,
-  IconTrash,
 } from '@tabler/icons-react';
 import {
   useCallback,
@@ -39,14 +35,11 @@ import {
 } from 'react';
 import * as api from '../api/client';
 import type {
-  IngestFinalizeCleanupScan,
-  IngestScanRemovalPreview,
-  IngestScanSummary,
   MCPInfo,
   NetworkIngestResponse,
 } from '../api/types';
 import { useScanRemoval } from '../hooks/useScanRemoval';
-import { getHostnameColor } from '../theme';
+import { useSealReview } from '../hooks/useSealReview';
 import {
   formatAbsoluteTime,
   formatBytes,
@@ -54,41 +47,26 @@ import {
   formatRelativeTime,
 } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
-import {
-  scanRowKey,
-  scanStatus,
-} from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 import {
-  buildHostScanReviews,
   observedScanCount,
   readableError,
   reportedCompleteScanCount,
   sameCaseName,
   sessionAnnouncement,
   sessionHostnames,
-  successfulScanRelation,
-  type HostScanReview,
 } from '../utils/ingestView';
 import { CollectionSetupCard } from './CollectionSetupCard';
+import { Metric } from './Metric';
 import { ReceivedScansTable } from './ReceivedScansTable';
 import { ReceiverDataPathStatus } from './ReceiverDataPathStatus';
 import { ScanRemovalModal } from './ScanRemovalModal';
+import { SealReviewModal } from './SealReviewModal';
 
 const ACTIVE_POLL_INTERVAL_MS = 2_000;
 const IDLE_POLL_INTERVAL_MS = 5_000;
 const DISABLED_POLL_INTERVAL_MS = 30_000;
 const MAX_ERROR_POLL_INTERVAL_MS = 30_000;
-// One seal removes at most this many scans (maxFinalizeCleanupScans on the
-// server), so the seal review checks only that many cleanup candidates.
-const MAX_SEAL_CLEANUP_SCANS = 256;
-// Removal checks the seal review keeps in flight.
-const CLEANUP_PREVIEW_CONCURRENCY = 4;
-
-interface CleanupPreviewState {
-  preview?: IngestScanRemovalPreview;
-  error?: string;
-}
 
 interface NetworkIngestPanelProps {
   // False while the panel's tab is hidden: the panel then stops polling and
@@ -110,184 +88,6 @@ function pollInterval(response: NetworkIngestResponse): number {
     : IDLE_POLL_INTERVAL_MS;
 }
 
-function Metric({
-  label,
-  value,
-  detail,
-  detailColor = 'dimmed',
-}: {
-  label: string;
-  value: string;
-  detail?: string;
-  detailColor?: string;
-}) {
-  return (
-    <Paper p="sm" bg="dark.8" withBorder mih={82}>
-      <Text size="xs" c="dimmed">{label}</Text>
-      <Text size="md" fw={700} ff="monospace" mt={2} truncate title={value}>{value}</Text>
-      {detail ? (
-        <Text size="xs" c={detailColor} mt={3} truncate title={detail}>{detail}</Text>
-      ) : null}
-    </Paper>
-  );
-}
-
-function SealScanReview({
-  groups,
-  cleanupPreviews,
-  previewsPending,
-  uncheckedRefs,
-  selectedRefs,
-  disabled,
-  onToggle,
-}: {
-  groups: HostScanReview[];
-  cleanupPreviews: Record<string, CleanupPreviewState>;
-  previewsPending: boolean;
-  // Cleanup candidates beyond the most one seal removes: not checked.
-  uncheckedRefs: ReadonlySet<string>;
-  selectedRefs: string[];
-  disabled: boolean;
-  onToggle: (scanRef: string, selected: boolean) => void;
-}) {
-  return (
-    <Stack gap="sm">
-      {groups.map((group) => {
-        const hostCovered = group.successfulScans.length > 0;
-        return (
-          <Paper key={group.key} p="sm" bg="dark.8" withBorder>
-            <Stack gap="sm">
-              <Group justify="space-between" align="flex-start" gap="sm" wrap="wrap">
-                <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
-                  <Box
-                    aria-hidden="true"
-                    style={{
-                      width: 9,
-                      height: 9,
-                      borderRadius: 2,
-                      background: getHostnameColor(group.hostname),
-                      flexShrink: 0,
-                    }}
-                  />
-                  <Box style={{ minWidth: 0 }}>
-                    <Text size="sm" fw={700} ff="monospace" truncate title={group.hostname}>
-                      {group.hostname}
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      {group.scans.length} scan {group.scans.length === 1 ? 'attempt' : 'attempts'} observed
-                    </Text>
-                  </Box>
-                </Group>
-                <Badge color={hostCovered ? 'green' : 'orange'} variant="light">
-                  {hostCovered ? 'Host covered' : 'No completed scan'}
-                </Badge>
-              </Group>
-
-              {group.attemptsNeedingReview.map((attempt, index) => {
-                const scanRef = attempt.scan_ref;
-                const previewState = scanRef ? cleanupPreviews[scanRef] : undefined;
-                const preview = previewState?.preview;
-                const status = scanStatus(attempt);
-                const relation = successfulScanRelation(attempt, group.successfulScans);
-                const selectable = Boolean(
-                  hostCovered
-                  && scanRef
-                  && preview?.removable === true
-                  && preview.confirmation_token,
-                );
-                const unchecked = Boolean(scanRef && uncheckedRefs.has(scanRef));
-                const removalReason = !hostCovered
-                  ? 'Keep this attempt: this host has no successful completed scan.'
-                  : previewState?.error
-                    ? previewState.error
-                    : preview?.removable === false
-                      ? preview.blocking_reason || 'This attempt cannot be removed.'
-                      : !scanRef
-                        ? 'This attempt has no stable scan reference and cannot be removed.'
-                        : unchecked
-                          ? `Not checked: one seal removes at most ${formatCount(MAX_SEAL_CLEANUP_SCANS)} scan attempts.`
-                          : undefined;
-                const attemptKey = scanRowKey(attempt, index);
-                return (
-                  <Paper key={attemptKey} p="xs" bg="dark.7" withBorder>
-                    <Group align="flex-start" gap="sm" wrap="nowrap">
-                      {hostCovered ? (
-                        <Tooltip
-                          label={removalReason || 'Remove this attempt before sealing'}
-                          disabled={!removalReason}
-                        >
-                          <span>
-                            <Checkbox
-                              mt={2}
-                              checked={Boolean(scanRef && selectedRefs.includes(scanRef))}
-                              disabled={disabled || previewsPending || !selectable}
-                              onChange={(event) => {
-                                if (scanRef) onToggle(scanRef, event.currentTarget.checked);
-                              }}
-                              aria-label={`Remove scan attempt ${attempt.scan_id || 'with unknown ID'} from ${group.hostname} before sealing`}
-                            />
-                          </span>
-                        </Tooltip>
-                      ) : (
-                        <ThemeIcon color="orange" variant="light" size="sm" mt={1}>
-                          <IconAlertTriangle size={13} />
-                        </ThemeIcon>
-                      )}
-                      <Box style={{ minWidth: 0, flex: 1 }}>
-                        <Group gap="xs" wrap="wrap">
-                          <Text size="xs" fw={700} ff="monospace">
-                            {attempt.scan_id || 'Scan ID not identified'}
-                          </Text>
-                          <Badge color={status.color} variant="light" size="xs">{status.label}</Badge>
-                          <Text size="xs" c="dimmed">
-                            {formatCount(attempt.records)} records
-                          </Text>
-                          {(attempt.startup_observed_at || attempt.first_received_at) ? (
-                            <Text size="xs" c="dimmed">
-                              started {formatAbsoluteTime(attempt.startup_observed_at || attempt.first_received_at || '')}
-                            </Text>
-                          ) : null}
-                        </Group>
-                        {attempt.last_error_message ? (
-                          <Text size="xs" c="red.3" mt={3}>{attempt.last_error_message}</Text>
-                        ) : null}
-                        {hostCovered ? (
-                          <Text size="xs" c="green.3" mt={4}>
-                            <Text component="span" inherit fw={700}>{relation.label}:</Text>{' '}
-                            {relation.scans.map((scan) => scan.scan_id || 'unknown scan').join(', ')}
-                          </Text>
-                        ) : (
-                          <Text size="xs" c="orange.3" mt={4}>
-                            Removing it would leave no completed evidence source for this host.
-                          </Text>
-                        )}
-                        {hostCovered && previewsPending && !previewState && !unchecked ? (
-                          <Text size="xs" c="dimmed" mt={4}>Checking removal safety…</Text>
-                        ) : removalReason ? (
-                          <Text size="xs" c={previewState?.error ? 'red.3' : 'orange.3'} mt={4}>
-                            {removalReason}
-                          </Text>
-                        ) : preview ? (
-                          <Text size="xs" c="dimmed" mt={4}>
-                            Removal check passed · {formatCount(preview.affected_events)} events affected
-                            {(preview.annotation_references ?? 0) === 0
-                              ? ' · no analyst annotation references'
-                              : ` · ${formatCount(preview.annotation_references)} annotation references`}
-                          </Text>
-                        ) : null}
-                      </Box>
-                    </Group>
-                  </Paper>
-                );
-              })}
-            </Stack>
-          </Paper>
-        );
-      })}
-    </Stack>
-  );
-}
-
 export function NetworkIngestPanel({
   active = true,
   initialState,
@@ -305,12 +105,6 @@ export function NetworkIngestPanel({
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [confirmationOpen, setConfirmationOpen] = useState(false);
-  const [finalizePending, setFinalizePending] = useState(false);
-  const [selectedCleanupRefs, setSelectedCleanupRefs] = useState<string[]>([]);
-  const [cleanupPreviews, setCleanupPreviews] = useState<Record<string, CleanupPreviewState>>({});
-  const [cleanupPreviewsPending, setCleanupPreviewsPending] = useState(false);
-  const [cleanupReviewError, setCleanupReviewError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingCase, setOpeningCase] = useState(false);
   const [announcement, setAnnouncement] = useState('');
@@ -324,7 +118,6 @@ export function NetworkIngestPanel({
   );
   const focusTerminalStatusRef = useRef(false);
   const terminalStatusRef = useRef<HTMLDivElement>(null);
-  const cleanupPreviewSequenceRef = useRef(0);
   const currentSnapshot = ingestResponse?.session;
   const currentTransportState = currentSnapshot?.lifecycle;
   const currentScans = useMemo(
@@ -339,37 +132,9 @@ export function NetworkIngestPanel({
     () => deriveHostCoverage(currentScans, currentHostnames),
     [currentHostnames, currentScans],
   );
-  const hostScanReviews = useMemo(
-    () => buildHostScanReviews(currentScans, currentHostnames),
-    [currentHostnames, currentScans],
-  );
-  const scanReviewGroups = useMemo(
-    () => hostScanReviews.filter((group) => group.attemptsNeedingReview.length > 0),
-    [hostScanReviews],
-  );
-  // The review checks and offers the first candidates in the order it lists
-  // them, as many as one seal removes.
-  const { cleanupCandidateScans, uncheckedCleanupRefs } = useMemo(() => {
-    const candidates = new Map<string, IngestScanSummary>();
-    scanReviewGroups.forEach((group) => {
-      if (group.successfulScans.length === 0) return;
-      group.attemptsNeedingReview.forEach((scan) => {
-        if (scan.scan_ref) candidates.set(scan.scan_ref, scan);
-      });
-    });
-    return {
-      cleanupCandidateScans: [...candidates.values()].slice(0, MAX_SEAL_CLEANUP_SCANS),
-      uncheckedCleanupRefs: new Set([...candidates.keys()].slice(MAX_SEAL_CLEANUP_SCANS)),
-    };
-  }, [scanReviewGroups]);
-
   useEffect(() => {
     onCasesChangedRef.current = onCasesChanged;
   }, [onCasesChanged]);
-
-  useEffect(() => () => {
-    cleanupPreviewSequenceRef.current += 1;
-  }, []);
 
   const applyResponse = useCallback((
     fetchedResponse: NetworkIngestResponse,
@@ -520,79 +285,16 @@ export function NetworkIngestPanel({
     },
   });
 
-  const resetFinalizeReview = () => {
-    cleanupPreviewSequenceRef.current += 1;
-    setSelectedCleanupRefs([]);
-    setCleanupPreviews({});
-    setCleanupPreviewsPending(false);
-    setCleanupReviewError(null);
-  };
-
-  const closeFinalizeReview = () => {
-    if (finalizePending) return;
-    setConfirmationOpen(false);
-    resetFinalizeReview();
-  };
-
-  const loadCleanupPreviews = async () => {
-    const sequence = cleanupPreviewSequenceRef.current + 1;
-    cleanupPreviewSequenceRef.current = sequence;
-    setSelectedCleanupRefs([]);
-    setCleanupPreviews({});
-    setCleanupReviewError(null);
-    if (cleanupCandidateScans.length === 0) {
-      setCleanupPreviewsPending(false);
-      return;
-    }
-    setCleanupPreviewsPending(true);
-    const scanRefs = cleanupCandidateScans.flatMap((scan) => (scan.scan_ref ? [scan.scan_ref] : []));
-    const results: Array<readonly [string, CleanupPreviewState]> = [];
-    // The server checks one removal at a time. Keep a few checks in flight,
-    // and start none once this review is closed or reopened.
-    let nextIndex = 0;
-    const checkNextScans = async () => {
-      while (nextIndex < scanRefs.length && cleanupPreviewSequenceRef.current === sequence) {
-        const scanRef = scanRefs[nextIndex];
-        nextIndex += 1;
-        try {
-          const preview = await api.previewNetworkIngestScanRemoval(scanRef);
-          results.push([scanRef, { preview }]);
-        } catch (error: unknown) {
-          results.push([scanRef, { error: readableError(error) }]);
-        }
-      }
-    };
-    await Promise.all(Array.from(
-      { length: Math.min(CLEANUP_PREVIEW_CONCURRENCY, scanRefs.length) },
-      checkNextScans,
-    ));
-    if (cleanupPreviewSequenceRef.current !== sequence) return;
-    setCleanupPreviews(Object.fromEntries(results));
-    if (results.length > 0 && results.every(([, result]) => result.error)) {
-      setCleanupReviewError('THOR Lens could not check the cleanup candidates. You can keep them and seal, or try again.');
-    }
-    setCleanupPreviewsPending(false);
-  };
-
-  const performFinalize = async (
-    allowPartial: boolean,
-    cleanupScans: IngestFinalizeCleanupScan[] = [],
-  ) => {
-    setFinalizePending(true);
-    setActionError(null);
-    try {
-      await api.finalizeNetworkIngest(allowPartial, cleanupScans);
-      setConfirmationOpen(false);
-      resetFinalizeReview();
-      setAnnouncement('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
-      triggerRefresh();
-    } catch (error: unknown) {
-      setActionError(readableError(error));
-      triggerRefresh();
-    } finally {
-      setFinalizePending(false);
-    }
-  };
+  const sealReview = useSealReview({
+    scans: currentScans,
+    hostnames: currentHostnames,
+    hostCoverageSummary,
+    health: currentSnapshot?.health,
+    setActionError,
+    announce: setAnnouncement,
+    triggerRefresh,
+  });
+  const { finalizePending, openFinalizeReview, performFinalize } = sealReview;
 
   if (ingestResponse && !ingestResponse.enabled) {
     return (
@@ -728,8 +430,7 @@ export function NetworkIngestPanel({
       void performFinalize(false);
       return;
     }
-    setConfirmationOpen(true);
-    void loadCleanupPreviews();
+    openFinalizeReview();
   };
 
   const openReceivedCase = async () => {
@@ -785,53 +486,6 @@ export function NetworkIngestPanel({
       ? `${formatCount(scansObserved - scansPopulationEligible)} identified scan ${scansObserved - scansPopulationEligible === 1 ? 'is' : 'are'} not eligible for clean population statistics.`
       : null,
   ].filter((reason): reason is string => reason !== null);
-
-  const removableCleanupRefs = cleanupCandidateScans.flatMap((scan) => {
-    const scanRef = scan.scan_ref;
-    const preview = scanRef ? cleanupPreviews[scanRef]?.preview : undefined;
-    return scanRef && preview?.removable === true && preview.confirmation_token
-      ? [scanRef]
-      : [];
-  });
-  const selectedCleanupRequests: IngestFinalizeCleanupScan[] = selectedCleanupRefs.flatMap(
-    (scanRef) => {
-      const preview = cleanupPreviews[scanRef]?.preview;
-      return preview?.removable === true && preview.confirmation_token
-        ? [{ scan_ref: scanRef, confirmation_token: preview.confirmation_token }]
-        : [];
-    },
-  );
-  const selectedCleanupEventCount = selectedCleanupRefs.reduce((total, scanRef) => (
-    total + (cleanupPreviews[scanRef]?.preview?.affected_events ?? 0)
-  ), 0);
-  const allCleanupCandidatesSelected = removableCleanupRefs.length > 0
-    && removableCleanupRefs.every((scanRef) => selectedCleanupRefs.includes(scanRef));
-  const reviewAttemptRefs = scanReviewGroups.flatMap((group) => (
-    group.attemptsNeedingReview.flatMap((scan) => (scan.scan_ref ? [scan.scan_ref] : []))
-  ));
-  const everyReviewAttemptHasReference = scanReviewGroups.every((group) => (
-    group.attemptsNeedingReview.every((scan) => Boolean(scan.scan_ref))
-  ));
-  const allReviewAttemptsSelected = reviewAttemptRefs.length > 0
-    && everyReviewAttemptHasReference
-    && reviewAttemptRefs.every((scanRef) => selectedCleanupRefs.includes(scanRef));
-  const cleanupFinalizeAllowsPartial = !(
-    hostCoverageSummary.state === 'complete'
-    && health === 'healthy'
-    && allReviewAttemptsSelected
-  );
-
-  const toggleCleanupSelection = (scanRef: string, selected: boolean) => {
-    setSelectedCleanupRefs((current) => (
-      selected
-        ? [...new Set([...current, scanRef])]
-        : current.filter((currentRef) => currentRef !== scanRef)
-    ));
-  };
-
-  const toggleAllCleanupCandidates = () => {
-    setSelectedCleanupRefs(allCleanupCandidatesSelected ? [] : removableCleanupRefs);
-  };
 
   return (
     <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
@@ -1193,179 +847,13 @@ export function NetworkIngestPanel({
 
       <ScanRemovalModal removal={scanRemoval} />
 
-      <Modal
-        opened={confirmationOpen}
-        onClose={closeFinalizeReview}
-        title="Review scan attempts before sealing"
-        size="xl"
-        centered
-        closeOnClickOutside={!finalizePending}
-        closeOnEscape={!finalizePending}
-        withCloseButton={!finalizePending}
-        aria-describedby="network-finalize-description"
-      >
-        <Stack gap="md">
-          <Text id="network-finalize-description" size="sm">
-            Sealing stops this receive session from accepting more data. Findings already received
-            remain valid and available. A scan attempt without a completion marker only means that
-            more evidence might have arrived from that attempt.
-          </Text>
-
-          {hostCoverageSummary.state === 'complete' ? (
-            <Alert color="green" icon={<IconCheck size={17} />}>
-              <Text size="sm" fw={700}>Every observed host has a successful completed scan.</Text>
-              {hostCoverageSummary.retainedIncompleteAttemptCount > 0 ? (
-                <Text size="xs" mt={4}>
-                  {formatCount(hostCoverageSummary.retainedIncompleteAttemptCount)} earlier or failed scan{' '}
-                  {hostCoverageSummary.retainedIncompleteAttemptCount === 1 ? 'attempt remains' : 'attempts remain'}.
-                  Keep them as context, or remove the safe cleanup candidates below.
-                </Text>
-              ) : null}
-            </Alert>
-          ) : hostCoverageSummary.state === 'partial' ? (
-            <Alert color="orange" icon={<IconAlertTriangle size={17} />}>
-              <Text size="sm" fw={700}>Partial host coverage</Text>
-              <Text size="xs" mt={4}>
-                {formatCount(hostCoverageSummary.uncoveredHostCount)} of{' '}
-                {formatCount(hostCoverageSummary.observedHostCount)} observed{' '}
-                {hostCoverageSummary.observedHostCount === 1 ? 'host has' : 'hosts have'} no successful completed scan:{' '}
-                {hostCoverageSummary.uncoveredHostnames.join(', ')}.
-              </Text>
-            </Alert>
-          ) : (
-            <Alert color="orange" icon={<IconAlertTriangle size={17} />}>
-              Host coverage cannot be confirmed from the received scan metadata.
-            </Alert>
-          )}
-
-          <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs">
-            <Metric
-              label="Observed hosts covered"
-              value={hostCoverageSummary.observedHostCount > 0
-                ? `${formatCount(hostCoverageSummary.coveredHostCount)} / ${formatCount(hostCoverageSummary.observedHostCount)}`
-                : '—'}
-            />
-            <Metric
-              label="Successful scan attempts"
-              value={formatCount(hostCoverageSummary.completeAttemptCount)}
-            />
-            <Metric
-              label="Attempts needing review"
-              value={formatCount(hostCoverageSummary.retainedIncompleteAttemptCount)}
-            />
-          </SimpleGrid>
-
-          {scanReviewGroups.length > 0 ? (
-            <Stack gap="xs">
-              <Group justify="space-between" align="center" gap="sm" wrap="wrap">
-                <Box>
-                  <Text size="sm" fw={700}>Scan attempts needing review</Text>
-                  <Text size="xs" c="dimmed">
-                    Cleanup is offered only when the same host already has a successful scan.
-                  </Text>
-                  {uncheckedCleanupRefs.size > 0 ? (
-                    <Text size="xs" c="orange.3" mt={4}>
-                      Removal is checked for the first {formatCount(cleanupCandidateScans.length)} of{' '}
-                      {formatCount(cleanupCandidateScans.length + uncheckedCleanupRefs.size)} cleanup
-                      candidates: one seal removes at most {formatCount(MAX_SEAL_CLEANUP_SCANS)} scan
-                      attempts. Remove others under Received scans before sealing, or keep them.
-                    </Text>
-                  ) : null}
-                </Box>
-                {removableCleanupRefs.length > 0 ? (
-                  <Button
-                    type="button"
-                    variant="subtle"
-                    color="gray"
-                    size="xs"
-                    disabled={finalizePending || cleanupPreviewsPending}
-                    onClick={toggleAllCleanupCandidates}
-                  >
-                    {allCleanupCandidatesSelected ? 'Clear cleanup selection' : 'Select cleanup candidates'}
-                  </Button>
-                ) : null}
-              </Group>
-              <ScrollArea.Autosize mah={430} type="auto" offsetScrollbars>
-                <SealScanReview
-                  groups={scanReviewGroups}
-                  cleanupPreviews={cleanupPreviews}
-                  previewsPending={cleanupPreviewsPending}
-                  uncheckedRefs={uncheckedCleanupRefs}
-                  selectedRefs={selectedCleanupRefs}
-                  disabled={finalizePending}
-                  onToggle={toggleCleanupSelection}
-                />
-              </ScrollArea.Autosize>
-            </Stack>
-          ) : null}
-
-          {cleanupReviewError ? (
-            <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="status">
-              {cleanupReviewError}
-            </Alert>
-          ) : null}
-
-          {partialReasons.length > 0 ? (
-            <Alert color="orange" icon={<IconInfoCircle size={16} />}>
-              <Text size="sm" fw={700}>Additional completeness notes</Text>
-              <Box component="ul" pl="lg" mt={5} style={{ fontSize: 'var(--mantine-font-size-xs)' }}>
-                {partialReasons.map((reason) => <li key={reason}>{reason}</li>)}
-              </Box>
-            </Alert>
-          ) : null}
-
-          {selectedCleanupRequests.length > 0 ? (
-            <Alert color="red" variant="light" icon={<IconTrash size={16} />}>
-              {formatCount(selectedCleanupRequests.length)} selected scan{' '}
-              {selectedCleanupRequests.length === 1 ? 'attempt' : 'attempts'} and{' '}
-              {formatCount(selectedCleanupEventCount)} received events will be permanently removed
-              before the case is sealed. If any safety check has changed, THOR Lens will not perform
-              the cleanup or seal the case.
-            </Alert>
-          ) : null}
-
-          {actionError ? (
-            <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-              {actionError}
-            </Alert>
-          ) : null}
-          <Group justify="flex-end">
-            <Button
-              variant="default"
-              onClick={closeFinalizeReview}
-              disabled={finalizePending}
-            >
-              Keep receiving
-            </Button>
-            <Button
-              color={partialReasons.length > 0 ? 'orange' : 'forensicBlue'}
-              loading={finalizePending}
-              disabled={!canFinalize}
-              aria-describedby="network-finalize-description"
-              onClick={() => void performFinalize(true)}
-            >
-              Keep attempts and seal
-            </Button>
-            {scanReviewGroups.length > 0 ? (
-              <Button
-                color="red"
-                leftSection={<IconTrash size={14} />}
-                loading={finalizePending}
-                disabled={!canFinalize
-                  || selectedCleanupRequests.length === 0
-                  || selectedCleanupRequests.length !== selectedCleanupRefs.length}
-                aria-describedby="network-finalize-description"
-                onClick={() => void performFinalize(
-                  cleanupFinalizeAllowsPartial,
-                  selectedCleanupRequests,
-                )}
-              >
-                Remove {formatCount(selectedCleanupRequests.length)} and seal
-              </Button>
-            ) : null}
-          </Group>
-        </Stack>
-      </Modal>
+      <SealReviewModal
+        review={sealReview}
+        hostCoverageSummary={hostCoverageSummary}
+        partialReasons={partialReasons}
+        canFinalize={canFinalize}
+        actionError={actionError}
+      />
     </Paper>
   );
 }
