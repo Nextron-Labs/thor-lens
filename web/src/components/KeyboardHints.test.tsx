@@ -52,7 +52,25 @@ function renderHints() {
 const shown = () => Boolean(screen.queryByRole('button', { name: 'Collapse keyboard shortcuts' }));
 const collapsed = () => Boolean(screen.queryByRole('button', { name: 'Show keyboard shortcuts' }));
 
+// Each hint as its reader sees it: the keys and the label.
+const hints = () => [...new Set([...document.querySelectorAll('kbd')].map((key) => key.parentElement!))]
+  .map((hint) => [...hint.children].map((part) => part.textContent).join(' '));
+
 describe('KeyboardHints', () => {
+  it('shows the main timeline shortcuts', () => {
+    renderHints();
+    expect(hints()).toEqual([
+      '↑ / ↓ nav',
+      'b bookmark',
+      't tag',
+      'f exclude',
+      'p excl. path',
+      'd deselect',
+      'c clear search',
+      '/ search',
+    ]);
+  });
+
   it('counts one visit per browser session', () => {
     renderHints();
     expect(shown()).toBe(true);

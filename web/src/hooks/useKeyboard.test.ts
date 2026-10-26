@@ -164,6 +164,62 @@ describe('useKeyboard', () => {
     element.closest('table')?.remove();
   });
 
+  // The arrow keys that open and close the details and Escape keep their
+  // default action (scrolling, closing); the other shortcuts take theirs.
+  it('prevents the default action of every shortcut but ArrowRight, ArrowLeft and Escape', () => {
+    renderHook(() => useKeyboard(handlers()));
+
+    expect(Object.fromEntries(SHORTCUTS.map(([key]) => [key, press(key).defaultPrevented]))).toEqual({
+      j: true,
+      ArrowDown: true,
+      k: true,
+      ArrowUp: true,
+      b: true,
+      '/': true,
+      t: true,
+      d: true,
+      f: true,
+      p: true,
+      c: true,
+      Enter: true,
+      ArrowRight: false,
+      ArrowLeft: false,
+      Escape: false,
+    });
+  });
+
+  it('leaves every other key alone', () => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+
+    // Shift makes a letter upper case: J is not j.
+    for (const key of ['J', 'K', 'B', 'T', 'x', '?', ' ', 'Tab', 'Home', 'End', 'PageDown', 'Backspace', 'Delete']) {
+      expect(press(key).defaultPrevented, key).toBe(false);
+    }
+    expect(ran(calls)).toEqual({});
+  });
+
+  // CompactDetailDrawer marks its dialog; while it is open only the shortcuts
+  // for the event it shows run, from the dialog and from the page alike.
+  it.each([
+    ['the page body', () => document.body],
+    ['the evidence dialog', () => document.querySelector('[data-evidence-dialog]')!],
+  ])('runs only b and t from %s while the evidence dialog is open', (_, target) => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-evidence-dialog', '');
+    dialog.tabIndex = -1;
+    document.body.append(dialog);
+
+    const prevented: Record<string, boolean> = {};
+    for (const [key] of SHORTCUTS) prevented[key] = press(key, target()).defaultPrevented;
+    dialog.remove();
+
+    expect(ran(calls)).toEqual({ onToggleBookmark: 1, onFocusTag: 1 });
+    expect(Object.keys(prevented).filter((key) => prevented[key])).toEqual(['b', 't']);
+  });
+
   it('leaves a key that another handler already used', () => {
     const calls = handlers();
     renderHook(() => useKeyboard(calls));
