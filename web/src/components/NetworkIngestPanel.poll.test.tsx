@@ -75,6 +75,8 @@ const fakeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   if ((init?.method ?? 'GET') !== 'GET' || pathname !== '/api/ingest') {
     return json({ error: `no test route for ${pathname}` }, 404, 'Not Found');
   }
+  // Like a real fetch, an aborted request is not sent.
+  if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   requests.push({ at: Date.now() - start, signal: init?.signal });
   if (holdAnswers) {
     return new Promise<Response>((_, reject) => {
@@ -214,6 +216,31 @@ describe('NetworkIngestPanel poll', () => {
     await settle();
     expect(requestTimes()).toEqual([0, 0]);
     expect(screen.getByText('120 received · 40 processing')).toBeTruthy();
+  });
+
+  it('keeps polling when the page is hidden and shown while a failed poll waits to be repeated', async () => {
+    render(panel());
+    await settle();
+
+    // The poll at 5 s meets a network error, which the client repeats after
+    // 150 ms. The page is hidden and shown again before that.
+    let networkErrors = 1;
+    answer = () => {
+      if (networkErrors > 0) {
+        networkErrors -= 1;
+        throw new TypeError('Failed to fetch');
+      }
+      return session();
+    };
+    await advance(5_000);
+    await advance(50);
+    setPageHidden(true);
+    await settle();
+    await advance(50);
+    setPageHidden(false);
+    await settle();
+    await advance(5_000);
+    expect(requestTimes()).toEqual([0, 5_000, 5_100, 10_100]);
   });
 
   it('refreshes at once on request and then waits a full interval', async () => {
