@@ -50,9 +50,9 @@ const (
 //	either    closing                  -            the policy's  deactivated
 //
 // lastAttempt is waiting_for_first_batch, blocked_by_service_operation,
-// blocked_by_active_import or activation_failed. An attempt that finds the
-// slot filled or binding paused records nothing, because the reason is read
-// only while neither is true. A failed activation is logged only when it
+// blocked_by_active_import or activation_failed. It is read only while the
+// slot is empty and binding is not paused, so an attempt that stops because
+// of either records nothing. A failed activation is logged only when it
 // changes the reason.
 //
 // Lock order: while holding one of these locks, take only those to its right.
@@ -62,8 +62,8 @@ const (
 //
 // importAdmission serializes the launcher's mutations: activation, close,
 // removal, upload admission, import publication and sealing. Automatic
-// binding only TryLocks it, and never under projectionMu, so it does not wait
-// behind them. activationMu serializes filling and emptying the slot, and
+// binding only TryLocks it, outside projectionMu, so it never waits behind
+// them. activationMu serializes filling and emptying the slot, and
 // commitCaseDataWithLease holds it so that no runtime is built from a
 // half-published case. Readers hold runtimeMu only to take a lifecycle
 // reference (acquireRequest, acquireOperation) and release it before they

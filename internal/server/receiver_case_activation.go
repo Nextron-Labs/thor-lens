@@ -24,7 +24,8 @@ func (h *caseHost) installIngestionService(service *ingestionService) {
 // maybeActivateReceiverCase claims an empty service-case slot for a queryable
 // receiver case. It must only be called without projectionMu: finalization
 // takes importAdmission before projectionMu, so reversing that order here
-// would deadlock with a concurrent seal operation.
+// would deadlock with a concurrent seal operation. serviceCase documents the
+// lock order and the reasons it records.
 func (h *caseHost) maybeActivateReceiverCase() {
 	if h == nil || !receiverCaseAutoActivationEnabled(h.cfg) || h.ingestion == nil {
 		return
