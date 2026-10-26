@@ -352,6 +352,44 @@ func TestExplicitCloseInterruptsMCPRequestsAndAgentRuns(t *testing.T) {
 	}
 }
 
+// TestMCPBindingState covers every row of the table on serviceCase.
+func TestMCPBindingState(t *testing.T) {
+	receiverCase := &caseRuntime{caseDir: "/cases/receiver-case"}
+	otherCase := &caseRuntime{caseDir: "/cases/other-case"}
+	const receiverDir = "/cases/receiver-case"
+	tests := []struct {
+		name       string
+		view       serviceCaseView
+		wantMode   string
+		wantReason string
+	}{
+		{"manual, empty", serviceCaseView{}, mcpBindingModeManual, mcpStatusWaitingForServiceCase},
+		{"manual, empty after a close", serviceCaseView{deactivated: true}, mcpBindingModeManual, mcpStatusDeactivated},
+		{"manual, active", serviceCaseView{runtime: otherCase}, mcpBindingModeManual, mcpStatusReady},
+		{"manual, active after a close", serviceCaseView{runtime: otherCase, deactivated: true}, mcpBindingModeManual, mcpStatusReady},
+		{"manual, closing", serviceCaseView{closing: true}, mcpBindingModeManual, mcpStatusDeactivated},
+		{"receiver, before an attempt", serviceCaseView{receiverPolicy: true, ingestionCaseDir: receiverDir}, mcpBindingModeReceiver, mcpStatusWaitingForFirstBatch},
+		{"receiver, empty after an attempt", serviceCaseView{receiverPolicy: true, lastAttempt: mcpStatusBlockedByActiveImport, ingestionCaseDir: receiverDir}, mcpBindingModeReceiver, mcpStatusBlockedByActiveImport},
+		{"receiver, empty after a close", serviceCaseView{receiverPolicy: true, deactivated: true, ingestionCaseDir: receiverDir}, mcpBindingModeReceiver, mcpStatusDeactivated},
+		// An attempt that lost TryLock just as a close paused binding.
+		{"receiver, pause outranks a later attempt", serviceCaseView{receiverPolicy: true, deactivated: true, lastAttempt: mcpStatusBlockedByOperation, ingestionCaseDir: receiverDir}, mcpBindingModeReceiver, mcpStatusDeactivated},
+		{"receiver, receiver's case active", serviceCaseView{receiverPolicy: true, runtime: receiverCase, ingestionCaseDir: receiverDir}, mcpBindingModeReceiver, mcpStatusReady},
+		{"receiver, another case active", serviceCaseView{receiverPolicy: true, runtime: otherCase, ingestionCaseDir: receiverDir}, mcpBindingModeManual, mcpStatusBlockedByActiveCase},
+		{"receiver, a case active without a receiver", serviceCaseView{receiverPolicy: true, runtime: receiverCase}, mcpBindingModeManual, mcpStatusBlockedByActiveCase},
+		{"receiver, receiver's case active after a close", serviceCaseView{receiverPolicy: true, runtime: receiverCase, deactivated: true, ingestionCaseDir: receiverDir}, mcpBindingModeManual, mcpStatusReady},
+		{"receiver, another case active after a close", serviceCaseView{receiverPolicy: true, runtime: otherCase, deactivated: true, ingestionCaseDir: receiverDir}, mcpBindingModeManual, mcpStatusReady},
+		{"receiver, closing", serviceCaseView{receiverPolicy: true, closing: true, lastAttempt: mcpStatusActivationFailed, ingestionCaseDir: receiverDir}, mcpBindingModeReceiver, mcpStatusDeactivated},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mode, reason := mcpBindingState(test.view)
+			if mode != test.wantMode || reason != test.wantReason {
+				t.Fatalf("mcpBindingState() = %q, %q; want %q, %q", mode, reason, test.wantMode, test.wantReason)
+			}
+		})
+	}
+}
+
 // importServiceCaseFixture imports a one-event case called name into casesDir.
 func importServiceCaseFixture(t *testing.T, casesDir, name string) string {
 	t.Helper()

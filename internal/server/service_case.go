@@ -168,14 +168,51 @@ func (h *caseHost) activateCase(caseDir string) error {
 	return nil
 }
 
-// mcpBindingState reports both the selected policy and the actual case route.
-// A manually activated case is never mislabeled as the receiver binding when
-// it won the single service-case slot first.
-func (h *caseHost) mcpBindingState(runtime *caseRuntime) (string, string) {
-	deactivated, status := h.binding()
-	if !receiverCaseAutoActivationEnabled(h.cfg) {
-		if runtime == nil {
-			if deactivated {
+// serviceCaseView is one reading of the service case: what mcpBindingState
+// reports on.
+type serviceCaseView struct {
+	receiverPolicy bool // receiverCaseAutoActivationEnabled
+	deactivated    bool
+	lastAttempt    string
+	// runtime is the runtime app-state can use: nil while the slot is empty
+	// and while closing is set.
+	runtime *caseRuntime
+	closing bool
+	// ingestionCaseDir is the receiver's case, "" without a receiver.
+	ingestionCaseDir string
+}
+
+// serviceCaseView reads the service case for app-state, which found runtime
+// in the slot, or a runtime that is closing.
+func (h *caseHost) serviceCaseView(runtime *caseRuntime, closing bool) serviceCaseView {
+	view := serviceCaseView{
+		receiverPolicy: receiverCaseAutoActivationEnabled(h.cfg),
+		runtime:        runtime,
+		closing:        closing,
+	}
+	view.deactivated, view.lastAttempt = h.binding()
+	if h.ingestion != nil {
+		view.ingestionCaseDir = h.ingestion.caseDir
+	}
+	return view
+}
+
+// mcpBindingState reports both the selected policy and the actual case route,
+// as the table on serviceCase shows. A manually activated case is never
+// mislabeled as the receiver binding when it won the single service-case slot
+// first.
+func mcpBindingState(view serviceCaseView) (string, string) {
+	policy := mcpBindingModeManual
+	if view.receiverPolicy {
+		policy = mcpBindingModeReceiver
+	}
+	if view.closing {
+		// App-state no longer advertises a runtime that is closing.
+		return policy, mcpStatusDeactivated
+	}
+	if !view.receiverPolicy {
+		if view.runtime == nil {
+			if view.deactivated {
 				return mcpBindingModeManual, mcpStatusDeactivated
 			}
 			return mcpBindingModeManual, mcpStatusWaitingForServiceCase
@@ -183,11 +220,11 @@ func (h *caseHost) mcpBindingState(runtime *caseRuntime) (string, string) {
 		return mcpBindingModeManual, mcpStatusReady
 	}
 
-	if runtime != nil {
-		if !deactivated && h.ingestion != nil && sameCaseDirectory(runtime.caseDir, h.ingestion.caseDir) {
+	if runtime := view.runtime; runtime != nil {
+		if !view.deactivated && view.ingestionCaseDir != "" && sameCaseDirectory(runtime.caseDir, view.ingestionCaseDir) {
 			return mcpBindingModeReceiver, mcpStatusReady
 		}
-		if !deactivated {
+		if !view.deactivated {
 			return mcpBindingModeManual, mcpStatusBlockedByActiveCase
 		}
 		return mcpBindingModeManual, mcpStatusReady
@@ -195,11 +232,11 @@ func (h *caseHost) mcpBindingState(runtime *caseRuntime) (string, string) {
 	// The pause is the authoritative policy state. A best-effort activation
 	// attempt can lose TryLock just as a close request pauses binding and
 	// leave an older transient reason in lastAttempt.
-	if deactivated {
+	if view.deactivated {
 		return mcpBindingModeReceiver, mcpStatusDeactivated
 	}
-	if status == "" {
-		status = mcpStatusWaitingForFirstBatch
+	if view.lastAttempt == "" {
+		return mcpBindingModeReceiver, mcpStatusWaitingForFirstBatch
 	}
-	return mcpBindingModeReceiver, status
+	return mcpBindingModeReceiver, view.lastAttempt
 }
