@@ -112,12 +112,16 @@ func (l *LiveCase) Apply(ctx context.Context, checkpoint LiveCheckpoint) (LiveSn
 	if err != nil {
 		return LiveSnapshot{}, err
 	}
+	ingestion, err := encodeLiveIngestion(checkpoint.Ingestion)
+	if err != nil {
+		return LiveSnapshot{}, err
+	}
 	metadata := liveBatchMetadata{
-		Version: liveProjectionVersion, SchemaVersion: liveSchemaVersion,
+		Version: liveBatchMetadataVersion, SchemaVersion: liveSchemaVersion,
 		SessionID: l.state.SessionID, CaseName: l.state.CaseName,
 		PreviousRevision: l.state.Revision, Revision: l.state.Revision + 1,
 		ImportTime: l.state.ImportTime, LogTimezone: l.state.LogTimezone,
-		Ranges: ranges, Delta: delta, Ingestion: timeline.CloneIngestionMeta(checkpoint.Ingestion),
+		Ranges: ranges, Delta: delta, IngestionSHA256: ingestion.sha256,
 	}
 	metadata.BatchID, err = liveBatchID(metadata)
 	if err != nil {
@@ -132,11 +136,11 @@ func (l *LiveCase) Apply(ctx context.Context, checkpoint LiveCheckpoint) (LiveSn
 		artifacts = map[string][]byte{"diagnostics.jsonl": diagnostics}
 	}
 	if l.state.Revision == 0 {
-		if err := l.publishFirstBatch(metadata, encodedMetadata, events, artifacts); err != nil {
+		if err := l.publishFirstBatch(metadata, encodedMetadata, ingestion, events, artifacts); err != nil {
 			return LiveSnapshot{}, err
 		}
 	} else {
-		if err := l.publishNextBatch(metadata, encodedMetadata, events, artifacts); err != nil {
+		if err := l.publishNextBatch(metadata, encodedMetadata, ingestion, events, artifacts); err != nil {
 			l.failed = true
 			return LiveSnapshot{}, err
 		}
@@ -145,7 +149,7 @@ func (l *LiveCase) Apply(ctx context.Context, checkpoint LiveCheckpoint) (LiveSn
 	return l.snapshotLocked(caughtUp), nil
 }
 
-func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata []byte, events []timeline.Event, artifacts map[string][]byte) error {
+func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata []byte, ingestion liveIngestion, events []timeline.Event, artifacts map[string][]byte) error {
 	parent := filepath.Dir(l.cfg.CaseDir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return fmt.Errorf("create live case parent: %w", err)
@@ -165,6 +169,9 @@ func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata
 			_ = os.RemoveAll(stageDir)
 		}
 	}()
+	if err := ingestion.write(stageDir); err != nil {
+		return err
+	}
 	written, err := storage.WriteLiveBatch(
 		filepath.Join(stageDir, "events"), filepath.Join(stageDir, ".live", "staging"),
 		metadata.BatchID, encodedMetadata, events, artifacts,
@@ -179,6 +186,7 @@ func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata
 	if err := applyLiveBatchMetadata(&next, metadata); err != nil {
 		return err
 	}
+	next.Ingestion = timeline.CloneIngestionMeta(ingestion.meta)
 	if err := materializeLiveProjection(stageDir, next, []storage.LiveBatch{written}); err != nil {
 		return err
 	}
@@ -201,7 +209,10 @@ func (l *LiveCase) publishFirstBatch(metadata liveBatchMetadata, encodedMetadata
 // publishNextBatch reads only the batch it publishes. The earlier batches are
 // immutable and were verified when the case was opened or rebuilt; listing
 // and hashing them again would make every Apply slower as the case grows.
-func (l *LiveCase) publishNextBatch(metadata liveBatchMetadata, encodedMetadata []byte, events []timeline.Event, artifacts map[string][]byte) error {
+func (l *LiveCase) publishNextBatch(metadata liveBatchMetadata, encodedMetadata []byte, ingestion liveIngestion, events []timeline.Event, artifacts map[string][]byte) error {
+	if err := ingestion.write(l.cfg.CaseDir); err != nil {
+		return err
+	}
 	written, err := storage.WriteLiveBatch(
 		filepath.Join(l.cfg.CaseDir, "events"), filepath.Join(l.cfg.CaseDir, ".live", "staging"),
 		metadata.BatchID, encodedMetadata, events, artifacts,
@@ -216,6 +227,7 @@ func (l *LiveCase) publishNextBatch(metadata liveBatchMetadata, encodedMetadata 
 	if err := applyLiveBatchMetadata(&next, metadata); err != nil {
 		return err
 	}
+	next.Ingestion = timeline.CloneIngestionMeta(ingestion.meta)
 	if err := l.appendLiveDiagnostics(written); err != nil {
 		return fmt.Errorf("%w: commit live projection state", ErrLiveProjectionFail)
 	}
