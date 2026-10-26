@@ -132,6 +132,10 @@ and Hosts appears, expanded, only for multi-host cases. Counts are loaded
 independently from the current evidence page, so a brief loading state is
 normal when a case opens. The refresh button reloads evidence and annotations.
 
+Selecting a counted value lists the events counted for it, and excluding it
+lists the rest. Hosts lists every hostname as stored, blanks around it
+included, and filters by that spelling.
+
 An active-filter summary appears above the table. It distinguishes imported
 source records from expanded timeline points and provides direct views for
 assessments without timeline time and observation-only scan messages. Extreme timestamp

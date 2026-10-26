@@ -1910,7 +1910,9 @@ func storedHostnameFilterValue(hostname string) string {
 
 // GetHostnameCountsContext returns counts by hostname, leaving out the rows
 // that match one of exclusionPatterns, and stops when its request context is
-// cancelled.
+// cancelled. Like the hostname facet of GetFilteredCountsWithFilterContext it
+// keys a count by the stored hostname, which the hostname filter compares
+// exactly, and an empty one by "(unknown)".
 func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
 	query, args, _ := appendExclusionFilter(`
 		SELECT hostname, COUNT(*) as count
@@ -1932,7 +1934,10 @@ func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context, exclusionPa
 		if err := rows.Scan(&hostname, &count); err != nil {
 			return nil, err
 		}
-		counts[displayHostname(hostname)] = count
+		if hostname == "" {
+			hostname = "(unknown)"
+		}
+		counts[hostname] = count
 	}
 
 	return counts, rows.Err()
