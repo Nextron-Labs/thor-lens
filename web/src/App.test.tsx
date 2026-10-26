@@ -1228,6 +1228,26 @@ describe('App keyboard shortcuts', () => {
       fireEvent.keyDown(dialog, { key: 't' });
       expect(document.activeElement).toBe(within(dialog).getByPlaceholderText('Add tag...'));
     });
+
+    // Unlike the details dialog, the filters drawer holds no shortcut back:
+    // they act on the timeline behind it.
+    it('act on the timeline behind the filters drawer once they are closed', async () => {
+      const dialog = await openCompactDetails();
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Evidence details' })).toBeNull());
+      act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+      fireEvent.keyDown(document.body, { key: '/' });
+      const drawer = await screen.findByRole('dialog', { name: 'Filters' });
+      const refresh = within(drawer).getByRole('button', { name: 'Refresh evidence and annotations' });
+      act(() => refresh.focus());
+
+      fireEvent.keyDown(refresh, { key: 'j' });
+      await waitFor(() => expect(selectedTitles()).toEqual(['Event 1 title']));
+      fireEvent.keyDown(refresh, { key: 'b' });
+      await screen.findByText('Analyst bookmark added');
+      expect(requestsTo('PUT', `/api/event/${server.events[1].event_id}/bookmark`)).toHaveLength(1);
+      expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeNull();
+    });
   });
 
   it.each(places)('moves the selection and opens and closes the details from the %s', async (place) => {

@@ -710,7 +710,8 @@ Keyboard shortcuts:
 
 | Key | Action |
 |-----|--------|
-| `j` / `k` or `Down` / `Up` | Navigate events |
+| `k` / `Up` | Previous event |
+| `j` / `Down` | Next event |
 | `Enter` / `Right` | Open or show event details |
 | `Left` / `Esc` | Go back in reference inspection or close details |
 | `b` | Toggle bookmark |
@@ -720,7 +721,6 @@ Keyboard shortcuts:
 | `p` | Add parent path to exclusion filters |
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
-| `Esc` | Close detail pane or modal |
 
 ## Agentic Workflows
 
