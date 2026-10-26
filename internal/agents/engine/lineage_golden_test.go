@@ -602,20 +602,22 @@ func TestPromoteQueuedEventLineageGolden(t *testing.T) {
 		promote func(*InvestigationState) bool
 	}{
 		{name: "priority only", promote: func(state *InvestigationState) bool {
-			return state.PromoteQueuedEvent("child", 5, 2, "context:new-parent")
+			return state.PromoteQueuedEvent("child", 5, 2, "context:new-parent", Lineage{})
 		}},
 		{name: "not more urgent", promote: func(state *InvestigationState) bool {
-			return state.PromoteQueuedEvent("child", 20, 4, "")
+			return state.PromoteQueuedEvent("child", 20, 4, "", Lineage{})
 		}},
 		{name: "full proof", promote: func(state *InvestigationState) bool {
-			return state.PromoteQueuedEventWithProof("child", 5, 2, "context:new-parent",
-				"new-seed", "new-parent", "new relationship", "new-family", scoreShadowRelationSameObject, evidence)
+			return state.PromoteQueuedEvent("child", 5, 2, "context:new-parent", Lineage{
+				SeedEventID: "new-seed", ParentEventID: "new-parent", Relationship: "new relationship",
+				CandidateFamily: "new-family", RelationType: scoreShadowRelationSameObject, EvidenceEventIDs: evidence,
+			})
 		}},
 		{name: "empty proof keeps lineage", promote: func(state *InvestigationState) bool {
-			return state.PromoteQueuedEventWithProof("child", 5, 2, "", "", "", "", "", "", nil)
+			return state.PromoteQueuedEvent("child", 5, 2, "", Lineage{})
 		}},
 		{name: "unknown event", promote: func(state *InvestigationState) bool {
-			return state.PromoteQueuedEventWithProof("missing", 5, 2, "x", "new-seed", "", "", "", "", evidence)
+			return state.PromoteQueuedEvent("missing", 5, 2, "x", Lineage{SeedEventID: "new-seed", EvidenceEventIDs: evidence})
 		}},
 	} {
 		state := queue()

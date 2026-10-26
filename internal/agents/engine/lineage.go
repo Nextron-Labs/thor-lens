@@ -21,6 +21,33 @@ func (l Lineage) clone() Lineage {
 	return l
 }
 
+// replacedBy returns the lineage with every non-empty field of next in place
+// of its own.
+func (l Lineage) replacedBy(next Lineage) Lineage {
+	if next.SeedEventID != "" {
+		l.SeedEventID = next.SeedEventID
+	}
+	if next.ParentEventID != "" {
+		l.ParentEventID = next.ParentEventID
+	}
+	if next.Relationship != "" {
+		l.Relationship = next.Relationship
+	}
+	if next.CandidateFamily != "" {
+		l.CandidateFamily = next.CandidateFamily
+	}
+	if next.DiscoveryFamily != "" {
+		l.DiscoveryFamily = next.DiscoveryFamily
+	}
+	if next.RelationType != "" {
+		l.RelationType = next.RelationType
+	}
+	if len(next.EvidenceEventIDs) > 0 {
+		l.EvidenceEventIDs = append([]string(nil), next.EvidenceEventIDs...)
+	}
+	return l
+}
+
 // lineage is the branch a deterministic discovery admission gives its event.
 func (a discoveryAdmission) lineage() Lineage {
 	return Lineage{

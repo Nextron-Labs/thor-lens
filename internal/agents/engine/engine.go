@@ -2397,10 +2397,7 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 				return e.promoteQueuedEventPriority(queued, priority, source)
 			}
 		}
-		if e.state.PromoteQueuedEventWithProof(
-			event.EventID, priority, depth, source, lineage.SeedEventID, lineage.ParentEventID,
-			lineage.Relationship, lineage.CandidateFamily, lineage.RelationType, lineage.EvidenceEventIDs,
-		) {
+		if e.state.PromoteQueuedEvent(event.EventID, priority, depth, source, lineage) {
 			if queued.SeedEventID != "" && queued.SeedEventID != lineage.SeedEventID {
 				e.releaseScoreShadowChild(queued.SeedEventID, event.EventID)
 			}
@@ -2429,7 +2426,7 @@ func (e *Engine) promoteQueuedEventPriority(queued *TodoItem, priority int, sour
 	}
 	// Depth describes the retained proof path and must not be shortened by a
 	// weaker lineage. Only the queue ordering changes here.
-	return e.state.PromoteQueuedEvent(queued.EventID, priority, queued.Depth, source)
+	return e.state.PromoteQueuedEvent(queued.EventID, priority, queued.Depth, source, Lineage{})
 }
 
 func scoreShadowLineagePromotionIsStronger(queued *TodoItem, candidate TodoItem) bool {
