@@ -223,7 +223,7 @@ Import options:
 
 | Option | Description |
 |--------|-------------|
-| `--log, -l` | Path to a THOR log file. Can be specified more than once. |
+| `--log, -l` | Path to a THOR log file. Repeat `--log` for each file. A comma is part of the path, so `--log a.jsonl,b.jsonl` names one file. |
 | `--log-dir` | Import all supported log files from a directory. |
 | `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
@@ -399,7 +399,7 @@ Serve options:
 | `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
 | `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, its destination becomes the active service case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
-| `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. |
+| `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. A name that no receive session or case uses yet must also be a valid Windows folder name, as for `import --case`; a session or case that already uses a name keeps it. |
 | `--ingest-tls-cert`, `--ingest-tls-key` | TLS certificate and key for the receiver. They must be supplied together. |
 | `--ingest-allow-cidr` | Restrict receiver connections to this source network. Repeat for additional networks. If omitted, any source that can reach the listener may connect. |
 | `--ingest-log-timezone` | Case-wide timezone for zone-less timestamps extracted from received log-line content. Accepts `Local`, `UTC`, or an IANA name. Receiver default: `UTC`. |

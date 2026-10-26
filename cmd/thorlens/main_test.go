@@ -131,6 +131,11 @@ func TestFailedCommandPrintsItsErrorOnce(t *testing.T) {
 			args: []string{"serve", "--case", "./cases/nonexistent"},
 			want: "Error: case not found: ./cases/nonexistent (missing meta.json)",
 		},
+		{
+			name: "comma-separated log files",
+			args: []string{"import", "--log", "audit.jsonl,other.jsonl", "--case", "demo"},
+			want: "Error: log file not found: audit.jsonl,other.jsonl (--log takes one path; repeat --log for each file)",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -335,6 +340,24 @@ func TestHelpVersionAndImportExitZero(t *testing.T) {
 			reportProblems(t, problems, result)
 		})
 	}
+}
+
+// --log takes its value as one path, so a log file name may contain a comma.
+func TestImportTakesALogPathWithAComma(t *testing.T) {
+	t.Parallel()
+	dir := evidenceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "scan,1.jsonl"), []byte(testAuditLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := runThorlens(t, dir, "import", "--log", "scan,1.jsonl", "--case", "comma")
+	var problems []string
+	if result.exitCode != 0 {
+		problems = append(problems, fmt.Sprintf("exit code = %d, want 0", result.exitCode))
+	}
+	if !strings.Contains(result.stdout, "Files processed:                1\n") || !strings.Contains(result.stdout, " scan,1.jsonl ") {
+		problems = append(problems, "the summary does not list scan,1.jsonl as the one file processed")
+	}
+	reportProblems(t, problems, result)
 }
 
 // The import log gives the duration with its unit, like the summary does.
