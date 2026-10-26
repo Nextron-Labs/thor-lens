@@ -377,7 +377,8 @@ func (e *DuckDBEngine) GetSchemaContext(ctx context.Context) ([]ColumnInfo, erro
 
 // GetTopEntitiesContext returns the most common non-empty entities with
 // optional filters, leaving out the rows that match one of exclusionPatterns,
-// and stops when its request context is cancelled.
+// and stops when its request context is cancelled. Entities that tie on count
+// and maximum score follow in entity and object type order.
 func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType string, minScore float64, limit int, exclusionPatterns []string) ([]EntityCount, error) {
 	if limit <= 0 {
 		limit = 25
@@ -409,7 +410,7 @@ func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType str
 
 	query += fmt.Sprintf(`
 		GROUP BY entity, object_type
-		ORDER BY count DESC, max_score DESC
+		ORDER BY count DESC, max_score DESC, entity, object_type
 		LIMIT $%d
 	`, argNum)
 	args = append(args, limit)

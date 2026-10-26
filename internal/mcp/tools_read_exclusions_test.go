@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
 const (
@@ -57,9 +59,15 @@ func countsByName(t *testing.T, result map[string]any, name string) any {
 // saved exclusion filters unless the caller passes respect_exclusions false,
 // and says in exclusions_applied whether a saved filter shaped the result.
 // The fixture hides System32: backdoor.dll (score 90) and calc.exe (unscored)
-// go, evil.exe (score 80) and three untimed log lines stay.
+// go, evil.exe (score 80) and three untimed log lines stay. evil.exe and
+// backdoor.dll are bookmarked.
 func TestReadToolsApplySavedExclusionFilters(t *testing.T) {
 	fixture := newArgumentFixture(t)
+	for _, eventID := range []string{fixture.evil, fixture.backdoor} {
+		if err := fixture.handler.annotations.SetBookmarkWithCategory(eventID, "", storage.AnnotationCategoryHuman); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const from, to = "2026-01-08T00:00:00Z", "2026-01-09T00:00:00Z"
 	tests := []struct {
 		name string
@@ -81,6 +89,11 @@ func TestReadToolsApplySavedExclusionFilters(t *testing.T) {
 		{"events by tag", "get_events_by_tags", map[string]any{"tags": []any{"a"}},
 			func(t *testing.T, result map[string]any) any {
 				return []any{listedObjectIDs(t, result), result["total_matches"], result["has_more"]}
+			},
+			[]any{[]string{evilObject}, 1.0, false}, []any{[]string{evilObject, backdoorObject}, 2.0, false}},
+		{"bookmarked events", "get_bookmarked_events", map[string]any{},
+			func(t *testing.T, result map[string]any) any {
+				return []any{listedObjectIDs(t, result), result["total_bookmarks"], result["has_more"]}
 			},
 			[]any{[]string{evilObject}, 1.0, false}, []any{[]string{evilObject, backdoorObject}, 2.0, false}},
 		{"top entities", "get_top_entities", map[string]any{"object_type": "file"},

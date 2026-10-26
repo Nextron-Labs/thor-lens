@@ -273,8 +273,8 @@ Example client configuration:
 - Write tools trim the blanks around a tag, comment, bookmark label, selection
   name, or exclusion pattern and refuse one over its limit, as the web API
   does; see [Text limits](#text-limits).
-- `search_events` and `get_high_score_events` expose `has_more` and
-  `next_offset` for pagination.
+- `search_events`, `get_high_score_events`, and `get_bookmarked_events`
+  expose `has_more` and `next_offset` for pagination.
 - Untimed evidence uses `time_kind: UNTIMED` and `ts_precision: none`. Use
   `include_untimed: true` when a range-filtered search must retain it.
 - Standard JSON log v3 keeps the THOR logging timestamp in `observed_at`; it is
@@ -441,7 +441,7 @@ event is not cut.
 | `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`, the highest count first and equal counts by name. |
 | `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname; rows without one count as `(unknown)`. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
-| `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
+| `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score: the highest count first, then the highest score, and equal ones by entity and object type. Default limit: 25; maximum: 200. |
 
 `get_case_info` and `case://info` stay small however many scans a case has.
 They list the first 20 entries of `ingestion.scans` and `ingestion.sources`
@@ -461,7 +461,7 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
 | `get_high_score_events` | `{min_score, limit, offset, respect_exclusions}` | Paginated events at or above the threshold. Default threshold: 50. |
 | `get_events_by_tags` | `tags[]`, `{logic, limit, respect_exclusions}` | Events matching any (`or`, default) or all (`and`) supplied tags, in timeline order. `total_matches` counts the tagged events that the saved exclusion filters leave visible. |
-| `get_bookmarked_events` | `{limit}` | Full event summaries for bookmarked events, with total and truncation state. |
+| `get_bookmarked_events` | `{limit, offset, respect_exclusions}` | Paginated bookmarked events in timeline order. `total_bookmarks` counts the bookmarked events that the saved exclusion filters leave visible; a bookmark whose event is not in the case is not counted. |
 
 Every event row these tools return carries the event's tags, bookmark state,
 comment count and, when an analyst has recorded one, the same
@@ -502,10 +502,15 @@ Each bucket names its UTC start in `bucket` and carries `latest_ts`, the latest
 timeline timestamp inside it after the filters, at full stored precision.
 
 These aggregation results count normalized timeline rows. For network cases,
-their `population_context` reports complete/receiving/partial scan populations,
-the eligible denominator, and exclusions. It must be used before drawing a
-prevalence or absence conclusion; `hostname_counts` and bucket counts alone are
-not host-prevalence denominators.
+their `population_context` counts the scans by state in `scan_states`
+(receiving, complete, partial, unknown), the eligible denominator in
+`population_eligible_scans`, and the scans left out of it in
+`population_ineligible_scans` and `untracked_scans`. It describes the whole
+case: neither the tool's arguments nor the saved exclusion filters change it;
+`exclusions_applied` says whether the filters shaped the tool's own counts. It
+must be used before drawing a prevalence or absence conclusion;
+`hostname_counts` and bucket counts alone are not host-prevalence
+denominators.
 
 ### Rows outside the time buckets
 
@@ -814,14 +819,13 @@ the evidence and the numbers the analyst sees:
 | Tools | Saved filters |
 |---|---|
 | `search_events` | Always applied. `exclusion_version` rejects a later page after the filters change. |
-| `get_high_score_events`, `get_events_by_tags`, `get_file_activity`, `get_process_activity`, `get_registry_activity` | Applied unless `respect_exclusions` is false. |
+| `get_high_score_events`, `get_events_by_tags`, `get_bookmarked_events`, `get_file_activity`, `get_process_activity`, `get_registry_activity` | Applied unless `respect_exclusions` is false. |
 | `get_events_around_time` | Applied to the neighbors unless `respect_exclusions` is false. The `event_id` pivot is always returned. |
 | `find_related_events` | Applied to the entity and temporal matches unless `respect_exclusions` is false, never to the reference matches. Entity matches ignore a filter that hides the pivot and name it in `exclusions_hiding_pivot`; see [Investigation helpers](#investigation-helpers). |
 | `get_object_type_counts`, `get_time_kind_counts`, `get_hostname_counts`, `get_top_entities`, `get_filtered_counts`, `get_time_buckets`, `get_buckets_by_type`, `get_buckets_by_score`, `summarize_time_range` | Applied unless `respect_exclusions` is false. |
 | `get_event_statistics`, `find_hosts`, `get_host` | Applied unless `respect_exclusions` is false. |
 | `get_event`, `get_events_by_ids` | Not applied: an exact lookup returns the event its ID names. |
 | `get_log_line_neighborhood` | Not applied: it reconstructs the exact source-file context. |
-| `get_bookmarked_events` | Not applied. |
 
 Every tool with `respect_exclusions` returns `exclusions_applied`: `true` when
 at least one saved filter was applied, `false` when none is saved or the call
