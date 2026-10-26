@@ -378,14 +378,24 @@ func TestFailedGroupCheckpointStopsReceiptOnTheLastCheckpoint(t *testing.T) {
 			if err != nil {
 				t.Fatalf("checkpoint: %v", err)
 			}
+			releaseFlushLoop := func() {}
 			if !test.flushLoop {
 				receiver.stopFlushLoop()
+			} else {
+				// Hold the flush loop's next checkpoint until scan-b's records
+				// are in: a tick before the spool is read-only would commit the
+				// pending record, and one before scan-b's records would stop
+				// receipt without them.
+				receiver.flushMu.Lock()
+				releaseFlushLoop = sync.OnceFunc(receiver.flushMu.Unlock)
+				defer releaseFlushLoop()
 			}
 			receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST-A", "scan-a", "pending", `{}`)))
 			// The checkpoint opens a dirty spool to sync it, which a read-only
 			// spool refuses, as a failing disk refuses the sync.
 			restore := makeFileReadOnly(t, spoolOf(t, receiver, "HOST-A", "scan-a"))
 			received := 2 + test.send(receiver)
+			releaseFlushLoop()
 			stopped := waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Lifecycle != LifecycleOpen })
 			if stopped.Lifecycle != receiveFailed || stopped.Health != HealthFailed || stopped.Error != test.message {
 				t.Errorf("after the failed checkpoint: lifecycle=%s health=%s error=%q, want %s failed %q",
