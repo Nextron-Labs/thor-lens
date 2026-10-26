@@ -187,7 +187,7 @@ export async function removeNetworkIngestScan(
   }
 }
 
-export interface ImportUploadOptions {
+interface ImportUploadOptions {
   files: File[];
   caseName: string;
   logTimezone: string;
@@ -447,7 +447,7 @@ export async function getCaseEvents(
   return fetchJSON<CaseEventsResponse>(`${API_BASE}/case-events?${params}`, { signal });
 }
 
-export function getCaseExportURL(
+function getCaseExportURL(
   format: 'csv' | 'html',
   filter: CaseEventsFilter,
 ): string {

@@ -222,7 +222,7 @@ export const theme = createTheme({
   },
 });
 
-export const objectTypeColors: Record<string, string> = {
+const objectTypeColors: Record<string, string> = {
   file: '#35dcff',
   process: '#42e925',
   'registry key': '#ffd21f',

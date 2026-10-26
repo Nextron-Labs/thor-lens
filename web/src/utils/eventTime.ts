@@ -2,7 +2,7 @@ import type { EventSummary } from '../api/types';
 
 type EventTimeFields = Pick<EventSummary, 'ts' | 'ts_precision' | 'time_kind' | 'observed_at'>;
 
-export type EventTimeState = 'timed' | 'untimed' | 'invalid';
+type EventTimeState = 'timed' | 'untimed' | 'invalid';
 
 // Older case files may contain Go's zero time or the Windows FILETIME epoch.
 // Neither value is usable as forensic timeline evidence.

@@ -124,7 +124,7 @@ function stripLegacyModelLead(text: string): string {
   return text;
 }
 
-export function humanizeRelationType(relationType: string): string {
+function humanizeRelationType(relationType: string): string {
   return relationType.trim().replace(/_+/g, ' ');
 }
 
