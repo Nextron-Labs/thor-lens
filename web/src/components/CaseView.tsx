@@ -510,6 +510,9 @@ function CaseEventCard({
   const hasNarrative = expandedComments.length > 0
     || assessments.length > 0
     || earlierAgentNotes.length > 0;
+  // One side each: a `border` shorthand would reset the left accent whenever
+  // the selection changes it.
+  const frameBorder = `1px solid ${selected ? objectTypeColor : 'var(--mantine-color-dark-5)'}`;
 
   return (
     <Box
@@ -522,7 +525,9 @@ function CaseEventCard({
       style={{
         position: 'relative',
         overflow: 'hidden',
-        border: `1px solid ${selected ? objectTypeColor : 'var(--mantine-color-dark-5)'}`,
+        borderTop: frameBorder,
+        borderRight: frameBorder,
+        borderBottom: frameBorder,
         borderLeft: `4px solid ${objectTypeColor}`,
         borderRadius: 'var(--mantine-radius-sm)',
         background: selected
