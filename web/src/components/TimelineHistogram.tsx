@@ -16,7 +16,6 @@ import { formatUtcDateTime } from '../utils/eventTime';
 import {
   bucketIndexAtX,
   HISTOGRAM_BAR_GAP,
-  HISTOGRAM_HORIZONTAL_PADDING,
   histogramBarsWidth,
   histogramBarWidth,
   maxBarsForWidth,
@@ -33,15 +32,16 @@ import {
   emptyCountBucket,
   emptyScoreBucket,
   formatBucketLabel,
-  formatRangeDuration,
   getLogScaledHeightPercent,
   getPresetAnchor,
   timelineDateTimesEqual,
   withEmptyBuckets,
 } from '../utils/timelineRange';
+import { HistogramAxis } from './HistogramAxis';
 import { HistogramBar, HOST_BREAKDOWN_HEIGHT, type HistogramBarModel } from './HistogramBar';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
 import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
+import { HistogramResizeHandle } from './HistogramResizeHandle';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -121,7 +121,6 @@ export function TimelineHistogram({
     key: 'thor-lens:histogram-height:v1',
     defaultValue: 120,
   });
-  const [isResizing, setIsResizing] = useState(false);
   const [containerWidth, setContainerWidth] = useState(800);
   const [focusedBucketIndex, setFocusedBucketIndex] = useState(0);
   const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
@@ -249,31 +248,6 @@ export function TimelineHistogram({
     [displayCountBuckets, displayScoreBuckets, histogramMode],
   );
   const baselineVisible = histogramMode === 'count' ? hasCountBaseline : hasScoreBaseline;
-
-  const handleResizeStart = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const startY = e.clientY;
-    const startHeight = histogramHeight;
-
-    const handleMove = (moveEvent: MouseEvent) => {
-      const delta = moveEvent.clientY - startY;
-      setHistogramHeight(Math.max(40, Math.min(300, startHeight + delta)));
-    };
-
-    const handleUp = () => {
-      setIsResizing(false);
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
-    };
-
-    setIsResizing(true);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-  };
-
-  const adjustHistogramHeight = useCallback((delta: number) => {
-    setHistogramHeight((height) => Math.max(40, Math.min(300, height + delta)));
-  }, [setHistogramHeight]);
 
   useEffect(() => {
     if (from || to || currentBuckets.length === 0) return;
@@ -464,24 +438,6 @@ export function TimelineHistogram({
     ? `${formatUtcDateTime(caseMinDate)} to ${formatUtcDateTime(caseMaxDate)}`
     : null;
   const configuredDateWindowActive = !fullCaseRange && !from && !to;
-  // The first and last bar are named at the edges of the bars, the middle one
-  // at their centre (the axis columns), and a single bar at its centre.
-  const axisLabels = useMemo(() => {
-    if (currentBuckets.length === 0) return [];
-    const last = currentBuckets.length - 1;
-    const middle = Math.floor(last / 2);
-    const placed = last === 0
-      ? [{ index: 0, column: 2, align: 'center' as const }]
-      : [
-          { index: 0, column: 1, align: 'left' as const },
-          ...(middle > 0 ? [{ index: middle, column: 2, align: 'center' as const }] : []),
-          { index: last, column: 3, align: 'right' as const },
-        ];
-    return placed.map((placement) => ({
-      ...placement,
-      label: formatBucketLabel(currentBuckets[placement.index].bucket, bucketSize),
-    }));
-  }, [currentBuckets, bucketSize]);
 
   // Add global mouse up listener to handle drag ending outside component
   useEffect(() => {
@@ -706,122 +662,17 @@ export function TimelineHistogram({
         )}
       </Box>
 
-      {/* The axis row has the chart's padding and centres its labels the way
-          the chart centres its bars, in a box at least as wide as the bars.
-          A selection's range and length show over the labels: the chart
-          clips anything drawn outside it. */}
-      {axisLabels.length > 0 ? (
-        <Box
-          style={{
-            position: 'relative',
-            display: 'flex',
-            justifyContent: 'center',
-            padding: `0 ${HISTOGRAM_HORIZONTAL_PADDING / 2}px`,
-            marginTop: 2,
-          }}
-        >
-          <Box
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr)',
-              columnGap: 8,
-              minWidth: Math.min(barsWidth, containerWidth),
-              maxWidth: '100%',
-            }}
-          >
-            {axisLabels.map(({ index, label, column, align }) => (
-              <Text
-                key={index}
-                size="xs"
-                c="dimmed"
-                ff="monospace"
-                truncate
-                style={{
-                  gridColumn: column,
-                  textAlign: align,
-                  // With an even number of bars the centre lies between two:
-                  // the middle label moves under the centre of the one it names.
-                  ...(column === 2 && currentBuckets.length % 2 === 0
-                    ? { position: 'relative', left: -(barWidth + HISTOGRAM_BAR_GAP) / 2 }
-                    : null),
-                }}
-              >
-                {label}
-              </Text>
-            ))}
-          </Box>
-          {currentSelection ? (
-            <Box
-              style={{
-                position: 'absolute',
-                top: '50%',
-                left: '50%',
-                transform: 'translate(-50%, -50%)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                background: 'var(--mantine-color-forensicBlue-9)',
-                border: '1px solid var(--mantine-color-forensicBlue-5)',
-                borderRadius: 4,
-                padding: '0 8px',
-                whiteSpace: 'nowrap',
-                pointerEvents: 'none',
-                zIndex: 10,
-              }}
-            >
-              <Text size="xs" ff="monospace" c="forensicBlue.2">
-                {formatUtcDateTime(currentSelection.from, false)}
-              </Text>
-              <Box
-                style={{
-                  background: 'var(--mantine-color-forensicBlue-5)',
-                  borderRadius: 4,
-                  padding: '0 6px',
-                }}
-              >
-                <Text size="xs" fw={600} c="white">
-                  {formatRangeDuration(currentSelection.from, currentSelection.to)}
-                </Text>
-              </Box>
-              <Text size="xs" ff="monospace" c="forensicBlue.2">
-                {formatUtcDateTime(currentSelection.to, false)}
-              </Text>
-            </Box>
-          ) : null}
-        </Box>
-      ) : null}
+      <HistogramAxis
+        currentBuckets={currentBuckets}
+        bucketSize={bucketSize}
+        barWidth={barWidth}
+        barsWidth={barsWidth}
+        containerWidth={containerWidth}
+        currentSelection={currentSelection}
+      />
 
       {/* Resize handle */}
-      <Box
-        onMouseDown={handleResizeStart}
-        role="separator"
-        aria-label="Resize timeline height"
-        aria-orientation="horizontal"
-        aria-valuemin={40}
-        aria-valuemax={300}
-        aria-valuenow={histogramHeight}
-        tabIndex={0}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowUp') {
-            event.preventDefault();
-            adjustHistogramHeight(-10);
-          }
-          if (event.key === 'ArrowDown') {
-            event.preventDefault();
-            adjustHistogramHeight(10);
-          }
-        }}
-        style={{
-          height: 4,
-          background: isResizing ? 'var(--mantine-color-forensicBlue-5)' : 'var(--mantine-color-dark-5)',
-          cursor: 'ns-resize',
-          borderRadius: 2,
-          marginTop: 2,
-          transition: 'background 0.2s',
-        }}
-        onMouseEnter={(e) => !isResizing && (e.currentTarget.style.background = 'var(--mantine-color-forensicBlue-5)')}
-        onMouseLeave={(e) => !isResizing && (e.currentTarget.style.background = 'var(--mantine-color-dark-5)')}
-      />
+      <HistogramResizeHandle histogramHeight={histogramHeight} setHistogramHeight={setHistogramHeight} />
 
       {/* Timeline controls */}
       <Group mt="xs" gap="xs" align="flex-end" justify="space-between">
