@@ -197,7 +197,7 @@ func TestCloseKeepsAFrameReadBeforeTheStop(t *testing.T) {
 				}
 				connection, peer := net.Pipe()
 				defer peer.Close()
-				if !receiver.addConnection(connection) {
+				if added, _ := receiver.addConnection(connection); !added {
 					t.Fatal("the receiver refused the connection")
 				}
 				go receiver.handleConnection(connection)
