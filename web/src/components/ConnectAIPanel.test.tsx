@@ -232,7 +232,7 @@ describe('ConnectAIPanel MCP status', () => {
     {
       name: 'no MCP status',
       mcp: undefined,
-      status: ['Status unavailable', 'gray'],
+      status: ['Status unknown', 'gray'],
       binding: ['Active service case'],
       source: ['No active case'],
     },
@@ -258,7 +258,7 @@ describe('ConnectAIPanel MCP status', () => {
     {
       name: 'MCP ready',
       mcp: { binding_mode: 'manual', active_requests: 2, active_agent_runs: 1 },
-      status: ['Available', 'green'],
+      status: ['Ready', 'green'],
       binding: ['Manual service case'],
       source: ['alpha', '2 active MCP requests · 1 running AI worker'],
     },

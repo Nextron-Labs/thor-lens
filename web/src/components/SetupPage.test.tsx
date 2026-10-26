@@ -1273,11 +1273,11 @@ describe('SetupPage Connect AI tab', () => {
       mcp: { available: true, active_case: 'alpha', binding_mode: 'manual' },
       status: ['Ready', 'green'],
     },
-    { name: 'an active case MCP does not serve', mcp: { active_case: 'alpha' }, status: ['Check', 'orange'] },
+    { name: 'an active case MCP does not serve', mcp: { active_case: 'alpha' }, status: ['Check connection', 'orange'] },
     {
       name: 'the first receiver batch',
       mcp: { status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
-      status: ['Waiting for data', 'blue'],
+      status: ['Waiting for receiver data', 'blue'],
     },
     {
       name: 'no service case',

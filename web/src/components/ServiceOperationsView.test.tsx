@@ -519,56 +519,59 @@ describe('ServiceOperationsView MCP status', () => {
     active_case: '',
   };
 
+  // The status and binding read as on the Setup page's Connect AI tab and
+  // panel. This view always has an active case, so MCP that serves none
+  // needs its connection checked.
   it.each([
     {
       name: 'no MCP status',
       mcp: undefined,
-      status: ['Unavailable', 'gray'],
-      binding: ['Not reported', 'No MCP data source'],
+      status: ['Status unknown', 'gray'],
+      binding: ['Active service case', 'No MCP data source'],
     },
     {
       name: 'MCP disabled',
       mcp: { enabled: false },
       status: ['Disabled', 'gray'],
-      binding: ['Not reported', 'No MCP data source'],
+      binding: ['Active service case', 'No MCP data source'],
     },
     {
       name: 'a failed activation',
       mcp: { status_reason: 'activation_failed', binding_mode: 'receiver' },
       status: ['Activation failed', 'red'],
-      binding: ['Automatic receiver case', 'No MCP data source'],
+      binding: ['Follows receiver', 'No MCP data source'],
     },
     {
       name: 'a deactivated receiver binding',
       mcp: { status_reason: 'deactivated', binding_mode: 'receiver' },
-      status: ['Waiting', 'orange'],
-      binding: ['Automatic receiver case', 'No MCP data source'],
+      status: ['Deactivated', 'orange'],
+      binding: ['Receiver following paused', 'No MCP data source'],
     },
     {
       name: 'MCP ready on the active case',
       mcp: { available: true, active_case: 'case-a', binding_mode: 'manual', active_requests: 2, active_agent_runs: 1 },
       status: ['Ready', 'green'],
-      binding: ['Manually activated case', 'case-a'],
+      binding: ['Manual service case', 'case-a'],
       requests: '2',
       workers: '1',
     },
     {
       name: 'an active case MCP does not serve',
       mcp: { active_case: 'case-a' },
-      status: ['Waiting', 'orange'],
-      binding: ['Not reported', 'case-a'],
+      status: ['Check connection', 'orange'],
+      binding: ['Active service case', 'case-a'],
     },
     {
       name: 'the first receiver batch',
       mcp: { status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
-      status: ['Waiting', 'orange'],
-      binding: ['Automatic receiver case', 'No MCP data source'],
+      status: ['Check connection', 'orange'],
+      binding: ['Follows receiver', 'No MCP data source'],
     },
     {
       name: 'no service case',
       mcp: { status_reason: 'waiting_for_service_case', binding_mode: 'manual' },
-      status: ['Waiting', 'orange'],
-      binding: ['Manually activated case', 'No MCP data source'],
+      status: ['Check connection', 'orange'],
+      binding: ['Manual service case', 'No MCP data source'],
     },
   ])('shows $name', async ({ mcp, status, binding, requests, workers }) => {
     renderView(mcp ? { ...mcpBase, ...mcp } as MCPInfo : undefined);
@@ -577,7 +580,7 @@ describe('ServiceOperationsView MCP status', () => {
     const section = screen.getByRole('region', { name: 'MCP & AI workers' });
     expect({
       status: [...section.querySelectorAll('.mantine-Badge-root')].map(badge),
-      binding: figure('Binding', section),
+      binding: figure('Case binding', section),
       requests: figure('Active MCP requests', section),
       workers: figure('Running AI workers', section),
     }).toEqual({
