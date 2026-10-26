@@ -49,8 +49,8 @@ func (e *DuckDBEngine) ScanEventReferenceStatsWithLeaseContext(
 		return ScanEventReferenceStats{}, fmt.Errorf("hostname and scan_id are required")
 	}
 
-	const scope = `LOWER(TRIM(COALESCE(hostname, ''))) = $1
-		AND TRIM(COALESCE(scan_id, '')) = $2`
+	scope := scanIdentityHostnameSQL + ` = $1
+		AND ` + scanIdentityScanIDSQL + ` = $2`
 	var result ScanEventReferenceStats
 	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE `+scope, hostname, scanID).Scan(&result.Events); err != nil {
 		return ScanEventReferenceStats{}, err

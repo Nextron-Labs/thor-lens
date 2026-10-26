@@ -23,8 +23,8 @@ type CaseInitRecord struct {
 // short-lived engine without activating a case or opening its annotations.
 func (e *DuckDBEngine) GetCaseInitRecordsContext(ctx context.Context) ([]string, []CaseInitRecord, error) {
 	hostRows, err := e.db.QueryContext(ctx, `
-		SELECT DISTINCT LOWER(TRIM(hostname)) FROM events
-		WHERE TRIM(COALESCE(hostname, '')) <> ''
+		SELECT DISTINCT `+scanIdentityHostnameSQL+` FROM events
+		WHERE `+scanIdentityHostnameSQL+` <> ''
 		ORDER BY 1`)
 	if err != nil {
 		return nil, nil, err
