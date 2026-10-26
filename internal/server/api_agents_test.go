@@ -381,8 +381,7 @@ func requireAgentError(t *testing.T, what string, response *httptest.ResponseRec
 
 // TestAgentRunReadAndDeleteStatusCodes covers the run's thinking, steps,
 // stats, annotations, revert and delete endpoints: 404 for a run that does not
-// exist, and 500 when the status store fails. Steps answer an empty list for an
-// unknown run, so only their store failure is pinned here.
+// exist, and 500 when the status store fails.
 func TestAgentRunReadAndDeleteStatusCodes(t *testing.T) {
 	caseDir := t.TempDir()
 	store, err := status.NewStatusStore(caseDir)
@@ -408,6 +407,7 @@ func TestAgentRunReadAndDeleteStatusCodes(t *testing.T) {
 		agentService: &AgentService{
 			statusStore: store,
 			workers:     make(map[string]*AgentWorker),
+			annotations: annotations,
 		},
 	}
 	thinking := func(runID string) *httptest.ResponseRecorder {
@@ -430,6 +430,7 @@ func TestAgentRunReadAndDeleteStatusCodes(t *testing.T) {
 	}
 
 	requireAgentError(t, "thinking, unknown run", thinking("run-unknown"), http.StatusNotFound)
+	requireAgentError(t, "steps, unknown run", steps("run-unknown"), http.StatusNotFound)
 	requireAgentError(t, "stats, unknown run", stats("run-unknown"), http.StatusNotFound)
 	requireAgentError(t, "annotations, unknown run", runAnnotations("run-unknown"), http.StatusNotFound)
 	requireAgentError(t, "revert, unknown run", revert("run-unknown"), http.StatusNotFound)
@@ -450,6 +451,42 @@ func TestAgentRunReadAndDeleteStatusCodes(t *testing.T) {
 	requireAgentError(t, "annotations, store closed", runAnnotations("run-done"), http.StatusInternalServerError)
 	requireAgentError(t, "revert, store closed", revert("run-done"), http.StatusInternalServerError)
 	requireAgentError(t, "delete, store closed", deleteRun("run-done"), http.StatusInternalServerError)
+}
+
+// The steps of a run are a JSON list, empty for a run without steps; they used
+// to be null then, and null for a run that does not exist.
+func TestAgentRunStepsAnswerAList(t *testing.T) {
+	store, err := status.NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStatusStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for _, runID := range []string{"run-without-steps", "run-with-steps"} {
+		if err := store.CreateRun(runID, "Scenario", "scenario.yaml", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.AddStep("run-with-steps", 0, "Find seeds", "query"); err != nil {
+		t.Fatal(err)
+	}
+	handler := &APIHandler{agentService: &AgentService{statusStore: store, workers: make(map[string]*AgentWorker)}}
+	steps := func(runID string) *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleGetAgentRunSteps, http.MethodGet, "/api/agents/runs/"+runID+"/steps", runID, "")
+	}
+
+	requireAgentError(t, "unknown run", steps("run-unknown"), http.StatusNotFound)
+	response := steps("run-without-steps")
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
+		t.Errorf("run without steps: status = %d, body = %s; want 200 and []", response.Code, response.Body.String())
+	}
+	response = steps("run-with-steps")
+	var listed []status.AgentStep
+	if response.Code != http.StatusOK {
+		t.Fatalf("run with steps: status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil || len(listed) != 1 || listed[0].StepName != "Find seeds" {
+		t.Errorf("run with steps: body = %s (decode error %v), want its one step", response.Body.String(), err)
+	}
 }
 
 func TestScenarioEditorStatusCodes(t *testing.T) {

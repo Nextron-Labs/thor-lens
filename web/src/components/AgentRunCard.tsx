@@ -51,6 +51,12 @@ interface AgentRunCardProps {
 
 const PERSISTED_TRACE_ENTRY_LIMIT = 200;
 
+// The server answers 404 with "run not found: <id>" for a run it does not
+// have. Other 404s, such as a server without the agent routes, are failures.
+function isUnknownAgentRun(error: unknown): boolean {
+  return error instanceof Error && /^API error: 404\b.*\brun not found\b/.test(error.message);
+}
+
 function formatBudgetDuration(seconds: number): string {
   const wholeMinutes = Math.floor(Math.max(0, seconds) / 60);
   return `${wholeMinutes}m`;
@@ -343,6 +349,11 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
       await deleteAgentRun(run.run_id);
       onDelete?.();
     } catch (err) {
+      if (isUnknownAgentRun(err)) {
+        // Deleted elsewhere first, for example in another tab: it is gone.
+        onDelete?.();
+        return;
+      }
       console.error('Failed to delete agent run:', err);
       alert('Failed to delete agent run. Please try again.');
     } finally {

@@ -969,11 +969,11 @@ scenarios start answers `200` and lists the others in `failed`; a batch where
 none starts answers the status that all its failures share, `400` when they
 differ but are all the request's, and `500` otherwise. Pause, resume, and stop
 answer `404` for a run that is not active and `409` for a run that cannot
-pause or resume now. `GET /api/agents/runs/{id}`, its `/thinking`, `/stats`
-and `/annotations`, `POST /api/agents/runs/{id}/revert-annotations` and
-`DELETE /api/agents/runs/{id}` answer `404` for a run that does not exist;
-these and `/steps` answer `500` when the run history cannot be read or
-written. The scenario editor's `GET` and `PUT
+pause or resume now. `GET /api/agents/runs/{id}`, its `/thinking`, `/steps`,
+`/stats` and `/annotations`, `POST /api/agents/runs/{id}/revert-annotations`
+and `DELETE /api/agents/runs/{id}` answer `404` for a run that does not exist,
+and `500` when the run history cannot be read or written. `/steps` answers
+`[]` for a run without steps. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 

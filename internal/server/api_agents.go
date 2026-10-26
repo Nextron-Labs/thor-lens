@@ -13,7 +13,9 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// Agent API handlers
+// Agent API handlers. registerCaseAPIRoutes adds their routes only when the
+// case has an agent service, and a {run_id} wildcard never matches an empty
+// path segment, so the handlers check neither.
 
 // agentErrorStatus returns the HTTP status for an AgentService error. Errors
 // without a kind are server-side failures.
@@ -34,11 +36,6 @@ func agentErrorStatus(err error) int {
 
 // HandleListAgentRuns lists agent runs
 func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	statusFilter := r.URL.Query().Get("status")
 	limit := 500 // Increased default to show more historical runs
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
@@ -58,16 +55,7 @@ func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request)
 
 // HandleGetAgentRun gets a single agent run
 func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	run, err := h.agentService.GetRunStatus(runID)
 	if err != nil {
@@ -112,11 +100,6 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 
 // HandleStartAgentRun starts a new agent run
 func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	var req struct {
 		ScenarioPath string              `json:"scenario_path"`
 		DryRun       bool                `json:"dry_run"`
@@ -163,21 +146,11 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 
 // HandleStartAllScenarios starts a single agent that processes all scenarios sequentially
 func (h *APIHandler) HandleStartAllScenarios(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	writeError(w, http.StatusNotImplemented, "All-scenarios mode is not implemented; use batch runs")
 }
 
 // HandleStartBatchAgentRuns starts multiple agent runs in parallel
 func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	var req struct {
 		ScenarioPaths []string            `json:"scenario_paths"`
 		DryRun        bool                `json:"dry_run"`
@@ -226,16 +199,7 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 
 // HandleStopAgentRun stops a running agent
 func (h *APIHandler) HandleStopAgentRun(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	if err := h.agentService.StopRun(runID); err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
@@ -247,16 +211,7 @@ func (h *APIHandler) HandleStopAgentRun(w http.ResponseWriter, r *http.Request) 
 
 // HandlePauseAgentRun pauses a running agent
 func (h *APIHandler) HandlePauseAgentRun(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	if err := h.agentService.PauseRun(runID); err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
@@ -268,16 +223,7 @@ func (h *APIHandler) HandlePauseAgentRun(w http.ResponseWriter, r *http.Request)
 
 // HandleResumeAgentRun resumes a paused agent
 func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	if err := h.agentService.ResumeRun(runID); err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
@@ -289,16 +235,7 @@ func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request
 
 // HandleGetAgentThinking gets the thinking log for a run
 func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	limit := 50
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
@@ -323,20 +260,12 @@ func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Reque
 // durable run. The optional type query parameter accepts tag, comment, or
 // bookmark; limit defaults to 1000 and is capped by the storage layer.
 func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
 	if h.annotations == nil {
 		writeError(w, http.StatusServiceUnavailable, "Annotations store not available")
 		return
 	}
 
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 	if _, err := h.agentService.GetRunStatus(runID); err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
 		return
@@ -375,57 +304,9 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 // HandleRevertAgentRunAnnotations undoes the case annotations attributable to
 // one terminal live run while retaining its trace and provenance for audit.
 func (h *APIHandler) HandleRevertAgentRunAnnotations(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-	if h.annotations == nil {
-		writeError(w, http.StatusServiceUnavailable, "Annotations store not available")
-		return
-	}
-
-	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
-	run, err := h.agentService.GetRunStatus(runID)
+	revertStatus, result, err := h.agentService.RevertRunAnnotations(r.PathValue("run_id"))
 	if err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
-		return
-	}
-	if run.Status == "pending" || run.Status == "running" {
-		writeError(w, http.StatusConflict, "stop the agent run before undoing its annotations")
-		return
-	}
-	if run.DryRun {
-		writeError(w, http.StatusBadRequest, "dry runs do not change case annotations")
-		return
-	}
-	if run.AnnotationRevertStatus != "" {
-		writeError(w, http.StatusConflict, "annotations for this run have already been undone")
-		return
-	}
-
-	result, err := h.annotations.RevertAgentAnnotations(runID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
-		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
-	if observedAnnotations == 0 && run.Stats != nil {
-		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
-		if legacyActions > 0 {
-			result.Skipped = legacyActions
-		}
-	}
-	revertStatus := "completed"
-	if result.Skipped > 0 {
-		revertStatus = "partial"
-	}
-	if err := h.agentService.MarkRunAnnotationsReverted(runID, revertStatus); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -437,16 +318,7 @@ func (h *APIHandler) HandleRevertAgentRunAnnotations(w http.ResponseWriter, r *h
 
 // HandleGetAgentProgress gets the current progress of a run
 func (h *APIHandler) HandleGetAgentProgress(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	progress, err := h.agentService.GetRunProgress(runID)
 	if err != nil {
@@ -459,16 +331,7 @@ func (h *APIHandler) HandleGetAgentProgress(w http.ResponseWriter, r *http.Reque
 
 // HandleDeleteAgentRun deletes an agent run and all associated data
 func (h *APIHandler) HandleDeleteAgentRun(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	if err := h.agentService.DeleteRun(runID); err != nil {
 		writeError(w, agentErrorStatus(err), err.Error())
@@ -478,16 +341,13 @@ func (h *APIHandler) HandleDeleteAgentRun(w http.ResponseWriter, r *http.Request
 	writeJSON(w, map[string]string{"status": "deleted"})
 }
 
-// HandleGetAgentRunSteps gets steps for a run
+// HandleGetAgentRunSteps gets steps for a run: 404 for a run that does not
+// exist, an empty list for a run without steps.
 func (h *APIHandler) HandleGetAgentRunSteps(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
+	// The steps query finds nothing for an unknown run, so look the run up.
+	if _, err := h.agentService.GetRunStatus(runID); err != nil {
+		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
 
@@ -496,22 +356,16 @@ func (h *APIHandler) HandleGetAgentRunSteps(w http.ResponseWriter, r *http.Reque
 		writeError(w, agentErrorStatus(err), err.Error())
 		return
 	}
+	if steps == nil {
+		steps = []status.AgentStep{}
+	}
 
 	writeJSON(w, steps)
 }
 
 // HandleGetAgentRunStats gets statistics for a run
 func (h *APIHandler) HandleGetAgentRunStats(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	runID := r.PathValue("run_id")
-	if runID == "" {
-		writeError(w, http.StatusBadRequest, "run_id is required")
-		return
-	}
 
 	stats, err := h.agentService.GetRunStats(runID)
 	if err != nil {
@@ -524,11 +378,6 @@ func (h *APIHandler) HandleGetAgentRunStats(w http.ResponseWriter, r *http.Reque
 
 // HandleGetAgentConfig gets agent configuration
 func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	cfg, err := h.agentService.GetConfigRaw()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -546,11 +395,6 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 
 // HandleSaveAgentConfig saves agent configuration
 func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	var cfg agentconfig.Config
 	if err := decodeJSONBody(w, r, &cfg); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
@@ -594,12 +438,6 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request) {
 	log.Debug().Msg("HandleListScenarios called")
 
-	if h.agentService == nil {
-		log.Error().Msg("Agent service not available")
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
-
 	result, err := h.agentService.ListScenarios()
 	if err != nil {
 		log.Error().Err(err).Msg("ListScenarios failed")
@@ -626,10 +464,6 @@ func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request)
 
 // HandleGetScenario returns the editable YAML source of one scenario.
 func (h *APIHandler) HandleGetScenario(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
 	scenarioPath := r.URL.Query().Get("path")
 	if scenarioPath == "" {
 		writeError(w, http.StatusBadRequest, "path is required")
@@ -645,10 +479,6 @@ func (h *APIHandler) HandleGetScenario(w http.ResponseWriter, r *http.Request) {
 
 // HandleSaveScenario validates and saves the YAML source of one scenario.
 func (h *APIHandler) HandleSaveScenario(w http.ResponseWriter, r *http.Request) {
-	if h.agentService == nil {
-		writeError(w, http.StatusServiceUnavailable, "Agent service not available")
-		return
-	}
 	scenarioPath := r.URL.Query().Get("path")
 	if scenarioPath == "" {
 		writeError(w, http.StatusBadRequest, "path is required")

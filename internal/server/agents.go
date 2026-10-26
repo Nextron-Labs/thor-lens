@@ -375,8 +375,28 @@ func (s *AgentService) ResumeRun(runID string) error {
 	return agentErrorf(errAgentConflict, "engine not available for run: %s", runID)
 }
 
+// ThinkingLogEntry is one entry of a run's thinking log as the API sends it,
+// from the live engine or from the stored trace. Only stored entries have a
+// Sequence. The fields are in alphabetical order, the order the API has always
+// sent them in.
+type ThinkingLogEntry struct {
+	Decision    string         `json:"decision"`
+	Details     string         `json:"details"`
+	EventID     string         `json:"event_id"`
+	Kind        string         `json:"kind"`
+	Metadata    map[string]any `json:"metadata"`
+	Phase       string         `json:"phase"`
+	Query       string         `json:"query"`
+	ResultCount *int           `json:"result_count,omitempty"`
+	Sequence    *int64         `json:"sequence,omitempty"`
+	Summary     string         `json:"summary"`
+	Timestamp   time.Time      `json:"timestamp"`
+	TodoID      string         `json:"todo_id"`
+	ToolName    string         `json:"tool_name"`
+}
+
 // GetThinkingLog returns the thinking log for a run
-func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]interface{}, error) {
+func (s *AgentService) GetThinkingLog(runID string, limit int) ([]ThinkingLogEntry, error) {
 	s.mu.RLock()
 	worker, exists := s.workers[runID]
 	s.mu.RUnlock()
@@ -385,24 +405,13 @@ func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]int
 		eng := worker.getEngine()
 		if eng != nil {
 			entries := eng.GetThinkingLog().GetRecent(limit)
-			result := make([]map[string]interface{}, 0, len(entries))
+			result := make([]ThinkingLogEntry, 0, len(entries))
 			for _, e := range entries {
-				result = append(result, map[string]interface{}{
-					"timestamp": e.Timestamp,
-					"phase":     e.Phase,
-					"kind":      e.Kind,
-					"summary":   e.Summary,
-					"details":   e.Details,
-					"event_id":  e.EventID,
-					"todo_id":   e.TodoID,
-					"tool_name": e.ToolName,
-					"query":     e.Query,
-					"decision":  e.Decision,
-					"metadata":  e.Metadata,
+				result = append(result, ThinkingLogEntry{
+					Decision: e.Decision, Details: e.Details, EventID: e.EventID, Kind: e.Kind,
+					Metadata: e.Metadata, Phase: string(e.Phase), Query: e.Query, ResultCount: e.ResultCount,
+					Summary: e.Summary, Timestamp: e.Timestamp, TodoID: e.TodoID, ToolName: e.ToolName,
 				})
-				if e.ResultCount != nil {
-					result[len(result)-1]["result_count"] = *e.ResultCount
-				}
 			}
 			return result, nil
 		}
@@ -417,26 +426,14 @@ func (s *AgentService) GetThinkingLog(runID string, limit int) ([]map[string]int
 	if err != nil {
 		return nil, err
 	}
-	result := make([]map[string]interface{}, 0, len(entries))
+	result := make([]ThinkingLogEntry, 0, len(entries))
 	for _, entry := range entries {
-		item := map[string]interface{}{
-			"sequence":  entry.Sequence,
-			"timestamp": entry.Timestamp,
-			"phase":     entry.Phase,
-			"kind":      entry.Kind,
-			"summary":   entry.Summary,
-			"details":   entry.Details,
-			"event_id":  entry.EventID,
-			"todo_id":   entry.TodoID,
-			"tool_name": entry.ToolName,
-			"query":     entry.Query,
-			"decision":  entry.Decision,
-			"metadata":  entry.Metadata,
-		}
-		if entry.ResultCount != nil {
-			item["result_count"] = *entry.ResultCount
-		}
-		result = append(result, item)
+		result = append(result, ThinkingLogEntry{
+			Decision: entry.Decision, Details: entry.Details, EventID: entry.EventID, Kind: entry.Kind,
+			Metadata: entry.Metadata, Phase: entry.Phase, Query: entry.Query, ResultCount: entry.ResultCount,
+			Sequence: &entry.Sequence, Summary: entry.Summary, Timestamp: entry.Timestamp,
+			TodoID: entry.TodoID, ToolName: entry.ToolName,
+		})
 	}
 	return result, nil
 }
@@ -583,6 +580,54 @@ func (s *AgentService) GetRunStats(runID string) (*status.AgentStats, error) {
 // annotations for a terminal run have been undone.
 func (s *AgentService) MarkRunAnnotationsReverted(runID, revertStatus string) error {
 	return s.statusStore.MarkRunAnnotationsReverted(runID, revertStatus)
+}
+
+// RevertRunAnnotations undoes the case annotations attributable to one
+// terminal live run and records that on the run, which keeps its trace and
+// provenance for audit. It returns "completed", or "partial" when annotations
+// were skipped, and what the revert did.
+func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.AgentAnnotationRevertResult, error) {
+	s.mu.RLock()
+	annotations := s.annotations
+	s.mu.RUnlock()
+	if annotations == nil {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentUnavailable, "Annotations store not available")
+	}
+
+	run, err := s.GetRunStatus(runID)
+	if err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	if run.Status == "pending" || run.Status == "running" {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "stop the agent run before undoing its annotations")
+	}
+	if run.DryRun {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentInvalidRequest, "dry runs do not change case annotations")
+	}
+	if run.AnnotationRevertStatus != "" {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "annotations for this run have already been undone")
+	}
+
+	result, err := annotations.RevertAgentAnnotations(runID)
+	if err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
+		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
+	if observedAnnotations == 0 && run.Stats != nil {
+		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
+		if legacyActions > 0 {
+			result.Skipped = legacyActions
+		}
+	}
+	revertStatus := "completed"
+	if result.Skipped > 0 {
+		revertStatus = "partial"
+	}
+	if err := s.MarkRunAnnotationsReverted(runID, revertStatus); err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	return revertStatus, result, nil
 }
 
 // DeleteRun deletes a run from the database
@@ -775,12 +820,11 @@ func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Sce
 func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	log.Debug().Str("dir", s.scenarioDir).Msg("ListScenarios called")
 
-	validFiles, validationErrors := scenario.ValidateScenarioDir(s.scenarioDir)
+	loadedScenarios, validationErrors := scenario.LoadDir(s.scenarioDir)
 	log.Debug().
-		Int("valid_files", len(validFiles)).
+		Int("valid_files", len(loadedScenarios)).
 		Int("validation_errors", len(validationErrors)).
-		Strs("files", validFiles).
-		Msg("ValidateScenarioDir result")
+		Msg("LoadDir result")
 
 	// Convert validation errors to strings for API response
 	// Initialize as empty slice (not nil) so JSON marshals to [] not null
@@ -791,10 +835,10 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 		log.Warn().Err(err).Msg("Scenario validation error")
 	}
 
-	// If directory doesn't exist, ValidateScenarioDir returns empty list (not error)
+	// If directory doesn't exist, LoadDir returns empty list (not error)
 	// Log a warning but don't return error
 	directoryExists := true
-	if len(validFiles) == 0 {
+	if len(loadedScenarios) == 0 {
 		if _, err := os.Stat(s.scenarioDir); os.IsNotExist(err) {
 			directoryExists = false
 			log.Warn().Str("dir", s.scenarioDir).Msg("Scenario directory does not exist")
@@ -805,7 +849,10 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	scenarios := make([]scenario.ScenarioInfo, 0)
 	loadErrors := make([]string, 0)
 
-	for _, file := range validFiles {
+	for _, loaded := range loadedScenarios {
+		// A link to a file outside the directory, or to one without a YAML
+		// extension, loads, but a run cannot start from it.
+		file, sc := loaded.Path, loaded.Scenario
 		resolvedFile, err := s.resolveScenarioPath(file)
 		if err != nil {
 			loadErr := fmt.Sprintf("%s: invalid scenario path - %v", file, err)
@@ -818,23 +865,6 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			loadErr := fmt.Sprintf("%s: invalid scenario path - %v", file, err)
 			loadErrors = append(loadErrors, loadErr)
 			log.Warn().Err(err).Str("file", file).Msg("Could not create scenario client path")
-			continue
-		}
-
-		log.Debug().Str("file", resolvedFile).Msg("Loading scenario")
-		sc, err := scenario.LoadScenario(resolvedFile)
-		if err != nil {
-			loadErr := fmt.Sprintf("%s: failed to load - %v", file, err)
-			loadErrors = append(loadErrors, loadErr)
-			log.Warn().Err(err).Str("file", file).Msg("Failed to load scenario")
-			continue
-		}
-
-		// Validate the loaded scenario
-		if err := sc.Validate(); err != nil {
-			validateErr := fmt.Sprintf("%s: validation failed - %v", file, err)
-			loadErrors = append(loadErrors, validateErr)
-			log.Warn().Err(err).Str("file", file).Msg("Scenario validation failed")
 			continue
 		}
 
