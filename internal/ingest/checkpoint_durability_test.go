@@ -246,14 +246,23 @@ func TestConcurrentSendersKeepEveryRecordOnce(t *testing.T) {
 				want recoveredState
 			}
 			var images []image
-			deadline := time.Now().Add(time.Minute)
+			// On a loaded machine, receiving every record can take longer
+			// than a minute. The test fails once no record arrives for
+			// testWaitTimeout.
+			progress, progressed := int64(-1), time.Now()
+			stalled := func() bool {
+				if received := receivedRecords(receiver); received != progress {
+					progress, progressed = received, time.Now()
+				}
+				return time.Since(progressed) > testWaitTimeout
+			}
 			for len(images) < 3 {
 				if receivedRecords(receiver) >= int64(len(images)+1)*total/4 {
 					cfg, want := crashImage(t, receiver)
 					images = append(images, image{cfg: cfg, want: want})
 					continue
 				}
-				if time.Now().After(deadline) {
+				if stalled() {
 					t.Fatalf("receiver stalled at %d of %d records", receivedRecords(receiver), total)
 				}
 				time.Sleep(time.Millisecond)
@@ -264,7 +273,7 @@ func TestConcurrentSendersKeepEveryRecordOnce(t *testing.T) {
 				}
 			}
 			for receivedRecords(receiver) < total || receiver.Snapshot().ActiveConnections > 0 {
-				if time.Now().After(deadline) {
+				if stalled() {
 					t.Fatalf("receiver stalled at %d of %d records", receivedRecords(receiver), total)
 				}
 				time.Sleep(time.Millisecond)
