@@ -298,6 +298,23 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     expect(itemCount()).toBe('125 case items');
   });
 
+  it('moves past a page that only repeats the cards shown', async () => {
+    lanes.actionable = cards(1, 200);
+    renderCaseView();
+    await expectCards(cards(1, 50));
+    // Fifty new cards ahead of the loaded ones: the next page repeats them.
+    lanes.actionable = [...cards(500, 50), ...cards(1, 200)];
+    server.take();
+
+    await scrollToEnd();
+    expect(server.take()).toEqual([caseEvents({ offset: '50' })]);
+    expect(shownCards()).toEqual(titles(cards(1, 50)));
+
+    await scrollToEnd();
+    expect(server.take()).toEqual([caseEvents({ offset: '100' })]);
+    await expectCards(cards(1, 100));
+  });
+
   it('loads one page at a time, and none while the cards load', async () => {
     lanes.actionable = cards(1, 120);
     const view = renderCaseView();
