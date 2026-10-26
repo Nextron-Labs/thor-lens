@@ -580,6 +580,9 @@ func (h *APIHandler) HandleGetTags(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if tags == nil {
+		tags = []storage.Tag{}
+	}
 	// Return tags with categories
 	writeJSON(w, tags)
 }
