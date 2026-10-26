@@ -1008,7 +1008,8 @@ event lists compare tags the same way, the stored ones included: deleting
 `%20x%20` removes the tag `x`, and a tag that an earlier version stored with
 blanks is removed and found under its trimmed spelling too. Earlier versions
 compared the stored tag exactly, so such a delete answered `ok` and removed
-nothing.
+nothing. `GET /api/tags` counts such a tag under its trimmed spelling, together
+with the trimmed copies; earlier versions listed each spelling separately.
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per

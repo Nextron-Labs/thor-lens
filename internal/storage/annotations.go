@@ -1213,9 +1213,11 @@ func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category
 
 // GetAllTagsWithCounts returns all unique tags with the number of events that
 // carry each one. A tag applied by both a human and an agent to the same event
-// counts once, matching the events GetEventIDsByTags returns for it.
+// counts once, matching the events GetEventIDsByTags returns for it. Like
+// GetEventIDsByTags, it compares tags as TrimTag leaves them, so a tag that an
+// older version stored with blanks counts under its trimmed name.
 func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
-	rows, err := s.db.Query("SELECT tag, COUNT(DISTINCT event_id) FROM tags GROUP BY tag")
+	rows, err := s.db.Query("SELECT trim(tag, ?) AS name, COUNT(DISTINCT event_id) FROM tags GROUP BY name", blanks)
 	if err != nil {
 		return nil, err
 	}
