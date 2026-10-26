@@ -830,18 +830,20 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		e.cacheEvent(candidate.Event)
 		e.cacheEvent(candidate.Seed)
 		if e.addTodo(TodoItem{
-			Type:             "investigate",
-			Description:      fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
-			Priority:         scoreShadowHarvestPriorityBase + index,
-			Source:           "candidate_harvest:" + candidate.Family,
-			EventID:          candidate.Event.EventID,
-			Depth:            1,
-			SeedEventID:      candidate.Seed.EventID,
-			ParentEventID:    candidate.Seed.EventID,
-			Relationship:     candidate.Relationship,
-			CandidateFamily:  candidate.Family,
-			RelationType:     candidate.RelationType,
-			EvidenceEventIDs: append([]string(nil), candidate.EvidenceEventIDs...),
+			Type:        "investigate",
+			Description: fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
+			Priority:    scoreShadowHarvestPriorityBase + index,
+			Source:      "candidate_harvest:" + candidate.Family,
+			EventID:     candidate.Event.EventID,
+			Depth:       1,
+			Lineage: Lineage{
+				SeedEventID:      candidate.Seed.EventID,
+				ParentEventID:    candidate.Seed.EventID,
+				Relationship:     candidate.Relationship,
+				CandidateFamily:  candidate.Family,
+				RelationType:     candidate.RelationType,
+				EvidenceEventIDs: append([]string(nil), candidate.EvidenceEventIDs...),
+			},
 		}) {
 			harvestedAdded++
 		}
@@ -902,63 +904,34 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			priority = scoreShadowChildPriority(event, todo.Relationship, todo.Depth)
 		}
 
-		seedEventID := todo.SeedEventID
-		parentEventID := todo.ParentEventID
-		relationship := todo.Relationship
-		candidateFamily := todo.CandidateFamily
-		discoveryFamily := todo.DiscoveryFamily
-		relationType := todo.RelationType
-		evidenceEventIDs := append([]string(nil), todo.EvidenceEventIDs...)
-		if groupSeedCandidates || seedEventID == "" {
-			seedEventID = event.EventID
-			parentEventID = ""
-			relationship = fmt.Sprintf("distinct seed with THOR score %g", event.Score)
-			candidateFamily = ""
-			relationType = ""
-			evidenceEventIDs = nil
+		// A result joins the query's branch unless it starts one of its own;
+		// under a policy, the engine's proof of its relation replaces it.
+		lineage := todo.Lineage.clone()
+		if groupSeedCandidates || lineage.SeedEventID == "" {
+			lineage = Lineage{
+				SeedEventID:     event.EventID,
+				Relationship:    fmt.Sprintf("distinct seed with THOR score %g", event.Score),
+				DiscoveryFamily: lineage.DiscoveryFamily,
+			}
 		} else if e.scoreShadowPolicy() != nil {
-			// A dynamic query result must earn its candidate family from an
-			// engine-owned structured proof. Never inherit a configured family
-			// into an unverified child merely because its parent had one.
-			candidateFamily = ""
 			var parent *mcpclient.Event
-			if cached, ok := e.eventCache[parentEventID]; ok {
+			if cached, ok := e.eventCache[lineage.ParentEventID]; ok {
 				parentCopy := cached
 				parent = &parentCopy
 			}
-			proof := e.scoreShadowProofForCandidate(todo, parent, &event)
-			if proof.Relationship != "" {
-				seedEventID = proof.SeedEventID
-				parentEventID = proof.ParentEventID
-				relationship = proof.Relationship
-				relationType = proof.RelationType
-				evidenceEventIDs = proof.EvidenceEventIDs
-				candidateFamily = scoreShadowDynamicCandidateFamily(proof.RelationType)
-			}
+			lineage = e.scoreShadowChildLineage(todo, parent, &event, lineage)
 		} else if e.deterministicDiscoveryPolicy() != nil {
-			seedEventID = deterministicProof.SeedEventID
-			parentEventID = deterministicProof.ParentEventID
-			relationship = deterministicProof.Relationship
-			candidateFamily = ""
-			discoveryFamily = deterministicProof.Family
-			relationType = deterministicProof.RelationType
-			evidenceEventIDs = append([]string(nil), deterministicProof.EvidenceEventIDs...)
+			lineage = deterministicProof.lineage()
 		}
 
 		if e.addTodo(TodoItem{
-			Type:             "investigate",
-			Description:      fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
-			Priority:         priority,
-			Source:           "query",
-			EventID:          event.EventID,
-			Depth:            todo.Depth,
-			SeedEventID:      seedEventID,
-			ParentEventID:    parentEventID,
-			Relationship:     relationship,
-			CandidateFamily:  candidateFamily,
-			DiscoveryFamily:  discoveryFamily,
-			RelationType:     relationType,
-			EvidenceEventIDs: evidenceEventIDs,
+			Type:        "investigate",
+			Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
+			Priority:    priority,
+			Source:      "query",
+			EventID:     event.EventID,
+			Depth:       todo.Depth,
+			Lineage:     lineage,
 		}) {
 			addedCount++
 			if e.deterministicDiscoveryPolicy() != nil {
@@ -1200,20 +1173,19 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			SuccessCriteria: g.SuccessCriteria,
 		})
 	}
-	seedEventID := todo.SeedEventID
-	if seedEventID == "" {
-		seedEventID = event.EventID
+	// The model sees the todo's branch, or the engine's admission of the event
+	// under deterministic discovery. A todo's own discovery family is not
+	// authority, so it is never shown.
+	lineage := todo.Lineage
+	lineage.DiscoveryFamily = ""
+	if lineage.SeedEventID == "" {
+		lineage.SeedEventID = event.EventID
 	}
+	seedEventID := lineage.SeedEventID
 	investigation := &llm.InvestigationContext{
 		Mission:           e.state.Mission,
 		Goals:             goalData,
 		AnnotationContext: e.annotationContextMode(),
-		SeedEventID:       seedEventID,
-		ParentEventID:     todo.ParentEventID,
-		Relationship:      todo.Relationship,
-		CandidateFamily:   todo.CandidateFamily,
-		RelationType:      todo.RelationType,
-		EvidenceEventIDs:  append([]string(nil), todo.EvidenceEventIDs...),
 		Depth:             todo.Depth,
 		EvidenceGaps:      contextGaps,
 	}
@@ -1221,14 +1193,10 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		investigation.DeterministicDiscovery = true
 		if admission, eligible, _ := e.discoveryAnnotationAllowed(event); eligible {
 			investigation.AnnotationEligible = true
-			investigation.SeedEventID = admission.SeedEventID
-			investigation.ParentEventID = admission.ParentEventID
-			investigation.Relationship = admission.Relationship
-			investigation.DiscoveryFamily = admission.Family
-			investigation.RelationType = admission.RelationType
-			investigation.EvidenceEventIDs = append([]string(nil), admission.EvidenceEventIDs...)
+			lineage = admission.lineage()
 		}
 	}
+	lineage.applyTo(investigation)
 	if policy := e.scoreShadowPolicy(); policy != nil {
 		investigation.ScoreShadow = true
 		investigation.SeedMinScore = float64(policy.SeedMinScore)
@@ -1416,18 +1384,9 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	// mutation gate above has succeeded.
 	if len(actionPlan.Actions) > 0 {
 		if client, ok := e.mcpClient.(annotationProvenanceClient); ok && e.state != nil && e.state.RunID != "" && e.state.ScenarioID != "" {
-			provenance := mcpclient.AnnotationProvenance{
-				RunID:      e.state.RunID,
-				ScenarioID: e.state.ScenarioID,
-				Reason:     strings.TrimSpace(analysis.Summary),
-			}
+			var provenance mcpclient.AnnotationProvenance
 			if e.deterministicDiscoveryPolicy() != nil {
-				provenance.SeedEventID = admittedDiscovery.SeedEventID
-				provenance.ParentEventID = admittedDiscovery.ParentEventID
-				provenance.Relationship = admittedDiscovery.Relationship
-				provenance.RelationType = admittedDiscovery.RelationType
-				provenance.EvidenceEventIDs = append([]string(nil), admittedDiscovery.EvidenceEventIDs...)
-				provenance.CandidateFamily = admittedDiscovery.Family
+				provenance = admittedDiscovery.lineage().provenance(e.state.RunID, e.state.ScenarioID)
 				provenance.Severity = strings.ToLower(strings.TrimSpace(analysis.Severity))
 				provenance.Disposition = strings.ToLower(strings.TrimSpace(analysis.Disposition))
 			} else {
@@ -1435,9 +1394,9 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 				if relationship == "" {
 					relationship = "seed event selected by scenario policy"
 				}
-				provenance.SeedEventID = seedEventID
-				provenance.Relationship = relationship
+				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship}.provenance(e.state.RunID, e.state.ScenarioID)
 			}
+			provenance.Reason = strings.TrimSpace(analysis.Summary)
 			client.SetAnnotationProvenance(provenance)
 		}
 	}
@@ -1611,7 +1570,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 		if queued >= maxNextStepsPerEvent || (rootVerificationOnly && queued >= 1) {
 			break
 		}
-		normalized, err := normalizeToolRequest(request, &TodoItem{ParentEventID: event.EventID})
+		normalized, err := normalizeToolRequest(request, &TodoItem{Lineage: Lineage{ParentEventID: event.EventID}})
 		if err != nil {
 			e.debugLog("Rejected model follow-up: %v", err)
 			rejected = append(rejected, err.Error())
@@ -1671,15 +1630,17 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			candidateFamily = ""
 		}
 		followUp := TodoItem{
-			Type:            "query",
-			Description:     fmt.Sprintf("Execute %s follow-up: %s", normalized.Tool, normalized.Rationale),
-			Priority:        e.scoreShadowFollowUpPriority(normalized, todo, requestIndex),
-			Source:          "follow-up:" + event.EventID,
-			Depth:           todo.Depth + 1,
-			SeedEventID:     seedEventID,
-			ParentEventID:   event.EventID,
-			Relationship:    relationship,
-			CandidateFamily: candidateFamily,
+			Type:        "query",
+			Description: fmt.Sprintf("Execute %s follow-up: %s", normalized.Tool, normalized.Rationale),
+			Priority:    e.scoreShadowFollowUpPriority(normalized, todo, requestIndex),
+			Source:      "follow-up:" + event.EventID,
+			Depth:       todo.Depth + 1,
+			Lineage: Lineage{
+				SeedEventID:     seedEventID,
+				ParentEventID:   event.EventID,
+				Relationship:    relationship,
+				CandidateFamily: candidateFamily,
+			},
 			Metadata: map[string]interface{}{
 				"tool_request": normalized,
 			},
@@ -2352,29 +2313,18 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		return false
 	}
 	source := "context:" + sourceEventID
-	seedEventID := sourceEventID
-	if parentTodo != nil && parentTodo.SeedEventID != "" {
-		seedEventID = parentTodo.SeedEventID
-	}
-	candidateFamily := ""
-	discoveryFamily := ""
-	relationType := ""
-	var evidenceEventIDs []string
+	lineage := Lineage{SeedEventID: sourceEventID, Relationship: relationship}
 	var discoveryProof discoveryAdmission
 	if parentTodo != nil {
+		if parentTodo.SeedEventID != "" {
+			lineage.SeedEventID = parentTodo.SeedEventID
+		}
 		if e.scoreShadowPolicy() == nil && e.deterministicDiscoveryPolicy() == nil {
-			candidateFamily = parentTodo.CandidateFamily
+			lineage.CandidateFamily = parentTodo.CandidateFamily
 		}
 		if parent, ok := e.eventCache[sourceEventID]; ok && e.scoreShadowPolicy() != nil {
 			parentCopy := parent
-			proof := e.scoreShadowProofForCandidate(parentTodo, &parentCopy, &event)
-			if proof.Relationship != "" {
-				seedEventID = proof.SeedEventID
-				relationship = proof.Relationship
-				relationType = proof.RelationType
-				evidenceEventIDs = proof.EvidenceEventIDs
-				candidateFamily = scoreShadowDynamicCandidateFamily(proof.RelationType)
-			}
+			lineage = e.scoreShadowChildLineage(parentTodo, &parentCopy, &event, lineage)
 		}
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
@@ -2388,26 +2338,19 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		if !admitted {
 			return false
 		}
-		seedEventID = discoveryProof.SeedEventID
-		relationship = discoveryProof.Relationship
-		discoveryFamily = discoveryProof.Family
-		relationType = discoveryProof.RelationType
-		evidenceEventIDs = append([]string(nil), discoveryProof.EvidenceEventIDs...)
+		lineage = discoveryProof.lineage()
 	}
+	// The source event is the context event's parent, whichever proof
+	// relates the two.
+	lineage.ParentEventID = sourceEventID
 	item := TodoItem{
-		Type:             "investigate",
-		Description:      fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
-		Priority:         priority,
-		Depth:            depth,
-		Source:           source,
-		EventID:          event.EventID,
-		SeedEventID:      seedEventID,
-		ParentEventID:    sourceEventID,
-		Relationship:     relationship,
-		CandidateFamily:  candidateFamily,
-		DiscoveryFamily:  discoveryFamily,
-		RelationType:     relationType,
-		EvidenceEventIDs: evidenceEventIDs,
+		Type:        "investigate",
+		Description: fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
+		Priority:    priority,
+		Depth:       depth,
+		Source:      source,
+		EventID:     event.EventID,
+		Lineage:     lineage,
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
 		if queued := e.state.GetQueuedEvent(event.EventID); queued != nil {
@@ -2433,24 +2376,21 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		}
 
 		reserved := false
-		if queued.SeedEventID != seedEventID {
+		if queued.SeedEventID != lineage.SeedEventID {
 			var allowed bool
 			reserved, allowed = e.reserveScoreShadowChild(item)
 			if !allowed {
 				return e.promoteQueuedEventPriority(queued, priority, source)
 			}
 		}
-		if e.state.PromoteQueuedEventWithProof(
-			event.EventID, priority, depth, source, seedEventID, sourceEventID,
-			relationship, candidateFamily, relationType, evidenceEventIDs,
-		) {
-			if queued.SeedEventID != "" && queued.SeedEventID != seedEventID {
+		if e.state.PromoteQueuedEvent(event.EventID, priority, depth, source, lineage) {
+			if queued.SeedEventID != "" && queued.SeedEventID != lineage.SeedEventID {
 				e.releaseScoreShadowChild(queued.SeedEventID, event.EventID)
 			}
 			return true
 		}
 		if reserved {
-			e.releaseScoreShadowChild(seedEventID, event.EventID)
+			e.releaseScoreShadowChild(lineage.SeedEventID, event.EventID)
 		}
 		return e.promoteQueuedEventPriority(queued, priority, source)
 	}
@@ -2472,7 +2412,7 @@ func (e *Engine) promoteQueuedEventPriority(queued *TodoItem, priority int, sour
 	}
 	// Depth describes the retained proof path and must not be shortened by a
 	// weaker lineage. Only the queue ordering changes here.
-	return e.state.PromoteQueuedEvent(queued.EventID, priority, queued.Depth, source)
+	return e.state.PromoteQueuedEvent(queued.EventID, priority, queued.Depth, source, Lineage{})
 }
 
 func scoreShadowLineagePromotionIsStronger(queued *TodoItem, candidate TodoItem) bool {

@@ -127,7 +127,7 @@ func TestExecuteToolRequestArms(t *testing.T) {
 	scored := []mcpclient.Event{{EventID: "low", Score: 10}, {EventID: "mid", Score: 40}, {EventID: "high", Score: 80}}
 	failure := errors.New("mcp unavailable")
 	plainTodo := &TodoItem{ID: "todo", EventID: "e1"}
-	seedTodo := &TodoItem{ID: "todo", EventID: "e1", SeedEventID: "seed"}
+	seedTodo := &TodoItem{ID: "todo", EventID: "e1", Lineage: Lineage{SeedEventID: "seed"}}
 	missionTodo := &TodoItem{ID: "todo", Source: "mission"}
 
 	tests := []struct {

@@ -294,7 +294,8 @@ func TestEnsureLineageEvidenceReservesSeedAndParentWithinExistingCaps(t *testing
 		{EventID: "noise-3", Title: "noise"},
 	}
 	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, context, &TodoItem{
-		EventID: "child", SeedEventID: "seed", ParentEventID: "parent", Depth: 2,
+		EventID: "child", Depth: 2,
+		Lineage: Lineage{SeedEventID: "seed", ParentEventID: "parent"},
 	})
 	if len(result) != 3 {
 		t.Fatalf("context count = %d, want configured cap 3", len(result))
@@ -307,7 +308,7 @@ func TestEnsureLineageEvidenceReservesSeedAndParentWithinExistingCaps(t *testing
 func TestEnsureLineageEvidenceDoesNotChangeNonShadowContext(t *testing.T) {
 	engine := &Engine{}
 	context := []llm.EventData{{EventID: "context"}}
-	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, context, &TodoItem{SeedEventID: "seed"})
+	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, context, &TodoItem{Lineage: Lineage{SeedEventID: "seed"}})
 	if len(result) != 1 || result[0].EventID != "context" {
 		t.Fatalf("non-score-shadow context changed: %#v", result)
 	}
