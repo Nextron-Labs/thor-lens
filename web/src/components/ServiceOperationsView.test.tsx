@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseMeta, NetworkIngestResponse, OperationsResponse } from '../api/types';
 import { theme } from '../theme';
@@ -163,6 +163,24 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   expect(unrouted).toEqual([]);
+});
+
+describe('ServiceOperationsView case figures', () => {
+  // Metadata from before timeline_timed_rows counts the timed rows as the
+  // expanded rows minus the untimed ones.
+  it.each([
+    { name: 'the timed rows the case reports', counts: { timeline_timed_rows: 7, untimed_rows: 2 }, shown: '7' },
+    { name: 'the rows older metadata has a time for', counts: { untimed_rows: 2 }, shown: '8' },
+    { name: 'every row when older metadata reports no untimed rows', counts: {}, shown: '10' },
+  ])('shows $name as timeline points', async ({ counts, shown }) => {
+    render(
+      <MantineProvider theme={theme} env="test">
+        <ServiceOperationsView meta={{ ...meta, ...counts }} />
+      </MantineProvider>,
+    );
+    await settle();
+    expect(screen.getByText('Timeline points').nextElementSibling?.textContent).toBe(shown);
+  });
 });
 
 describe('ServiceOperationsView poll', () => {

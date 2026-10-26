@@ -29,7 +29,7 @@ import {
   type EvidenceReference,
   type EvidenceRole,
 } from '../utils/annotationPresentation';
-import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { getThorScoreColor } from '../utils/thorScore';
 
 interface EvidenceDisclosureProps {
   provenance?: AnnotationProvenance;
@@ -43,14 +43,6 @@ interface EvidenceLoadState {
 }
 
 const eventDetailRequests = new Map<string, Promise<EventDetail>>();
-
-const SCORE_BAND_COLORS = {
-  unscored: 'dark.4',
-  info: 'forensicGreen.4',
-  notice: 'forensicBlue.4',
-  warning: 'forensicYellow.5',
-  alert: 'red.6',
-} satisfies Record<ThorScoreBand, string>;
 
 const ROLE_LABELS: Record<EvidenceRole, string> = {
   seed: 'Seed',
@@ -73,10 +65,6 @@ function getEventDetailCached(eventId: string): Promise<EventDetail> {
 function shortEventId(eventId: string): string {
   if (eventId.length <= 24) return eventId;
   return `${eventId.slice(0, 10)}…${eventId.slice(-8)}`;
-}
-
-function scoreColor(score: number): string {
-  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 function EvidenceRoles({ roles }: { roles: EvidenceRole[] }) {
@@ -106,7 +94,7 @@ function EvidenceSummary({ detail }: { detail: EventDetail }) {
           {detail.object_type}
         </Badge>
         {detail.score > 0 ? (
-          <Badge size="xs" variant="filled" color={scoreColor(detail.score)}>
+          <Badge size="xs" variant="filled" color={getThorScoreColor(detail.score, 'token')}>
             Score {Math.round(detail.score)}
           </Badge>
         ) : null}

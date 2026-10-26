@@ -38,9 +38,10 @@ import type {
   TagAnnotation,
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
+import { assessmentConfidencePercent } from '../utils/assessmentConfidence';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { prettifyJSON } from '../utils/rawJson';
-import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { getThorScoreColor } from '../utils/thorScore';
 import {
   OverviewDetails,
   ReasonsDetails,
@@ -280,18 +281,6 @@ function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenan
   );
 }
 
-const SCORE_BAND_COLORS = {
-  unscored: 'dark.4',
-  info: 'forensicGreen.4',
-  notice: 'forensicBlue.4',
-  warning: 'forensicYellow.5',
-  alert: 'red.6',
-} satisfies Record<ThorScoreBand, string>;
-
-function getScoreColor(score: number): string {
-  return SCORE_BAND_COLORS[getThorScoreBand(score)];
-}
-
 function hasReferences(rawReferences: string | undefined): boolean {
   const value = rawReferences?.trim();
   if (!value) return false;
@@ -389,14 +378,11 @@ function getDetailContent(event: EventDetail, tab: string): string {
       return prettifyJSON(event.raw_references);
     case 'assessments':
       return (event.ai_assessments || []).map((assessment) => {
-        const confidence = assessment.confidence <= 1
-          ? assessment.confidence * 100
-          : assessment.confidence;
         const assessedAt = assessment.assessed_at
           || assessment.created_at;
         return [
           `Verdict: ${assessment.verdict}`,
-          `Confidence: ${Math.round(Math.max(0, Math.min(100, confidence)))}%`,
+          `Confidence: ${assessmentConfidencePercent(assessment.confidence)}%`,
           `Summary: ${assessment.summary}`,
           assessment.scenario_id ? `Scenario: ${assessment.scenario_id}` : '',
           assessment.scenario_version ? `Scenario version: ${assessment.scenario_version}` : '',
@@ -771,7 +757,7 @@ export function DetailPane({
                 <Badge 
                   size="md" 
                   variant="filled"
-                  color={getScoreColor(event.score)}
+                  color={getThorScoreColor(event.score, 'token')}
                   style={{ fontWeight: 700 }}
                 >
                   {Math.round(event.score)}

@@ -396,7 +396,7 @@ function reportedCompleteScanCount(snapshot: NetworkIngestSnapshot): number | un
     return snapshot.reported_complete_scans;
   }
   if (!snapshot.scans) return undefined;
-  return snapshot.scans.filter((scan) => scan.finish_observed === true).length;
+  return snapshot.scans.filter(scanIsComplete).length;
 }
 
 function sessionAnnouncement(snapshot: NetworkIngestSnapshot): string {
