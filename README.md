@@ -961,12 +961,17 @@ The API handlers answer an error with its status and the JSON body
 for example one that holds a NaN, answers `500` with such an error.
 
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
-`file` parts and refuses as soon as it can, without reading the remaining
-files: `400` for an invalid name or timezone, `409` for a taken name, an
-active case, or another upload or import that is running, and `507` when the
-disk of the cases directory is full. A script that uploads with curl should pass `-H 'Expect:'`;
+`file` parts and refuses as soon as it can, without reading the rest of the
+upload: `400` for an invalid name or timezone, a file before `case_name`, an
+invalid or duplicate file name, or more than 256 files, `409` for a taken
+name, an active case, or another upload or import that is running, `507` when
+the disk of the cases directory is full, and `503` when THOR Lens stops while
+the upload arrives. When more than 256 KB of the upload is left, the server
+closes the connection after the answer. A script that uploads with curl should pass `-H 'Expect:'`;
 with curl's default `Expect: 100-continue`, an early refusal can end in
-`Send failure: Broken pipe` instead of the answer.
+`Send failure: Broken pipe` instead of the answer. A client that sends the
+whole upload before it reads the answer, such as Python's `urllib`, reports a
+broken pipe or a reset instead of an early refusal.
 
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
 unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 
@@ -167,6 +169,17 @@ func TestCreateImportRefusals(t *testing.T) {
 			},
 			wantStatus: http.StatusBadRequest,
 			wantError:  "could not read form field",
+		},
+		{
+			name: "form field cut off by a stop",
+			request: func(t *testing.T, host *caseHost) *http.Request {
+				return newRawUploadRequest(io.MultiReader(
+					strings.NewReader("--"+rawUploadBoundary+"\r\nContent-Disposition: form-data; name=\"case_name\"\r\n\r\nnew-ca"),
+					stopThenFail(host),
+				))
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantError:  uploadDiscardedOnShutdown,
 		},
 		{
 			name:       "unknown log timezone",
@@ -343,6 +356,166 @@ func TestCreateImportRefusalsAfterTheFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRefusedUploadPartIsNotReceived sends uploads over a real connection
+// whose refused part is far larger than a connection buffers. The service
+// answers without receiving the rest of that part, the client receives the
+// answer, and the refused upload stages nothing and releases its case name.
+func TestRefusedUploadPartIsNotReceived(t *testing.T) {
+	const largePart = 256 << 20
+	file := rawUploadField("case_name", "new-case")
+	tooManyFiles := file
+	for index := range maxSetupImportFiles {
+		tooManyFiles += rawUploadFileStart(fmt.Sprintf("host-%d.jsonl", index)) + "{}\n\r\n"
+	}
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, host *caseHost)
+		// head is the form up to the content of the large part.
+		head       string
+		wantStatus int
+		wantError  string
+	}{
+		{
+			name:       "file before case_name",
+			head:       rawUploadFileStart("audit.jsonl"),
+			wantStatus: http.StatusBadRequest,
+			wantError:  "case_name must be provided before source files",
+		},
+		{
+			name:       "too many files",
+			head:       tooManyFiles + rawUploadFileStart("audit.jsonl"),
+			wantStatus: http.StatusBadRequest,
+			wantError:  fmt.Sprintf("at most %d source files can be imported at a time", maxSetupImportFiles),
+		},
+		{
+			name:       "file name that is a parent reference",
+			head:       file + rawUploadFileStart(".."),
+			wantStatus: http.StatusBadRequest,
+			wantError:  "uploaded file name is invalid",
+		},
+		{
+			name:       "two copies of one logical source",
+			head:       file + rawUploadFileStart("host.jsonl") + "{}\n\r\n" + rawUploadFileStart("host.jsonl.gz"),
+			wantStatus: http.StatusBadRequest,
+			wantError:  `source files "host.jsonl" and "host.jsonl.gz" refer to the same logical source; use unique file names and upload only one plain, gzip, or Zstandard copy`,
+		},
+		{
+			name: "upload directory cannot be created",
+			prepare: func(t *testing.T, host *caseHost) {
+				if err := os.WriteFile(filepath.Join(host.casesDir, uploadStagingDir), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			head:       file + rawUploadFileStart("audit.jsonl"),
+			wantStatus: http.StatusInternalServerError,
+			wantError:  "could not create upload directory",
+		},
+		{
+			name:       "form field too large",
+			head:       "--" + rawUploadBoundary + "\r\nContent-Disposition: form-data; name=\"case_name\"\r\n\r\n",
+			wantStatus: http.StatusBadRequest,
+			wantError:  "form field is too large",
+		},
+		{
+			name: "case name taken",
+			prepare: func(t *testing.T, host *caseHost) {
+				writeListedCase(t, host.casesDir, "new-case", &timeline.CaseMeta{CaseName: "new-case"})
+			},
+			head:       file + rawUploadFileStart("audit.jsonl"),
+			wantStatus: http.StatusConflict,
+			wantError:  "a case with this name already exists",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			host, handler := newSetupTestHost(t)
+			if test.prepare != nil {
+				test.prepare(t, host)
+			}
+			server := httptest.NewServer(handler)
+			t.Cleanup(server.Close)
+			tail := "\r\n--" + rawUploadBoundary + "--\r\n"
+			body := &countingBody{
+				Reader: io.MultiReader(
+					strings.NewReader(test.head),
+					io.LimitReader(repeatedBytes('a'), largePart),
+					strings.NewReader(tail),
+				),
+				closed: make(chan struct{}),
+			}
+			request, err := http.NewRequest(http.MethodPost, server.URL+"/api/imports", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.ContentLength = int64(len(test.head)) + largePart + int64(len(tail))
+			request.Header.Set("Content-Type", "multipart/form-data; boundary="+rawUploadBoundary)
+			request.Header.Set(setupRequestHeader, "1")
+
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatalf("the client received no answer: %v", err)
+			}
+			var answer struct {
+				Error string `json:"error"`
+			}
+			decodeErr := json.NewDecoder(response.Body).Decode(&answer)
+			_ = response.Body.Close()
+			if decodeErr != nil || response.StatusCode != test.wantStatus || answer.Error != test.wantError {
+				t.Fatalf("answer = %d %q (%v), want %d %q", response.StatusCode, answer.Error, decodeErr, test.wantStatus, test.wantError)
+			}
+			// The client stops sending once the service closes the connection.
+			waitForCondition(t, "the client to stop sending the upload", func() bool {
+				select {
+				case <-body.closed:
+					return true
+				default:
+					return false
+				}
+			})
+			if sent := body.read.Load(); sent >= largePart/4 {
+				t.Fatalf("the client sent %d bytes of a %d-byte upload before the service stopped receiving it", sent, request.ContentLength)
+			}
+			assertNoUploadStaged(t, host.casesDir)
+			if host.hasActiveImport() {
+				t.Fatal("the refused upload kept its case name reserved")
+			}
+		})
+	}
+}
+
+// countingBody is a request body that counts the bytes the client read from
+// it and reports when the client closed it.
+type countingBody struct {
+	io.Reader
+	read      atomic.Int64
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.read.Add(int64(n))
+	return n, err
+}
+
+func (b *countingBody) Close() error {
+	b.closeOnce.Do(func() { close(b.closed) })
+	return nil
+}
+
+// repeatedBytes is an endless stream of one byte.
+type repeatedBytes byte
+
+func (b repeatedBytes) Read(p []byte) (int, error) {
+	if len(p) > 0 {
+		p[0] = byte(b)
+		for filled := 1; filled < len(p); filled *= 2 {
+			copy(p[filled:], p[:filled])
+		}
+	}
+	return len(p), nil
 }
 
 // TestCreateImportAcceptsUpload pins the answer to an accepted upload and the
