@@ -131,7 +131,7 @@ func (e *Engine) buildDeterministicDiscoveryDescendantAdmission(
 		return discoveryAdmission{}, false
 	}
 	proof := scoreShadowLineageProof{}
-	if candidate.Direct && (sameCompositeEvidenceScope(parent, candidate) || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
+	if isDirectContextLink(candidate, sameCompositeEvidenceScope(parent, candidate)) {
 		proof = scoreShadowLineageProof{
 			SeedEventID:      parent.EventID,
 			ParentEventID:    parent.EventID,

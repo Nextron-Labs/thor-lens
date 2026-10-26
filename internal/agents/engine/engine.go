@@ -2283,11 +2283,7 @@ func describeContextRelationship(primary, candidate *mcpclient.Event) string {
 	if sameScope && (candidate.LineDistance != 0 || len(candidate.SharedOriginIDs) > 0) {
 		return fmt.Sprintf("same source log, line distance %d from parent event %s", candidate.LineDistance, primary.EventID)
 	}
-	if candidate.Direct && (sameScope || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
-		return "direct/reference relationship to parent event " + primary.EventID
-	}
-	if len(candidate.MatchTypes) > 0 && !hasOnlySharedContainerMatch(candidate.MatchTypes) &&
-		(sameScope || hasExplicitReferenceMatch(candidate.MatchTypes)) {
+	if isDirectContextLink(candidate, sameScope) || isMatchedReferenceLink(candidate, sameScope) {
 		return "direct/reference relationship to parent event " + primary.EventID
 	}
 	if !sameScope {
