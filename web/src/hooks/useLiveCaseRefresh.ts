@@ -7,6 +7,8 @@ import type { FacetCounts } from './useFacetCounts';
 import type { HistogramData } from './useHistogramData';
 import type { TimelineFilters } from './useTimelineFilters';
 
+export type LiveCaseRefresh = ReturnType<typeof useLiveCaseRefresh>;
+
 const LIVE_CASE_REFRESH_INTERVAL_MS = 5_000;
 
 type TimelineQueryName = 'histogram' | 'list' | 'listAnnotations' | 'counts';
