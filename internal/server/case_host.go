@@ -22,14 +22,7 @@ type caseHost struct {
 	cfg      Config
 	casesDir string
 
-	activationMu sync.Mutex
-	runtimeMu    sync.RWMutex
-	runtime      *caseRuntime
-
-	receiverBindingMu         sync.RWMutex
-	receiverBindingSuppressed bool
-	receiverBindingStatus     string
-	serviceCaseDeactivated    bool
+	serviceCase
 
 	jobsMu          sync.RWMutex
 	jobs            map[string]*importJobState
@@ -92,7 +85,7 @@ func (h *caseHost) Close() {
 		_ = h.ingestion.Close()
 	}
 	h.waitForImports(importShutdownGrace)
-	h.deactivateCase()
+	h.deactivateCase(false)
 }
 
 // shutdownContext returns a context that is done once the service begins to

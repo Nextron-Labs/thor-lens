@@ -29,11 +29,11 @@ func (h *caseHost) maybeActivateReceiverCase() {
 	if h == nil || !receiverCaseAutoActivationEnabled(h.cfg) || h.ingestion == nil {
 		return
 	}
-	if h.receiverBindingIsSuppressed() {
+	if h.wasDeactivated() {
 		return
 	}
 	if !h.ingestion.caseAvailable() {
-		h.setReceiverBindingStatus(mcpStatusWaitingForFirstBatch)
+		h.recordAttempt(mcpStatusWaitingForFirstBatch)
 		return
 	}
 
@@ -44,15 +44,15 @@ func (h *caseHost) maybeActivateReceiverCase() {
 	// receiver shutdown wait behind a long-running setup request. TryLock also
 	// keeps this best-effort path from joining another operation's lock chain.
 	if !h.importAdmission.TryLock() {
-		h.setReceiverBindingStatus(mcpStatusBlockedByOperation)
+		h.recordAttempt(mcpStatusBlockedByOperation)
 		return
 	}
 	defer h.importAdmission.Unlock()
-	if h.receiverBindingIsSuppressed() {
+	if h.wasDeactivated() {
 		return
 	}
 	if h.hasActiveImport() {
-		h.setReceiverBindingStatus(mcpStatusBlockedByActiveImport)
+		h.recordAttempt(mcpStatusBlockedByActiveImport)
 		return
 	}
 
@@ -64,7 +64,7 @@ func (h *caseHost) maybeActivateReceiverCase() {
 	}
 
 	if err := h.activateCase(h.ingestion.caseDir); err != nil {
-		if h.setReceiverBindingStatus(mcpStatusActivationFailed) {
+		if h.recordAttempt(mcpStatusActivationFailed) {
 			log.Warn().Err(err).Str("case", h.ingestion.caseName).Msg("Queryable receiver case could not be activated automatically")
 		}
 	}

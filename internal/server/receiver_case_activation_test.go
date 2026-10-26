@@ -218,10 +218,10 @@ func TestMCPBindingStateReportsSuppressionOverStaleTransientStatus(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.suppressReceiverCaseAutoActivation()
+	host.deactivateCase(true)
 	// Reproduce the observable result of an activation attempt losing TryLock
 	// immediately after the close request enabled suppression.
-	host.setReceiverBindingStatus(mcpStatusBlockedByOperation)
+	host.recordAttempt(mcpStatusBlockedByOperation)
 
 	mode, statusReason := host.mcpBindingState(nil)
 	if mode != mcpBindingModeReceiver || statusReason != mcpStatusDeactivated {

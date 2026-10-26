@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 
 	"github.com/rs/zerolog/log"
 )
@@ -21,10 +22,99 @@ const (
 	mcpStatusActivationFailed      = "activation_failed"
 )
 
+// serviceCase is the service's single case slot: the runtime that the case
+// API, MCP and the built-in AI workers use, and what app-state reports about
+// how MCP is bound to it. caseHost embeds it.
+//
+// The binding policy follows from the configuration
+// (receiverCaseAutoActivationEnabled). In the manual policy only an operator,
+// a browser import or --case fills the slot. In the receiver policy the
+// projection loop also fills the empty slot with the receiver's case once it
+// is queryable (maybeActivateReceiverCase); it never replaces an active case.
+//
+// The slot empties only by an operator's close, deactivateCase(true), or at
+// shutdown, deactivateCase(false). An operator's close sets deactivated, which
+// nothing clears: it pauses receiver binding until the process restarts, and
+// an operator can still activate a case. lastAttempt is why the receiver's
+// last automatic attempt left the slot empty. mcpBindingState reports:
+//
+//	policy    slot                     deactivated  binding_mode  status_reason
+//	manual    empty                    no           manual        waiting_for_service_case
+//	manual    empty                    yes          manual        deactivated
+//	manual    active                   -            manual        ready
+//	receiver  empty                    no           receiver      lastAttempt (waiting_for_first_batch before one)
+//	receiver  empty                    yes          receiver      deactivated
+//	receiver  active, receiver's case  no           receiver      ready
+//	receiver  active, another case     no           manual        blocked_by_active_case
+//	receiver  active                   yes          manual        ready
+//	either    closing                  -            the policy's  deactivated
+//
+// lastAttempt is waiting_for_first_batch, blocked_by_service_operation,
+// blocked_by_active_import or activation_failed. An attempt that finds the
+// slot filled or binding paused records nothing, because the reason is read
+// only while neither is true. A failed activation is logged only when it
+// changes the reason.
+//
+// Lock order: while holding one of these locks, take only those to its right.
+//
+//	ingestionService.mutationMu -> caseHost.importAdmission ->
+//	ingestionService.projectionMu -> activationMu -> runtimeMu -> caseRuntime.lifecycleMu
+//
+// importAdmission serializes the launcher's mutations: activation, close,
+// removal, upload admission, import publication and sealing. Automatic
+// binding only TryLocks it, and never under projectionMu, so it does not wait
+// behind them. activationMu serializes filling and emptying the slot, and
+// commitCaseDataWithLease holds it so that no runtime is built from a
+// half-published case. Readers hold runtimeMu only to take a lifecycle
+// reference (acquireRequest, acquireOperation) and release it before they
+// wait, so that deactivateCase can cancel them. bindingMu and caseHost.jobsMu
+// are leaves.
+type serviceCase struct {
+	activationMu sync.Mutex
+	runtimeMu    sync.RWMutex
+	runtime      *caseRuntime // guarded by runtimeMu
+
+	bindingMu   sync.Mutex // guards deactivated and lastAttempt
+	deactivated bool
+	lastAttempt string
+}
+
+// wasDeactivated reports whether an operator has closed the service case
+// since the process started.
+func (s *serviceCase) wasDeactivated() bool {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
+	return s.deactivated
+}
+
+// recordAttempt records why an automatic activation attempt left the slot
+// empty and reports whether the reason changed.
+func (s *serviceCase) recordAttempt(reason string) bool {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
+	changed := s.lastAttempt != reason
+	s.lastAttempt = reason
+	return changed
+}
+
+func (s *serviceCase) binding() (deactivated bool, lastAttempt string) {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
+	return s.deactivated, s.lastAttempt
+}
+
 // deactivateCase makes the active runtime unavailable before releasing its
-// resources. activationMu prevents a replacement runtime from being installed
-// until the old one has finished closing.
-func (h *caseHost) deactivateCase() bool {
+// resources. An explicit deactivation is an operator's close: it marks the
+// service case deactivated before it detaches the runtime, so the projection
+// loop cannot refill the slot as soon as the close releases importAdmission.
+// activationMu prevents a replacement runtime from being installed until the
+// old one has finished closing.
+func (h *caseHost) deactivateCase(explicit bool) bool {
+	if explicit {
+		h.bindingMu.Lock()
+		h.deactivated = true
+		h.bindingMu.Unlock()
+	}
 	h.activationMu.Lock()
 	defer h.activationMu.Unlock()
 
@@ -78,54 +168,14 @@ func (h *caseHost) activateCase(caseDir string) error {
 	return nil
 }
 
-func (h *caseHost) suppressReceiverCaseAutoActivation() {
-	if h == nil || !receiverCaseAutoActivationEnabled(h.cfg) {
-		return
-	}
-	h.receiverBindingMu.Lock()
-	h.receiverBindingSuppressed = true
-	h.receiverBindingMu.Unlock()
-}
-
-func (h *caseHost) markServiceCaseDeactivated() {
-	h.receiverBindingMu.Lock()
-	h.serviceCaseDeactivated = true
-	h.receiverBindingMu.Unlock()
-}
-
-func (h *caseHost) serviceCaseWasDeactivated() bool {
-	h.receiverBindingMu.RLock()
-	defer h.receiverBindingMu.RUnlock()
-	return h.serviceCaseDeactivated
-}
-
-func (h *caseHost) receiverBindingIsSuppressed() bool {
-	h.receiverBindingMu.RLock()
-	defer h.receiverBindingMu.RUnlock()
-	return h.receiverBindingSuppressed
-}
-
-func (h *caseHost) setReceiverBindingStatus(status string) bool {
-	h.receiverBindingMu.Lock()
-	defer h.receiverBindingMu.Unlock()
-	changed := h.receiverBindingStatus != status
-	h.receiverBindingStatus = status
-	return changed
-}
-
-func (h *caseHost) receiverBindingSnapshot() (suppressed bool, status string) {
-	h.receiverBindingMu.RLock()
-	defer h.receiverBindingMu.RUnlock()
-	return h.receiverBindingSuppressed, h.receiverBindingStatus
-}
-
 // mcpBindingState reports both the selected policy and the actual case route.
 // A manually activated case is never mislabeled as the receiver binding when
 // it won the single service-case slot first.
 func (h *caseHost) mcpBindingState(runtime *caseRuntime) (string, string) {
+	deactivated, status := h.binding()
 	if !receiverCaseAutoActivationEnabled(h.cfg) {
 		if runtime == nil {
-			if h.serviceCaseWasDeactivated() {
+			if deactivated {
 				return mcpBindingModeManual, mcpStatusDeactivated
 			}
 			return mcpBindingModeManual, mcpStatusWaitingForServiceCase
@@ -133,20 +183,19 @@ func (h *caseHost) mcpBindingState(runtime *caseRuntime) (string, string) {
 		return mcpBindingModeManual, mcpStatusReady
 	}
 
-	suppressed, status := h.receiverBindingSnapshot()
 	if runtime != nil {
-		if !suppressed && h.ingestion != nil && sameCaseDirectory(runtime.caseDir, h.ingestion.caseDir) {
+		if !deactivated && h.ingestion != nil && sameCaseDirectory(runtime.caseDir, h.ingestion.caseDir) {
 			return mcpBindingModeReceiver, mcpStatusReady
 		}
-		if !suppressed {
+		if !deactivated {
 			return mcpBindingModeManual, mcpStatusBlockedByActiveCase
 		}
 		return mcpBindingModeManual, mcpStatusReady
 	}
-	// Suppression is the authoritative policy state. A best-effort activation
-	// attempt can lose TryLock just as a close request enables suppression and
-	// leave an older transient reason in receiverBindingStatus.
-	if suppressed {
+	// The pause is the authoritative policy state. A best-effort activation
+	// attempt can lose TryLock just as a close request pauses binding and
+	// leave an older transient reason in lastAttempt.
+	if deactivated {
 		return mcpBindingModeReceiver, mcpStatusDeactivated
 	}
 	if status == "" {
