@@ -1,5 +1,5 @@
 import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
-import { ActionIcon, Badge, Box, Group, Button, Loader, Tooltip, Text, Stack, Popover, Checkbox, ScrollArea, TextInput } from '@mantine/core';
+import { ActionIcon, Badge, Box, Group, Button, Loader, Tooltip, Text } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import {
   IconRefresh,
@@ -12,10 +12,6 @@ import type {
   HistogramMode,
   BrushSelection,
 } from '../hooks/useAppState';
-import {
-  getComparisonHostnameColor,
-  NEUTRAL_HOST_COLOR,
-} from '../theme';
 import { formatUtcDateTime } from '../utils/eventTime';
 import {
   bucketIndexAtX,
@@ -28,7 +24,6 @@ import {
 import {
   comparedHostComposition,
   hostAccessibleSummary,
-  MAX_COMPARED_HOSTS,
   resolveComparedHostnames,
 } from '../utils/hostBreakdown';
 import { getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
@@ -46,6 +41,7 @@ import {
 } from '../utils/timelineRange';
 import { HistogramBar, HOST_BREAKDOWN_HEIGHT, type HistogramBarModel } from './HistogramBar';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
+import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -129,8 +125,6 @@ export function TimelineHistogram({
   const [containerWidth, setContainerWidth] = useState(800);
   const [focusedBucketIndex, setFocusedBucketIndex] = useState(0);
   const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
-  const [hostComparisonOpened, setHostComparisonOpened] = useState(false);
-  const [hostComparisonSearch, setHostComparisonSearch] = useState('');
   const histogramContainerRef = useRef<HTMLDivElement>(null);
   const bucketRefs = useRef<Array<HTMLDivElement | null>>([]);
   
@@ -215,21 +209,6 @@ export function TimelineHistogram({
   );
   const showHostBreakdown = histogramMode === 'count'
     && effectiveComparedHostnames.length > 0;
-  const filteredComparisonHostnames = useMemo(() => {
-    const query = hostComparisonSearch.trim().toLowerCase();
-    if (!query) return availableHostnames;
-    return availableHostnames.filter((hostname) => hostname.toLowerCase().includes(query));
-  }, [availableHostnames, hostComparisonSearch]);
-  const toggleComparedHostname = useCallback((hostname: string, checked: boolean) => {
-    if (checked) {
-      if (effectiveComparedHostnames.length >= MAX_COMPARED_HOSTS) return;
-      onComparedHostnamesChange([...effectiveComparedHostnames, hostname]);
-      return;
-    }
-    onComparedHostnamesChange(
-      effectiveComparedHostnames.filter((candidate) => candidate !== hostname),
-    );
-  }, [effectiveComparedHostnames, onComparedHostnamesChange]);
   const tabbableBucketIndex = currentBuckets.length === 0
     ? 0
     : Math.min(focusedBucketIndex, currentBuckets.length - 1);
@@ -552,22 +531,7 @@ export function TimelineHistogram({
               <IconInfoCircle size={13} />
             </ActionIcon>
           </Tooltip>
-          {availableHostnames.length > MAX_COMPARED_HOSTS ? (
-            <Tooltip
-              label={effectiveComparedHostnames.length > 0
-                ? `The footer strip in each event-volume bar highlights ${effectiveComparedHostnames.length} selected ${effectiveComparedHostnames.length === 1 ? 'host' : 'hosts'}; all remaining hosts are grouped as Other.`
-                : `${availableHostnames.length} hosts are in this case. Select up to four hosts to show their proportional share inside the event-volume bars.`}
-              multiline
-              maw={360}
-              withArrow
-            >
-              <Badge size="sm" variant="outline" color="gray" tt="none">
-                {effectiveComparedHostnames.length > 0
-                  ? `${effectiveComparedHostnames.length} / ${availableHostnames.length} hosts highlighted`
-                  : `${availableHostnames.length} hosts · no breakdown`}
-              </Badge>
-            </Tooltip>
-          ) : null}
+          <HostCountBadge availableHostnames={availableHostnames} comparedHostnames={effectiveComparedHostnames} />
           {fullCaseRange && caseRangeDescription ? (
             <Tooltip label={`Full case range: ${caseRangeDescription}`} withArrow>
               <Badge size="sm" variant="light" color="forensicBlue" tt="none">
@@ -657,39 +621,11 @@ export function TimelineHistogram({
         </Group>
       </Group>
 
-      {effectiveComparedHostnames.length > 0 ? (
-        <Group gap="xs" mb={5} wrap="wrap" aria-label="Host breakdown legend">
-          <Text size="xs" c="dimmed">Host breakdown:</Text>
-          {effectiveComparedHostnames.map((hostname) => (
-            <Group key={hostname} gap={5} wrap="nowrap">
-              <Box
-                aria-hidden="true"
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: 2,
-                  background: getComparisonHostnameColor(hostname, effectiveComparedHostnames),
-                }}
-              />
-              <Text size="xs" ff="monospace" maw={180} truncate title={hostname}>{hostname}</Text>
-            </Group>
-          ))}
-          {comparisonHasOtherHosts ? (
-            <Group gap={5} wrap="nowrap">
-              <Box
-                aria-hidden="true"
-                style={{ width: 8, height: 8, borderRadius: 2, background: NEUTRAL_HOST_COLOR }}
-              />
-              <Text size="xs" c="dimmed">Other hosts</Text>
-            </Group>
-          ) : null}
-          {histogramMode === 'score' ? (
-            <Text size="xs" c="dimmed">· proportional host shares are shown in Event volume</Text>
-          ) : (
-            <Text size="xs" c="dimmed">· strip shows share within each bar</Text>
-          )}
-        </Group>
-      ) : null}
+      <HostBreakdownLegend
+        comparedHostnames={effectiveComparedHostnames}
+        includeOther={comparisonHasOtherHosts}
+        histogramMode={histogramMode}
+      />
 
       {/* Histogram with brush selection */}
       <Box
@@ -905,144 +841,11 @@ export function TimelineHistogram({
             }}
           />
 
-          {availableHostnames.length > 1 ? (
-            <Stack gap={2}>
-              <Group gap={4} wrap="nowrap">
-                <Text size="xs" c="dimmed">Host breakdown</Text>
-                <Tooltip
-                  label="Select up to four hosts to show their proportional share in the footer strip of each event-volume bar. Unselected hosts are grouped as Other."
-                  multiline
-                  maw={360}
-                  withArrow
-                >
-                  <IconInfoCircle size={12} color="var(--mantine-color-dimmed)" />
-                </Tooltip>
-              </Group>
-              <Popover
-                opened={hostComparisonOpened}
-                onChange={(opened) => {
-                  setHostComparisonOpened(opened);
-                  if (!opened) setHostComparisonSearch('');
-                }}
-                position="bottom-start"
-                width={330}
-                shadow="md"
-                withArrow
-                withinPortal
-              >
-                <Popover.Target>
-                  <Button
-                    variant="default"
-                    size="xs"
-                    onClick={() => setHostComparisonOpened((opened) => !opened)}
-                    aria-label={`Choose hosts for breakdown. ${effectiveComparedHostnames.length} of ${availableHostnames.length} hosts selected.`}
-                    aria-expanded={hostComparisonOpened}
-                    style={{ width: 190, justifyContent: 'space-between' }}
-                  >
-                    <Group gap={6} wrap="nowrap">
-                      {effectiveComparedHostnames.slice(0, MAX_COMPARED_HOSTS).map((hostname) => (
-                        <Box
-                          key={hostname}
-                          aria-hidden="true"
-                          style={{
-                            width: 7,
-                            height: 7,
-                            borderRadius: 2,
-                            background: getComparisonHostnameColor(
-                              hostname,
-                              effectiveComparedHostnames,
-                            ),
-                          }}
-                        />
-                      ))}
-                      <Text size="xs" truncate>
-                        {effectiveComparedHostnames.length > 0
-                          ? `${effectiveComparedHostnames.length} selected`
-                          : 'Select up to 4'}
-                      </Text>
-                    </Group>
-                  </Button>
-                </Popover.Target>
-                <Popover.Dropdown>
-                  <Stack gap="xs">
-                    <Box>
-                      <Text size="sm" fw={600}>Host breakdown</Text>
-                      <Text size="xs" c="dimmed">
-                        Select up to four named hosts. Each event-volume bar shows their
-                        proportional share; unselected hosts are grouped as Other.
-                      </Text>
-                    </Box>
-                    <TextInput
-                      value={hostComparisonSearch}
-                      onChange={(event) => setHostComparisonSearch(event.currentTarget.value)}
-                      placeholder="Search hosts"
-                      aria-label="Search hosts for breakdown"
-                      size="xs"
-                      autoFocus
-                    />
-                    <ScrollArea.Autosize mah={220} type="auto">
-                      <Stack gap={4}>
-                        {filteredComparisonHostnames.length > 0 ? (
-                          filteredComparisonHostnames.map((hostname) => {
-                            const checked = comparedHostnameSet.has(hostname);
-                            const disabled = !checked
-                              && effectiveComparedHostnames.length >= MAX_COMPARED_HOSTS;
-                            return (
-                              <Checkbox
-                                key={hostname}
-                                checked={checked}
-                                disabled={disabled}
-                                onChange={(event) => toggleComparedHostname(
-                                  hostname,
-                                  event.currentTarget.checked,
-                                )}
-                                label={(
-                                  <Group gap={6} wrap="nowrap">
-                                    <Box
-                                      aria-hidden="true"
-                                      style={{
-                                        width: 8,
-                                        height: 8,
-                                        borderRadius: 2,
-                                        background: checked
-                                          ? getComparisonHostnameColor(
-                                            hostname,
-                                            effectiveComparedHostnames,
-                                          )
-                                          : NEUTRAL_HOST_COLOR,
-                                      }}
-                                    />
-                                    <Text size="xs" ff="monospace" truncate>{hostname}</Text>
-                                  </Group>
-                                )}
-                                size="xs"
-                              />
-                            );
-                          })
-                        ) : (
-                          <Text size="xs" c="dimmed">No matching host</Text>
-                        )}
-                      </Stack>
-                    </ScrollArea.Autosize>
-                    <Group justify="space-between" gap="xs">
-                      <Text size="xs" c="dimmed">
-                        {effectiveComparedHostnames.length} / {MAX_COMPARED_HOSTS} selected
-                      </Text>
-                      <Button
-                        variant="subtle"
-                        color="gray"
-                        size="compact-xs"
-                        disabled={effectiveComparedHostnames.length === 0}
-                        onClick={() => onComparedHostnamesChange([])}
-                      >
-                        Clear
-                      </Button>
-                    </Group>
-                  </Stack>
-                </Popover.Dropdown>
-              </Popover>
-            </Stack>
-          ) : null}
+          <HostBreakdownPicker
+            availableHostnames={availableHostnames}
+            comparedHostnames={effectiveComparedHostnames}
+            onComparedHostnamesChange={onComparedHostnamesChange}
+          />
 
           <SelectionButtons
             canNavigateSelectionBack={canNavigateSelectionBack}
