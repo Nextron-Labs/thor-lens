@@ -873,7 +873,9 @@ Host thor-lens
 
 Then start the tunnel with `ssh -N thor-lens`. The **Connect AI** page generates
 both forms and lets the operator enter the SSH user, host or IP, and local
-tunnel port. It does not guess a LAN address when the browser uses loopback;
+tunnel port; it offers them for copying once the user and host are filled in,
+and shows the client setup command for the tunnel's local endpoint. It does
+not guess a LAN address when the browser uses loopback;
 Docker, VPN, NAT, and multi-interface systems make such guesses unreliable.
 The repository does not yet ship a Docker image or Compose configuration. A
 future container deployment must publish the web port on the Docker host before

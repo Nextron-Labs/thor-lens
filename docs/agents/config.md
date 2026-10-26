@@ -45,7 +45,13 @@ privacy** or open the **Privacy** tab to see where evidence is sent and configur
 redaction. Each redaction option has its own On/Off toggle, explanation, and
 example. Enable one or more providers and select the default used by new jobs.
 Saving fails if the selected default is disabled. Reliability and Context have
-separate tabs.
+separate tabs. A number field can be cleared while a new value is typed; left
+empty, it shows its previous value again. Closing the modal with unsaved
+changes asks whether to discard them.
+
+API key fields are always empty, because the server never returns a key or
+whether one is saved. Leave a field blank to keep any saved key. The web UI
+cannot remove a saved key; edit the configuration file to do that.
 
 Redaction is optional and all four options default to off. Save applies your
 choices to new runs; the Start Agent dialog shows the saved On/Off state of

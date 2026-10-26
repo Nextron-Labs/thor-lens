@@ -16,6 +16,7 @@ import {
   Paper,
   SimpleGrid,
 } from '@mantine/core';
+import type { NumberInputProps } from '@mantine/core';
 import { IconAlertCircle, IconShieldHalf } from '@tabler/icons-react';
 import { getAgentConfig, saveAgentConfig } from '../api/agents';
 import type { AgentConfig, LLMProviderName, ProviderConfig } from '../api/types';
@@ -148,8 +149,41 @@ function normalizeAgentConfig(data: AgentConfig): AgentConfig {
   };
 }
 
+type ConfigNumberInputProps = Omit<NumberInputProps, 'value' | 'onChange'> & {
+  value: number;
+  onNumberChange: (value: number) => void;
+};
+
+// Keeps what the analyst types: a cleared or partial entry stays in the field
+// instead of snapping back to a default, and the last number returns when the
+// field loses focus without a new one.
+function ConfigNumberInput({ value, onNumberChange, onBlur, ...props }: ConfigNumberInputProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <NumberInput
+      {...props}
+      value={draft ?? value}
+      onChange={(next) => {
+        if (typeof next === 'number') {
+          setDraft(null);
+          onNumberChange(next);
+        } else {
+          setDraft(next);
+        }
+      }}
+      onBlur={(event) => {
+        setDraft(null);
+        onBlur?.(event);
+      }}
+    />
+  );
+}
+
 export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalProps) {
   const [config, setConfig] = useState<AgentConfig | null>(null);
+  // The configuration as loaded, to tell whether closing loses changes.
+  const [loadedConfig, setLoadedConfig] = useState<AgentConfig | null>(null);
+  const [discardOpen, setDiscardOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<string | null>('providers');
   const privacyTabRef = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
@@ -159,6 +193,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
   useEffect(() => {
     if (opened) {
       setActiveTab('providers');
+      setDiscardOpen(false);
       loadConfig();
     }
   }, [opened]);
@@ -168,12 +203,14 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     setError(null);
     try {
       const data = await getAgentConfig();
-      setConfig(normalizeAgentConfig(data));
+      const normalized = normalizeAgentConfig(data);
+      setConfig(normalized);
+      setLoadedConfig(normalized);
     } catch (err) {
       console.error('Failed to load config:', err);
       setError(err instanceof Error ? err.message : 'Failed to load configuration');
       // If config fails to load, create a default config
-      setConfig({
+      const fallback: AgentConfig = {
         default_provider: '',
         providers: defaultProviders,
         llm: defaultLLMConfig,
@@ -189,7 +226,9 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
             strip_ips: false,
           },
         },
-      });
+      };
+      setConfig(fallback);
+      setLoadedConfig(fallback);
     } finally {
       setLoading(false);
     }
@@ -252,6 +291,15 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     (option) => config.safety.redaction[option.key],
   ).length;
 
+  const dirty = JSON.stringify(config) !== JSON.stringify(loadedConfig);
+  const requestClose = () => {
+    if (dirty) {
+      setDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
+
   const setProviderEnabled = (provider: LLMProviderName, enabled: boolean) => {
     setConfig((current) => {
       if (!current) return current;
@@ -270,7 +318,9 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
   return (
     <Modal
       opened={opened}
-      onClose={onClose}
+      onClose={requestClose}
+      // Mantine sends Escape to every open modal: only the discard dialog answers it.
+      closeOnEscape={!discardOpen}
       title="Agent Configuration"
       size="xl"
       closeButtonProps={{ 'aria-label': 'Close agent configuration' }}
@@ -348,7 +398,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <TextInput
                   label="API Key"
                   type="password"
-                  placeholder="Leave blank to keep the stored key"
+                  placeholder="Leave blank to keep any saved key"
                   value={config.providers.openai.api_key || ''}
                   onChange={(e) =>
                     setConfig({
@@ -388,7 +438,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <TextInput
                   label="API Key"
                   type="password"
-                  placeholder="Leave blank to keep the stored key"
+                  placeholder="Leave blank to keep any saved key"
                   value={config.providers.anthropic.api_key || ''}
                   onChange={(e) =>
                     setConfig({
@@ -442,7 +492,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                 <TextInput
                   label="API Key"
                   type="password"
-                  placeholder="Leave blank to keep the stored key"
+                  placeholder="Leave blank to keep any saved key"
                   value={config.providers.openrouter.api_key || ''}
                   onChange={(e) =>
                     setConfig({
@@ -509,7 +559,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                   <TextInput
                     label="API Key"
                     type="password"
-                    placeholder="Leave blank to keep the stored key"
+                    placeholder="Leave blank to keep any saved key"
                     value={config.providers.ollama.api_key || ''}
                     onChange={(e) =>
                       setConfig({
@@ -556,69 +606,44 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
 
         <Tabs.Panel value="llm" px="md" pb="md">
           <Stack gap="sm" mt="sm">
-            <NumberInput
+            <ConfigNumberInput
               label="Request Timeout (seconds)"
               description="Maximum time to wait for one LLM request."
               min={1}
               max={3600}
               value={config.llm.timeout_seconds}
-              onChange={(val) =>
-                setConfig({
-                  ...config,
-                  llm: {
-                    ...config.llm,
-                    timeout_seconds: typeof val === 'number' ? val : defaultLLMConfig.timeout_seconds,
-                  },
-                })
+              onNumberChange={(timeoutSeconds) =>
+                setConfig({ ...config, llm: { ...config.llm, timeout_seconds: timeoutSeconds } })
               }
             />
-            <NumberInput
+            <ConfigNumberInput
               label="Total Request Attempts"
               description="Total attempts for transient request and response-read failures. A value of 2 allows the initial request plus one retry."
               min={1}
               max={10}
               value={config.llm.retry_attempts}
-              onChange={(val) =>
-                setConfig({
-                  ...config,
-                  llm: {
-                    ...config.llm,
-                    retry_attempts: typeof val === 'number' ? val : defaultLLMConfig.retry_attempts,
-                  },
-                })
+              onNumberChange={(retryAttempts) =>
+                setConfig({ ...config, llm: { ...config.llm, retry_attempts: retryAttempts } })
               }
             />
-            <NumberInput
+            <ConfigNumberInput
               label="Structured Output Retries"
               description="Corrective retries after malformed or empty JSON. A value of 1 allows two structured-output attempts in total."
               min={1}
               max={3}
               value={config.llm.structured_output_retries}
-              onChange={(val) =>
-                setConfig({
-                  ...config,
-                  llm: {
-                    ...config.llm,
-                    structured_output_retries:
-                      typeof val === 'number' ? val : defaultLLMConfig.structured_output_retries,
-                  },
-                })
+              onNumberChange={(retries) =>
+                setConfig({ ...config, llm: { ...config.llm, structured_output_retries: retries } })
               }
             />
-            <NumberInput
+            <ConfigNumberInput
               label="Maximum Output Tokens"
               description="Maximum number of tokens requested for each LLM response."
               min={1}
               max={1000000}
               value={config.llm.max_output_tokens}
-              onChange={(val) =>
-                setConfig({
-                  ...config,
-                  llm: {
-                    ...config.llm,
-                    max_output_tokens: typeof val === 'number' ? val : defaultLLMConfig.max_output_tokens,
-                  },
-                })
+              onNumberChange={(maxOutputTokens) =>
+                setConfig({ ...config, llm: { ...config.llm, max_output_tokens: maxOutputTokens } })
               }
             />
           </Stack>
@@ -631,33 +656,27 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
               limit the duration or total work of a run; those safety limits belong to each
               scenario.
             </Text>
-            <NumberInput
+            <ConfigNumberInput
               label="Events Per Expansion"
               description="Maximum related events included when the agent expands the context around a finding."
               min={1}
               value={config.default_limits.max_events_per_expansion}
-              onChange={(val) =>
+              onNumberChange={(maxEvents) =>
                 setConfig({
                   ...config,
-                  default_limits: {
-                    ...config.default_limits,
-                    max_events_per_expansion: typeof val === 'number' ? val : 10,
-                  },
+                  default_limits: { ...config.default_limits, max_events_per_expansion: maxEvents },
                 })
               }
             />
-            <NumberInput
+            <ConfigNumberInput
               label="Evidence Context Tokens"
               description="Approximate token budget for event evidence included in each model call."
               min={1}
               value={config.default_limits.max_context_tokens}
-              onChange={(val) =>
+              onNumberChange={(maxTokens) =>
                 setConfig({
                   ...config,
-                  default_limits: {
-                    ...config.default_limits,
-                    max_context_tokens: typeof val === 'number' ? val : 8000,
-                  },
+                  default_limits: { ...config.default_limits, max_context_tokens: maxTokens },
                 })
               }
             />
@@ -746,13 +765,39 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       </Tabs>
 
       <Group justify="flex-end" p="sm" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
-        <Button variant="subtle" color="gray" onClick={onClose}>
+        <Button variant="subtle" color="gray" onClick={requestClose}>
           Cancel
         </Button>
         <Button color="forensicBlue" onClick={handleSave} loading={saving}>
           Save
         </Button>
       </Group>
+
+      <Modal
+        opened={opened && discardOpen}
+        onClose={() => setDiscardOpen(false)}
+        title="Discard unsaved changes?"
+        size="sm"
+        centered
+      >
+        <Stack gap="md">
+          <Text size="sm">Your changes to the agent configuration have not been saved.</Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setDiscardOpen(false)} data-autofocus>
+              Keep editing
+            </Button>
+            <Button
+              color="red"
+              onClick={() => {
+                setDiscardOpen(false);
+                onClose();
+              }}
+            >
+              Discard changes
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </Modal>
   );
 }

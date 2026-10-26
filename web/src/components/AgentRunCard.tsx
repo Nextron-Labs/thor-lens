@@ -41,6 +41,7 @@ import {
   type AgentProgress,
 } from '../api/agents';
 import { usePolling } from '../hooks/usePolling';
+import { DeleteRunModal, UndoRunModal, type UndoRunResult } from './AgentRunModals';
 
 interface AgentRunCardProps {
   run: AgentRun;
@@ -203,6 +204,9 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<'delete' | 'undo' | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [undoResult, setUndoResult] = useState<UndoRunResult | null>(null);
 
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
@@ -334,28 +338,38 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
     }
   };
 
+  // Delete and undo ask in a dialog, which also shows a failure and, for
+  // undo, the result.
+  const openConfirmation = (action: 'delete' | 'undo') => {
+    setConfirmError(null);
+    setUndoResult(null);
+    setConfirming(action);
+  };
+
+  // A request in flight keeps the dialog open; the undo result can be closed
+  // while the run list refreshes.
+  const closeConfirmation = () => {
+    if (deleting || (reverting && !undoResult)) return;
+    setConfirming(null);
+  };
+
   const handleDelete = async () => {
     if (deleting) return;
-    const annotationWarning = !run.dry_run && run.annotation_revert_status !== 'completed'
-      ? run.annotation_revert_status === 'partial'
-        ? '\n\nSome legacy annotations could not be restored safely and remain in the case.'
-        : '\n\nThis deletes only the run history. Its case annotations will remain. Use “Undo run changes” first if you also want to clean up the case.'
-      : '';
-    if (!confirm(`Are you sure you want to delete this agent run?\n\nScenario: ${run.scenario_name}\nRun ID: ${run.run_id}${annotationWarning}\n\nThis action cannot be undone.`)) {
-      return;
-    }
     setDeleting(true);
+    setConfirmError(null);
     try {
       await deleteAgentRun(run.run_id);
+      setConfirming(null);
       onDelete?.();
     } catch (err) {
       if (isUnknownAgentRun(err)) {
         // Deleted elsewhere first, for example in another tab: it is gone.
+        setConfirming(null);
         onDelete?.();
         return;
       }
       console.error('Failed to delete agent run:', err);
-      alert('Failed to delete agent run. Please try again.');
+      setConfirmError('Failed to delete agent run. Please try again.');
     } finally {
       setDeleting(false);
     }
@@ -363,33 +377,14 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
 
   const handleRevertAnnotations = async () => {
     if (reverting || run.dry_run || run.annotation_revert_status) return;
-    const stats = run.stats;
-    const expected = stats
-      ? `\n\nRecorded by this run: ${stats.tags_applied} tags, ${stats.comments_added} comments, ${stats.bookmarks_set} bookmarks.`
-      : '';
-    if (!confirm(
-      `Undo this run’s changes to the case?\n\nScenario: ${run.scenario_name}\nRun ID: ${run.run_id}${expected}\n\nHuman annotations and annotations still used by other agent runs will be preserved. The run and its investigation trace will remain for audit.`
-    )) {
-      return;
-    }
-
     setReverting(true);
+    setConfirmError(null);
     try {
-      const response = await revertAgentRunAnnotations(run.run_id);
-      const result = response.result;
-      const removed = result.tags_removed + result.comments_removed + result.bookmarks_removed;
-      const restored = result.bookmarks_restored;
-      const preserved = result.tags_preserved + result.bookmarks_preserved;
-      const warning = response.status === 'partial'
-        ? `\n\n${result.skipped} legacy annotation change${result.skipped === 1 ? '' : 's'} could not be matched safely and may need manual review.`
-        : '';
-      alert(
-        `Run changes undone.\n\nRemoved: ${removed}\nRestored previous bookmarks: ${restored}\nPreserved shared or newer annotations: ${preserved}${warning}`
-      );
+      setUndoResult(await revertAgentRunAnnotations(run.run_id));
       await onAnnotationsReverted?.();
     } catch (err) {
       console.error('Failed to undo agent run annotations:', err);
-      alert(err instanceof Error ? err.message : 'Failed to undo run changes. Please try again.');
+      setConfirmError(err instanceof Error ? err.message : 'Failed to undo run changes. Please try again.');
     } finally {
       setReverting(false);
     }
@@ -467,6 +462,7 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
                   size="sm"
                   onClick={handlePause}
                   loading={pausing}
+                  aria-label="Pause agent"
                 >
                   <IconPlayerPause size={16} />
                 </ActionIcon>
@@ -480,6 +476,7 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
                   size="sm"
                   onClick={handleResume}
                   loading={resuming}
+                  aria-label="Resume agent"
                 >
                   <IconPlayerPlay size={16} />
                 </ActionIcon>
@@ -493,6 +490,7 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
                   size="sm"
                   onClick={handleStop}
                   loading={stopping}
+                  aria-label="Stop agent"
                 >
                   <IconPlayerStop size={16} />
                 </ActionIcon>
@@ -506,7 +504,7 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
                       variant="subtle"
                       color="orange"
                       size="sm"
-                      onClick={handleRevertAnnotations}
+                      onClick={() => openConfirmation('undo')}
                       loading={reverting}
                       aria-label="Undo run changes"
                     >
@@ -519,7 +517,7 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
                     variant="subtle"
                     color="red"
                     size="sm"
-                    onClick={handleDelete}
+                    onClick={() => openConfirmation('delete')}
                     loading={deleting}
                     aria-label="Delete run"
                   >
@@ -533,6 +531,8 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
               color="gray"
               size="sm"
               onClick={() => setExpanded(!expanded)}
+              aria-label="Run details"
+              aria-expanded={expanded}
             >
               {expanded ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
             </ActionIcon>
@@ -551,6 +551,24 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
             <Text size="xs">{controlError}</Text>
           </Alert>
         )}
+
+        <DeleteRunModal
+          run={run}
+          opened={confirming === 'delete'}
+          busy={deleting}
+          error={confirmError}
+          onClose={closeConfirmation}
+          onConfirm={() => void handleDelete()}
+        />
+        <UndoRunModal
+          run={run}
+          opened={confirming === 'undo'}
+          busy={reverting && !undoResult}
+          error={confirmError}
+          result={undoResult}
+          onClose={closeConfirmation}
+          onConfirm={() => void handleRevertAnnotations()}
+        />
 
         {/* Effective per-run budgets captured when the worker started. */}
         {run.limits && (
