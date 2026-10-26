@@ -346,6 +346,51 @@ func TestIngestionMetaGolden(t *testing.T) {
 	}
 }
 
+// TestIngestionMetaHoldsUTCTimes moves every time of the golden summary to
+// another zone: the case metadata still holds the golden UTC times.
+func TestIngestionMetaHoldsUTCTimes(t *testing.T) {
+	summary := goldenIngestionSnapshot().Summary
+	moveTimesToZone(reflect.ValueOf(&summary).Elem(), time.FixedZone("", 2*60*60))
+	encoded, err := json.Marshal(ingestionMetaFromSummary(summary, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(encoded), compactGolden(t, goldenIngestionMeta); got != want {
+		t.Errorf("ingestion metadata\n%s\nwant\n%s", got, want)
+	}
+}
+
+// moveTimesToZone replaces every time that value reaches through a pointer
+// with the same instant in zone.
+func moveTimesToZone(value reflect.Value, zone *time.Location) {
+	switch value.Kind() {
+	case reflect.Pointer:
+		if value.IsNil() {
+			return
+		}
+		if moment, ok := value.Interface().(*time.Time); ok {
+			moved := moment.In(zone)
+			value.Set(reflect.ValueOf(&moved))
+			return
+		}
+		moveTimesToZone(value.Elem(), zone)
+	case reflect.Struct:
+		for index := range value.NumField() {
+			if value.Type().Field(index).IsExported() {
+				moveTimesToZone(value.Field(index), zone)
+			}
+		}
+	case reflect.Slice:
+		for index := range value.Len() {
+			moveTimesToZone(value.Index(index), zone)
+		}
+	case reflect.Map:
+		for _, key := range value.MapKeys() {
+			moveTimesToZone(value.MapIndex(key), zone)
+		}
+	}
+}
+
 // canonicalJSON re-encodes data with sorted keys, so that two encodings are
 // equal when they hold the same keys and values in any order.
 func canonicalJSON(t *testing.T, data []byte) string {

@@ -426,6 +426,65 @@ func TestExistingManifestsDecodeToTheSameState(t *testing.T) {
 	}
 }
 
+// TestReceiverCopiesScanTimesInUTC moves every time of the golden manifest to
+// another zone. The receiver writes only UTC times, but it converts a time it
+// reads in another zone: the summary is still the golden one, and the copy of
+// a scan that a removal keeps for its restore holds the same UTC times.
+func TestReceiverCopiesScanTimesInUTC(t *testing.T) {
+	const key = "host-a\x00scan-a"
+	state := goldenManifestFixture()
+	moveTimesToZone(reflect.ValueOf(&state).Elem(), time.FixedZone("", 2*60*60))
+	summary, err := json.Marshal(summaryFromManifest(state, state.DeniedConnections, state.TransportErrors))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := canonicalJSON(t, summary), canonicalJSON(t, []byte(goldenManifestSummary)); got != want {
+		t.Errorf("summary\n%s\nwant\n%s", got, want)
+	}
+	restore, err := json.Marshal(cloneManifestScan(state.Scans[key]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(goldenManifestFixture().Scans[key])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(restore, want) {
+		t.Errorf("restore copy = %s, want %s", restore, want)
+	}
+}
+
+// moveTimesToZone replaces every time that value reaches through a pointer
+// with the same instant in zone.
+func moveTimesToZone(value reflect.Value, zone *time.Location) {
+	switch value.Kind() {
+	case reflect.Pointer:
+		if value.IsNil() {
+			return
+		}
+		if moment, ok := value.Interface().(*time.Time); ok {
+			moved := moment.In(zone)
+			value.Set(reflect.ValueOf(&moved))
+			return
+		}
+		moveTimesToZone(value.Elem(), zone)
+	case reflect.Struct:
+		for index := range value.NumField() {
+			if value.Type().Field(index).IsExported() {
+				moveTimesToZone(value.Field(index), zone)
+			}
+		}
+	case reflect.Slice:
+		for index := range value.Len() {
+			moveTimesToZone(value.Index(index), zone)
+		}
+	case reflect.Map:
+		for _, key := range value.MapKeys() {
+			moveTimesToZone(value.MapIndex(key), zone)
+		}
+	}
+}
+
 // canonicalJSON re-encodes data with sorted keys, so that two encodings are
 // equal when they hold the same keys and values in any order.
 func canonicalJSON(t *testing.T, data []byte) string {
