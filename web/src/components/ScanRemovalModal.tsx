@@ -16,6 +16,7 @@ import { getHostnameColor } from '../theme';
 import { formatCount } from '../utils/format';
 import { scanIsComplete } from '../utils/ingestScan';
 import { ScanTime } from './ReceivedScansTable';
+import { RoleAlert } from './RoleAlert';
 
 // The Receiver panel's dialog that removes one received scan.
 export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
@@ -88,7 +89,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
             <Text size="sm" c="dimmed">Checking whether this scan can be removed…</Text>
           </Group>
         ) : removalPreview?.removable === false ? (
-          <Alert color="orange" icon={<IconAlertTriangle size={17} />} role="status">
+          <RoleAlert color="orange" icon={<IconAlertTriangle size={17} />} role="status">
             {removalPreview.blocking_reason || 'This scan cannot be removed.'}
             {(removalPreview.annotation_references ?? 0) > 0 ? (
               <Text size="xs" mt={5}>
@@ -97,7 +98,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
                 to events from this scan.
               </Text>
             ) : null}
-          </Alert>
+          </RoleAlert>
         ) : removalPreview?.removable === true ? (
           <>
             <Alert color="red" variant="light" icon={<IconAlertTriangle size={17} />}>

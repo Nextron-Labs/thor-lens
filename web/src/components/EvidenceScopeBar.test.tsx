@@ -208,7 +208,8 @@ describe('EvidenceScopeBar shortcuts', () => {
     ],
     [
       // Legacy records have no record role: the diagnostic role of the
-      // unparsed record is the only one.
+      // unparsed record is the only one. App passes no record roles for
+      // such a case (see utils/facets.ts); with them it has no assessment.
       'a legacy audit trail with an unparsed record',
       {
         input_lines: 4,

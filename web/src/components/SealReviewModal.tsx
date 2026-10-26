@@ -32,6 +32,7 @@ import type { HostCoverageSummary } from '../utils/hostCoverage';
 import { scanRowKey, scanStatus } from '../utils/ingestScan';
 import { successfulScanRelation, type HostScanReview } from '../utils/ingestView';
 import { Metric } from './Metric';
+import { RoleAlert } from './RoleAlert';
 
 // The Receiver panel's review of scan attempts before sealing.
 
@@ -334,9 +335,9 @@ export function SealReviewModal({
         ) : null}
 
         {cleanupReviewError ? (
-          <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="status">
+          <RoleAlert color="orange" icon={<IconAlertTriangle size={16} />} role="status">
             {cleanupReviewError}
-          </Alert>
+          </RoleAlert>
         ) : null}
 
         {partialReasons.length > 0 ? (
