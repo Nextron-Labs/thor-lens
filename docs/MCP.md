@@ -27,9 +27,9 @@ For a receiver-only service, no browser activation is required:
 
 When no explicit `--case` is supplied, the receiver destination becomes the
 active service case as soon as its first non-empty batch is queryable. Before
-then, the Operations view reports that it is waiting for receiver data and the
-MCP route has no active case. Supplying an explicit `--case` keeps that case
-active instead. The receiver also never replaces a case opened in the UI before
+then, the setup page's **Connect AI** tab reports **Waiting for receiver data**
+and the MCP route has no active case. Supplying an explicit `--case` keeps that
+case active instead. The receiver also never replaces a case opened in the UI before
 its first batch arrives.
 
 MCP routes return a no-active-case error while no service case is active.
