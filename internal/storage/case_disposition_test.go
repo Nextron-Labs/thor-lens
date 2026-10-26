@@ -438,8 +438,8 @@ func TestDismissCaseEventNoteLimitCountsCharacters(t *testing.T) {
 		strings.Repeat("調", 2001),
 	} {
 		eventID := fmt.Sprintf("refused-%d", i)
-		if _, err := store.DismissCaseEvent(eventID, CaseDispositionReasonOther, note); err == nil {
-			t.Fatalf("DismissCaseEvent(%s, %d characters) error = nil, want the note limit", eventID, utf8.RuneCountInString(note))
+		if _, err := store.DismissCaseEvent(eventID, CaseDispositionReasonOther, note); !errors.Is(err, ErrInvalidCaseDispositionNote) {
+			t.Fatalf("DismissCaseEvent(%s, %d characters) error = %v, want the note limit", eventID, utf8.RuneCountInString(note), err)
 		}
 		if disposition, err := store.GetCaseDisposition(eventID); err != nil || disposition != nil {
 			t.Fatalf("GetCaseDisposition(%s) = %+v, %v; want nothing stored", eventID, disposition, err)
