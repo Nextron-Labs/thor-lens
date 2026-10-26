@@ -3,6 +3,8 @@ package storage
 import (
 	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,6 +168,88 @@ func TestResolvedScanStateFilterUsesHostAndScanCompositeIdentity(t *testing.T) {
 	}
 	if len(counts.Hostnames) != 1 || counts.Hostnames["HOST-A"] != 1 {
 		t.Fatalf("other facet did not honor scan selection: %#v", counts.Hostnames)
+	}
+}
+
+// The scan-state filter compares the stored host and scan ID with the scans
+// of meta.json byte for byte after case folding and trimming spaces. Quotes,
+// backslashes, HTML characters, control and line-separator characters must not
+// change what matches.
+func TestScanStateFilterMatchesIdentitiesWithSpecialCharacters(t *testing.T) {
+	scans := []ScanIdentity{
+		{Hostname: `Host"Quote`, ScanID: `scan\back`},
+		{Hostname: `<host>&amp`, ScanID: `scan'single`},
+		{Hostname: "ho\tst\u2028line", ScanID: "scan-é\nnext"},
+	}
+	events := []ScanIdentity{
+		{Hostname: `host"quote`, ScanID: `scan\back`},          // a: complete
+		{Hostname: `<HOST>&amp`, ScanID: `scan'single`},        // b: complete
+		{Hostname: "HO\tST\u2028LINE", ScanID: "scan-é\nnext"}, // c: complete
+		{Hostname: `host"quote`, ScanID: `scan\\back`},         // d: unknown
+		{Hostname: `<host>&amp;`, ScanID: `scan'single`},       // e: unknown
+		{Hostname: "ho st\u2028line", ScanID: "scan-é\nnext"},  // f: unknown
+		{Hostname: `host\"quote`, ScanID: `scan\back`},         // g: unknown
+	}
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+	for index, identity := range events {
+		id := string(rune('a' + index))
+		if err := writer.Write(timeline.Event{
+			EventID: id, ObjectID: id, Ts: at, TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file",
+			Title: id, Entity: id, RawObject: `{}`, Hostname: identity.Hostname, ScanID: identity.ScanID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	meta := &timeline.IngestionMeta{Lifecycle: "open"}
+	for _, scan := range scans {
+		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{Hostname: scan.Hostname, ScanID: scan.ScanID, FinishObserved: true})
+	}
+	resolver := NewScanStateResolver(meta)
+
+	for _, test := range []struct {
+		states  []string
+		exclude bool
+		want    string
+	}{
+		{[]string{string(ScanStateComplete)}, false, "abc"},
+		{[]string{string(ScanStateUnknown)}, false, "defg"},
+		{[]string{string(ScanStateComplete)}, true, "defg"},
+		{[]string{string(ScanStateUnknown)}, true, "abc"},
+	} {
+		result, err := engine.GetEvents(EventsFilter{
+			Scan: resolver.ResolveFilter(test.states, test.exclude), Limit: 10, IncludeUntimed: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(result.Events))
+		for _, event := range result.Events {
+			ids = append(ids, event.EventID)
+		}
+		slices.Sort(ids)
+		if got := strings.Join(ids, ""); got != test.want {
+			t.Errorf("states %v exclude=%v matched %q, want %q", test.states, test.exclude, got, test.want)
+		}
+	}
+	counts, err := engine.GetFilteredCountsWithFilter(EventsFilter{Scan: resolver.ResolveFilter(nil, false), IncludeUntimed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counts.ScanStates) != 2 || counts.ScanStates[string(ScanStateComplete)] != 3 || counts.ScanStates[string(ScanStateUnknown)] != 4 {
+		t.Errorf("scan state counts = %#v, want complete 3 and unknown 4", counts.ScanStates)
 	}
 }
 

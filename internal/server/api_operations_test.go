@@ -297,3 +297,140 @@ func operationsAuditHostEvent(id, sourceFile, variable, value string) timeline.E
 		RawObject: string(rawObject), SourceFile: sourceFile,
 	}
 }
+
+// The Operations response of a receiver case and of a file import through the
+// service routes, without the measurement time and the volume and directory
+// sizes, which depend on the machine.
+func TestHandleOperationsResponsesArePinned(t *testing.T) {
+	for _, test := range []struct {
+		lifecycle string
+		want      string
+	}{
+		{"open", `{"case_name":"scan-states","input_bytes":4096}`},
+		{"", `{"case_name":"scan-states","host_count_basis":"metadata","input_bytes":4096,"observed_host_count":2}`},
+	} {
+		handler := newScanStateCaseHost(t, test.lifecycle)
+		for range 2 {
+			var body map[string]any
+			if err := json.Unmarshal(getScanStateResponse(t, handler, "/api/operations"), &body); err != nil {
+				t.Fatal(err)
+			}
+			if size, ok := body["case_storage_bytes"].(float64); !ok || size <= 0 {
+				t.Errorf("case_storage_bytes = %v, want a positive size", body["case_storage_bytes"])
+			}
+			if _, ok := body["measured_at"].(string); !ok {
+				t.Errorf("measured_at = %v, want a time", body["measured_at"])
+			}
+			delete(body, "case_storage_bytes")
+			delete(body, "measured_at")
+			delete(body, "storage_volume")
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(encoded) != test.want {
+				t.Errorf("lifecycle %q: GET /api/operations = %s, want %s", test.lifecycle, encoded, test.want)
+			}
+		}
+	}
+}
+
+// Operations is polled every few seconds and runs outside the query-generation
+// lease. On a receiver case with thousands of scans, decoding meta.json for
+// each poll costs more than the rest of the request.
+func TestHandleOperationsReusesDecodedMetadataWithinAGeneration(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	mux := http.NewServeMux()
+	registerCaseAPIRoutes(mux, handler, false)
+	first := requestOperations(t, mux)
+	handler.metaCache.mu.Lock()
+	entry := handler.metaCache.entry
+	handler.metaCache.mu.Unlock()
+	if entry == nil {
+		t.Fatal("GET /api/operations decoded meta.json without keeping it for the generation")
+	}
+	second := requestOperations(t, mux)
+	if second.CaseName != first.CaseName || second.InputBytes != first.InputBytes {
+		t.Fatalf("second response = %+v, want the metadata of %+v", second, first)
+	}
+
+	var snapshot *apiQuerySnapshot
+	wrapped := handler.WithQuerySnapshot(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		snapshot, _ = handler.querySnapshot(r.Context())
+	}))
+	wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/time-kinds", nil))
+	if snapshot == nil || snapshot.meta != entry.meta {
+		t.Fatal("a case API request in the same generation decoded meta.json again; want the decode of GET /api/operations reused")
+	}
+}
+
+// TestHandleOperationsSeesEveryMetadataChange changes one property of
+// meta.json at a time, as TestAPIQuerySnapshotSeesEveryMetadataChange does for
+// the leased case API. A live publication (a new batch, or a scan removal)
+// advances the generation and renames a new meta.json into place.
+func TestHandleOperationsSeesEveryMetadataChange(t *testing.T) {
+	writeInPlace := func(path string, data []byte) error { return os.WriteFile(path, data, 0o644) }
+	replaceAtomically := func(path string, data []byte) error {
+		temp := path + ".tmp"
+		if err := os.WriteFile(temp, data, 0o644); err != nil {
+			return err
+		}
+		return os.Rename(temp, path)
+	}
+	modTime := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		publish    bool
+		write      func(path string, data []byte) error
+		inputBytes int64
+		modTime    time.Time
+	}{
+		{"publication renames a new file into place", true, replaceAtomically, 222, modTime},
+		{"publication rewrites it in place with the same size and time", true, writeInPlace, 222, modTime},
+		{"atomic replacement with the same size and time", false, replaceAtomically, 222, modTime},
+		{"in-place rewrite with a new size", false, writeInPlace, 2222, modTime},
+		{"in-place rewrite with a new modification time", false, writeInPlace, 222, modTime.Add(time.Second)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler := newAPIContractHandler(t)
+			path := filepath.Join(handler.caseDir, "meta.json")
+			meta, err := timeline.LoadCaseMeta(handler.caseDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeMeta := func(inputBytes int64, write func(string, []byte) error, at time.Time) error {
+				meta.InputBytes = inputBytes
+				data, err := json.MarshalIndent(meta, "", "  ")
+				if err != nil {
+					return err
+				}
+				if err := write(path, data); err != nil {
+					return err
+				}
+				return os.Chtimes(path, at, at)
+			}
+			if err := writeMeta(111, writeInPlace, modTime); err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			registerCaseAPIRoutes(mux, handler, false)
+			if got := requestOperations(t, mux).InputBytes; got != 111 {
+				t.Fatalf("first input_bytes = %d, want 111", got)
+			}
+
+			change := func() error { return writeMeta(test.inputBytes, test.write, test.modTime) }
+			if test.publish {
+				_, err = handler.query.CommitQueryGeneration(change)
+			} else {
+				err = change()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := requestOperations(t, mux).InputBytes; got != test.inputBytes {
+				t.Fatalf("input_bytes after the change = %d, want %d", got, test.inputBytes)
+			}
+		})
+	}
+}
