@@ -32,6 +32,12 @@ type scoreShadowAnnotationBundle struct {
 	provenance mcpclient.AnnotationProvenance
 }
 
+// scoreShadowAnnotationBundleAllowed is the fail-closed gate for the atomic
+// annotation bundle of a score-shadow child. Its caller, investigateEvent,
+// has already applied analysisMutationAllowed, so the confidence, severity
+// and verdict thresholds hold here; the gate checks what only a score-shadow
+// child needs: an engine-verified lineage, a structured claim that repeats
+// it exactly, and a tag and comment pair.
 func (e *Engine) scoreShadowAnnotationBundleAllowed(
 	todo *TodoItem,
 	event *mcpclient.Event,
@@ -44,22 +50,8 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 	if e.isScoreShadowRootSeed(todo, event) {
 		return scoreShadowAnnotationBundle{}, false, "root seeds use the normal annotation path"
 	}
-	if analysis.Confidence < minimumActionConfidence {
-		return scoreShadowAnnotationBundle{}, false,
-			fmt.Sprintf("Analysis confidence %.2f is below the %.2f mutation threshold", analysis.Confidence, minimumActionConfidence)
-	}
 	severity := strings.ToLower(strings.TrimSpace(analysis.Severity))
-	switch severity {
-	case "medium", "high", "critical":
-	default:
-		return scoreShadowAnnotationBundle{}, false,
-			fmt.Sprintf("Score-shadow child severity %q is below the required medium level", analysis.Severity)
-	}
 	disposition := strings.ToLower(strings.TrimSpace(analysis.Disposition))
-	if disposition != "malicious" && disposition != "suspicious" {
-		return scoreShadowAnnotationBundle{}, false,
-			fmt.Sprintf("Score-shadow child disposition %q is not annotatable", analysis.Disposition)
-	}
 	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
 		return scoreShadowAnnotationBundle{}, false, "Analysis or action plan affirmatively concludes the activity is benign, routine, expected, or a false positive"
 	}
