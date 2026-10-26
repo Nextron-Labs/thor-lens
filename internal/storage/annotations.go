@@ -500,24 +500,8 @@ func addColumnIfMissing(tx *sql.Tx, table, column, definition string) error {
 // primaryKey: it renames the table to <table>_legacy, creates it again with
 // createSQL, copies the rows with copySQL, and drops the old table.
 func rebuildIfPrimaryKeyDiffers(tx *sql.Tx, table string, primaryKey []string, createSQL, copySQL string) error {
-	rows, err := tx.Query("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", table)
+	current, err := queryStrings(tx, "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", table)
 	if err != nil {
-		return fmt.Errorf("inspect %s primary key: %w", table, err)
-	}
-	var current []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return fmt.Errorf("inspect %s primary key: %w", table, err)
-		}
-		current = append(current, name)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("inspect %s primary key: %w", table, err)
-	}
-	if err := rows.Close(); err != nil {
 		return fmt.Errorf("inspect %s primary key: %w", table, err)
 	}
 	if slices.Equal(current, primaryKey) {
@@ -1624,7 +1608,8 @@ type annotationLoad struct {
 	comments bool
 }
 
-// annotationQuerier is the part of *sql.DB and *sql.Conn the readers use.
+// annotationQuerier is the part of *sql.DB, *sql.Tx and *sql.Conn the readers
+// use.
 type annotationQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
@@ -1735,6 +1720,28 @@ func annotationIDArgs(eventIDs []string) (string, []any) {
 		args[i] = eventID
 	}
 	return strings.TrimRight(strings.Repeat("?,", len(eventIDs)), ","), args
+}
+
+// queryStrings returns the text of the one column that query selects, row by
+// row, or nil when it selects no rows.
+func queryStrings(q annotationQuerier, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(context.Background(), query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return values, nil
 }
 
 // latestProvenanceJoin joins as p the newest provenance record that was not
@@ -1968,24 +1975,7 @@ func (s *AnnotationsStore) CreateSelection(name string) (int64, error) {
 
 // GetSelectionEvents returns all event IDs in a selection
 func (s *AnnotationsStore) GetSelectionEvents(selectionID int64) ([]string, error) {
-	rows, err := s.db.Query(
-		"SELECT event_id FROM selection_events WHERE selection_id = ?",
-		selectionID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var eventIDs []string
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return nil, err
-		}
-		eventIDs = append(eventIDs, eventID)
-	}
-	return eventIDs, rows.Err()
+	return queryStrings(s.db, "SELECT event_id FROM selection_events WHERE selection_id = ?", selectionID)
 }
 
 // AddToSelection adds an event to a selection
@@ -2079,22 +2069,7 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 			WHERE trim(tag, ?) IN (` + placeholders + `)
 		`
 	}
-
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var eventIDs []string
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return nil, err
-		}
-		eventIDs = append(eventIDs, eventID)
-	}
-	return eventIDs, rows.Err()
+	return queryStrings(s.db, query, args...)
 }
 
 // distinctNonBlankTags trims the entries of a tag filter as TrimTag does and
@@ -2138,22 +2113,7 @@ func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categ
 		}
 		query += " WHERE category IN (" + strings.Join(placeholders, ",") + ")"
 	}
-
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var eventIDs []string
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return nil, err
-		}
-		eventIDs = append(eventIDs, eventID)
-	}
-	return eventIDs, rows.Err()
+	return queryStrings(s.db, query, args...)
 }
 
 // GetBookmarkedEventIDs returns all bookmarked event IDs.
@@ -2387,21 +2347,7 @@ func (s *AnnotationsStore) RemoveExclusionFilterIfPresent(id int64) (bool, error
 
 // GetExclusionPatterns returns just the patterns (for use in queries)
 func (s *AnnotationsStore) GetExclusionPatterns() ([]string, error) {
-	rows, err := s.db.Query("SELECT pattern FROM exclusion_filters")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var patterns []string
-	for rows.Next() {
-		var pattern string
-		if err := rows.Scan(&pattern); err != nil {
-			return nil, err
-		}
-		patterns = append(patterns, pattern)
-	}
-	return patterns, rows.Err()
+	return queryStrings(s.db, "SELECT pattern FROM exclusion_filters")
 }
 
 // Close closes the database connection

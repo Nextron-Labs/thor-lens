@@ -298,24 +298,13 @@ func (s *AnnotationsStore) UpsertAIAssessmentWithOutcome(
 }
 
 func loadAIAssessmentEvidenceTx(tx *sql.Tx, assessment *AIAssessment) error {
-	assessment.EvidenceEventIDs = nil
-	rows, err := tx.Query(`
+	evidenceEventIDs, err := queryStrings(tx, `
 		SELECT event_id
 		FROM ai_assessment_evidence
 		WHERE assessment_id = ?
 		ORDER BY position`, assessment.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return err
-		}
-		assessment.EvidenceEventIDs = append(assessment.EvidenceEventIDs, eventID)
-	}
-	return rows.Err()
+	assessment.EvidenceEventIDs = evidenceEventIDs
+	return err
 }
 
 func effectiveAIAssessmentStatesTx(tx *sql.Tx, eventID string) ([]effectiveAssessmentState, error) {
@@ -559,7 +548,7 @@ func (s *AnnotationsStore) loadAIAssessmentEvidence(assessments []*AIAssessment)
 // GetAIAssessedEventIDs returns event IDs with at least one active,
 // non-dry-run assessment.
 func (s *AnnotationsStore) GetAIAssessedEventIDs() ([]string, error) {
-	rows, err := s.db.Query(`
+	eventIDs, err := queryStrings(s.db, `
 		SELECT DISTINCT event_id
 		FROM ai_assessments
 		WHERE reverted_at IS NULL AND dry_run = 0
@@ -567,14 +556,8 @@ func (s *AnnotationsStore) GetAIAssessedEventIDs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := make([]string, 0)
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return nil, err
-		}
-		result = append(result, eventID)
+	if eventIDs == nil {
+		eventIDs = []string{}
 	}
-	return result, rows.Err()
+	return eventIDs, nil
 }
