@@ -1162,23 +1162,55 @@ func priorityFromScore(score float64) int {
 	return int(100 - score)
 }
 
-// investigateEvent investigates a single event
+// investigateEvent investigates a single event in phases: it loads the event,
+// lets the model analyze it and decide on actions, re-reads it and records the
+// assessment, gates and applies the actions, and expands the event's branch.
 func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
+	event, annotationRevision, err := e.loadForAnalysis(ctx, todo)
+	if err != nil {
+		return err
+	}
+	analyzed, err := e.analyze(ctx, todo, event)
+	if err != nil {
+		return err
+	}
+	event, dismissed, err := e.refreshBeforeMutation(ctx, todo, annotationRevision)
+	if err != nil || dismissed {
+		return err
+	}
+	assessmentOutcome, err := e.recordEventAssessment(ctx, todo.EventID, todo, analyzed.eventData.Investigation, analyzed.analysis)
+	if err != nil {
+		return fmt.Errorf("persist AI assessment: %w", err)
+	}
+	plan := e.planMutations(todo, event, analyzed, assessmentOutcome)
+	if err := e.applyMutations(ctx, todo, event, analyzed, plan); err != nil {
+		return err
+	}
+	e.expandBranch(todo, event, analyzed)
+
+	e.state.MarkEventProcessed(todo.EventID)
+	return nil
+}
+
+// loadForAnalysis loads the todo's event and returns it with its annotation
+// revision. It skips the event when it was processed already, an analyst
+// dismissed it, or its pattern repeats too often.
+func (e *Engine) loadForAnalysis(ctx context.Context, todo *TodoItem) (*mcpclient.Event, string, error) {
 	eventID := todo.EventID
 	if eventID == "" {
-		return fmt.Errorf("no event ID in todo")
+		return nil, "", fmt.Errorf("no event ID in todo")
 	}
 
 	// Check if already processed
 	if e.state.IsEventProcessed(eventID) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Already processed", "", eventID, todo.ID)
-		return errTodoSkipped
+		return nil, "", errTodoSkipped
 	}
 
 	// Get event details
 	event, err := e.mcpClient.GetEvent(ctx, eventID)
 	if err != nil {
-		return fmt.Errorf("failed to get event: %w", err)
+		return nil, "", fmt.Errorf("failed to get event: %w", err)
 	}
 	e.state.IncrementStat("mcp_calls")
 	e.cacheEvent(*event)
@@ -1191,7 +1223,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			todo.ID,
 		)
 		e.state.MarkEventProcessed(eventID)
-		return errTodoSkipped
+		return nil, "", errTodoSkipped
 	}
 	annotationRevision := e.annotationRevision(event)
 
@@ -1214,15 +1246,33 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			e.thinkingLog.AddWithContext(PhaseSkipping,
 				"Skipping repetitive pattern", skipReason, eventID, todo.ID)
 			e.state.MarkEventProcessed(eventID)
-			return errTodoSkipped
+			return nil, "", errTodoSkipped
 		}
 	}
+	return event, annotationRevision, nil
+}
+
+// eventAnalysis is what the model concluded about one event, with the context
+// it was given.
+type eventAnalysis struct {
+	contextEvents []mcpclient.Event // the raw context candidates
+	contextData   []llm.EventData   // the bounded context the model saw
+	eventData     llm.EventData
+	seedEventID   string
+	analysis      *llm.Analysis
+	actionPlan    *llm.ActionPlan
+}
+
+// analyze collects the event's context and lets the model analyze the event
+// and decide on actions.
+func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.Event) (*eventAnalysis, error) {
+	eventID := todo.EventID
 
 	// Gather progressively wider temporal neighborhoods plus linked/reference
 	// evidence. Only ranked, bounded evidence is sent to the LLM below.
 	contextEvents, contextGaps, err := e.collectInvestigationContext(ctx, event, todo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	goalData := make([]llm.GoalData, 0, len(e.state.Goals))
@@ -1275,17 +1325,17 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		event.Title, eventID, todo.ID)
 
 	if err := e.beginLLMCall(); err != nil {
-		return err
+		return nil, err
 	}
 	analysis, err := e.llmClient.AnalyzeEvent(ctx, eventData, contextData)
 	if err != nil {
-		return fmt.Errorf("LLM analysis failed: %w", err)
+		return nil, fmt.Errorf("LLM analysis failed: %w", err)
 	}
 	if err := normalizeAnalysisVerdict(analysis); err != nil {
-		return fmt.Errorf("LLM returned an invalid analysis: %w", err)
+		return nil, fmt.Errorf("LLM returned an invalid analysis: %w", err)
 	}
 	if err := validateAnalysis(analysis); err != nil {
-		return fmt.Errorf("LLM returned an invalid analysis: %w", err)
+		return nil, fmt.Errorf("LLM returned an invalid analysis: %w", err)
 	}
 	e.state.IncrementStat("events_analyzed")
 
@@ -1295,28 +1345,43 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 
 	// Decide on actions
 	if err := e.beginLLMCall(); err != nil {
-		return err
+		return nil, err
 	}
 	actionPlan, err := e.llmClient.DecideActions(ctx, eventData, analysis, goalData)
 	if err != nil {
-		return fmt.Errorf("LLM action decision failed: %w", err)
+		return nil, fmt.Errorf("LLM action decision failed: %w", err)
 	}
 	if actionPlan == nil {
-		return fmt.Errorf("LLM returned an empty action plan")
+		return nil, fmt.Errorf("LLM returned an empty action plan")
 	}
 	e.thinkingLog.AddWithContext(PhaseDeciding,
 		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
 		actionPlan.Explanation, eventID, todo.ID)
+	return &eventAnalysis{
+		contextEvents: contextEvents,
+		contextData:   contextData,
+		eventData:     eventData,
+		seedEventID:   seedEventID,
+		analysis:      analysis,
+		actionPlan:    actionPlan,
+	}, nil
+}
+
+// refreshBeforeMutation re-reads the todo's event after the analysis. It
+// reports an event an analyst dismissed meanwhile, which is then processed,
+// and fails when the event's annotations changed.
+func (e *Engine) refreshBeforeMutation(ctx context.Context, todo *TodoItem, annotationRevision string) (*mcpclient.Event, bool, error) {
+	eventID := todo.EventID
 
 	// Re-read immediately before applying mutations or expanding the branch.
 	// If an analyst or another visible worker annotated the event while the
 	// model was reasoning, retry so the next assessment sees that new context.
 	freshEvent, err := e.mcpClient.GetEvent(ctx, eventID)
 	if err != nil {
-		return fmt.Errorf("failed to refresh event annotations before action: %w", err)
+		return nil, false, fmt.Errorf("failed to refresh event annotations before action: %w", err)
 	}
 	if freshEvent == nil {
-		return fmt.Errorf("event disappeared while refreshing annotations")
+		return nil, false, fmt.Errorf("event disappeared while refreshing annotations")
 	}
 	e.state.IncrementStat("mcp_calls")
 	e.cacheEvent(*freshEvent)
@@ -1329,16 +1394,30 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			todo.ID,
 		)
 		e.state.MarkEventProcessed(eventID)
-		return nil
+		return nil, true, nil
 	}
 	if freshRevision := e.annotationRevision(freshEvent); freshRevision != annotationRevision {
-		return fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
+		return nil, false, fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
 	}
-	event = freshEvent
-	assessmentOutcome, err := e.recordEventAssessment(ctx, eventID, todo, eventData.Investigation, analysis)
-	if err != nil {
-		return fmt.Errorf("persist AI assessment: %w", err)
-	}
+	return freshEvent, false, nil
+}
+
+// mutationPlan is what planMutations decided besides the actions it left in
+// the action plan: whether they form a score-shadow child's atomic bundle, and
+// the deterministic discovery admission they are bound to.
+type mutationPlan struct {
+	scoreShadowChild  bool
+	admittedDiscovery discoveryAdmission
+}
+
+// planMutations gates the actions the model decided on. It drops from the
+// action plan, and traces, every action that is invalid, already on the
+// event, narrative the assessment does not need, or not allowed for this
+// event.
+func (e *Engine) planMutations(todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis, assessmentOutcome AssessmentWriteOutcome) mutationPlan {
+	eventID := todo.EventID
+	analysis, actionPlan := analyzed.analysis, analyzed.actionPlan
+
 	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
 	if !isScoreShadowChild {
 		// Validate the whole plan before anything is written: an invalid action
@@ -1353,7 +1432,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		}
 	}
 	var duplicateActions int
-	actionPlan.Actions, duplicateActions = filterDuplicateAnnotationActions(actionPlan.Actions, freshEvent)
+	actionPlan.Actions, duplicateActions = filterDuplicateAnnotationActions(actionPlan.Actions, event)
 	if duplicateActions > 0 {
 		e.thinkingLog.AddWithContext(
 			PhaseSkipping,
@@ -1438,6 +1517,15 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			actionPlan.Actions = nil
 		}
 	}
+	return mutationPlan{scoreShadowChild: isScoreShadowChild, admittedDiscovery: admittedDiscovery}
+}
+
+// applyMutations binds the planned actions to the run's provenance and writes
+// them, a score-shadow child's as one atomic bundle.
+func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis, plan mutationPlan) error {
+	eventID := todo.EventID
+	analysis, actionPlan, seedEventID := analyzed.analysis, analyzed.actionPlan, analyzed.seedEventID
+	isScoreShadowChild, admittedDiscovery := plan.scoreShadowChild, plan.admittedDiscovery
 
 	// Bind every actual mutation to the exact run and engine-owned branch that
 	// produced it. Setting client provenance is intentionally delayed until the
@@ -1493,6 +1581,15 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			}
 		}
 	}
+	return nil
+}
+
+// expandBranch queues the context events and model follow-ups that continue
+// the event's branch, unless a score-shadow analysis concluded it is routine.
+func (e *Engine) expandBranch(todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis) {
+	eventID := todo.EventID
+	contextEvents, contextData := analyzed.contextEvents, analyzed.contextData
+	analysis, actionPlan := analyzed.analysis, analyzed.actionPlan
 
 	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow branch expansion stopped",
@@ -1509,9 +1606,6 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		// entity expansion.
 		e.queueModelFollowUps(todo, event, analysis, actionPlan)
 	}
-
-	e.state.MarkEventProcessed(eventID)
-	return nil
 }
 
 func (e *Engine) recordEventAssessment(
