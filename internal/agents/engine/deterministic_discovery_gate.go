@@ -90,13 +90,7 @@ func (e *Engine) queueDeterministicDiscoveryRoot(
 		Priority:    priority,
 		Source:      "deterministic_discovery:" + configured.ID,
 		EventID:     event.EventID,
-		Lineage: Lineage{
-			SeedEventID:      event.EventID,
-			Relationship:     relationship,
-			DiscoveryFamily:  admission.Family,
-			RelationType:     admission.RelationType,
-			EvidenceEventIDs: append([]string(nil), admission.EvidenceEventIDs...),
-		},
+		Lineage:     admission.lineage(),
 	}
 	if !e.addTodo(item) {
 		return false

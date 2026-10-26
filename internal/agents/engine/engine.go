@@ -904,47 +904,24 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			priority = scoreShadowChildPriority(event, todo.Relationship, todo.Depth)
 		}
 
-		seedEventID := todo.SeedEventID
-		parentEventID := todo.ParentEventID
-		relationship := todo.Relationship
-		candidateFamily := todo.CandidateFamily
-		discoveryFamily := todo.DiscoveryFamily
-		relationType := todo.RelationType
-		evidenceEventIDs := append([]string(nil), todo.EvidenceEventIDs...)
-		if groupSeedCandidates || seedEventID == "" {
-			seedEventID = event.EventID
-			parentEventID = ""
-			relationship = fmt.Sprintf("distinct seed with THOR score %g", event.Score)
-			candidateFamily = ""
-			relationType = ""
-			evidenceEventIDs = nil
+		// A result joins the query's branch unless it starts one of its own;
+		// under a policy, the engine's proof of its relation replaces it.
+		lineage := todo.Lineage.clone()
+		if groupSeedCandidates || lineage.SeedEventID == "" {
+			lineage = Lineage{
+				SeedEventID:     event.EventID,
+				Relationship:    fmt.Sprintf("distinct seed with THOR score %g", event.Score),
+				DiscoveryFamily: lineage.DiscoveryFamily,
+			}
 		} else if e.scoreShadowPolicy() != nil {
-			// A dynamic query result must earn its candidate family from an
-			// engine-owned structured proof. Never inherit a configured family
-			// into an unverified child merely because its parent had one.
-			candidateFamily = ""
 			var parent *mcpclient.Event
-			if cached, ok := e.eventCache[parentEventID]; ok {
+			if cached, ok := e.eventCache[lineage.ParentEventID]; ok {
 				parentCopy := cached
 				parent = &parentCopy
 			}
-			proof := e.scoreShadowProofForCandidate(todo, parent, &event)
-			if proof.Relationship != "" {
-				seedEventID = proof.SeedEventID
-				parentEventID = proof.ParentEventID
-				relationship = proof.Relationship
-				relationType = proof.RelationType
-				evidenceEventIDs = proof.EvidenceEventIDs
-				candidateFamily = scoreShadowDynamicCandidateFamily(proof.RelationType)
-			}
+			lineage = e.scoreShadowChildLineage(todo, parent, &event, lineage)
 		} else if e.deterministicDiscoveryPolicy() != nil {
-			seedEventID = deterministicProof.SeedEventID
-			parentEventID = deterministicProof.ParentEventID
-			relationship = deterministicProof.Relationship
-			candidateFamily = ""
-			discoveryFamily = deterministicProof.Family
-			relationType = deterministicProof.RelationType
-			evidenceEventIDs = append([]string(nil), deterministicProof.EvidenceEventIDs...)
+			lineage = deterministicProof.lineage()
 		}
 
 		if e.addTodo(TodoItem{
@@ -954,15 +931,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			Source:      "query",
 			EventID:     event.EventID,
 			Depth:       todo.Depth,
-			Lineage: Lineage{
-				SeedEventID:      seedEventID,
-				ParentEventID:    parentEventID,
-				Relationship:     relationship,
-				CandidateFamily:  candidateFamily,
-				DiscoveryFamily:  discoveryFamily,
-				RelationType:     relationType,
-				EvidenceEventIDs: evidenceEventIDs,
-			},
+			Lineage:     lineage,
 		}) {
 			addedCount++
 			if e.deterministicDiscoveryPolicy() != nil {
@@ -2358,29 +2327,18 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		return false
 	}
 	source := "context:" + sourceEventID
-	seedEventID := sourceEventID
-	if parentTodo != nil && parentTodo.SeedEventID != "" {
-		seedEventID = parentTodo.SeedEventID
-	}
-	candidateFamily := ""
-	discoveryFamily := ""
-	relationType := ""
-	var evidenceEventIDs []string
+	lineage := Lineage{SeedEventID: sourceEventID, Relationship: relationship}
 	var discoveryProof discoveryAdmission
 	if parentTodo != nil {
+		if parentTodo.SeedEventID != "" {
+			lineage.SeedEventID = parentTodo.SeedEventID
+		}
 		if e.scoreShadowPolicy() == nil && e.deterministicDiscoveryPolicy() == nil {
-			candidateFamily = parentTodo.CandidateFamily
+			lineage.CandidateFamily = parentTodo.CandidateFamily
 		}
 		if parent, ok := e.eventCache[sourceEventID]; ok && e.scoreShadowPolicy() != nil {
 			parentCopy := parent
-			proof := e.scoreShadowProofForCandidate(parentTodo, &parentCopy, &event)
-			if proof.Relationship != "" {
-				seedEventID = proof.SeedEventID
-				relationship = proof.Relationship
-				relationType = proof.RelationType
-				evidenceEventIDs = proof.EvidenceEventIDs
-				candidateFamily = scoreShadowDynamicCandidateFamily(proof.RelationType)
-			}
+			lineage = e.scoreShadowChildLineage(parentTodo, &parentCopy, &event, lineage)
 		}
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
@@ -2394,12 +2352,11 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		if !admitted {
 			return false
 		}
-		seedEventID = discoveryProof.SeedEventID
-		relationship = discoveryProof.Relationship
-		discoveryFamily = discoveryProof.Family
-		relationType = discoveryProof.RelationType
-		evidenceEventIDs = append([]string(nil), discoveryProof.EvidenceEventIDs...)
+		lineage = discoveryProof.lineage()
 	}
+	// The source event is the context event's parent, whichever proof
+	// relates the two.
+	lineage.ParentEventID = sourceEventID
 	item := TodoItem{
 		Type:        "investigate",
 		Description: fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
@@ -2407,15 +2364,7 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		Depth:       depth,
 		Source:      source,
 		EventID:     event.EventID,
-		Lineage: Lineage{
-			SeedEventID:      seedEventID,
-			ParentEventID:    sourceEventID,
-			Relationship:     relationship,
-			CandidateFamily:  candidateFamily,
-			DiscoveryFamily:  discoveryFamily,
-			RelationType:     relationType,
-			EvidenceEventIDs: evidenceEventIDs,
-		},
+		Lineage:     lineage,
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
 		if queued := e.state.GetQueuedEvent(event.EventID); queued != nil {
@@ -2441,7 +2390,7 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		}
 
 		reserved := false
-		if queued.SeedEventID != seedEventID {
+		if queued.SeedEventID != lineage.SeedEventID {
 			var allowed bool
 			reserved, allowed = e.reserveScoreShadowChild(item)
 			if !allowed {
@@ -2449,16 +2398,16 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 			}
 		}
 		if e.state.PromoteQueuedEventWithProof(
-			event.EventID, priority, depth, source, seedEventID, sourceEventID,
-			relationship, candidateFamily, relationType, evidenceEventIDs,
+			event.EventID, priority, depth, source, lineage.SeedEventID, lineage.ParentEventID,
+			lineage.Relationship, lineage.CandidateFamily, lineage.RelationType, lineage.EvidenceEventIDs,
 		) {
-			if queued.SeedEventID != "" && queued.SeedEventID != seedEventID {
+			if queued.SeedEventID != "" && queued.SeedEventID != lineage.SeedEventID {
 				e.releaseScoreShadowChild(queued.SeedEventID, event.EventID)
 			}
 			return true
 		}
 		if reserved {
-			e.releaseScoreShadowChild(seedEventID, event.EventID)
+			e.releaseScoreShadowChild(lineage.SeedEventID, event.EventID)
 		}
 		return e.promoteQueuedEventPriority(queued, priority, source)
 	}
