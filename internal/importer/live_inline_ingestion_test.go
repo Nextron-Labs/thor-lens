@@ -80,13 +80,17 @@ func inlineIngestionCheckpoint(t *testing.T, root, lifecycle string, records map
 		})
 		ingestion.Records += records[name]
 		ingestion.Bytes += size
-		ingestion.Sources = append(ingestion.Sources, timeline.IngestionSourceMeta{
+		ingestion.Sources = append(ingestion.Sources, timeline.IngestionSourceMeta{SourceEvidence: timeline.SourceEvidence{
 			Name: name, Hostname: host, ScanID: scanID, Records: records[name], Bytes: size,
-		})
+		}})
 		ingestion.Scans = append(ingestion.Scans, timeline.IngestionScanMeta{
-			ScanRef: "scan-ref-" + scanID, Hostname: host, ScanID: scanID, Records: records[name],
-			FirstReceivedAt: &received, LastReceivedAt: &last,
-			Messages: map[string]int64{"Info": records[name]}, Coverage: "partial",
+			ScanRef: "scan-ref-" + scanID,
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: host, ScanID: scanID, Records: records[name],
+				FirstReceivedAt: &received, LastReceivedAt: &last,
+				Messages: map[string]int64{"Info": records[name]},
+			},
+			Coverage: "partial",
 		})
 	}
 	return checkpoint
