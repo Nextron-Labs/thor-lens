@@ -208,3 +208,92 @@ describe('ConnectAIPanel copy feedback', () => {
       .toMatch(/could not be copied automatically\. Select and copy it manually\.$/));
   });
 });
+
+describe('ConnectAIPanel MCP status', () => {
+  // The badges beside the panel title.
+  function headerBadges(): Array<[string, string | undefined]> {
+    const title = screen.getByRole('heading', { name: 'Connect an AI assistant' });
+    const header = title.closest('.mantine-Group-root')!.parentElement!;
+    return [...header.querySelectorAll('.mantine-Badge-root')].map((badge) => [
+      badge.textContent ?? '',
+      /--badge-color:\s*var\(--mantine-color-([a-zA-Z]+)/.exec(badge.getAttribute('style') ?? '')?.[1],
+    ]);
+  }
+
+  // The lines below a fact's label.
+  function fact(label: string): string[] | undefined {
+    const element = screen.queryByText(label, { selector: 'p' });
+    return element
+      ? [...element.parentElement!.children].slice(1).map((line) => line.textContent ?? '')
+      : undefined;
+  }
+
+  it.each([
+    {
+      name: 'no MCP status',
+      mcp: undefined,
+      status: ['Status unavailable', 'gray'],
+      binding: ['Active service case'],
+      source: ['No active case'],
+    },
+    {
+      name: 'MCP disabled',
+      mcp: { enabled: false },
+      status: ['Disabled', 'gray'],
+    },
+    {
+      name: 'a failed activation',
+      mcp: { active_case: '', available: false, status_reason: 'activation_failed', binding_mode: 'receiver' },
+      status: ['Activation failed', 'red'],
+      binding: ['Follows receiver'],
+      source: ['No active case'],
+    },
+    {
+      name: 'a deactivated receiver binding',
+      mcp: { active_case: '', available: false, status_reason: 'deactivated', binding_mode: 'receiver' },
+      status: ['Deactivated', 'orange'],
+      binding: ['Receiver following paused'],
+      source: ['No active case'],
+    },
+    {
+      name: 'MCP ready',
+      mcp: { binding_mode: 'manual', active_requests: 2, active_agent_runs: 1 },
+      status: ['Available', 'green'],
+      binding: ['Manual service case'],
+      source: ['alpha', '2 active MCP requests · 1 running AI worker'],
+    },
+    {
+      name: 'an active case MCP does not serve',
+      mcp: { available: false, active_requests: 1, active_agent_runs: 0 },
+      status: ['Check connection', 'orange'],
+      binding: ['Active service case'],
+      source: ['alpha', '1 active MCP request · 0 running AI workers'],
+    },
+    {
+      name: 'the first receiver batch',
+      mcp: { active_case: '', available: false, status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
+      status: ['Waiting for receiver data', 'blue'],
+      binding: ['Follows receiver'],
+      source: ['No active case'],
+    },
+    {
+      name: 'no service case',
+      mcp: { active_case: '', available: false, status_reason: 'waiting_for_service_case', binding_mode: 'manual' },
+      status: ['Waiting for service case', 'gray'],
+      binding: ['Manual service case'],
+      source: ['No active case'],
+    },
+  ])('shows $name', ({ mcp, status, binding, source }) => {
+    render(
+      <MantineProvider theme={theme} env="test">
+        <ConnectAIPanel info={mcp ? { ...info, ...mcp } as MCPInfo : undefined} />
+      </MantineProvider>,
+    );
+
+    expect({
+      status: headerBadges().slice(-1)[0],
+      binding: fact('Case binding'),
+      source: fact('MCP data source'),
+    }).toEqual({ status, binding, source });
+  });
+});

@@ -3,11 +3,18 @@ import { MantineProvider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { theme } from '../theme';
+import { getHostnameColor, theme } from '../theme';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 
 // The panel polls a fake receiver. Timers and the clock are faked, so a poll
 // runs only when a test advances them.
+
+// Each received scan row paints the color swatch of its host once per render,
+// so the calls count the rows that rendered.
+vi.mock('../theme', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../theme')>();
+  return { ...actual, getHostnameColor: vi.fn(actual.getHostnameColor) };
+});
 
 beforeAll(() => {
   // Mantine needs browser APIs that jsdom does not implement.
@@ -402,5 +409,48 @@ describe('NetworkIngestPanel copy feedback timing', () => {
     expect(address.querySelector('.tabler-icon-check')).toBeTruthy();
     await advance(1_000);
     expect(address.querySelector('.tabler-icon-copy')).toBeTruthy();
+  });
+});
+
+describe('NetworkIngestPanel received scan rows', () => {
+  function scan(scanRef: string, hostname: string, fields: Record<string, unknown> = {}) {
+    return {
+      scan_ref: scanRef,
+      hostname,
+      scan_id: scanRef,
+      records: 2,
+      first_received_at: '2026-08-24T12:00:00.000Z',
+      ...fields,
+    };
+  }
+
+  function renderedHosts(): string[] {
+    return vi.mocked(getHostnameColor).mock.calls.map(([hostname]) => hostname).sort();
+  }
+
+  it('renders only the rows whose scan changed', async () => {
+    const steady = [
+      scan('scan-a', 'HOST-A'),
+      scan('scan-b', 'HOST-B', { first_received_at: '2026-08-24T13:00:00.000Z' }),
+      scan('scan-c', 'HOST-C', { first_received_at: '2026-08-24T14:00:00.000Z' }),
+    ];
+    answer = () => session({ scans: steady });
+    vi.mocked(getHostnameColor).mockClear();
+    render(panel());
+    await settle();
+    expect(renderedHosts()).toEqual(['HOST-A', 'HOST-B', 'HOST-C']);
+
+    // A poll that changes one scan renders its row only.
+    vi.mocked(getHostnameColor).mockClear();
+    answer = () => session({
+      scans: steady.map((entry) => (entry.scan_ref === 'scan-b' ? { ...entry, records: 3 } : entry)),
+    });
+    await nextPoll();
+    expect(renderedHosts()).toEqual(['HOST-B']);
+
+    // A poll without a change renders no row.
+    vi.mocked(getHostnameColor).mockClear();
+    await nextPoll();
+    expect(renderedHosts()).toEqual([]);
   });
 });
