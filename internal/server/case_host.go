@@ -155,10 +155,11 @@ func (h *caseHost) cancelActiveCaseRequests() {
 	}
 	h.runtimeMu.RLock()
 	runtime := h.runtime
-	if runtime != nil {
-		runtime.beginClose()
-	}
 	h.runtimeMu.RUnlock()
+	// beginClose stops the agent runs, which writes to their status store, so
+	// it is called after runtimeMu is released; see the lock order on
+	// serviceCase. It is safe on a runtime that deactivateCase closes meanwhile.
+	runtime.beginClose()
 }
 
 func (h *caseHost) registerRoutes(mux *http.ServeMux) {

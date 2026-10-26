@@ -29,7 +29,8 @@ type AgentService struct {
 	annotations  *storage.AnnotationsStore
 	workers      map[string]*AgentWorker
 	workerWG     sync.WaitGroup
-	closing      bool
+	closing      bool // set by BeginClose and Close: no run starts any more
+	closed       bool // set by Close
 	mu           sync.RWMutex
 }
 
@@ -147,13 +148,12 @@ func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 	}, nil
 }
 
-// Close closes the agent service and cleans up resources
-func (s *AgentService) Close() error {
+// BeginClose stops every active run and records it as interrupted by the
+// closed service case, without waiting for its worker; no run starts
+// afterwards. Closing the service case calls it first: once MCP refuses a
+// run's tool calls, every failed call would still cost the run a model call.
+func (s *AgentService) BeginClose() {
 	s.mu.Lock()
-	if s.closing {
-		s.mu.Unlock()
-		return nil
-	}
 	s.closing = true
 	workers := make(map[string]*AgentWorker, len(s.workers))
 	for runID, worker := range s.workers {
@@ -162,14 +162,29 @@ func (s *AgentService) Close() error {
 	s.mu.Unlock()
 
 	// Cancel every worker's run context as well as its engine stop signal. LLM
-	// and MCP calls observe the context; waiting below keeps the case stores
-	// alive until each background goroutine has actually returned.
+	// and MCP calls observe the context.
 	for runID, worker := range workers {
 		worker.StopWithReason(shutdownInterruptionMessage)
 		if _, err := s.statusStore.CancelActiveRun(runID, shutdownInterruptionMessage); err != nil {
 			log.Warn().Err(err).Str("run_id", runID).Msg("Failed to persist interrupted agent run during shutdown")
 		}
 	}
+}
+
+// Close stops the active runs as BeginClose does, waits for their workers and
+// closes the status store.
+func (s *AgentService) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	// A run that BeginClose has stopped stays as it is. Waiting keeps the case
+	// stores alive until each worker goroutine has actually returned.
+	s.BeginClose()
 	s.workerWG.Wait()
 
 	return s.statusStore.Close()
