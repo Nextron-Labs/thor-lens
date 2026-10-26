@@ -963,8 +963,9 @@ for example one that holds a NaN, answers `500` with such an error.
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the remaining
 files: `400` for an invalid name or timezone, `409` for a taken name, an
-active case, or another upload or import that is running, and `507` when the
-disk of the cases directory is full. A script that uploads with curl should pass `-H 'Expect:'`;
+active case, or another upload or import that is running, `507` when the
+disk of the cases directory is full, and `503` when THOR Lens stops while the
+upload arrives. A script that uploads with curl should pass `-H 'Expect:'`;
 with curl's default `Expect: 100-continue`, an early refusal can end in
 `Send failure: Broken pipe` instead of the answer.
 

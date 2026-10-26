@@ -275,8 +275,12 @@ func (u *uploadedImport) receive(form *multipart.Reader) *apiError {
 func (u *uploadedImport) receiveField(part *multipart.Part) *apiError {
 	value, err := readSetupField(part)
 	_ = part.Close()
-	if err != nil {
+	if errors.Is(err, errSetupFieldTooLarge) {
 		return badRequest(err.Error())
+	}
+	if err != nil {
+		// The client or a stop cut the field off.
+		return u.host.uploadReadError(err.Error())
 	}
 	switch part.FormName() {
 	case "case_name":
@@ -574,13 +578,16 @@ func validateUploadedSourceName(uploadedName string) (string, string, error) {
 	return sourceName, strings.ToLower(logicalName), nil
 }
 
+// errSetupFieldTooLarge refuses a form field of more than maxSetupFieldBytes.
+var errSetupFieldTooLarge = errors.New("form field is too large")
+
 func readSetupField(reader io.Reader) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(reader, maxSetupFieldBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("could not read form field")
 	}
 	if int64(len(data)) > maxSetupFieldBytes {
-		return "", fmt.Errorf("form field is too large")
+		return "", errSetupFieldTooLarge
 	}
 	return string(data), nil
 }
