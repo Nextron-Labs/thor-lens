@@ -157,6 +157,10 @@ can be stored deliberately in archive metadata; it does not by itself prove
 that a timestamp was missing. THOR's unset Windows time,
 `2185-07-21T23:34:33.709551616Z`, is excluded in every format, including
 legacy audit records.
+An observation time (`meta.time`, an audit message `time` or
+`timestamps.OBSERVED`) outside 1677-09-22 to 2262-04-11 UTC cannot be stored.
+Lens leaves it out of `observed_at` and reports an `invalid_timestamp` import
+diagnostic, as for an unreadable one; the rest of the record is imported.
 
 Audit records list their reasons but carry no total score, so Lens derives
 `score` from the reason scores with THOR's documented formula, the scores

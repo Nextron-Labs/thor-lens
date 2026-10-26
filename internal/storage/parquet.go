@@ -123,6 +123,15 @@ func normalizeParquetTimestamp(value time.Time) (time.Time, bool) {
 	return value, false
 }
 
+// TimestampInStorageRange reports whether value lies in the range the
+// nanosecond timestamp columns hold, 1677-09-22T00:00:00Z to
+// 2262-04-11T23:47:16Z. NormalizeEventTimestamps drops an observed_at outside
+// it.
+func TimestampInStorageRange(value time.Time) bool {
+	_, outOfRange := normalizeParquetTimestamp(value)
+	return !outOfRange
+}
+
 // NormalizeEventTimestamps applies the timestamp representation constraints
 // used by Parquet before callers derive IDs, counters, ranges, or metadata.
 // The raw record remains untouched, retaining the source value for review.
