@@ -392,19 +392,18 @@ type importRun struct {
 	hostnameSet            map[string]struct{}
 	minTs, maxTs           time.Time
 
-	// collectorFailed is set by the collector of importFile when it fails,
-	// which fails the import; stopReading reads it.
+	// collectorFailed is set by the fileCollector of importFile when it
+	// fails, which fails the import; stopReading reads it.
 	collectorFailed atomic.Bool
 }
 
-// errCollectorFailed stops the reading loop of importFile once its collector
-// has failed. importFile returns the collector's own error instead.
+// errCollectorFailed stops readLines once the collector of its file has
+// failed. importFile returns the collector's own error instead.
 var errCollectorFailed = errors.New("event collector failed")
 
-// stopReading returns why the reading loop of importFile has to stop before
-// the end of its input, or nil to go on: the collector has failed, so every
-// further line would be read and parsed for nothing, or the import was
-// cancelled.
+// stopReading returns why readLines has to stop before the end of its input,
+// or nil to go on: the collector has failed, so every further line would be
+// read and parsed for nothing, or the import was cancelled.
 func (run *importRun) stopReading() error {
 	if run.collectorFailed.Load() {
 		return errCollectorFailed
@@ -423,10 +422,7 @@ func importCancelled(ctx context.Context) error {
 // importFile imports a single file into the run's writer and aggregates and
 // returns its per-file result.
 func (run *importRun) importFile(file inputFile) (*FileResult, error) {
-	sourceLabel := file.source.provenance
-	if sourceLabel == "" {
-		sourceLabel = filepath.Base(file.path)
-	}
+	sourceLabel := file.label()
 	logFile, err := os.Open(file.path)
 	if err != nil {
 		return nil, err
@@ -445,14 +441,6 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	}
 	defer closeReader()
 
-	// Statistics. The reading loop counts inputLines and blankLines; counts
-	// belongs to the collector goroutine and is read elsewhere only after it
-	// has finished. Progress snapshots start from baseCounters, the counters
-	// of the files imported before this one.
-	var inputLines, blankLines int64
-	var counts Counters
-	baseCounters := run.totals.Counters
-
 	// Worker pool
 	lineChan := make(chan lineWork, run.cfg.Workers*100)
 	resultChan := make(chan parsedLine, run.cfg.Workers*100)
@@ -469,148 +457,82 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		}()
 	}
 
-	// Collector goroutine
+	// Collector goroutine. The collector belongs to it and is read elsewhere
+	// only after it has finished.
+	collector := &fileCollector{
+		run:            run,
+		file:           file,
+		sourceLabel:    sourceLabel,
+		physicalReader: physicalReader,
+		baseCounters:   run.totals.Counters,
+	}
 	collectorDone := make(chan struct{})
-	var collectorErr error
 	go func() {
 		defer close(collectorDone)
-		var processedLines int64
 		for parsed := range resultChan {
-			processedLines++
-
-			if parsed.diagnostic != nil && collectorErr == nil {
-				eventID := ""
-				if len(parsed.events) > 0 {
-					eventID = parsed.events[0].EventID
-				}
-				record := ImportDiagnosticRecord{
-					SourceFile: sourceLabel,
-					Format:     file.format.String(),
-					Line:       parsed.work.lineNum,
-					Kind:       parsed.diagnostic.kind,
-					Error:      parsed.diagnostic.message,
-					Preserved:  true,
-					Fallback:   parsed.fallback,
-					EventID:    eventID,
-					RawSHA256:  parsed.work.rawSHA256(),
-					RawLine:    parsed.work.line,
-				}
-				if err := run.parseReporter.Record(record); err != nil {
-					collectorErr = fmt.Errorf(
-						"record import diagnostic for %s line %d: %w",
-						sourceLabel,
-						parsed.work.lineNum,
-						err,
-					)
-					run.collectorFailed.Store(true)
-				}
-			}
-
-			lineWritten := collectorErr == nil
-			for _, evt := range parsed.events {
-				if collectorErr != nil {
-					lineWritten = false
-					continue
-				}
-				if err := run.writer.Write(evt); err != nil {
-					collectorErr = fmt.Errorf(
-						"write event for %s line %d: %w",
-						sourceLabel,
-						parsed.work.lineNum,
-						err,
-					)
-					run.collectorFailed.Store(true)
-					lineWritten = false
-					continue
-				}
-
-				run.objectTypeCounts[evt.ObjectType]++
-				if evt.TimeBasis != "" {
-					run.timeBasisCounts[evt.TimeBasis]++
-				}
-				if evt.RecordKind != "" {
-					run.recordKindCounts[evt.RecordKind]++
-				}
-				if evt.Hostname != "" {
-					run.hostnameSet[evt.Hostname] = struct{}{}
-				}
-				if timeline.IsUntimedEvent(evt) {
-					counts.UntimedRows++
-					if strings.EqualFold(evt.RecordKind, "message") && evt.ObservedAt != nil {
-						counts.ObservationOnlyRows++
-					} else {
-						counts.FullyUntimedRows++
-					}
-				} else {
-					counts.TimelineTimedRows++
-					if evt.TimeKind == timeline.ExtractedLogTimeKind {
-						counts.ExtractedLogTimes++
-					}
-					if run.minTs.IsZero() || evt.Ts.Before(run.minTs) {
-						run.minTs = evt.Ts
-					}
-					if run.maxTs.IsZero() || evt.Ts.After(run.maxTs) {
-						run.maxTs = evt.Ts
-					}
-				}
-				counts.TimelineRows++
-			}
-
-			if !lineWritten {
-				continue
-			}
-			run.scanEvidence.Record(file.index, parsed.work.lineNum, parsed.scanEnvelope)
-			counts.SourceRecords++
-			if len(parsed.events) > 0 {
-				run.sourceObjectTypeCounts[parsed.events[0].ObjectType]++
-			}
-			assessmentRecord := false
-			timedAssessmentRecord := false
-			for _, evt := range parsed.events {
-				if !strings.EqualFold(evt.RecordKind, "assessment") {
-					continue
-				}
-				assessmentRecord = true
-				if !timeline.IsUntimedEvent(evt) {
-					timedAssessmentRecord = true
-				}
-			}
-			if assessmentRecord {
-				counts.AssessmentSourceRecords++
-				if timedAssessmentRecord {
-					counts.TimedAssessmentRecords++
-				}
-				if parsed.detectionBearing {
-					counts.DetectionBearingSourceRecords++
-				}
-			}
-			if parsed.fallback {
-				counts.FallbackLines++
-				counts.ParseErrors++
-			} else {
-				counts.NormalizedLines++
-			}
-			if parsed.diagnostic != nil {
-				counts.Diagnostics++
-				if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
-					counts.TimestampErrors++
-				}
-				run.scanEvidence.RecordDiagnostic(parsed.diagnostic.kind)
-			}
-
-			if processedLines%1000 == 0 {
-				// Cumulative snapshot: the inputs imported before this file plus
-				// what this file has produced so far.
-				fileSoFar := counts
-				fileSoFar.InputLines = processedLines
-				fileSoFar.InputBytes = physicalReader.Count()
-				snapshot := baseCounters
-				snapshot.Add(fileSoFar)
-				run.progress.report(snapshot.fileProgress(ProgressPhaseProcessing, len(run.cfg.LogPaths), file.index, file.path), false)
-			}
+			collector.collect(parsed)
 		}
 	}()
 
+	inputLines, blankLines, readErr := run.readLines(file, reader, lineChan)
+
+	close(lineChan)
+	wg.Wait()
+	close(resultChan)
+	<-collectorDone
+
+	// The collector's error first: the reader stops with errCollectorFailed
+	// when the collector has failed.
+	if collector.err != nil {
+		return nil, collector.err
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+
+	counts := collector.counts
+	counts.InputLines = inputLines
+	counts.BlankLines = blankLines
+	counts.InputBytes = stat.Size()
+	fr := &FileResult{
+		Path:     file.path,
+		Format:   file.format,
+		Counters: counts,
+	}
+	if counts.Diagnostics > 0 {
+		fr.ParseErrorReport = importDiagnosticReportName
+	}
+
+	log.Info().
+		Str("file", filepath.Base(file.path)).
+		Str("format", file.format.String()).
+		Int64("lines", inputLines).
+		Int64("blank_lines", blankLines).
+		Int64("normalized", counts.NormalizedLines).
+		Int64("fallback", counts.FallbackLines).
+		Int64("events", counts.TimelineRows).
+		Int64("untimed", counts.UntimedRows).
+		Int64("extracted_log_times", counts.ExtractedLogTimes).
+		Int64("diagnostics", counts.Diagnostics).
+		Msg("File imported")
+
+	return fr, nil
+}
+
+// label names the file in errors and diagnostics: by its provenance, or by
+// its base name when it has none.
+func (file inputFile) label() string {
+	if file.source.provenance == "" {
+		return filepath.Base(file.path)
+	}
+	return file.source.provenance
+}
+
+// readLines reads the lines of file from reader and sends each line that is
+// not blank, numbered as in the file, to lineChan. It returns how many lines
+// it read and how many of them were blank, and stops early, with an error,
+// when a read fails, the collector has failed or the import is cancelled.
+func (run *importRun) readLines(file inputFile, reader io.Reader, lineChan chan<- lineWork) (inputLines, blankLines int64, readErr error) {
 	// Read file line by line without Scanner's token-size ceiling. THOR JSONL
 	// records can contain large raw objects, and overlong lines must be counted
 	// and reported rather than failing invisibly. A line over the line limit is
@@ -618,7 +540,6 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	// unparsed row.
 	lineReader := newImportLineReader(reader, maxImportLineBytes)
 	var lineNum int64
-	var readErr error
 	var auditIdentity auditSourceIdentity
 	for {
 		if readErr = run.stopReading(); readErr != nil {
@@ -657,51 +578,166 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 			if !read {
 				failedLine++
 			}
-			readErr = fmt.Errorf("read %s line %d: %w", sourceLabel, failedLine, err)
+			readErr = fmt.Errorf("read %s line %d: %w", file.label(), failedLine, err)
 			break
 		}
 	}
+	return inputLines, blankLines, readErr
+}
 
-	close(lineChan)
-	wg.Wait()
-	close(resultChan)
-	<-collectorDone
+// fileCollector writes the parsed lines of one input file to the run's
+// writer, in the order the parse workers finish them, records their
+// diagnostics and counts them. It runs on one goroutine.
+type fileCollector struct {
+	run            *importRun
+	file           inputFile
+	sourceLabel    string
+	physicalReader *countingReader
+	// baseCounters are the counters of the files imported before this one,
+	// which progress snapshots start from.
+	baseCounters Counters
 
-	// The collector's error first: the reader stops with errCollectorFailed
-	// when the collector has failed.
-	if collectorErr != nil {
-		return nil, collectorErr
+	counts         Counters
+	processedLines int64
+	// err is why the collector failed. It then only counts the lines it
+	// receives as processed, and the import fails.
+	err error
+}
+
+// collect writes, records and counts one parsed line.
+func (c *fileCollector) collect(parsed parsedLine) {
+	c.processedLines++
+
+	if parsed.diagnostic != nil && c.err == nil {
+		eventID := ""
+		if len(parsed.events) > 0 {
+			eventID = parsed.events[0].EventID
+		}
+		record := ImportDiagnosticRecord{
+			SourceFile: c.sourceLabel,
+			Format:     c.file.format.String(),
+			Line:       parsed.work.lineNum,
+			Kind:       parsed.diagnostic.kind,
+			Error:      parsed.diagnostic.message,
+			Preserved:  true,
+			Fallback:   parsed.fallback,
+			EventID:    eventID,
+			RawSHA256:  parsed.work.rawSHA256(),
+			RawLine:    parsed.work.line,
+		}
+		if err := c.run.parseReporter.Record(record); err != nil {
+			c.err = fmt.Errorf(
+				"record import diagnostic for %s line %d: %w",
+				c.sourceLabel,
+				parsed.work.lineNum,
+				err,
+			)
+			c.run.collectorFailed.Store(true)
+		}
 	}
-	if readErr != nil {
-		return nil, readErr
+
+	lineWritten := c.err == nil
+	for _, evt := range parsed.events {
+		if c.err != nil {
+			lineWritten = false
+			continue
+		}
+		if err := c.run.writer.Write(evt); err != nil {
+			c.err = fmt.Errorf(
+				"write event for %s line %d: %w",
+				c.sourceLabel,
+				parsed.work.lineNum,
+				err,
+			)
+			c.run.collectorFailed.Store(true)
+			lineWritten = false
+			continue
+		}
+
+		c.run.objectTypeCounts[evt.ObjectType]++
+		if evt.TimeBasis != "" {
+			c.run.timeBasisCounts[evt.TimeBasis]++
+		}
+		if evt.RecordKind != "" {
+			c.run.recordKindCounts[evt.RecordKind]++
+		}
+		if evt.Hostname != "" {
+			c.run.hostnameSet[evt.Hostname] = struct{}{}
+		}
+		if timeline.IsUntimedEvent(evt) {
+			c.counts.UntimedRows++
+			if strings.EqualFold(evt.RecordKind, "message") && evt.ObservedAt != nil {
+				c.counts.ObservationOnlyRows++
+			} else {
+				c.counts.FullyUntimedRows++
+			}
+		} else {
+			c.counts.TimelineTimedRows++
+			if evt.TimeKind == timeline.ExtractedLogTimeKind {
+				c.counts.ExtractedLogTimes++
+			}
+			if c.run.minTs.IsZero() || evt.Ts.Before(c.run.minTs) {
+				c.run.minTs = evt.Ts
+			}
+			if c.run.maxTs.IsZero() || evt.Ts.After(c.run.maxTs) {
+				c.run.maxTs = evt.Ts
+			}
+		}
+		c.counts.TimelineRows++
 	}
 
-	counts.InputLines = inputLines
-	counts.BlankLines = blankLines
-	counts.InputBytes = stat.Size()
-	fr := &FileResult{
-		Path:     file.path,
-		Format:   file.format,
-		Counters: counts,
+	if !lineWritten {
+		return
 	}
-	if counts.Diagnostics > 0 {
-		fr.ParseErrorReport = importDiagnosticReportName
+	c.run.scanEvidence.Record(c.file.index, parsed.work.lineNum, parsed.scanEnvelope)
+	c.counts.SourceRecords++
+	if len(parsed.events) > 0 {
+		c.run.sourceObjectTypeCounts[parsed.events[0].ObjectType]++
+	}
+	assessmentRecord := false
+	timedAssessmentRecord := false
+	for _, evt := range parsed.events {
+		if !strings.EqualFold(evt.RecordKind, "assessment") {
+			continue
+		}
+		assessmentRecord = true
+		if !timeline.IsUntimedEvent(evt) {
+			timedAssessmentRecord = true
+		}
+	}
+	if assessmentRecord {
+		c.counts.AssessmentSourceRecords++
+		if timedAssessmentRecord {
+			c.counts.TimedAssessmentRecords++
+		}
+		if parsed.detectionBearing {
+			c.counts.DetectionBearingSourceRecords++
+		}
+	}
+	if parsed.fallback {
+		c.counts.FallbackLines++
+		c.counts.ParseErrors++
+	} else {
+		c.counts.NormalizedLines++
+	}
+	if parsed.diagnostic != nil {
+		c.counts.Diagnostics++
+		if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
+			c.counts.TimestampErrors++
+		}
+		c.run.scanEvidence.RecordDiagnostic(parsed.diagnostic.kind)
 	}
 
-	log.Info().
-		Str("file", filepath.Base(file.path)).
-		Str("format", file.format.String()).
-		Int64("lines", inputLines).
-		Int64("blank_lines", blankLines).
-		Int64("normalized", counts.NormalizedLines).
-		Int64("fallback", counts.FallbackLines).
-		Int64("events", counts.TimelineRows).
-		Int64("untimed", counts.UntimedRows).
-		Int64("extracted_log_times", counts.ExtractedLogTimes).
-		Int64("diagnostics", counts.Diagnostics).
-		Msg("File imported")
-
-	return fr, nil
+	if c.processedLines%1000 == 0 {
+		// Cumulative snapshot: the inputs imported before this file plus
+		// what this file has produced so far.
+		fileSoFar := c.counts
+		fileSoFar.InputLines = c.processedLines
+		fileSoFar.InputBytes = c.physicalReader.Count()
+		snapshot := c.baseCounters
+		snapshot.Add(fileSoFar)
+		c.run.progress.report(snapshot.fileProgress(ProgressPhaseProcessing, len(c.run.cfg.LogPaths), c.file.index, c.file.path), false)
+	}
 }
 
 type parseErrorReporter struct {
