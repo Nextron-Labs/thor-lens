@@ -146,13 +146,10 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 
 	// Aggregated statistics
 	result := &Result{}
-	var sourceFiles []string
-	var sourceFormat string
 	var scanEvidence *fileScanEvidenceTracker
 	if cfg.Ingestion == nil {
 		scanEvidence = &fileScanEvidenceTracker{}
 	}
-	sourceDescriptors := describeInputSources(cfg.LogPaths)
 	parseReporter := newParseErrorReporter(filepath.Join(cfg.CaseDir, importDiagnosticReportName))
 	reporterClosed := false
 	defer func() {
@@ -167,6 +164,8 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 		parseReporter:          parseReporter,
 		scanEvidence:           scanEvidence,
 		progress:               progress,
+		sources:                describeInputSources(cfg.LogPaths),
+		logTimezone:            effectiveLogTimezone,
 		totals:                 result,
 		objectTypeCounts:       make(map[string]int64),
 		sourceObjectTypeCounts: make(map[string]int64),
@@ -175,61 +174,11 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 		hostnameSet:            make(map[string]struct{}),
 	}
 
-	for fileIndex, logPath := range cfg.LogPaths {
-		if err := importCancelled(cfg.Context); err != nil {
-			return nil, err
-		}
-		progress.report(result.fileProgress(ProgressPhaseDetecting, fileCount, fileIndex, logPath), true)
-		log.Info().Str("file", logPath).Msg("Detecting format")
-
-		format, err := DetectFormat(logPath)
-		if err != nil {
-			return nil, fmt.Errorf("detect format for %s: %w", logPath, err)
-		}
-		if format == FormatUnknown {
-			log.Warn().Str("file", logPath).Msg("Unknown format; preserving every line as an unparsed record")
-		}
-
-		log.Info().Str("file", logPath).Str("format", format.String()).Msg("Importing file")
-		progress.report(result.fileProgress(ProgressPhaseProcessing, fileCount, fileIndex, logPath), true)
-
-		// Track source format
-		if sourceFormat == "" {
-			sourceFormat = format.String()
-		} else if sourceFormat != format.String() {
-			sourceFormat = "mixed"
-		}
-		sourceFiles = append(sourceFiles, sourceDescriptors[fileIndex].provenance)
-
-		fr, err := run.importFile(inputFile{
-			index:  fileIndex,
-			path:   logPath,
-			source: sourceDescriptors[fileIndex],
-			format: format,
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		result.Counters.Add(fr.Counters)
-		result.FileResults = append(result.FileResults, *fr)
-		progress.report(result.fileProgress(ProgressPhaseProcessing, fileCount, fileIndex, logPath), true)
+	if err := run.importFiles(); err != nil {
+		return nil, err
 	}
-
-	if len(result.FileResults) == 0 || result.InputLines == result.BlankLines {
-		return nil, fmt.Errorf("no input records found")
-	}
-	if result.InputLines != result.NormalizedLines+result.FallbackLines+result.BlankLines {
-		return nil, fmt.Errorf(
-			"input accounting mismatch: input=%d normalized=%d fallback=%d blank=%d",
-			result.InputLines,
-			result.NormalizedLines,
-			result.FallbackLines,
-			result.BlankLines,
-		)
-	}
-	if result.NormalizedLines == 0 {
-		return nil, noTHORRecordsError(result.FileResults)
+	if err := checkImportedRecords(result); err != nil {
+		return nil, err
 	}
 
 	if result.Diagnostics > 0 {
@@ -252,6 +201,93 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 	}
 	reporterClosed = true
 
+	result.SourceObjectTypeCounts = run.sourceObjectTypeCounts
+	result.TimeBasisCounts = run.timeBasisCounts
+	result.RecordKindCounts = run.recordKindCounts
+	meta := run.caseMeta(time.Now().UTC())
+
+	progress.report(result.progress(ProgressPhasePersisting, fileCount), true)
+	if err := meta.Save(cfg.CaseDir); err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}
+
+// importFiles detects the format of every input file and imports the files in
+// the order of Config.LogPaths, adding each file's result to the run's totals.
+func (run *importRun) importFiles() error {
+	result := run.totals
+	fileCount := len(run.cfg.LogPaths)
+	for fileIndex, logPath := range run.cfg.LogPaths {
+		if err := importCancelled(run.cfg.Context); err != nil {
+			return err
+		}
+		run.progress.report(result.fileProgress(ProgressPhaseDetecting, fileCount, fileIndex, logPath), true)
+		log.Info().Str("file", logPath).Msg("Detecting format")
+
+		format, err := DetectFormat(logPath)
+		if err != nil {
+			return fmt.Errorf("detect format for %s: %w", logPath, err)
+		}
+		if format == FormatUnknown {
+			log.Warn().Str("file", logPath).Msg("Unknown format; preserving every line as an unparsed record")
+		}
+
+		log.Info().Str("file", logPath).Str("format", format.String()).Msg("Importing file")
+		run.progress.report(result.fileProgress(ProgressPhaseProcessing, fileCount, fileIndex, logPath), true)
+
+		// Track source format
+		if run.sourceFormat == "" {
+			run.sourceFormat = format.String()
+		} else if run.sourceFormat != format.String() {
+			run.sourceFormat = "mixed"
+		}
+		run.sourceFiles = append(run.sourceFiles, run.sources[fileIndex].provenance)
+
+		fr, err := run.importFile(inputFile{
+			index:  fileIndex,
+			path:   logPath,
+			source: run.sources[fileIndex],
+			format: format,
+		})
+		if err != nil {
+			return err
+		}
+
+		result.Counters.Add(fr.Counters)
+		result.FileResults = append(result.FileResults, *fr)
+		run.progress.report(result.fileProgress(ProgressPhaseProcessing, fileCount, fileIndex, logPath), true)
+	}
+	return nil
+}
+
+// checkImportedRecords fails an import that read no record, one whose lines
+// do not add up, and one that read no THOR record.
+func checkImportedRecords(result *Result) error {
+	if len(result.FileResults) == 0 || result.InputLines == result.BlankLines {
+		return fmt.Errorf("no input records found")
+	}
+	if result.InputLines != result.NormalizedLines+result.FallbackLines+result.BlankLines {
+		return fmt.Errorf(
+			"input accounting mismatch: input=%d normalized=%d fallback=%d blank=%d",
+			result.InputLines,
+			result.NormalizedLines,
+			result.FallbackLines,
+			result.BlankLines,
+		)
+	}
+	if result.NormalizedLines == 0 {
+		return noTHORRecordsError(result.FileResults)
+	}
+	return nil
+}
+
+// caseMeta returns the metadata of the case that the run imported at
+// importTime.
+func (run *importRun) caseMeta(importTime time.Time) *timeline.CaseMeta {
+	result := run.totals
+
 	// Collect hostnames
 	var hostnames []string
 	for h := range run.hostnameSet {
@@ -260,32 +296,28 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 		}
 	}
 	sort.Strings(hostnames)
-	result.SourceObjectTypeCounts = run.sourceObjectTypeCounts
-	result.TimeBasisCounts = run.timeBasisCounts
-	result.RecordKindCounts = run.recordKindCounts
 
-	// Save metadata. Finite standard-v3 files still need explicit scan
-	// completion evidence for population denominators; EOF alone is never
-	// treated as proof that THOR completed the scan.
-	importTime := time.Now().UTC()
-	ingestionMeta := timeline.CloneIngestionMeta(cfg.Ingestion)
+	// Finite standard-v3 files still need explicit scan completion evidence
+	// for population denominators; EOF alone is never treated as proof that
+	// THOR completed the scan.
+	ingestionMeta := timeline.CloneIngestionMeta(run.cfg.Ingestion)
 	if ingestionMeta == nil {
-		ingestionMeta = scanEvidence.Build(result, importTime)
+		ingestionMeta = run.scanEvidence.Build(result, importTime)
 	}
 	meta := &timeline.CaseMeta{
-		CaseName:               cfg.CaseName,
-		SourceFile:             strings.Join(sourceFiles, ", "),
+		CaseName:               run.cfg.CaseName,
+		SourceFile:             strings.Join(run.sourceFiles, ", "),
 		ImportTime:             importTime,
 		ToolVersion:            version.Version,
 		ParseErrorReport:       result.ParseErrorReport,
-		LogTimezone:            effectiveLogTimezone,
-		LogTimezoneResolved:    resolvedLogTimezone(effectiveLogTimezone),
+		LogTimezone:            run.logTimezone,
+		LogTimezoneResolved:    resolvedLogTimezone(run.logTimezone),
 		ObjectTypeCounts:       run.objectTypeCounts,
 		SourceObjectTypeCounts: run.sourceObjectTypeCounts,
 		TimeBasisCounts:        run.timeBasisCounts,
 		RecordKindCounts:       run.recordKindCounts,
-		SourceFiles:            sourceFiles,
-		SourceFormat:           sourceFormat,
+		SourceFiles:            run.sourceFiles,
+		SourceFormat:           run.sourceFormat,
 		Hostnames:              hostnames,
 		SkippedFiles:           result.SkippedFiles,
 		Ingestion:              ingestionMeta,
@@ -297,13 +329,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 	if !run.maxTs.IsZero() {
 		meta.MaxTs = &run.maxTs
 	}
-
-	progress.report(result.progress(ProgressPhasePersisting, fileCount), true)
-	if err := meta.Save(cfg.CaseDir); err != nil {
-		return nil, err
-	}
-
-	return result, nil
+	return meta
 }
 
 // noTHORRecordsError is the error of an import in which no line is a THOR
@@ -345,6 +371,15 @@ type importRun struct {
 	parseReporter *parseErrorReporter
 	scanEvidence  *fileScanEvidenceTracker
 	progress      *progressReporter
+	// sources names the records of each input file, by its index.
+	sources []sourceDescriptor
+	// logTimezone is the effective Config.LogTimezone.
+	logTimezone string
+
+	// sourceFiles and sourceFormat describe the files imported so far, in
+	// the case metadata's terms.
+	sourceFiles  []string
+	sourceFormat string
 
 	// totals accumulates the per-file results; importFile only reads it, to
 	// start its progress snapshots from the counters of the files before it.
