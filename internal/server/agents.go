@@ -616,6 +616,14 @@ func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.Agent
 	if run.Status == "pending" || run.Status == "running" {
 		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "stop the agent run before undoing its annotations")
 	}
+	// A stop records the run as cancelled at once, but its worker can still
+	// write annotations until it has returned and left the registry.
+	s.mu.RLock()
+	_, stopping := s.workers[runID]
+	s.mu.RUnlock()
+	if stopping {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "the agent run is still stopping; undo its annotations once it has ended")
+	}
 	if run.DryRun {
 		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentInvalidRequest, "dry runs do not change case annotations")
 	}

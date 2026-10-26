@@ -304,7 +304,9 @@ finds invalid YAML; `list` reports invalid files but still lists valid ones.
 
 Active runs can be paused, resumed, or stopped. A completed non-dry run can
 undo its attributable annotation changes while retaining the run and trace for
-audit. An agent tag or bookmark that was removed directly, for example with the
+audit. A stopped run shows as cancelled at once, but its worker can still be
+finishing a model or tool call; undoing its changes is refused until it has
+returned. An agent tag or bookmark that was removed directly, for example with the
 MCP `remove_tag` or `remove_bookmark` tool, is no longer attributed to any run,
 so undoing a run never brings it back. Deleting run history does not
 automatically remove its annotations; use **Undo run changes** first when both
