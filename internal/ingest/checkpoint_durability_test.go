@@ -30,14 +30,21 @@ import (
 // restart must recover.
 func crashImage(t *testing.T, receiver *Receiver) (Config, recoveredState) {
 	t.Helper()
+	receiver.mu.Lock()
+	defer receiver.mu.Unlock()
+	return crashImageLocked(t, receiver)
+}
+
+// crashImageLocked is crashImage for a caller that holds r.mu, for reading at
+// least.
+func crashImageLocked(t *testing.T, receiver *Receiver) (Config, recoveredState) {
+	t.Helper()
 	cfg := receiver.cfg
 	cfg.CasesDir = t.TempDir()
 	target := filepath.Join(cfg.CasesDir, ".incoming", cfg.CaseName)
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	receiver.mu.Lock()
-	defer receiver.mu.Unlock()
 	copyFile := func(from, to string) {
 		if err := os.WriteFile(to, readSessionFile(t, from), 0o600); err != nil {
 			t.Fatalf("copy %s into the crash image: %v", from, err)
