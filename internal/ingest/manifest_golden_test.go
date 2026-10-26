@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 // The receiver manifest is the durable state of a receive session, and a new
@@ -319,8 +321,10 @@ func goldenManifestFixture() manifest {
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(59), FinalizedAt: goldenTime(58),
 		AllowPartial: true, Error: "finalization did not complete and must be retried",
 		Sources: map[string]*manifestSource{key: {
-			Key: key, Name: "HOST-A_scan-a_00aa.jsonl", RelativePath: "sources/HOST-A_scan-a_00aa.jsonl",
-			Hostname: "HOST-A", ScanID: "scan-a", Records: 10, Bytes: 4000, Diagnostics: 1, Fallback: true,
+			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
+				Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a",
+				Records: 10, Bytes: 4000, Diagnostics: 1, Fallback: true,
+			},
 		}},
 		Scans: map[string]*manifestScan{key: {
 			Key: key, ScanRef: "scan-00aa", Hostname: "HOST-A", ScanID: "scan-a", Records: 10,
@@ -339,8 +343,10 @@ func goldenManifestFixture() manifest {
 			SourceDiscarded: true, IgnoredRecords: 13, LastIgnoredAt: goldenTime(31),
 		}},
 		Diagnostic: &manifestSource{
-			Key: "diagnostic", Name: diagnosticFileName, RelativePath: diagnosticFileName,
-			Hostname: "HOST-C", ScanID: "scan-c", Records: 14, Bytes: 96, Diagnostics: 15, Fallback: true,
+			Key: "diagnostic", RelativePath: diagnosticFileName, SourceEvidence: timeline.SourceEvidence{
+				Name: diagnosticFileName, Hostname: "HOST-C", ScanID: "scan-c",
+				Records: 14, Bytes: 96, Diagnostics: 15, Fallback: true,
+			},
 		},
 	}
 }
@@ -354,8 +360,9 @@ func goldenMinimalManifestFixture() manifest {
 		Lifecycle: LifecycleOpen, Health: HealthHealthy, Records: 1, Bytes: 300,
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(1),
 		Sources: map[string]*manifestSource{key: {
-			Key: key, Name: "HOST-A_scan-a_00aa.jsonl", RelativePath: "sources/HOST-A_scan-a_00aa.jsonl",
-			Hostname: "HOST-A", ScanID: "scan-a", Records: 1, Bytes: 300,
+			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
+				Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a", Records: 1, Bytes: 300,
+			},
 		}},
 		Scans: map[string]*manifestScan{key: {
 			Key: key, ScanRef: "scan-00aa", Hostname: "HOST-A", ScanID: "scan-a", Records: 1,

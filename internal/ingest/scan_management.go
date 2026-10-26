@@ -308,10 +308,7 @@ func (r *Receiver) scanRemovalLocked(key string, scan *manifestScan, counts map[
 		FirstReceivedAt: copyTime(scan.FirstReceivedAt), LastReceivedAt: copyTime(scan.LastReceivedAt),
 		StartupObservedAt: copyTime(scan.StartupObservedAt), FinishObserved: scan.FinishObserved,
 		Connected: active > 0, ActiveConnections: active,
-		Source: Source{
-			Name: source.Name, Path: path, Hostname: source.Hostname, ScanID: source.ScanID,
-			Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
-		},
+		Source: Source{SourceEvidence: source.SourceEvidence, Path: path},
 	}, nil
 }
 

@@ -148,10 +148,7 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 }
 
 func sourceSummary(source *manifestSource) SourceSummary {
-	return SourceSummary{
-		Name: source.Name, Hostname: source.Hostname, ScanID: source.ScanID,
-		Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
-	}
+	return SourceSummary{SourceEvidence: source.SourceEvidence}
 }
 
 func scanCoverage(scan *manifestScan) CoverageState {

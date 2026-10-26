@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 const (
@@ -115,24 +117,12 @@ const (
 // Source is a stable source handed only to the trusted finalization callback.
 // Path is deliberately absent from Snapshot and from the persistent manifest.
 type Source struct {
-	Name        string `json:"name"`
-	Path        string `json:"-"`
-	Hostname    string `json:"hostname,omitempty"`
-	ScanID      string `json:"scan_id,omitempty"`
-	Records     int64  `json:"records"`
-	Bytes       int64  `json:"bytes"`
-	Diagnostics int64  `json:"diagnostics,omitempty"`
-	Fallback    bool   `json:"fallback,omitempty"`
+	timeline.SourceEvidence
+	Path string `json:"-"`
 }
 
 type SourceSummary struct {
-	Name        string `json:"name"`
-	Hostname    string `json:"hostname,omitempty"`
-	ScanID      string `json:"scan_id,omitempty"`
-	Records     int64  `json:"records"`
-	Bytes       int64  `json:"bytes"`
-	Diagnostics int64  `json:"diagnostics,omitempty"`
-	Fallback    bool   `json:"fallback,omitempty"`
+	timeline.SourceEvidence
 }
 
 // ScanSummary reports observed transport evidence. FinishObserved means an

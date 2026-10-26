@@ -40,9 +40,9 @@ func writeManyScanCaseMeta(t *testing.T, handler *Handler, count int) {
 		meta.Hostnames = append(meta.Hostnames, hostname)
 		meta.SourceFiles = append(meta.SourceFiles, source)
 		meta.SkippedFiles = append(meta.SkippedFiles, `C:\Collect\`+source+".tmp")
-		ingestion.Sources = append(ingestion.Sources, timeline.IngestionSourceMeta{
+		ingestion.Sources = append(ingestion.Sources, timeline.IngestionSourceMeta{SourceEvidence: timeline.SourceEvidence{
 			Name: source, Hostname: hostname, ScanID: scanID, Records: 1000, Bytes: 4 << 20,
-		})
+		}})
 		ingestion.Scans = append(ingestion.Scans, timeline.IngestionScanMeta{
 			ScanRef: fmt.Sprintf("%064x", index), Hostname: hostname, ScanID: scanID, Records: 1000,
 			FirstReceivedAt: &received, LastReceivedAt: &received, StartupObservedAt: &received, StartupTimeBasis: "thor_time",

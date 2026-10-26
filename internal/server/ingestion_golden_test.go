@@ -256,11 +256,13 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 			FirstReceivedAt: goldenIngestionTime(1), LastReceivedAt: goldenIngestionTime(59),
 			FinalizedAt: goldenIngestionTime(58), AllowPartial: true,
 			Sources: []ingest.SourceSummary{
-				{
+				{SourceEvidence: timeline.SourceEvidence{
 					Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a",
 					Records: 20, Bytes: 4000, Diagnostics: 11, Fallback: true,
-				},
-				{Name: "HOST-B_scan-b_00bb.jsonl", Hostname: "HOST-B", ScanID: "scan-b", Records: 1, Bytes: 400},
+				}},
+				{SourceEvidence: timeline.SourceEvidence{
+					Name: "HOST-B_scan-b_00bb.jsonl", Hostname: "HOST-B", ScanID: "scan-b", Records: 1, Bytes: 400,
+				}},
 			},
 			Scans: []ingest.ScanSummary{
 				{

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 // BenchmarkReceiverSnapshot measures Snapshot with many identified scans.
@@ -80,8 +82,11 @@ func openReceiverWithScans(tb testing.TB, scans int, durable bool) *Receiver {
 			FinishObserved: true, CompletionMarkerCount: 1,
 		}
 		receiver.state.Sources[key] = &manifestSource{
-			Key: key, Name: name, RelativePath: relative, Hostname: fmt.Sprintf("HOST%05d", index),
-			ScanID: fmt.Sprintf("SCAN%05d", index), Records: 1, Bytes: int64(len(record)),
+			Key: key, RelativePath: relative,
+			SourceEvidence: timeline.SourceEvidence{
+				Name: name, Hostname: fmt.Sprintf("HOST%05d", index),
+				ScanID: fmt.Sprintf("SCAN%05d", index), Records: 1, Bytes: int64(len(record)),
+			},
 		}
 		receiver.state.Records++
 		receiver.state.Bytes += int64(len(record))

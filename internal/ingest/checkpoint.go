@@ -99,10 +99,7 @@ func (r *Receiver) trustedSourcesForManifest(state manifest) ([]Source, error) {
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() < source.Bytes {
 			return fmt.Errorf("committed ingestion source is unavailable")
 		}
-		sources = append(sources, Source{
-			Name: source.Name, Path: path, Hostname: source.Hostname, ScanID: source.ScanID,
-			Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
-		})
+		sources = append(sources, Source{SourceEvidence: source.SourceEvidence, Path: path})
 		return nil
 	}
 	keys := make([]string, 0, len(state.Sources))

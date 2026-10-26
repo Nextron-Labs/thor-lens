@@ -115,7 +115,10 @@ type IngestionFinalizationMeta struct {
 	AllowPartial bool      `json:"allow_partial"`
 }
 
-type IngestionSourceMeta struct {
+// SourceEvidence describes one source file of received THOR records. The
+// receiver manifest, the receiver's summaries and the case ingestion metadata
+// embed it, so a source field is declared once.
+type SourceEvidence struct {
 	Name        string `json:"name"`
 	Hostname    string `json:"hostname,omitempty"`
 	ScanID      string `json:"scan_id,omitempty"`
@@ -123,6 +126,10 @@ type IngestionSourceMeta struct {
 	Bytes       int64  `json:"bytes"`
 	Diagnostics int64  `json:"diagnostics,omitempty"`
 	Fallback    bool   `json:"fallback,omitempty"`
+}
+
+type IngestionSourceMeta struct {
+	SourceEvidence
 }
 
 type IngestionScanMeta struct {

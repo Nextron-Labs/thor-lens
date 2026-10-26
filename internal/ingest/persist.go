@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
 
@@ -58,14 +59,8 @@ type manifest struct {
 
 type manifestSource struct {
 	Key          string `json:"key"`
-	Name         string `json:"name"`
 	RelativePath string `json:"relative_path"`
-	Hostname     string `json:"hostname,omitempty"`
-	ScanID       string `json:"scan_id,omitempty"`
-	Records      int64  `json:"records"`
-	Bytes        int64  `json:"bytes"`
-	Diagnostics  int64  `json:"diagnostics,omitempty"`
-	Fallback     bool   `json:"fallback,omitempty"`
+	timeline.SourceEvidence
 }
 
 type manifestScan struct {
@@ -1134,14 +1129,16 @@ func (r *Receiver) sourcePath(relative string) (string, error) {
 func sourceForIdentity(key, hostname, scanID string, ambiguous bool) *manifestSource {
 	if ambiguous {
 		return &manifestSource{
-			Key: "ambiguous", Name: "ambiguous.jsonl", RelativePath: filepath.Join("sources", "ambiguous.jsonl"),
+			Key: "ambiguous", RelativePath: filepath.Join("sources", "ambiguous.jsonl"),
+			SourceEvidence: timeline.SourceEvidence{Name: "ambiguous.jsonl"},
 		}
 	}
 	digest := sha256.Sum256([]byte(key))
 	shortHash := hex.EncodeToString(digest[:8])
 	name := safeSourceComponent(hostname) + "_" + safeSourceComponent(scanID) + "_" + shortHash + ".jsonl"
 	return &manifestSource{
-		Key: key, Name: name, RelativePath: filepath.Join("sources", name), Hostname: hostname, ScanID: scanID,
+		Key: key, RelativePath: filepath.Join("sources", name),
+		SourceEvidence: timeline.SourceEvidence{Name: name, Hostname: hostname, ScanID: scanID},
 	}
 }
 
@@ -1201,7 +1198,8 @@ func (r *Receiver) appendSource(source *manifestSource, line []byte) error {
 func (r *Receiver) appendDiagnostic(frame []byte, reason string) error {
 	if r.state.Diagnostic == nil {
 		r.state.Diagnostic = &manifestSource{
-			Key: "receiver-diagnostics", Name: diagnosticFileName, RelativePath: diagnosticFileName, Fallback: true,
+			Key: "receiver-diagnostics", RelativePath: diagnosticFileName,
+			SourceEvidence: timeline.SourceEvidence{Name: diagnosticFileName, Fallback: true},
 		}
 		// Checkpoint the source identity before its first append so a crash before the
 		// next group checkpoint cannot leave an undiscoverable orphan.
@@ -1248,10 +1246,7 @@ func (r *Receiver) trustedSourcesLocked() ([]Source, error) {
 		if err != nil {
 			return err
 		}
-		sources = append(sources, Source{
-			Name: source.Name, Path: path, Hostname: source.Hostname, ScanID: source.ScanID,
-			Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
-		})
+		sources = append(sources, Source{SourceEvidence: source.SourceEvidence, Path: path})
 		return nil
 	}
 	keys := make([]string, 0, len(r.state.Sources))

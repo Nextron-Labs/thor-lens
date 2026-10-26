@@ -1017,10 +1017,7 @@ func ingestionMetaFromSummary(summary ingest.Summary, tlsEnabled bool) *timeline
 	}
 	meta.Sources = make([]timeline.IngestionSourceMeta, 0, len(summary.Sources))
 	for _, source := range summary.Sources {
-		meta.Sources = append(meta.Sources, timeline.IngestionSourceMeta{
-			Name: source.Name, Hostname: source.Hostname, ScanID: source.ScanID,
-			Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
-		})
+		meta.Sources = append(meta.Sources, timeline.IngestionSourceMeta{SourceEvidence: source.SourceEvidence})
 	}
 	meta.Scans = make([]timeline.IngestionScanMeta, 0, len(summary.Scans))
 	populationEligibleScans := 0

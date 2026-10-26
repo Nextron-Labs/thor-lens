@@ -8,6 +8,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 func TestCommittedCheckpointReadsPublishedGenerationWithoutReceiverLock(t *testing.T) {
@@ -33,8 +35,10 @@ func TestCommittedCheckpointReadsPublishedGenerationWithoutReceiverLock(t *testi
 	state.FirstReceivedAt = timePointer(now)
 	state.LastReceivedAt = timePointer(now)
 	state.Sources["host\x00scan"] = &manifestSource{
-		Key: "host\x00scan", Name: spoolName, RelativePath: filepath.Join("sources", spoolName),
-		Hostname: "HOST", ScanID: "scan", Records: 1, Bytes: int64(len(committed)),
+		Key: "host\x00scan", RelativePath: filepath.Join("sources", spoolName),
+		SourceEvidence: timeline.SourceEvidence{
+			Name: spoolName, Hostname: "HOST", ScanID: "scan", Records: 1, Bytes: int64(len(committed)),
+		},
 	}
 	if err := saveManifest(sessionDir, state); err != nil {
 		t.Fatal(err)
