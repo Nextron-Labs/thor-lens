@@ -174,3 +174,17 @@ func TestEveryFacetValueFiltersToItsCount(t *testing.T) {
 		})
 	}
 }
+
+// The object type facet counts a type as the filter matches it, ignoring case
+// and the blanks around it, and names it by its most common spelling: "file"
+// stands for six "file", one "File" and one " file", "process" for four
+// "process" and one "\tprocess".
+func TestObjectTypeFacetNamesATypeByItsMostCommonSpelling(t *testing.T) {
+	handler := newFacetSweepHandler(t)
+	var counts storage.FilteredCountsResult
+	getJSON(t, handler.HandleFilteredCounts, "/api/filtered-counts", &counts)
+	want := map[string]int64{"file": 8, "process": 5, "registry key": 2, "service": 4}
+	if !maps.Equal(counts.ObjectTypes, want) {
+		t.Errorf("object types = %v, want %v", counts.ObjectTypes, want)
+	}
+}

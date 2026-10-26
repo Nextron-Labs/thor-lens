@@ -133,8 +133,9 @@ independently from the current evidence page, so a brief loading state is
 normal when a case opens. The refresh button reloads evidence and annotations.
 
 Selecting a counted value lists the events counted for it, and excluding it
-lists the rest. Hosts lists every hostname as stored, blanks around it
-included, and filters by that spelling.
+lists the rest. Object Types ignores case and the blanks around a type, so it
+lists each type once, under its most common spelling. Hosts lists every
+hostname as stored, blanks around it included, and filters by that spelling.
 
 An active-filter summary appears above the table. It distinguishes imported
 source records from expanded timeline points and provides direct views for
