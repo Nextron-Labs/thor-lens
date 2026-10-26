@@ -43,6 +43,7 @@ import {
 } from '../utils/format';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
+import { Metric } from './Metric';
 import { ReceivedScansTable } from './ReceivedScansTable';
 
 const POLL_INTERVAL_MS = 5_000;
@@ -102,45 +103,6 @@ function receiverPresentation(
 function readableError(error: unknown): string {
   if (error instanceof DOMException && error.name === 'AbortError') return '';
   return error instanceof Error ? error.message : 'Unexpected response';
-}
-
-function MetricCard({
-  label,
-  value,
-  detail,
-  valueTitle,
-}: {
-  label: string;
-  value: string;
-  detail?: string;
-  valueTitle?: string;
-}) {
-  return (
-    <Paper p="sm" bg="dark.8" withBorder mih={88}>
-      <Text size="xs" c="dimmed">{label}</Text>
-      <Text
-        size="lg"
-        fw={700}
-        ff="monospace"
-        mt={3}
-        truncate
-        title={valueTitle ?? value}
-      >
-        {value}
-      </Text>
-      {detail ? <Text size="xs" c="dimmed" mt={3} lineClamp={1} title={detail}>{detail}</Text> : null}
-    </Paper>
-  );
-}
-
-function InlineMetric({ label, value, detail }: { label: string; value: string; detail?: string }) {
-  return (
-    <Box>
-      <Text size="xs" c="dimmed">{label}</Text>
-      <Text size="sm" fw={700} ff="monospace" mt={2}>{value}</Text>
-      {detail ? <Text size="xs" c="dimmed" mt={2}>{detail}</Text> : null}
-    </Box>
-  );
 }
 
 function ServiceSectionHeader({
@@ -203,9 +165,11 @@ function StorageVolumeCard({ operations }: { operations: OperationsResponse | nu
         ) : (
           <>
             <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
-              <InlineMetric label="Available to THOR Lens" value={formatBytes(available)} />
-              <InlineMetric label="Volume size" value={formatBytes(total)} />
-              <InlineMetric
+              <Metric framed={false} size="sm" label="Available to THOR Lens" value={formatBytes(available)} />
+              <Metric framed={false} size="sm" label="Volume size" value={formatBytes(total)} />
+              <Metric
+                framed={false}
+                size="sm"
                 label="Filesystem free"
                 value={formatBytes(volume.free_bytes)}
                 detail={volume.free_bytes !== available ? 'Includes space reserved by the filesystem' : undefined}
@@ -455,16 +419,18 @@ export function ServiceOperationsView({
         ) : (
           <>
             <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Active case summary">
-              <MetricCard
+              <Metric
+                size="lg"
                 label="Case storage"
                 value={formatBytes(currentOperations?.case_storage_bytes)}
                 detail={currentOperations
                   ? `Source input ${formatBytes(currentOperations.input_bytes)}${storageGrowth !== undefined ? ` · ${storageGrowth.toFixed(1)}× on disk` : ''}`
                   : initialLoading ? 'Measuring case files…' : 'Capacity unavailable'}
               />
-              <MetricCard label="Source records" value={formatCount(sourceRecords)} />
-              <MetricCard label="Timeline points" value={formatCount(timelinePoints)} />
-              <MetricCard
+              <Metric size="lg" label="Source records" value={formatCount(sourceRecords)} />
+              <Metric size="lg" label="Timeline points" value={formatCount(timelinePoints)} />
+              <Metric
+                size="lg"
                 label={isNetworkCase ? 'Hosts / scans' : 'Hosts'}
                 value={isNetworkCase
                   ? `${formatCount(displayedHostCount)} / ${formatCount(scanCount)}`
@@ -486,13 +452,25 @@ export function ServiceOperationsView({
                     headingId="mcp-operations-heading"
                   />
                   <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
-                    <InlineMetric
+                    <Metric
+                      framed={false}
+                      size="sm"
                       label="Case binding"
                       value={mcpBindingLabel(mcpInfo)}
                       detail={mcpInfo?.active_case || 'No MCP data source'}
                     />
-                    <InlineMetric label="Active MCP requests" value={formatCount(mcpInfo?.active_requests)} />
-                    <InlineMetric label="Running AI workers" value={formatCount(mcpInfo?.active_agent_runs)} />
+                    <Metric
+                      framed={false}
+                      size="sm"
+                      label="Active MCP requests"
+                      value={formatCount(mcpInfo?.active_requests)}
+                    />
+                    <Metric
+                      framed={false}
+                      size="sm"
+                      label="Running AI workers"
+                      value={formatCount(mcpInfo?.active_agent_runs)}
+                    />
                   </SimpleGrid>
                 </Stack>
               </Paper>
@@ -514,15 +492,19 @@ export function ServiceOperationsView({
                   headingId="receiver-operations-heading"
                 />
                 <SimpleGrid cols={{ base: 2, sm: 3, lg: 5 }} spacing="sm">
-                  <InlineMetric label="Active connections" value={formatCount(activeConnections)} />
-                  <InlineMetric label="Records received" value={formatCount(receiverRecords)} />
-                  <InlineMetric label="Data received" value={formatBytes(receiverBytes)} />
-                  <InlineMetric
+                  <Metric framed={false} size="sm" label="Active connections" value={formatCount(activeConnections)} />
+                  <Metric framed={false} size="sm" label="Records received" value={formatCount(receiverRecords)} />
+                  <Metric framed={false} size="sm" label="Data received" value={formatBytes(receiverBytes)} />
+                  <Metric
+                    framed={false}
+                    size="sm"
                     label="Last input"
                     value={formatRelativeTime(lastReceivedAt, { short: true })}
                     detail={lastReceivedAt ? formatAbsoluteTime(lastReceivedAt) : undefined}
                   />
-                  <InlineMetric
+                  <Metric
+                    framed={false}
+                    size="sm"
                     label="Errors"
                     value={ingestResponse || historicalReceiverMetrics ? formatCount(receiverErrors) : '—'}
                     detail={receiverErrorDetail || snapshot?.error}

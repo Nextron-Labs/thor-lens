@@ -75,6 +75,7 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
+import { Metric } from './Metric';
 import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
@@ -98,15 +99,10 @@ interface SummaryMetricProps {
   color?: string;
 }
 
+// An import figure: a large tile whose value wraps rather than ending in an
+// ellipsis.
 function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricProps) {
-  return (
-    <Paper p="md" bg="dark.7" withBorder>
-      <Text size="xs" c="dimmed" mb={4}>{label}</Text>
-      <Text size="xl" fw={700} c={color} ff="monospace">
-        {typeof value === 'number' ? formatCount(value) : value}
-      </Text>
-    </Paper>
-  );
+  return <Metric label={label} value={value} valueColor={color} size="xl" bg="dark.7" wrap />;
 }
 
 function DiagnosticEntry({ diagnostic, index }: { diagnostic: ImportDiagnostic; index: number }) {
