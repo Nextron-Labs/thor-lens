@@ -24,6 +24,13 @@ import {
   NEUTRAL_HOST_COLOR,
 } from '../theme';
 import { formatUtcDateTime } from '../utils/eventTime';
+import {
+  comparedHostComposition,
+  hostAccessibleSummary,
+  MAX_COMPARED_HOSTS,
+  rankedHostCounts,
+  resolveComparedHostnames,
+} from '../utils/hostBreakdown';
 import { getThorScoreBand, getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
 import {
   bucketIndexesInRange,
@@ -99,69 +106,11 @@ const HISTOGRAM_BAR_GAP = 1;
 const MIN_HISTOGRAM_BAR_WIDTH = 2;
 const MAX_HISTOGRAM_BAR_WIDTH = 24;
 const SELECTED_BAR_OUTLINE = '1px solid var(--mantine-color-gray-1)';
-const MAX_COMPARED_HOSTS = 4;
 const MAX_TOOLTIP_HOSTS = 5;
 const HOST_BREAKDOWN_HEIGHT = 6;
 // A bucket's type and host counts are only in its details: show them on
 // keyboard focus and touch as well as on mouse hover.
 const BUCKET_TOOLTIP_EVENTS = { hover: true, focus: true, touch: true };
-
-type HostCountEntry = readonly [hostname: string, count: number];
-
-function rankedHostCounts(counts: Record<string, number> | undefined): HostCountEntry[] {
-  return Object.entries(counts || {})
-    .filter(([, count]) => count > 0)
-    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
-}
-
-function hostAccessibleSummary(
-  counts: Record<string, number> | undefined,
-  comparedHostnames: string[] = [],
-  includeOther = false,
-): string {
-  const entries = rankedHostCounts(counts);
-  if (entries.length === 0) return 'no host breakdown available';
-  const total = entries.reduce((sum, [, count]) => sum + count, 0);
-
-  if (comparedHostnames.length > 0) {
-    const breakdown = comparedHostComposition(counts, comparedHostnames, includeOther);
-    return `host breakdown: ${breakdown.map((entry) => {
-      const percentage = total > 0 ? Math.round((entry.count / total) * 100) : 0;
-      return `${entry.label} ${entry.count.toLocaleString()} timeline ${entry.count === 1 ? 'point' : 'points'}, ${percentage}%`;
-    }).join('; ')}`;
-  }
-
-  const [largestHost, largestCount] = entries[0];
-  const percentage = total > 0 ? Math.round((largestCount / total) * 100) : 0;
-  return `${entries.length} ${entries.length === 1 ? 'host' : 'hosts'}; largest contributor ${largestHost} with ${largestCount.toLocaleString()} timeline ${largestCount === 1 ? 'point' : 'points'}, ${percentage}%`;
-}
-
-function comparedHostComposition(
-  counts: Record<string, number> | undefined,
-  comparedHostnames: string[],
-  includeOther: boolean,
-): Array<{ key: string; label: string; count: number; color: string }> {
-  const compared = new Set(comparedHostnames);
-  const entries = comparedHostnames.map((hostname) => ({
-    key: hostname,
-    label: hostname,
-    count: counts?.[hostname] || 0,
-    color: getComparisonHostnameColor(hostname, comparedHostnames),
-  }));
-  if (includeOther) {
-    const otherCount = Object.entries(counts || {}).reduce(
-      (sum, [hostname, count]) => sum + (compared.has(hostname) ? 0 : count),
-      0,
-    );
-    entries.push({
-      key: '__other__',
-      label: 'Other hosts',
-      count: otherCount,
-      color: NEUTRAL_HOST_COLOR,
-    });
-  }
-  return entries;
-}
 
 function HostBreakdown({
   counts,
@@ -616,13 +565,10 @@ export function TimelineHistogram({
 
   // Current buckets and bar count based on mode
   const currentBuckets = histogramMode === 'count' ? displayCountBuckets : displayScoreBuckets;
-  const effectiveComparedHostnames = useMemo(() => {
-    if (availableHostnames.length <= 1) return [];
-    const available = new Set(availableHostnames);
-    return [...new Set(comparedHostnames)]
-      .filter((hostname) => available.has(hostname))
-      .slice(0, MAX_COMPARED_HOSTS);
-  }, [availableHostnames, comparedHostnames]);
+  const effectiveComparedHostnames = useMemo(
+    () => resolveComparedHostnames(availableHostnames, comparedHostnames),
+    [availableHostnames, comparedHostnames],
+  );
   const comparedHostnameSet = useMemo(
     () => new Set(effectiveComparedHostnames),
     [effectiveComparedHostnames],
