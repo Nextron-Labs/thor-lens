@@ -26,6 +26,7 @@ import type { CaseMeta, MCPInfo } from '../api/types';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
+import { RoleAlert } from './RoleAlert';
 
 interface HeaderProps {
   meta: CaseMeta | null;
@@ -287,10 +288,10 @@ export function Header({
             </Group>
           ) : null}
           {serviceStateRefreshError ? (
-            <Alert color="orange" variant="light" role="status">
+            <RoleAlert color="orange" variant="light" role="status">
               Current activity counts could not be refreshed. The service impact described above
               still applies. {serviceStateRefreshError}
-            </Alert>
+            </RoleAlert>
           ) : null}
 
           {closeError ? (

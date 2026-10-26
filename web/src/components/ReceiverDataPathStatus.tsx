@@ -1,5 +1,4 @@
 import {
-  Alert,
   Badge,
   Box,
   Group,
@@ -19,6 +18,7 @@ import {
 import type { MCPInfo } from '../api/types';
 import { formatCount } from '../utils/format';
 import { sameCaseName } from '../utils/ingestView';
+import { RoleAlert } from './RoleAlert';
 
 // Where the Receiver panel's incoming records go and whether MCP queries the
 // same case.
@@ -180,7 +180,7 @@ export function ReceiverDataPathStatus({
           </Box>
         </SimpleGrid>
 
-        <Alert
+        <RoleAlert
           color={presentation.color}
           variant="light"
           icon={state === 'ready' ? <IconCheck size={16} /> : state === 'error' || state === 'mismatch' ? <IconAlertTriangle size={16} /> : <IconInfoCircle size={16} />}
@@ -188,7 +188,7 @@ export function ReceiverDataPathStatus({
           p="xs"
         >
           <Text size="xs">{presentation.message}</Text>
-        </Alert>
+        </RoleAlert>
       </Stack>
     </Paper>
   );

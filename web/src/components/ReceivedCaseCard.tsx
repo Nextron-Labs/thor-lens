@@ -30,6 +30,7 @@ import {
 import type { ReceiverView } from '../utils/ingestView';
 import { Metric } from './Metric';
 import { ReceivedScansTable } from './ReceivedScansTable';
+import { RoleAlert } from './RoleAlert';
 
 // The Receiver panel's received case: its live or final status, figures,
 // received scans and case controls.
@@ -270,7 +271,7 @@ export function ReceivedCaseCard({
         </SimpleGrid>
 
         {snapshot.projection_status === 'retrying' ? (
-          <Alert
+          <RoleAlert
             color="orange"
             icon={<IconAlertTriangle size={16} />}
             role="status"
@@ -281,7 +282,7 @@ export function ReceivedCaseCard({
               : ''}
             The received data is kept. If this persists, the THOR Lens service log
             names the cause.
-          </Alert>
+          </RoleAlert>
         ) : null}
 
         <Group gap="xs" wrap="wrap" mih={24} aria-label="Receiver data status">
@@ -343,14 +344,14 @@ export function ReceivedCaseCard({
           && !(completion === 'reported_complete'
             && coverage === 'count_consistent'
             && health === 'healthy') ? (
-          <Alert
+          <RoleAlert
             color="orange"
             icon={<IconAlertTriangle size={16} />}
             role="status"
           >
             Case sealed with the received data. Completeness is not confirmed; missing findings
             are not negative evidence.
-          </Alert>
+          </RoleAlert>
         ) : null}
 
         {state === 'finalization_failed' ? (

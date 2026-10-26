@@ -1,6 +1,7 @@
 import { Alert, Box, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconAlertTriangle, IconFolderOpen, IconTrash } from '@tabler/icons-react';
 import type { CaseSummary } from '../api/types';
+import { RoleAlert } from './RoleAlert';
 
 interface RemoveCaseModalProps {
   // The case to remove; the dialog is open while there is one.
@@ -76,9 +77,9 @@ export function RemoveCaseModal({
         ) : null}
 
         {importBlocked ? (
-          <Alert color="orange" icon={<IconFolderOpen size={16} />} role="status">
+          <RoleAlert color="orange" icon={<IconFolderOpen size={16} />} role="status">
             Case removal is paused because {activeServiceCase?.name || 'another case'} is active.
-          </Alert>
+          </RoleAlert>
         ) : null}
 
         <Group justify="flex-end" mt="xs">

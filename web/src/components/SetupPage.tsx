@@ -78,6 +78,7 @@ import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './Deact
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseList, type CaseRemovalNotice } from './CaseList';
+import { RoleAlert } from './RoleAlert';
 
 export type SetupTab = 'import' | 'cases' | 'receiver' | 'mcp';
 
@@ -918,12 +919,12 @@ export function SetupPage({
               </Box>
 
               {activeServiceCase ? (
-                <Alert color="orange" icon={<IconFolderOff size={16} />} role="status">
+                <RoleAlert color="orange" icon={<IconFolderOff size={16} />} role="status">
                   Import is paused while case{' '}
                   <Text component="span" inherit fw={700}>{activeServiceCase.name}</Text>{' '}
                   is the active service case. Use the controls above to return to its analysis or
                   deactivate it for the entire service.
-                </Alert>
+                </RoleAlert>
               ) : null}
 
               <input
@@ -1256,7 +1257,7 @@ export function SetupPage({
             </Text>
           </Box>
           {contentMode === 'setup' && activeServiceCase ? (
-            <Alert
+            <RoleAlert
               color="forensicBlue"
               variant="light"
               icon={<IconFolderOpen size={18} />}
@@ -1298,10 +1299,10 @@ export function SetupPage({
                   </Button>
                 </Group>
               </Stack>
-            </Alert>
+            </RoleAlert>
           ) : null}
           {contentMode === 'setup' && launcherStateError ? (
-            <Alert color="gray" icon={<IconAlertTriangle size={16} />} role="status">
+            <RoleAlert color="gray" icon={<IconAlertTriangle size={16} />} role="status">
               <Group justify="space-between" align="center" gap="sm" wrap="wrap">
                 <Text size="sm">
                   The active service-case status could not be refreshed. Controls reflect the last known state.
@@ -1319,7 +1320,7 @@ export function SetupPage({
                   Refresh status
                 </Button>
               </Group>
-            </Alert>
+            </RoleAlert>
           ) : null}
           <Tabs
             className="setup-task-tabs"

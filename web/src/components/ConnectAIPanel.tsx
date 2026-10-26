@@ -29,6 +29,7 @@ import {
 import { useState } from 'react';
 import type { MCPInfo } from '../api/types';
 import { CopyField } from './CopyField';
+import { RoleAlert } from './RoleAlert';
 
 type MCPClient = 'codex' | 'claude' | 'generic';
 type RemoteGuide = 'command' | 'config';
@@ -280,7 +281,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
         {panelHeader}
 
         {!activeCase ? (
-          <Alert
+          <RoleAlert
             color={activationFailed ? 'red' : deliberatelyDeactivated ? 'orange' : 'blue'}
             variant="light"
             icon={activationFailed || deliberatelyDeactivated
@@ -299,7 +300,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
                     : info?.status_reason === 'blocked_by_service_operation'
                       ? 'Automatic receiver activation is waiting for the current service operation to finish.'
                     : 'Activate or import a service case first. Connection details are available now, but evidence tools need an active MCP data source.'}
-          </Alert>
+          </RoleAlert>
         ) : null}
 
         {!info ? (

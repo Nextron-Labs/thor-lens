@@ -36,6 +36,7 @@ import {
 import { CollectionSetupCard } from './CollectionSetupCard';
 import { ReceivedCaseCard } from './ReceivedCaseCard';
 import { ReceiverDataPathStatus } from './ReceiverDataPathStatus';
+import { RoleAlert } from './RoleAlert';
 import { ScanRemovalModal } from './ScanRemovalModal';
 import { SealReviewModal } from './SealReviewModal';
 
@@ -264,11 +265,11 @@ export function NetworkIngestPanel({
         ) : null}
 
         {statusOutOfDate ? (
-          <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="status">
+          <RoleAlert color="orange" icon={<IconAlertTriangle size={16} />} role="status">
             Updates could not be refreshed. The information below is last known
             {lastUpdatedAt ? ` from ${formatAbsoluteTime(lastUpdatedAt.toISOString())}` : ''}.
             {' '}{refreshError}
-          </Alert>
+          </RoleAlert>
         ) : null}
 
         {!snapshot ? (
