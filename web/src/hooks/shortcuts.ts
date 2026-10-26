@@ -28,6 +28,9 @@ export interface Shortcut {
   // It acts on the event the evidence dialog of narrow screens shows, so it
   // stays on while that dialog is open.
   inEvidenceDialog?: boolean;
+  // It acts on the search box the filters drawer of narrow screens shows, so
+  // it stays on while that drawer is open.
+  inFiltersDrawer?: boolean;
 }
 
 export const SHORTCUTS: Shortcut[] = [
@@ -81,8 +84,20 @@ export const SHORTCUTS: Shortcut[] = [
     label: 'Clear the histogram time range',
     hint: { key: 'd', label: 'clear range' },
   },
-  { keys: ['c'], handler: 'onClearSearch', label: 'Clear search', hint: { key: 'c', label: 'clear search' } },
-  { keys: ['/'], handler: 'onFocusSearch', label: 'Focus search', hint: { key: '/', label: 'search' } },
+  {
+    keys: ['c'],
+    handler: 'onClearSearch',
+    label: 'Clear search',
+    hint: { key: 'c', label: 'clear search' },
+    inFiltersDrawer: true,
+  },
+  {
+    keys: ['/'],
+    handler: 'onFocusSearch',
+    label: 'Focus search',
+    hint: { key: '/', label: 'search' },
+    inFiltersDrawer: true,
+  },
 ];
 
 // The keys that close the details; with a referenced event open, the details
