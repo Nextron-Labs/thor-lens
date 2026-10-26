@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { downloadCaseExport } from './client';
+import { bindCaseAPIToAppState, downloadCaseExport, onCaseAPIBindingChange } from './client';
+import type { MCPInfo, ServerAppState } from './types';
 
 describe('downloadCaseExport', () => {
   const { createObjectURL, revokeObjectURL } = URL;
@@ -41,5 +42,34 @@ describe('downloadCaseExport', () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(revoked).toEqual(['blob:case-export']);
+  });
+});
+
+describe('onCaseAPIBindingChange', () => {
+  const ready = (name: string, activationID: string): ServerAppState => ({
+    mode: 'ready',
+    active_case: { name },
+    mcp: { case_activation_id: activationID } as MCPInfo,
+  });
+
+  it('reports when the API is bound to another case activation or to none', () => {
+    bindCaseAPIToAppState({ mode: 'setup' });
+    const changed = vi.fn();
+    const unsubscribe = onCaseAPIBindingChange(changed);
+
+    bindCaseAPIToAppState(ready('case-a', 'act-1'));
+    bindCaseAPIToAppState(ready(' case-a ', 'act-1'));
+    expect(changed).toHaveBeenCalledTimes(1);
+    bindCaseAPIToAppState(ready('case-a', 'act-2'));
+    bindCaseAPIToAppState(ready('case-b', 'act-2'));
+    expect(changed).toHaveBeenCalledTimes(3);
+    bindCaseAPIToAppState({ mode: 'setup' });
+    bindCaseAPIToAppState({ mode: 'setup', active_case: { name: 'case-b' } });
+    expect(changed).toHaveBeenCalledTimes(4);
+
+    unsubscribe();
+    bindCaseAPIToAppState(ready('case-c', 'act-3'));
+    expect(changed).toHaveBeenCalledTimes(4);
+    bindCaseAPIToAppState({ mode: 'setup' });
   });
 });
