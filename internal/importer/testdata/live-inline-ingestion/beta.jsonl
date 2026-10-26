@@ -1,0 +1,2 @@
+{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:41:34Z","hostname":"BETA","level":"Info","module":"Files","scan_id":"scan-b"},"message":"File assessment","score":0,"subject":{"type":"file","path":"C:\\Temp\\timed.exe","file_times":{"modified":"2026-08-21T09:00:00Z"}},"reasons":[]}
+{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":

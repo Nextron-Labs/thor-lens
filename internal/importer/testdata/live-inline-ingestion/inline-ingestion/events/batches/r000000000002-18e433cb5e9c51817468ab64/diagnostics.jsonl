@@ -1,0 +1,1 @@
+{"source_file":"beta.jsonl","format":"thor_log","line":2,"kind":"malformed_json","error":"unexpected end of JSON input","preserved":true,"fallback":true,"event_id":"c0d5089e369a9c87","raw_sha256":"79150171b9ca52b7c30ce771ffce72e55d84273f3d777643a75456359a30157c","raw_line":"{\"log_version\":\"v3.0.0\",\"type\":\"THOR assessment\",\"meta\":{\"time\":"}

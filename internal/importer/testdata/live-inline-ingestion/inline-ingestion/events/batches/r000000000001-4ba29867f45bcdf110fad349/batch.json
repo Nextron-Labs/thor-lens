@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "id": "r000000000001-4ba29867f45bcdf110fad349",
+  "relative_path": "batches/r000000000001-4ba29867f45bcdf110fad349",
+  "metadata": {
+    "version": 1,
+    "schema_version": 1,
+    "session_id": "session-inline-ingestion",
+    "case_name": "inline-ingestion",
+    "batch_id": "r000000000001-4ba29867f45bcdf110fad349",
+    "previous_revision": 0,
+    "revision": 1,
+    "import_time": "2026-10-26T01:18:38.370297Z",
+    "log_timezone": "UTC",
+    "ranges": [
+      {
+        "name": "alpha.jsonl",
+        "start_byte": 0,
+        "end_byte": 480,
+        "start_line": 0,
+        "end_line": 2,
+        "receiver_records_after": 2,
+        "caught_up": true
+      }
+    ],
+    "delta": {
+      "result": {
+        "InputLines": 2,
+        "InputBytes": 480,
+        "NormalizedLines": 2,
+        "FallbackLines": 0,
+        "TimelineRows": 2,
+        "UntimedRows": 2,
+        "SourceRecords": 2,
+        "TimelineTimedRows": 0,
+        "ObservationOnlyRows": 1,
+        "FullyUntimedRows": 1,
+        "AssessmentSourceRecords": 1,
+        "TimedAssessmentRecords": 0,
+        "DetectionBearingSourceRecords": 0,
+        "SourceObjectTypeCounts": {
+          "message": 1,
+          "named pipe": 1
+        },
+        "TimeBasisCounts": {
+          "none": 2
+        },
+        "RecordKindCounts": {
+          "assessment": 1,
+          "message": 1
+        },
+        "ExtractedLogTimes": 0,
+        "ParseErrors": 0,
+        "TimestampErrors": 0,
+        "Diagnostics": 0,
+        "ParseErrorReport": "",
+        "SkippedFiles": null,
+        "FileResults": null
+      },
+      "object_type_counts": {
+        "message": 1,
+        "named pipe": 1
+      },
+      "hostnames": [
+        "ALPHA"
+      ]
+    },
+    "ingestion": {
+      "network_received": true,
+      "transport": "tcp",
+      "session_id": "session-inline-ingestion",
+      "sessions": 1,
+      "connections_accepted": 1,
+      "denied_connections": 0,
+      "transport_errors": 0,
+      "lifecycle": "open",
+      "health": "healthy",
+      "completeness": "partial",
+      "coverage": "partial",
+      "records": 2,
+      "bytes": 480,
+      "rejected": 0,
+      "diagnostics": 0,
+      "identified_scans": 1,
+      "reported_complete_scans": 0,
+      "population_eligible_scans": 0,
+      "unidentified_records": 0,
+      "first_received_at": "2026-08-22T10:41:00Z",
+      "last_received_at": "2026-08-22T10:43:00Z",
+      "finalization": {
+        "status": "open",
+        "finalized_at": "0001-01-01T00:00:00Z",
+        "allow_partial": false
+      },
+      "sources": [
+        {
+          "name": "alpha.jsonl",
+          "hostname": "ALPHA",
+          "scan_id": "scan-a",
+          "records": 2,
+          "bytes": 480
+        }
+      ],
+      "scans": [
+        {
+          "scan_ref": "scan-ref-scan-a",
+          "hostname": "ALPHA",
+          "scan_id": "scan-a",
+          "records": 2,
+          "first_received_at": "2026-08-22T10:41:00Z",
+          "last_received_at": "2026-08-22T10:43:00Z",
+          "messages": {
+            "Info": 2
+          },
+          "finish_observed": false,
+          "completion_marker_count": 0,
+          "coverage": "partial",
+          "population_eligible": false
+        }
+      ]
+    }
+  },
+  "segments": [
+    {
+      "relative_path": "batches/r000000000001-4ba29867f45bcdf110fad349/month=1970-01-01/part-0000.parquet",
+      "rows": 2,
+      "bytes": 8050,
+      "sha256": "582e73d1052d7937ae06fc413da1436cec26b8e34f49f5101d358635cd93f2a2"
+    }
+  ]
+}

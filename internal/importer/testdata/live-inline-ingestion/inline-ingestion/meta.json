@@ -1,0 +1,133 @@
+{
+  "case_name": "inline-ingestion",
+  "source_file": "alpha.jsonl, beta.jsonl",
+  "import_time": "2026-10-26T01:18:38.370297Z",
+  "tool_version": "0.7",
+  "input_lines": 5,
+  "input_bytes": 1172,
+  "normalized_lines": 4,
+  "fallback_lines": 1,
+  "parse_errors": 1,
+  "import_diagnostics": 1,
+  "parse_error_report": "import_diagnostics.jsonl",
+  "timeline_rows": 5,
+  "untimed_rows": 3,
+  "source_records": 5,
+  "timeline_timed_rows": 2,
+  "observation_only_rows": 1,
+  "fully_untimed_rows": 2,
+  "assessment_source_records": 3,
+  "timed_assessment_records": 2,
+  "log_timezone": "UTC",
+  "log_timezone_resolved": "UTC",
+  "object_type_counts": {
+    "file": 2,
+    "message": 1,
+    "named pipe": 1,
+    "unparsed record": 1
+  },
+  "source_object_type_counts": {
+    "file": 2,
+    "message": 1,
+    "named pipe": 1,
+    "unparsed record": 1
+  },
+  "time_basis_counts": {
+    "artifact": 2,
+    "none": 3
+  },
+  "record_kind_counts": {
+    "assessment": 3,
+    "diagnostic": 1,
+    "message": 1
+  },
+  "min_ts": "2026-08-21T09:00:00Z",
+  "max_ts": "2026-08-21T09:00:00Z",
+  "source_files": [
+    "alpha.jsonl",
+    "beta.jsonl"
+  ],
+  "source_format": "thor_log",
+  "hostnames": [
+    "ALPHA",
+    "BETA"
+  ],
+  "ingestion": {
+    "network_received": true,
+    "transport": "tcp",
+    "session_id": "session-inline-ingestion",
+    "sessions": 2,
+    "connections_accepted": 2,
+    "denied_connections": 0,
+    "transport_errors": 0,
+    "lifecycle": "open",
+    "data_revision": 3,
+    "materialized_records": 5,
+    "health": "healthy",
+    "completeness": "partial",
+    "coverage": "partial",
+    "records": 5,
+    "bytes": 1172,
+    "rejected": 0,
+    "diagnostics": 0,
+    "identified_scans": 2,
+    "reported_complete_scans": 0,
+    "population_eligible_scans": 0,
+    "unidentified_records": 0,
+    "first_received_at": "2026-08-22T10:41:00Z",
+    "last_received_at": "2026-08-22T10:44:00Z",
+    "finalization": {
+      "status": "open",
+      "finalized_at": "0001-01-01T00:00:00Z",
+      "allow_partial": false
+    },
+    "sources": [
+      {
+        "name": "alpha.jsonl",
+        "hostname": "ALPHA",
+        "scan_id": "scan-a",
+        "records": 3,
+        "bytes": 794
+      },
+      {
+        "name": "beta.jsonl",
+        "hostname": "BETA",
+        "scan_id": "scan-b",
+        "records": 2,
+        "bytes": 378
+      }
+    ],
+    "scans": [
+      {
+        "scan_ref": "scan-ref-scan-a",
+        "hostname": "ALPHA",
+        "scan_id": "scan-a",
+        "records": 3,
+        "first_received_at": "2026-08-22T10:41:00Z",
+        "last_received_at": "2026-08-22T10:44:00Z",
+        "messages": {
+          "Info": 3
+        },
+        "finish_observed": false,
+        "completion_marker_count": 0,
+        "coverage": "partial",
+        "population_eligible": false
+      },
+      {
+        "scan_ref": "scan-ref-scan-b",
+        "hostname": "BETA",
+        "scan_id": "scan-b",
+        "records": 2,
+        "first_received_at": "2026-08-22T10:41:00Z",
+        "last_received_at": "2026-08-22T10:43:00Z",
+        "messages": {
+          "Info": 2
+        },
+        "finish_observed": false,
+        "completion_marker_count": 0,
+        "coverage": "partial",
+        "population_eligible": false
+      }
+    ]
+  }
+}
