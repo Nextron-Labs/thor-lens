@@ -54,6 +54,7 @@ import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
 import { RawRecordView } from './RawRecordView';
+import { RoleAlert } from './RoleAlert';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -1069,7 +1070,7 @@ export function DetailPane({
           <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
             <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
               {assessmentsAvailable ? (
-                <Alert
+                <RoleAlert
                   color="forensicBlue"
                   variant="light"
                   icon={<IconRobot size={16} />}
@@ -1091,7 +1092,7 @@ export function DetailPane({
                       View Assessments
                     </Button>
                   </Group>
-                </Alert>
+                </RoleAlert>
               ) : null}
               {event.comments && event.comments.length > 0 ? (
                 <Stack gap="md">
