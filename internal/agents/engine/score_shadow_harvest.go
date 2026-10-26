@@ -53,7 +53,6 @@ func (e *Engine) harvestScoreShadowCandidates(
 	// traffic. Search hits classify candidates; they never constitute a verified
 	// relationship proof by themselves.
 	searchCache := make(map[string]searchWalk)
-	childMaxScore := policy.ChildMaxScore
 	seedFeatures := make([]scoreShadowEventFeatures, len(seeds))
 	for index := range seeds {
 		seedFeatures[index] = newScoreShadowEventFeatures(&seeds[index])
@@ -63,54 +62,9 @@ func (e *Engine) harvestScoreShadowCandidates(
 	for familyIndex, family := range harvest.Families {
 		before := stats
 		queries := scoreShadowFamilyQueries(seeds, family)
-		pool := make(map[string]scoreShadowHarvestCandidate)
-		for queryIndex, query := range queries {
-			// Search backends may distinguish literal URL-encoded and decoded
-			// strings. Cache exactly what is sent rather than merging queries that
-			// merely normalize to similar display text.
-			cacheKey := strings.TrimSpace(query)
-			walk, cached := searchCache[cacheKey]
-			if !cached {
-				walk = e.walkSearchPages(ctx, mcpclient.SearchParams{
-					Query: cacheKey, MaxScore: &childMaxScore, IncludeUntimed: true,
-				}, pageSize, maxPages)
-				searchCache[cacheKey] = walk
-				stats.calls += walk.calls
-				if walk.err != nil {
-					if ctx.Err() != nil {
-						return nil, stats.calls, ctx.Err()
-					}
-					e.thinkingLog.AddStructured(ThinkingEntry{
-						Phase: PhaseError, Kind: "candidate_harvest_query_error",
-						Summary:  fmt.Sprintf("Candidate harvest query %q failed", query),
-						Details:  walk.err.Error(),
-						Metadata: map[string]any{"family": family.ID, "query": query},
-					})
-				}
-			}
-			stats.searched(cacheKey, len(walk.hits), walk.truncated, walk.err)
-
-			for _, hit := range walk.hits {
-				candidate := hit.event
-				if candidate.EventID == "" || candidate.Score < 0 || candidate.Score > float64(policy.ChildMaxScore) {
-					continue
-				}
-				matchIndex := scoreShadowFamilyMatchIndex(candidate, family)
-				if matchIndex < 0 {
-					// List responses omit raw object data. The query is therefore
-					// retained as a provisional classifier until GetEvent hydrates it.
-					matchIndex = queryIndex % len(family.MatchTerms)
-				}
-				candidateHit := scoreShadowHarvestCandidate{
-					Event: candidate, Family: family.ID, matchTermIndex: matchIndex,
-					queryIndex: queryIndex, pageIndex: hit.page, searchRank: hit.rank,
-					timeDistance: time.Duration(1<<63 - 1),
-				}
-				group := scopedEvidenceKey(candidate)
-				if existing, exists := pool[group]; !exists || scoreShadowHarvestProbeLess(candidateHit, existing) {
-					pool[group] = candidateHit
-				}
-			}
+		pool, err := e.collectScoreShadowFamilyPool(ctx, family, queries, policy.ChildMaxScore, pageSize, maxPages, searchCache, &stats)
+		if err != nil {
+			return nil, stats.calls, err
 		}
 
 		// Probe every configured query and page fairly before applying the quota.
@@ -147,6 +101,71 @@ func (e *Engine) harvestScoreShadowCandidates(
 
 	selected := interleaveScoreShadowFamilies(familyPools, harvest.Families, scoreShadowChildCap(policy))
 	return selected, stats.calls, stats.err("score-shadow candidate harvest", len(selected))
+}
+
+// collectScoreShadowFamilyPool walks each of a family's queries below
+// childMaxScore, reusing the walk of a query an earlier family already sent,
+// and keeps per source object the row to probe first. A failed search is
+// logged and counted; only a cancelled run ends it early.
+func (e *Engine) collectScoreShadowFamilyPool(
+	ctx context.Context,
+	family scenario.ScoreShadowCandidateFamily,
+	queries []string,
+	childMaxScore int,
+	pageSize, maxPages int,
+	searchCache map[string]searchWalk,
+	stats *discoveryStats,
+) (map[string]scoreShadowHarvestCandidate, error) {
+	pool := make(map[string]scoreShadowHarvestCandidate)
+	for queryIndex, query := range queries {
+		// Search backends may distinguish literal URL-encoded and decoded
+		// strings. Cache exactly what is sent rather than merging queries that
+		// merely normalize to similar display text.
+		cacheKey := strings.TrimSpace(query)
+		walk, cached := searchCache[cacheKey]
+		if !cached {
+			walk = e.walkSearchPages(ctx, mcpclient.SearchParams{
+				Query: cacheKey, MaxScore: &childMaxScore, IncludeUntimed: true,
+			}, pageSize, maxPages)
+			searchCache[cacheKey] = walk
+			stats.calls += walk.calls
+			if walk.err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				e.thinkingLog.AddStructured(ThinkingEntry{
+					Phase: PhaseError, Kind: "candidate_harvest_query_error",
+					Summary:  fmt.Sprintf("Candidate harvest query %q failed", query),
+					Details:  walk.err.Error(),
+					Metadata: map[string]any{"family": family.ID, "query": query},
+				})
+			}
+		}
+		stats.searched(cacheKey, len(walk.hits), walk.truncated, walk.err)
+
+		for _, hit := range walk.hits {
+			candidate := hit.event
+			if candidate.EventID == "" || candidate.Score < 0 || candidate.Score > float64(childMaxScore) {
+				continue
+			}
+			matchIndex := scoreShadowFamilyMatchIndex(candidate, family)
+			if matchIndex < 0 {
+				// List responses omit raw object data. The query is therefore
+				// retained as a provisional classifier until GetEvent hydrates it.
+				matchIndex = queryIndex % len(family.MatchTerms)
+			}
+			candidateHit := scoreShadowHarvestCandidate{
+				Event: candidate, Family: family.ID, matchTermIndex: matchIndex,
+				queryIndex: queryIndex, pageIndex: hit.page, searchRank: hit.rank,
+				timeDistance: time.Duration(1<<63 - 1),
+			}
+			group := scopedEvidenceKey(candidate)
+			if existing, exists := pool[group]; !exists || scoreShadowHarvestProbeLess(candidateHit, existing) {
+				pool[group] = candidateHit
+			}
+		}
+	}
+	return pool, nil
 }
 
 // assignScoreShadowProbes hydrates a family's probes and, per source object,

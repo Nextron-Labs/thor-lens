@@ -2,6 +2,7 @@ package engine
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -332,5 +333,214 @@ func TestOmittedContextNoteMakesRoomWithinTheBudget(t *testing.T) {
 	}
 	if _, maxBytes := engine.evidenceLimits(); encodedSize(primary)+encodedSize(context[0]) > maxBytes {
 		t.Fatalf("evidence with note = %d bytes, budget %d", encodedSize(primary)+encodedSize(context[0]), maxBytes)
+	}
+}
+
+func TestInterleaveTemporalSidesOrder(t *testing.T) {
+	pivot := time.Date(2026, 1, 13, 9, 17, 12, 0, time.UTC)
+	at := func(eventID string, offset time.Duration) mcpclient.Event {
+		return mcpclient.Event{EventID: eventID, Timestamp: pivot.Add(offset), TimeKind: "MODIFIED", TsPrecision: "second"}
+	}
+	primary := at("primary", 0)
+	b1, b2, b3 := at("b1", -time.Minute), at("b2", -2*time.Minute), at("b3", -3*time.Minute)
+	a1, a2 := at("a1", time.Minute), at("a2", 2*time.Minute)
+	n1, n2 := at("n1", 0), at("n2", 0)
+	untimedPrimary := primary
+	untimedPrimary.TimeKind = "UNTIMED"
+	sameTime := at("same-time", 0)
+	untimed := at("untimed", time.Minute)
+	untimed.TimeKind = "UNTIMED"
+	noPrecision := at("no-precision", time.Minute)
+	noPrecision.TsPrecision = "none"
+	zero := mcpclient.Event{EventID: "zero", TimeKind: "MODIFIED", TsPrecision: "second"}
+
+	tests := []struct {
+		name    string
+		primary mcpclient.Event
+		ranked  []mcpclient.Event
+		tied    bool
+		want    []string
+	}{
+		{name: "untimed primary keeps the ranking", primary: untimedPrimary, ranked: []mcpclient.Event{a1, b1}, want: []string{"a1", "b1"}},
+		{name: "one event", primary: primary, ranked: []mcpclient.Event{b1}, want: []string{"b1"}},
+		{name: "the side that gave fewer events goes next", primary: primary, ranked: []mcpclient.Event{b1, b2, b3, a1}, want: []string{"b1", "a1", "b2", "b3"}},
+		{name: "after the pivot first", primary: primary, ranked: []mcpclient.Event{a1, a2, b1}, want: []string{"a1", "b1", "a2"}},
+		{name: "a better ranked neutral event goes first", primary: primary, ranked: []mcpclient.Event{n1, b1, a1, n2}, want: []string{"n1", "b1", "a1", "n2"}},
+		{name: "same time is neutral", primary: primary, ranked: []mcpclient.Event{b1, b2, sameTime, a1}, want: []string{"b1", "a1", "b2", "same-time"}},
+		{name: "untimed is neutral", primary: primary, ranked: []mcpclient.Event{b1, b2, untimed, a1}, want: []string{"b1", "a1", "b2", "untimed"}},
+		{name: "no precision is neutral", primary: primary, ranked: []mcpclient.Event{b1, b2, noPrecision, a1}, want: []string{"b1", "a1", "b2", "no-precision"}},
+		{name: "zero timestamp is neutral", primary: primary, ranked: []mcpclient.Event{b1, b2, zero, a1}, want: []string{"b1", "a1", "b2", "zero"}},
+		{
+			name: "ties prefer before, then after, then neutral", primary: primary, ranked: []mcpclient.Event{n1, a1, a2, b1},
+			tied: true, want: []string{"b1", "a1", "a2", "n1"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// Unless tied, events rank in the order of test.ranked.
+			rank := make(map[string]int, len(test.ranked))
+			for index, event := range test.ranked {
+				rank[event.EventID] = index
+			}
+			less := func(left, right *mcpclient.Event) bool { return !test.tied && rank[left.EventID] < rank[right.EventID] }
+
+			var got []string
+			for _, event := range interleaveTemporalSides(&test.primary, test.ranked, less) {
+				got = append(got, event.EventID)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("interleaveTemporalSides() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestBuildLLMEvidenceAdmitsContextThatFitsInRankOrder(t *testing.T) {
+	primary := untimedBudgetEvent("finding", "Suspicious service binary")
+	context := budgetContextEvents(4)
+	for index := range context {
+		context[index].Score = float64(50 - index)
+	}
+	oversized := untimedBudgetEvent("oversized", "Oversized linked artifact")
+	oversized.RawObject, oversized.Score = largeRawObject(), 49.5
+	context = append(context, oversized)
+	engine := &Engine{config: &agentconfig.Config{}}
+	twoEvents := encodedSize(engine.prepareEventData(&primary)) +
+		encodedSize(engine.prepareEventData(&context[0])) + encodedSize(engine.prepareEventData(&context[1]))
+
+	tests := []struct {
+		name      string
+		maxEvents int
+		maxBytes  int
+		want      []string
+	}{
+		{name: "event cap", maxEvents: 3, maxBytes: 4000, want: []string{"context-00", "context-01", "context-02"}},
+		{name: "byte budget", maxEvents: 10, maxBytes: twoEvents, want: []string{"context-00", "context-01"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine.config.DefaultLimits.MaxEventsPerExpansion = test.maxEvents
+			engine.config.DefaultLimits.MaxContextTokens = (test.maxBytes + charsPerTokenEstimate - 1) / charsPerTokenEstimate
+
+			data, evidence := engine.buildLLMEvidence(&primary, context, nil)
+			if data.Details == nil {
+				t.Fatalf("primary details were omitted: %#v", data)
+			}
+			var got []string
+			for _, event := range evidence {
+				got = append(got, event.EventID)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("context = %v, want %v (the oversized event skipped)", got, test.want)
+			}
+		})
+	}
+}
+
+func TestEnsureLineageEvidenceSkipsWhatDoesNotFit(t *testing.T) {
+	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
+	engine.config = &agentconfig.Config{}
+	engine.config.DefaultLimits.MaxEventsPerExpansion = 4
+	engine.config.DefaultLimits.MaxContextTokens = 1000
+	seed := untimedBudgetEvent("seed", "seed command")
+	seed.RawObject = largeRawObject()
+	engine.eventCache["seed"] = seed
+	// Even without its details, the parent's title alone exceeds the budget.
+	engine.eventCache["parent"] = untimedBudgetEvent("parent", strings.Repeat("p", 4096))
+	oversized := untimedBudgetEvent("oversized", "Oversized linked artifact")
+	oversized.RawObject = largeRawObject()
+	small := untimedBudgetEvent("small", "Linked artifact")
+	context := []llm.EventData{engine.prepareEventData(&oversized), engine.prepareEventData(&small)}
+
+	todo := &TodoItem{EventID: "child", Depth: 2}
+	todo.SeedEventID, todo.ParentEventID = "seed", "parent"
+
+	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, context, todo)
+	var got []string
+	for _, event := range result {
+		got = append(got, event.EventID)
+	}
+	if want := []string{"seed", "small"}; !slices.Equal(got, want) {
+		t.Fatalf("lineage context = %v, want %v", got, want)
+	}
+	if result[0].Details != nil || result[1].Details == nil {
+		t.Fatalf("details sent: seed %v, small %v; want only the required seed shrunk", result[0].Details != nil, result[1].Details != nil)
+	}
+}
+
+func TestAdmitWithinBudget(t *testing.T) {
+	primary := llm.EventData{EventID: "primary", Title: "Suspicious service binary"}
+	small := func(eventID string) llm.EventData { return llm.EventData{EventID: eventID, Title: "linked artifact"} }
+	rich := small("rich")
+	rich.Details = map[string]interface{}{"blob": strings.Repeat("d", 2000)}
+	shrunk := rich
+	omitEventDetails(&shrunk)
+	// room is the budget that fits primary and exactly the given events.
+	room := func(events ...llm.EventData) int {
+		total := encodedSize(primary)
+		for _, event := range events {
+			total += encodedSize(event)
+		}
+		return total
+	}
+
+	tests := []struct {
+		name       string
+		candidates []llm.EventData
+		required   string
+		maxEvents  int
+		maxBytes   int
+		want       []string
+		wantRead   int
+	}{
+		{
+			name:       "an event that does not fit is skipped",
+			candidates: []llm.EventData{small("a"), rich, small("b")},
+			maxEvents:  5, maxBytes: room(small("a"), small("b")),
+			want: []string{"a", "b"}, wantRead: 3,
+		},
+		{
+			name:       "a required event loses its details to fit",
+			candidates: []llm.EventData{rich, small("a")},
+			required:   "rich", maxEvents: 5, maxBytes: room(shrunk, small("a")),
+			want: []string{"rich", "a"}, wantRead: 2,
+		},
+		{
+			name:       "a required event that does not fit without details is skipped",
+			candidates: []llm.EventData{rich, small("a")},
+			required:   "rich", maxEvents: 5, maxBytes: room(small("a")),
+			want: []string{"a"}, wantRead: 2,
+		},
+		{
+			name:       "nothing is read past the event cap",
+			candidates: []llm.EventData{small("a"), small("b"), small("c")},
+			maxEvents:  2, maxBytes: 32000,
+			want: []string{"a", "b"}, wantRead: 2,
+		},
+		{
+			name:       "the byte budget is shared by every admitted event",
+			candidates: []llm.EventData{small("a"), small("b"), small("c"), small("d")},
+			maxEvents:  10, maxBytes: room(small("a"), small("b")),
+			want: []string{"a", "b"}, wantRead: 4,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			read := 0
+			admitted := admitWithinBudget(primary, len(test.candidates), test.maxEvents, test.maxBytes, func(index int) (llm.EventData, bool) {
+				read++
+				return test.candidates[index], test.candidates[index].EventID == test.required
+			})
+			var got []string
+			for _, event := range admitted {
+				got = append(got, event.EventID)
+				if event.EventID == test.required && event.Details != nil {
+					t.Fatalf("required event %s was admitted with its details", event.EventID)
+				}
+			}
+			if !slices.Equal(got, test.want) || read != test.wantRead {
+				t.Fatalf("admitWithinBudget() = %v after reading %d candidates, want %v after %d", got, read, test.want, test.wantRead)
+			}
+		})
 	}
 }

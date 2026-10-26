@@ -47,31 +47,49 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 	primary := e.prepareEventData(event)
 	primary.Investigation = investigation
 	maxEvents, maxBytes := e.evidenceLimits()
-	used := encodedSize(primary)
-	if used > maxBytes {
+	if encodedSize(primary) > maxBytes {
 		omitEventDetails(&primary)
-		used = encodedSize(primary)
 	}
 
 	prioritized := prioritizeContextEvents(event, contextEvents)
 	if policy := e.scoreShadowPolicy(); policy != nil {
 		prioritized = stratifyScoreShadowContext(prioritized, maxEvents, float64(policy.ChildMaxScore))
 	}
-	contextData := make([]llm.EventData, 0, min(len(prioritized), maxEvents))
-	for i := range prioritized {
-		if len(contextData) >= maxEvents {
-			break
+	contextData := admitWithinBudget(primary, len(prioritized), maxEvents, maxBytes, func(index int) (llm.EventData, bool) {
+		return e.prepareEventData(&prioritized[index]), false
+	})
+	return primary, contextData
+}
+
+// admitWithinBudget admits up to maxEvents of count context candidates, in
+// order, while primary and the admitted events together stay within maxBytes.
+// A candidate that does not fit is skipped, so one unusually large event cannot
+// hide all later evidence. candidate returns the evidence at index and whether
+// it is required; a required one that does not fit gets its details omitted
+// first. Once maxEvents are admitted, no further candidate is prepared.
+func admitWithinBudget(
+	primary llm.EventData,
+	count, maxEvents, maxBytes int,
+	candidate func(index int) (data llm.EventData, required bool),
+) []llm.EventData {
+	used := encodedSize(primary)
+	admitted := make([]llm.EventData, 0, min(count, maxEvents))
+	for index := 0; index < count && len(admitted) < maxEvents; index++ {
+		data, required := candidate(index)
+		size := encodedSize(data)
+		if used+size > maxBytes && required {
+			// Preserve the identifying lineage fields when one unusually rich
+			// event would otherwise displace the lineage entirely.
+			omitEventDetails(&data)
+			size = encodedSize(data)
 		}
-		candidate := e.prepareEventData(&prioritized[i])
-		size := encodedSize(candidate)
 		if used+size > maxBytes {
-			// One unusually large event must not hide all later evidence.
 			continue
 		}
-		contextData = append(contextData, candidate)
+		admitted = append(admitted, data)
 		used += size
 	}
-	return primary, contextData
+	return admitted
 }
 
 // ensureLineageEvidence reserves existing context capacity for the exact root
@@ -134,27 +152,9 @@ func (e *Engine) ensureLineageEvidence(primary llm.EventData, context []llm.Even
 	}
 
 	maxEvents, maxBytes := e.evidenceLimits()
-	used := encodedSize(primary)
-	result := make([]llm.EventData, 0, min(maxEvents, len(candidates)))
-	for _, candidate := range candidates {
-		if len(result) >= maxEvents {
-			break
-		}
-		data := candidate.data
-		size := encodedSize(data)
-		if used+size > maxBytes && candidate.required {
-			// Preserve the identifying lineage fields when one unusually rich
-			// event would otherwise displace the lineage entirely.
-			omitEventDetails(&data)
-			size = encodedSize(data)
-		}
-		if used+size > maxBytes {
-			continue
-		}
-		result = append(result, data)
-		used += size
-	}
-	return result
+	return admitWithinBudget(primary, len(candidates), maxEvents, maxBytes, func(index int) (llm.EventData, bool) {
+		return candidates[index].data, candidates[index].required
+	})
 }
 
 // omitEventDetails drops the raw fields of an event that does not fit the
@@ -326,73 +326,59 @@ func contextRankLess(left, right contextEventRank) bool {
 	return left.eventID < right.eventID
 }
 
+// interleaveTemporalSides reorders ranked evidence around the primary's time.
+// While events remain both before and after it, the side that has given fewer
+// events goes next; otherwise the best-ranked next event of the before, after
+// and neutral (same-time or untimed) sides goes, in that order on ties.
 func interleaveTemporalSides(primary *mcpclient.Event, ranked []mcpclient.Event, less func(*mcpclient.Event, *mcpclient.Event) bool) []mcpclient.Event {
 	if len(ranked) < 2 || primary.Timestamp.IsZero() || primary.TimeKind == "UNTIMED" || primary.TsPrecision == "none" {
 		return ranked
 	}
 
-	before := make([]mcpclient.Event, 0, len(ranked)/2)
-	after := make([]mcpclient.Event, 0, len(ranked)/2)
-	neutral := make([]mcpclient.Event, 0)
-	for _, event := range ranked {
-		if event.Timestamp.IsZero() || event.TimeKind == "UNTIMED" || event.TsPrecision == "none" || event.Timestamp.Equal(primary.Timestamp) {
-			neutral = append(neutral, event)
-		} else if event.Timestamp.Before(primary.Timestamp) {
-			before = append(before, event)
-		} else {
-			after = append(after, event)
-		}
+	const (
+		before = iota
+		after
+		neutral
+	)
+	// next is both a side's position and the number of events it has given.
+	var sides [3]struct {
+		events []mcpclient.Event
+		next   int
 	}
+	for _, event := range ranked {
+		side := after
+		if event.Timestamp.IsZero() || event.TimeKind == "UNTIMED" || event.TsPrecision == "none" || event.Timestamp.Equal(primary.Timestamp) {
+			side = neutral
+		} else if event.Timestamp.Before(primary.Timestamp) {
+			side = before
+		}
+		sides[side].events = append(sides[side].events, event)
+	}
+	remains := func(side int) bool { return sides[side].next < len(sides[side].events) }
+	head := func(side int) *mcpclient.Event { return &sides[side].events[sides[side].next] }
 
 	result := make([]mcpclient.Event, 0, len(ranked))
-	beforeIndex, afterIndex, neutralIndex := 0, 0, 0
-	beforeCount, afterCount := 0, 0
 	for len(result) < len(ranked) {
-		// Keep both temporal sides visible when both are available. Directly
-		// linked evidence can still jump the alternation below.
-		if beforeIndex < len(before) && afterIndex < len(after) {
-			if beforeCount > afterCount {
-				result = append(result, after[afterIndex])
-				afterIndex++
-				afterCount++
-				continue
+		pick := -1
+		if remains(before) && remains(after) && sides[before].next != sides[after].next {
+			// Keep both temporal sides visible when both are available.
+			pick = before
+			if sides[before].next > sides[after].next {
+				pick = after
 			}
-			if afterCount > beforeCount {
-				result = append(result, before[beforeIndex])
-				beforeIndex++
-				beforeCount++
-				continue
+		} else {
+			// Directly linked evidence can still jump the alternation here.
+			for side := range sides {
+				if remains(side) && (pick < 0 || less(head(side), head(pick))) {
+					pick = side
+				}
 			}
 		}
-
-		choice := 0 // 1=before, 2=after, 3=neutral
-		var best *mcpclient.Event
-		if beforeIndex < len(before) {
-			best = &before[beforeIndex]
-			choice = 1
-		}
-		if afterIndex < len(after) && (best == nil || less(&after[afterIndex], best)) {
-			best = &after[afterIndex]
-			choice = 2
-		}
-		if neutralIndex < len(neutral) && (best == nil || less(&neutral[neutralIndex], best)) {
-			choice = 3
-		}
-		switch choice {
-		case 1:
-			result = append(result, before[beforeIndex])
-			beforeIndex++
-			beforeCount++
-		case 2:
-			result = append(result, after[afterIndex])
-			afterIndex++
-			afterCount++
-		case 3:
-			result = append(result, neutral[neutralIndex])
-			neutralIndex++
-		default:
+		if pick < 0 {
 			return result
 		}
+		result = append(result, *head(pick))
+		sides[pick].next++
 	}
 	return result
 }
