@@ -452,6 +452,48 @@ describe('ReasonsDetails without THOR findings', () => {
   });
 });
 
+// A field a card shows must not appear again in its grids, and a field it
+// reads must not be left out.
+describe('ReasonsDetails shows each field once', () => {
+  function reasonCard(reason: object): HTMLElement {
+    renderView(<ReasonsDetails raw={JSON.stringify([reason])} />);
+    return cards('.reason-card')[0];
+  }
+
+  it('titles a finding by its message without repeating it in the rule details', () => {
+    const card = reasonCard({ message: 'Suspicious PowerShell download cradle', score: 60 });
+    expect(lines(card)).toEqual(['Finding 1', 'Suspicious PowerShell download cradle', '60']);
+  });
+
+  it('takes the kind and origin from the reason when the signature leaves them empty', () => {
+    const card = reasonCard({
+      summary: 'Legacy finding',
+      sigclass: 'YARA Rule',
+      sigtype: 'custom',
+      signature: { rule_name: 'LEGACY_RULE', kind: null, origin: '', author: 'Analyst' },
+    });
+    expect(fields(details(card, 'Rule details'))).toEqual([
+      ['Origin', 'custom'],
+      ['Kind', 'YARA Rule'],
+      ['Author', 'Analyst'],
+    ]);
+  });
+
+  it('lists the kind and origin first when they come from the reason', () => {
+    const card = reasonCard({
+      summary: 'Legacy finding',
+      sigclass: 'YARA Rule',
+      sigtype: 'custom',
+      signature: { rule_name: 'LEGACY_RULE', author: 'Analyst' },
+    });
+    expect(fields(details(card, 'Rule details'))).toEqual([
+      ['Origin', 'custom'],
+      ['Kind', 'YARA Rule'],
+      ['Author', 'Analyst'],
+    ]);
+  });
+});
+
 describe('ReferencesDetails with THOR references', () => {
   it('shows each relation and its target, and offers to open the target', () => {
     const view = renderView(
