@@ -1539,18 +1539,6 @@ func bookmarkStateTx(tx *sql.Tx, eventID, category string) (*string, bool, error
 	return &label, true, nil
 }
 
-// GetBookmarks returns the human and agent bookmark records for an event as
-// GetEventAnnotations does. For agent bookmarks, Provenance contains the most
-// recent attribution; callers needing every contributing run should use
-// GetAnnotationProvenance.
-func (s *AnnotationsStore) GetBookmarks(eventID string) ([]Bookmark, error) {
-	annotations := map[string]*EventAnnotations{eventID: {}}
-	if err := readBookmarks(s.db, []string{eventID}, true, annotations); err != nil {
-		return nil, err
-	}
-	return annotations[eventID].Bookmarks, nil
-}
-
 // DeleteBookmark removes a bookmark
 func (s *AnnotationsStore) DeleteBookmark(eventID string) error {
 	return s.DeleteBookmarkWithCategory(eventID, AnnotationCategoryHuman)
