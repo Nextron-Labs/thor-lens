@@ -38,6 +38,14 @@ func NormalizeTag(tag string) (string, error) {
 	return normalizeInput("tag", tag, MaxTagBytes, true)
 }
 
+// TrimTag trims a tag as NormalizeTag does, without its limits. Removing a
+// tag and finding events by tag compare tags in this form, the requested tag
+// and the stored ones, so a tag that an older version stored with blanks or
+// over the limit is still removed and found.
+func TrimTag(tag string) string {
+	return trimBlanks(tag)
+}
+
 // NormalizeComment trims a comment and requires 1 to MaxCommentBytes bytes.
 func NormalizeComment(comment string) (string, error) {
 	return normalizeInput("comment", comment, MaxCommentBytes, true)
@@ -61,8 +69,18 @@ func NormalizeExclusionPattern(pattern string) (string, error) {
 	return normalizeInput("exclusion pattern", pattern, MaxExclusionPatternBytes, true)
 }
 
+// blanks are the characters that trimBlanks removes around a value: those
+// that unicode.IsSpace reports. SQL compares a stored value as trimBlanks
+// leaves it with trim(value, blanks).
+const blanks = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+// trimBlanks removes the blanks around value.
+func trimBlanks(value string) string {
+	return strings.TrimSpace(value)
+}
+
 func normalizeInput(input, value string, maxBytes int, required bool) (string, error) {
-	value = strings.TrimSpace(value)
+	value = trimBlanks(value)
 	if required && value == "" || len(value) > maxBytes {
 		return "", &InputLimitError{Input: input, Bytes: len(value), MaxBytes: maxBytes}
 	}

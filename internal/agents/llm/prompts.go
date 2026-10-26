@@ -101,8 +101,8 @@ SUBJECT-OF-ASSESSMENT RULES:
 // selection.
 const IncompleteEvidenceGuidance = `
 INCOMPLETE EVIDENCE:
-- investigation_context.evidence_gaps lists context queries that failed for this event. The
-  evidence they would have returned is missing, not absent.
+- investigation_context.evidence_gaps lists context queries that failed or were cut short for
+  this event. The evidence they did not return is missing, not absent.
 - evidence_notes on an event, existing_annotations.omitted_tag_count, and
   existing_annotations.omitted_comment_count report evidence the engine left out to fit the
   input limits. That evidence exists but was not shown to you.

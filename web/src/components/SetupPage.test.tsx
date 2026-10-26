@@ -5,7 +5,7 @@ import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseSummary, ImportJob, MCPInfo, ServerAppState } from '../api/types';
 import { theme } from '../theme';
-import { formatBytes } from '../utils/format';
+import { formatBytes, formatCount } from '../utils/format';
 import { SetupPage } from './SetupPage';
 
 // These tests drive the launcher against a fake server: every fetch goes to a
@@ -518,6 +518,64 @@ describe('SetupPage import flow', () => {
     expect(onReady).not.toHaveBeenCalled();
   });
 
+  describe('summary of a completed import', () => {
+    const fileResult = {
+      format: 'jsonl',
+      input_lines: 6_000,
+      unparsed: 0,
+      timeline_rows: 9_000,
+      untimed_rows: 1_000,
+    };
+    const completed = importJob({
+      status: 'completed',
+      result: {
+        input_lines: 12_000,
+        source_records: 12_000,
+        imported_normally: 12_000,
+        imported_with_warnings: 0,
+        unparsed: 0,
+        lost: 0,
+        timeline_rows: 15_000,
+        untimed_rows: 2_000,
+        assessment_source_records: 10_000,
+        timed_assessment_records: 9_999,
+        diagnostics: 0,
+        duration_ms: 1500,
+        file_results: [
+          // Older results report no timeline_timed_rows.
+          { ...fileResult, file_name: 'host-a.jsonl' },
+          { ...fileResult, file_name: 'host-b.jsonl', timeline_timed_rows: 7_500 },
+        ],
+      },
+    });
+
+    async function renderSummary() {
+      route('GET /api/app-state', () => json(readyState('host-a')));
+      renderSetupPage({ initialImport: completed });
+      await screen.findByRole('heading', { name: 'Import completed' });
+    }
+
+    // The value of a summary metric, below its label.
+    const metric = (label: string) => screen.getAllByText(label)
+      .find((element) => element.tagName === 'P')?.nextElementSibling?.textContent;
+
+    it('floors the timeline time coverage', async () => {
+      await renderSummary();
+      expect(metric('Timeline time coverage')).toBe(`${formatCount(9_999)} / ${formatCount(10_000)} (99.9%)`);
+    });
+
+    it('counts the timeline points of the import and of each file', async () => {
+      await renderSummary();
+      expect(metric('Timeline points')).toBe(formatCount(13_000));
+      const timelinePointsCell = (fileName: string) => {
+        const row = screen.getByText(fileName).closest('tr')!;
+        return row.querySelectorAll('td')[6].textContent;
+      };
+      expect(timelinePointsCell('host-a.jsonl')).toBe(formatCount(8_000));
+      expect(timelinePointsCell('host-b.jsonl')).toBe(formatCount(7_500));
+    });
+  });
+
   it.each([
     {
       reply: [409, 'Conflict', 'a case with this name already exists'],
@@ -743,6 +801,18 @@ describe('SetupPage case list', () => {
     expect(rows[0].textContent).toContain('120 records → 80 timeline points');
     expect(within(rows[0]).getByText('alpha.jsonl')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Open case/ }).textContent).toContain('2');
+  });
+
+  it('floors the assessment time coverage of a listed case', async () => {
+    await renderCaseList([
+      { name: 'gamma', removal_token: 'token-gamma', assessment_source_records: 10_000, timed_assessment_records: 9_999 },
+      { name: 'delta', removal_token: 'token-delta', assessment_source_records: 8, timed_assessment_records: 2 },
+    ]);
+    const rows = within(screen.getByRole('list', { name: 'Available cases' })).getAllByRole('listitem');
+    expect(rows.map((row) => within(row).getByText(/assessments timed/).textContent)).toEqual([
+      `${formatCount(9_999)} / ${formatCount(10_000)} assessments timed (99.9%)`,
+      '2 / 8 assessments timed (25.0%)',
+    ]);
   });
 
   it('shows the receiver state of network-received cases', async () => {

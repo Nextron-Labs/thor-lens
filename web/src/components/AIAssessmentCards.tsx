@@ -6,6 +6,10 @@ import type {
   EventDetail,
   ThreatVerdict,
 } from '../api/types';
+import {
+  assessmentConfidencePercent,
+  normalizedAssessmentConfidence,
+} from '../utils/assessmentConfidence';
 import { formatUtcDateTime } from '../utils/eventTime';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './AIAssessmentCards.css';
@@ -48,15 +52,6 @@ const CONFIDENCE_RANK_PRESENTATION = {
   lower: { label: 'Lower confidence', color: 'gray' },
 } as const;
 
-function assessmentConfidencePercentage(confidence: number): number {
-  return Math.round(normalizedAssessmentConfidence(confidence) * 100);
-}
-
-function normalizedAssessmentConfidence(confidence: number): number {
-  if (!Number.isFinite(confidence)) return 0;
-  return Math.max(0, Math.min(1, confidence <= 1 ? confidence : confidence / 100));
-}
-
 function assessmentTimestamp(assessment: AIAssessment): string {
   return assessment.assessed_at || assessment.created_at || '';
 }
@@ -95,7 +90,7 @@ function groupAssessments(assessments: AIAssessment[]): AssessmentConsensus[] {
   const groups = Array.from(grouped.entries()).map(([key, members]) => {
     const sorted = [...members].sort(compareAssessmentSources);
     const confidences = sorted.map((assessment) => (
-      assessmentConfidencePercentage(assessment.confidence)
+      assessmentConfidencePercent(assessment.confidence)
     ));
     const evidenceIDs = new Set(sorted.flatMap((assessment) => assessment.evidence_event_ids || []));
     return {

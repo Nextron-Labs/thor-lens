@@ -1,4 +1,14 @@
-import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from 'react';
+import {
+  memo,
+  useRef,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
@@ -23,6 +33,7 @@ import { useAppState, type EventSortMode, type Filters } from './hooks/useAppSta
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
+import { timelinePointCount } from './utils/caseCoverage';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -131,6 +142,25 @@ function PendingDetailPane({
   );
 }
 
+// A view that stays mounted while another one is shown. Hidden, it keeps its
+// scroll positions and component state.
+function ViewPane({ shown, children }: { shown: boolean; children: ReactNode }) {
+  return (
+    <Box style={{ display: shown ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {children}
+    </Box>
+  );
+}
+
+// Renders its children again only while they are shown. Hidden, it keeps
+// what it rendered last and skips App's renders until it is shown again.
+const WhileShown = memo(
+  function WhileShown({ children }: { shown: boolean; children: ReactNode }) {
+    return <>{children}</>;
+  },
+  (_previous, next) => !next.shown,
+);
+
 function hostComparisonStorageKey(caseName: string, importTime: string): string {
   return [
     HOST_COMPARISON_STORAGE_PREFIX,
@@ -175,8 +205,21 @@ function App({
   onServiceCaseChanged,
 }: AppProps) {
   const [viewMode, setViewMode] = useState<ViewMode>(initialView);
+  const timelineShown = viewMode === 'timeline';
+  const caseShown = viewMode === 'case';
+  // The Timeline and the Case view mount when they are first shown and then
+  // stay mounted, so that returning to them finds the rows, cards, scroll
+  // positions, filter sections and lane where the analyst left them.
+  const [timelineMounted, setTimelineMounted] = useState(timelineShown);
+  const [caseMounted, setCaseMounted] = useState(false);
+  if (timelineShown && !timelineMounted) setTimelineMounted(true);
+  if (caseShown && !caseMounted) setCaseMounted(true);
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
+  // `/` opens the compact layout's filter drawer with the search box focused,
+  // and `t` opens closed details with the tag field focused.
+  const [searchFocusRequested, setSearchFocusRequested] = useState(false);
+  const [tagFocusRequested, setTagFocusRequested] = useState(false);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
@@ -275,7 +318,19 @@ function App({
     forceIncludeOutliers,
     setForceIncludeOutliers,
     clearAllTags,
-  } = useAppState({ caseName: activeCaseName, timelineActive: viewMode === 'timeline' });
+    noteAnnotationsChanged,
+  } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
+
+  // A hidden Timeline's histogram measures no width. Keep the bucket count it
+  // last had room for, so that hiding it changes neither its query nor a
+  // chosen bucket size.
+  const timelineShownRef = useRef(timelineShown);
+  useLayoutEffect(() => {
+    timelineShownRef.current = timelineShown;
+  }, [timelineShown]);
+  const handleMaxBucketsChange = useCallback((maxBuckets: number) => {
+    if (timelineShownRef.current) setHistogramMaxBuckets(maxBuckets);
+  }, [setHistogramMaxBuckets]);
 
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
@@ -523,8 +578,19 @@ function App({
     setShowDetailPanel(false);
   }, [setShowDetailPanel]);
 
-  // useAppState reloads the Timeline when it is shown again. Opening the Case
-  // view from another view closes the evidence details.
+  // A tag field focus request ends when the details close or show another
+  // event.
+  useEffect(() => {
+    if (!showDetailPanel) setTagFocusRequested(false);
+  }, [showDetailPanel]);
+  useEffect(() => setTagFocusRequested(false), [selectedEvent?.event_id]);
+
+  const closeFiltersDrawer = useCallback(() => {
+    setFiltersDrawerOpen(false);
+    setSearchFocusRequested(false);
+  }, []);
+
+  // Opening the Case view from another view closes the evidence details.
   const navigate = useCallback((view: ViewMode) => {
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
     setViewMode(view);
@@ -532,8 +598,15 @@ function App({
 
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
+    noteAnnotationsChanged();
     await refreshTags();
-  }, [refreshTags]);
+  }, [noteAnnotationsChanged, refreshTags]);
+
+  // The Case view reloads its own cards after a decision.
+  const handleCaseAnnotationsChanged = useCallback(async () => {
+    noteAnnotationsChanged();
+    await refreshTags();
+  }, [noteAnnotationsChanged, refreshTags]);
 
   // Agent runs continue in the background after the user returns to Timeline.
   // Keep the lightweight tag facet current without reloading the large event
@@ -623,9 +696,10 @@ function App({
     const normalizedComment = comment.trim();
     if (!eventId || !normalizedComment) return;
     await api.addComment(eventId, normalizedComment);
+    noteAnnotationsChanged();
     await refreshInspectedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
-  }, [inspectedEvent?.event_id, refreshInspectedEvent]);
+  }, [inspectedEvent?.event_id, noteAnnotationsChanged, refreshInspectedEvent]);
 
   const handleToggleInspectedBookmark = useCallback(async () => {
     if (!inspectedEvent) return;
@@ -805,6 +879,7 @@ function App({
   }, [applySearch]);
 
   // Keyboard handlers
+  const eventSelected = Boolean(selectedEvent);
   const keyboardHandlers = useMemo(
     () => ({
       onNext: selectNext,
@@ -814,8 +889,22 @@ function App({
           ? handleToggleInspectedBookmark()
           : handleToggleBookmark()
       ),
-      onFocusSearch: () => searchInputRef.current?.focus(),
-      onFocusTag: () => tagInputRef.current?.focus(),
+      onFocusSearch: () => {
+        if (compactLayout && !filtersDrawerOpen) {
+          setSearchFocusRequested(true);
+          setFiltersDrawerOpen(true);
+          return;
+        }
+        searchInputRef.current?.focus();
+      },
+      onFocusTag: () => {
+        if (tagInputRef.current) {
+          tagInputRef.current.focus();
+        } else if (eventSelected) {
+          setTagFocusRequested(true);
+          setShowDetailPanel(true);
+        }
+      },
       onOpenDetail: () => setShowDetailPanel(true),
       onCloseDetail: () => setShowDetailPanel(false),
       onClearBrushSelection: () => applyTimelineSelection(
@@ -834,6 +923,9 @@ function App({
       inspectedEvent,
       handleToggleBookmark,
       handleToggleInspectedBookmark,
+      compactLayout,
+      filtersDrawerOpen,
+      eventSelected,
       setShowDetailPanel,
       applyTimelineSelection,
       forceIncludeOutliers,
@@ -843,7 +935,7 @@ function App({
     ]
   );
 
-  useKeyboard(keyboardHandlers, viewMode === 'timeline');
+  useKeyboard(keyboardHandlers, timelineShown);
 
   const handleDateRangeChange = useCallback(
     (from: string | null, to: string | null) => {
@@ -894,8 +986,7 @@ function App({
     ) {
       return null;
     }
-    const totalTimelinePoints = meta.timeline_timed_rows
-      ?? Math.max(0, meta.timeline_rows - (meta.untimed_rows || 0));
+    const totalTimelinePoints = timelinePointCount(meta);
     const metadataMinYear = new Date(meta.min_ts ?? '').getUTCFullYear();
     if (
       meta.timeline_timed_rows == null
@@ -994,6 +1085,48 @@ function App({
 
   const networkIngestion = meta?.ingestion?.network_received ? meta.ingestion : null;
 
+  // Top panel: Timeline histogram
+  const histogramPanel = (
+    <TimelineHistogram
+      buckets={buckets}
+      scoreBuckets={scoreBuckets}
+      baselineBuckets={baselineBuckets}
+      baselineScoreBuckets={baselineScoreBuckets}
+      bucketSize={bucketSize}
+      bucketSizeOverride={bucketSizeOverride}
+      bucketSizeAvailability={bucketSizeAvailability}
+      onBucketSizeChange={setBucketSizeOverride}
+      onMaxBucketsChange={handleMaxBucketsChange}
+      histogramMode={histogramMode}
+      onHistogramModeChange={setHistogramMode}
+      loading={histogramLoading}
+      error={histogramLoadError}
+      onRetry={() => void retryHistogram()}
+      from={filters.from}
+      to={filters.to}
+      onDateRangeChange={handleDateRangeChange}
+      brushSelection={brushSelection}
+      onBrushSelectionChange={handleBrushSelectionChange}
+      canNavigateSelectionBack={timelineSelectionHistory.index > 0}
+      canNavigateSelectionForward={
+        timelineSelectionHistory.index < timelineSelectionHistory.entries.length - 1
+      }
+      onNavigateSelectionBack={() => navigateTimelineSelectionHistory(-1)}
+      onNavigateSelectionForward={() => navigateTimelineSelectionHistory(1)}
+      caseMinDate={meta ? caseRangeMinDate : null}
+      caseMaxDate={caseRangeMaxDate || null}
+      fullCaseRange={fullCaseRange}
+      configuredRangeExcludedCount={configuredRangeExcludedCount}
+      configuredRangeCountLoading={
+        !histogramLoadError && (histogramLoading || !histogramRangeReady)
+      }
+      onReset={showFullCaseRange}
+      availableHostnames={availableHostnames}
+      comparedHostnames={comparedHostnames}
+      onComparedHostnamesChange={setComparedHostnames}
+    />
+  );
+
   // Left panel: Filters
   const leftPanel = (
     <FiltersPanel
@@ -1013,6 +1146,7 @@ function App({
       comparedHostnames={comparedHostnames}
       exclusionFilters={exclusionFilters}
       searchInputRef={searchInputRef}
+      autoFocusSearch={searchFocusRequested}
       onFiltersChange={setFilters}
       onSearch={submitSearch}
       onRefresh={refreshData}
@@ -1147,6 +1281,7 @@ function App({
       showScanStatus={standardLog || Boolean(networkIngestion)}
       comparedHostnames={comparedHostnames}
       tagInputRef={tagInputRef}
+      autoFocusTag={tagFocusRequested}
       onClose={closeDetailPanel}
       onAddTag={handleAddInspectedTag}
       onRemoveTag={handleRemoveInspectedTag}
@@ -1178,7 +1313,7 @@ function App({
       selectedEventId={selectedEvent?.event_id || null}
       refreshVersion={caseRefreshVersion}
       onSelectEvent={selectEvent}
-      onAnnotationsChanged={refreshTags}
+      onAnnotationsChanged={handleCaseAnnotationsChanged}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   );
@@ -1202,145 +1337,75 @@ function App({
     onDismissUndo: () => setUndoNotice(null),
   };
 
-  if (viewMode === 'case') {
-    return (
-      <PageShell currentView="case" {...shellProps}>
-        {compactLayout ? (
-          <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-            {casePanel}
-          </Box>
-        ) : (
-          <ResizableLayout
-            centerPanel={casePanel}
-            rightPanel={rightPanel}
-            defaultRightWidth={430}
-            minRightWidth={340}
-            maxRightWidth={720}
-          />
-        )}
+  const detailsShown = timelineShown || caseShown;
 
-        <CompactDetailDrawer
-          opened={compactLayout && Boolean(rightPanel)}
-          onClose={closeDetailPanel}
-        >
-          {rightPanel}
-        </CompactDetailDrawer>
+  return (
+    <PageShell currentView={viewMode} {...shellProps}>
+      {timelineMounted ? (
+        <ViewPane shown={timelineShown}>
+          <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>
 
-        <TextSelectionMenu
-          onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
-          onSearchFor={(text) => {
-            applySearch(text);
-            setViewMode('timeline');
-          }}
-        />
+          {/* Main content area with resizable panels. Only the shown view
+              holds the details. */}
+          {compactLayout ? (
+            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
+            </Box>
+          ) : (
+            <ResizableLayout
+              leftPanel={<WhileShown shown={timelineShown}>{leftPanel}</WhileShown>}
+              centerPanel={<WhileShown shown={timelineShown}>{centerPanel}</WhileShown>}
+              rightPanel={timelineShown ? rightPanel : undefined}
+              defaultLeftWidth={240}
+              defaultRightWidth={390}
+              minLeftWidth={190}
+              maxLeftWidth={420}
+              minRightWidth={320}
+              maxRightWidth={720}
+            />
+          )}
 
-        <EventContextMenu
-          event={contextMenuState?.event || null}
-          position={contextMenuState ? { x: contextMenuState.x, y: contextMenuState.y } : null}
-          onClose={closeContextMenu}
-          onShowRelatedLocation={(value) => {
-            showRelatedByLocation(value);
-            setViewMode('timeline');
-          }}
-          onShowRelatedTime={(value) => {
-            showRelatedByTime(value);
-            setViewMode('timeline');
-          }}
-          onShowRelatedElement={(value) => {
-            showRelatedByElement(value);
-            setViewMode('timeline');
-          }}
-        />
-      </PageShell>
-    );
-  }
+          {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
+          <WhileShown shown={timelineShown}>
+            <KeyboardHints visible={!showDetailPanel} />
+          </WhileShown>
+        </ViewPane>
+      ) : null}
 
-  // Show agent management page
-  if (viewMode === 'agents') {
-    return (
-      <PageShell currentView="agents" {...shellProps}>
+      {caseMounted ? (
+        <ViewPane shown={caseShown}>
+          {compactLayout ? (
+            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <WhileShown shown={caseShown}>{casePanel}</WhileShown>
+            </Box>
+          ) : (
+            <ResizableLayout
+              centerPanel={<WhileShown shown={caseShown}>{casePanel}</WhileShown>}
+              rightPanel={caseShown ? rightPanel : undefined}
+              defaultRightWidth={430}
+              minRightWidth={340}
+              maxRightWidth={720}
+            />
+          )}
+        </ViewPane>
+      ) : null}
+
+      {viewMode === 'agents' ? (
         <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
-      </PageShell>
-    );
-  }
+      ) : null}
 
-  if (viewMode === 'operations') {
-    return (
-      <PageShell currentView="operations" {...shellProps}>
+      {viewMode === 'operations' ? (
         <ServiceOperationsView
           meta={meta}
           mcpInfo={mcpInfo}
           observedHostCount={observedHostCount}
           onRefreshServiceState={refreshMCPInfo}
         />
-      </PageShell>
-    );
-  }
-
-  return (
-    <PageShell currentView="timeline" {...shellProps}>
-      {/* Timeline Histogram */}
-      <TimelineHistogram
-        buckets={buckets}
-        scoreBuckets={scoreBuckets}
-        baselineBuckets={baselineBuckets}
-        baselineScoreBuckets={baselineScoreBuckets}
-        bucketSize={bucketSize}
-        bucketSizeOverride={bucketSizeOverride}
-        bucketSizeAvailability={bucketSizeAvailability}
-        onBucketSizeChange={setBucketSizeOverride}
-        onMaxBucketsChange={setHistogramMaxBuckets}
-        histogramMode={histogramMode}
-        onHistogramModeChange={setHistogramMode}
-        loading={histogramLoading}
-        error={histogramLoadError}
-        onRetry={() => void retryHistogram()}
-        from={filters.from}
-        to={filters.to}
-        onDateRangeChange={handleDateRangeChange}
-        brushSelection={brushSelection}
-        onBrushSelectionChange={handleBrushSelectionChange}
-        canNavigateSelectionBack={timelineSelectionHistory.index > 0}
-        canNavigateSelectionForward={
-          timelineSelectionHistory.index < timelineSelectionHistory.entries.length - 1
-        }
-        onNavigateSelectionBack={() => navigateTimelineSelectionHistory(-1)}
-        onNavigateSelectionForward={() => navigateTimelineSelectionHistory(1)}
-        caseMinDate={meta ? caseRangeMinDate : null}
-        caseMaxDate={caseRangeMaxDate || null}
-        fullCaseRange={fullCaseRange}
-        configuredRangeExcludedCount={configuredRangeExcludedCount}
-        configuredRangeCountLoading={
-          !histogramLoadError && (histogramLoading || !histogramRangeReady)
-        }
-        onReset={showFullCaseRange}
-        availableHostnames={availableHostnames}
-        comparedHostnames={comparedHostnames}
-        onComparedHostnamesChange={setComparedHostnames}
-      />
-
-      {/* Main content area with resizable panels */}
-      {compactLayout ? (
-        <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          {centerPanel}
-        </Box>
-      ) : (
-        <ResizableLayout
-          leftPanel={leftPanel}
-          centerPanel={centerPanel}
-          rightPanel={rightPanel}
-          defaultLeftWidth={240}
-          defaultRightWidth={390}
-          minLeftWidth={190}
-          maxLeftWidth={420}
-          minRightWidth={320}
-          maxRightWidth={720}
-        />
-      )}
+      ) : null}
 
       <Drawer
-        opened={compactLayout && filtersDrawerOpen}
-        onClose={() => setFiltersDrawerOpen(false)}
+        opened={compactLayout && timelineShown && filtersDrawerOpen}
+        onClose={closeFiltersDrawer}
         title="Filters"
         position="left"
         size="min(360px, 92vw)"
@@ -1354,36 +1419,43 @@ function App({
       </Drawer>
 
       <CompactDetailDrawer
-        opened={compactLayout && Boolean(rightPanel)}
+        opened={compactLayout && detailsShown && Boolean(rightPanel)}
         onClose={closeDetailPanel}
       >
         {rightPanel}
       </CompactDetailDrawer>
 
-      {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
-      <KeyboardHints visible={!showDetailPanel} />
+      {detailsShown ? (
+        <>
+          {/* Text selection context menu */}
+          <TextSelectionMenu
+            onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
+            onSearchFor={(text) => {
+              applySearch(text);
+              setViewMode('timeline');
+            }}
+          />
 
-      {/* Text selection context menu */}
-      <TextSelectionMenu
-        onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
-        onSearchFor={applySearch}
-      />
-
-      <EventContextMenu
-        event={contextMenuState?.event || null}
-        position={
-          contextMenuState
-            ? {
-                x: contextMenuState.x,
-                y: contextMenuState.y,
-              }
-            : null
-        }
-        onClose={closeContextMenu}
-        onShowRelatedLocation={showRelatedByLocation}
-        onShowRelatedTime={showRelatedByTime}
-        onShowRelatedElement={showRelatedByElement}
-      />
+          {/* A pivot from the Case view shows its result in the Timeline. */}
+          <EventContextMenu
+            event={contextMenuState?.event || null}
+            position={contextMenuState ? { x: contextMenuState.x, y: contextMenuState.y } : null}
+            onClose={closeContextMenu}
+            onShowRelatedLocation={(value) => {
+              showRelatedByLocation(value);
+              setViewMode('timeline');
+            }}
+            onShowRelatedTime={(value) => {
+              showRelatedByTime(value);
+              setViewMode('timeline');
+            }}
+            onShowRelatedElement={(value) => {
+              showRelatedByElement(value);
+              setViewMode('timeline');
+            }}
+          />
+        </>
+      ) : null}
     </PageShell>
   );
 }

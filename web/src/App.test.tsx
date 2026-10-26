@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
 import { DatesProvider } from '@mantine/dates';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import App from './App';
 import RootApp from './RootApp';
 import { theme } from './theme';
 import type {
+  CaseEvent,
   CaseIngestionMeta,
   CaseMeta,
   EventSummary,
@@ -54,6 +55,14 @@ function makeEvents(count: number): EventSummary[] {
   }));
 }
 
+function makeCaseEvents(count: number): CaseEvent[] {
+  return makeEvents(count).map((event, index) => ({
+    ...event,
+    title: `Case event ${index}`,
+    object_id: `object-${event.event_id}`,
+  }));
+}
+
 function caseMeta(overrides: Partial<CaseMeta> = {}): CaseMeta {
   return {
     case_name: CASE_NAME,
@@ -84,6 +93,12 @@ interface FakeServer {
   eventsFail: boolean;
   filteredCounts: FilteredCounts;
   exclusionFilters: ExclusionFilter[];
+  // The Case view's actionable lane, newest first; dismissing moves an event
+  // to the dismissed lane.
+  caseEvents: CaseEvent[];
+  dismissedCaseEvents: Set<string>;
+  // The tags added to an event, by event ID.
+  eventTags: Map<string, string[]>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -97,7 +112,12 @@ function json(body: unknown, status = 200, statusText = 'OK'): Response {
   });
 }
 
-async function respond(method: string, url: URL): Promise<Response> {
+function withTags(event: EventSummary): EventSummary {
+  const tags = server.eventTags.get(event.event_id);
+  return tags ? { ...event, tags } : event;
+}
+
+async function respond(method: string, url: URL, body?: string): Promise<Response> {
   const path = url.pathname;
   if (method === 'GET') {
     switch (path) {
@@ -129,21 +149,33 @@ async function respond(method: string, url: URL): Promise<Response> {
         const offset = Number(url.searchParams.get('offset') || 0);
         const limit = Number(url.searchParams.get('limit') || 100);
         return json({
-          events: server.events.slice(offset, offset + limit),
+          events: server.events.slice(offset, offset + limit).map(withTags),
           total: server.events.length,
           hidden_by_time_range: server.hiddenByTimeRange,
           has_more: offset + limit < server.events.length,
           offset,
         });
       }
-      case '/api/case-events':
+      case '/api/case-events': {
+        const lane = url.searchParams.get('lane');
+        const offset = Number(url.searchParams.get('offset') || 0);
+        const limit = Number(url.searchParams.get('limit') || 50);
+        // The server's page limit.
+        if (limit > 200) {
+          return json({ error: 'limit must be an integer between 1 and 200' }, 400, 'Bad Request');
+        }
+        const dismissed = server.caseEvents.filter((event) => server.dismissedCaseEvents.has(event.event_id));
+        const actionable = server.caseEvents.filter((event) => !server.dismissedCaseEvents.has(event.event_id));
+        const laneEvents = lane === 'dismissed' ? dismissed : lane === 'actionable' ? actionable : [];
+        const ordered = url.searchParams.get('sort_direction') === 'asc' ? [...laneEvents].reverse() : laneEvents;
         return json({
-          events: [],
-          total: 0,
-          has_more: false,
-          offset: 0,
-          lane_totals: { actionable: 0, needs_review: 0, ai_cleared: 0, dismissed: 0 },
+          events: ordered.slice(offset, offset + limit).map((event) => ({ ...event, case_lane: lane })),
+          total: ordered.length,
+          has_more: offset + limit < ordered.length,
+          offset,
+          lane_totals: { actionable: actionable.length, needs_review: 0, ai_cleared: 0, dismissed: dismissed.length },
         });
+      }
       case '/api/operations':
         return json({
           case_name: CASE_NAME,
@@ -159,7 +191,7 @@ async function respond(method: string, url: URL): Promise<Response> {
       const event = server.events.find((candidate) => candidate.event_id === detail[1]);
       if (event) {
         return json({
-          ...event,
+          ...withTags(event),
           object_id: `object-${event.event_id}`,
           raw_object: '{}',
           raw_reasons: '[]',
@@ -169,6 +201,18 @@ async function respond(method: string, url: URL): Promise<Response> {
     }
   }
   if (/^\/api\/event\/[0-9a-f]{16}\/bookmark$/.test(path)) {
+    return json({ status: 'ok' });
+  }
+  const tags = path.match(/^\/api\/event\/([0-9a-f]{16})\/tags$/);
+  if (method === 'POST' && tags) {
+    const { tag } = JSON.parse(body || '{}') as { tag: string };
+    server.eventTags.set(tags[1], [...(server.eventTags.get(tags[1]) || []), tag]);
+    return json({ status: 'ok', created: true });
+  }
+  const disposition = path.match(/^\/api\/event\/([0-9a-f]{16})\/case-disposition$/);
+  if (disposition && (method === 'PUT' || method === 'DELETE')) {
+    if (method === 'PUT') server.dismissedCaseEvents.add(disposition[1]);
+    else server.dismissedCaseEvents.delete(disposition[1]);
     return json({ status: 'ok' });
   }
   if (method === 'POST' && path === '/api/config') return json({ status: 'ok' });
@@ -216,6 +260,9 @@ beforeEach(() => {
     eventsFail: false,
     filteredCounts: { object_types: { file: 3 }, time_kinds: { MODIFIED: 3 } },
     exclusionFilters: [],
+    caseEvents: [],
+    dismissedCaseEvents: new Set(),
+    eventTags: new Map(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -226,7 +273,7 @@ beforeEach(() => {
       if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     };
     abortIfRequested();
-    const response = await respond(method, url);
+    const response = await respond(method, url, typeof init?.body === 'string' ? init.body : undefined);
     abortIfRequested();
     return response;
   }));
@@ -278,13 +325,17 @@ function currentViews(): ViewName[] {
     .filter((view) => navButton(view).getAttribute('aria-current') === 'page');
 }
 
+// Whether any of the elements is shown. A view that is not shown may stay
+// mounted, hidden.
+const anyShown = (elements: HTMLElement[]) => elements.some((element) => !isInaccessible(element));
+
 // The Timeline is the only view with the histogram, the filters panel, the
 // event table and the keyboard hints.
 function timelineParts() {
   return {
     histogram: Boolean(screen.queryByRole('button', { name: 'Back to previous selection' })),
-    filters: Boolean(screen.queryByLabelText('Search evidence')),
-    table: screen.queryAllByLabelText('Sort evidence').length > 0,
+    filters: anyShown(screen.queryAllByLabelText('Search evidence')),
+    table: anyShown(screen.queryAllByLabelText('Sort evidence')),
     keyboardHints: Boolean(screen.queryByRole('button', { name: 'Collapse keyboard shortcuts' })),
   };
 }
@@ -889,6 +940,150 @@ describe('App filter presets', () => {
   });
 });
 
+describe('App untimed evidence shortcut', () => {
+  function row(index: number, title: string, recordKind: string, objectType: string, timeKind: string): EventSummary {
+    const untimed = timeKind === 'UNTIMED';
+    return {
+      event_id: (0x100 + index).toString(16).padStart(16, '0'),
+      ts: untimed ? '1970-01-01T00:00:00Z' : new Date(Date.UTC(2024, 0, 10, 12, index)).toISOString(),
+      ts_precision: untimed ? 'none' : 'second',
+      object_type: objectType,
+      time_kind: timeKind,
+      record_kind: recordKind,
+      title,
+      entity: `/evidence/${index}`,
+      score: 50,
+      hostname: 'host1',
+      ...(recordKind === 'message' ? { observed_at: '2024-01-10T12:00:00Z' } : {}),
+    };
+  }
+
+  // An audit trail as the importer stores it: two timed and three untimed
+  // assessment records, two unparsed input lines and three scan messages
+  // with an observation time. A row without a timeline time is UNTIMED.
+  const ROWS = [
+    row(0, 'Timed assessment 1', 'assessment', 'file', 'MODIFIED'),
+    row(1, 'Timed assessment 2', 'assessment', 'file', 'MODIFIED'),
+    row(2, 'Untimed assessment 1', 'assessment', 'named pipe', 'UNTIMED'),
+    row(3, 'Untimed assessment 2', 'assessment', 'named pipe', 'UNTIMED'),
+    row(4, 'Untimed assessment 3', 'assessment', 'named pipe', 'UNTIMED'),
+    row(5, 'Unparsed input record 1', 'diagnostic', 'unparsed record', 'UNTIMED'),
+    row(6, 'Unparsed input record 2', 'diagnostic', 'unparsed record', 'UNTIMED'),
+    row(7, 'Scan message 1', 'message', 'message', 'UNTIMED'),
+    row(8, 'Scan message 2', 'message', 'message', 'UNTIMED'),
+    row(9, 'Scan message 3', 'message', 'message', 'UNTIMED'),
+  ];
+
+  // The importer's counts for these rows: fully_untimed_rows is every
+  // untimed row except the scan messages with an observation time.
+  const META = caseMeta({
+    input_lines: 10,
+    source_records: 10,
+    timeline_rows: 10,
+    timeline_timed_rows: 2,
+    untimed_rows: 8,
+    observation_only_rows: 3,
+    fully_untimed_rows: 5,
+    assessment_source_records: 5,
+    timed_assessment_records: 2,
+    fallback_lines: 2,
+    parse_errors: 2,
+    import_diagnostics: 2,
+    record_kind_counts: { assessment: 5, diagnostic: 2, message: 3 },
+    object_type_counts: { file: 2, 'named pipe': 3, 'unparsed record': 2, message: 3 },
+  });
+
+  beforeEach(() => {
+    server.meta = META;
+    server.events = ROWS;
+    // The fake API answers every event query with server.events. Filter
+    // them by record role and time kind first, as the server does.
+    const fakeApi = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if (url.pathname === '/api/events') {
+        const recordKinds = url.searchParams.get('record_kinds')?.split(',');
+        const timeKinds = url.searchParams.get('time_kinds')?.split(',');
+        const includeTimeKinds = url.searchParams.get('time_kind_mode') !== 'exclude';
+        server.events = ROWS.filter((event) => (
+          (!recordKinds || recordKinds.includes(event.record_kind || ''))
+          && (!timeKinds || timeKinds.includes(event.time_kind) === includeTimeKinds)
+        ));
+      }
+      return fakeApi(input, init);
+    });
+  });
+
+  const tableResults = () => Number(screen.getByText(/^\d+ table results?$/).textContent!.split(' ')[0]);
+
+  it('counts the rows that its click shows', async () => {
+    renderApp();
+    await screen.findByText('Timed assessment 1');
+    const shortcut = screen.getByRole('button', { name: /^\d+ no timeline time$/ });
+    const counted = Number(shortcut.textContent!.split(' ')[0]);
+
+    fireEvent.click(shortcut);
+
+    await waitFor(() => expect(screen.queryByText('Timed assessment 1')).toBeNull());
+    expect({ counted, shown: tableResults() }).toEqual({ counted: 3, shown: 3 });
+  });
+});
+
+describe('App right-click menus', () => {
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+  });
+
+  function select(element: Element) {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  // The event menu offers the related-event pivots; the selection menu
+  // copies the selected text.
+  const openMenus = () => screen.queryAllByRole('menu').map((menu) => (
+    within(menu).queryByRole('menuitem', { name: 'Copy string' }) ? 'selection' : 'event'
+  ));
+
+  it('opens only the event menu on a table row while text is selected', async () => {
+    await renderTimeline();
+    select(screen.getByText('Event 1 title'));
+
+    fireEvent.contextMenu(screen.getByText('Event 0 title'));
+
+    await screen.findByRole('menuitem', { name: 'Based on time' });
+    expect(openMenus()).toEqual(['event']);
+  });
+
+  it('opens only the event menu on selected text in the evidence details', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByText('Event 0 title'));
+    await screen.findByRole('tab', { name: 'Overview' });
+    // The title in the details header; the other one is in the table row.
+    const title = screen.getAllByText('Event 0 title').find((node) => !node.closest('[aria-selected]'))!;
+    select(title);
+
+    fireEvent.contextMenu(title);
+
+    await screen.findByRole('menuitem', { name: 'Based on time' });
+    expect(openMenus()).toEqual(['event']);
+  });
+
+  it('opens the selection menu on selected text outside the evidence', async () => {
+    await renderTimeline();
+    const resultCount = screen.getByText('3 table results');
+    select(resultCount);
+
+    fireEvent.contextMenu(resultCount);
+
+    await screen.findByRole('menuitem', { name: 'Copy string' });
+    expect(openMenus()).toEqual(['selection']);
+  });
+});
+
 describe('App facet semantics', () => {
   // App shows the assessment presets and the Time Basis column when the case
   // metadata or the filtered counts carry a meaningful record role or time
@@ -979,6 +1174,62 @@ describe('App keyboard shortcuts', () => {
     };
   }
 
+  // The compact layout shows the details in a dialog over the timeline.
+  describe('with the compact details open', () => {
+    let matchMedia: typeof window.matchMedia;
+    beforeEach(() => {
+      matchMedia = window.matchMedia;
+      window.matchMedia = (query: string) => ({
+        ...matchMedia(query),
+        matches: query === '(max-width: 68.75em)',
+      });
+    });
+    afterEach(() => {
+      window.matchMedia = matchMedia;
+    });
+
+    async function openCompactDetails() {
+      await renderTimeline();
+      fireEvent.click(screen.getByText('Event 0 title'));
+      const dialog = await screen.findByRole('dialog', { name: 'Evidence details' });
+      await within(dialog).findByPlaceholderText('Add tag...');
+      act(() => dialog.focus());
+      return dialog;
+    }
+
+    it('leaves the timeline behind them alone', async () => {
+      const dialog = await openCompactDetails();
+      fireEvent.change(within(dialog).getByPlaceholderText('Add tag...'), { target: { value: 'dropper' } });
+
+      for (const key of ['k', 'ArrowUp', 'j', 'ArrowDown', '/', 'd', 'f', 'p', 'c', 'Enter', 'ArrowRight', 'ArrowLeft']) {
+        fireEvent.keyDown(dialog, { key });
+      }
+
+      const details = screen.queryByRole('dialog', { name: 'Evidence details' });
+      expect({
+        selected: selectedTitles(),
+        shown: details && within(details).queryByText(/^Event \d+ title$/)?.textContent,
+        tagDraft: details && within(details).queryByPlaceholderText<HTMLInputElement>('Add tag...')?.value,
+        exclusions: requestBodies('POST', '/api/exclusion-filters'),
+      }).toEqual({
+        selected: ['Event 0 title'],
+        shown: 'Event 0 title',
+        tagDraft: 'dropper',
+        exclusions: [],
+      });
+    });
+
+    it('bookmarks and tags the event they show', async () => {
+      const dialog = await openCompactDetails();
+
+      fireEvent.keyDown(dialog, { key: 'b' });
+      await screen.findByText('Analyst bookmark added');
+      expect(requestsTo('PUT', `/api/event/${server.events[0].event_id}/bookmark`)).toHaveLength(1);
+      fireEvent.keyDown(dialog, { key: 't' });
+      expect(document.activeElement).toBe(within(dialog).getByPlaceholderText('Add tag...'));
+    });
+  });
+
   it.each(places)('moves the selection and opens and closes the details from the %s', async (place) => {
     const press = await openFirstEvent(place);
 
@@ -1032,5 +1283,255 @@ describe('App keyboard shortcuts', () => {
     press('d');
     await waitFor(() => expect(latestEventQuery().from).toBeUndefined());
     expect(screen.queryByRole('button', { name: 'Clear Selection' })).toBeNull();
+  });
+});
+
+// These tests mount every view and walk between them; on a CI runner one took
+// 5.3 s, past Vitest's 5 s default.
+describe('App view switches', { timeout: 15_000 }, () => {
+  // The Timeline's full-table queries: the event list, the facet counts and
+  // the histogram.
+  const TIMELINE_QUERIES = ['/api/events', '/api/filtered-counts', '/api/buckets-by-type'];
+  const timelineQueryCounts = () => Object.fromEntries(
+    TIMELINE_QUERIES.map((path) => [path, requestsTo('GET', path).length]),
+  );
+  const eventTitles = () => screen.queryAllByText(/^Event \d+ title$/);
+  const tableViewport = () => screen.getByText('Event 0 title').closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
+  const caseCards = () => screen.queryAllByRole('button', { name: /^Open case event / });
+  const caseViewport = () => caseCards()[0].closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
+  const caseQueries = () => server.requests
+    .filter(({ url }) => url.pathname === '/api/case-events')
+    .map(({ url }) => Object.fromEntries(url.searchParams));
+  const latestCaseQuery = () => caseQueries()[caseQueries().length - 1];
+
+  // Lets the requests that an action started reach the fake API and apply.
+  const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
+
+  async function leaveTimelineAndReturn(view: ViewName = 'Case') {
+    await navigate(view);
+    await settle();
+    await navigate('Timeline');
+    await settle();
+  }
+
+  it('shows the Timeline again without querying it again', async () => {
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+
+    for (const view of ['Case', 'Agents', 'Operations'] as const) {
+      await leaveTimelineAndReturn(view);
+      expect(timelineQueryCounts()).toEqual(before);
+    }
+    expect(screen.getByText('Event 0 title')).toBeTruthy();
+  });
+
+  it('queries nothing when the shown Timeline tab is clicked', async () => {
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+    const tagLoads = requestsTo('GET', '/api/tags').length;
+
+    fireEvent.click(navButton('Timeline'));
+    await settle();
+    expect(timelineQueryCounts()).toEqual(before);
+    expect(requestsTo('GET', '/api/tags')).toHaveLength(tagLoads);
+  });
+
+  it('keeps the loaded Timeline pages and the table scroll position', async () => {
+    server.events = makeEvents(120);
+    await renderTimeline();
+    fireEvent.scroll(tableViewport());
+    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    tableViewport().scrollTop = 900;
+
+    await leaveTimelineAndReturn();
+    expect(eventTitles()).toHaveLength(120);
+    expect(tableViewport().scrollTop).toBe(900);
+  });
+
+  it('keeps the expanded filter sections', async () => {
+    await renderTimeline();
+    const objectTypes = () => screen.getByRole('button', { name: 'Object Types' });
+    fireEvent.click(objectTypes());
+    expect(objectTypes().getAttribute('aria-expanded')).toBe('true');
+
+    await leaveTimelineAndReturn();
+    expect(objectTypes().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('shows a tag added in the Case view in its Timeline row, keeping the loaded pages', async () => {
+    server.events = makeEvents(120);
+    server.caseEvents = makeCaseEvents(3);
+    window.localStorage.setItem(
+      `thor-lens:table-columns:v3:${CASE_NAME}`,
+      JSON.stringify(['score', 'time', 'type', 'title', 'entity', 'tags']),
+    );
+    await renderTimeline();
+    fireEvent.scroll(tableViewport());
+    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    tableViewport().scrollTop = 900;
+
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open case event Case event 1' }));
+    const tagInput = await screen.findByPlaceholderText('Add tag...');
+    fireEvent.change(tagInput, { target: { value: 'reviewed' } });
+    fireEvent.keyDown(tagInput, { key: 'Enter' });
+    await waitFor(() => expect(requestsTo('POST', `/api/event/${server.events[1].event_id}/tags`)).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Close evidence details' }));
+    await settle();
+
+    await navigate('Timeline');
+    await waitFor(() => expect(
+      within(screen.getByText('Event 1 title').closest('tr')!).queryByText('reviewed'),
+    ).not.toBeNull());
+    expect(eventTitles()).toHaveLength(120);
+    expect(tableViewport().scrollTop).toBe(900);
+  });
+
+  it('queries no events after a Case view visit that changed no annotation', async () => {
+    server.caseEvents = makeCaseEvents(3);
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open case event Case event 1' }));
+    await screen.findByPlaceholderText('Add tag...');
+    fireEvent.click(screen.getByRole('button', { name: 'Close evidence details' }));
+    await navigate('Timeline');
+    await settle();
+    expect(timelineQueryCounts()).toEqual(before);
+  });
+
+  it('reloads the Timeline once when the case data changed while it was hidden', async () => {
+    const liveMeta = (dataRevision: number) => caseMeta({
+      ingestion: { network_received: true, lifecycle: 'open', data_revision: dataRevision },
+    });
+    server.meta = liveMeta(1);
+    await renderTimeline();
+    await settle();
+    const before = timelineQueryCounts();
+
+    await navigate('Case');
+    server.meta = liveMeta(2);
+    const metaLoads = requestsTo('GET', '/api/meta').length;
+    // A live case polls its metadata at once when the page is shown again.
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(requestsTo('GET', '/api/meta').length).toBeGreaterThan(metaLoads));
+    await settle();
+    expect(timelineQueryCounts()).toEqual(before);
+
+    await navigate('Timeline');
+    await settle();
+    expect(timelineQueryCounts()).toEqual(
+      Object.fromEntries(TIMELINE_QUERIES.map((path) => [path, before[path] + 1])),
+    );
+  });
+
+  it('shows the Timeline with the query that a pivot from the Case view set', async () => {
+    server.caseEvents = makeCaseEvents(3);
+    await renderTimeline();
+    await navigate('Case');
+
+    fireEvent.contextMenu(await screen.findByRole('button', { name: 'Open case event Case event 0' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Based on time' }));
+    await waitFor(() => expect(currentViews()).toEqual(['Timeline']));
+    await waitFor(() => expect(latestEventQuery().from).toBe('2024-01-10T11:30:00'));
+  });
+
+  it('keeps the Case view lane, type, authors and sort across a view switch', async () => {
+    await renderTimeline();
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('radio', { name: /^Dismissed/ }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Comments' }));
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sort case events oldest first' }));
+    await waitFor(() => expect(latestCaseQuery()).toMatchObject({
+      lane: 'dismissed',
+      types: 'comment',
+      categories: 'human',
+      sort_direction: 'asc',
+    }));
+
+    await navigate('Timeline');
+    await navigate('Case');
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^Dismissed/ }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Comments' }).checked).toBe(true);
+    expect(screen.getByRole('button', { name: 'AI' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Sort case events oldest first' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps the loaded case cards after a decision and its undo', async () => {
+    server.caseEvents = makeCaseEvents(60);
+    await renderTimeline();
+    await navigate('Case');
+    await waitFor(() => expect(caseCards()).toHaveLength(50));
+    fireEvent.scroll(caseViewport());
+    await waitFor(() => expect(caseCards()).toHaveLength(60));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Case event 55 from case' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'False positive' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Dismissed \(1\)/ })).toBeTruthy());
+    await settle();
+    expect(caseCards()).toHaveLength(59);
+    expect(screen.queryByRole('button', { name: 'Open case event Case event 55' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open case event Case event 59' })).toBeTruthy();
+
+    const removed = screen.getByRole('alert', { name: 'Removed from case' });
+    fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Dismissed \(0\)/ })).toBeTruthy());
+    await settle();
+    expect(caseCards()).toHaveLength(59);
+    expect(screen.getByRole('button', { name: 'Open case event Case event 55' })).toBeTruthy();
+  });
+});
+
+describe('App shortcuts for closed panels', () => {
+  const tagInput = () => screen.getByPlaceholderText('Add tag...');
+  const detailsOpen = () => Boolean(screen.queryByRole('button', { name: 'Close evidence details' }));
+  const pressOnPage = (key: string) => {
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    fireEvent.keyDown(document.body, { key });
+  };
+
+  describe.each(['wide', 'compact'] as const)('in the %s layout', (layout) => {
+    // The compact layout shows the filters in a drawer and the details in a
+    // dialog.
+    let matchMedia: typeof window.matchMedia;
+    beforeEach(() => {
+      matchMedia = window.matchMedia;
+      if (layout !== 'compact') return;
+      window.matchMedia = (query: string) => ({
+        ...matchMedia(query),
+        matches: query === '(max-width: 68.75em)',
+      });
+    });
+    afterEach(() => {
+      window.matchMedia = matchMedia;
+    });
+
+    it('t opens the closed details of the selected event with the tag field focused', async () => {
+      await renderTimeline();
+      fireEvent.click(screen.getByText('Event 0 title'));
+      await waitFor(() => expect(detailsOpen()).toBe(true));
+      pressOnPage('Escape');
+      await waitFor(() => expect(detailsOpen()).toBe(false));
+
+      pressOnPage('t');
+      await waitFor(() => expect(document.activeElement).toBe(tagInput()));
+    });
+
+    it('/ focuses the search box', async () => {
+      await renderTimeline();
+      pressOnPage('/');
+
+      if (layout === 'compact') {
+        const drawer = await screen.findByRole('dialog', { name: 'Filters' });
+        await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByLabelText('Search evidence')));
+      } else {
+        expect(document.activeElement).toBe(screen.getByLabelText('Search evidence'));
+      }
+    });
   });
 });

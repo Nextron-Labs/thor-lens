@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 )
 
@@ -63,7 +64,17 @@ func TestValidateNewCaseName(t *testing.T) {
 		}
 	}
 	// Existing cases are resolved with the platform-independent rules only.
-	for _, name := range []string{"a:b", "CON", "report."} {
+	existing := []string{"CON", "report."}
+	if runtime.GOOS == "windows" {
+		// There "a:b" is the file b on drive A:, so no case directory can
+		// have that name.
+		if err := ValidateCaseName("a:b"); err == nil {
+			t.Error(`ValidateCaseName("a:b") = nil, want an error: on Windows the name is a path on drive A:`)
+		}
+	} else {
+		existing = append(existing, "a:b")
+	}
+	for _, name := range existing {
 		if err := ValidateCaseName(name); err != nil {
 			t.Errorf("ValidateCaseName(%q) = %v; an existing case with this name must stay available", name, err)
 		}

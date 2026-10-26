@@ -46,7 +46,8 @@ var scanRemovalPaths = []scanRemovalPath{
 	{
 		name: "finalize-cleanup",
 		remove: func(ctx context.Context, service *ingestionService, scanRef, token string) (string, error) {
-			return "", service.cleanupScansForFinalize(ctx, []finalizeScanCleanupRequest{
+			// The kept scan never finished: only a partial seal accepts it.
+			return "", service.cleanupScansForFinalize(ctx, true, []finalizeScanCleanupRequest{
 				{ScanRef: scanRef, ConfirmationToken: token},
 			})
 		},

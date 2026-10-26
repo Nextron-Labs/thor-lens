@@ -53,6 +53,7 @@ func newConcurrentScanRemovalFixture(t *testing.T) (*ingestionService, *caseRunt
 	}
 	receiver, err := ingest.Open(ingest.Config{
 		CasesDir: casesDir, CaseName: "concurrent-removal", ListenAddress: "127.0.0.1:0",
+		Finalize: host.finalizeReceivedCase,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +151,7 @@ func TestScanRemovalSerializesConcurrentAnnotations(t *testing.T) {
 				removeDone := make(chan error, 1)
 				remove := func() {
 					if batch {
-						removeDone <- service.cleanupScansForFinalize(context.Background(), []finalizeScanCleanupRequest{
+						removeDone <- service.cleanupScansForFinalize(context.Background(), true, []finalizeScanCleanupRequest{
 							{ScanRef: preview.Scan.ScanRef, ConfirmationToken: preview.ConfirmationToken},
 						})
 					} else {

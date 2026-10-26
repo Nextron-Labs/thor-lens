@@ -3,6 +3,7 @@ package ingest
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -46,41 +47,9 @@ func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval
 	defer r.processMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.scanMutationStateErrorLocked(); err != nil {
+	keys, current, err := r.unchangedScanRemovalsLocked(expected)
+	if err != nil {
 		return nil, err
-	}
-
-	connectionCounts := r.scanConnectionCountsLocked()
-	keys := make([]string, len(expected))
-	current := make([]ScanRemoval, len(expected))
-	seen := make(map[string]struct{}, len(expected))
-	for index, candidate := range expected {
-		if candidate.ScanRef == "" {
-			return nil, ErrScanNotFound
-		}
-		if _, duplicate := seen[candidate.ScanRef]; duplicate {
-			return nil, ErrScanRemovalConflict
-		}
-		seen[candidate.ScanRef] = struct{}{}
-		key, scan := scanKeyForRef(r.state, candidate.ScanRef)
-		if scan == nil {
-			if removedScanForRef(r.state, candidate.ScanRef) != nil {
-				return nil, ErrScanRemoved
-			}
-			return nil, ErrScanNotFound
-		}
-		removal, err := r.scanRemovalLocked(key, scan, connectionCounts)
-		if err != nil {
-			return nil, err
-		}
-		if removal.Connected || removal.ActiveConnections > 0 {
-			return nil, ErrScanConnected
-		}
-		if !sameScanRemovalVersion(removal, candidate) {
-			return nil, ErrScanRemovalConflict
-		}
-		keys[index] = key
-		current[index] = removal
 	}
 
 	r.checkpointTransportLocked()
@@ -121,6 +90,67 @@ func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval
 	}
 	r.state = next
 	return current, nil
+}
+
+// unchangedScanRemovalsLocked returns the manifest keys and current removals
+// of the expected scans, or the error RemoveScansIfUnchanged refuses them
+// with. The caller holds r.mu.
+func (r *Receiver) unchangedScanRemovalsLocked(expected []ScanRemoval) ([]string, []ScanRemoval, error) {
+	if err := r.scanMutationStateErrorLocked(); err != nil {
+		return nil, nil, err
+	}
+
+	connectionCounts := r.scanConnectionCountsLocked()
+	keys := make([]string, len(expected))
+	current := make([]ScanRemoval, len(expected))
+	seen := make(map[string]struct{}, len(expected))
+	for index, candidate := range expected {
+		if candidate.ScanRef == "" {
+			return nil, nil, ErrScanNotFound
+		}
+		if _, duplicate := seen[candidate.ScanRef]; duplicate {
+			return nil, nil, ErrScanRemovalConflict
+		}
+		seen[candidate.ScanRef] = struct{}{}
+		key, scan := scanKeyForRef(r.state, candidate.ScanRef)
+		if scan == nil {
+			if removedScanForRef(r.state, candidate.ScanRef) != nil {
+				return nil, nil, ErrScanRemoved
+			}
+			return nil, nil, ErrScanNotFound
+		}
+		removal, err := r.scanRemovalLocked(key, scan, connectionCounts)
+		if err != nil {
+			return nil, nil, err
+		}
+		if removal.Connected || removal.ActiveConnections > 0 {
+			return nil, nil, ErrScanConnected
+		}
+		if !sameScanRemovalVersion(removal, candidate) {
+			return nil, nil, ErrScanRemovalConflict
+		}
+		keys[index] = key
+		current[index] = removal
+	}
+	return keys, current, nil
+}
+
+// manifestWithoutScans returns state as RemoveScansIfUnchanged leaves it
+// once the scans with these keys are removed, for a summary: the copy
+// shares everything with state except its scan and source maps.
+func manifestWithoutScans(state manifest, keys []string) manifest {
+	next := state
+	next.Scans = maps.Clone(state.Scans)
+	next.Sources = maps.Clone(state.Sources)
+	for _, key := range keys {
+		if source := next.Sources[key]; source != nil {
+			next.Records = subtractFloor(next.Records, source.Records)
+			next.Bytes = subtractFloor(next.Bytes, source.Bytes)
+		}
+		delete(next.Scans, key)
+		delete(next.Sources, key)
+	}
+	return next
 }
 
 // RestoreScans aborts a removal by RemoveScansIfUnchanged after a live-case
@@ -219,7 +249,7 @@ func (r *Receiver) DiscardRemovedScanSource(scanRef string) error {
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != removed.Bytes {
 			return fmt.Errorf("removed scan source does not match tombstone")
 		}
-		if err := os.Remove(path); err != nil {
+		if err := removeWithRetry(path); err != nil {
 			return fmt.Errorf("discard removed scan source: %w", err)
 		}
 		if err := syncDirectory(filepath.Dir(path)); err != nil {

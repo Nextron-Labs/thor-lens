@@ -10,6 +10,7 @@ import type {
   ScoreBucket,
   ExclusionFilter,
   EventsFilter,
+  EventsResponse,
   AnnotationCategory,
   ScanState,
 } from '../api/types';
@@ -90,6 +91,8 @@ const DEFAULT_HISTOGRAM_MAX_BUCKETS = 400;
 const LIVE_CASE_REFRESH_INTERVAL_MS = 5_000;
 const SEARCH_DEBOUNCE_MS = 300;
 const PAGE_SIZE = 100;
+// The most events the server returns for one request.
+const MAX_EVENTS_LIMIT = 2000;
 const CONCRETE_BUCKET_SIZES: ConcreteBucketSize[] = [
   'minute',
   'hour',
@@ -121,6 +124,21 @@ function useStableValue<T>(value: T): T {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
+}
+
+type TimelineQueryName = 'histogram' | 'list' | 'listAnnotations' | 'counts';
+
+// Records that a Timeline query runs for key, and says whether it has to: it
+// already ran for the same key when the Timeline is shown again and nothing
+// it shows changed while it was hidden.
+function claimTimelineQuery(
+  ran: { current: Partial<Record<TimelineQueryName, string>> },
+  query: TimelineQueryName,
+  key: string,
+): boolean {
+  if (ran.current[query] === key) return false;
+  ran.current[query] = key;
+  return true;
 }
 
 // "a", "a and b", "a, b and c".
@@ -314,6 +332,16 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const eventDetailAbortController = useRef<AbortController | null>(null);
   const tagRefreshAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
+  // The key each Timeline query last ran for (claimTimelineQuery).
+  const ranTimelineQueries = useRef<Partial<Record<TimelineQueryName, string>>>({});
+  // Counts the case data revisions that arrived while the Timeline was hidden.
+  const [hiddenDataRevisions, setHiddenDataRevisions] = useState(0);
+  // Counts the annotation changes made while the Timeline was hidden.
+  const [hiddenAnnotationChanges, setHiddenAnnotationChanges] = useState(0);
+  // The offsets of the first and after the last row the list has loaded.
+  const loadedRowsRef = useRef({ start: 0, end: 0 });
+  // The tag counts this page last received.
+  const knownTagCountsRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     if (filters.search === debouncedSearch) return undefined;
@@ -336,6 +364,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     liveMetaAbortController.current = null;
     eventDetailAbortController.current = null;
     tagRefreshAbortController.current = null;
+    // The aborted queries have to run again if the hook mounts again (as
+    // StrictMode does in development).
+    ranTimelineQueries.current = {};
   }, []);
 
   const clearSelection = useCallback(() => {
@@ -567,7 +598,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
         setMeta(metaData);
       }
       if (configResult.status === 'fulfilled') setUiConfig(configResult.value);
-      if (tagsResult.status === 'fulfilled') setAllTags(tagsResult.value || {});
+      if (tagsResult.status === 'fulfilled') {
+        knownTagCountsRef.current = tagsResult.value || {};
+        setAllTags(knownTagCountsRef.current);
+      }
       if (exclusionsResult.status === 'fulfilled') setExclusionFilters(exclusionsResult.value || []);
       if (hostnameResult.status === 'fulfilled' && !facetCountsAppliedRef.current) {
         setHostnameCounts(hostnameResult.value || {});
@@ -741,6 +775,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       setHiddenEventsCount(data.hidden_by_time_range || 0);
       setHasMore(data.has_more);
       setCurrentOffset(data.offset + newEvents.length);
+      loadedRowsRef.current = { start: data.offset, end: data.offset + newEvents.length };
       if (
         selectedEventId &&
         data.selected_event_matches === false &&
@@ -756,6 +791,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       setTotalEvents(null);
       setHiddenEventsCount(0);
       setHasMore(false);
+      loadedRowsRef.current = { start: 0, end: 0 };
       setEventLoadError(err instanceof Error ? err.message : 'Failed to load events');
     } finally {
       if (
@@ -766,6 +802,68 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       }
     }
   }, [clearSelection]);
+
+  // Reloads the rows the list has loaded, at their offsets, for their current
+  // annotations. The list keeps its length, so the table keeps its scroll
+  // position.
+  const reloadLoadedEvents = useCallback(async (filter: EventsFilter) => {
+    const { start, end } = loadedRowsRef.current;
+    const count = Math.max(PAGE_SIZE, end - start);
+    const requestId = eventListRequestId.current + 1;
+    eventListRequestId.current = requestId;
+    eventListAbortController.current?.abort();
+    eventPageAbortController.current?.abort();
+    const controller = new AbortController();
+    eventListAbortController.current = controller;
+    setLoading(true);
+    setEventLoadError(null);
+    try {
+      const rows: EventSummary[] = [];
+      const rowIDs = new Set<string>();
+      let loaded = 0;
+      let data: EventsResponse;
+      for (;;) {
+        data = await api.getEvents({
+          ...filter,
+          limit: Math.min(count - loaded, MAX_EVENTS_LIMIT),
+          offset: start + loaded,
+        }, controller.signal);
+        const page = data.events || [];
+        loaded += page.length;
+        for (const row of page) {
+          if (rowIDs.has(row.event_id)) continue;
+          rowIDs.add(row.event_id);
+          rows.push(row);
+        }
+        if (!data.has_more || page.length === 0 || loaded >= count) break;
+      }
+      if (requestId !== eventListRequestId.current) return;
+      setEvents(rows);
+      const refreshedSelection = rows.find((row) => row.event_id === selectedEventRef.current?.event_id);
+      if (refreshedSelection) {
+        selectedEventRef.current = refreshedSelection;
+        setSelectedEvent(refreshedSelection);
+      }
+      setTotalEvents(typeof data.total === 'number' ? data.total : null);
+      setHiddenEventsCount(data.hidden_by_time_range || 0);
+      setHasMore(data.has_more);
+      setCurrentOffset(start + loaded);
+      loadedRowsRef.current = { start, end: start + loaded };
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (requestId !== eventListRequestId.current) return;
+      // The rows stay; Refresh loads them again.
+      console.error('Failed to reload events:', err);
+      setEventLoadError(err instanceof Error ? err.message : 'Failed to reload events');
+    } finally {
+      if (
+        requestId === eventListRequestId.current &&
+        eventListAbortController.current === controller
+      ) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   // Load more events (infinite scroll) - uses brushSelection if set
   const loadMoreEvents = useCallback(async () => {
@@ -792,6 +890,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       });
       setHasMore(data.has_more);
       setCurrentOffset(data.offset + newEvents.length);
+      loadedRowsRef.current = { ...loadedRowsRef.current, end: data.offset + newEvents.length };
     } catch (err) {
       if (isAbortError(err)) return;
       console.error('Failed to load more events:', err);
@@ -865,27 +964,47 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setShowSettings(false);
   }, []);
 
-  // The Timeline queries run only while the Timeline is shown. Showing it again
-  // reruns these effects once, so it never displays data from before it was
-  // hidden. Only load the visible histogram mode. The other mode is fetched when the
-  // user switches to it, avoiding a second full aggregation on every range change.
-  // Saved exclusions apply on the server: a change reloads the same requests.
+  // The Timeline queries run only while the Timeline is shown, whenever their
+  // request changes. Showing it again runs a query only if its request or the
+  // case data changed while it was hidden: otherwise it keeps its loaded pages
+  // and scroll position. Annotations changed meanwhile reload the loaded rows
+  // in place, and the counts and the histogram only when an annotation filter
+  // makes them depend on annotations. Only load the visible histogram mode.
+  // The other mode is fetched when the user switches to it, avoiding a second
+  // full aggregation on every range change. Saved exclusions apply on the
+  // server: a change reloads the same requests.
+  const timelineDataKey = `${exclusionFilterKey}|${hiddenDataRevisions}`;
+  const annotationFiltered = filters.selectedTags.length > 0
+    || filters.bookmarkedBy.length > 0
+    || filters.taggedBy.length > 0
+    || filters.commentedBy.length > 0;
+  const aggregateDataKey = `${timelineDataKey}|${annotationFiltered ? hiddenAnnotationChanges : 0}`;
   // The histogram waits for the case load: the case's evidence range sizes
-  // its bars, and the window size would be loaded only to be replaced.
+  // its bars, and the window size would be loaded only to be replaced. The
+  // wait comes before the claim, so the first histogram after the case load
+  // still runs.
   useEffect(() => {
     if (!timelineActive || !initialMetaSettled) return;
+    if (!claimTimelineQuery(ranTimelineQueries, 'histogram', JSON.stringify([histogramQuery, aggregateDataKey]))) return;
     void loadHistogram(histogramQuery);
-  }, [histogramQuery, exclusionFilterKey, timelineActive, initialMetaSettled, loadHistogram]);
+  }, [histogramQuery, aggregateDataKey, timelineActive, initialMetaSettled, loadHistogram]);
 
   useEffect(() => {
     if (!timelineActive || !sortModeSettled) return;
-    void loadEvents(listFilter);
-  }, [listFilter, exclusionFilterKey, timelineActive, sortModeSettled, loadEvents]);
+    const queryChanged = claimTimelineQuery(ranTimelineQueries, 'list', JSON.stringify([listFilter, timelineDataKey]));
+    const annotationsChanged = claimTimelineQuery(ranTimelineQueries, 'listAnnotations', String(hiddenAnnotationChanges));
+    if (queryChanged) {
+      void loadEvents(listFilter);
+    } else if (annotationsChanged) {
+      void reloadLoadedEvents(listFilter);
+    }
+  }, [listFilter, timelineDataKey, hiddenAnnotationChanges, timelineActive, sortModeSettled, loadEvents, reloadLoadedEvents]);
 
   useEffect(() => {
     if (!timelineActive) return;
+    if (!claimTimelineQuery(ranTimelineQueries, 'counts', JSON.stringify([countsFilter, aggregateDataKey]))) return;
     void loadFilteredCounts(countsFilter);
-  }, [countsFilter, exclusionFilterKey, timelineActive, loadFilteredCounts]);
+  }, [countsFilter, aggregateDataKey, timelineActive, loadFilteredCounts]);
 
   const retryHistogram = useCallback(async () => {
     await loadHistogram(histogramQuery);
@@ -909,6 +1028,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       // The Timeline polls tags every 5 s: keep the previous object when the
       // counts are unchanged so the poll does not re-render the whole tree.
       const nextTags = tags || {};
+      knownTagCountsRef.current = nextTags;
       setAllTags((previous) => (shallowEqual(previous, nextTags) ? previous : nextTags));
     } catch (err) {
       if (isAbortError(err)) return;
@@ -920,14 +1040,27 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
   }, []);
 
+  // Annotations changed, here or in another view. A hidden Timeline reloads
+  // what shows them when it is shown again (see the query effects).
+  const noteAnnotationsChanged = useCallback(() => {
+    if (!timelineShownRef.current) setHiddenAnnotationChanges((count) => count + 1);
+  }, []);
+
   // The other views can change annotations. When the Timeline is shown again,
-  // reload the tag facet and the selected event with the list (unless that
-  // event is already loading because a pivot just selected it).
+  // reload the tag facet and the selected event (unless that event is already
+  // loading because a pivot just selected it). Tag counts that changed without
+  // a change noted here come from outside this page, such as an MCP client or
+  // an agent run: they reload the rows too.
   useEffect(() => {
     const wasShown = timelineShownRef.current;
     timelineShownRef.current = timelineActive;
     if (!timelineActive || wasShown) return;
-    void refreshTags();
+    const knownTagCounts = knownTagCountsRef.current;
+    void refreshTags().then(() => {
+      if (!shallowEqual(knownTagCounts, knownTagCountsRef.current)) {
+        setHiddenAnnotationChanges((count) => count + 1);
+      }
+    });
     const selected = selectedEventRef.current;
     if (selected && !eventDetailAbortController.current) {
       void loadEventDetail(selected.event_id);
@@ -939,24 +1072,27 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     const normalizedTag = tag.trim();
     if (!normalizedTag) return false;
     const created = await api.addTag(eventId, normalizedTag);
+    if (created) noteAnnotationsChanged();
     if (selectedEventRef.current?.event_id === eventId) {
       await loadEventDetail(eventId);
     }
     await refreshTags();
     return created;
-  }, [loadEventDetail, refreshTags]);
+  }, [loadEventDetail, noteAnnotationsChanged, refreshTags]);
 
   const removeTagFromEvent = useCallback(async (eventId: string, tag: string) => {
     await api.removeTag(eventId, tag);
+    noteAnnotationsChanged();
     if (selectedEventRef.current?.event_id === eventId) {
       await loadEventDetail(eventId);
     }
     await refreshTags();
-  }, [loadEventDetail, refreshTags]);
+  }, [loadEventDetail, noteAnnotationsChanged, refreshTags]);
 
   const clearAllTags = useCallback(async () => {
     const hadTagFilter = filters.selectedTags.length > 0 || filters.taggedBy.length > 0;
     await api.clearAllTags();
+    noteAnnotationsChanged();
     // The server removes human-owned tags only. Agent tags and a protected
     // case-disposition tag can remain, so reload the authoritative facet.
     await refreshTags();
@@ -971,11 +1107,21 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     // Dropping an active tag filter changes listFilter, so the effect reloads
     // the list with the new filters. This closure still holds the old ones:
     // loading them then would abort that reload and refetch with the tag
-    // filter. Without a tag filter nothing else reloads the rows' tags.
-    if (!hadTagFilter) {
+    // filter. Without a tag filter nothing else reloads the rows' tags, except
+    // that a hidden Timeline reloads them when it is shown.
+    if (!hadTagFilter && timelineShownRef.current) {
       loadEvents(listFilter);
     }
-  }, [filters.selectedTags, filters.taggedBy, selectedEvent, loadEventDetail, loadEvents, listFilter, refreshTags]);
+  }, [
+    filters.selectedTags,
+    filters.taggedBy,
+    selectedEvent,
+    loadEventDetail,
+    loadEvents,
+    listFilter,
+    noteAnnotationsChanged,
+    refreshTags,
+  ]);
 
   // Exclusion filter operations
   // Resolves to the filter this call created, or undefined when the pattern was
@@ -1008,6 +1154,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     } else {
       await api.deleteBookmark(eventId);
     }
+    noteAnnotationsChanged();
     setEvents((previousEvents) => previousEvents.map((event) => {
       if (event.event_id !== eventId) return event;
       const currentCategories = event.bookmark_categories || [];
@@ -1023,7 +1170,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     if (selectedEventRef.current?.event_id === eventId) {
       await loadEventDetail(eventId);
     }
-  }, [loadEventDetail]);
+  }, [loadEventDetail, noteAnnotationsChanged]);
 
   const toggleBookmark = useCallback(async () => {
     if (!selectedEvent) return;
@@ -1093,6 +1240,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     if (timelineActive) {
       tasks.push(loadEvents(listFilter), loadFilteredCounts(countsFilter));
       tasks.push(loadHistogram(histogramQuery, true));
+    } else {
+      setHiddenDataRevisions((count) => count + 1);
     }
     if (selectedEventRef.current) {
       tasks.push(loadEventDetail(selectedEventRef.current.event_id));
@@ -1252,6 +1401,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     retryFacetCounts,
     loadMoreEvents,
     loadEventDetail,
+    noteAnnotationsChanged,
     saveSettings,
     addTagToEvent,
     removeTagFromEvent,

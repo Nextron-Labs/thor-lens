@@ -56,6 +56,8 @@ import type {
   BookmarkAnnotation,
   CaseAnnotationType,
   CaseEvent,
+  CaseEventsFilter,
+  CaseEventsResponse,
   CaseDispositionReason,
   CaseLane,
   CaseLaneTotals,
@@ -67,7 +69,7 @@ import type {
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
-import { getThorScoreBand, type ThorScoreBand } from '../utils/thorScore';
+import { getThorScoreColor } from '../utils/thorScore';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
@@ -84,6 +86,8 @@ interface CaseViewProps {
 }
 
 const PAGE_SIZE = 50;
+// The most case events the server returns for one request.
+const MAX_CASE_EVENTS_LIMIT = 200;
 const UNDO_DISMISSAL_DURATION_MS = 3000;
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['assessment', 'comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
@@ -154,6 +158,34 @@ function responseLaneTotals(
   };
 }
 
+// Loads the first count case events, in as many requests as the server's
+// limit needs. The answer carries the totals of the last request.
+async function loadCaseEvents(
+  filter: Omit<CaseEventsFilter, 'limit' | 'offset'>,
+  count: number,
+  signal: AbortSignal,
+): Promise<CaseEventsResponse> {
+  const events: CaseEvent[] = [];
+  const loadedIDs = new Set<string>();
+  for (let offset = 0; ;) {
+    const data = await api.getCaseEvents({
+      ...filter,
+      limit: Math.min(count - offset, MAX_CASE_EVENTS_LIMIT),
+      offset,
+    }, signal);
+    const page = data.events || [];
+    offset += page.length;
+    for (const event of page) {
+      if (loadedIDs.has(event.event_id)) continue;
+      loadedIDs.add(event.event_id);
+      events.push(event);
+    }
+    if (!data.has_more || page.length === 0 || offset >= count) {
+      return { ...data, events };
+    }
+  }
+}
+
 function formatDayKey(event: CaseEvent): string {
   if (getEventTimeState(event) !== 'timed') return 'untimed';
   const date = new Date(event.ts);
@@ -177,18 +209,6 @@ function formatEventClock(event: CaseEvent): string {
   const date = new Date(event.ts);
   if (Number.isNaN(date.getTime())) return '—';
   return date.toISOString().slice(11, 16);
-}
-
-const SCORE_BAND_COLORS = {
-  unscored: 'dark.4',
-  info: 'forensicGreen.4',
-  notice: 'forensicBlue.4',
-  warning: 'forensicYellow.5',
-  alert: 'red.6',
-} satisfies Record<ThorScoreBand, string>;
-
-function scoreColor(score: number): string {
-  return SCORE_BAND_COLORS[getThorScoreBand(score)];
 }
 
 function categoryColor(category: AnnotationCategory): 'forensicGreen' | 'forensicBlue' {
@@ -575,7 +595,7 @@ function CaseEventCard({
         </UnstyledButton>
         <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
           {event.score > 0 && (
-            <Badge size="sm" variant="filled" color={scoreColor(event.score)}>
+            <Badge size="sm" variant="filled" color={getThorScoreColor(event.score, 'token')}>
               {Math.round(event.score)}
             </Badge>
           )}
@@ -801,14 +821,18 @@ export function CaseView({
     pageAbortRef.current = controller;
     setLoading(true);
     setError(null);
-    api.getCaseEvents({
+    // A decision, an annotation change or Refresh reloads the shown cards: as
+    // many as are loaded, so the analyst keeps their place. A new query starts
+    // with the first page.
+    const count = displayedDatasetKeyRef.current === datasetKey
+      ? Math.max(PAGE_SIZE, events.length)
+      : PAGE_SIZE;
+    loadCaseEvents({
       types: queryTypes,
       categories,
       lane,
       sortDirection,
-      limit: PAGE_SIZE,
-      offset: 0,
-    }, controller.signal).then((data) => {
+    }, count, controller.signal).then((data) => {
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
       setEvents(data.events || []);
       setTotal(data.total || 0);

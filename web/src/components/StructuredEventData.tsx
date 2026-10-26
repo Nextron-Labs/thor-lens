@@ -25,11 +25,7 @@ import * as api from '../api/client';
 import type { ReferenceTargetMatch } from '../api/types';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
-import {
-  getThorScoreBand,
-  THOR_ALERT_SCORE_MIN,
-  type ThorScoreBand,
-} from '../utils/thorScore';
+import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
 
 type StructuredScalar = string | number | boolean | null;
 type StructuredValue = StructuredScalar | StructuredValue[] | StructuredRecord;
@@ -541,19 +537,19 @@ export function OverviewDetails({
       {score > 0 ? (
         <Box
           className="overview-score-card"
-          style={{ borderLeftColor: getScoreColor(score) }}
+          style={{ borderLeftColor: getThorScoreColor(score, 'css') }}
         >
           <Badge
             size="md"
             variant="filled"
             className="overview-score-badge"
-            style={{ backgroundColor: getScoreColor(score), color: '#000' }}
+            style={{ backgroundColor: getThorScoreColor(score, 'css'), color: '#000' }}
           >
             {Math.round(score)}
           </Badge>
           <Box style={{ minWidth: 0 }}>
             <Text size="xs" fw={700}>
-              {getScoreLabel(score)}
+              {getThorScoreLabel(score)}
             </Text>
             <Text size="xs" c="dimmed">
               Aggregated score from findings
@@ -601,28 +597,6 @@ export const SubjectDetails = memo(function SubjectDetails({ raw }: { raw: strin
     </Stack>
   );
 });
-
-const SCORE_BAND_COLORS = {
-  unscored: 'var(--mantine-color-gray-6)',
-  info: 'var(--mantine-color-forensicGreen-5)',
-  notice: 'var(--mantine-color-forensicBlue-5)',
-  warning: 'var(--mantine-color-forensicYellow-5)',
-  alert: 'var(--mantine-color-red-6)',
-} satisfies Record<ThorScoreBand, string>;
-
-function getScoreColor(score: number): string {
-  return SCORE_BAND_COLORS[getThorScoreBand(score)];
-}
-
-function getScoreLabel(score: number): string {
-  const displayedScore = Math.round(score);
-  if (displayedScore === 0) return 'No findings';
-  if (displayedScore < 30) return 'Low';
-  if (displayedScore < 50) return 'Moderate';
-  if (displayedScore < 70) return 'Elevated';
-  if (displayedScore < THOR_ALERT_SCORE_MIN) return 'High';
-  return 'Critical';
-}
 
 function optionalScalar(
   value: StructuredValue | undefined
@@ -850,7 +824,7 @@ function ReasonCard({
       className="reason-card"
       style={{
         borderLeftColor: validScore
-          ? getScoreColor(score)
+          ? getThorScoreColor(score, 'css')
           : 'var(--mantine-color-dark-4)',
       }}
     >
@@ -872,7 +846,7 @@ function ReasonCard({
             variant="filled"
             className="reason-score"
             aria-label={`Score ${Math.round(score)}`}
-            style={{ backgroundColor: getScoreColor(score), color: '#000' }}
+            style={{ backgroundColor: getThorScoreColor(score, 'css'), color: '#000' }}
           >
             {Math.round(score)}
           </Badge>
@@ -1121,7 +1095,7 @@ function ReferenceCard({
                               size="xs"
                               variant="filled"
                               color="gray"
-                              style={{ backgroundColor: getScoreColor(event.score), color: '#000' }}
+                              style={{ backgroundColor: getThorScoreColor(event.score, 'css'), color: '#000' }}
                             >
                               {Math.round(event.score)}
                             </Badge>

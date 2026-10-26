@@ -772,6 +772,23 @@ func ambiguousLocalTimeDiagnostic(candidate timeline.TimestampCandidate) *lineDi
 	return &lineDiagnostic{kind: diagnosticAmbiguousLocalTime, message: candidate.AmbiguousLocalTime}
 }
 
+// observedAtOutsideStorageDiagnostic reports an observation time, read from
+// field, that storage normalization drops from observed_at because the
+// timestamp columns cannot hold it, like an unreadable one. It returns nil for
+// a storable time and for THOR's unset times, which are no observation.
+func observedAtOutsideStorageDiagnostic(field, value string, observed time.Time) *lineDiagnostic {
+	if storage.TimestampInStorageRange(observed) || isStandardV3SentinelTimestamp(observed) {
+		return nil
+	}
+	return &lineDiagnostic{
+		kind: diagnosticInvalidTimestamp,
+		message: fmt.Sprintf(
+			"observation timestamp %s %q is outside the storable range 1677-09-22 to 2262-04-11 UTC; record preserved without observed_at",
+			field, value,
+		),
+	}
+}
+
 type parsedLine struct {
 	work       lineWork
 	events     []timeline.Event
@@ -1071,6 +1088,9 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	if observed, exists := record.Timestamps["OBSERVED"]; exists {
 		if parsed, err := parseTimestamp(observed); err == nil && !isStandardV3SentinelTimestamp(parsed) {
 			observedAt = &parsed
+			if diagnostic == nil {
+				diagnostic = observedAtOutsideStorageDiagnostic("OBSERVED", observed, parsed)
+			}
 		}
 		delete(record.Timestamps, "OBSERVED")
 	}

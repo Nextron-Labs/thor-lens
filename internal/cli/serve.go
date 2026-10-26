@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/NextronSystems/thor-lens/internal/ingest"
 	"github.com/NextronSystems/thor-lens/internal/server"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -138,6 +139,13 @@ func validateServeConfig(cfg server.Config) error {
 	}
 	if err := server.ValidateConfig(cfg); err != nil {
 		return &usageError{err: err}
+	}
+	if strings.TrimSpace(cfg.IngestListen) != "" {
+		// As for import --case, a new case must also be a valid Windows folder
+		// name; a receive session or case that already uses the name keeps it.
+		if err := ingest.ValidateReceiverCaseName(cfg.CasesDir, cfg.IngestCase); err != nil {
+			return usageErrorf("invalid --ingest-case: %w", err)
+		}
 	}
 	return nil
 }

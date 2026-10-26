@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
-import { Box, Menu, Text } from '@mantine/core';
+import { Menu, Text } from '@mantine/core';
 import { IconClock, IconFile, IconFolder, IconKey, IconSearch, IconUser } from '@tabler/icons-react';
 import type { EventSummary } from '../api/types';
 import { extractParentPath } from '../hooks/useKeyboard';
+import { AnchoredMenu } from './AnchoredMenu';
 
 type RelatedElementType = 'username' | 'filename' | 'registryKey';
 
@@ -143,89 +144,55 @@ export function EventContextMenu({
   const relatedElements = buildRelatedElements(event);
 
   return (
-    <Box
-      style={{
-        position: 'fixed',
-        left: position.x,
-        top: position.y,
-        zIndex: 1000,
-      }}
-    >
-      <Menu
-        opened={true}
-        onClose={onClose}
-        position="bottom-start"
-        withArrow
-        arrowPosition="center"
-        shadow="md"
-        styles={{
-          dropdown: {
-            background: 'var(--mantine-color-dark-6)',
-            border: '1px solid var(--mantine-color-dark-4)',
-          },
-          item: {
-            fontSize: 12,
-          },
+    <AnchoredMenu x={position.x} y={position.y} onClose={onClose}>
+      <Menu.Label>
+        <Text size="xs" lineClamp={1} maw={220} title={event.title || event.entity}>
+          {event.title || event.entity}
+        </Text>
+      </Menu.Label>
+      <Menu.Divider />
+      <Menu.Label>Show related events</Menu.Label>
+      <Menu.Item
+        leftSection={<IconFolder size={14} />}
+        disabled={!canShowLocation}
+        onClick={() => {
+          if (canShowLocation) {
+            onShowRelatedLocation(parentPath);
+            onClose();
+          }
         }}
       >
-        <Menu.Target>
-          <Box />
-        </Menu.Target>
-        <Menu.Dropdown>
-          <Menu.Label>
-            <Text size="xs" lineClamp={1} maw={220} title={event.title || event.entity}>
-              {event.title || event.entity}
-            </Text>
-          </Menu.Label>
-          <Menu.Divider />
-          <Menu.Label>Show related events</Menu.Label>
+        Based on location
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconClock size={14} />}
+        onClick={() => {
+          onShowRelatedTime(event.ts);
+          onClose();
+        }}
+      >
+        Based on time
+      </Menu.Item>
+      {relatedElements.length > 0 ? (
+        relatedElements.map((element) => (
           <Menu.Item
-            leftSection={<IconFolder size={14} />}
-            disabled={!canShowLocation}
+            key={`${element.type}-${element.value}`}
+            leftSection={element.icon}
             onClick={() => {
-              if (canShowLocation) {
-                onShowRelatedLocation(parentPath);
-                onClose();
-              }
-            }}
-          >
-            Based on location
-          </Menu.Item>
-          <Menu.Item
-            leftSection={<IconClock size={14} />}
-            onClick={() => {
-              onShowRelatedTime(event.ts);
+              onShowRelatedElement(element.value);
               onClose();
             }}
           >
-            Based on time
+            <Text size="xs" lineClamp={1} maw={220}>
+              {element.label}: {element.value}
+            </Text>
           </Menu.Item>
-          {relatedElements.length > 0 ? (
-            relatedElements.map((element) => (
-              <Menu.Item
-                key={`${element.type}-${element.value}`}
-                leftSection={element.icon}
-                onClick={() => {
-                  const val = element.value;
-                  onClose();
-                  // Use setTimeout to ensure menu closes first, then apply filter
-                  setTimeout(() => {
-                    onShowRelatedElement(val);
-                  }, 0);
-                }}
-              >
-                <Text size="xs" lineClamp={1} maw={220}>
-                  {element.label}: {element.value}
-                </Text>
-              </Menu.Item>
-            ))
-          ) : (
-            <Menu.Item leftSection={<IconSearch size={14} />} disabled style={{ fontSize: 12 }}>
-              Based on element (no data)
-            </Menu.Item>
-          )}
-        </Menu.Dropdown>
-      </Menu>
-    </Box>
+        ))
+      ) : (
+        <Menu.Item leftSection={<IconSearch size={14} />} disabled style={{ fontSize: 12 }}>
+          Based on element (no data)
+        </Menu.Item>
+      )}
+    </AnchoredMenu>
   );
 }

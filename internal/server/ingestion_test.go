@@ -36,6 +36,9 @@ func (receiverWithoutScans) CommittedCheckpoint() (ingest.Checkpoint, error) {
 func (receiverWithoutScans) PreviewScanRemoval(string) (ingest.ScanRemoval, error) {
 	return ingest.ScanRemoval{}, ingest.ErrScanNotFound
 }
+func (receiverWithoutScans) CheckFinalize(bool, []ingest.ScanRemoval) error {
+	return ingest.ErrScanNotFound
+}
 func (receiverWithoutScans) RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
 	return nil, ingest.ErrScanNotFound
 }

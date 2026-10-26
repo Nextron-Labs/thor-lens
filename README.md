@@ -157,6 +157,10 @@ can be stored deliberately in archive metadata; it does not by itself prove
 that a timestamp was missing. THOR's unset Windows time,
 `2185-07-21T23:34:33.709551616Z`, is excluded in every format, including
 legacy audit records.
+An observation time (`meta.time`, an audit message `time` or
+`timestamps.OBSERVED`) outside 1677-09-22 to 2262-04-11 UTC cannot be stored.
+Lens leaves it out of `observed_at` and reports an `invalid_timestamp` import
+diagnostic, as for an unreadable one; the rest of the record is imported.
 
 Audit records list their reasons but carry no total score, so Lens derives
 `score` from the reason scores with THOR's documented formula, the scores
@@ -219,7 +223,7 @@ Import options:
 
 | Option | Description |
 |--------|-------------|
-| `--log, -l` | Path to a THOR log file. Can be specified more than once. |
+| `--log, -l` | Path to a THOR log file. Repeat `--log` for each file. A comma is part of the path, so `--log a.jsonl,b.jsonl` names one file. |
 | `--log-dir` | Import all supported log files from a directory. |
 | `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
@@ -395,7 +399,7 @@ Serve options:
 | `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
 | `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, its destination becomes the active service case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
-| `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. |
+| `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. A name that no receive session or case uses yet must also be a valid Windows folder name, as for `import --case`; a session or case that already uses a name keeps it. |
 | `--ingest-tls-cert`, `--ingest-tls-key` | TLS certificate and key for the receiver. They must be supplied together. |
 | `--ingest-allow-cidr` | Restrict receiver connections to this source network. Repeat for additional networks. If omitted, any source that can reach the listener may connect. |
 | `--ingest-log-timezone` | Case-wide timezone for zone-less timestamps extracted from received log-line content. Accepts `Local`, `UTC`, or an IANA name. Receiver default: `UTC`. |
@@ -528,9 +532,10 @@ security, lifecycle, recovery, and finalization details.
 The receiver keeps transport state, ingestion health, THOR-reported completion,
 and report-count coverage separate. A closed or inactive connection therefore
 never proves that THOR finished. Durable records are normalized into immutable
-case batches as they arrive, so the case can be opened and queried from the UI
-and MCP before every scan finishes. An event already received is valid evidence;
-the still-changing scan population is what remains provisional.
+case batches within seconds of their arrival, so the case can be opened and
+queried from the UI and MCP before every scan finishes. An event already
+received is valid evidence; the still-changing scan population is what remains
+provisional.
 
 When the receiver is started without an explicit `--case`, Lens automatically
 activates its destination as the service case after the first non-empty batch
@@ -976,6 +981,14 @@ Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/event/{id}/tags` then answers `{"status": "ok", "created": false}`, and `POST
 /api/exclusion-filters` answers with the saved filter's `id` and `"created": false`;
 a client must not undo such an add by removing that tag or filter.
+
+`POST /api/event/{id}/tags` stores a tag without the blanks around it.
+`DELETE /api/event/{id}/tags/{tag}` and the `tag` and `tags` filters of the
+event lists compare tags the same way, the stored ones included: deleting
+`%20x%20` removes the tag `x`, and a tag that an earlier version stored with
+blanks is removed and found under its trimmed spelling too. Earlier versions
+compared the stored tag exactly, so such a delete answered `ok` and removed
+nothing.
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per

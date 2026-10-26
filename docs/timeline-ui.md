@@ -95,6 +95,17 @@ instead of using the desktop resizable columns. The details drawer keeps
 keyboard focus inside it; `Esc` closes it unless focus is in a text field or an
 open menu.
 
+Switching to another view and back keeps the Timeline as it was left: the
+loaded rows and their scroll position, the expanded filter sections, and the
+histogram. It queries again only when its filters changed meanwhile (a pivot
+from the Case view, for example) or new data arrived in a live case; the tag
+counts and the open details refresh. Annotations changed meanwhile (Case view
+decisions, the details, agent runs reported in Agents, clearing tags, and any
+change of the tag counts) reload the loaded rows in place, keeping their number
+and scroll position. Only comments and bookmarks written outside this page, by
+an MCP client or an agent run while Agents is not open, wait for the refresh
+button.
+
 ### Filters
 
 The evidence table supports:
@@ -146,6 +157,10 @@ bucket API does not expose per-host score sums. Tooltips provide exact host
 counts and percentages, rank the five largest host contributions, and summarize
 the remainder instead of relying on color alone.
 
+Scores have the same color in every view, in the bands of the histogram legend:
+up to 20 unscored, 21–39 Info, 40–59 Notice, 60–80 Warning, and 81 or more
+Alert. The score card of the **Overview** tab names the band.
+
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
 year interval. Drag across the plot to select a range, click a bucket to zoom,
@@ -194,6 +209,9 @@ select the inspected event in the table, and retain a reference-target search
 when one was used. An unsent comment or tag stays with the event it was typed
 for: a referenced event starts with its own fields, and **Back** restores the
 text. Closing the details or selecting another table row discards unsent text.
+A save belongs to its event as well: while it runs, only that event's **Add**
+buttons wait, and if it fails, the error shows on that event, also after
+**Back**, until its text changes.
 
 Detail tabs are:
 
@@ -268,6 +286,10 @@ incorrect AI interpretation, optionally adding a note. Dismissed items remain
 in the evidence store and can be restored; this is different from deleting a
 saved case on the setup page.
 
+The Case view keeps its lane, filters, sort order, loaded items, and scroll
+position across view switches. A dismissal, a restore, or an annotation change
+reloads as many items as were loaded, so the list stays where the analyst was.
+
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
 
@@ -286,7 +308,10 @@ See [agent configuration](agents/config.md) and
 ## Keyboard shortcuts
 
 Timeline shortcuts are disabled while focus is in an input or textarea and do
-not intercept Command/Ctrl/Alt combinations.
+not intercept Command/Ctrl/Alt combinations. While the details drawer of
+narrower screens is open, `b` and `t` act on the event it shows and `Esc`
+closes the drawer; the other shortcuts would change the timeline behind it and
+do nothing.
 
 | Key | Action |
 |---|---|
@@ -295,8 +320,8 @@ not intercept Command/Ctrl/Alt combinations.
 | `Enter` or `Right` | Open/show details for the selected event. |
 | `Left` or `Esc` | Go back in reference inspection or close details. |
 | `b` | Toggle the analyst bookmark. |
-| `t` | Focus the tag input. |
-| `/` | Focus evidence search. |
+| `t` | Focus the tag input; opens the closed details of the selected event first. |
+| `/` | Focus evidence search; on narrower screens it opens the filters drawer first. |
 | `f` | Add the selected entity to exclusions. |
 | `p` | Add its parent path to exclusions. |
 | `d` | Clear the histogram selection. |
