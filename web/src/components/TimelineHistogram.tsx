@@ -14,6 +14,7 @@ import type {
 } from '../hooks/useAppState';
 import { useBrushDrag, type BucketIndexRange } from '../hooks/useBrushDrag';
 import { useHistogramWidth } from '../hooks/useHistogramWidth';
+import { useRovingFocus } from '../hooks/useRovingFocus';
 import { formatUtcDateTime } from '../utils/eventTime';
 import {
   HISTOGRAM_BAR_GAP,
@@ -123,10 +124,8 @@ export function TimelineHistogram({
     key: 'thor-lens:histogram-height:v1',
     defaultValue: 120,
   });
-  const [focusedBucketIndex, setFocusedBucketIndex] = useState(0);
   const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
   const histogramContainerRef = useRef<HTMLDivElement>(null);
-  const bucketRefs = useRef<Array<HTMLDivElement | null>>([]);
   const containerWidth = useHistogramWidth(histogramContainerRef, onMaxBucketsChange);
 
   const countBucketsByTime = useMemo(
@@ -188,20 +187,12 @@ export function TimelineHistogram({
   );
   const showHostBreakdown = histogramMode === 'count'
     && effectiveComparedHostnames.length > 0;
-  const tabbableBucketIndex = currentBuckets.length === 0
-    ? 0
-    : Math.min(focusedBucketIndex, currentBuckets.length - 1);
-
-  useEffect(() => {
-    bucketRefs.current.length = currentBuckets.length;
-    setFocusedBucketIndex((current) => (
-      currentBuckets.length === 0 ? 0 : Math.min(current, currentBuckets.length - 1)
-    ));
-  }, [currentBuckets.length]);
-
-  useEffect(() => {
-    setFocusedBucketIndex(0);
-  }, [histogramMode]);
+  const {
+    tabbableBucketIndex,
+    setFocusedBucketIndex,
+    registerBucket,
+    moveBucketFocus,
+  } = useRovingFocus(currentBuckets.length, histogramMode);
   // Once a brush selection becomes the visible range, it is no longer an
   // active selection within the chart. Keeping it highlighted would outline
   // every newly loaded bucket after zooming.
@@ -309,10 +300,6 @@ export function TimelineHistogram({
     showHostBreakdown,
   ]);
 
-  const registerBucket = useCallback((index: number, node: HTMLDivElement | null) => {
-    bucketRefs.current[index] = node;
-  }, []);
-
   const getSelectionTimes = useCallback((startIdx: number, endIdx: number) => {
     const startBucket = currentBuckets[startIdx];
     const endBucket = currentBuckets[endIdx];
@@ -340,18 +327,7 @@ export function TimelineHistogram({
     event: React.KeyboardEvent<HTMLDivElement>,
     index: number,
   ) => {
-    let nextIndex = index;
-    if (event.key === 'ArrowRight') nextIndex = Math.min(currentBuckets.length - 1, index + 1);
-    if (event.key === 'ArrowLeft') nextIndex = Math.max(0, index - 1);
-    if (event.key === 'Home') nextIndex = 0;
-    if (event.key === 'End') nextIndex = currentBuckets.length - 1;
-
-    if (nextIndex !== index) {
-      event.preventDefault();
-      setFocusedBucketIndex(nextIndex);
-      bucketRefs.current[nextIndex]?.focus();
-      return;
-    }
+    if (moveBucketFocus(event, index)) return;
 
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -363,7 +339,7 @@ export function TimelineHistogram({
       event.preventDefault();
       onBrushSelectionChange(null);
     }
-  }, [currentBuckets.length, getSelectionTimes, onBrushSelectionChange]);
+  }, [getSelectionTimes, moveBucketFocus, onBrushSelectionChange]);
 
   // Clear selection on double-click
   const handleDoubleClick = useCallback(() => {
