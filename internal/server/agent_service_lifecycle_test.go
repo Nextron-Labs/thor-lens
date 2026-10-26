@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
@@ -112,4 +115,60 @@ func TestCaseCloseStopsAgentRunsBeforeItWaitsForRequests(t *testing.T) {
 	release()
 	waitForLifecycleSignal(t, closed, "the close to return after the operation")
 	requireRunInterruptedByTheClose(t, service.caseDir, runID)
+}
+
+// A stop records the run as cancelled at once, but its worker can still write
+// annotations until it has returned. Undoing the run's annotations in between
+// would leave what the worker writes last, so it is refused until then.
+func TestUndoingAStoppedRunWaitsForItsWorker(t *testing.T) {
+	caseDir := t.TempDir()
+	service, err := NewAgentService(caseDir, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAgentService() error = %v", err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+	service.SetAssessmentStore(annotations)
+	handler := &APIHandler{annotations: annotations, agentService: service}
+
+	const runID = "run-stopping"
+	unwound := make(chan struct{})
+	worker, _ := registerAgentRun(t, service, runID, func(ctx context.Context) {
+		<-ctx.Done()
+		<-unwound
+	})
+	if err := annotations.AddTagWithProvenance("event-1", "suspicious", storage.AnnotationProvenance{RunID: runID, ScenarioID: "scenario"}); err != nil {
+		t.Fatal(err)
+	}
+	undo := func() *httptest.ResponseRecorder {
+		return serveAgentRequest(handler.HandleRevertAgentRunAnnotations, http.MethodPost,
+			"/api/agents/runs/"+runID+"/revert-annotations", runID, "")
+	}
+	currentAnnotations := func() int {
+		t.Helper()
+		current, err := annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{RunID: runID, CurrentOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(current)
+	}
+
+	requireAgentAnswer(t, "stop", serveAgentRequest(handler.HandleStopAgentRun, http.MethodPost,
+		"/api/agents/runs/"+runID+"/stop", runID, ""), http.StatusOK, `{"status":"ok"}`)
+	requireAgentAnswer(t, "undo while the worker returns", undo(), http.StatusConflict,
+		`{"error":"the agent run is still stopping; undo its annotations once it has ended"}`)
+	if got := currentAnnotations(); got != 1 {
+		t.Errorf("annotations after the refused undo = %d, want the run's 1", got)
+	}
+
+	close(unwound)
+	waitForLifecycleSignal(t, worker.done, "the worker to return")
+	requireAgentStatus(t, "undo after the worker returned", undo(), http.StatusOK)
+	if got := currentAnnotations(); got != 0 {
+		t.Errorf("annotations after the undo = %d, want none", got)
+	}
 }
