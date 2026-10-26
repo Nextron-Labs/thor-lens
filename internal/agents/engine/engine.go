@@ -2424,8 +2424,8 @@ func scoreShadowLineagePromotionIsStronger(queued *TodoItem, candidate TodoItem)
 	if candidateVerified != queuedVerified {
 		return candidateVerified
 	}
-	if scoreShadowRelationStrength(candidate.RelationType) != scoreShadowRelationStrength(queued.RelationType) {
-		return scoreShadowRelationStrength(candidate.RelationType) > scoreShadowRelationStrength(queued.RelationType)
+	if candidateRank, queuedRank := scoreShadowPromotionRank(candidate.RelationType), scoreShadowPromotionRank(queued.RelationType); candidateRank != queuedRank {
+		return candidateRank > queuedRank
 	}
 	queuedRelation := strings.ToLower(strings.TrimSpace(queued.RelationType))
 	candidateRelation := strings.ToLower(strings.TrimSpace(candidate.RelationType))
@@ -2461,25 +2461,15 @@ func scoreShadowEvidenceStrictlyMoreComplete(candidate, queued []string) bool {
 	return true
 }
 
-func scoreShadowRelationStrength(relationType string) int {
-	switch strings.ToLower(strings.TrimSpace(relationType)) {
-	case scoreShadowRelationDirectReference:
-		return 7
-	case scoreShadowRelationSameObject:
-		return 6
-	case scoreShadowRelationSameSourceLog:
-		return 5
-	case scoreShadowRelationSharedArtifact:
-		return 4
-	case scoreShadowRelationSameEntity:
-		return 3
-	case scoreShadowRelationToolArtifact:
-		return 2
-	case scoreShadowRelationTemporal:
+// scoreShadowPromotionRank orders two lineages of one queued child by their
+// relation types: by proof strength, except that temporal proximity alone
+// ranks below every other unverified relation here, where a proof ranks it
+// above a family match.
+func scoreShadowPromotionRank(relationType string) int {
+	if strings.EqualFold(strings.TrimSpace(relationType), scoreShadowRelationTemporal) {
 		return -1
-	default:
-		return 0
 	}
+	return scoreShadowProofStrength(relationType)
 }
 
 func deterministicallyRelevantContext(primary, candidate *mcpclient.Event) bool {
