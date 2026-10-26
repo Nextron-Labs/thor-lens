@@ -161,13 +161,18 @@ func (s *AgentService) BeginClose() {
 	}
 	s.mu.Unlock()
 
-	// Cancel every worker's run context as well as its engine stop signal. LLM
-	// and MCP calls observe the context.
 	for runID, worker := range workers {
-		worker.StopWithReason(shutdownInterruptionMessage)
-		if _, err := s.statusStore.CancelActiveRun(runID, shutdownInterruptionMessage); err != nil {
-			log.Warn().Err(err).Str("run_id", runID).Msg("Failed to persist interrupted agent run during shutdown")
-		}
+		s.interruptRun(runID, worker)
+	}
+}
+
+// interruptRun stops a run because the service case closes and records it as
+// interrupted. It cancels the worker's run context as well as its engine stop
+// signal; LLM and MCP calls observe the context.
+func (s *AgentService) interruptRun(runID string, worker *AgentWorker) {
+	worker.StopWithReason(shutdownInterruptionMessage)
+	if _, err := s.statusStore.CancelActiveRun(runID, shutdownInterruptionMessage); err != nil {
+		log.Warn().Err(err).Str("run_id", runID).Msg("Failed to persist interrupted agent run during shutdown")
 	}
 }
 
@@ -196,6 +201,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	// disabled has no URL to give them.
 	s.mu.RLock()
 	mcpServerURL := s.mcpServerURL
+	annotations := s.annotations
 	s.mu.RUnlock()
 	if mcpServerURL == "" {
 		return "", agentErrorf(errAgentUnavailable, "agent runs need MCP, which is disabled on this server (--mcp-port 0)")
@@ -242,25 +248,37 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	// Create and start worker
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(mcpServerURL)
-	worker.SetAssessmentStore(s.annotations)
+	worker.SetAssessmentStore(annotations)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	worker.SetRunCancel(cancelRun)
 
-	// Create the run record with the exact effective budget the worker will use.
+	// From here on Close waits for this start as for a worker, so the status
+	// store stays open while the run record is written. The record is written
+	// without s.mu, which every reader of the service takes.
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
 		cancelRun()
 		return "", agentErrorf(errAgentUnavailable, "agent service is closing")
 	}
+	s.workerWG.Add(1)
+	s.mu.Unlock()
+
+	// Create the run record with the exact effective budget the worker will use.
 	if err := s.statusStore.CreateRunWithLimits(runID, sc.ID, sc.Name, scenarioPath, dryRun, worker.limits); err != nil {
-		s.mu.Unlock()
+		s.workerWG.Done()
 		cancelRun()
 		return "", fmt.Errorf("failed to create run record: %w", err)
 	}
+	s.mu.Lock()
 	s.workers[runID] = worker
-	s.workerWG.Add(1)
+	closing := s.closing
 	s.mu.Unlock()
+	if closing {
+		// The service began to close while the record was written, so
+		// BeginClose did not see this run.
+		s.interruptRun(runID, worker)
+	}
 
 	// Start execution in goroutine
 	go s.runWorker(runCtx, cancelRun, worker, worker.Run)
