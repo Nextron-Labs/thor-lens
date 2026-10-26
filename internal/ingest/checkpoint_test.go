@@ -120,6 +120,49 @@ func TestInspectPublishedCaseSessionDistinguishesSameSessionLiveCase(t *testing.
 	}
 }
 
+// TestInspectPublishedCaseSessionReadsThePublishedMarker checks which
+// ingestion lifecycle and finalization status of case metadata mark the case
+// published. Metadata from before live cases has neither marker.
+func TestInspectPublishedCaseSessionReadsThePublishedMarker(t *testing.T) {
+	for _, test := range []struct {
+		lifecycle, finalization string
+		published               bool
+	}{
+		{"", "", true},
+		{" ", "\t", true},
+		{"published", "", true},
+		{"", "published", true},
+		{"Published", "open", true},
+		{"open", " PUBLISHED ", true},
+		{"open", "open", false},
+		{"open", "", false},
+		{"", "open", false},
+		{"finalization_failed", "finalization_failed", false},
+		{"receive_failed", "", false},
+	} {
+		casesDir := t.TempDir()
+		caseDir := filepath.Join(casesDir, "live-case")
+		if err := os.Mkdir(caseDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(map[string]any{"ingestion": map[string]any{
+			"session_id": "same-session", "lifecycle": test.lifecycle,
+			"finalization": map[string]any{"status": test.finalization},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(caseDir, "meta.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		inspection, err := inspectPublishedCaseSession(casesDir, "live-case")
+		if err != nil || inspection.Published != test.published {
+			t.Errorf("lifecycle %q, finalization %q: inspection = %#v, %v; want published %v",
+				test.lifecycle, test.finalization, inspection, err, test.published)
+		}
+	}
+}
+
 func TestScanSummaryTracksLocalFirstAndLastReceipt(t *testing.T) {
 	state, err := newManifest("receipt-times")
 	if err != nil {

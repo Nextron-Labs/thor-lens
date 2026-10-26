@@ -93,6 +93,40 @@ func TestAutomaticReceiverCaseNeverReusesSealedOrForeignCase(t *testing.T) {
 	}
 }
 
+// TestReceiverCaseIdentityReadsThePublishedMarker checks that a same-session
+// case whose metadata marks it published is never resumed. Metadata from
+// before live cases has neither marker and counts as published.
+func TestReceiverCaseIdentityReadsThePublishedMarker(t *testing.T) {
+	for _, test := range []struct {
+		lifecycle, finalization string
+		published               bool
+	}{
+		{"", "", true},
+		{" ", "\t", true},
+		{"published", "", true},
+		{"", "published", true},
+		{"Published", "open", true},
+		{"open", " PUBLISHED ", true},
+		{"open", "open", false},
+		{"open", "", false},
+		{"", "open", false},
+		{"finalization_failed", "finalization_failed", false},
+		{"receive_failed", "", false},
+	} {
+		casesDir := t.TempDir()
+		name := "live-thor-network-2026-08-23"
+		writeReceiverCaseMeta(t, casesDir, name, "session-a", test.lifecycle, test.finalization)
+		want := receiverCaseResumable
+		if test.published {
+			want = receiverCaseOccupied
+		}
+		names := map[string][]string{name: {name}}
+		if got := inspectReceiverCaseIdentity(casesDir, names, name, "session-a"); got != want {
+			t.Errorf("lifecycle %q, finalization %q: case state = %d, want %d", test.lifecycle, test.finalization, got, want)
+		}
+	}
+}
+
 func TestAutomaticReceiverCaseAllocatesFirstCollisionFreeSuffix(t *testing.T) {
 	casesDir := t.TempDir()
 	base := "live-thor-network-2026-08-23"
