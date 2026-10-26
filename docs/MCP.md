@@ -502,10 +502,15 @@ Each bucket names its UTC start in `bucket` and carries `latest_ts`, the latest
 timeline timestamp inside it after the filters, at full stored precision.
 
 These aggregation results count normalized timeline rows. For network cases,
-their `population_context` reports complete/receiving/partial scan populations,
-the eligible denominator, and exclusions. It must be used before drawing a
-prevalence or absence conclusion; `hostname_counts` and bucket counts alone are
-not host-prevalence denominators.
+their `population_context` counts the scans by state in `scan_states`
+(receiving, complete, partial, unknown), the eligible denominator in
+`population_eligible_scans`, and the scans left out of it in
+`population_ineligible_scans` and `untracked_scans`. It describes the whole
+case: neither the tool's arguments nor the saved exclusion filters change it;
+`exclusions_applied` says whether the filters shaped the tool's own counts. It
+must be used before drawing a prevalence or absence conclusion;
+`hostname_counts` and bucket counts alone are not host-prevalence
+denominators.
 
 ### Rows outside the time buckets
 
