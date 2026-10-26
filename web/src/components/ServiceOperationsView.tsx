@@ -7,10 +7,8 @@ import {
   Loader,
   Paper,
   Progress,
-  ScrollArea,
   SimpleGrid,
   Stack,
-  Table,
   Text,
   ThemeIcon,
   Title,
@@ -26,18 +24,16 @@ import {
   IconRobot,
   IconServer,
 } from '@tabler/icons-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
 import { usePolling } from '../hooks/usePolling';
 import type {
   CaseMeta,
-  IngestScanSummary,
   MCPInfo,
   NetworkIngestResponse,
   NetworkIngestSnapshot,
   OperationsResponse,
 } from '../api/types';
-import { getHostnameColor } from '../theme';
 import { timelinePointCount } from '../utils/caseCoverage';
 import {
   formatAbsoluteTime,
@@ -45,17 +41,20 @@ import {
   formatCount,
   formatRelativeTime,
 } from '../utils/format';
-import {
-  recentScanOrder,
-  scanCompletion,
-  scanHealth,
-  scanRowKey,
-} from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
+import { ReceivedScansTable } from './ReceivedScansTable';
 
 const POLL_INTERVAL_MS = 5_000;
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+// The case's scans with their completion and health, as an overview.
+const CASE_SCAN_COLUMNS = [
+  { kind: 'host' },
+  { kind: 'scanId' },
+  { kind: 'records' },
+  { kind: 'completionHealth' },
+  { kind: 'lastReceivedAgo' },
+] as const;
 
 export interface ServiceOperationsViewProps {
   meta: CaseMeta | null;
@@ -229,156 +228,6 @@ function StorageVolumeCard({ operations }: { operations: OperationsResponse | nu
           </>
         )}
       </Stack>
-    </Paper>
-  );
-}
-
-const ScanRow = memo(function ScanRow({
-  scan,
-  lastReceivedLabel,
-}: {
-  scan: IngestScanSummary;
-  lastReceivedLabel: string;
-}) {
-  const hostname = scan.hostname?.trim() || 'Unknown host';
-  const completion = scanCompletion(scan);
-  const health = scanHealth(scan);
-  const healthDetail = scan.last_error_message;
-  return (
-    <Table.Tr>
-      <Table.Td>
-        <Group gap={7} wrap="nowrap">
-          <Box
-            aria-hidden="true"
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: 2,
-              background: getHostnameColor(hostname),
-              flexShrink: 0,
-            }}
-          />
-          <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>{hostname}</Text>
-        </Group>
-      </Table.Td>
-      <Table.Td>
-        <Text size="xs" ff="monospace" truncate title={scan.scan_id || 'Not identified'}>
-          {scan.scan_id || 'Not identified'}
-        </Text>
-      </Table.Td>
-      <Table.Td ta="right">
-        <Text size="xs" fw={700} ff="monospace">{formatCount(scan.records)}</Text>
-      </Table.Td>
-      <Table.Td>
-        <Group gap={5} wrap="wrap">
-          <Badge size="xs" variant="light" color={completion.color}>{completion.label}</Badge>
-          <Tooltip
-            label={healthDetail || health.label}
-            disabled={!healthDetail}
-            multiline
-            maw={380}
-            withArrow
-          >
-            <Badge
-              size="xs"
-              variant="outline"
-              color={health.color}
-              aria-label={healthDetail ? `${health.label}: ${healthDetail}` : health.label}
-            >
-              {health.label}
-            </Badge>
-          </Tooltip>
-        </Group>
-      </Table.Td>
-      <Table.Td>
-        {scan.last_received_at ? (
-          <Tooltip label={formatAbsoluteTime(scan.last_received_at)} withArrow>
-            <Text
-              component="time"
-              dateTime={scan.last_received_at}
-              size="xs"
-              ff="monospace"
-              style={{ whiteSpace: 'nowrap' }}
-            >
-              {lastReceivedLabel}
-            </Text>
-          </Tooltip>
-        ) : <Text size="xs" c="dimmed">—</Text>}
-      </Table.Td>
-    </Table.Tr>
-  );
-});
-
-function sameLabels(left: string[], right: string[]): boolean {
-  return left.length === right.length && left.every((label, index) => label === right[index]);
-}
-
-// Mantine hands every Table.Tr and Table.Td a new context value whenever the
-// Table renders, which re-renders all rows. Render the table only when a scan
-// or a displayed relative time changed.
-const ScanRowsTable = memo(function ScanRowsTable({
-  scans,
-  lastReceivedLabels,
-}: {
-  scans: IngestScanSummary[];
-  lastReceivedLabels: string[];
-}) {
-  return (
-    <Table stickyHeader striped highlightOnHover verticalSpacing="sm" horizontalSpacing="md" miw={760}>
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>Host</Table.Th>
-          <Table.Th>Scan ID</Table.Th>
-          <Table.Th ta="right">Records</Table.Th>
-          <Table.Th>Completion / health</Table.Th>
-          <Table.Th>Last received</Table.Th>
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {scans.map((scan, index) => (
-          <ScanRow
-            key={scanRowKey(scan, index)}
-            scan={scan}
-            lastReceivedLabel={lastReceivedLabels[index]}
-          />
-        ))}
-      </Table.Tbody>
-    </Table>
-  );
-}, (previous, next) => previous.scans === next.scans
-  && sameLabels(previous.lastReceivedLabels, next.lastReceivedLabels));
-
-function ReceivedScansTable({ scans }: { scans: IngestScanSummary[] }) {
-  const orderedScans = useMemo(() => [...scans].sort(recentScanOrder), [scans]);
-  // Relative times move with the clock rather than with the data, so they are
-  // recomputed on every render and passed down as plain strings.
-  const lastReceivedLabels = orderedScans.map((scan) => (
-    formatRelativeTime(scan.last_received_at, { short: true })
-  ));
-
-  return (
-    <Paper component="section" bg="dark.7" withBorder style={{ overflow: 'hidden' }} aria-labelledby="operations-scans-heading">
-      <Group justify="space-between" gap="sm" px="md" py="sm" wrap="wrap">
-        <Box>
-          <Text id="operations-scans-heading" fw={700}>Scans in this case</Text>
-          <Text size="xs" c="dimmed">Receiver progress by source host and THOR scan.</Text>
-        </Box>
-        <Badge color="gray" variant="light">
-          {formatCount(scans.length)} {scans.length === 1 ? 'scan' : 'scans'}
-        </Badge>
-      </Group>
-      {orderedScans.length === 0 ? (
-        <Box px="md" py="xl" ta="center" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
-          <Text size="sm" fw={600}>No identified scan yet</Text>
-          <Text size="xs" c="dimmed" mt={3}>
-            Scan rows appear as soon as THOR Lens can identify a hostname and scan ID.
-          </Text>
-        </Box>
-      ) : (
-        <ScrollArea.Autosize mah={440} type="auto" offsetScrollbars aria-label="Received scans in the active case">
-          <ScanRowsTable scans={orderedScans} lastReceivedLabels={lastReceivedLabels} />
-        </ScrollArea.Autosize>
-      )}
     </Paper>
   );
 }
@@ -682,7 +531,18 @@ export function ServiceOperationsView({
               </Stack>
             </Paper>
 
-            {receiverHasCaseData ? <ReceivedScansTable scans={caseScans} /> : null}
+            {receiverHasCaseData ? (
+              <ReceivedScansTable
+                scans={caseScans}
+                columns={CASE_SCAN_COLUMNS}
+                order="recent"
+                layout="section"
+                title="Scans in this case"
+                description="Receiver progress by source host and THOR scan."
+                scrollLabel="Received scans in the active case"
+                minWidth={760}
+              />
+            ) : null}
           </>
         )}
       </Stack>
