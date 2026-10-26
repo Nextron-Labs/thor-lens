@@ -1173,20 +1173,19 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			SuccessCriteria: g.SuccessCriteria,
 		})
 	}
-	seedEventID := todo.SeedEventID
-	if seedEventID == "" {
-		seedEventID = event.EventID
+	// The model sees the todo's branch, or the engine's admission of the event
+	// under deterministic discovery. A todo's own discovery family is not
+	// authority, so it is never shown.
+	lineage := todo.Lineage
+	lineage.DiscoveryFamily = ""
+	if lineage.SeedEventID == "" {
+		lineage.SeedEventID = event.EventID
 	}
+	seedEventID := lineage.SeedEventID
 	investigation := &llm.InvestigationContext{
 		Mission:           e.state.Mission,
 		Goals:             goalData,
 		AnnotationContext: e.annotationContextMode(),
-		SeedEventID:       seedEventID,
-		ParentEventID:     todo.ParentEventID,
-		Relationship:      todo.Relationship,
-		CandidateFamily:   todo.CandidateFamily,
-		RelationType:      todo.RelationType,
-		EvidenceEventIDs:  append([]string(nil), todo.EvidenceEventIDs...),
 		Depth:             todo.Depth,
 		EvidenceGaps:      contextGaps,
 	}
@@ -1194,14 +1193,10 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		investigation.DeterministicDiscovery = true
 		if admission, eligible, _ := e.discoveryAnnotationAllowed(event); eligible {
 			investigation.AnnotationEligible = true
-			investigation.SeedEventID = admission.SeedEventID
-			investigation.ParentEventID = admission.ParentEventID
-			investigation.Relationship = admission.Relationship
-			investigation.DiscoveryFamily = admission.Family
-			investigation.RelationType = admission.RelationType
-			investigation.EvidenceEventIDs = append([]string(nil), admission.EvidenceEventIDs...)
+			lineage = admission.lineage()
 		}
 	}
+	lineage.applyTo(investigation)
 	if policy := e.scoreShadowPolicy(); policy != nil {
 		investigation.ScoreShadow = true
 		investigation.SeedMinScore = float64(policy.SeedMinScore)
@@ -1389,18 +1384,9 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	// mutation gate above has succeeded.
 	if len(actionPlan.Actions) > 0 {
 		if client, ok := e.mcpClient.(annotationProvenanceClient); ok && e.state != nil && e.state.RunID != "" && e.state.ScenarioID != "" {
-			provenance := mcpclient.AnnotationProvenance{
-				RunID:      e.state.RunID,
-				ScenarioID: e.state.ScenarioID,
-				Reason:     strings.TrimSpace(analysis.Summary),
-			}
+			var provenance mcpclient.AnnotationProvenance
 			if e.deterministicDiscoveryPolicy() != nil {
-				provenance.SeedEventID = admittedDiscovery.SeedEventID
-				provenance.ParentEventID = admittedDiscovery.ParentEventID
-				provenance.Relationship = admittedDiscovery.Relationship
-				provenance.RelationType = admittedDiscovery.RelationType
-				provenance.EvidenceEventIDs = append([]string(nil), admittedDiscovery.EvidenceEventIDs...)
-				provenance.CandidateFamily = admittedDiscovery.Family
+				provenance = admittedDiscovery.lineage().provenance(e.state.RunID, e.state.ScenarioID)
 				provenance.Severity = strings.ToLower(strings.TrimSpace(analysis.Severity))
 				provenance.Disposition = strings.ToLower(strings.TrimSpace(analysis.Disposition))
 			} else {
@@ -1408,9 +1394,9 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 				if relationship == "" {
 					relationship = "seed event selected by scenario policy"
 				}
-				provenance.SeedEventID = seedEventID
-				provenance.Relationship = relationship
+				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship}.provenance(e.state.RunID, e.state.ScenarioID)
 			}
+			provenance.Reason = strings.TrimSpace(analysis.Summary)
 			client.SetAnnotationProvenance(provenance)
 		}
 	}

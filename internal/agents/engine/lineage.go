@@ -1,6 +1,9 @@
 package engine
 
-import "github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+import (
+	"github.com/NextronSystems/thor-lens/internal/agents/llm"
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
+)
 
 // Lineage is the branch an investigation todo belongs to: the root seed, the
 // exact event that led to it and the engine-owned proof of their relation.
@@ -46,6 +49,37 @@ func (l Lineage) replacedBy(next Lineage) Lineage {
 		l.EvidenceEventIDs = append([]string(nil), next.EvidenceEventIDs...)
 	}
 	return l
+}
+
+// applyTo puts the lineage into the investigation context the model sees.
+func (l Lineage) applyTo(investigation *llm.InvestigationContext) {
+	investigation.SeedEventID = l.SeedEventID
+	investigation.ParentEventID = l.ParentEventID
+	investigation.Relationship = l.Relationship
+	investigation.CandidateFamily = l.CandidateFamily
+	investigation.DiscoveryFamily = l.DiscoveryFamily
+	investigation.RelationType = l.RelationType
+	investigation.EvidenceEventIDs = append([]string(nil), l.EvidenceEventIDs...)
+}
+
+// provenance binds an annotation to the run and the branch that produced
+// it. Provenance records one family: the candidate family, or the discovery
+// family when the branch has none.
+func (l Lineage) provenance(runID, scenarioID string) mcpclient.AnnotationProvenance {
+	family := l.CandidateFamily
+	if family == "" {
+		family = l.DiscoveryFamily
+	}
+	return mcpclient.AnnotationProvenance{
+		RunID:            runID,
+		ScenarioID:       scenarioID,
+		SeedEventID:      l.SeedEventID,
+		ParentEventID:    l.ParentEventID,
+		Relationship:     l.Relationship,
+		RelationType:     l.RelationType,
+		EvidenceEventIDs: append([]string(nil), l.EvidenceEventIDs...),
+		CandidateFamily:  family,
+	}
 }
 
 // lineage is the branch a deterministic discovery admission gives its event.
