@@ -274,17 +274,21 @@ func inspectPublishedCaseSession(casesDir, caseName string) (caseSessionInspecti
 	if err := json.Unmarshal(data, &metadata); err != nil || metadata.Ingestion == nil {
 		return caseSessionInspection{Exists: true}, nil
 	}
-	lifecycle := strings.TrimSpace(metadata.Ingestion.Lifecycle)
-	finalization := strings.TrimSpace(metadata.Ingestion.Finalization.Status)
-	// Metadata created before live cases had no explicit lifecycle marker. Keep
-	// treating those same-session destinations as finalized for recovery.
-	published := (lifecycle == "" && finalization == "") ||
+	return caseSessionInspection{
+		SessionID: metadata.Ingestion.SessionID, Exists: true,
+		Published: IsPublishedMarker(metadata.Ingestion.Lifecycle, metadata.Ingestion.Finalization.Status),
+	}, nil
+}
+
+// IsPublishedMarker reports whether the ingestion lifecycle and finalization
+// status of a case's metadata mark the case published. Metadata created before
+// live cases has neither marker; it stays published, for recovery too.
+func IsPublishedMarker(lifecycle, finalization string) bool {
+	lifecycle = strings.TrimSpace(lifecycle)
+	finalization = strings.TrimSpace(finalization)
+	return (lifecycle == "" && finalization == "") ||
 		strings.EqualFold(lifecycle, string(LifecyclePublished)) ||
 		strings.EqualFold(finalization, string(LifecyclePublished))
-	return caseSessionInspection{
-		SessionID: metadata.Ingestion.SessionID,
-		Exists:    true, Published: published,
-	}, nil
 }
 
 func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
