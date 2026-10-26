@@ -944,6 +944,33 @@ describe('useAppState requests', () => {
       expect(server.take()).toEqual([]);
     });
 
+    it('requests one page at a time', async () => {
+      server.route('GET /api/events', () => page([event('e1')], { has_more: true }));
+      const { result } = await mount();
+      server.take();
+      server.hold('GET /api/events');
+
+      await run(() => {
+        void result.current.loadMoreEvents();
+        void result.current.loadMoreEvents();
+      });
+      const [nextPage] = server.pending('GET /api/events');
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, offset: '1' })]);
+      expect(nextPage.signal?.aborted).toBe(false);
+    });
+
+    it('requests no page while the event list loads', async () => {
+      server.route('GET /api/events', () => page([event('e1')], { has_more: true }));
+      const { result } = await mount();
+      server.hold('GET /api/events');
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      server.take();
+
+      await run(() => result.current.loadMoreEvents());
+      expect(server.take()).toEqual([]);
+      expect(result.current.loadingMore).toBe(false);
+    });
+
     it('starts again at the first page after a filter change', async () => {
       server.route('GET /api/events', (request) => (request.params.offset
         ? page([event('e3')], { offset: 2, has_more: true })
