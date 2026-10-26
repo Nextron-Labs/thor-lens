@@ -791,37 +791,76 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	for _, event := range events {
 		e.cacheEvent(event)
 	}
-	deduplicatedSeeds := 0
+	seeds := seedBatch{events: events}
+	if groupSeedCandidates {
+		if seeds, err = e.prepareSeeds(ctx, events); err != nil {
+			return err
+		}
+	}
+	e.queueHarvestedCandidates(seeds.harvested)
+	e.queueSeeds(ctx, todo, seeds.events, groupSeedCandidates)
+	e.traceSeedSelection(todo, seeds)
+
+	// A failed harvest search or detail call fails this todo like a failed
+	// deterministic discovery, but only after the surviving candidates and
+	// every seed are queued.
+	return seeds.harvestErr
+}
+
+// seedBatch is what seed admission makes of the rows a seed query returned:
+// the seeds to queue, the rows clustered and capped away, and the candidates
+// harvested for the seeds with the error of a harvest that failed in part.
+type seedBatch struct {
+	events       []mcpclient.Event
+	deduplicated int
+	capped       int
+	harvested    []scoreShadowHarvestCandidate
+	harvestErr   error
+}
+
+// prepareSeeds keeps one representative row per finding. Under a score-shadow
+// scenario it also interleaves the seeds by score band and object type, caps
+// them, and hydrates and harvests candidates for them. It fails only when the
+// run ended during the harvest.
+func (e *Engine) prepareSeeds(ctx context.Context, events []mcpclient.Event) (seedBatch, error) {
 	cappedSeeds := 0
 	var harvestedCandidates []scoreShadowHarvestCandidate
 	var harvestErr error
-	if groupSeedCandidates {
-		events, deduplicatedSeeds = distinctSeedRepresentatives(events)
-		if policy := e.scoreShadowPolicy(); policy != nil {
-			events = stratifyScoreShadowSeeds(events, policy.SeedMinScore)
-			if policy.MaxSeedFindings > 0 && len(events) > policy.MaxSeedFindings {
-				cappedSeeds = len(events) - policy.MaxSeedFindings
-				events = events[:policy.MaxSeedFindings]
+	events, deduplicatedSeeds := distinctSeedRepresentatives(events)
+	if policy := e.scoreShadowPolicy(); policy != nil {
+		events = stratifyScoreShadowSeeds(events, policy.SeedMinScore)
+		if policy.MaxSeedFindings > 0 && len(events) > policy.MaxSeedFindings {
+			cappedSeeds = len(events) - policy.MaxSeedFindings
+			events = events[:policy.MaxSeedFindings]
+		}
+		if policy.CandidateHarvest != nil {
+			var hydrateCalls int
+			events, hydrateCalls = e.hydrateScoreShadowEvents(ctx, events)
+			for range hydrateCalls {
+				e.state.IncrementStat("mcp_calls")
 			}
-			if policy.CandidateHarvest != nil {
-				var hydrateCalls int
-				events, hydrateCalls = e.hydrateScoreShadowEvents(ctx, events)
-				for range hydrateCalls {
-					e.state.IncrementStat("mcp_calls")
-				}
-				var harvestCalls int
-				harvestedCandidates, harvestCalls, harvestErr = e.harvestScoreShadowCandidates(ctx, events)
-				for range harvestCalls {
-					e.state.IncrementStat("mcp_calls")
-				}
-				if harvestErr != nil && ctx.Err() != nil {
-					return fmt.Errorf("score-shadow candidate harvest failed: %w", harvestErr)
-				}
+			var harvestCalls int
+			harvestedCandidates, harvestCalls, harvestErr = e.harvestScoreShadowCandidates(ctx, events)
+			for range harvestCalls {
+				e.state.IncrementStat("mcp_calls")
+			}
+			if harvestErr != nil && ctx.Err() != nil {
+				return seedBatch{}, fmt.Errorf("score-shadow candidate harvest failed: %w", harvestErr)
 			}
 		}
 	}
-	registerRootSeeds := groupSeedCandidates && e.isInitialScoreShadowSeedHarvest(todo)
+	return seedBatch{
+		events:       events,
+		deduplicated: deduplicatedSeeds,
+		capped:       cappedSeeds,
+		harvested:    harvestedCandidates,
+		harvestErr:   harvestErr,
+	}, nil
+}
 
+// queueHarvestedCandidates queues the score-shadow candidates harvested for
+// a seed query.
+func (e *Engine) queueHarvestedCandidates(harvestedCandidates []scoreShadowHarvestCandidate) {
 	// Candidate harvesting is phase one of the scenario. Its family-interleaved
 	// children are queued ahead of every root seed, so phase two (LLM assessment)
 	// cannot spend the run budget on the global seed backlog first.
@@ -860,6 +899,13 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			},
 		})
 	}
+}
+
+// queueSeeds queues an investigate todo for every result of the query todo
+// that the scenario admits and no earlier todo processed. The results of the
+// initial score-shadow seed query are registered as root seeds.
+func (e *Engine) queueSeeds(ctx context.Context, todo *TodoItem, events []mcpclient.Event, groupSeedCandidates bool) {
+	registerRootSeeds := groupSeedCandidates && e.isInitialScoreShadowSeedHarvest(todo)
 
 	// Add events to todo queue for investigation. High-score seed rows are
 	// clustered by underlying object/finding and only one representative is
@@ -890,49 +936,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		if e.state.IsEventProcessed(event.EventID) {
 			continue
 		}
-		priority := priorityFromScore(event.Score)
-		if groupSeedCandidates {
-			if e.scoreShadowPolicy() != nil {
-				// The score-shadow scheduler already interleaves score bands and
-				// object types. Preserve that fair order in the priority queue;
-				// related low-score children still preempt it with negative values.
-				priority = seedIndex
-			} else {
-				priority = groupedSeedPriority(event, groupOccurrences)
-			}
-		} else if policy := e.scoreShadowPolicy(); policy != nil && event.Score <= float64(policy.ChildMaxScore) && todo.SeedEventID != "" {
-			priority = scoreShadowChildPriority(event, todo.Relationship, todo.Depth)
-		}
-
-		// A result joins the query's branch unless it starts one of its own;
-		// under a policy, the engine's proof of its relation replaces it.
-		lineage := todo.Lineage.clone()
-		if groupSeedCandidates || lineage.SeedEventID == "" {
-			lineage = Lineage{
-				SeedEventID:     event.EventID,
-				Relationship:    fmt.Sprintf("distinct seed with THOR score %g", event.Score),
-				DiscoveryFamily: lineage.DiscoveryFamily,
-			}
-		} else if e.scoreShadowPolicy() != nil {
-			var parent *mcpclient.Event
-			if cached, ok := e.eventCache[lineage.ParentEventID]; ok {
-				parentCopy := cached
-				parent = &parentCopy
-			}
-			lineage = e.scoreShadowChildLineage(todo, parent, &event, lineage)
-		} else if e.deterministicDiscoveryPolicy() != nil {
-			lineage = deterministicProof.lineage()
-		}
-
-		if e.addTodo(TodoItem{
-			Type:        "investigate",
-			Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
-			Priority:    priority,
-			Source:      "query",
-			EventID:     event.EventID,
-			Depth:       todo.Depth,
-			Lineage:     lineage,
-		}) {
+		if e.addTodo(e.seedTodo(todo, event, seedIndex, groupSeedCandidates, deterministicProof, groupOccurrences)) {
 			addedCount++
 			if e.deterministicDiscoveryPolicy() != nil {
 				e.storeDiscoveryAdmission(event.EventID, deterministicProof)
@@ -942,30 +946,86 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			}
 		}
 	}
-	if deduplicatedSeeds > 0 {
+	e.debugLog("Added %d events to investigation queue", addedCount)
+}
+
+// seedTodo is the investigate todo of one admitted query result: its place in
+// the queue and the branch it joins. groupOccurrences counts the rows of each
+// finding that a seed query already gave a priority.
+func (e *Engine) seedTodo(
+	todo *TodoItem,
+	event mcpclient.Event,
+	seedIndex int,
+	groupSeedCandidates bool,
+	deterministicProof discoveryAdmission,
+	groupOccurrences map[string]int,
+) TodoItem {
+	priority := priorityFromScore(event.Score)
+	if groupSeedCandidates {
+		if e.scoreShadowPolicy() != nil {
+			// The score-shadow scheduler already interleaves score bands and
+			// object types. Preserve that fair order in the priority queue;
+			// related low-score children still preempt it with negative values.
+			priority = seedIndex
+		} else {
+			priority = groupedSeedPriority(event, groupOccurrences)
+		}
+	} else if policy := e.scoreShadowPolicy(); policy != nil && event.Score <= float64(policy.ChildMaxScore) && todo.SeedEventID != "" {
+		priority = scoreShadowChildPriority(event, todo.Relationship, todo.Depth)
+	}
+
+	// A result joins the query's branch unless it starts one of its own;
+	// under a policy, the engine's proof of its relation replaces it.
+	lineage := todo.Lineage.clone()
+	if groupSeedCandidates || lineage.SeedEventID == "" {
+		lineage = Lineage{
+			SeedEventID:     event.EventID,
+			Relationship:    fmt.Sprintf("distinct seed with THOR score %g", event.Score),
+			DiscoveryFamily: lineage.DiscoveryFamily,
+		}
+	} else if e.scoreShadowPolicy() != nil {
+		var parent *mcpclient.Event
+		if cached, ok := e.eventCache[lineage.ParentEventID]; ok {
+			parentCopy := cached
+			parent = &parentCopy
+		}
+		lineage = e.scoreShadowChildLineage(todo, parent, &event, lineage)
+	} else if e.deterministicDiscoveryPolicy() != nil {
+		lineage = deterministicProof.lineage()
+	}
+
+	return TodoItem{
+		Type:        "investigate",
+		Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
+		Priority:    priority,
+		Source:      "query",
+		EventID:     event.EventID,
+		Depth:       todo.Depth,
+		Lineage:     lineage,
+	}
+}
+
+// traceSeedSelection records the seed rows that seed admission clustered and
+// capped away.
+func (e *Engine) traceSeedSelection(todo *TodoItem, seeds seedBatch) {
+	if seeds.deduplicated > 0 {
 		e.thinkingLog.AddWithContext(PhasePlanning,
-			fmt.Sprintf("Clustered %d duplicate seed rows", deduplicatedSeeds),
+			fmt.Sprintf("Clustered %d duplicate seed rows", seeds.deduplicated),
 			"Only one representative per equivalent object/finding was queued.", "", todo.ID)
 	}
-	if cappedSeeds > 0 {
+	if seeds.capped > 0 {
 		e.thinkingLog.AddStructured(ThinkingEntry{
 			Phase:   PhasePlanning,
 			Kind:    "seed_cap",
-			Summary: fmt.Sprintf("Capped score-shadow seeds at %d findings", len(events)),
-			Details: fmt.Sprintf("Omitted %d distinct seed findings after deduplication and fair score/type stratification.", cappedSeeds),
+			Summary: fmt.Sprintf("Capped score-shadow seeds at %d findings", len(seeds.events)),
+			Details: fmt.Sprintf("Omitted %d distinct seed findings after deduplication and fair score/type stratification.", seeds.capped),
 			TodoID:  todo.ID,
 			Metadata: map[string]any{
-				"queued_seed_findings": len(events),
-				"capped_seed_findings": cappedSeeds,
+				"queued_seed_findings": len(seeds.events),
+				"capped_seed_findings": seeds.capped,
 			},
 		})
 	}
-	e.debugLog("Added %d events to investigation queue", addedCount)
-
-	// A failed harvest search or detail call fails this todo like a failed
-	// deterministic discovery, but only after the surviving candidates and
-	// every seed are queued.
-	return harvestErr
 }
 
 func distinctSeedRepresentatives(events []mcpclient.Event) ([]mcpclient.Event, int) {
