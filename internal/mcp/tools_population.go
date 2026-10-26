@@ -3,7 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -227,21 +231,31 @@ func withNullableScanEligibility() mcp.ToolOption {
 	}
 }
 
+// defaultPopulationPivotFields are the exact fields of a pivot without
+// match_fields.
+var defaultPopulationPivotFields = []string{"object_type", "entity"}
+
+// populationExactFieldsDescription names the exact fields a selector accepts.
+var populationExactFieldsDescription = strings.Join(storage.PopulationExactFields(), ", ") + ", or a safe scalar " + storage.PopulationObjectFieldSyntax
+
+// populationConditionProperties is the input schema of the condition
+// argument. Its keys are the only keys decodePopulationCondition accepts.
+var populationConditionProperties = map[string]any{
+	"query": map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
+	"exact": map[string]any{
+		"type": "object", "description": "One to four exact characteristic predicates that must all match, one value per field; keys are " + populationExactFieldsDescription,
+		"additionalProperties": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxProperties": 4,
+	},
+	"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
+	"max_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
+	"detection_bearing": map[string]any{"type": "boolean"},
+}
+
 func populationSelectorToolOptions() []mcp.ToolOption {
-	conditionProperties := map[string]any{
-		"query": map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
-		"exact": map[string]any{
-			"type": "object", "description": "One to four exact characteristic predicates; keys are normalized fields or safe scalar object.<path> fields (JSON path key spelling is case-sensitive)",
-			"additionalProperties": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxProperties": 4,
-		},
-		"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
-		"max_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
-		"detection_bearing": map[string]any{"type": "boolean"},
-	}
 	return []mcp.ToolOption{
 		mcp.WithString("event_id", mcp.Description("Pivot event. Mutually exclusive with condition. Defaults to exact object_type + the stored normalized entity used by population queries.")),
-		mcp.WithArray("match_fields", mcp.Description("Optional exact pivot fields (1-4): object_type, title, entity, module, level, record_kind, object_id, or safe scalar object.<path>; JSON path key spelling is case-sensitive"), mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(4), mcp.UniqueItems(true)),
-		mcp.WithObject("condition", mcp.Description("Explicit filter. Mutually exclusive with event_id and must contain query or exact predicates."), mcp.Properties(conditionProperties), mcp.AdditionalProperties(false)),
+		mcp.WithArray("match_fields", mcp.Description("Optional exact pivot fields (1-4): "+populationExactFieldsDescription), mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(4), mcp.UniqueItems(true)),
+		mcp.WithObject("condition", mcp.Description("Explicit filter. Mutually exclusive with event_id and must contain query or exact predicates."), mcp.Properties(populationConditionProperties), mcp.AdditionalProperties(false)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
 	}
 }
@@ -545,61 +559,15 @@ func (h *Handler) parsePopulationSelector(ctx context.Context, request mcp.CallT
 			"hint": "Use event_id for an exact pivot fingerprint, or condition for an explicit text/exact filter.",
 		})
 	}
-	selector := &populationToolSelector{filter: storage.EventsFilter{IncludeUntimed: true}}
+	var selector *populationToolSelector
+	var resultErr *mcp.CallToolResult
 	if eventID != "" {
-		if invalid := h.validateEventID(ctx, eventID); invalid != nil {
-			return nil, invalid
-		}
-		event, err := h.query.GetEventDetailContext(ctx, eventID)
-		if err != nil {
-			return nil, eventLookupError(eventID, err)
-		}
-		fields, arrayErr := parseStrictStringArray(request, "match_fields")
-		if arrayErr != nil {
-			return nil, arrayErr
-		}
-		if len(fields) == 0 {
-			fields = []string{"object_type", "entity"}
-		}
-		if len(fields) > 4 {
-			return nil, toolError("match_fields accepts at most 4 fields")
-		}
-		seen := make(map[string]struct{}, len(fields))
-		for _, rawField := range fields {
-			field, fieldErr := normalizeMCPPopulationExactField(rawField)
-			if fieldErr != nil {
-				return nil, toolError("Invalid match field", map[string]interface{}{"field": rawField, "details": fieldErr.Error()})
-			}
-			if _, duplicate := seen[field]; duplicate {
-				continue
-			}
-			value, err := populationPivotFieldValue(event, field)
-			if err != nil {
-				return nil, toolError("Pivot field is unavailable", map[string]interface{}{
-					"event_id": eventID, "field": field, "details": err.Error(),
-					"hint": "Choose one or more non-empty exact fields or scalar object paths. The default entity pivot requires a non-empty stored entity.",
-				})
-			}
-			seen[field] = struct{}{}
-			selector.exact = append(selector.exact, storage.PopulationExactPredicate{Field: field, Value: value})
-			selector.response.MatchFields = append(selector.response.MatchFields, field)
-		}
-		selector.response.Mode = "pivot_exact"
-		selector.response.PivotEventID = eventID
-		selector.response.Comparison = "case_insensitive_trimmed_exact_values; object_path_keys_are_case_sensitive"
-		selector.response.SemanticClaim = "shared_characteristics_only"
-		selector.response.Warning = "Matches share the reported exact characteristics. This does not prove semantic equivalence or a forensic relationship."
+		selector, resultErr = h.pivotPopulationSelector(ctx, request, eventID)
 	} else {
-		if mcp.ParseArgument(request, "match_fields", nil) != nil {
-			return nil, toolError("match_fields is only valid with event_id")
-		}
-		condition, ok := rawCondition.(map[string]interface{})
-		if !ok {
-			return nil, toolError("condition must be a JSON object")
-		}
-		if resultErr := parseExplicitPopulationCondition(condition, selector); resultErr != nil {
-			return nil, resultErr
-		}
+		selector, resultErr = conditionPopulationSelector(request, rawCondition)
+	}
+	if resultErr != nil {
+		return nil, resultErr
 	}
 	exclusionsSet, resultErr := h.applyPopulationExclusions(request, &selector.filter)
 	if resultErr != nil {
@@ -609,116 +577,210 @@ func (h *Handler) parsePopulationSelector(ctx context.Context, request mcp.CallT
 	return selector, nil
 }
 
-func parseExplicitPopulationCondition(condition map[string]interface{}, selector *populationToolSelector) *mcp.CallToolResult {
-	allowed := map[string]struct{}{"query": {}, "exact": {}, "min_score": {}, "max_score": {}, "detection_bearing": {}}
-	for key := range condition {
-		if _, ok := allowed[key]; !ok {
-			return toolError("condition contains an unsupported field", map[string]interface{}{"field": key})
+// pivotPopulationSelector selects the events that share the pivot event's
+// values of match_fields.
+func (h *Handler) pivotPopulationSelector(ctx context.Context, request mcp.CallToolRequest, eventID string) (*populationToolSelector, *mcp.CallToolResult) {
+	selector := &populationToolSelector{filter: storage.EventsFilter{IncludeUntimed: true}}
+	if invalid := h.validateEventID(ctx, eventID); invalid != nil {
+		return nil, invalid
+	}
+	event, err := h.query.GetEventDetailContext(ctx, eventID)
+	if err != nil {
+		return nil, eventLookupError(eventID, err)
+	}
+	fields, arrayErr := parseStrictStringArray(request, "match_fields")
+	if arrayErr != nil {
+		return nil, arrayErr
+	}
+	if len(fields) == 0 {
+		fields = defaultPopulationPivotFields
+	}
+	if len(fields) > 4 {
+		return nil, toolError("match_fields accepts at most 4 fields")
+	}
+	seen := make(map[string]struct{}, len(fields))
+	for _, rawField := range fields {
+		field, fieldErr := storage.NormalizePopulationExactField(rawField)
+		if fieldErr != nil {
+			return nil, toolError("Invalid match field", map[string]interface{}{"field": rawField, "details": fieldErr.Error()})
 		}
+		if _, duplicate := seen[field]; duplicate {
+			continue
+		}
+		value, err := populationPivotFieldValue(event, field)
+		if err != nil {
+			return nil, toolError("Pivot field is unavailable", map[string]interface{}{
+				"event_id": eventID, "field": field, "details": err.Error(),
+				"hint": "Choose one or more non-empty exact fields or scalar object paths. The default entity pivot requires a non-empty stored entity.",
+			})
+		}
+		seen[field] = struct{}{}
+		selector.exact = append(selector.exact, storage.PopulationExactPredicate{Field: field, Value: value})
+		selector.response.MatchFields = append(selector.response.MatchFields, field)
+	}
+	selector.response.Mode = "pivot_exact"
+	selector.response.PivotEventID = eventID
+	selector.response.Comparison = "case_insensitive_trimmed_exact_values; object_path_keys_are_case_sensitive"
+	selector.response.SemanticClaim = "shared_characteristics_only"
+	selector.response.Warning = "Matches share the reported exact characteristics. This does not prove semantic equivalence or a forensic relationship."
+	return selector, nil
+}
+
+// conditionPopulationSelector selects the events that match an explicit
+// condition.
+func conditionPopulationSelector(request mcp.CallToolRequest, rawCondition any) (*populationToolSelector, *mcp.CallToolResult) {
+	if mcp.ParseArgument(request, "match_fields", nil) != nil {
+		return nil, toolError("match_fields is only valid with event_id")
+	}
+	condition, resultErr := decodePopulationCondition(rawCondition)
+	if resultErr != nil {
+		return nil, resultErr
 	}
 	query := ""
-	if raw, present := condition["query"]; present && raw != nil {
-		var ok bool
-		query, ok = raw.(string)
-		if !ok {
-			return toolError("condition.query must be a string")
+	if condition.Query != nil {
+		query = strings.TrimSpace(*condition.Query)
+	}
+	exact, resultErr := populationConditionExact(condition.Exact)
+	if resultErr != nil {
+		return nil, resultErr
+	}
+	if resultErr := condition.validate(query, len(exact)); resultErr != nil {
+		return nil, resultErr
+	}
+	selector := &populationToolSelector{
+		filter: storage.EventsFilter{IncludeUntimed: true, Search: query, MaxScore: condition.MaxScore, DetectionBearing: condition.DetectionBearing},
+		exact:  exact,
+		response: populationSelectorResponse{
+			Mode: "explicit_filter", Query: query, Exact: append([]storage.PopulationExactPredicate(nil), exact...),
+			Comparison:    "exact_values_are_case_insensitive_trimmed; object_path_keys_are_case_sensitive; query_is_case_insensitive_substring",
+			SemanticClaim: "filter_matches_only",
+			Warning:       "Matching this explicit filter does not establish semantic equivalence or a forensic relationship.",
+		},
+	}
+	if condition.MinScore != nil {
+		selector.filter.MinScore = *condition.MinScore
+	}
+	return selector, nil
+}
+
+// populationConditionArguments is the decoded condition argument; a nil
+// field was absent or null. The exact values stay untyped, so a refusal can
+// name the key whose value is not a string.
+type populationConditionArguments struct {
+	Query            *string        `json:"query"`
+	Exact            map[string]any `json:"exact"`
+	MinScore         *float64       `json:"min_score"`
+	MaxScore         *float64       `json:"max_score"`
+	DetectionBearing *bool          `json:"detection_bearing"`
+}
+
+// decodePopulationCondition decodes the condition argument. It refuses a key
+// the input schema does not list before decoding: encoding/json matches keys
+// case-insensitively, so it would read "Query" as query, or let it replace
+// query.
+func decodePopulationCondition(raw any) (populationConditionArguments, *mcp.CallToolResult) {
+	var condition populationConditionArguments
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return condition, toolError("condition must be a JSON object")
+	}
+	for _, key := range slices.Sorted(maps.Keys(object)) {
+		if _, ok := populationConditionProperties[key]; !ok {
+			return condition, toolError("condition contains an unsupported field", map[string]interface{}{"field": key})
 		}
 	}
-	query = strings.TrimSpace(query)
-	if len(query) > 512 {
+	encoded, err := json.Marshal(object)
+	if err == nil {
+		err = json.Unmarshal(encoded, &condition)
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return condition, toolError(fmt.Sprintf("condition.%s must be %s", typeErr.Field, jsonTypeName(typeErr.Type.Kind())))
+	}
+	if err != nil {
+		return condition, toolError("condition must be a JSON object", map[string]interface{}{"details": err.Error()})
+	}
+	return condition, nil
+}
+
+// jsonTypeName names the JSON type that decodes into a Go value of kind.
+func jsonTypeName(kind reflect.Kind) string {
+	switch kind {
+	case reflect.String:
+		return "a string"
+	case reflect.Float64:
+		return "a number"
+	case reflect.Bool:
+		return "a boolean"
+	default:
+		return "a JSON object"
+	}
+}
+
+// validate checks a condition's trimmed query and score bounds.
+func (condition populationConditionArguments) validate(query string, exactPredicates int) *mcp.CallToolResult {
+	minScore, maxScore := condition.MinScore, condition.MaxScore
+	switch {
+	case len(query) > 512:
 		return toolError("condition.query must be 512 characters or fewer")
-	}
-	selector.filter.Search = query
-	if raw, ok := condition["exact"]; ok && raw != nil {
-		exact, ok := raw.(map[string]interface{})
-		if !ok {
-			return toolError("condition.exact must be a JSON object")
-		}
-		if len(exact) > 4 {
-			return toolError("condition.exact accepts at most 4 predicates")
-		}
-		for field, rawValue := range exact {
-			value, ok := rawValue.(string)
-			value = strings.TrimSpace(value)
-			if !ok || value == "" {
-				return toolError("condition.exact values must be non-empty strings", map[string]interface{}{"field": field})
-			}
-			if len(value) > maxPopulationExactValueBytes {
-				return toolError("condition.exact value is too long", map[string]interface{}{"field": field, "max_bytes": maxPopulationExactValueBytes})
-			}
-			normalizedField, fieldErr := normalizeMCPPopulationExactField(field)
-			if fieldErr != nil {
-				return toolError("condition.exact contains an unsupported field", map[string]interface{}{"field": field, "details": fieldErr.Error()})
-			}
-			selector.exact = append(selector.exact, storage.PopulationExactPredicate{Field: normalizedField, Value: value})
-		}
-	}
-	if query == "" && len(selector.exact) == 0 {
+	case query == "" && exactPredicates == 0:
 		return toolError("condition requires query or at least one exact predicate", map[string]interface{}{
 			"hint": "Score bounds alone do not define a finding or characteristic.",
 		})
+	case minScore != nil && (*minScore < 0 || *minScore > 100):
+		return toolError("condition.min_score must be between 0 and 100")
+	case maxScore != nil && (*maxScore < 0 || *maxScore > 100):
+		return toolError("condition.max_score must be between 0 and 100")
+	case minScore != nil && maxScore != nil && *minScore > *maxScore:
+		return toolError("condition.min_score must be less than or equal to condition.max_score")
 	}
-	minScore, present, err := populationNumber(condition, "min_score")
-	if err != nil {
-		return toolError(err.Error())
-	}
-	if present {
-		if minScore < 0 || minScore > 100 {
-			return toolError("condition.min_score must be between 0 and 100")
-		}
-		selector.filter.MinScore = minScore
-	}
-	maxScore, maxPresent, err := populationNumber(condition, "max_score")
-	if err != nil {
-		return toolError(err.Error())
-	}
-	if maxPresent {
-		if maxScore < 0 || maxScore > 100 {
-			return toolError("condition.max_score must be between 0 and 100")
-		}
-		if minScore > maxScore {
-			return toolError("condition.min_score must be less than or equal to condition.max_score")
-		}
-		selector.filter.MaxScore = &maxScore
-	}
-	if raw, present := condition["detection_bearing"]; present {
-		value, ok := raw.(bool)
-		if !ok {
-			return toolError("condition.detection_bearing must be a boolean")
-		}
-		selector.filter.DetectionBearing = &value
-	}
-	selector.response.Mode = "explicit_filter"
-	selector.response.Query = query
-	selector.response.Exact = append([]storage.PopulationExactPredicate(nil), selector.exact...)
-	selector.response.Comparison = "exact_values_are_case_insensitive_trimmed; object_path_keys_are_case_sensitive; query_is_case_insensitive_substring"
-	selector.response.SemanticClaim = "filter_matches_only"
-	selector.response.Warning = "Matching this explicit filter does not establish semantic equivalence or a forensic relationship."
 	return nil
 }
 
-func populationNumber(values map[string]interface{}, key string) (float64, bool, error) {
-	raw, present := values[key]
-	if !present || raw == nil {
-		return 0, false, nil
+// populationConditionExact normalizes the exact predicates of a condition.
+// It reads the keys in order, so a refusal does not depend on map order.
+// Two keys can name one field ("title" and "Title"): the second is dropped
+// when it gives the same value and refused when it gives another, because
+// the predicates must all match and two values for one field match nothing.
+func populationConditionExact(values map[string]any) ([]storage.PopulationExactPredicate, *mcp.CallToolResult) {
+	if len(values) > 4 {
+		return nil, toolError("condition.exact accepts at most 4 predicates")
 	}
-	switch value := raw.(type) {
-	case float64:
-		return value, true, nil
-	case float32:
-		return float64(value), true, nil
-	case int:
-		return float64(value), true, nil
-	case int64:
-		return float64(value), true, nil
-	case json.Number:
-		parsed, err := value.Float64()
-		return parsed, true, err
-	default:
-		return 0, true, fmt.Errorf("condition.%s must be a number", key)
+	var exact []storage.PopulationExactPredicate
+	// The first key of each field, with its value lower-cased as storage
+	// compares predicate values.
+	type namedValue struct{ key, lowerValue string }
+	byField := make(map[string]namedValue, len(values))
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		value, ok := values[key].(string)
+		value = strings.TrimSpace(value)
+		if !ok || value == "" {
+			return nil, toolError("condition.exact values must be non-empty strings", map[string]interface{}{"field": key})
+		}
+		if len(value) > maxPopulationExactValueBytes {
+			return nil, toolError("condition.exact value is too long", map[string]interface{}{"field": key, "max_bytes": maxPopulationExactValueBytes})
+		}
+		field, fieldErr := storage.NormalizePopulationExactField(key)
+		if fieldErr != nil {
+			return nil, toolError("condition.exact contains an unsupported field", map[string]interface{}{"field": key, "details": fieldErr.Error()})
+		}
+		if earlier, named := byField[field]; named {
+			if earlier.lowerValue != strings.ToLower(value) {
+				return nil, toolError("condition.exact gives one field two values", map[string]interface{}{
+					"field": field, "keys": []string{earlier.key, key},
+					"hint": "Exact predicates must all match, so two values for one field match no event. Give each field one key.",
+				})
+			}
+			continue
+		}
+		byField[field] = namedValue{key: key, lowerValue: strings.ToLower(value)}
+		exact = append(exact, storage.PopulationExactPredicate{Field: field, Value: value})
 	}
+	return exact, nil
 }
 
+// populationPivotFieldValue reads an exact field of the pivot event. The
+// field is normalized: storage.NormalizePopulationExactField returned it.
 func populationPivotFieldValue(event *storage.EventRow, field string) (string, error) {
 	var value string
 	switch field {
@@ -737,43 +799,15 @@ func populationPivotFieldValue(event *storage.EventRow, field string) (string, e
 	case "object_id":
 		value = event.ObjectID
 	default:
-		if !strings.HasPrefix(field, "object.") {
+		path, ok := strings.CutPrefix(field, "object.")
+		if !ok {
 			return "", fmt.Errorf("unsupported exact field %q", field)
 		}
-		var object interface{}
-		decoder := json.NewDecoder(strings.NewReader(event.RawObject))
-		decoder.UseNumber()
-		if err := decoder.Decode(&object); err != nil {
-			return "", fmt.Errorf("raw object is not valid JSON")
+		scalar, err := scalarAtObjectPath(event.RawObject, path)
+		if err != nil {
+			return "", err
 		}
-		current := object
-		parts := strings.Split(strings.TrimPrefix(field, "object."), ".")
-		if len(parts) == 0 || len(parts) > 4 {
-			return "", fmt.Errorf("object paths support one to four simple keys")
-		}
-		for _, part := range parts {
-			if part == "" || strings.ContainsAny(part, "[]$*'") {
-				return "", fmt.Errorf("unsafe object path")
-			}
-			mapping, ok := current.(map[string]interface{})
-			if !ok {
-				return "", fmt.Errorf("object path is not scalar")
-			}
-			current, ok = mapping[part]
-			if !ok {
-				return "", fmt.Errorf("object path does not exist")
-			}
-		}
-		switch scalar := current.(type) {
-		case string:
-			value = scalar
-		case json.Number:
-			value = scalar.String()
-		case bool:
-			value = fmt.Sprintf("%t", scalar)
-		default:
-			return "", fmt.Errorf("object path must resolve to a string, number, or boolean")
-		}
+		value = scalar
 	}
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -785,47 +819,35 @@ func populationPivotFieldValue(event *storage.EventRow, field string) (string, e
 	return value, nil
 }
 
-func normalizeMCPPopulationExactField(raw string) (string, error) {
-	field := strings.TrimSpace(raw)
-	if field == "" {
-		return "", fmt.Errorf("field is empty")
+// scalarAtObjectPath returns the string, number or boolean at a path of
+// dot-separated keys in a raw JSON object.
+func scalarAtObjectPath(rawObject, path string) (string, error) {
+	var current interface{}
+	decoder := json.NewDecoder(strings.NewReader(rawObject))
+	decoder.UseNumber()
+	if err := decoder.Decode(&current); err != nil {
+		return "", fmt.Errorf("raw object is not valid JSON")
 	}
-	lower := strings.ToLower(field)
-	switch lower {
-	case "object_type", "title", "entity", "module", "level", "record_kind", "object_id":
-		return lower, nil
-	}
-	if !strings.HasPrefix(lower, "object.") {
-		return "", fmt.Errorf("supported fields are normalized event fields or object.<key>[.<key>...]")
-	}
-	suffix := field[len("object."):]
-	parts := strings.Split(suffix, ".")
-	if len(parts) == 0 || len(parts) > 4 {
-		return "", fmt.Errorf("object paths support one to four simple keys")
-	}
-	for _, part := range parts {
-		if !validMCPPopulationObjectKey(part) {
-			return "", fmt.Errorf("object path keys must start with a letter or underscore and contain at most 64 letters, digits, or underscores")
+	for _, key := range strings.Split(path, ".") {
+		mapping, ok := current.(map[string]interface{})
+		if !ok {
+			return "", fmt.Errorf("object path is not scalar")
+		}
+		current, ok = mapping[key]
+		if !ok {
+			return "", fmt.Errorf("object path does not exist")
 		}
 	}
-	return "object." + suffix, nil
-}
-
-func validMCPPopulationObjectKey(key string) bool {
-	if len(key) == 0 || len(key) > 64 || !isMCPPopulationLetterOrUnderscore(key[0]) {
-		return false
+	switch scalar := current.(type) {
+	case string:
+		return scalar, nil
+	case json.Number:
+		return scalar.String(), nil
+	case bool:
+		return fmt.Sprintf("%t", scalar), nil
+	default:
+		return "", fmt.Errorf("object path must resolve to a string, number, or boolean")
 	}
-	for index := 1; index < len(key); index++ {
-		character := key[index]
-		if !isMCPPopulationLetterOrUnderscore(character) && (character < '0' || character > '9') {
-			return false
-		}
-	}
-	return true
-}
-
-func isMCPPopulationLetterOrUnderscore(character byte) bool {
-	return character == '_' || character >= 'A' && character <= 'Z' || character >= 'a' && character <= 'z'
 }
 
 func (h *Handler) applyPopulationExclusions(request mcp.CallToolRequest, filter *storage.EventsFilter) (bool, *mcp.CallToolResult) {
