@@ -378,7 +378,7 @@ func TestRunRejectsScenariosAndConfigsItCannotRun(t *testing.T) {
 			name:       "invalid scenario",
 			config:     config,
 			scenario:   "version: 1\nid: invalid\nname: Invalid\n",
-			wantStderr: "scenario validation failed: scenario must have either a 'mission' field or 'steps' array",
+			wantStderr: "scenario validation failed: scenario must have a 'mission' field",
 		},
 		{
 			name:       "unreadable config",

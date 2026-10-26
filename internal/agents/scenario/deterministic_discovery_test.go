@@ -3,7 +3,6 @@ package scenario
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -82,49 +81,56 @@ func TestValidateDeterministicDiscoveryBoundsAndScope(t *testing.T) {
 			mutate: func(s *Scenario) {
 				s.ScoreShadow = &ScoreShadowConfig{}
 			},
-			wantErr: "mutually exclusive",
+			wantErr: "score_shadow and deterministic_discovery are mutually exclusive",
 		},
 		{
 			name: "negative page size",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.PageSize = -1
 			},
-			wantErr: "page_size",
+			wantErr: "deterministic_discovery.page_size must be between 0 and 500",
 		},
 		{
 			name: "oversized page",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.PageSize = 501
 			},
-			wantErr: "page_size",
+			wantErr: "deterministic_discovery.page_size must be between 0 and 500",
 		},
 		{
 			name: "negative page count",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.MaxPagesPerQuery = -1
 			},
-			wantErr: "max_pages_per_query",
+			wantErr: "deterministic_discovery.max_pages_per_query must be between 0 and 20",
 		},
 		{
 			name: "too many pages",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.MaxPagesPerQuery = 21
 			},
-			wantErr: "max_pages_per_query",
+			wantErr: "deterministic_discovery.max_pages_per_query must be between 0 and 20",
 		},
 		{
 			name: "no families",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families = nil
 			},
-			wantErr: "families must not be empty",
+			wantErr: "deterministic_discovery.families must not be empty",
 		},
 		{
 			name: "too many families",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families = make([]DeterministicDiscoveryFamily, 33)
 			},
-			wantErr: "at most 32",
+			wantErr: "deterministic_discovery.families must contain at most 32 entries",
+		},
+		{
+			name: "blank family id",
+			mutate: func(s *Scenario) {
+				s.DeterministicDiscovery.Families[0].ID = " \t"
+			},
+			wantErr: "deterministic_discovery.families[0].id is required",
 		},
 		{
 			name: "duplicate family",
@@ -133,98 +139,107 @@ func TestValidateDeterministicDiscoveryBoundsAndScope(t *testing.T) {
 				family.ID = "AUTORUNS"
 				s.DeterministicDiscovery.Families = append(s.DeterministicDiscovery.Families, family)
 			},
-			wantErr: "duplicated",
+			wantErr: `deterministic_discovery family id "AUTORUNS" is duplicated`,
 		},
 		{
 			name: "zero quota",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Quota = 0
 			},
-			wantErr: "quota",
+			wantErr: `deterministic_discovery family "autoruns" quota must be between 1 and 50`,
 		},
 		{
 			name: "quota above maximum",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Quota = 51
 			},
-			wantErr: "quota",
+			wantErr: `deterministic_discovery family "autoruns" quota must be between 1 and 50`,
 		},
 		{
 			name: "no queries",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Queries = nil
 			},
-			wantErr: "queries",
+			wantErr: `deterministic_discovery family "autoruns" must have between 1 and 32 queries`,
 		},
 		{
 			name: "too many queries",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Queries = make([]DeterministicDiscoveryQuery, 33)
 			},
-			wantErr: "queries",
+			wantErr: `deterministic_discovery family "autoruns" must have between 1 and 32 queries`,
 		},
 		{
 			name: "blank query",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Queries[0].Text = " \t "
 			},
-			wantErr: "text is required",
+			wantErr: `deterministic_discovery family "autoruns" query 0 text is required`,
 		},
 		{
 			name: "blank object type",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Queries[0].ObjectType = "  "
 			},
-			wantErr: "object_type",
+			wantErr: `deterministic_discovery family "autoruns" query 0 object_type must not be whitespace`,
 		},
 		{
 			name: "query object type outside family scope",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Queries[0].ObjectType = "file"
 			},
-			wantErr: "not included in object_types",
+			wantErr: `deterministic_discovery family "autoruns" query 0 object_type "file" is not included in object_types`,
 		},
 		{
 			name: "no match terms",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].MatchTerms = nil
 			},
-			wantErr: "match_terms",
+			wantErr: `deterministic_discovery family "autoruns" must have between 1 and 64 match_terms`,
 		},
 		{
 			name: "too many match terms",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].MatchTerms = make([]string, 65)
 			},
-			wantErr: "match_terms",
+			wantErr: `deterministic_discovery family "autoruns" must have between 1 and 64 match_terms`,
 		},
 		{
+			// The query's own object type stays in the list, so the count is
+			// what fails, not the query's scope.
 			name: "too many object types",
 			mutate: func(s *Scenario) {
-				s.DeterministicDiscovery.Families[0].ObjectTypes = make([]string, 33)
+				s.DeterministicDiscovery.Families[0].ObjectTypes = append([]string{"registry value"}, make([]string, 32)...)
 			},
-			wantErr: "object_types",
+			wantErr: `deterministic_discovery family "autoruns" must contain at most 32 object_types`,
 		},
 		{
 			name: "too many modules",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Modules = make([]string, 33)
 			},
-			wantErr: "modules",
+			wantErr: `deterministic_discovery family "autoruns" must contain at most 32 modules`,
 		},
 		{
 			name: "blank scope value",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].Modules = []string{" "}
 			},
-			wantErr: "modules[0]",
+			wantErr: `deterministic_discovery family "autoruns" modules[0] must not be empty`,
+		},
+		{
+			name: "blank match term",
+			mutate: func(s *Scenario) {
+				s.DeterministicDiscovery.Families[0].MatchTerms = []string{`CurrentVersion\Run`, ""}
+			},
+			wantErr: `deterministic_discovery family "autoruns" match_terms[1] must not be empty`,
 		},
 		{
 			name: "duplicate scope value",
 			mutate: func(s *Scenario) {
 				s.DeterministicDiscovery.Families[0].ObjectTypes = []string{"registry value", "REGISTRY VALUE"}
 			},
-			wantErr: "duplicated",
+			wantErr: `deterministic_discovery family "autoruns" object_types value "REGISTRY VALUE" is duplicated`,
 		},
 		{
 			name: "aggregate quota above maximum",
@@ -238,7 +253,7 @@ func TestValidateDeterministicDiscoveryBoundsAndScope(t *testing.T) {
 					s.DeterministicDiscovery.Families = append(s.DeterministicDiscovery.Families, family)
 				}
 			},
-			wantErr: "maximum is 500",
+			wantErr: "deterministic_discovery family quotas total 550; maximum is 500",
 		},
 		{
 			name: "aggregate query count above maximum",
@@ -257,7 +272,7 @@ func TestValidateDeterministicDiscoveryBoundsAndScope(t *testing.T) {
 					s.DeterministicDiscovery.Families = append(s.DeterministicDiscovery.Families, family)
 				}
 			},
-			wantErr: "maximum is 128",
+			wantErr: "deterministic_discovery contains 160 queries; maximum is 128",
 		},
 	}
 
@@ -265,10 +280,7 @@ func TestValidateDeterministicDiscoveryBoundsAndScope(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			scenario := validDeterministicDiscoveryScenario()
 			test.mutate(scenario)
-			err := scenario.Validate()
-			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("Validate() error = %v, want error containing %q", err, test.wantErr)
-			}
+			assertValidateError(t, scenario, test.wantErr)
 		})
 	}
 }

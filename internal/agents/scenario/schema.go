@@ -284,257 +284,317 @@ func (s *Scenario) Validate() error {
 		return fmt.Errorf("score_shadow and deterministic_discovery are mutually exclusive")
 	}
 
-	if discovery := s.DeterministicDiscovery; discovery != nil {
-		if discovery.PageSize < 0 || discovery.PageSize > 500 {
-			return fmt.Errorf("deterministic_discovery.page_size must be between 0 and 500")
+	for _, validate := range []func() error{
+		s.validateDeterministicDiscovery,
+		s.validateScoreShadow,
+		s.validateGoals,
+		s.validateLimits,
+		s.validateMission,
+		s.validateSteps,
+	} {
+		if err := validate(); err != nil {
+			return err
 		}
-		if discovery.MaxPagesPerQuery < 0 || discovery.MaxPagesPerQuery > 20 {
-			return fmt.Errorf("deterministic_discovery.max_pages_per_query must be between 0 and 20")
-		}
-		if len(discovery.Families) == 0 {
-			return fmt.Errorf("deterministic_discovery.families must not be empty")
-		}
-		if len(discovery.Families) > 32 {
-			return fmt.Errorf("deterministic_discovery.families must contain at most 32 entries")
-		}
+	}
+	return nil
+}
 
-		seenFamilies := make(map[string]struct{}, len(discovery.Families))
-		totalQuota := 0
-		totalQueries := 0
-		for index, family := range discovery.Families {
-			familyID := strings.TrimSpace(family.ID)
-			if familyID == "" {
-				return fmt.Errorf("deterministic_discovery.families[%d].id is required", index)
-			}
-			familyKey := strings.ToLower(familyID)
-			if _, exists := seenFamilies[familyKey]; exists {
-				return fmt.Errorf("deterministic_discovery family id %q is duplicated", family.ID)
-			}
-			seenFamilies[familyKey] = struct{}{}
+// validateDeterministicDiscovery checks the deterministic_discovery policy.
+func (s *Scenario) validateDeterministicDiscovery() error {
+	discovery := s.DeterministicDiscovery
+	if discovery == nil {
+		return nil
+	}
+	const section = "deterministic_discovery"
+	if err := validateFamilyPolicy(section, discovery.PageSize, discovery.MaxPagesPerQuery, len(discovery.Families)); err != nil {
+		return err
+	}
 
-			if family.Quota < 1 || family.Quota > 50 {
-				return fmt.Errorf("deterministic_discovery family %q quota must be between 1 and 50", family.ID)
-			}
-			totalQuota += family.Quota
-			if len(family.Queries) == 0 || len(family.Queries) > 32 {
-				return fmt.Errorf("deterministic_discovery family %q must have between 1 and 32 queries", family.ID)
-			}
-			totalQueries += len(family.Queries)
-			for queryIndex, query := range family.Queries {
-				if strings.TrimSpace(query.Text) == "" {
-					return fmt.Errorf("deterministic_discovery family %q query %d text is required", family.ID, queryIndex)
-				}
-				if query.ObjectType != "" && strings.TrimSpace(query.ObjectType) == "" {
-					return fmt.Errorf("deterministic_discovery family %q query %d object_type must not be whitespace", family.ID, queryIndex)
-				}
-				if query.ObjectType != "" && len(family.ObjectTypes) > 0 && !containsCaseInsensitive(family.ObjectTypes, query.ObjectType) {
-					return fmt.Errorf("deterministic_discovery family %q query %d object_type %q is not included in object_types", family.ID, queryIndex, query.ObjectType)
-				}
-			}
+	seenFamilies := make(map[string]struct{}, len(discovery.Families))
+	totalQuota := 0
+	totalQueries := 0
+	for index, family := range discovery.Families {
+		if err := validateFamily(section, index, family.ID, family.Quota, len(family.Queries), len(family.MatchTerms), seenFamilies); err != nil {
+			return err
+		}
+		if err := validateDiscoveryFamilyScope(family); err != nil {
+			return err
+		}
+		totalQuota += family.Quota
+		totalQueries += len(family.Queries)
+	}
+	if totalQuota > 500 {
+		return fmt.Errorf("deterministic_discovery family quotas total %d; maximum is 500", totalQuota)
+	}
+	if totalQueries > 128 {
+		return fmt.Errorf("deterministic_discovery contains %d queries; maximum is 128", totalQueries)
+	}
+	return nil
+}
 
-			if len(family.MatchTerms) == 0 || len(family.MatchTerms) > 64 {
-				return fmt.Errorf("deterministic_discovery family %q must have between 1 and 64 match_terms", family.ID)
-			}
-			if len(family.ObjectTypes) > 32 {
-				return fmt.Errorf("deterministic_discovery family %q must contain at most 32 object_types", family.ID)
-			}
-			if len(family.Modules) > 32 {
-				return fmt.Errorf("deterministic_discovery family %q must contain at most 32 modules", family.ID)
-			}
-			fields := []struct {
-				name   string
-				values []string
-			}{
-				{name: "match_terms", values: family.MatchTerms},
-				{name: "object_types", values: family.ObjectTypes},
-				{name: "modules", values: family.Modules},
-			}
-			for _, field := range fields {
-				seenValues := make(map[string]struct{}, len(field.values))
-				for valueIndex, value := range field.values {
-					trimmed := strings.TrimSpace(value)
-					if trimmed == "" {
-						return fmt.Errorf("deterministic_discovery family %q %s[%d] must not be empty", family.ID, field.name, valueIndex)
-					}
-					key := strings.ToLower(trimmed)
-					if _, exists := seenValues[key]; exists {
-						return fmt.Errorf("deterministic_discovery family %q %s value %q is duplicated", family.ID, field.name, value)
-					}
-					seenValues[key] = struct{}{}
-				}
-			}
+// validateDiscoveryFamilyScope checks the queries of a deterministic_discovery
+// family and its match_terms, object_types and modules classifiers.
+func validateDiscoveryFamilyScope(family DeterministicDiscoveryFamily) error {
+	for queryIndex, query := range family.Queries {
+		if strings.TrimSpace(query.Text) == "" {
+			return fmt.Errorf("deterministic_discovery family %q query %d text is required", family.ID, queryIndex)
 		}
-		if totalQuota > 500 {
-			return fmt.Errorf("deterministic_discovery family quotas total %d; maximum is 500", totalQuota)
+		if query.ObjectType != "" && strings.TrimSpace(query.ObjectType) == "" {
+			return fmt.Errorf("deterministic_discovery family %q query %d object_type must not be whitespace", family.ID, queryIndex)
 		}
-		if totalQueries > 128 {
-			return fmt.Errorf("deterministic_discovery contains %d queries; maximum is 128", totalQueries)
+		if query.ObjectType != "" && len(family.ObjectTypes) > 0 && !containsCaseInsensitive(family.ObjectTypes, query.ObjectType) {
+			return fmt.Errorf("deterministic_discovery family %q query %d object_type %q is not included in object_types", family.ID, queryIndex, query.ObjectType)
 		}
 	}
 
-	if s.ScoreShadow != nil {
-		if s.ScoreShadow.SeedMinScore < 1 || s.ScoreShadow.SeedMinScore > 100 {
-			return fmt.Errorf("score_shadow.seed_min_score must be between 1 and 100")
-		}
-		if s.ScoreShadow.ChildMaxScore < 0 || s.ScoreShadow.ChildMaxScore >= s.ScoreShadow.SeedMinScore {
-			return fmt.Errorf("score_shadow.child_max_score must be between 0 and seed_min_score-1")
-		}
-		if s.ScoreShadow.MaxSeedFindings < 0 || s.ScoreShadow.MaxSeedFindings > 500 {
-			return fmt.Errorf("score_shadow.max_seed_findings must be between 0 and 500")
-		}
-		if s.ScoreShadow.MaxChildrenPerSeed < 0 || s.ScoreShadow.MaxChildrenPerSeed > 50 {
-			return fmt.Errorf("score_shadow.max_children_per_seed must be between 0 and 50")
-		}
-		if s.ScoreShadow.MaxFollowUpsPerSeed < 0 || s.ScoreShadow.MaxFollowUpsPerSeed > 100 {
-			return fmt.Errorf("score_shadow.max_followups_per_seed must be between 0 and 100")
-		}
-		if harvest := s.ScoreShadow.CandidateHarvest; harvest != nil {
-			if harvest.PageSize < 0 || harvest.PageSize > 500 {
-				return fmt.Errorf("score_shadow.candidate_harvest.page_size must be between 0 and 500")
+	if len(family.ObjectTypes) > 32 {
+		return fmt.Errorf("deterministic_discovery family %q must contain at most 32 object_types", family.ID)
+	}
+	if len(family.Modules) > 32 {
+		return fmt.Errorf("deterministic_discovery family %q must contain at most 32 modules", family.ID)
+	}
+	fields := []struct {
+		name   string
+		values []string
+	}{
+		{name: "match_terms", values: family.MatchTerms},
+		{name: "object_types", values: family.ObjectTypes},
+		{name: "modules", values: family.Modules},
+	}
+	for _, field := range fields {
+		seenValues := make(map[string]struct{}, len(field.values))
+		for valueIndex, value := range field.values {
+			trimmed := strings.TrimSpace(value)
+			if trimmed == "" {
+				return fmt.Errorf("deterministic_discovery family %q %s[%d] must not be empty", family.ID, field.name, valueIndex)
 			}
-			if harvest.MaxPagesPerQuery < 0 || harvest.MaxPagesPerQuery > 20 {
-				return fmt.Errorf("score_shadow.candidate_harvest.max_pages_per_query must be between 0 and 20")
+			key := strings.ToLower(trimmed)
+			if _, exists := seenValues[key]; exists {
+				return fmt.Errorf("deterministic_discovery family %q %s value %q is duplicated", family.ID, field.name, value)
 			}
-			if len(harvest.Families) == 0 {
-				return fmt.Errorf("score_shadow.candidate_harvest.families must not be empty")
-			}
-			if len(harvest.Families) > 32 {
-				return fmt.Errorf("score_shadow.candidate_harvest.families must contain at most 32 entries")
-			}
-			seenFamilies := make(map[string]struct{}, len(harvest.Families))
-			for index, family := range harvest.Families {
-				familyID := strings.TrimSpace(family.ID)
-				if familyID == "" {
-					return fmt.Errorf("score_shadow.candidate_harvest.families[%d].id is required", index)
-				}
-				familyKey := strings.ToLower(familyID)
-				if _, exists := seenFamilies[familyKey]; exists {
-					return fmt.Errorf("score_shadow.candidate_harvest family id %q is duplicated", family.ID)
-				}
-				seenFamilies[familyKey] = struct{}{}
-				if family.Quota < 1 || family.Quota > 50 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q quota must be between 1 and 50", family.ID)
-				}
-				if len(family.Queries) == 0 || len(family.Queries) > 32 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 32 queries", family.ID)
-				}
-				if len(family.MatchTerms) == 0 || len(family.MatchTerms) > 64 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q must have between 1 and 64 match_terms", family.ID)
-				}
-				if len(family.SeedTerms) > 64 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q must contain at most 64 seed_terms", family.ID)
-				}
-				if family.MaxDerivedSeedQueries < 0 || family.MaxDerivedSeedQueries > 32 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q max_derived_seed_queries must be between 0 and 32", family.ID)
-				}
-				if family.DeriveSeedQueries && len(family.SeedTerms) == 0 {
-					return fmt.Errorf("score_shadow.candidate_harvest family %q requires seed_terms when derive_seed_queries is enabled", family.ID)
-				}
-				values := append(append(append([]string(nil), family.Queries...), family.MatchTerms...), family.SeedTerms...)
-				for _, value := range values {
-					if strings.TrimSpace(value) == "" {
-						return fmt.Errorf("score_shadow.candidate_harvest family %q contains an empty query, match term, or seed term", family.ID)
-					}
-				}
-			}
+			seenValues[key] = struct{}{}
 		}
 	}
+	return nil
+}
 
-	// Scenario must have either mission OR steps (or both, but at least one)
-	hasMission := s.Mission != ""
-	hasSteps := len(s.Steps) > 0
-
-	if !hasMission && !hasSteps {
-		return fmt.Errorf("scenario must have either a 'mission' field or 'steps' array (or both)")
+// validateScoreShadow checks the score_shadow policy.
+func (s *Scenario) validateScoreShadow() error {
+	if s.ScoreShadow == nil {
+		return nil
 	}
-
-	// If mission is present, validate max_runtime is reasonable
-	if hasMission && s.Limits != nil && s.Limits.MaxRuntime != "" {
-		_, err := s.Limits.ParseMaxRuntime()
-		if err != nil {
-			return fmt.Errorf("invalid max_runtime format: %w", err)
+	if s.ScoreShadow.SeedMinScore < 1 || s.ScoreShadow.SeedMinScore > 100 {
+		return fmt.Errorf("score_shadow.seed_min_score must be between 1 and 100")
+	}
+	if s.ScoreShadow.ChildMaxScore < 0 || s.ScoreShadow.ChildMaxScore >= s.ScoreShadow.SeedMinScore {
+		return fmt.Errorf("score_shadow.child_max_score must be between 0 and seed_min_score-1")
+	}
+	if s.ScoreShadow.MaxSeedFindings < 0 || s.ScoreShadow.MaxSeedFindings > 500 {
+		return fmt.Errorf("score_shadow.max_seed_findings must be between 0 and 500")
+	}
+	if s.ScoreShadow.MaxChildrenPerSeed < 0 || s.ScoreShadow.MaxChildrenPerSeed > 50 {
+		return fmt.Errorf("score_shadow.max_children_per_seed must be between 0 and 50")
+	}
+	if s.ScoreShadow.MaxFollowUpsPerSeed < 0 || s.ScoreShadow.MaxFollowUpsPerSeed > 100 {
+		return fmt.Errorf("score_shadow.max_followups_per_seed must be between 0 and 100")
+	}
+	harvest := s.ScoreShadow.CandidateHarvest
+	if harvest == nil {
+		return nil
+	}
+	const section = "score_shadow.candidate_harvest"
+	if err := validateFamilyPolicy(section, harvest.PageSize, harvest.MaxPagesPerQuery, len(harvest.Families)); err != nil {
+		return err
+	}
+	seenFamilies := make(map[string]struct{}, len(harvest.Families))
+	for index, family := range harvest.Families {
+		if err := validateFamily(section, index, family.ID, family.Quota, len(family.Queries), len(family.MatchTerms), seenFamilies); err != nil {
+			return err
+		}
+		if err := validateHarvestFamilyTerms(family); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// If steps are present, validate them
-	if !hasSteps {
-		return nil // Mission-based scenario, skip step validation
+// validateHarvestFamilyTerms checks the seed terms of a
+// score_shadow.candidate_harvest family and that none of its queries, match
+// terms or seed terms is blank.
+func validateHarvestFamilyTerms(family ScoreShadowCandidateFamily) error {
+	if len(family.SeedTerms) > 64 {
+		return fmt.Errorf("score_shadow.candidate_harvest family %q must contain at most 64 seed_terms", family.ID)
 	}
-
-	validStepTypes := map[string]bool{
-		"query":  true,
-		"expand": true,
-		"decide": true,
-		"act":    true,
-		"report": true,
+	if family.MaxDerivedSeedQueries < 0 || family.MaxDerivedSeedQueries > 32 {
+		return fmt.Errorf("score_shadow.candidate_harvest family %q max_derived_seed_queries must be between 0 and 32", family.ID)
 	}
+	if family.DeriveSeedQueries && len(family.SeedTerms) == 0 {
+		return fmt.Errorf("score_shadow.candidate_harvest family %q requires seed_terms when derive_seed_queries is enabled", family.ID)
+	}
+	values := append(append(append([]string(nil), family.Queries...), family.MatchTerms...), family.SeedTerms...)
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("score_shadow.candidate_harvest family %q contains an empty query, match term, or seed term", family.ID)
+		}
+	}
+	return nil
+}
 
+// validateFamilyPolicy checks the paging and the family count that
+// deterministic_discovery and score_shadow.candidate_harvest share. section
+// names the policy in the messages.
+func validateFamilyPolicy(section string, pageSize, maxPagesPerQuery, families int) error {
+	if pageSize < 0 || pageSize > 500 {
+		return fmt.Errorf("%s.page_size must be between 0 and 500", section)
+	}
+	if maxPagesPerQuery < 0 || maxPagesPerQuery > 20 {
+		return fmt.Errorf("%s.max_pages_per_query must be between 0 and 20", section)
+	}
+	if families == 0 {
+		return fmt.Errorf("%s.families must not be empty", section)
+	}
+	if families > 32 {
+		return fmt.Errorf("%s.families must contain at most 32 entries", section)
+	}
+	return nil
+}
+
+// validateFamily checks what every family of the two policies needs: an ID
+// that no earlier family in seen has, a quota of 1..50, 1..32 queries and
+// 1..64 match terms. section names the policy in the messages.
+func validateFamily(section string, index int, id string, quota, queries, matchTerms int, seen map[string]struct{}) error {
+	if err := validateUniqueID(section+".families", section+" family", index, id, seen); err != nil {
+		return err
+	}
+	if quota < 1 || quota > 50 {
+		return fmt.Errorf("%s family %q quota must be between 1 and 50", section, id)
+	}
+	if queries == 0 || queries > 32 {
+		return fmt.Errorf("%s family %q must have between 1 and 32 queries", section, id)
+	}
+	if matchTerms == 0 || matchTerms > 64 {
+		return fmt.Errorf("%s family %q must have between 1 and 64 match_terms", section, id)
+	}
+	return nil
+}
+
+// validateUniqueID requires entry index of a list to have a non-blank id that
+// seen does not hold yet, ignoring case and surrounding whitespace, and adds
+// it to seen. list names the list in the message for a blank id and item an
+// entry in the message for a duplicate.
+func validateUniqueID(list, item string, index int, id string, seen map[string]struct{}) error {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return fmt.Errorf("%s[%d].id is required", list, index)
+	}
+	key := strings.ToLower(trimmed)
+	if _, exists := seen[key]; exists {
+		return fmt.Errorf("%s id %q is duplicated", item, id)
+	}
+	seen[key] = struct{}{}
+	return nil
+}
+
+// validateGoals requires every goal to have an ID that no other goal has,
+// ignoring case and surrounding whitespace as for family IDs.
+func (s *Scenario) validateGoals() error {
+	seen := make(map[string]struct{}, len(s.Goals))
+	for index, goal := range s.Goals {
+		if err := validateUniqueID("goals", "goal", index, goal.ID, seen); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateLimits checks that max_runtime, when set, parses as a Go duration.
+// A zero or negative duration selects the runtime default.
+func (s *Scenario) validateLimits() error {
+	if _, err := s.Limits.ParseMaxRuntime(); err != nil {
+		return fmt.Errorf("invalid max_runtime format: %w", err)
+	}
+	return nil
+}
+
+// validateMission requires a mission. The mission engine is the only runner,
+// so steps without a mission cannot run.
+func (s *Scenario) validateMission() error {
+	if s.Mission != "" {
+		return nil
+	}
+	if len(s.Steps) > 0 {
+		return fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
+	}
+	return fmt.Errorf("scenario must have a 'mission' field")
+}
+
+// stepField is a field that a legacy step of some type must set.
+type stepField struct {
+	name  string
+	isSet func(Step) bool
+}
+
+var (
+	stepInputVar   = stepField{"input_var", func(step Step) bool { return step.InputVar != "" }}
+	stepOutputVar  = stepField{"output_var", func(step Step) bool { return step.OutputVar != "" }}
+	stepMCPTool    = stepField{"mcp_tool", func(step Step) bool { return step.MCPTool != "" }}
+	stepOutputFile = stepField{"output_file", func(step Step) bool { return step.OutputFile != "" }}
+)
+
+// requiredStepFields maps each legacy step type to the fields such a step
+// must set, in the order they are checked. validateStep checks the method of
+// a decide step and the actions of an act step after them.
+var requiredStepFields = map[string][]stepField{
+	"query":  {stepMCPTool, stepOutputVar},
+	"expand": {stepInputVar, stepMCPTool, stepOutputVar},
+	"decide": {stepInputVar, stepOutputVar},
+	"act":    {stepInputVar},
+	"report": {stepOutputFile},
+}
+
+// validateSteps checks the legacy steps.
+func (s *Scenario) validateSteps() error {
 	for i, step := range s.Steps {
-		if step.Type == "" {
-			return fmt.Errorf("step %d: type is required", i+1)
+		if err := validateStep(i+1, step); err != nil {
+			return err
 		}
+	}
+	return nil
+}
 
-		if !validStepTypes[step.Type] {
-			return fmt.Errorf("step %d: invalid type '%s' (must be one of: query, expand, decide, act, report)", i+1, step.Type)
-		}
-
-		if step.Name == "" {
-			return fmt.Errorf("step %d: name is required", i+1)
-		}
-
-		// Type-specific validation
-		switch step.Type {
-		case "query":
-			if step.MCPTool == "" {
-				return fmt.Errorf("step %d (%s): mcp_tool is required for query steps", i+1, step.Name)
-			}
-			if step.OutputVar == "" {
-				return fmt.Errorf("step %d (%s): output_var is required for query steps", i+1, step.Name)
-			}
-
-		case "expand":
-			if step.InputVar == "" {
-				return fmt.Errorf("step %d (%s): input_var is required for expand steps", i+1, step.Name)
-			}
-			if step.MCPTool == "" {
-				return fmt.Errorf("step %d (%s): mcp_tool is required for expand steps", i+1, step.Name)
-			}
-			if step.OutputVar == "" {
-				return fmt.Errorf("step %d (%s): output_var is required for expand steps", i+1, step.Name)
-			}
-
-		case "decide":
-			if step.InputVar == "" {
-				return fmt.Errorf("step %d (%s): input_var is required for decide steps", i+1, step.Name)
-			}
-			if step.OutputVar == "" {
-				return fmt.Errorf("step %d (%s): output_var is required for decide steps", i+1, step.Name)
-			}
-			if step.Method == "" {
-				return fmt.Errorf("step %d (%s): method is required for decide steps (llm or deterministic)", i+1, step.Name)
-			}
-			if step.Method == "llm" && step.LLM == nil {
-				return fmt.Errorf("step %d (%s): llm config is required when method is 'llm'", i+1, step.Name)
-			}
-			if step.Method == "deterministic" && step.Deterministic == nil {
-				return fmt.Errorf("step %d (%s): deterministic config is required when method is 'deterministic'", i+1, step.Name)
-			}
-
-		case "act":
-			if step.InputVar == "" {
-				return fmt.Errorf("step %d (%s): input_var is required for act steps", i+1, step.Name)
-			}
-			if len(step.Actions) == 0 {
-				return fmt.Errorf("step %d (%s): actions are required for act steps", i+1, step.Name)
-			}
-
-		case "report":
-			if step.OutputFile == "" {
-				return fmt.Errorf("step %d (%s): output_file is required for report steps", i+1, step.Name)
-			}
+// validateStep checks legacy step number n, counted from 1.
+func validateStep(n int, step Step) error {
+	if step.Type == "" {
+		return fmt.Errorf("step %d: type is required", n)
+	}
+	required, known := requiredStepFields[step.Type]
+	if !known {
+		return fmt.Errorf("step %d: invalid type '%s' (must be one of: query, expand, decide, act, report)", n, step.Type)
+	}
+	if step.Name == "" {
+		return fmt.Errorf("step %d: name is required", n)
+	}
+	for _, field := range required {
+		if !field.isSet(step) {
+			return fmt.Errorf("step %d (%s): %s is required for %s steps", n, step.Name, field.name, step.Type)
 		}
 	}
 
+	switch step.Type {
+	case "decide":
+		switch {
+		case step.Method == "":
+			return fmt.Errorf("step %d (%s): method is required for decide steps (llm or deterministic)", n, step.Name)
+		case step.Method == "llm" && step.LLM == nil:
+			return fmt.Errorf("step %d (%s): llm config is required when method is 'llm'", n, step.Name)
+		case step.Method == "deterministic" && step.Deterministic == nil:
+			return fmt.Errorf("step %d (%s): deterministic config is required when method is 'deterministic'", n, step.Name)
+		}
+	case "act":
+		if len(step.Actions) == 0 {
+			return fmt.Errorf("step %d (%s): actions are required for act steps", n, step.Name)
+		}
+	}
 	return nil
 }
 

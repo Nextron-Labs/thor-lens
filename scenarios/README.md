@@ -10,8 +10,8 @@ standalone CLI, and object-based evaluation workflow, see
 [`../docs/agents/scenarios.md`](../docs/agents/scenarios.md).
 
 The current worker executes **mission-based** scenarios. Legacy `steps` can
-still be parsed, but step-only scenarios cannot be run and steps attached to a
-mission are not executed.
+still be parsed, but steps attached to a mission are not executed, and a
+scenario with steps and no mission fails validation.
 
 The server resolves paths and symbolic links before reading, editing, or
 running a scenario and rejects files outside the configured scenario root.
@@ -55,14 +55,15 @@ mission: |
 | `annotation_context` | no | `all`, `human_only`, or `none`; default `all` |
 | `goals` | no | List of goal objects described below |
 | `limits` | no | Resource limits described below |
-| `mission` | yes for execution | Non-empty multi-line investigation instructions |
+| `mission` | yes | Non-empty multi-line investigation instructions |
 | `deterministic_discovery` | no | Optional bounded, scenario-owned literal discovery policy |
 | `score_shadow` | no | Optional deterministic score-shadow policy |
 | `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
-| `steps` | do not use for new scenarios | Legacy pipeline schema; step-only execution is unsupported |
+| `steps` | do not use for new scenarios | Legacy pipeline schema; validated beside a `mission` but not executed |
 
-At least one of `mission` or `steps` must be present for schema compatibility,
-but a runnable scenario needs `mission`.
+A scenario without `mission` fails validation. One that has `steps` instead
+fails with `step-based scenarios are not implemented; use a mission-based
+scenario`, because no runner executes steps.
 
 ## Existing annotation context
 
@@ -107,8 +108,9 @@ goals:
     success_criteria: Every new tag has a concise factual explanation
 ```
 
-`id`, `description`, and `success_criteria` are strings. Use stable, unique goal
-IDs within a scenario.
+`id`, `description`, and `success_criteria` are strings. Every goal needs an
+`id`, and goal IDs must be unique within a scenario, ignoring case and
+surrounding whitespace. Keep them stable.
 
 ## Limits
 
@@ -126,7 +128,8 @@ limits:
 All numeric values are integers. Use positive values to override a limit;
 missing, zero, or negative values use the runtime default. `max_runtime` uses
 Go duration syntax such as `30s`, `10m`, `2h`, or `1h30m` and must be greater
-than zero to override the default.
+than zero to override the default. A `max_runtime` that does not parse, such
+as `10` without a unit, fails validation.
 
 | Field | Meaning | Runtime default |
 |---|---|---:|
@@ -297,9 +300,9 @@ instead.
 
 The schema can also parse legacy `steps`. Their intended `type` values are
 `query`, `expand`, `decide`, `act`, and `report`; the intended `method` values
-for a `decide` step are `llm` and `deterministic`. Step-only scenarios are not
-executable, and steps attached to a mission are not run by the mission engine.
-Do not use `steps` in new scenarios.
+for a `decide` step are `llm` and `deterministic`. Steps attached to a mission
+are still validated but not run by the mission engine, and a scenario with
+steps and no mission fails validation. Do not use `steps` in new scenarios.
 
 ## Mission guidance
 

@@ -70,6 +70,15 @@ func TestValidateScenarioDirExitStatus(t *testing.T) {
 			wantStderr: "Validation errors",
 		},
 		{
+			// No runner executes steps, so a step-only file must not pass.
+			name: "step-only scenario",
+			files: map[string]string{
+				"a.yaml": "id: a\nname: A\nsteps:\n  - name: find\n    type: query\n    mcp_tool: search_events\n    output_var: events\n",
+			},
+			wantExit:   2,
+			wantStderr: "step-based scenarios are not implemented; use a mission-based scenario",
+		},
+		{
 			name:        "empty directory",
 			wantExit:    2,
 			wantNoFiles: true,
