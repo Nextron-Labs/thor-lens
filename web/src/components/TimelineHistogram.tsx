@@ -121,6 +121,7 @@ export function TimelineHistogram({
   const [histogramHeight, setHistogramHeight] = useLocalStorage({
     key: 'thor-lens:histogram-height:v1',
     defaultValue: 120,
+    getInitialValueInEffect: false,
   });
   const [containerWidth, setContainerWidth] = useState(800);
   const [focusedBucketIndex, setFocusedBucketIndex] = useState(0);
