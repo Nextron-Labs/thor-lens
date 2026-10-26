@@ -159,12 +159,13 @@ function responseLaneTotals(
 }
 
 // Loads the first count case events, in as many requests as the server's
-// limit needs. The answer carries the totals of the last request.
+// limit needs. The answer carries the totals of the last request; repeated
+// counts the rows the requests returned twice.
 async function loadCaseEvents(
   filter: Omit<CaseEventsFilter, 'limit' | 'offset'>,
   count: number,
   signal: AbortSignal,
-): Promise<CaseEventsResponse> {
+): Promise<{ data: CaseEventsResponse; repeated: number }> {
   const events: CaseEvent[] = [];
   const loadedIDs = new Set<string>();
   for (let offset = 0; ;) {
@@ -181,7 +182,7 @@ async function loadCaseEvents(
       events.push(event);
     }
     if (!data.has_more || page.length === 0 || offset >= count) {
-      return { ...data, events };
+      return { data: { ...data, events }, repeated: offset - events.length };
     }
   }
 }
@@ -757,6 +758,9 @@ export function CaseView({
   const loadingMoreRef = useRef(false);
   const actionEventIdRef = useRef<string | null>(null);
   const displayedDatasetKeyRef = useRef<string | null>(null);
+  // The rows the loaded pages repeated from cards already shown. The next
+  // page starts after every row read: the shown cards and these.
+  const repeatedRowsRef = useRef(0);
 
   const queryTypes = useMemo(
     () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
@@ -776,6 +780,7 @@ export function CaseView({
 
     if (displayedDatasetKeyRef.current !== datasetKey) {
       displayedDatasetKeyRef.current = null;
+      repeatedRowsRef.current = 0;
       setEvents([]);
       setTotal(0);
       setHasMore(false);
@@ -800,15 +805,16 @@ export function CaseView({
     // many as are loaded, so the analyst keeps their place. A new query starts
     // with the first page.
     const count = displayedDatasetKeyRef.current === datasetKey
-      ? Math.max(PAGE_SIZE, events.length)
+      ? Math.max(PAGE_SIZE, events.length + repeatedRowsRef.current)
       : PAGE_SIZE;
     loadCaseEvents({
       types: queryTypes,
       categories,
       lane,
       sortDirection,
-    }, count, controller.signal).then((data) => {
+    }, count, controller.signal).then(({ data, repeated }) => {
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
+      repeatedRowsRef.current = repeated;
       setEvents(data.events || []);
       setTotal(data.total || 0);
       setLaneTotals(responseLaneTotals(
@@ -851,16 +857,21 @@ export function CaseView({
         lane,
         sortDirection,
         limit: PAGE_SIZE,
-        offset: events.length,
+        offset: events.length + repeatedRowsRef.current,
       }, controller.signal);
       if (
         controller.signal.aborted ||
         requestId !== requestIdRef.current ||
         requestDatasetKey !== datasetKeyRef.current
       ) return;
+      const page = data.events || [];
+      // A dismissal or a reload aborts the page, so the cards shown when it
+      // started are the ones it extends.
+      const shownIDs = new Set(events.map((event) => event.event_id));
+      repeatedRowsRef.current += page.filter((event) => shownIDs.has(event.event_id)).length;
       setEvents((current) => {
         const existingIDs = new Set(current.map((event) => event.event_id));
-        return [...current, ...(data.events || []).filter((event) => !existingIDs.has(event.event_id))];
+        return [...current, ...page.filter((event) => !existingIDs.has(event.event_id))];
       });
       setTotal(data.total || 0);
       setLaneTotals(responseLaneTotals(
@@ -884,7 +895,7 @@ export function CaseView({
         if (!controller.signal.aborted) setLoadingMore(false);
       }
     }
-  }, [categories, events.length, hasMore, lane, loading, queryTypes, sortDirection]);
+  }, [categories, events, hasMore, lane, loading, queryTypes, sortDirection]);
 
   const beginAction = useCallback((eventId: string) => {
     if (actionEventIdRef.current !== null) return false;
