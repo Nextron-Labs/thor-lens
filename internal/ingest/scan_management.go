@@ -323,6 +323,8 @@ func (r *Receiver) scanMutationStateErrorLocked() error {
 		return nil
 	case LifecyclePublished:
 		return ErrAlreadyFinalized
+	case LifecycleReceiveFailed:
+		return ErrReceiveFailed
 	default:
 		return ErrFinalizing
 	}

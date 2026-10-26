@@ -109,7 +109,8 @@ func (h *caseHost) writeScanRemovalError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "received scan was not found; refresh the receiver state")
 	case errors.Is(err, ingest.ErrScanConnected):
 		writeError(w, http.StatusConflict, "this scan still has an active sender connection; stop or disconnect that sender before removing it")
-	case errors.Is(err, ingest.ErrAlreadyFinalized), errors.Is(err, ingest.ErrFinalizing), errors.Is(err, ingest.ErrClosed):
+	case errors.Is(err, ingest.ErrAlreadyFinalized), errors.Is(err, ingest.ErrFinalizing), errors.Is(err, ingest.ErrClosed),
+		errors.Is(err, ingest.ErrReceiveFailed):
 		writeError(w, http.StatusConflict, "received scans can only be removed while the receiver case is open")
 	case errors.Is(err, errScanRemovalBlocked):
 		writeError(w, http.StatusConflict, err.Error())
