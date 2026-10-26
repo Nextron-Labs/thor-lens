@@ -233,6 +233,10 @@ type uploadedImport struct {
 // receive reads the multipart form of the upload: case_name, which must come
 // before the source files, the source files, which it stages, and
 // log_timezone.
+//
+// A refused part is not read to its end: the refusal is sent at once, not
+// after a large file has arrived. net/http then reads at most 256 KB of the
+// rest of the body and closes the connection if more is left.
 func (u *uploadedImport) receive(form *multipart.Reader) *apiError {
 	for {
 		part, err := form.NextPart()
@@ -274,7 +278,6 @@ func (u *uploadedImport) receive(form *multipart.Reader) *apiError {
 // log_timezone are ignored.
 func (u *uploadedImport) receiveField(part *multipart.Part) *apiError {
 	value, err := readSetupField(part)
-	_ = part.Close()
 	if errors.Is(err, errSetupFieldTooLarge) {
 		return badRequest(err.Error())
 	}
@@ -310,7 +313,6 @@ func (u *uploadedImport) receiveField(part *multipart.Part) *apiError {
 // stageFile copies a source file into the upload directory, which it creates
 // for the first file.
 func (u *uploadedImport) stageFile(part *multipart.Part) *apiError {
-	defer part.Close()
 	if !u.reserved {
 		return badRequest("case_name must be provided before source files")
 	}
