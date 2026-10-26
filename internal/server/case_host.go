@@ -22,14 +22,7 @@ type caseHost struct {
 	cfg      Config
 	casesDir string
 
-	activationMu sync.Mutex
-	runtimeMu    sync.RWMutex
-	runtime      *caseRuntime
-
-	receiverBindingMu         sync.RWMutex
-	receiverBindingSuppressed bool
-	receiverBindingStatus     string
-	serviceCaseDeactivated    bool
+	serviceCase
 
 	jobsMu          sync.RWMutex
 	jobs            map[string]*importJobState
@@ -80,9 +73,6 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 			return root.RemoveAll(name)
 		},
 	}
-	if receiverCaseAutoActivationEnabled(cfg) {
-		host.receiverBindingStatus = mcpStatusWaitingForFirstBatch
-	}
 	return host, nil
 }
 
@@ -95,7 +85,7 @@ func (h *caseHost) Close() {
 		_ = h.ingestion.Close()
 	}
 	h.waitForImports(importShutdownGrace)
-	h.deactivateCase()
+	h.deactivateCase(false)
 }
 
 // shutdownContext returns a context that is done once the service begins to
@@ -169,64 +159,6 @@ func (h *caseHost) cancelActiveCaseRequests() {
 		runtime.beginClose()
 	}
 	h.runtimeMu.RUnlock()
-}
-
-// deactivateCase makes the active runtime unavailable before releasing its
-// resources. activationMu prevents a replacement runtime from being installed
-// until the old one has finished closing.
-func (h *caseHost) deactivateCase() bool {
-	h.activationMu.Lock()
-	defer h.activationMu.Unlock()
-
-	h.runtimeMu.Lock()
-	runtime := h.runtime
-	h.runtime = nil
-	h.runtimeMu.Unlock()
-	if runtime == nil {
-		return false
-	}
-
-	runtime.Close()
-	log.Info().Str("case", runtime.meta.CaseName).Str("case_dir", runtime.caseDir).Msg("Case closed")
-	return true
-}
-
-func (h *caseHost) activateCase(caseDir string) error {
-	h.activationMu.Lock()
-	defer h.activationMu.Unlock()
-
-	h.runtimeMu.RLock()
-	alreadyActive := h.runtime != nil
-	h.runtimeMu.RUnlock()
-	if alreadyActive {
-		return fmt.Errorf("a case is already active")
-	}
-
-	absCaseDir, err := filepath.Abs(caseDir)
-	if err != nil {
-		return fmt.Errorf("resolve case directory: %w", err)
-	}
-	// One process per case. newCaseRuntime reconciles the case's pending and
-	// running agent runs as interrupted by a previous process, so the lock comes
-	// first and stays with the runtime until it is closed. The lock is nil when
-	// it could not be taken (see lockCase) and the case opens without it.
-	lock, err := lockCase(absCaseDir)
-	if err != nil {
-		return err
-	}
-	runtime, err := newCaseRuntime(h.cfg, absCaseDir)
-	if err != nil {
-		_ = lock.Close()
-		return fmt.Errorf("open case %s: %w", filepath.Base(absCaseDir), err)
-	}
-	runtime.lock = lock
-
-	h.runtimeMu.Lock()
-	h.runtime = runtime
-	h.runtimeMu.Unlock()
-	h.clearServiceCaseDeactivated()
-	log.Info().Str("case", runtime.meta.CaseName).Str("case_dir", absCaseDir).Msg("Case activated")
-	return nil
 }
 
 func (h *caseHost) registerRoutes(mux *http.ServeMux) {

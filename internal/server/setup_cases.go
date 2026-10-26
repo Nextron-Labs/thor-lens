@@ -438,13 +438,8 @@ func (h *caseHost) handleCloseCase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusPreconditionFailed, "the active service case changed after confirmation; refresh the service state and confirm again")
 		return
 	}
-	h.markServiceCaseDeactivated()
-
-	// An explicit close is an operator override. Do this before detaching the
-	// runtime so the projection loop cannot reclaim the empty slot immediately
-	// after this request releases import admission.
-	h.suppressReceiverCaseAutoActivation()
-	if h.deactivateCase() {
+	// An explicit close is an operator override, see serviceCase.
+	if h.deactivateCase(true) {
 		// A completed browser import is retained for direct job/diagnostic API
 		// access, but it must no longer be advertised as the setup page's active
 		// import after its case is explicitly closed.

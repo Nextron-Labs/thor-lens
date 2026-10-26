@@ -52,7 +52,7 @@ func TestCaseLockFollowsTheRuntimeThroughDeactivationAndReactivation(t *testing.
 		t.Fatal("a refused activation released the lock of the open case")
 	}
 
-	if !host.deactivateCase() {
+	if !host.deactivateCase(false) {
 		t.Fatal("deactivateCase() found no case")
 	}
 	if !caseLockIsFree(t, caseDir) {
@@ -86,7 +86,7 @@ func TestCaseLockIsPerCase(t *testing.T) {
 
 	// A service that has closed its own case still cannot take one that another
 	// service has open, and its own case is free again.
-	if !first.deactivateCase() {
+	if !first.deactivateCase(false) {
 		t.Fatal("first deactivateCase() found no case")
 	}
 	if err := first.activateCase(secondDir); err == nil || !strings.Contains(err.Error(), "already open by another THOR Lens process") {

@@ -19,7 +19,7 @@ func TestCaseAPIRejectsRequestPinnedToPreviousActivation(t *testing.T) {
 			called = true
 		}),
 	}
-	host := &caseHost{runtime: runtime}
+	host := &caseHost{serviceCase: serviceCase{runtime: runtime}}
 	request := httptest.NewRequest(http.MethodGet, "/api/events", nil)
 	request.Header.Set(mcpprotocol.CaseActivationIDHeader, "previous-activation")
 	response := httptest.NewRecorder()
@@ -51,7 +51,7 @@ func TestDeactivateCaseCancelsPersistentMCPRequestBeforeClosingRuntime(t *testin
 		mcpHTTP: persistentHandler,
 		mcpSSE:  persistentHandler,
 	}
-	host := &caseHost{runtime: runtime}
+	host := &caseHost{serviceCase: serviceCase{runtime: runtime}}
 
 	go func() {
 		defer close(requestReturned)
@@ -63,7 +63,7 @@ func TestDeactivateCaseCancelsPersistentMCPRequestBeforeClosingRuntime(t *testin
 
 	waitForLifecycleSignal(t, started, "persistent MCP request to start")
 	deactivated := make(chan bool, 1)
-	go func() { deactivated <- host.deactivateCase() }()
+	go func() { deactivated <- host.deactivateCase(false) }()
 
 	waitForLifecycleSignal(t, cancelled, "persistent MCP request cancellation")
 	select {
@@ -96,8 +96,8 @@ func TestReplacementRuntimeServesRequestsAfterPersistentMCPDeactivation(t *testi
 		mcpHTTP: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 		mcpSSE:  http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 	}
-	host := &caseHost{runtime: oldRuntime}
-	if !host.deactivateCase() {
+	host := &caseHost{serviceCase: serviceCase{runtime: oldRuntime}}
+	if !host.deactivateCase(false) {
 		t.Fatal("deactivateCase returned false, want old runtime deactivated")
 	}
 
@@ -120,7 +120,7 @@ func TestReplacementRuntimeServesRequestsAfterPersistentMCPDeactivation(t *testi
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("replacement MCP status = %d, want %d", response.Code, http.StatusNoContent)
 	}
-	if !host.deactivateCase() {
+	if !host.deactivateCase(false) {
 		t.Fatal("deactivateCase returned false, want replacement runtime deactivated")
 	}
 }

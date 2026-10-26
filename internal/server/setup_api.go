@@ -112,10 +112,7 @@ func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 			state.MCP.ActiveAgentRuns = runtime.agentService.ActiveRunCount()
 		}
 	}
-	state.MCP.BindingMode, state.MCP.StatusReason = h.mcpBindingState(runtime)
-	if closingRuntime {
-		state.MCP.StatusReason = mcpStatusDeactivated
-	}
+	state.MCP.BindingMode, state.MCP.StatusReason = mcpBindingState(h.serviceCaseView(runtime, closingRuntime))
 
 	h.jobsMu.RLock()
 	activeImport := h.jobs[h.activeImportID]

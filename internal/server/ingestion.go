@@ -245,7 +245,7 @@ func (s *ingestionService) projectCommittedAndMaybeActivate(ctx context.Context)
 
 // projectDueAndMaybeActivate keeps receiver-case activation outside the
 // projection critical section. This preserves the global admission lock order
-// used by finalization and manual case lifecycle operations.
+// used by finalization and manual case lifecycle operations (see serviceCase).
 func (s *ingestionService) projectDueAndMaybeActivate(ctx context.Context, now time.Time) error {
 	err := s.projectDue(ctx, now)
 	if s.host != nil && ctx.Err() == nil {
@@ -705,7 +705,8 @@ func (h *caseHost) commitCaseDataWithLease(caseDir string, update func(*caseRunt
 	// When the destination already has a runtime, take a lifecycle reference and
 	// release the host locks before waiting for query readers. That lets
 	// deactivateCase cancel a long-running reader while Runtime.Close waits for
-	// this publication to finish, rather than forming a lock cycle.
+	// this publication to finish, rather than forming a lock cycle. serviceCase
+	// documents the lock order.
 	h.activationMu.Lock()
 	h.runtimeMu.RLock()
 	runtime := h.runtime
