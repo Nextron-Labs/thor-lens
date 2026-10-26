@@ -36,6 +36,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to find related events for")),
 		mcp.WithNumber("time_window_minutes", mcp.Description("Time window in minutes for temporal correlation (default 60, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 50, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("reference_limit", mcp.Description("Maximum reference matches (default and at most: limit). Entity and temporal matches share the rest of limit, so a smaller value keeps room for them when the event has many reference matches."), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Leave out entity and temporal matches that the case's saved exclusion filters hide (default true). Reference matches are never filtered, and entity matches ignore a filter that hides the pivot itself.")),
 	), h.handleFindRelatedEvents)
 
@@ -416,6 +417,10 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	if errResult != nil {
 		return errResult, nil
 	}
+	referenceLimit, errResult := parsePositiveBoundedArgument(request, "reference_limit", limit, limit)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get the source event
 	sourceEvent, err := h.query.GetEventDetailContext(ctx, eventID)
@@ -432,13 +437,15 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 
 	// Reference matches are the strongest correlations. Fetch each reference
 	// direction independently so a noisy shared target cannot hide a direct
-	// source or reverse reference.
-	referenceCandidates, referenceWarning, referenceHasMore, err := h.findReferenceRelatedEvents(ctx, sourceEvent, limit)
+	// source or reverse reference. A reference_limit below limit keeps room
+	// for the entity and temporal matches of an event whose reference target
+	// many events share.
+	referenceCandidates, referenceWarning, referenceHasMore, err := h.findReferenceRelatedEvents(ctx, sourceEvent, referenceLimit)
 	if err != nil {
 		return toolError("Failed to find reference-related events", map[string]interface{}{"details": err.Error()}), nil
 	}
-	if len(referenceCandidates) > limit {
-		referenceCandidates = referenceCandidates[:limit]
+	if len(referenceCandidates) > referenceLimit {
+		referenceCandidates = referenceCandidates[:referenceLimit]
 		referenceHasMore = true
 	}
 	for _, candidate := range referenceCandidates {
