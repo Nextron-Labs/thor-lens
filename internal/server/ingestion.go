@@ -62,11 +62,12 @@ type networkIngestionReceiver interface {
 	Snapshot() ingest.Snapshot
 	Finalize(context.Context, bool) error
 	CheckFinalize(bool, []ingest.ScanRemoval) error
+	PauseReceipt() func()
 	CommittedCheckpoint() (ingest.Checkpoint, error)
 	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
 	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)
 	RestoreScans([]ingest.ScanRemoval) error
-	DiscardRemovedScanSource(string) error
+	DiscardRemovedScanSources([]string) error
 }
 
 // generationNetworkIngestionReceiver tells an idle projection tick that the
@@ -874,45 +875,76 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 	return nil
 }
 
-func (h *caseHost) finalizeReceivedCase(ctx context.Context, request ingest.FinalizeRequest) error {
-	h.importAdmission.Lock()
-	defer h.importAdmission.Unlock()
+// sealTarget is where finalizeReceivedCase publishes a sealed receive session.
+type sealTarget struct {
+	caseDir string
+	// published is set when the session's case is already published.
+	published bool
+	// live is set when the live projection publishes the case.
+	live bool
+}
 
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if request.CaseName != h.cfg.IngestCase {
-		return fmt.Errorf("%w: configured ingestion case does not match", errIngestionSetupConflict)
+// checkSealTarget returns where the host publishes the case of the receive
+// session sessionID, or the error it refuses that seal with. The caller holds
+// importAdmission, so that no browser import or case activation changes the
+// answer until the seal has ended.
+func (h *caseHost) checkSealTarget(caseName, sessionID string) (sealTarget, error) {
+	if caseName != h.cfg.IngestCase {
+		return sealTarget{}, fmt.Errorf("%w: configured ingestion case does not match", errIngestionSetupConflict)
 	}
 	if h.hasActiveImport() {
-		return fmt.Errorf("%w: wait for the browser import", errIngestionSetupConflict)
+		return sealTarget{}, fmt.Errorf("%w: wait for the browser import", errIngestionSetupConflict)
 	}
 	liveService := h.ingestion
-	useLive := liveService != nil && liveService.hasLiveProjection(
-		request.IngestionSummary.SessionID, request.CaseName,
-	)
+	useLive := liveService != nil && liveService.hasLiveProjection(sessionID, caseName)
 
-	caseDir, err := h.caseDirForName(request.CaseName)
+	caseDir, err := h.caseDirForName(caseName)
 	if err != nil {
-		return fmt.Errorf("%w: invalid ingestion case name", errIngestionSetupConflict)
+		return sealTarget{}, fmt.Errorf("%w: invalid ingestion case name", errIngestionSetupConflict)
 	}
 	if info, err := os.Lstat(caseDir); err == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: a case with this name already exists", errIngestionCaseExists)
+			return sealTarget{}, fmt.Errorf("%w: a case with this name already exists", errIngestionCaseExists)
 		}
 		publishedMeta, loadErr := timeline.LoadCaseMeta(caseDir)
 		sameSession := loadErr == nil && publishedMeta.Ingestion != nil &&
-			publishedMeta.Ingestion.SessionID == request.IngestionSummary.SessionID
+			publishedMeta.Ingestion.SessionID == sessionID
 		if sameSession && (strings.EqualFold(publishedMeta.Ingestion.Lifecycle, string(ingest.LifecyclePublished)) ||
 			strings.EqualFold(publishedMeta.Ingestion.Finalization.Status, string(ingest.LifecyclePublished))) {
-			log.Info().Str("case", request.CaseName).Msg("Network-received case was already published for this ingestion session")
-			return nil
+			return sealTarget{caseDir: caseDir, published: true, live: useLive}, nil
 		}
 		if !useLive || !sameSession {
-			return fmt.Errorf("%w: a case with this name already exists", errIngestionCaseExists)
+			return sealTarget{}, fmt.Errorf("%w: a case with this name already exists", errIngestionCaseExists)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("%w: destination case could not be inspected", errIngestionSetupConflict)
+		return sealTarget{}, fmt.Errorf("%w: destination case could not be inspected", errIngestionSetupConflict)
+	}
+	if !useLive {
+		h.runtimeMu.RLock()
+		hasRuntime := h.runtime != nil
+		h.runtimeMu.RUnlock()
+		if hasRuntime {
+			return sealTarget{}, fmt.Errorf("%w: close the active case", errIngestionSetupConflict)
+		}
+	}
+	return sealTarget{caseDir: caseDir, live: useLive}, nil
+}
+
+// finalizeReceivedCase publishes the case of a seal once Receiver.Finalize
+// has stopped receipt. The seal (cleanupAndFinalize) holds importAdmission
+// across it and has already called checkSealTarget, so that the host does not
+// refuse a seal only after receipt has stopped.
+func (h *caseHost) finalizeReceivedCase(ctx context.Context, request ingest.FinalizeRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	target, err := h.checkSealTarget(request.CaseName, request.IngestionSummary.SessionID)
+	if err != nil {
+		return err
+	}
+	if target.published {
+		log.Info().Str("case", request.CaseName).Msg("Network-received case was already published for this ingestion session")
+		return nil
 	}
 	if len(request.Sources) == 0 {
 		return ingest.ErrNoRecords
@@ -935,20 +967,13 @@ func (h *caseHost) finalizeReceivedCase(ctx context.Context, request ingest.Fina
 		seenPaths[cleanPath] = struct{}{}
 		paths = append(paths, cleanPath)
 	}
-	if useLive {
-		if err := liveService.finalizeLive(ctx, request); err != nil {
+	if target.live {
+		if err := h.ingestion.finalizeLive(ctx, request); err != nil {
 			log.Error().Err(err).Str("case", request.CaseName).Msg("Live network ingestion finalization failed")
 			return errIngestionImportFailed
 		}
 		log.Info().Str("case", request.CaseName).Int("sources", len(paths)).Msg("Live network-received case sealed")
 		return nil
-	}
-
-	h.runtimeMu.RLock()
-	hasRuntime := h.runtime != nil
-	h.runtimeMu.RUnlock()
-	if hasRuntime {
-		return fmt.Errorf("%w: close the active case", errIngestionSetupConflict)
 	}
 
 	ingestionMeta := ingestionMetaFromSummary(request.IngestionSummary, h.cfg.IngestTLSCert != "")
@@ -957,8 +982,8 @@ func (h *caseHost) finalizeReceivedCase(ctx context.Context, request ingest.Fina
 	_, err = importer.Run(importer.Config{
 		LogPaths:    paths,
 		CaseName:    request.CaseName,
-		CaseDir:     caseDir,
-		EventsDir:   filepath.Join(caseDir, "events"),
+		CaseDir:     target.caseDir,
+		EventsDir:   filepath.Join(target.caseDir, "events"),
 		Workers:     4,
 		Replace:     false,
 		LogTimezone: h.cfg.IngestLogTimezone,

@@ -325,7 +325,7 @@ func TestDiscardWaitsForTheFlushLoopCheckpoint(t *testing.T) {
 	receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST-B", "scan-b", "next", `{}`)))
 	waitUntil(t, "the flush loop has fixed its state", func() bool { return checkpointInFlight(receiver) })
 	discarded := make(chan error, 1)
-	go func() { discarded <- receiver.DiscardRemovedScanSource(removal.ScanRef) }()
+	go func() { discarded <- receiver.DiscardRemovedScanSources([]string{removal.ScanRef}) }()
 	select {
 	case err := <-discarded:
 		t.Fatalf("the discard did not wait for the checkpoint in flight: %v", err)
@@ -333,7 +333,7 @@ func TestDiscardWaitsForTheFlushLoopCheckpoint(t *testing.T) {
 	}
 	release()
 	if err := <-discarded; err != nil {
-		t.Fatalf("DiscardRemovedScanSource: %v", err)
+		t.Fatalf("DiscardRemovedScanSources: %v", err)
 	}
 	waitUntil(t, "the checkpoint has returned", func() bool { return !checkpointInFlight(receiver) })
 

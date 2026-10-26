@@ -295,7 +295,8 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 // a seal refused after the removal could not bring it back.
 //
 // The check does not stop receipt. A sender that connects, or a record that
-// arrives, after the check can still make Finalize refuse after the removal.
+// arrives, after the check can still make Finalize refuse after the removal,
+// unless receipt is paused (PauseReceipt) from before the check to Finalize.
 func (r *Receiver) CheckFinalize(allowPartial bool, removing []ScanRemoval) error {
 	if r.cfg.Finalize == nil {
 		return ErrNoFinalizer
