@@ -4,6 +4,8 @@ import type { CaseMeta, EventsFilter } from '../api/types';
 import { isAbortError } from '../utils/abort';
 import { shallowEqual } from '../utils/shallowEqual';
 
+export type FacetCounts = ReturnType<typeof useFacetCounts>;
+
 // The counts the filter panel shows: the facet counts of the event list's
 // query and the case-wide tag counts.
 export function useFacetCounts() {

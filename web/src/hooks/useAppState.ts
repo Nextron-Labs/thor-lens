@@ -2,8 +2,6 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocalStorage } from '@mantine/hooks';
 import * as api from '../api/client';
 import type {
-  CaseMeta,
-  UIConfig,
   EventSummary,
   EventDetail,
   TimeBucket,
@@ -18,6 +16,7 @@ import { isAbortError } from '../utils/abort';
 import { buildEventsFilter } from '../utils/eventsFilter';
 import { parseAsUtc } from '../utils/eventTime';
 import { shallowEqual } from '../utils/shallowEqual';
+import { liveMetaSignature, useCaseBootstrap } from './useCaseBootstrap';
 import { useFacetCounts } from './useFacetCounts';
 import { usePagedList } from './usePagedList';
 
@@ -60,11 +59,6 @@ export interface Filters {
   selectedHostnames: string[];
   selectedScanStates: ScanState[];
 }
-
-const DEFAULT_CONFIG: UIConfig = {
-  timeline_min_date: '2000-01-01T00:00:00Z',
-  timeline_future_days: 7,
-};
 
 export const DEFAULT_FILTERS: Filters = {
   from: null,
@@ -143,28 +137,6 @@ function claimTimelineQuery(
   if (ran.current[query] === key) return false;
   ran.current[query] = key;
   return true;
-}
-
-// "a", "a and b", "a, b and c".
-function joinParts(parts: string[]): string {
-  return parts.length > 1
-    ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
-    : parts[0];
-}
-
-function liveMetaSignature(meta: CaseMeta): string {
-  return JSON.stringify({
-    dataRevision: meta.ingestion?.data_revision ?? meta.data_version,
-    lifecycle: meta.ingestion?.lifecycle,
-    materializedRecords: meta.ingestion?.materialized_records,
-    lastReceivedAt: meta.ingestion?.last_received_at,
-    scans: (meta.ingestion?.scans ?? []).map((scan) => [
-      scan.hostname,
-      scan.scan_id,
-      scan.finish_observed,
-      scan.last_received_at,
-    ]),
-  });
 }
 
 export function estimateBucketCount(from: string, to: string, bucketSize: ConcreteBucketSize): number {
@@ -256,12 +228,27 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setAllTags,
     setHostnameCounts,
   } = useFacetCounts();
-  const [meta, setMeta] = useState<CaseMeta | null>(null);
-  const [initialMetaSettled, setInitialMetaSettled] = useState(false);
-  // Counts the case loads: retryBootstrap starts another.
-  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
-  const [uiConfig, setUiConfig] = useState<UIConfig>(DEFAULT_CONFIG);
+  const {
+    meta,
+    initialMetaSettled,
+    bootstrapError,
+    retryBootstrap,
+    uiConfig,
+    saveSettings,
+    showSettings,
+    setShowSettings,
+    exclusionFilters,
+    setExclusionFilters,
+    setMeta,
+    liveDataRevisionRef,
+    liveMetaSignatureRef,
+  } = useCaseBootstrap({
+    metaRef,
+    facetCountsAppliedRef,
+    knownTagCountsRef,
+    setAllTags,
+    setHostnameCounts,
+  });
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
   const [scoreBuckets, setScoreBuckets] = useState<ScoreBucket[]>([]);
   const [baselineBuckets, setBaselineBuckets] = useState<TimeBucket[]>([]);
@@ -293,7 +280,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [loadedHistogramRangeKey, setLoadedHistogramRangeKey] = useState<string | null>(null);
   // The first histogram waits for the case load, which sizes its bars.
   const [histogramLoading, setHistogramLoading] = useState(true);
-  const [showSettings, setShowSettings] = useState(false);
   const [showDetailPanel, setShowDetailPanel] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   // Read the stored sort before the first query. Metadata names the same case
@@ -333,14 +319,11 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [histogramMaxBuckets, setHistogramMaxBuckets] = useState(DEFAULT_HISTOGRAM_MAX_BUCKETS);
   const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
   const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
-  const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
   const exclusionFilterKey = JSON.stringify(exclusionFilters);
   const eventDetailRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
   const histogramAbortController = useRef<AbortController | null>(null);
   const liveMetaAbortController = useRef<AbortController | null>(null);
-  const liveDataRevisionRef = useRef<number | undefined>(undefined);
-  const liveMetaSignatureRef = useRef<string | undefined>(undefined);
   const eventDetailAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
   // The key each Timeline query last ran for (claimTimelineQuery).
@@ -572,66 +555,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
   }, [bucketSizeOverrideIsValid]);
 
-  // Load the case. Each answer applies on its own: a failed request keeps its
-  // default (or the value of an earlier attempt). The tag and hostname counts
-  // reload with the Timeline, so only the failures that leave the case
-  // misrepresented are reported: no metadata, the default date window, or no
-  // exclusions listed while the server applies them.
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function init() {
-      const [metaResult, configResult, tagsResult, exclusionsResult, hostnameResult] = await Promise.allSettled([
-        api.getMeta(signal),
-        api.getConfig(signal),
-        api.getAllTags(signal),
-        api.getExclusionFilters(signal),
-        api.getHostnameCounts(signal),
-      ]);
-      if (signal.aborted) return;
-      if (metaResult.status === 'fulfilled') {
-        const metaData = metaResult.value;
-        liveDataRevisionRef.current = metaData.ingestion?.data_revision ?? metaData.data_version;
-        liveMetaSignatureRef.current = liveMetaSignature(metaData);
-        metaRef.current = metaData;
-        setMeta(metaData);
-      }
-      if (configResult.status === 'fulfilled') setUiConfig(configResult.value);
-      if (tagsResult.status === 'fulfilled') {
-        knownTagCountsRef.current = tagsResult.value || {};
-        setAllTags(knownTagCountsRef.current);
-      }
-      if (exclusionsResult.status === 'fulfilled') setExclusionFilters(exclusionsResult.value || []);
-      if (hostnameResult.status === 'fulfilled' && !facetCountsAppliedRef.current) {
-        setHostnameCounts(hostnameResult.value || {});
-      }
-
-      for (const result of [metaResult, configResult, tagsResult, exclusionsResult, hostnameResult]) {
-        if (result.status === 'rejected') console.error('Failed to load initial data:', result.reason);
-      }
-      const failures = ([
-        ['the case metadata', metaResult],
-        ['the Timeline settings', configResult],
-        ['the saved exclusion filters', exclusionsResult],
-      ] as const).flatMap(([part, result]) => (result.status === 'rejected' ? [{ part, reason: result.reason }] : []));
-      if (failures.length > 0) {
-        const { reason } = failures[0];
-        setBootstrapError(`Could not load ${joinParts(failures.map(({ part }) => part))}: ${
-          reason instanceof Error ? reason.message : 'the request failed'
-        }`);
-      }
-      setInitialMetaSettled(true);
-    }
-    void init();
-    return () => controller.abort();
-  }, [bootstrapAttempt, facetCountsAppliedRef, knownTagCountsRef, metaRef, setAllTags, setHostnameCounts]);
-
-  // Loads the case again after a failure. The error clears while it loads.
-  const retryBootstrap = useCallback(() => {
-    setBootstrapError(null);
-    setBootstrapAttempt((attempt) => attempt + 1);
-  }, []);
-
   // Loads the histogram of the query's mode, with the unfiltered baseline while
   // filters are active. preserveExisting keeps the current bars on screen until
   // the new ones arrive (live refresh).
@@ -815,13 +738,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
   }, [events, selectEvent]);
 
-  // Save settings
-  const saveSettings = useCallback(async (newConfig: UIConfig) => {
-    await api.saveConfig(newConfig);
-    setUiConfig(newConfig);
-    setShowSettings(false);
-  }, []);
-
   // The Timeline queries run only while the Timeline is shown, whenever their
   // request changes. Showing it again runs a query only if its request or the
   // case data changed while it was hidden: otherwise it keeps its loaded pages
@@ -970,7 +886,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setExclusionFilters(updatedFilters || []);
     // The exclusion key refreshes events, histogram data, and facet counts together.
     return added.created ? updatedFilters.find((filter) => filter.id === added.id) : undefined;
-  }, []);
+  }, [setExclusionFilters]);
 
   const removeExclusionFilter = useCallback(async (id: number): Promise<ExclusionFilter | undefined> => {
     const removedFilter = exclusionFilters.find((filter) => filter.id === id);
@@ -978,7 +894,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     const updatedFilters = await api.getExclusionFilters();
     setExclusionFilters(updatedFilters || []);
     return removedFilter;
-  }, [exclusionFilters]);
+  }, [exclusionFilters, setExclusionFilters]);
 
   // Bookmark operations
   const setHumanBookmark = useCallback(async (eventId: string, bookmarked: boolean) => {
@@ -1151,7 +1067,16 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       liveMetaAbortController.current?.abort();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [meta?.case_name, meta?.ingestion?.lifecycle, meta?.ingestion?.network_received, refreshLiveCaseData, metaRef]);
+  }, [
+    meta?.case_name,
+    meta?.ingestion?.lifecycle,
+    meta?.ingestion?.network_received,
+    refreshLiveCaseData,
+    metaRef,
+    liveDataRevisionRef,
+    liveMetaSignatureRef,
+    setMeta,
+  ]);
 
   return {
     // Data
