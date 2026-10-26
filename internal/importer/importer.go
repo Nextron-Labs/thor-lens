@@ -158,20 +158,16 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 		}
 	}()
 	run := &importRun{
-		cfg:                    cfg,
-		writer:                 writer,
-		registry:               registry,
-		parseReporter:          parseReporter,
-		scanEvidence:           scanEvidence,
-		progress:               progress,
-		sources:                describeInputSources(cfg.LogPaths),
-		logTimezone:            effectiveLogTimezone,
-		totals:                 result,
-		objectTypeCounts:       make(map[string]int64),
-		sourceObjectTypeCounts: make(map[string]int64),
-		timeBasisCounts:        make(map[string]int64),
-		recordKindCounts:       make(map[string]int64),
-		hostnameSet:            make(map[string]struct{}),
+		cfg:              cfg,
+		writer:           writer,
+		registry:         registry,
+		parseReporter:    parseReporter,
+		scanEvidence:     scanEvidence,
+		progress:         progress,
+		sources:          describeInputSources(cfg.LogPaths),
+		logTimezone:      effectiveLogTimezone,
+		totals:           result,
+		importAggregates: newImportAggregates(),
 	}
 
 	if err := run.importFiles(); err != nil {
@@ -385,12 +381,7 @@ type importRun struct {
 	// start its progress snapshots from the counters of the files before it.
 	totals *Result
 
-	objectTypeCounts       map[string]int64
-	sourceObjectTypeCounts map[string]int64
-	timeBasisCounts        map[string]int64
-	recordKindCounts       map[string]int64
-	hostnameSet            map[string]struct{}
-	minTs, maxTs           time.Time
+	importAggregates
 
 	// collectorFailed is set by the fileCollector of importFile when it
 	// fails, which fails the import; stopReading reads it.
@@ -636,12 +627,10 @@ func (c *fileCollector) collect(parsed parsedLine) {
 		}
 	}
 
-	lineWritten := c.err == nil
+	if c.err != nil {
+		return
+	}
 	for _, evt := range parsed.events {
-		if c.err != nil {
-			lineWritten = false
-			continue
-		}
 		if err := c.run.writer.Write(evt); err != nil {
 			c.err = fmt.Errorf(
 				"write event for %s line %d: %w",
@@ -650,81 +639,16 @@ func (c *fileCollector) collect(parsed parsedLine) {
 				err,
 			)
 			c.run.collectorFailed.Store(true)
-			lineWritten = false
-			continue
+			return
 		}
-
-		c.run.objectTypeCounts[evt.ObjectType]++
-		if evt.TimeBasis != "" {
-			c.run.timeBasisCounts[evt.TimeBasis]++
-		}
-		if evt.RecordKind != "" {
-			c.run.recordKindCounts[evt.RecordKind]++
-		}
-		if evt.Hostname != "" {
-			c.run.hostnameSet[evt.Hostname] = struct{}{}
-		}
-		if timeline.IsUntimedEvent(evt) {
-			c.counts.UntimedRows++
-			if strings.EqualFold(evt.RecordKind, "message") && evt.ObservedAt != nil {
-				c.counts.ObservationOnlyRows++
-			} else {
-				c.counts.FullyUntimedRows++
-			}
-		} else {
-			c.counts.TimelineTimedRows++
-			if evt.TimeKind == timeline.ExtractedLogTimeKind {
-				c.counts.ExtractedLogTimes++
-			}
-			if c.run.minTs.IsZero() || evt.Ts.Before(c.run.minTs) {
-				c.run.minTs = evt.Ts
-			}
-			if c.run.maxTs.IsZero() || evt.Ts.After(c.run.maxTs) {
-				c.run.maxTs = evt.Ts
-			}
-		}
-		c.counts.TimelineRows++
 	}
 
-	if !lineWritten {
-		return
-	}
+	// The line is counted once all its events are written. A line the
+	// collector failed on is not counted at all: the import fails.
 	c.run.scanEvidence.Record(c.file.index, parsed.work.lineNum, parsed.scanEnvelope)
-	c.counts.SourceRecords++
-	if len(parsed.events) > 0 {
-		c.run.sourceObjectTypeCounts[parsed.events[0].ObjectType]++
-	}
-	assessmentRecord := false
-	timedAssessmentRecord := false
-	for _, evt := range parsed.events {
-		if !strings.EqualFold(evt.RecordKind, "assessment") {
-			continue
-		}
-		assessmentRecord = true
-		if !timeline.IsUntimedEvent(evt) {
-			timedAssessmentRecord = true
-		}
-	}
-	if assessmentRecord {
-		c.counts.AssessmentSourceRecords++
-		if timedAssessmentRecord {
-			c.counts.TimedAssessmentRecords++
-		}
-		if parsed.detectionBearing {
-			c.counts.DetectionBearingSourceRecords++
-		}
-	}
-	if parsed.fallback {
-		c.counts.FallbackLines++
-		c.counts.ParseErrors++
-	} else {
-		c.counts.NormalizedLines++
-	}
+	c.counts.addRecord(parsed)
+	c.run.importAggregates.addRecord(parsed)
 	if parsed.diagnostic != nil {
-		c.counts.Diagnostics++
-		if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
-			c.counts.TimestampErrors++
-		}
 		c.run.scanEvidence.RecordDiagnostic(parsed.diagnostic.kind)
 	}
 
