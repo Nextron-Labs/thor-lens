@@ -474,6 +474,24 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     expect(itemCount()).toBe('30 case items');
   });
 
+  it('keeps loading further cards after a failed refresh', async () => {
+    lanes.actionable = cards(1, 120);
+    const view = renderCaseView();
+    await expectCards(cards(1, 50));
+
+    server.route('GET /api/case-events', () => new Reply(500, { error: 'busy' }));
+    view.refresh(1);
+    await waitFor(() => expect(errorAlert()).not.toBeNull());
+    // The kept cards are not the end of the lane.
+    expect(endMarker()).toBeNull();
+    server.route('GET /api/case-events', caseEventsRoute);
+    server.take();
+
+    await scrollToEnd();
+    expect(server.take()).toEqual([caseEvents({ offset: '50' })]);
+    await expectCards(cards(1, 100));
+  });
+
   it('keeps the cards when a page fails and tries the page again on the next scroll', async () => {
     lanes.actionable = cards(1, 120);
     renderCaseView();
