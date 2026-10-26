@@ -66,7 +66,7 @@ func TestSecondProcessCannotOpenCase(t *testing.T) {
 	var err error
 	select {
 	case err = <-opened:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("the second activateCase() blocked instead of failing")
 	}
 

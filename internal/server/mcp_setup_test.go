@@ -76,7 +76,7 @@ func TestMCPSetupStateReportsActiveRequestsAndAgentRuns(t *testing.T) {
 	}()
 	select {
 	case <-requestStarted:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("MCP request did not reach blocking handler")
 	}
 
@@ -87,7 +87,7 @@ func TestMCPSetupStateReportsActiveRequestsAndAgentRuns(t *testing.T) {
 	close(releaseRequest)
 	select {
 	case <-requestDone:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("MCP request did not finish")
 	}
 	if after := host.appState().MCP.ActiveRequests; after != 0 {

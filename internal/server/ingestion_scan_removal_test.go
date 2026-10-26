@@ -49,7 +49,7 @@ func TestFinalizeCleanupPrevalidatesEveryScanThenRemovesAndSeals(t *testing.T) {
 		host.Close()
 		select {
 		case <-serveDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Error("receiver did not stop")
 		}
 	})
@@ -68,7 +68,7 @@ func TestFinalizeCleanupPrevalidatesEveryScanThenRemovesAndSeals(t *testing.T) {
 	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, success)
 
 	var snapshot ingest.Snapshot
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		snapshot = receiver.Snapshot()
 		if snapshot.ActiveConnections == 0 && len(snapshot.Scans) == 3 && snapshot.Records == 9 {
@@ -181,19 +181,7 @@ func TestSealCleanupKeepsConfirmationsAfterMorePreviewsThanOneSealRemoves(t *tes
 		)
 	}
 	sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress, records)
-	// Every attempt is a spool of its own: receiving them can take longer
-	// than waitForCommittedRecords waits.
-	deadline := time.Now().Add(time.Minute)
-	for {
-		checkpoint, err := stack.receiver.CommittedCheckpoint()
-		if err == nil && stack.receiver.Snapshot().ActiveConnections == 0 && checkpoint.Summary.Records == int64(len(records)) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("receiver committed %d of %d records", checkpoint.Summary.Records, len(records))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	stack.waitForCommittedRecords(t, int64(len(records)))
 	if err := stack.service.projectCommitted(context.Background()); err != nil {
 		t.Fatalf("project received scans: %v", err)
 	}
@@ -284,7 +272,7 @@ func TestReceivedCompletedScanRemovalRebuildsActiveLiveCaseAndKeepsOtherScan(t *
 		host.Close()
 		select {
 		case <-serveDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Error("receiver did not stop")
 		}
 	})
@@ -298,7 +286,7 @@ func TestReceivedCompletedScanRemovalRebuildsActiveLiveCaseAndKeepsOtherScan(t *
 	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, keptScan)
 
 	var before ingest.Snapshot
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		before = receiver.Snapshot()
 		checkpoint, checkpointErr := receiver.CommittedCheckpoint()
@@ -430,11 +418,12 @@ func TestReceivedCompletedScanRemovalRebuildsActiveLiveCaseAndKeepsOtherScan(t *
 
 	// A removed identity stays tombstoned. A sender retry cannot recreate the
 	// deleted source or make its events visible again.
+	accepted := receiver.Snapshot().ConnectionsAccepted
 	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, droppedScan[:1])
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && receiver.Snapshot().ActiveConnections != 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitForCondition(t, "the receiver to handle the retried sender", func() bool {
+		snapshot := receiver.Snapshot()
+		return snapshot.ConnectionsAccepted > accepted && snapshot.ActiveConnections == 0
+	})
 	if replayed := receiver.Snapshot(); len(replayed.Scans) != 1 || replayed.Records != 2 {
 		t.Fatalf("tombstoned scan was recreated: %#v", replayed)
 	}

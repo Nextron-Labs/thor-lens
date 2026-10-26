@@ -149,7 +149,7 @@ func TestAgentServiceDeleteRunWaitsForExecutionReturn(t *testing.T) {
 	go func() { deleteDone <- service.DeleteRun(runID) }()
 	select {
 	case <-runCtx.Done():
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("DeleteRun did not cancel the worker")
 	}
 	select {
@@ -167,7 +167,7 @@ func TestAgentServiceDeleteRunWaitsForExecutionReturn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DeleteRun() error = %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("DeleteRun did not return after worker execution ended")
 	}
 	if _, err := store.GetRun(runID); err == nil {

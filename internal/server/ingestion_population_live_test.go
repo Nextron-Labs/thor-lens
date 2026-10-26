@@ -79,7 +79,7 @@ func TestLiveIngestViewAgreesWithTheSealedCaseOnPopulationEligibility(t *testing
 				host.Close()
 				select {
 				case <-serveDone:
-				case <-time.After(3 * time.Second):
+				case <-time.After(testWaitTimeout):
 					t.Error("receiver did not stop")
 				}
 			})

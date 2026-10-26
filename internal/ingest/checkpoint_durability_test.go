@@ -246,14 +246,23 @@ func TestConcurrentSendersKeepEveryRecordOnce(t *testing.T) {
 				want recoveredState
 			}
 			var images []image
-			deadline := time.Now().Add(time.Minute)
+			// On a loaded machine, receiving every record can take longer
+			// than a minute. The test fails once no record arrives for
+			// testWaitTimeout.
+			progress, progressed := int64(-1), time.Now()
+			stalled := func() bool {
+				if received := receivedRecords(receiver); received != progress {
+					progress, progressed = received, time.Now()
+				}
+				return time.Since(progressed) > testWaitTimeout
+			}
 			for len(images) < 3 {
 				if receivedRecords(receiver) >= int64(len(images)+1)*total/4 {
 					cfg, want := crashImage(t, receiver)
 					images = append(images, image{cfg: cfg, want: want})
 					continue
 				}
-				if time.Now().After(deadline) {
+				if stalled() {
 					t.Fatalf("receiver stalled at %d of %d records", receivedRecords(receiver), total)
 				}
 				time.Sleep(time.Millisecond)
@@ -264,7 +273,7 @@ func TestConcurrentSendersKeepEveryRecordOnce(t *testing.T) {
 				}
 			}
 			for receivedRecords(receiver) < total || receiver.Snapshot().ActiveConnections > 0 {
-				if time.Now().After(deadline) {
+				if stalled() {
 					t.Fatalf("receiver stalled at %d of %d records", receivedRecords(receiver), total)
 				}
 				time.Sleep(time.Millisecond)
@@ -378,14 +387,24 @@ func TestFailedGroupCheckpointStopsReceiptOnTheLastCheckpoint(t *testing.T) {
 			if err != nil {
 				t.Fatalf("checkpoint: %v", err)
 			}
+			releaseFlushLoop := func() {}
 			if !test.flushLoop {
 				receiver.stopFlushLoop()
+			} else {
+				// Hold the flush loop's next checkpoint until scan-b's records
+				// are in: a tick before the spool is read-only would commit the
+				// pending record, and one before scan-b's records would stop
+				// receipt without them.
+				receiver.flushMu.Lock()
+				releaseFlushLoop = sync.OnceFunc(receiver.flushMu.Unlock)
+				defer releaseFlushLoop()
 			}
 			receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST-A", "scan-a", "pending", `{}`)))
 			// The checkpoint opens a dirty spool to sync it, which a read-only
 			// spool refuses, as a failing disk refuses the sync.
 			restore := makeFileReadOnly(t, spoolOf(t, receiver, "HOST-A", "scan-a"))
 			received := 2 + test.send(receiver)
+			releaseFlushLoop()
 			stopped := waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Lifecycle != LifecycleOpen })
 			if stopped.Lifecycle != receiveFailed || stopped.Health != HealthFailed || stopped.Error != test.message {
 				t.Errorf("after the failed checkpoint: lifecycle=%s health=%s error=%q, want %s failed %q",

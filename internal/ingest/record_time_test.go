@@ -108,11 +108,9 @@ func TestOutOfRangeTHORTimeDoesNotStopReceipt(t *testing.T) {
 
 				fmt.Fprintf(sender, "%s\n%s\n", kind.record(at), v3Record("THOR assessment", "Info", "Files", "HOST-A", "scan-a", "after", `{}`))
 				// Wait for the periodic checkpoint that includes both records.
-				deadline := time.Now().Add(3 * time.Second)
-				for readManifest(t, receiver.sessionDir).Records < 4 && receiver.Snapshot().Lifecycle == LifecycleOpen &&
-					time.Now().Before(deadline) {
-					time.Sleep(5 * time.Millisecond)
-				}
+				waitUntil(t, "a checkpoint includes both records or receipt stops", func() bool {
+					return readManifest(t, receiver.sessionDir).Records >= 4 || receiver.Snapshot().Lifecycle != LifecycleOpen
+				})
 				if received := receiver.Snapshot(); received.Lifecycle != LifecycleOpen || received.Records != 4 {
 					t.Fatalf("after the record: lifecycle=%s error=%q records=%d, want an open session with 4 records",
 						received.Lifecycle, received.Error, received.Records)

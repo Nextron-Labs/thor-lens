@@ -90,7 +90,7 @@ func TestAgentServiceRunWorkerSurvivesPanickingRun(t *testing.T) {
 			}()
 			select {
 			case <-finished:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testWaitTimeout):
 				t.Fatal("worker goroutine did not finish")
 			}
 

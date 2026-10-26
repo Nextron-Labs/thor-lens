@@ -586,7 +586,7 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 		if err != nil {
 			t.Fatalf("receiver publication after query cancellation: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("receiver publication remained blocked after query cancellation")
 	}
 	select {
@@ -594,12 +594,12 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 		if !deactivated {
 			t.Fatal("deactivateCase returned false")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("deactivateCase deadlocked with receiver publication")
 	}
 	select {
 	case <-appStateDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("app-state read remained blocked after publication and deactivation")
 	}
 	if state := host.appState(); state.Mode != "setup" || state.ActiveCase != nil || state.MCP.Available {
@@ -668,7 +668,7 @@ func TestLiveIngestionIsQueryableBeforeCompletionAndFinalizesInPlace(t *testing.
 	projectionContext, stopProjection := context.WithCancel(context.Background())
 	service.startProjection(projectionContext)
 	caseDir := filepath.Join(casesDir, "live-population")
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		meta, loadErr := timeline.LoadCaseMeta(caseDir)
 		if loadErr == nil && meta.Ingestion != nil && meta.Ingestion.DataRevision == 1 {

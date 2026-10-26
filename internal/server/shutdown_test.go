@@ -81,7 +81,7 @@ func TestShutdownDuringUploadRemovesStaging(t *testing.T) {
 		if err != nil {
 			t.Errorf("run() after a stop during an upload = %v, want nil", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("the service did not stop")
 	}
 	entries, err := os.ReadDir(uploadRoot)
@@ -128,7 +128,7 @@ func TestShutdownTimeoutIsNotAnError(t *testing.T) {
 		if err != nil {
 			t.Errorf("superviseServers() after the shutdown timeout = %v, want nil", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("the service did not stop")
 	}
 	select {
@@ -136,7 +136,7 @@ func TestShutdownTimeoutIsNotAnError(t *testing.T) {
 		if err == nil {
 			t.Error("the request that outlived the shutdown timeout completed instead of being cut off")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Error("the request that outlived the shutdown timeout was left running")
 	}
 }
@@ -216,7 +216,7 @@ func waitForServiceToAccept(t *testing.T, baseURL string, runDone <-chan error) 
 
 func waitForCondition(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		if condition() {
 			return

@@ -323,7 +323,7 @@ func TestExplicitCloseInterruptsMCPRequestsAndAgentRuns(t *testing.T) {
 	requireServiceCase(t, "close", state, "", mcpBindingModeManual, mcpStatusDeactivated)
 	select {
 	case <-streamEnded:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("the SSE stream stayed open after the close")
 	}
 	if runCtx.Err() == nil {

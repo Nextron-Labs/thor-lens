@@ -73,7 +73,7 @@ func TestCommittedCheckpointReadsPublishedGenerationWithoutReceiverLock(t *testi
 		if info, statErr := os.Stat(spoolPath); statErr != nil || info.Size() <= outcome.checkpoint.Sources[0].Bytes {
 			t.Fatalf("physical uncommitted tail was not retained: info=%v err=%v", info, statErr)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWaitTimeout):
 		receiver.mu.Unlock()
 		t.Fatal("CommittedCheckpoint waited for Receiver.mu")
 	}
