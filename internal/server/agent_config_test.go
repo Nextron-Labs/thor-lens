@@ -630,3 +630,48 @@ func chdirTemp(t *testing.T) func() {
 		}
 	}
 }
+
+// A start without "config" runs with the stored configuration. A file that
+// exists but does not load refuses the start with the reason. Before, the run
+// started with the next file in line or with the defaults, which enable no
+// provider, and failed with "no default LLM provider is configured".
+func TestAgentRunStartRefusesAStoredConfigThatDoesNotLoad(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		path func(home string) string
+	}{
+		{"stored file", func(string) string { return getConfigPath() }},
+		{"home-directory file without a stored one", func(home string) string {
+			return filepath.Join(home, ".thorlens-agents", "config.yaml")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// A temporary working directory and home directory.
+			restoreCWD := chdirTemp(t)
+			defer restoreCWD()
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			path := test.path(home)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("llm:\n  timeout_seconds: 99999\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+			golden, err := json.Marshal(map[string]string{"error": "Failed to load config: " + path +
+				": invalid agent config: llm.timeout_seconds must be between 1 and 3600"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			requireAgentAnswer(t, "single start", serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost,
+				"/api/agents/runs", "", `{"scenario_path":"mission.yaml","dry_run":true}`), http.StatusInternalServerError, string(golden))
+			requireAgentAnswer(t, "batch start", serveAgentRequest(handler.HandleStartBatchAgentRuns, http.MethodPost,
+				"/api/agents/runs/batch", "", `{"scenario_paths":["mission.yaml"],"dry_run":true}`), http.StatusInternalServerError, string(golden))
+			if runs, err := service.ListRuns("", 10); err != nil || len(runs) != 0 {
+				t.Errorf("runs = %d (error %v), want none", len(runs), err)
+			}
+		})
+	}
+}
