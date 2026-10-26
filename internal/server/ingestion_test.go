@@ -39,6 +39,7 @@ func (receiverWithoutScans) PreviewScanRemoval(string) (ingest.ScanRemoval, erro
 func (receiverWithoutScans) CheckFinalize(bool, []ingest.ScanRemoval) error {
 	return ingest.ErrScanNotFound
 }
+func (receiverWithoutScans) PauseReceipt() func() { return func() {} }
 func (receiverWithoutScans) RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
 	return nil, ingest.ErrScanNotFound
 }

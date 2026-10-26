@@ -71,6 +71,11 @@ func (s *ingestionService) cleanupAndFinalize(
 		}
 	}
 	if len(cleanup) > 0 {
+		// The cleanup checks the seal before it removes anything. A sender
+		// that connected after that check would make Finalize refuse after
+		// the removal, so no sender is taken until Finalize has run.
+		resume := s.receiver.PauseReceipt()
+		defer resume()
 		if err := s.cleanupScansForFinalize(ctx, allowPartial, cleanup); err != nil {
 			return err
 		}

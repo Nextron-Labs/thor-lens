@@ -471,9 +471,11 @@ when it would not: when the remaining scans are incomplete and the request
 does not allow a partial seal, when no received records would remain, or
 while any sender is connected. It then removes the confirmed set in one
 durable receiver checkpoint, rebuilds the live projection once, and seals only
-after cleanup succeeds. That check does not pause receipt: a sender that
-connects while the cleanup rebuilds the case still makes the seal fail after
-the removal, and the seal can be tried again once it disconnects. This
+after cleanup succeeds. While the cleanup and the seal run, Lens takes no new
+sender connection: a sender that connects meanwhile waits, and is turned away
+once the seal has stopped receipt, as after any seal. If the cleanup fails or
+the seal is refused before receipt stops, Lens takes the waiting sender instead
+and receives what it sent. This
 supports the common workflow of removing failed attempts after successful
 same-host retries without a sequence of separate rebuilds. One seal removes at
 most 256 scans. When more attempts qualify, the review checks and offers the

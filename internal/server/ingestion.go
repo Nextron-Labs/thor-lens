@@ -62,6 +62,7 @@ type networkIngestionReceiver interface {
 	Snapshot() ingest.Snapshot
 	Finalize(context.Context, bool) error
 	CheckFinalize(bool, []ingest.ScanRemoval) error
+	PauseReceipt() func()
 	CommittedCheckpoint() (ingest.Checkpoint, error)
 	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
 	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)

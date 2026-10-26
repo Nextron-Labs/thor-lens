@@ -38,6 +38,10 @@ type Receiver struct {
 	listenAddress string
 	closed        bool
 	serving       bool
+	// receiptPauses counts the PauseReceipt calls not yet resumed, and
+	// receiptResumed is closed once the last of them resumes.
+	receiptPauses  int
+	receiptResumed chan struct{}
 
 	connectionsMu sync.Mutex
 	connections   map[net.Conn]*connectionState
@@ -477,11 +481,51 @@ func (r *Receiver) Serve(ctx context.Context) error {
 			r.recordDeniedConnection()
 			continue
 		}
-		if !r.addConnection(connection) {
+		if !r.admitConnection(connection) {
 			_ = connection.Close()
 			continue
 		}
 		go r.handleConnection(connection)
+	}
+}
+
+// PauseReceipt keeps the receiver from taking new sender connections until
+// the returned resume is called; the connections it has taken stay. A sender
+// that connects meanwhile, and every sender after it, waits: it is taken once
+// receipt resumes, or turned away if Finalize or Close has stopped receipt by
+// then. While receipt is paused, Finalize therefore sees the senders that
+// CheckFinalize saw. Pauses can overlap; resume may be called more than once.
+func (r *Receiver) PauseReceipt() (resume func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.receiptPauses == 0 {
+		r.receiptResumed = make(chan struct{})
+	}
+	r.receiptPauses++
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.receiptPauses--
+		if r.receiptPauses == 0 {
+			close(r.receiptResumed)
+			r.receiptResumed = nil
+		}
+	})
+}
+
+// admitConnection takes a connection that Serve accepted, waiting while
+// receipt is paused, and reports whether the receiver took it.
+func (r *Receiver) admitConnection(connection net.Conn) bool {
+	for {
+		added, paused := r.addConnection(connection)
+		if paused == nil {
+			return added
+		}
+		select {
+		case <-paused:
+		case <-r.shutdown:
+			return false
+		}
 	}
 }
 
@@ -505,24 +549,30 @@ func (r *Receiver) remoteAllowed(remote net.Addr) bool {
 	return false
 }
 
-func (r *Receiver) addConnection(connection net.Conn) bool {
+// addConnection registers connection and reports whether it did. While
+// receipt is paused it registers nothing and returns a channel that is closed
+// when receipt resumes.
+func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.state.Lifecycle != LifecycleOpen {
-		return false
+		return false, nil
+	}
+	if r.receiptPauses > 0 {
+		return false, r.receiptResumed
 	}
 	r.connectionsMu.Lock()
 	if len(r.connections) >= r.cfg.MaxConnections {
 		r.connectionsMu.Unlock()
 		r.transportErrors.Add(1)
-		return false
+		return false, nil
 	}
 	r.state.ConnectionsAccepted++
 	r.markDirtyLocked(nil)
 	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{})}
 	r.connectionsWG.Add(1)
 	r.connectionsMu.Unlock()
-	return true
+	return true, nil
 }
 
 func (r *Receiver) handleConnection(connection net.Conn) {
