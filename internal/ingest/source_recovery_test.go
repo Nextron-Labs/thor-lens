@@ -304,16 +304,13 @@ func TestNewScanDoesNotRewriteTheManifest(t *testing.T) {
 	defer receiver.Close()
 	receiver.stopFlushLoop()
 	path := filepath.Join(receiver.sessionDir, manifestFileName)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := readSessionFile(t, path)
 	for _, hostname := range []string{"HOST-A", "HOST-B", "HOST-C"} {
 		receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", hostname, "scan", "started", `{}`)))
 	}
-	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
-		t.Errorf("three new scans rewrote the manifest before the next checkpoint (it lists %d sources), error=%v",
-			len(readManifest(t, receiver.sessionDir).Sources), err)
+	if after := readSessionFile(t, path); string(after) != string(before) {
+		t.Errorf("three new scans rewrote the manifest before the next checkpoint (it lists %d sources)",
+			len(readManifest(t, receiver.sessionDir).Sources))
 	}
 	receiver.mu.Lock()
 	err = receiver.flushLocked()

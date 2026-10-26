@@ -162,12 +162,11 @@ func makeReadOnly(t *testing.T, dir string) func() {
 	return restore
 }
 
+// readManifest decodes the manifest in sessionDir as it is on disk, which a
+// running receiver may be replacing (see readSessionFile).
 func readManifest(t *testing.T, sessionDir string) manifest {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(sessionDir, manifestFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := readSessionFile(t, filepath.Join(sessionDir, manifestFileName))
 	var state manifest
 	if err := json.Unmarshal(data, &state); err != nil {
 		t.Fatal(err)

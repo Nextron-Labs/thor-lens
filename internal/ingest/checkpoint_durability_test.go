@@ -39,15 +39,7 @@ func crashImage(t *testing.T, receiver *Receiver) (Config, recoveredState) {
 	receiver.mu.Lock()
 	defer receiver.mu.Unlock()
 	copyFile := func(from, to string) {
-		var data []byte
-		err := retryTransient(func() (err error) {
-			data, err = os.ReadFile(from)
-			return err
-		}, isTransientFileError, time.Sleep)
-		if err == nil {
-			err = os.WriteFile(to, data, 0o600)
-		}
-		if err != nil {
+		if err := os.WriteFile(to, readSessionFile(t, from), 0o600); err != nil {
 			t.Fatalf("copy %s into the crash image: %v", from, err)
 		}
 	}

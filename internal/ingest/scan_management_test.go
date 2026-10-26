@@ -75,10 +75,7 @@ func TestScanLifecycleMetadataAndOpaqueRefSurviveV1Recovery(t *testing.T) {
 	if len(recoveredSnapshot.Scans) != 1 || recoveredSnapshot.Scans[0].ScanRef != firstRef {
 		t.Fatalf("recovered scan refs = %#v, want %q", recoveredSnapshot.Scans, firstRef)
 	}
-	committed, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	committed := readSessionFile(t, manifestPath)
 	var normalized manifest
 	if err := json.Unmarshal(committed, &normalized); err != nil || normalized.Version != 1 || !strings.Contains(string(committed), firstRef) {
 		t.Fatalf("normalized v1 manifest = %s", committed)
