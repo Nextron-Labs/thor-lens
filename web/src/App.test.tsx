@@ -99,6 +99,9 @@ interface FakeServer {
   dismissedCaseEvents: Set<string>;
   // The tags added to an event, by event ID.
   eventTags: Map<string, string[]>;
+  // The object an event's details reference, by event ID. A reference
+  // resolves to the events whose object ID is its target.
+  references: Map<string, string>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -185,6 +188,16 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
         });
       case '/api/agents/runs':
         return json([]);
+      case '/api/reference-targets': {
+        const target = url.searchParams.get('target_id');
+        return json({
+          target_id: target,
+          events: server.events
+            .filter((event) => `object-${event.event_id}` === target)
+            .map((event) => ({ ...withTags(event), object_id: `object-${event.event_id}` })),
+          has_more: false,
+        });
+      }
     }
     const detail = path.match(/^\/api\/event\/([0-9a-f]{16})$/);
     if (detail) {
@@ -195,7 +208,9 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
           object_id: `object-${event.event_id}`,
           raw_object: '{}',
           raw_reasons: '[]',
-          raw_references: '[]',
+          raw_references: server.references.has(event.event_id)
+            ? JSON.stringify([{ target_id: server.references.get(event.event_id), relation_name: 'drops' }])
+            : '[]',
         });
       }
     }
@@ -263,6 +278,7 @@ beforeEach(() => {
     caseEvents: [],
     dismissedCaseEvents: new Set(),
     eventTags: new Map(),
+    references: new Map(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1175,7 +1191,9 @@ describe('App keyboard shortcuts', () => {
   }
 
   // The compact layout shows the details in a dialog over the timeline.
-  describe('with the compact details open', () => {
+  // These mount the whole App and walk through its dialogs; under load one
+  // took longer than Vitest's 5 s default.
+  describe('with the compact details open', { timeout: 15_000 }, () => {
     let matchMedia: typeof window.matchMedia;
     beforeEach(() => {
       matchMedia = window.matchMedia;
@@ -1229,24 +1247,98 @@ describe('App keyboard shortcuts', () => {
       expect(document.activeElement).toBe(within(dialog).getByPlaceholderText('Add tag...'));
     });
 
-    // Unlike the details dialog, the filters drawer holds no shortcut back:
-    // they act on the timeline behind it.
-    it('act on the timeline behind the filters drawer once they are closed', async () => {
+    // Like the details dialog, the filters drawer holds back the shortcuts
+    // that would act on the timeline behind it; `/` and `c` act on its search
+    // box.
+    it('leave the timeline behind the filters drawer alone once they are closed', async () => {
       const dialog = await openCompactDetails();
       fireEvent.keyDown(dialog, { key: 'Escape' });
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Evidence details' })).toBeNull());
       act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
       fireEvent.keyDown(document.body, { key: '/' });
       const drawer = await screen.findByRole('dialog', { name: 'Filters' });
+      const search = within(drawer).getByLabelText<HTMLInputElement>('Search evidence');
+      await waitFor(() => expect(document.activeElement).toBe(search));
+      act(() => drawer.focus());
+
+      // The keys that select an event or open the details come last: the
+      // details dialog they open would hold back the others.
+      for (const key of ['b', 'f', 'p', 'j', 'ArrowDown', 'k', 't', 'Enter', 'ArrowRight']) {
+        fireEvent.keyDown(drawer, { key });
+      }
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect({
+        selected: selectedTitles(),
+        details: Boolean(screen.queryByRole('dialog', { name: 'Evidence details' })),
+        bookmarks: server.requests
+          .filter(({ method, url }) => method === 'PUT' && url.pathname.endsWith('/bookmark')).length,
+        exclusions: requestBodies('POST', '/api/exclusion-filters'),
+        drawer: Boolean(screen.queryByRole('dialog', { name: 'Filters' })),
+      }).toEqual({
+        selected: ['Event 0 title'],
+        details: false,
+        bookmarks: 0,
+        exclusions: [],
+        drawer: true,
+      });
+
+      fireEvent.change(search, { target: { value: 'file1' } });
+      fireEvent.keyDown(search, { key: 'Enter' });
+      await waitFor(() => expect(latestEventQuery().q).toBe('file1'));
       const refresh = within(drawer).getByRole('button', { name: 'Refresh evidence and annotations' });
       act(() => refresh.focus());
+      fireEvent.keyDown(refresh, { key: 'c' });
+      await waitFor(() => expect(latestEventQuery().q).toBeUndefined());
+      expect(search.value).toBe('');
+      fireEvent.keyDown(refresh, { key: '/' });
+      expect(document.activeElement).toBe(search);
+    });
 
-      fireEvent.keyDown(refresh, { key: 'j' });
-      await waitFor(() => expect(selectedTitles()).toEqual(['Event 1 title']));
-      fireEvent.keyDown(refresh, { key: 'b' });
-      await screen.findByText('Analyst bookmark added');
-      expect(requestsTo('PUT', `/api/event/${server.events[1].event_id}/bookmark`)).toHaveLength(1);
-      expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeNull();
+    // Event 0 references the object of Event 2. The reference button goes
+    // away with Event 0, so focus falls back to the dialog.
+    async function openReferencedEvent() {
+      server.references.set(server.events[0].event_id, `object-${server.events[2].event_id}`);
+      const dialog = await openCompactDetails();
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Refs' }));
+      const reference = within(dialog).getByRole('button', {
+        name: `Open referenced object object-${server.events[2].event_id}`,
+      });
+      act(() => reference.focus());
+      fireEvent.click(reference);
+      await within(dialog).findByRole('button', { name: 'Back to Event 0 title' });
+      await waitFor(() => expect(document.activeElement).toBe(dialog));
+      return dialog;
+    }
+
+    const shownInDetails = () => {
+      const details = screen.queryByRole('dialog', { name: 'Evidence details' });
+      return details && within(details).queryByText(/^Event \d+ title$/)?.textContent;
+    };
+
+    // As in the wide layout, Left and Esc go back in reference inspection
+    // first. Without a referenced event Esc closes the dialog, and Left does
+    // nothing there.
+    it('go back from a referenced event on Left', async () => {
+      const dialog = await openReferencedEvent();
+
+      fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+      const afterBack = shownInDetails();
+      fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+
+      expect({ afterBack, afterSecond: shownInDetails() })
+        .toEqual({ afterBack: 'Event 0 title', afterSecond: 'Event 0 title' });
+    });
+
+    it('go back from a referenced event on Esc before Esc closes them', async () => {
+      const dialog = await openReferencedEvent();
+
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      const afterBack = shownInDetails();
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+
+      expect({ afterBack, afterSecond: shownInDetails() })
+        .toEqual({ afterBack: 'Event 0 title', afterSecond: null });
     });
   });
 
