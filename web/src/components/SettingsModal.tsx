@@ -194,6 +194,7 @@ export function SettingsModal({
         value={activeTab} 
         onChange={setActiveTab}
         orientation="vertical"
+        classNames={{ tab: 'settings-tab' }}
         styles={{
           root: { display: 'flex', minHeight: 450 },
           list: { 
@@ -206,10 +207,6 @@ export function SettingsModal({
             justifyContent: 'flex-start',
             padding: '10px 12px',
             borderRadius: 0,
-            '&[data-active]': {
-              background: 'var(--mantine-color-dark-6)',
-              borderRight: '2px solid var(--mantine-color-forensicBlue-5)',
-            },
           },
           panel: {
             padding: 16,

@@ -1,30 +1,12 @@
 import { memo } from 'react';
 import { Box, Tooltip } from '@mantine/core';
-import type { ScoreBucket, TimeBucket } from '../api/types';
+import { HOST_BREAKDOWN_HEIGHT, type HistogramBarModel } from '../utils/histogramBarModel';
 import { CountBucketTooltip, ScoreBucketTooltip } from './HistogramTooltips';
 
 const SELECTED_BAR_OUTLINE = '1px solid var(--mantine-color-gray-1)';
-export const HOST_BREAKDOWN_HEIGHT = 6;
 // A bucket's type and host counts are only in its details: show them on
 // keyboard focus and touch as well as on mouse hover.
 const BUCKET_TOOLTIP_EVENTS = { hover: true, focus: true, touch: true };
-
-// What one bar shows. It depends only on the loaded buckets and the display
-// options, so dragging a selection or moving focus does not rebuild it.
-export type HistogramBarModel = {
-  key: string;
-  ariaLabel: string;
-  baselineHeight: string;
-  baselineMinHeight: number;
-  baselineOpacity: number;
-  height: string;
-  minHeight: number;
-  color: string;
-  hostStrip: Array<{ key: string; count: number; color: string }>;
-} & (
-  | { mode: 'count'; bucket: TimeBucket; totalBucket: TimeBucket }
-  | { mode: 'score'; bucket: ScoreBucket; totalBucket: ScoreBucket }
-);
 
 interface HistogramBarProps {
   model: HistogramBarModel;

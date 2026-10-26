@@ -98,7 +98,7 @@ The Timeline combines a histogram, an evidence table, a filter panel, and a
 detail inspector. On narrower screens, filters and details move into drawers
 instead of using the desktop resizable columns. The details drawer keeps
 keyboard focus inside it; `Esc` closes it unless focus is in a text field or an
-open menu.
+open menu, or a referenced event is open: then `Esc` goes back first.
 
 Switching to another view and back keeps the Timeline as it was left: the
 loaded rows and their scroll position, the expanded filter sections, and the
@@ -319,10 +319,12 @@ See [agent configuration](agents/config.md) and
 ## Keyboard shortcuts
 
 Timeline shortcuts are disabled while focus is in an input or textarea and do
-not intercept Command/Ctrl/Alt combinations. While the details drawer of
-narrower screens is open, `b` and `t` act on the event it shows and `Esc`
-closes the drawer; the other shortcuts would change the timeline behind it and
-do nothing.
+not intercept Command/Ctrl/Alt combinations. On narrower screens, while the
+details drawer is open, `b` and `t` act on the event it shows, `Left` and `Esc`
+go back in reference inspection, and `Esc` closes the drawer when there is
+nothing to go back to. While the filters drawer is open, `/` and `c` focus and
+clear its search box. The other shortcuts would change the timeline behind a
+drawer and do nothing.
 
 | Key | Action |
 |---|---|

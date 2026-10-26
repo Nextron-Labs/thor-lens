@@ -154,8 +154,8 @@ func (e *DuckDBEngine) GetLogLineNeighborhoodContext(ctx context.Context, eventI
 			       COALESCE(raw_object, '') AS raw_object,
 			       COALESCE(raw_reasons, '') AS raw_reasons,
 			       COALESCE(raw_references, '') AS raw_references,
-			       LOWER(TRIM(COALESCE(hostname, ''))) AS source_hostname,
-			       TRIM(COALESCE(scan_id, '')) AS source_scan_id,
+			       ` + scanIdentityHostnameSQL + ` AS source_hostname,
+			       ` + scanIdentityScanIDSQL + ` AS source_scan_id,
 			       COALESCE(source_file, '') AS source_provenance,
 			       TRY_CAST(json_extract_string(raw_object, '$.line_index') AS BIGINT) AS line_index,
 			       COALESCE(json_extract_string(raw_object, '$.line'), '') AS line

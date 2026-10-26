@@ -29,17 +29,19 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  // The tab styles use a nested selector that React warns about on every
-  // render; keep the other errors.
-  const consoleError = console.error;
-  vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
-    if (!String(args[0]).includes('Unsupported style property')) consoleError(...args);
-  });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
+// A console error, a React warning among them, fails the test that logged
+// it. React logs each warning once per test file, for the first render that
+// causes it, so every test checks its own.
 afterEach(() => {
+  const errors = vi.mocked(console.error).mock.calls.map(([message, ...args]) => String(message)
+    .replace(/%s/g, () => String(args.shift() ?? ''))
+    .split('\n')[0]);
   cleanup();
   vi.restoreAllMocks();
+  expect(errors).toEqual([]);
 });
 
 function renderSettings() {

@@ -309,6 +309,18 @@ describe('TimelineHistogram bars', () => {
     ]);
   });
 
+  it('draws the strip for one compared host', () => {
+    renderHistogram({
+      buckets: COUNT_FILTERED,
+      baselineBuckets: COUNT_BASELINE,
+      comparedHostnames: ['alpha'],
+    });
+
+    const { bar, strip } = describeBar(bucketCells()[0]);
+    expect(bar.minHeight).toBe('8px');
+    expect(strip?.segments).toEqual(['5 rgb(53, 220, 255)', '5 rgb(112, 128, 140)']);
+  });
+
   it('draws score bars from the summed score without a host strip', () => {
     renderHistogram({
       histogramMode: 'score',

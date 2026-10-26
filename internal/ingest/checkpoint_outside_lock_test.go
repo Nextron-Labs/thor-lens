@@ -31,7 +31,7 @@ func startCheckpoint(receiver *Receiver) <-chan struct{} {
 
 func waitUntil(t *testing.T, what string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(time.Minute)
+	deadline := time.Now().Add(testWaitTimeout)
 	for !ready() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting until %s", what)
@@ -68,7 +68,7 @@ func returnsMeanwhile(t *testing.T, what string, f func()) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatalf("%s waited for the checkpoint", what)
 	}
 }
@@ -325,7 +325,7 @@ func TestDiscardWaitsForTheFlushLoopCheckpoint(t *testing.T) {
 	receiver.processFrame([]byte(v3Record("THOR assessment", "Info", "Files", "HOST-B", "scan-b", "next", `{}`)))
 	waitUntil(t, "the flush loop has fixed its state", func() bool { return checkpointInFlight(receiver) })
 	discarded := make(chan error, 1)
-	go func() { discarded <- receiver.DiscardRemovedScanSource(removal.ScanRef) }()
+	go func() { discarded <- receiver.DiscardRemovedScanSources([]string{removal.ScanRef}) }()
 	select {
 	case err := <-discarded:
 		t.Fatalf("the discard did not wait for the checkpoint in flight: %v", err)
@@ -333,7 +333,7 @@ func TestDiscardWaitsForTheFlushLoopCheckpoint(t *testing.T) {
 	}
 	release()
 	if err := <-discarded; err != nil {
-		t.Fatalf("DiscardRemovedScanSource: %v", err)
+		t.Fatalf("DiscardRemovedScanSources: %v", err)
 	}
 	waitUntil(t, "the checkpoint has returned", func() bool { return !checkpointInFlight(receiver) })
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/ingest"
@@ -426,11 +428,29 @@ func TestScanRemovalRefusesAScanThatChangedAfterItsCheckedPreview(t *testing.T) 
 			stack.host.registerRoutes(mux)
 
 			// The removal's own preview still matches the confirmation; the
-			// sender of the scan delivers one more record right after it.
+			// sender of the scan delivers one more record right after it. It
+			// connected before the removal began: a seal takes no sender
+			// that connects during its cleanup.
+			sender, err := net.DialTimeout("tcp", stack.receiver.Snapshot().ListenAddress, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sender.Close() })
+			deadline := time.Now().Add(5 * time.Second)
+			for stack.receiver.Snapshot().ActiveConnections != 1 {
+				if time.Now().After(deadline) {
+					t.Fatal("the receiver did not take the sender")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 			interposed.afterPreview = func() {
-				sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress, []string{
-					receivedScanTestRecord("THOR message", "Info", "Files", "RUNE", "scan-removed", "Late record", `{}`),
-				})
+				record := receivedScanTestRecord("THOR message", "Info", "Files", "RUNE", "scan-removed", "Late record", `{}`)
+				if _, err := sender.Write([]byte(record + "\n")); err != nil {
+					t.Fatal(err)
+				}
+				if err := sender.Close(); err != nil {
+					t.Fatal(err)
+				}
 				stack.waitForCommittedRecords(t, 8)
 			}
 			response := serveSetupRequest(mux, path.request(removedRef, token))

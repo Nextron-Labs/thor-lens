@@ -253,16 +253,26 @@ async function settle() {
   }
 }
 
-// Mantine renders every Alert with role "alert", whatever role it is given,
-// so notices and errors are told apart by their text.
+// Errors are alerts, which a screen reader reads at once; notices about a
+// state are status messages, which it reads when the user is idle.
 function alertTexts(): string[] {
   return screen.queryAllByRole('alert').map((element) => element.textContent ?? '');
+}
+
+function statusTexts(): string[] {
+  return screen.queryAllByRole('status').map((element) => element.textContent ?? '');
 }
 
 function alertWith(text: string): HTMLElement {
   const alert = screen.getByText(text).closest<HTMLElement>('[role="alert"]');
   if (!alert) throw new Error(`"${text}" is not inside an alert`);
   return alert;
+}
+
+function statusWith(text: string): HTMLElement {
+  const status = screen.getByText(text).closest<HTMLElement>('[role="status"]');
+  if (!status) throw new Error(`"${text}" is not inside a status message`);
+  return status;
 }
 
 function chooseFiles(...files: File[]) {
@@ -734,10 +744,13 @@ describe('SetupPage import flow', () => {
     await screen.findByText(/Import is paused while case/);
     expect(FakeXMLHttpRequest.sent).toHaveLength(0);
     // Only the two service-case notices, no form error.
-    expect(alertTexts()).toEqual([
-      expect.stringMatching(/^Active service caseCase other remains available/),
-      expect.stringMatching(/^Import is paused while case other is the active service case/),
-    ]);
+    expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
+      alerts: [],
+      statuses: [
+        expect.stringMatching(/^Active service caseCase other remains available/),
+        expect.stringMatching(/^Import is paused while case other is the active service case/),
+      ],
+    });
     expect(importButton().disabled).toBe(true);
   });
 
@@ -752,11 +765,15 @@ describe('SetupPage import flow', () => {
       'THOR Lens could not verify that imports are available. No file was uploaded. Refresh the service state and try again.',
     );
     expect(FakeXMLHttpRequest.sent).toHaveLength(0);
-    expect(alertTexts()).toEqual([
-      'The active service-case status could not be refreshed. Controls reflect the last known state. '
-        + 'API error: 503 Service Unavailable: shutting downRefresh status',
-      'THOR Lens could not verify that imports are available. No file was uploaded. Refresh the service state and try again.',
-    ]);
+    expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
+      alerts: [
+        'THOR Lens could not verify that imports are available. No file was uploaded. Refresh the service state and try again.',
+      ],
+      statuses: [
+        'The active service-case status could not be refreshed. Controls reflect the last known state. '
+          + 'API error: 503 Service Unavailable: shutting downRefresh status',
+      ],
+    });
     expect(importButton().disabled).toBe(false);
   });
 
@@ -958,8 +975,11 @@ describe('SetupPage case list', () => {
     expect(removal.headers.get('If-Match')).toBe('"token-alpha"');
     expect(removal.headers.get('X-THOR-Lens-Request')).toBe('1');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(alertTexts()).toEqual(['Case “alpha” was permanently removed.']);
-    expect(document.activeElement).toBe(alertWith('Case “alpha” was permanently removed.'));
+    expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
+      alerts: [],
+      statuses: ['Case “alpha” was permanently removed.'],
+    });
+    expect(document.activeElement).toBe(statusWith('Case “alpha” was permanently removed.'));
     expect(caseNames()).toEqual(['bravo']);
     expect(requestsTo('GET /api/cases')).toHaveLength(1);
   });
@@ -997,8 +1017,8 @@ describe('SetupPage case list', () => {
     await confirmRemoval();
 
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(alertTexts()).toEqual([notice]);
-    expect(document.activeElement).toBe(alertWith(notice));
+    expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({ alerts: [], statuses: [notice] });
+    expect(document.activeElement).toBe(statusWith(notice));
     expect(requestsTo('GET /api/cases')).toHaveLength(2);
     expect(caseNames()).toEqual(listed);
   });
@@ -1026,9 +1046,10 @@ describe('SetupPage case list', () => {
 
     expect(requestsTo('DELETE /api/cases/alpha')).toHaveLength(0);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(alertTexts()).toEqual([
-      'The case list was out of date. Nothing was removed. Review the updated case and confirm again.',
-    ]);
+    expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
+      alerts: [],
+      statuses: ['The case list was out of date. Nothing was removed. Review the updated case and confirm again.'],
+    });
     expect(requestsTo('GET /api/cases')).toHaveLength(2);
   });
 

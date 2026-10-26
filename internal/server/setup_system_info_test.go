@@ -86,6 +86,7 @@ func TestCaseSystemInfoMissingInitAndHostGuards(t *testing.T) {
 	}{
 		{"legacy", []string{"HOST-A"}, []timeline.Event{caseInfoEvent("file", "", "file", `{}`, 1)}, http.StatusOK},
 		{"case-normalization", []string{" HOST-A ", "host-a", ""}, []timeline.Event{caseInfoEvent("file", "HOST-A", "file", `{}`, 1)}, http.StatusOK},
+		{"whitespace-host", []string{"HOST-A"}, []timeline.Event{caseInfoEvent("a", "HOST-A\u2028", "file", `{}`, 1), caseInfoEvent("b", "\t", "file", `{}`, 2)}, http.StatusOK},
 		{"unknown-host", nil, []timeline.Event{caseInfoEvent("file", "", "file", `{}`, 1)}, http.StatusConflict},
 		{"multi-host", []string{"HOST-A", "HOST-B"}, []timeline.Event{caseInfoEvent("file", "HOST-A", "file", `{}`, 1)}, http.StatusConflict},
 		{"stale-metadata", []string{"HOST-A"}, []timeline.Event{caseInfoEvent("a", "HOST-A", "file", `{}`, 1), caseInfoEvent("b", "HOST-B", "file", `{}`, 2)}, http.StatusConflict},

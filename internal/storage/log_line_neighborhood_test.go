@@ -167,6 +167,16 @@ func TestGetLogLineNeighborhoodScopesSourceBeforeCountingAndLimiting(t *testing.
 			wantIDs: []string{"same-scan-other-source", "same-source-missing-host", "same-source-missing-scan", "same-source-missing-identity", "same-scan-legacy-provenance"},
 		},
 		{
+			name:  "surrounding whitespace of any kind is trimmed like the scan key",
+			pivot: sourceScope{"host-a\t", "scan-A\u2028", "input-a.jsonl"},
+			candidates: []candidate{
+				{"same-scan-other-source", 9, sourceScope{"HOST-A", "scan-A", "input-b.jsonl"}},
+				{"same-scan-same-source", 11, sourceScope{"\u0085host-a", "scan-A\r", "input-a.jsonl"}},
+				{"inner-whitespace", 12, sourceScope{"host\t-a", "scan-A", "input-a.jsonl"}},
+			},
+			wantIDs: []string{"same-scan-other-source", "same-scan-same-source"},
+		},
+		{
 			name:  "audit trail provenance separates inputs",
 			pivot: sourceScope{"", "", "audit-A.jsonl"},
 			candidates: []candidate{

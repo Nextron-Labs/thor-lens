@@ -161,6 +161,50 @@ async function showType(label: string) {
   await screen.findByRole('button', { name: 'Open case event Notes only' });
 }
 
+describe('CaseView card selection', { timeout: 15_000 }, () => {
+  // A card has a 4 px left accent in its object type's colour. A rerender
+  // that changes a shorthand style (`border`) resets every side it covers,
+  // and React warns about it when a conflicting one (`borderLeft`) is set.
+  it('keeps the left accent and logs no style warning when the selection changes', async () => {
+    const consoleError = vi.spyOn(console, 'error');
+    const caseView = (selectedEventId: string | null) => (
+      <MantineProvider theme={theme} env="test">
+        <CaseView selectedEventId={selectedEventId} refreshVersion={0} onSelectEvent={() => {}} />
+      </MantineProvider>
+    );
+    const { rerender } = render(caseView(null));
+    const button = await screen.findByRole('button', { name: 'Open case event Notes only' });
+    const card = button.closest<HTMLElement>('.case-event-card')!;
+    const leftAccent = () => ({
+      selected: button.getAttribute('aria-pressed'),
+      width: card.style.borderLeftWidth,
+      color: card.style.borderLeftColor,
+    });
+
+    const accents = [leftAccent()];
+    rerender(caseView(NOTES_ONLY.event_id));
+    accents.push(leftAccent());
+    rerender(caseView(null));
+    accents.push(leftAccent());
+
+    // React's warnings, with their %s placeholders filled in, without the
+    // component stack.
+    const warnings = consoleError.mock.calls.map(([message, ...args]) => String(message)
+      .replace(/%s/g, () => String(args.shift() ?? ''))
+      .split('\n')[0]);
+    // The file colour, #35dcff.
+    const accent = { width: '4px', color: 'rgb(53, 220, 255)' };
+    expect({ accents, warnings }).toEqual({
+      accents: [
+        { selected: 'false', ...accent },
+        { selected: 'true', ...accent },
+        { selected: 'false', ...accent },
+      ],
+      warnings: [],
+    });
+  });
+});
+
 // A loaded runner takes longer than Vitest's 5 s default for these renders.
 describe('CaseView comments', { timeout: 15_000 }, () => {
   it('shows the human and the unassessed agent comments of every type', async () => {

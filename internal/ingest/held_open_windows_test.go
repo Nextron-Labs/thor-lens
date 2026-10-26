@@ -200,7 +200,7 @@ func TestDiscardWaitsForAnotherHandleOnTheRemovedSpool(t *testing.T) {
 	}
 
 	holdOpen(t, removal.Source.Path, otherHandleHold)
-	if err := receiver.DiscardRemovedScanSource(removal.ScanRef); err != nil {
+	if err := receiver.DiscardRemovedScanSources([]string{removal.ScanRef}); err != nil {
 		t.Fatalf("discard while another handle held the spool open: %v", err)
 	}
 	if _, err := os.Lstat(removal.Source.Path); !errors.Is(err, os.ErrNotExist) {

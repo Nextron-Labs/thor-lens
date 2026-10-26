@@ -25,13 +25,17 @@ export function ResizableLayout({
   minRightWidth = 280,
   maxRightWidth = 600,
 }: ResizableLayoutProps) {
+  // Read the stored widths on the first render: useLocalStorage otherwise
+  // lays out the defaults first and moves the panels once its effect has run.
   const [leftWidth, setLeftWidth] = useLocalStorage({
     key: 'thor-lens:left-panel-width:v1',
     defaultValue: defaultLeftWidth,
+    getInitialValueInEffect: false,
   });
   const [rightWidth, setRightWidth] = useLocalStorage({
     key: 'thor-lens:right-panel-width:v1',
     defaultValue: defaultRightWidth,
+    getInitialValueInEffect: false,
   });
   const [isResizingLeft, setIsResizingLeft] = useState(false);
   const [isResizingRight, setIsResizingRight] = useState(false);

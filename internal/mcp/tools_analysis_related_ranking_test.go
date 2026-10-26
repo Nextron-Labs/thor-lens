@@ -138,7 +138,7 @@ func TestFindRelatedReportsTruncation(t *testing.T) {
 		hasMore bool
 	}
 	for _, test := range []struct {
-		limit                       int
+		limit, referenceLimit       int
 		reference, entity, temporal branchWant
 	}{
 		// Everything fits: no branch left anything out.
@@ -148,11 +148,22 @@ func TestFindRelatedReportsTruncation(t *testing.T) {
 		// The reference matches alone exceed the limit; the other branches are
 		// not searched, so they may hold more.
 		{limit: 1, reference: branchWant{1, true}, entity: branchWant{0, true}, temporal: branchWant{0, true}},
+		// reference_limit keeps room for the other branches: one reference
+		// match, and the other two slots taken in turn.
+		{limit: 3, referenceLimit: 1, reference: branchWant{1, true}, entity: branchWant{1, true}, temporal: branchWant{1, true}},
+		// A reference_limit the matches do not reach changes nothing.
+		{limit: 5, referenceLimit: 4, reference: branchWant{2, false}, entity: branchWant{2, true}, temporal: branchWant{1, true}},
+		// A reference_limit above limit is limit.
+		{limit: 1, referenceLimit: 50, reference: branchWant{1, true}, entity: branchWant{0, true}, temporal: branchWant{0, true}},
 	} {
-		t.Run(fmt.Sprintf("limit %d", test.limit), func(t *testing.T) {
-			response := findRelated(t, handler, map[string]any{
-				"event_id": pivotID, "time_window_minutes": 30, "limit": test.limit,
-			})
+		name := fmt.Sprintf("limit %d", test.limit)
+		arguments := map[string]any{"event_id": pivotID, "time_window_minutes": 30, "limit": test.limit}
+		if test.referenceLimit > 0 {
+			name += fmt.Sprintf(" reference_limit %d", test.referenceLimit)
+			arguments["reference_limit"] = test.referenceLimit
+		}
+		t.Run(name, func(t *testing.T) {
+			response := findRelated(t, handler, arguments)
 			for _, branch := range []struct {
 				name string
 				got  relatedBranchSummary
@@ -173,6 +184,10 @@ func TestFindRelatedReportsTruncation(t *testing.T) {
 			}
 			if test.limit == 1 && response.EntityMatches.Reason == "" {
 				t.Errorf("entity_matches.reason is empty, want why the branch was not searched")
+			}
+			if test.limit > 1 && (response.EntityMatches.Reason != "" || response.TemporalMatches.Reason != "") {
+				t.Errorf("entity_matches.reason = %q, temporal_matches.reason = %q, want none for searched branches",
+					response.EntityMatches.Reason, response.TemporalMatches.Reason)
 			}
 		})
 	}

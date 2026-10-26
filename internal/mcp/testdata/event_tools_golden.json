@@ -5959,7 +5959,10 @@
           ]
         }
       ],
+      "exclusions_applied": true,
       "has_more": false,
+      "limit": 100,
+      "offset": 0,
       "total_bookmarks": 3
     }
   },
@@ -6013,7 +6016,185 @@
           "comment_count": 2
         }
       ],
+      "exclusions_applied": true,
       "has_more": true,
+      "limit": 1,
+      "next_offset": 1,
+      "offset": 0,
+      "total_bookmarks": 3
+    }
+  },
+  {
+    "name": "bookmarked page 2",
+    "tool": "get_bookmarked_events",
+    "arguments": {
+      "limit": 1,
+      "offset": 1
+    },
+    "output": {
+      "count": 1,
+      "events": [
+        {
+          "event_id": "000000000000200b",
+          "object_id": "registry:run-evil",
+          "ts": "2026-03-01T10:06:00Z",
+          "ts_precision": "second",
+          "time_kind": "MODIFIED",
+          "time_basis": "artifact",
+          "object_type": "registry value",
+          "title": "Run\\evil = C:\\Temp\\evil.exe",
+          "entity": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\evil",
+          "score": 80,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 12,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "tags": [
+            {
+              "name": "ioc",
+              "category": "agent"
+            }
+          ],
+          "bookmarked": true,
+          "bookmark_categories": [
+            "human"
+          ]
+        }
+      ],
+      "exclusions_applied": true,
+      "has_more": true,
+      "limit": 1,
+      "next_offset": 2,
+      "offset": 1,
+      "total_bookmarks": 3
+    }
+  },
+  {
+    "name": "bookmarked without exclusions",
+    "tool": "get_bookmarked_events",
+    "arguments": {
+      "respect_exclusions": false
+    },
+    "output": {
+      "count": 3,
+      "events": [
+        {
+          "event_id": "0000000000002000",
+          "object_id": "file:evil",
+          "ts": "2026-03-01T10:00:00Z",
+          "ts_precision": "second",
+          "time_kind": "MODIFIED",
+          "time_basis": "artifact",
+          "object_type": "file",
+          "title": "evil.exe",
+          "entity": "C:\\Temp\\evil.exe",
+          "score": 90,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 1,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "tags": [
+            {
+              "name": "ioc",
+              "category": "human"
+            },
+            {
+              "name": "reviewed",
+              "category": "human"
+            }
+          ],
+          "bookmarked": true,
+          "bookmark_categories": [
+            "agent"
+          ],
+          "comment_count": 2
+        },
+        {
+          "event_id": "000000000000200b",
+          "object_id": "registry:run-evil",
+          "ts": "2026-03-01T10:06:00Z",
+          "ts_precision": "second",
+          "time_kind": "MODIFIED",
+          "time_basis": "artifact",
+          "object_type": "registry value",
+          "title": "Run\\evil = C:\\Temp\\evil.exe",
+          "entity": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\evil",
+          "score": 80,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 12,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "tags": [
+            {
+              "name": "ioc",
+              "category": "agent"
+            }
+          ],
+          "bookmarked": true,
+          "bookmark_categories": [
+            "human"
+          ]
+        },
+        {
+          "event_id": "0000000000002014",
+          "object_id": "line-103",
+          "ts": "1970-01-01T00:00:00Z",
+          "ts_precision": "none",
+          "time_kind": "UNTIMED",
+          "object_type": "log line",
+          "title": "GET /shell.php?cmd=hostname",
+          "entity": "C:\\logs\\app.log",
+          "score": 0,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 21,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "bookmarked": true,
+          "bookmark_categories": [
+            "agent"
+          ]
+        }
+      ],
+      "exclusions_applied": false,
+      "has_more": false,
+      "limit": 100,
+      "offset": 0,
       "total_bookmarks": 3
     }
   },
@@ -6384,6 +6565,169 @@
           "max_score": 90,
           "first_seen": "2026-03-01T09:30:00Z",
           "last_seen": "2026-03-01T10:00:00Z"
+        }
+      ],
+      "exclusions_applied": true,
+      "population_context": {
+        "data_version": 1,
+        "scan_evidence_status": "queryable",
+        "observed_hosts": 2,
+        "observed_scans": 2,
+        "tracked_scans": 2,
+        "untracked_scans": 0,
+        "scan_states": {
+          "complete": 1,
+          "partial": 0,
+          "receiving": 1,
+          "unknown": 0
+        },
+        "population_eligible_scans": 1,
+        "population_ineligible_scans": 1,
+        "hosts_with_multiple_scans": 0,
+        "ingestion_lifecycle": "open",
+        "dataset_changing": true,
+        "last_data_received_at": "2026-03-01T14:00:00Z",
+        "denominator_scope": "completed_population_eligible_scans_only",
+        "denominator_unit": "scan",
+        "warning": "Receiving, partial, complete-ineligible, and unknown scans are positive-evidence-only populations. Their non-matches are not negative evidence. Timeline-row and source-record counts are different units."
+      }
+    }
+  },
+  {
+    "name": "top entities with ties",
+    "tool": "get_top_entities",
+    "arguments": {},
+    "output": {
+      "count": 16,
+      "count_basis": "timeline_rows",
+      "entities": [
+        {
+          "entity": "C:\\logs\\app.log",
+          "object_type": "log line",
+          "count": 5,
+          "max_score": 85,
+          "first_seen": "1970-01-01T00:00:00Z",
+          "last_seen": "2026-03-01T10:04:00Z"
+        },
+        {
+          "entity": "C:\\Temp\\evil.exe",
+          "object_type": "file",
+          "count": 2,
+          "max_score": 90,
+          "first_seen": "2026-03-01T09:30:00Z",
+          "last_seen": "2026-03-01T10:00:00Z"
+        },
+        {
+          "entity": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\evil",
+          "object_type": "registry value",
+          "count": 1,
+          "max_score": 80,
+          "first_seen": "2026-03-01T10:06:00Z",
+          "last_seen": "2026-03-01T10:06:00Z"
+        },
+        {
+          "entity": "C:\\Windows\\System32\\powershell.exe",
+          "object_type": "process",
+          "count": 1,
+          "max_score": 75,
+          "first_seen": "2026-03-01T10:02:00Z",
+          "last_seen": "2026-03-01T10:02:00Z"
+        },
+        {
+          "entity": "C:\\Temp\\dropper.dll",
+          "object_type": "file",
+          "count": 1,
+          "max_score": 70,
+          "first_seen": "2026-03-01T10:07:00Z",
+          "last_seen": "2026-03-01T10:07:00Z"
+        },
+        {
+          "entity": "C:\\Temp\\evil.exe",
+          "object_type": "process",
+          "count": 1,
+          "max_score": 65,
+          "first_seen": "2026-03-01T10:04:00Z",
+          "last_seen": "2026-03-01T10:04:00Z"
+        },
+        {
+          "entity": "C:\\Windows\\System32\\cmd.exe",
+          "object_type": "process",
+          "count": 1,
+          "max_score": 60,
+          "first_seen": "2026-03-01T10:01:00Z",
+          "last_seen": "2026-03-01T10:01:00Z"
+        },
+        {
+          "entity": "C:\\orphan.bin",
+          "object_type": "file",
+          "count": 1,
+          "max_score": 55,
+          "first_seen": "1970-01-01T00:00:00Z",
+          "last_seen": "1970-01-01T00:00:00Z"
+        },
+        {
+          "entity": "C:\\Windows\\System32\\cmd.exe",
+          "object_type": "process start",
+          "count": 1,
+          "max_score": 50,
+          "first_seen": "2026-03-01T10:01:00Z",
+          "last_seen": "2026-03-01T10:01:00Z"
+        },
+        {
+          "entity": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+          "object_type": "registry key",
+          "count": 1,
+          "max_score": 45,
+          "first_seen": "2026-03-01T10:09:00Z",
+          "last_seen": "2026-03-01T10:09:00Z"
+        },
+        {
+          "entity": "C:\\Users\\b\\report.pdf",
+          "object_type": "file",
+          "count": 1,
+          "max_score": 40,
+          "first_seen": "2026-03-01T12:00:00Z",
+          "last_seen": "2026-03-01T12:00:00Z"
+        },
+        {
+          "entity": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\updater",
+          "object_type": "registry value",
+          "count": 1,
+          "max_score": 30,
+          "first_seen": "2026-03-01T11:30:00Z",
+          "last_seen": "2026-03-01T11:30:00Z"
+        },
+        {
+          "entity": "HKLM\\System\\CurrentControlSet\\Services\\x",
+          "object_type": "registry value",
+          "count": 1,
+          "max_score": 20,
+          "first_seen": "2026-03-01T10:08:00Z",
+          "last_seen": "2026-03-01T10:08:00Z"
+        },
+        {
+          "entity": "C:\\Users\\a\\notes.txt",
+          "object_type": "file",
+          "count": 1,
+          "max_score": 0,
+          "first_seen": "2026-03-01T10:05:00Z",
+          "last_seen": "2026-03-01T10:05:00Z"
+        },
+        {
+          "entity": "C:\\Windows\\System32\\svchost.exe",
+          "object_type": "process",
+          "count": 1,
+          "max_score": 0,
+          "first_seen": "2026-03-01T13:00:00Z",
+          "last_seen": "2026-03-01T13:00:00Z"
+        },
+        {
+          "entity": "C:\\Windows\\System32\\svchost.exe",
+          "object_type": "process start",
+          "count": 1,
+          "max_score": 0,
+          "first_seen": "2026-03-01T13:00:00Z",
+          "last_seen": "2026-03-01T13:00:00Z"
         }
       ],
       "exclusions_applied": true,

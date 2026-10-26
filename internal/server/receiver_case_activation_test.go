@@ -173,27 +173,16 @@ func TestReceiverActivationDoesNotBlockProjectionWhenCaseAdmissionIsBusy(t *test
 		projectionDone <- service.projectCommittedAndMaybeActivate(context.Background())
 	}()
 
-	materializedDeadline := time.Now().Add(3 * time.Second)
-	materialized := false
-	for time.Now().Before(materializedDeadline) {
-		meta, err := timeline.LoadCaseMeta(caseDir)
-		if err == nil && meta.Ingestion != nil && meta.Ingestion.MaterializedRecords == 1 {
-			materialized = true
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
 	select {
 	case err := <-projectionDone:
 		if err != nil {
 			t.Fatalf("project receiver batch: %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("receiver activation did not finish after case admission was released")
+	case <-time.After(testWaitTimeout):
+		t.Fatal("receiver projection did not finish while case admission was held")
 	}
-	if !materialized {
-		t.Fatal("receiver batch was not materialized while case admission was held")
+	if meta, err := timeline.LoadCaseMeta(caseDir); err != nil || meta.Ingestion == nil || meta.Ingestion.MaterializedRecords != 1 {
+		t.Fatalf("receiver batch was not materialized while case admission was held: %#v, %v", meta, err)
 	}
 	if !service.projectionMu.TryLock() {
 		t.Fatal("receiver activation held projectionMu while waiting for importAdmission")

@@ -55,4 +55,32 @@ describe('RemoveCaseModal', () => {
       'Agent run history, traces, logs, and status',
     ]);
   });
+
+  // The warning is an alert, read at once; the pause is a status message,
+  // read when the user is idle.
+  it('reports a removal paused by the active service case as a status', () => {
+    render(
+      <MantineProvider theme={theme} env="test">
+        <RemoveCaseModal
+          caseToRemove={{ name: 'alpha', removal_token: 'token' }}
+          removingCase={false}
+          removeCaseError={null}
+          importBlocked
+          activeServiceCase={{ name: 'bravo' }}
+          returnFocus
+          onClose={() => {}}
+          onConfirm={() => {}}
+        />
+      </MantineProvider>,
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Permanently remove case?' });
+    expect({
+      alerts: within(dialog).queryAllByRole('alert').map((alert) => alert.textContent),
+      statuses: within(dialog).queryAllByRole('status').map((status) => status.textContent),
+    }).toEqual({
+      alerts: ['This action cannot be undone.'],
+      statuses: ['Case removal is paused because bravo is active.'],
+    });
+  });
 });

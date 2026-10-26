@@ -33,6 +33,7 @@ import { deriveHostCoverage } from '../utils/hostCoverage';
 import { scanState } from '../utils/ingestScan';
 import { formatImportTime } from '../utils/setupImport';
 import { CaseSystemDetails } from './CaseSystemDetails';
+import { RoleAlert } from './RoleAlert';
 
 export interface CaseRemovalNotice {
   kind: 'success' | 'warning';
@@ -280,7 +281,7 @@ export function CaseList({
           </Box>
 
           {caseRemovalNotice ? (
-            <Alert
+            <RoleAlert
               ref={caseRemovalNoticeRef}
               color={caseRemovalNotice.kind === 'success' ? 'green' : 'yellow'}
               icon={caseRemovalNotice.kind === 'success'
@@ -290,7 +291,7 @@ export function CaseList({
               tabIndex={-1}
             >
               {caseRemovalNotice.message}
-            </Alert>
+            </RoleAlert>
           ) : null}
 
           {casesLoading ? (

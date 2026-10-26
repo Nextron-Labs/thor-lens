@@ -34,6 +34,7 @@ import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
 import { timelinePointCount } from './utils/caseCoverage';
+import { formatUtcFilterDateTime } from './utils/timelineRange';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -183,10 +184,6 @@ function validateComparedHostnames(
 function comparedHostnamesEqual(left: string[], right: string[]): boolean {
   return left.length === right.length
     && left.every((hostname, index) => hostname === right[index]);
-}
-
-function formatUtcFilterDateTime(d: Date): string {
-  return d.toISOString().slice(0, 19);
 }
 
 interface AppProps {
@@ -1338,6 +1335,7 @@ function App({
   };
 
   const detailsShown = timelineShown || caseShown;
+  const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
   return (
     <PageShell currentView={viewMode} {...shellProps}>
@@ -1404,8 +1402,11 @@ function App({
       ) : null}
 
       <Drawer
-        opened={compactLayout && timelineShown && filtersDrawerOpen}
+        opened={filtersDrawerShown}
         onClose={closeFiltersDrawer}
+        // Its root stays mounted while it is closed. While it is open,
+        // useKeyboard keeps only the shortcuts for its search box.
+        data-filters-drawer={filtersDrawerShown || undefined}
         title="Filters"
         position="left"
         size="min(360px, 92vw)"

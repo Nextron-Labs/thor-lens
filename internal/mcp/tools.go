@@ -293,15 +293,18 @@ func (h *Handler) eventResponses(ctx context.Context, rows []storage.EventRow) (
 	return events, nil
 }
 
-// eventPage is one page of enriched event summaries.
+// eventPage is one page of enriched event summaries. total counts every event
+// of the filter, but only when the page holds at least one.
 type eventPage struct {
 	events  []EventResponse
 	hasMore bool
+	total   int64
 }
 
 // pageEvents reads at most limit events of filter from offset on and enriches
-// them; GetEventsContext reports whether more events follow. A failed query is
-// reported under failure, a failed enrichment as annotationLoadError.
+// them; GetEventsContext reports whether more events follow and how many
+// match. A failed query is reported under failure, a failed enrichment as
+// annotationLoadError.
 func (h *Handler) pageEvents(ctx context.Context, filter storage.EventsFilter, limit, offset int, failure string) (eventPage, *mcp.CallToolResult) {
 	filter.Limit, filter.Offset = limit, offset
 	result, err := h.query.GetEventsContext(ctx, filter)
@@ -312,7 +315,7 @@ func (h *Handler) pageEvents(ctx context.Context, filter storage.EventsFilter, l
 	if err != nil {
 		return eventPage{}, annotationLoadError(err)
 	}
-	return eventPage{events: events, hasMore: result.HasMore}, nil
+	return eventPage{events: events, hasMore: result.HasMore, total: result.Total}, nil
 }
 
 // fields returns the paging fields of a page read from offset with limit:

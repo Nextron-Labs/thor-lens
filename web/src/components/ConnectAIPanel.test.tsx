@@ -65,10 +65,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderPanel() {
+function renderPanel(overrides: Partial<MCPInfo> = {}) {
   render(
     <MantineProvider theme={theme} env="test">
-      <ConnectAIPanel info={info} />
+      <ConnectAIPanel info={{ ...info, ...overrides }} />
     </MantineProvider>,
   );
 }
@@ -89,6 +89,26 @@ function copyControlFor(text: string | RegExp): HTMLButtonElement {
 
 const SSH_COMMAND = /^ssh -N /;
 const SSH_CONFIG = /^Host thor-lens/;
+
+describe('ConnectAIPanel without an active case', () => {
+  // A failed activation is an alert, which a screen reader reads at once;
+  // the other reasons are status messages, read when the user is idle.
+  it.each<[MCPInfo['status_reason'], string, string]>([
+    [
+      'activation_failed',
+      'alert',
+      'THOR Lens could not activate the receiver case automatically. Review the service log before relying on AI queries.',
+    ],
+    [
+      'waiting_for_first_batch',
+      'status',
+      'The receiver is waiting for its first committed batch. THOR Lens will activate that case for MCP automatically; no browser action is required.',
+    ],
+  ])('explains %s with the %s role', (statusReason, role, message) => {
+    renderPanel({ active_case: '', available: false, status_reason: statusReason });
+    expect(screen.getByText(message).closest('[role]')?.getAttribute('role')).toBe(role);
+  });
+});
 
 describe('ConnectAIPanel SSH tunnel', () => {
   it('keeps the SSH command and config uncopyable until the user and host are entered', async () => {

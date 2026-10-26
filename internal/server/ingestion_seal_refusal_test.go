@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +68,7 @@ func TestSealThatWouldBeRefusedRemovesNoScan(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = connection.Close() })
-				deadline := time.Now().Add(5 * time.Second)
+				deadline := time.Now().Add(testWaitTimeout)
 				for stack.receiver.Snapshot().ActiveConnections != 1 {
 					if time.Now().After(deadline) {
 						t.Fatal("the receiver did not accept the sender connection")
@@ -114,5 +115,66 @@ func TestSealThatWouldBeRefusedRemovesNoScan(t *testing.T) {
 				t.Fatalf("spool of the removed scan after the seal: stat error = %v, want it discarded", err)
 			}
 		})
+	}
+}
+
+// A sender that connects while a seal's cleanup rebuilds the case does not
+// fail the seal after the removal. The seal pauses receipt from its check to
+// Finalize: the sender waits and is turned away once the seal has stopped
+// receipt.
+func TestSenderConnectingDuringTheSealCleanupDoesNotFailTheSeal(t *testing.T) {
+	var gated *gatedCheckpointReceiver
+	stack := openProjectionReconcileStack(t, filepath.Join(t.TempDir(), "cases"), func(receiver *ingest.Receiver) networkIngestionReceiver {
+		gated = &gatedCheckpointReceiver{Receiver: receiver}
+		return gated
+	})
+	removedRef := stack.receiveAndProjectTwoScans(t)
+	removedSpool := stack.committedSpool(t, "scan-removed")
+	cleanup := []finalizeScanCleanupRequest{
+		{ScanRef: removedRef, ConfirmationToken: stack.confirmRemoval(t, removedRef)},
+	}
+
+	// The cleanup reads the committed checkpoint once the scan is removed,
+	// before it rebuilds the case.
+	var sender net.Conn
+	gated.setGate(func() {
+		connection, err := net.DialTimeout("tcp", stack.receiver.Snapshot().ListenAddress, time.Second)
+		if err != nil {
+			t.Errorf("connect a sender during the cleanup: %v", err)
+			return
+		}
+		sender = connection
+		// A receiver that does not pause receipt admits it at once.
+		deadline := time.Now().Add(time.Second)
+		for stack.receiver.Snapshot().ActiveConnections == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	t.Cleanup(func() {
+		if sender != nil {
+			_ = sender.Close()
+		}
+	})
+
+	// The kept scan never finished, so the seal allows a partial case.
+	response := sealReceivedCase(stack.host, true, cleanup)
+	snapshot := stack.receiver.Snapshot()
+	if response.Code != http.StatusOK || snapshot.Lifecycle != ingest.LifecyclePublished {
+		t.Fatalf("seal with a sender connecting during its cleanup = %d %s, lifecycle=%s scans=%d; want 200 and published",
+			response.Code, response.Body.String(), snapshot.Lifecycle, len(snapshot.Scans))
+	}
+	if sender == nil {
+		t.Fatal("the cleanup did not read the committed checkpoint")
+	}
+	if len(snapshot.Scans) != 1 || snapshot.Scans[0].ScanID != "scan-kept" {
+		t.Fatalf("sealed scans = %#v, want only scan-kept", snapshot.Scans)
+	}
+	if _, err := os.Stat(removedSpool); !os.IsNotExist(err) {
+		t.Fatalf("spool of the removed scan after the seal: stat error = %v, want it discarded", err)
+	}
+	// The sealed receiver turned the sender away.
+	_ = sender.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := sender.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read from the sender's connection after the seal = %v, want it closed", err)
 	}
 }

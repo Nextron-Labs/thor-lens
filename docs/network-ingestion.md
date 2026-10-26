@@ -410,7 +410,10 @@ sealed. Once Lens accepts a seal request, the seal runs to completion even if th
 browser tab is closed or reloaded; it is bounded at 30 minutes. A seal that
 fails is shown as **Sealing failed** and can be tried again. A seal request that
 arrives once the service has begun to stop is refused with `409 Conflict` and
-changes nothing; the session can be sealed after the next start.
+changes nothing; the session can be sealed after the next start. So is a seal
+while a browser upload or import is running: receipt goes on, no scan is
+removed, and the seal can be tried again once the import has ended. While a
+seal runs, browser uploads and opening, closing or removing a case wait for it.
 
 ### Received scan management
 
@@ -472,9 +475,11 @@ when it would not: when the remaining scans are incomplete and the request
 does not allow a partial seal, when no received records would remain, or
 while any sender is connected. It then removes the confirmed set in one
 durable receiver checkpoint, rebuilds the live projection once, and seals only
-after cleanup succeeds. That check does not pause receipt: a sender that
-connects while the cleanup rebuilds the case still makes the seal fail after
-the removal, and the seal can be tried again once it disconnects. This
+after cleanup succeeds. While the cleanup and the seal run, Lens takes no new
+sender connection: a sender that connects meanwhile waits, and is turned away
+once the seal has stopped receipt, as after any seal. If the cleanup fails or
+the seal is refused before receipt stops, Lens takes the waiting sender instead
+and receives what it sent. This
 supports the common workflow of removing failed attempts after successful
 same-host retries without a sequence of separate rebuilds. One seal removes at
 most 256 scans. When more attempts qualify, the review checks and offers the
@@ -511,7 +516,9 @@ The browser uses these loopback-only control-plane endpoints:
   connected, or referenced scan prevents both cleanup and finalization. So
   does a seal that would be refused once the selected scans are gone
   (`409 Conflict`: incomplete remaining scans with `allow_partial: false`, no
-  remaining records, or a connected sender).
+  remaining records, or a connected sender). A seal while a browser upload or
+  import is running is refused with `409 Conflict` before receipt stops or
+  any scan is removed, with or without cleanup.
   `cleanup_scans` holds at most 256 entries; a longer list is refused with
   `400 Bad Request` before anything changes.
 - `POST /api/ingest/scans/{scan_ref}/removal-preview` checks whether a

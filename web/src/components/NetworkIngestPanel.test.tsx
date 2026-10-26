@@ -209,8 +209,8 @@ describe('NetworkIngestPanel', () => {
     );
     renderPanel();
 
-    // Mantine's Alert always has the alert role; the title names it.
-    const alert = await screen.findByRole('alert', { name: RETRY_TITLE });
+    // A status message, not an alert; the title names it.
+    const alert = await screen.findByRole('status', { name: RETRY_TITLE });
     expect(alert.textContent).toContain(`${RETRY_MESSAGE}. The received data is kept.`);
     expect(alert.getAttribute('style')).toContain('orange');
     expect(screen.getByText('120 received · 40 processing')).toBeTruthy();
@@ -699,6 +699,8 @@ describe('NetworkIngestPanel data path status', () => {
       mcp: { status_reason: 'activation_failed', binding_mode: 'receiver' },
       badge: 'Activation failed',
       message: 'THOR Lens could not activate the receiver case for MCP. Review the service log before relying on AI queries.',
+      // The only error; every other message is a status message.
+      role: 'alert',
       source: 'Waiting for a case',
       binding: 'Follows receiver automatically',
     },
@@ -771,7 +773,7 @@ describe('NetworkIngestPanel data path status', () => {
       source: 'Waiting for a case',
       binding: 'Uses active service case',
     },
-  ])('shows $name', async ({ mcp, serviceCase, badge, message, source, binding, activity }) => {
+  ])('shows $name', async ({ mcp, serviceCase, badge, message, role, source, binding, activity }) => {
     serveReceiver(tlsReceiver());
     renderReceiverPanel({
       mcpInfo: mcp ? { ...mcpBase, ...mcp } as MCPInfo : undefined,
@@ -783,6 +785,7 @@ describe('NetworkIngestPanel data path status', () => {
     expect({
       badge: badges(section),
       message: textOf(message, section).tagName,
+      role: textOf(message, section).closest('[role]')?.getAttribute('role'),
       destination: valueOf('Receiver destination'),
       serviceCase: valueOf('Active service case'),
       source: valueOf('MCP data source'),
@@ -791,6 +794,7 @@ describe('NetworkIngestPanel data path status', () => {
     }).toEqual({
       badge: [badge],
       message: 'P',
+      role: role ?? 'status',
       destination: 'live',
       serviceCase: serviceCase ?? 'No active case',
       source,
@@ -1056,6 +1060,7 @@ describe('NetworkIngestPanel received case', () => {
     fireEvent.click(button('Refresh received-case status'));
 
     const outOfDate = await screen.findByText(/^Updates could not be refreshed\./);
+    expect(outOfDate.closest('[role]')?.getAttribute('role')).toBe('status');
     expect(outOfDate.textContent).toMatch(
       /^Updates could not be refreshed\. The information below is last known from .+\. API error: 503 Service Unavailable: receiver unavailable$/,
     );
@@ -1230,26 +1235,31 @@ describe('NetworkIngestPanel scan removal', () => {
       name: 'a scan the server refuses to remove',
       preview: { removable: false, blocking_reason: 'The scan is still referenced.', annotation_references: 2 },
       shown: 'The scan is still referenced.2 analyst annotations refer to events from this scan.',
+      role: 'status',
     },
     {
       name: 'a refusal without a reason',
       preview: { removable: false, annotation_references: 1 },
       shown: 'This scan cannot be removed.1 analyst annotation refers to events from this scan.',
+      role: 'status',
     },
     {
       name: 'a removable scan without a confirmation token',
       preview: { removable: true, affected_events: 2 },
       shown: 'The server did not provide a removal confirmation token. Refresh the preview and try again.',
+      role: 'alert',
     },
-  ])('does not remove $name', async ({ preview, shown }) => {
+  ])('does not remove $name', async ({ preview, shown, role }) => {
     const server = serveReceiver(removalSession());
     server.preview = (scanRef) => ({ scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: 'scan-a' }, ...preview });
     renderReceiverPanel();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
     const dialog = removalDialog();
-    expect(await within(dialog).findByText((_, element) => element?.textContent === shown
-      && ![...(element?.children ?? [])].some((child) => child.textContent === shown))).toBeTruthy();
+    const message = await within(dialog).findByText((_, element) => element?.textContent === shown
+      && ![...(element?.children ?? [])].some((child) => child.textContent === shown));
+    // The reason is a status message; a missing token is an error.
+    expect(message.closest('[role]')?.getAttribute('role')).toBe(role);
     expect(removeButton(dialog).disabled).toBe(true);
   });
 

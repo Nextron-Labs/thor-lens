@@ -77,6 +77,23 @@ async function apiResponseError(res: Response): Promise<Error> {
   return new Error(`API error: ${detail}`);
 }
 
+// The wait before fetchJSON repeats a GET. Aborting signal ends it at once
+// with the abort's reason, as it would end the request, so that a poll that
+// was cancelled is no longer in flight when the page shows it again.
+function waitBeforeRetry(signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      window.clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, GET_NETWORK_RETRY_DELAY_MS);
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 // The request helpers of the API modules. Both send the case binding and turn
 // an error answer into an Error with the server's message; fetchJSON also
 // reads the JSON body and repeats a GET once after a network error.
@@ -101,7 +118,7 @@ export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<
 
     // A filter change can briefly race a closing keep-alive connection. GETs
     // are safe to repeat, so absorb that one transport-level interruption.
-    await new Promise((resolve) => window.setTimeout(resolve, GET_NETWORK_RETRY_DELAY_MS));
+    await waitBeforeRetry(options?.signal);
     res = await fetchWithCaseBinding(url, options);
   }
   if (!res.ok) {

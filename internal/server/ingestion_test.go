@@ -39,11 +39,12 @@ func (receiverWithoutScans) PreviewScanRemoval(string) (ingest.ScanRemoval, erro
 func (receiverWithoutScans) CheckFinalize(bool, []ingest.ScanRemoval) error {
 	return ingest.ErrScanNotFound
 }
+func (receiverWithoutScans) PauseReceipt() func() { return func() {} }
 func (receiverWithoutScans) RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
 	return nil, ingest.ErrScanNotFound
 }
-func (receiverWithoutScans) RestoreScans([]ingest.ScanRemoval) error { return ingest.ErrScanNotFound }
-func (receiverWithoutScans) DiscardRemovedScanSource(string) error   { return ingest.ErrScanNotFound }
+func (receiverWithoutScans) RestoreScans([]ingest.ScanRemoval) error  { return ingest.ErrScanNotFound }
+func (receiverWithoutScans) DiscardRemovedScanSources([]string) error { return ingest.ErrScanNotFound }
 
 type stubNetworkIngestionReceiver struct {
 	receiverWithoutScans
@@ -164,6 +165,7 @@ func TestIngestionAPIDisabledContractAndSetupProtection(t *testing.T) {
 
 func TestIngestionAPIExposesSafeSessionAndMapsFinalizeConflicts(t *testing.T) {
 	host, handler := newSetupTestHost(t)
+	host.cfg.IngestCase = "incoming"
 	host.cfg.IngestAllowCIDRs = []string{"192.168.178.0/24", "10.20.0.0/16"}
 	host.cfg.IngestLogTimezone = "Europe/Berlin"
 	host.cfg.IngestMaxConnections = 37
@@ -584,7 +586,7 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 		if err != nil {
 			t.Fatalf("receiver publication after query cancellation: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("receiver publication remained blocked after query cancellation")
 	}
 	select {
@@ -592,12 +594,12 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 		if !deactivated {
 			t.Fatal("deactivateCase returned false")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("deactivateCase deadlocked with receiver publication")
 	}
 	select {
 	case <-appStateDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("app-state read remained blocked after publication and deactivation")
 	}
 	if state := host.appState(); state.Mode != "setup" || state.ActiveCase != nil || state.MCP.Available {
@@ -666,7 +668,7 @@ func TestLiveIngestionIsQueryableBeforeCompletionAndFinalizesInPlace(t *testing.
 	projectionContext, stopProjection := context.WithCancel(context.Background())
 	service.startProjection(projectionContext)
 	caseDir := filepath.Join(casesDir, "live-population")
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		meta, loadErr := timeline.LoadCaseMeta(caseDir)
 		if loadErr == nil && meta.Ingestion != nil && meta.Ingestion.DataRevision == 1 {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,13 +47,13 @@ func TestSealRequestFinishesAfterTheBrowserDisconnects(t *testing.T) {
 		host.Close()
 		select {
 		case <-serveDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Error("receiver did not stop")
 		}
 	})
 
 	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, receivedCompleteScanTestRecords("HOST-A", "scan-a"))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for snapshot := receiver.Snapshot(); snapshot.Records != 5 || snapshot.ActiveConnections != 0; snapshot = receiver.Snapshot() {
 		if time.Now().After(deadline) {
 			t.Fatalf("receiver did not store the scan: %#v", snapshot)
@@ -123,5 +124,47 @@ func TestSealRequestAfterAReceiveFailureIsAConflict(t *testing.T) {
 	response := serveSetupRequest(handler, request)
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "restart THOR Lens") {
 		t.Fatalf("seal after a receive failure = %d %s, want 409 that asks for a restart", response.Code, response.Body.String())
+	}
+}
+
+// After a receive failure a seal with cleanup_scans asks for a restart too,
+// rather than reporting a seal in progress.
+func TestSealWithCleanupAfterAReceiveFailureAsksForARestart(t *testing.T) {
+	stack := openProjectionReconcileStack(t, filepath.Join(t.TempDir(), "cases"), nil)
+	removedRef := stack.receiveAndProjectTwoScans(t)
+	cleanup := []finalizeScanCleanupRequest{
+		{ScanRef: removedRef, ConfirmationToken: stack.confirmRemoval(t, removedRef)},
+	}
+	// A spool that can no longer be opened for appending stands in for a
+	// full or failing disk.
+	keptSpool := stack.committedSpool(t, "scan-kept")
+	if err := os.Chmod(keptSpool, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(keptSpool, 0o600) })
+	if probe, err := os.OpenFile(keptSpool, os.O_WRONLY|os.O_APPEND, 0); err == nil {
+		_ = probe.Close()
+		t.Skip("file permissions are not enforced for this user")
+	}
+	sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress, []string{
+		receivedScanTestRecord("THOR assessment", "Notice", "Files", "COLOSSUS", "scan-kept", "Later finding", `{}`),
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for stack.receiver.Snapshot().Lifecycle != ingest.LifecycleReceiveFailed {
+		if time.Now().After(deadline) {
+			t.Fatalf("receiver did not stop receiving: lifecycle=%s", stack.receiver.Snapshot().Lifecycle)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	for _, seal := range []struct {
+		name    string
+		cleanup []finalizeScanCleanupRequest
+	}{{name: "without cleanup"}, {name: "with cleanup", cleanup: cleanup}} {
+		response := sealReceivedCase(stack.host, true, seal.cleanup)
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "restart THOR Lens") {
+			t.Errorf("seal %s after a receive failure = %d %s, want 409 that asks for a restart",
+				seal.name, response.Code, response.Body.String())
+		}
 	}
 }

@@ -6,6 +6,13 @@ import (
 	"time"
 )
 
+// testWaitTimeout bounds how long a test waits for something the receiver
+// must do, such as committing records or returning from Serve. Each of those
+// takes milliseconds on a quiet machine, but far longer while other test
+// binaries and the race detector load the machine. The bound only has to turn
+// a hang into a failure, so it is generous.
+const testWaitTimeout = time.Minute
+
 // processFrame handles one frame without a connection. Production code always
 // reads frames from a connection and calls processFrameFrom directly; tests use
 // this shorthand to drive the receiver deterministically. Like receiveFrame, it

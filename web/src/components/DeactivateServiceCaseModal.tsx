@@ -2,6 +2,7 @@ import { Alert, Badge, Box, Button, Group, Loader, Modal, Stack, Text } from '@m
 import { IconAlertCircle, IconAlertTriangle, IconFolderOff } from '@tabler/icons-react';
 import type { MCPInfo } from '../api/types';
 import { formatCount } from '../utils/format';
+import { RoleAlert } from './RoleAlert';
 
 export interface ServiceCaseCloseTarget {
   name: string;
@@ -101,10 +102,10 @@ export function DeactivateServiceCaseModal({
           </Group>
         ) : null}
         {closeImpactRefreshError ? (
-          <Alert color="orange" variant="light" role="status">
+          <RoleAlert color="orange" variant="light" role="status">
             Current activity counts could not be refreshed. The service impact described above
             still applies. {closeImpactRefreshError}
-          </Alert>
+          </RoleAlert>
         ) : null}
 
         {closeActiveCaseError ? (

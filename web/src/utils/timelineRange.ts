@@ -1,33 +1,29 @@
 import type { ScoreBucket, TimeBucket } from '../api/types';
 import type { BrushSelection } from '../hooks/useAppState';
-import { formatUtcDate, formatUtcDateTime } from './eventTime';
+import { formatUtcDate, formatUtcDateTime, parseAsUtc } from './eventTime';
 
 // The timeline histogram's time arithmetic: bucket labels and bounds in UTC,
 // the range strings it sends to the server, and the empty buckets it draws
 // between the ones the server returns.
 
 export function formatBucketLabel(bucket: string, bucketSize: string): string {
-  try {
-    const d = new Date(bucket);
-    switch (bucketSize) {
-      case 'minute':
-      case 'hour':
-        return formatUtcDateTime(bucket, false);
-      case 'week':
-        return `Week of ${formatUtcDate(bucket)} UTC`;
-      case 'month':
-        return `${d.toLocaleDateString('en-US', {
-          year: 'numeric',
-          month: 'long',
-          timeZone: 'UTC',
-        })} UTC`;
-      case 'year':
-        return `${d.getUTCFullYear()} UTC`;
-      default:
-        return `${formatUtcDate(bucket)} UTC`;
-    }
-  } catch {
-    return bucket;
+  const d = parseAsUtc(bucket);
+  switch (bucketSize) {
+    case 'minute':
+    case 'hour':
+      return formatUtcDateTime(bucket, false);
+    case 'week':
+      return `Week of ${formatUtcDate(bucket)} UTC`;
+    case 'month':
+      return `${d.toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        timeZone: 'UTC',
+      })} UTC`;
+    case 'year':
+      return `${d.getUTCFullYear()} UTC`;
+    default:
+      return `${formatUtcDate(bucket)} UTC`;
   }
 }
 
@@ -42,13 +38,18 @@ export function formatUtcInclusiveRangeEnd(lastSecond: Date): string {
   return `${formatUtcFilterDateTime(lastSecond)}.999999999`;
 }
 
+// A time as a range string, or the trimmed text when it is not a time.
 export function normalizeTimelineDateTime(value: string): string {
-  const trimmed = value.trim().replace(' ', 'T');
-  return trimmed.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').slice(0, 19);
+  const date = parseUtcTimelineDateTime(value);
+  return Number.isNaN(date.getTime()) ? value.trim() : formatUtcFilterDateTime(date);
 }
 
+// The histogram reads a time as the rest of the UI does (parseAsUtc: without
+// a zone it is UTC, an offset is applied), to the second.
 export function parseUtcTimelineDateTime(value: string): Date {
-  return new Date(`${normalizeTimelineDateTime(value)}Z`);
+  const date = parseAsUtc(value);
+  date.setUTCMilliseconds(0);
+  return date;
 }
 
 export function timelineDateTimesEqual(left: string | null, right: string | null): boolean {
@@ -264,9 +265,9 @@ export function getPresetAnchor(
   // count back from the latest timestamp inside the last bar. Without it,
   // use the case's latest timestamp unless it lies beyond the last bar (a
   // far-future outlier), which keeps the end of the last bar.
-  const latestInBucket = lastBucket.latest_ts ? new Date(lastBucket.latest_ts).getTime() : Number.NaN;
+  const latestInBucket = lastBucket.latest_ts ? parseAsUtc(lastBucket.latest_ts).getTime() : Number.NaN;
   const lastBucketEnd = getBucketRangeEnd(lastBucket.bucket, bucketSize).getTime();
-  const latestEvidence = caseMaxDate ? new Date(caseMaxDate).getTime() : Number.NaN;
+  const latestEvidence = caseMaxDate ? parseAsUtc(caseMaxDate).getTime() : Number.NaN;
   let anchor = lastBucketEnd;
   if (Number.isFinite(latestInBucket)) {
     anchor = latestInBucket;

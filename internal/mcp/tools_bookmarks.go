@@ -15,10 +15,12 @@ func (h *Handler) registerBookmarkTools() {
 		mcp.WithDescription("List all bookmarked event IDs. Bookmarks mark important events for quick access."),
 	), h.handleListBookmarks)
 
-	// get_bookmarked_events - Get full details of bookmarked events
+	// get_bookmarked_events - Page through the bookmarked events
 	h.addTool(mcp.NewTool("get_bookmarked_events",
-		mcp.WithDescription("Get full details of all bookmarked events."),
+		mcp.WithDescription("Get the bookmarked events in timeline order, a page at a time. total_bookmarks counts the bookmarked events that the saved exclusion filters leave visible."),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
+		respectExclusionsArgument(),
 	), h.handleGetBookmarkedEvents)
 
 	// set_bookmark - Bookmark an event
@@ -60,6 +62,14 @@ func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.Cal
 	if errResult != nil {
 		return errResult, nil
 	}
+	offset := mcp.ParseInt(request, "offset", 0)
+	if offset < 0 {
+		return toolError("offset must be zero or greater"), nil
+	}
+	patterns, errResult := h.readExclusionPatterns(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get bookmarked event IDs
 	eventIDs, err := h.annotations.GetBookmarkedEventIDs()
@@ -67,41 +77,33 @@ func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.Cal
 		return toolError("Failed to list bookmarks", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	if len(eventIDs) == 0 {
-		return toolResult(map[string]interface{}{
-			"events": []interface{}{},
-			"count":  0,
-		}), nil
+	// Without bookmarks there is nothing to query: an empty ID list would
+	// select every event.
+	page := eventPage{events: []EventResponse{}}
+	if len(eventIDs) > 0 {
+		// Query every bookmarked event, so the page follows the timeline, the
+		// saved exclusion filters apply before it is cut, and the total counts
+		// only the bookmarked events that remain.
+		filter := storage.EventsFilter{EventIDs: eventIDs, ExclusionPatterns: patterns}
+		var failure *mcp.CallToolResult
+		if page, failure = h.pageEvents(ctx, filter, limit, offset, "Failed to get events"); failure != nil {
+			return failure, nil
+		}
+		if len(page.events) == 0 && offset > 0 {
+			// A page past the end has no row to carry the total.
+			filter.Limit = 1
+			first, err := h.query.GetEventsContext(ctx, filter)
+			if err != nil {
+				return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
+			}
+			page.total = first.Total
+		}
 	}
 
-	// Limit the IDs we query
-	totalBookmarks := len(eventIDs)
-	if len(eventIDs) > limit {
-		eventIDs = eventIDs[:limit]
-	}
-
-	// Get full event details
-	filter := storage.EventsFilter{
-		EventIDs: eventIDs,
-		Limit:    limit,
-	}
-
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
-	}
-
-	events, err := h.eventResponses(ctx, result.Events)
-	if err != nil {
-		return annotationLoadError(err), nil
-	}
-
-	return toolResult(map[string]interface{}{
-		"events":          events,
-		"count":           len(events),
-		"total_bookmarks": totalBookmarks,
-		"has_more":        totalBookmarks > limit,
-	}), nil
+	response := page.fields(offset, limit)
+	response["total_bookmarks"] = page.total
+	response["exclusions_applied"] = len(patterns) > 0
+	return toolResult(response), nil
 }
 
 // handleSetBookmark handles the set_bookmark tool

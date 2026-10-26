@@ -24,7 +24,7 @@ import (
 // uploadAnswerTimeout bounds how long a request may take while a browser
 // upload is still being received. Every answer below needs milliseconds; a
 // request that waits for the upload to end never returns within it.
-const uploadAnswerTimeout = 5 * time.Second
+const uploadAnswerTimeout = testWaitTimeout
 
 // TestUploadToTakenCaseNameIsRejectedBeforeTheFile names an existing case and
 // sends a file that is still being transferred. The name is refused at once,

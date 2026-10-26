@@ -27,9 +27,12 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
     defaultValue: 0,
     getInitialValueInEffect: false,
   });
+  // Read the collapsed flag on the first render too, so that collapsed hints
+  // do not show expanded until the effect has run.
   const [collapsed, setCollapsed] = useLocalStorage({
     key: 'thor-lens:keyboard-hints-collapsed:v1',
     defaultValue: false,
+    getInitialValueInEffect: false,
   });
   const countedVisit = useRef(false);
 

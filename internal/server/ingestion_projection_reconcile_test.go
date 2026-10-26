@@ -67,7 +67,7 @@ func openProjectionReconcileStack(
 		host.Close()
 		select {
 		case <-serveDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Error("receiver did not stop")
 		}
 	})
@@ -104,7 +104,7 @@ func (s *projectionReconcileStack) receiveAndProjectTwoScans(t *testing.T) strin
 
 func (s *projectionReconcileStack) waitForCommittedRecords(t *testing.T, records int64) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		snapshot := s.receiver.Snapshot()
 		checkpoint, err := s.receiver.CommittedCheckpoint()
@@ -415,7 +415,7 @@ func TestScanRemovalWithFailedRollbackIsReconciledByNextProjection(t *testing.T)
 				accepted := stack.receiver.Snapshot().ConnectionsAccepted
 				sendReceivedScanTestRecords(t, stack.receiver.Snapshot().ListenAddress,
 					receivedCompleteScanTestRecords("RUNE", "scan-removed")[:1])
-				deadline := time.Now().Add(5 * time.Second)
+				deadline := time.Now().Add(testWaitTimeout)
 				for {
 					snapshot := stack.receiver.Snapshot()
 					if snapshot.ConnectionsAccepted > accepted && snapshot.ActiveConnections == 0 {

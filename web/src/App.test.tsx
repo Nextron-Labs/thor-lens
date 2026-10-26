@@ -99,6 +99,9 @@ interface FakeServer {
   dismissedCaseEvents: Set<string>;
   // The tags added to an event, by event ID.
   eventTags: Map<string, string[]>;
+  // The object an event's details reference, by event ID. A reference
+  // resolves to the events whose object ID is its target.
+  references: Map<string, string>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -185,6 +188,16 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
         });
       case '/api/agents/runs':
         return json([]);
+      case '/api/reference-targets': {
+        const target = url.searchParams.get('target_id');
+        return json({
+          target_id: target,
+          events: server.events
+            .filter((event) => `object-${event.event_id}` === target)
+            .map((event) => ({ ...withTags(event), object_id: `object-${event.event_id}` })),
+          has_more: false,
+        });
+      }
     }
     const detail = path.match(/^\/api\/event\/([0-9a-f]{16})$/);
     if (detail) {
@@ -195,7 +208,9 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
           object_id: `object-${event.event_id}`,
           raw_object: '{}',
           raw_reasons: '[]',
-          raw_references: '[]',
+          raw_references: server.references.has(event.event_id)
+            ? JSON.stringify([{ target_id: server.references.get(event.event_id), relation_name: 'drops' }])
+            : '[]',
         });
       }
     }
@@ -263,6 +278,7 @@ beforeEach(() => {
     caseEvents: [],
     dismissedCaseEvents: new Set(),
     eventTags: new Map(),
+    references: new Map(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -993,7 +1009,37 @@ describe('App untimed evidence shortcut', () => {
     object_type_counts: { file: 2, 'named pipe': 3, 'unparsed record': 2, message: 3 },
   });
 
+  // A legacy audit trail (records without the audit record envelope) has no
+  // record roles: one timed and two untimed records. The diagnostic role of
+  // its one unparsed input line is the only role of the case.
+  const LEGACY_ROWS = [
+    row(0, 'Timed legacy record', '', 'file', 'MODIFIED'),
+    row(1, 'Untimed legacy record 1', '', 'named pipe', 'UNTIMED'),
+    row(2, 'Untimed legacy record 2', '', 'named pipe', 'UNTIMED'),
+    row(3, 'Unparsed input record', 'diagnostic', 'unparsed record', 'UNTIMED'),
+  ];
+
+  const LEGACY_META = caseMeta({
+    input_lines: 4,
+    source_records: 4,
+    timeline_rows: 4,
+    timeline_timed_rows: 1,
+    untimed_rows: 3,
+    observation_only_rows: 0,
+    fully_untimed_rows: 3,
+    assessment_source_records: 0,
+    timed_assessment_records: 0,
+    detection_bearing_source_records: 0,
+    fallback_lines: 1,
+    import_diagnostics: 1,
+    record_kind_counts: { diagnostic: 1 },
+    object_type_counts: { file: 1, 'named pipe': 2, 'unparsed record': 1 },
+  });
+
+  let rows: EventSummary[];
+
   beforeEach(() => {
+    rows = ROWS;
     server.meta = META;
     server.events = ROWS;
     // The fake API answers every event query with server.events. Filter
@@ -1005,7 +1051,7 @@ describe('App untimed evidence shortcut', () => {
         const recordKinds = url.searchParams.get('record_kinds')?.split(',');
         const timeKinds = url.searchParams.get('time_kinds')?.split(',');
         const includeTimeKinds = url.searchParams.get('time_kind_mode') !== 'exclude';
-        server.events = ROWS.filter((event) => (
+        server.events = rows.filter((event) => (
           (!recordKinds || recordKinds.includes(event.record_kind || ''))
           && (!timeKinds || timeKinds.includes(event.time_kind) === includeTimeKinds)
         ));
@@ -1026,6 +1072,26 @@ describe('App untimed evidence shortcut', () => {
 
     await waitFor(() => expect(screen.queryByText('Timed assessment 1')).toBeNull());
     expect({ counted, shown: tableResults() }).toEqual({ counted: 3, shown: 3 });
+  });
+
+  // Without record roles the shortcut shows every untimed row, the unparsed
+  // line included.
+  it('shows every untimed row of a legacy audit trail with an unparsed line', async () => {
+    rows = LEGACY_ROWS;
+    server.meta = LEGACY_META;
+    server.events = LEGACY_ROWS;
+    renderApp();
+    await screen.findByText('Timed legacy record');
+    expect(screen.queryAllByRole('button', { name: /no timeline time$/ }).map((button) => button.textContent))
+      .toEqual(['3 no timeline time']);
+
+    fireEvent.click(screen.getByRole('button', { name: '3 no timeline time' }));
+
+    await waitFor(() => expect(screen.queryByText('Timed legacy record')).toBeNull());
+    expect({ shown: tableResults(), query: latestEventQuery() }).toEqual({
+      shown: 3,
+      query: { include_untimed: 'true', time_kinds: 'UNTIMED', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'desc' },
+    });
   });
 });
 
@@ -1127,6 +1193,14 @@ describe('App facet semantics', () => {
     ],
     ['a record role in the filtered counts', {}, { record_kinds: { message: 2 } }, { assessments: true, timeBasisColumn: false, timelineMeaning: true }],
     ['a placeholder role in the filtered counts', {}, { record_kinds: { '(unknown)': 2 } }, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+    // The role of unparsed input lines, as in a legacy audit trail.
+    [
+      'only the diagnostic role in the metadata',
+      { record_kind_counts: { diagnostic: 1 } },
+      { record_kinds: {} },
+      { assessments: false, timeBasisColumn: false, timelineMeaning: false },
+    ],
+    ['only the diagnostic role in the filtered counts', {}, { record_kinds: { diagnostic: 1, '': 3 } }, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
   ])('%s', async (_, metaOverrides, countOverrides, expected) => {
     server.meta = caseMeta({ assessment_source_records: 5, ...metaOverrides });
     server.filteredCounts = { ...server.filteredCounts, ...countOverrides };
@@ -1175,7 +1249,9 @@ describe('App keyboard shortcuts', () => {
   }
 
   // The compact layout shows the details in a dialog over the timeline.
-  describe('with the compact details open', () => {
+  // These mount the whole App and walk through its dialogs; under load one
+  // took longer than Vitest's 5 s default.
+  describe('with the compact details open', { timeout: 15_000 }, () => {
     let matchMedia: typeof window.matchMedia;
     beforeEach(() => {
       matchMedia = window.matchMedia;
@@ -1229,24 +1305,98 @@ describe('App keyboard shortcuts', () => {
       expect(document.activeElement).toBe(within(dialog).getByPlaceholderText('Add tag...'));
     });
 
-    // Unlike the details dialog, the filters drawer holds no shortcut back:
-    // they act on the timeline behind it.
-    it('act on the timeline behind the filters drawer once they are closed', async () => {
+    // Like the details dialog, the filters drawer holds back the shortcuts
+    // that would act on the timeline behind it; `/` and `c` act on its search
+    // box.
+    it('leave the timeline behind the filters drawer alone once they are closed', async () => {
       const dialog = await openCompactDetails();
       fireEvent.keyDown(dialog, { key: 'Escape' });
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Evidence details' })).toBeNull());
       act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
       fireEvent.keyDown(document.body, { key: '/' });
       const drawer = await screen.findByRole('dialog', { name: 'Filters' });
+      const search = within(drawer).getByLabelText<HTMLInputElement>('Search evidence');
+      await waitFor(() => expect(document.activeElement).toBe(search));
+      act(() => drawer.focus());
+
+      // The keys that select an event or open the details come last: the
+      // details dialog they open would hold back the others.
+      for (const key of ['b', 'f', 'p', 'j', 'ArrowDown', 'k', 't', 'Enter', 'ArrowRight']) {
+        fireEvent.keyDown(drawer, { key });
+      }
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect({
+        selected: selectedTitles(),
+        details: Boolean(screen.queryByRole('dialog', { name: 'Evidence details' })),
+        bookmarks: server.requests
+          .filter(({ method, url }) => method === 'PUT' && url.pathname.endsWith('/bookmark')).length,
+        exclusions: requestBodies('POST', '/api/exclusion-filters'),
+        drawer: Boolean(screen.queryByRole('dialog', { name: 'Filters' })),
+      }).toEqual({
+        selected: ['Event 0 title'],
+        details: false,
+        bookmarks: 0,
+        exclusions: [],
+        drawer: true,
+      });
+
+      fireEvent.change(search, { target: { value: 'file1' } });
+      fireEvent.keyDown(search, { key: 'Enter' });
+      await waitFor(() => expect(latestEventQuery().q).toBe('file1'));
       const refresh = within(drawer).getByRole('button', { name: 'Refresh evidence and annotations' });
       act(() => refresh.focus());
+      fireEvent.keyDown(refresh, { key: 'c' });
+      await waitFor(() => expect(latestEventQuery().q).toBeUndefined());
+      expect(search.value).toBe('');
+      fireEvent.keyDown(refresh, { key: '/' });
+      expect(document.activeElement).toBe(search);
+    });
 
-      fireEvent.keyDown(refresh, { key: 'j' });
-      await waitFor(() => expect(selectedTitles()).toEqual(['Event 1 title']));
-      fireEvent.keyDown(refresh, { key: 'b' });
-      await screen.findByText('Analyst bookmark added');
-      expect(requestsTo('PUT', `/api/event/${server.events[1].event_id}/bookmark`)).toHaveLength(1);
-      expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeNull();
+    // Event 0 references the object of Event 2. The reference button goes
+    // away with Event 0, so focus falls back to the dialog.
+    async function openReferencedEvent() {
+      server.references.set(server.events[0].event_id, `object-${server.events[2].event_id}`);
+      const dialog = await openCompactDetails();
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Refs' }));
+      const reference = within(dialog).getByRole('button', {
+        name: `Open referenced object object-${server.events[2].event_id}`,
+      });
+      act(() => reference.focus());
+      fireEvent.click(reference);
+      await within(dialog).findByRole('button', { name: 'Back to Event 0 title' });
+      await waitFor(() => expect(document.activeElement).toBe(dialog));
+      return dialog;
+    }
+
+    const shownInDetails = () => {
+      const details = screen.queryByRole('dialog', { name: 'Evidence details' });
+      return details && within(details).queryByText(/^Event \d+ title$/)?.textContent;
+    };
+
+    // As in the wide layout, Left and Esc go back in reference inspection
+    // first. Without a referenced event Esc closes the dialog, and Left does
+    // nothing there.
+    it('go back from a referenced event on Left', async () => {
+      const dialog = await openReferencedEvent();
+
+      fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+      const afterBack = shownInDetails();
+      fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+
+      expect({ afterBack, afterSecond: shownInDetails() })
+        .toEqual({ afterBack: 'Event 0 title', afterSecond: 'Event 0 title' });
+    });
+
+    it('go back from a referenced event on Esc before Esc closes them', async () => {
+      const dialog = await openReferencedEvent();
+
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      const afterBack = shownInDetails();
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+
+      expect({ afterBack, afterSecond: shownInDetails() })
+        .toEqual({ afterBack: 'Event 0 title', afterSecond: null });
     });
   });
 

@@ -401,6 +401,67 @@ func TestAnalyzePopulationHostnameScopeIsCaseInsensitiveAndTrimmed(t *testing.T)
 	}
 }
 
+// Population groups events by the scan identity that meta.json and the row
+// labels use: strings.TrimSpace removes every kind of surrounding whitespace.
+func TestPopulationScanGroupsTrimWhitespaceLikeScanMetadata(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 8, 23, 4, 0, 0, 0, time.UTC)
+	for _, event := range []timeline.Event{
+		populationTestEvent("plain", "plain", base, "MODIFIED", "host-a", "scan-a", "a.jsonl", 1, 80, `[]`, `{"type":"file","path":"C:\\one"}`),
+		populationTestEvent("tab", "tab", base.Add(time.Minute), "MODIFIED", "HOST-A\t", "scan-a\u2028", "a.jsonl", 2, 70, `[]`, `{"type":"file","path":"C:\\two"}`),
+	} {
+		if err := writer.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	meta := &timeline.IngestionMeta{Lifecycle: "published", Scans: []timeline.IngestionScanMeta{{
+		ScanEvidence:       timeline.ScanEvidence{Hostname: "host-a", ScanID: "scan-a", FinishObserved: true, Records: 2},
+		PopulationEligible: true,
+	}}}
+
+	list, err := engine.ListPopulationScansContext(context.Background(), meta, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Scans) != 1 || list.Scans[0].QueryableTimelineRows != 2 || list.Scans[0].QueryableSourceRecords != 2 {
+		t.Errorf("scan list = %#v, want one scan with two rows", list.Scans)
+	}
+	result, err := engine.AnalyzePopulationContext(context.Background(), PopulationQuery{
+		Filter: EventsFilter{IncludeUntimed: true}, Meta: meta,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Matches.TimelineRows != 2 || result.Matches.AffectedHosts != 1 || result.Matches.AffectedScans != 1 {
+		t.Errorf("population matches = %#v, want two rows of one host and scan", result.Matches)
+	}
+	completed := populationTestCohort(t, result.Cohorts, populationCohortCompletedEligible)
+	if completed.Matches.TimelineRows != 2 || completed.Matches.AffectedHosts != 1 {
+		t.Errorf("completed cohort = %#v, want two rows of one host", completed)
+	}
+	scoped, err := engine.AnalyzePopulationContext(context.Background(), PopulationQuery{
+		Filter: EventsFilter{Hostname: "host-a", IncludeUntimed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scoped.Matches.TimelineRows != 2 {
+		t.Errorf("hostname-scoped population = %#v, want two rows", scoped.Matches)
+	}
+}
+
 // TestAnalyzePopulationRunsThreeStatements pins the statement count of one
 // analysis. Every statement scans the whole events view, about a quarter of a
 // second on two million rows even when the condition matches a few rows, and
@@ -427,6 +488,52 @@ func TestAnalyzePopulationRunsThreeStatements(t *testing.T) {
 	}
 	if got := analysis.calls.Load(); perStatement == 0 || got != 3*perStatement {
 		t.Fatalf("analysis made %d context checks, want %d: three statements of %d checks each", got, 3*perStatement, perStatement)
+	}
+}
+
+// TestAnalyzePopulationWithoutDistributionsSkipsTheirStatement pins that an
+// analysis without distributions, as get_host's of its important findings,
+// runs two statements and answers everything else as the full analysis does.
+func TestAnalyzePopulationWithoutDistributionsSkipsTheirStatement(t *testing.T) {
+	engine, _ := newPopulationCacheEngine(t)
+	statement := &statementCountingContext{Context: context.Background()}
+	rows, err := engine.db.QueryContext(statement, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	perStatement := statement.calls.Load()
+
+	query := PopulationQuery{
+		Filter: EventsFilter{IncludeUntimed: true, MinScore: 1}, Meta: receivingPopulationCacheMeta(),
+		Limits: PopulationLimits{RepresentativeSamples: 3},
+	}
+	full, err := engine.AnalyzePopulationContext(context.Background(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Distributions) == 0 || len(full.RepresentativeSamples) == 0 || full.Matches.SourceRecords == 0 {
+		t.Fatalf("the fixture yields no distributions, samples or matches: %#v", full)
+	}
+	query.WithoutDistributions = true
+	analysis := &statementCountingContext{Context: context.Background()}
+	partial, err := engine.AnalyzePopulationContext(analysis, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := analysis.calls.Load(); perStatement == 0 || got != 2*perStatement {
+		t.Fatalf("analysis without distributions made %d context checks, want %d: two statements of %d checks each", got, 2*perStatement, perStatement)
+	}
+	if len(partial.Distributions) != 0 {
+		t.Errorf("analysis without distributions has distributions: %#v", partial.Distributions)
+	}
+	full.Distributions = nil
+	if !reflect.DeepEqual(partial, full) {
+		t.Errorf("analysis without distributions =\n%#v\nwant the full analysis without them:\n%#v", partial, full)
 	}
 }
 

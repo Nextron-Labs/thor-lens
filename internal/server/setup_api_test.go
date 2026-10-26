@@ -524,7 +524,7 @@ func TestCaseRemovalWaitsForImportAdmission(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200 after admission release; body=%s", response.Code, response.Body.String())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("case removal did not resume after import admission was released")
 	}
 }
@@ -567,7 +567,7 @@ func TestImportPublicationWaitsForRemovalAdmission(t *testing.T) {
 		if err == nil {
 			t.Fatal("publication of missing fixture unexpectedly succeeded")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("import publication did not resume after removal admission was released")
 	}
 	if snapshot := job.snapshot(); snapshot.Status != "failed" || snapshot.Phase != "activation_failed" {
@@ -602,7 +602,7 @@ func TestCaseActivationWaitsForImportAdmission(t *testing.T) {
 		if response.Code != http.StatusInternalServerError {
 			t.Fatalf("activation status = %d, want 500 for incomplete fixture; body=%s", response.Code, response.Body.String())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("activation did not resume after import admission was released")
 	}
 }
@@ -1287,7 +1287,7 @@ func newRemoveCaseRequest(t *testing.T, host *caseHost, caseName string, withSet
 func waitForUploadStagingCleanup(t *testing.T, casesDir string) {
 	t.Helper()
 	uploadRoot := filepath.Join(casesDir, ".uploads")
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		entries, err := os.ReadDir(uploadRoot)
 		if os.IsNotExist(err) || (err == nil && len(entries) == 0) {
@@ -1304,7 +1304,7 @@ func waitForUploadStagingCleanup(t *testing.T, casesDir string) {
 
 func waitForSetupImport(t *testing.T, handler http.Handler, jobID string) importJobDTO {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		response := serveSetupRequest(
 			handler,
@@ -1321,6 +1321,6 @@ func waitForSetupImport(t *testing.T, handler http.Handler, jobID string) import
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("import job %q did not complete within 15s", jobID)
+	t.Fatalf("import job %q did not complete within %s", jobID, testWaitTimeout)
 	return importJobDTO{}
 }

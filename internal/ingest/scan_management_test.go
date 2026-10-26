@@ -174,8 +174,8 @@ func TestRemoveScanFiltersCheckpointTombstonesReconnectAndDiscardsSource(t *test
 	if got := recovered.Snapshot(); got.Records != 1 || scanByID(got, "scan-a") != nil {
 		t.Fatalf("recovered tombstone did not suppress reconnect: %#v", got)
 	}
-	if err := recovered.DiscardRemovedScanSource(refA); err != nil {
-		t.Fatalf("DiscardRemovedScanSource: %v", err)
+	if err := recovered.DiscardRemovedScanSources([]string{refA}); err != nil {
+		t.Fatalf("DiscardRemovedScanSources: %v", err)
 	}
 	if _, err := os.Stat(removal.Source.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("discarded source stat error = %v", err)
@@ -316,8 +316,8 @@ func TestRemoveScanAllowsDisconnectedCompleteScanAndUpdatesCheckpoint(t *testing
 		scanByID(replayed, "complete-a") != nil {
 		t.Fatalf("tombstoned completed scan was recreated: %#v", replayed)
 	}
-	if err := receiver.DiscardRemovedScanSource(refA); err != nil {
-		t.Fatalf("DiscardRemovedScanSource completed scan: %v", err)
+	if err := receiver.DiscardRemovedScanSources([]string{refA}); err != nil {
+		t.Fatalf("DiscardRemovedScanSources completed scan: %v", err)
 	}
 	if _, err := os.Stat(removal.Source.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("discarded completed source stat error = %v", err)
@@ -361,8 +361,8 @@ func TestRemoveScanRejectsConnectedCompleteScan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("removeScan after completed sender disconnected: %v", err)
 	}
-	if err := receiver.DiscardRemovedScanSource(removal.ScanRef); err != nil {
-		t.Fatalf("DiscardRemovedScanSource: %v", err)
+	if err := receiver.DiscardRemovedScanSources([]string{removal.ScanRef}); err != nil {
+		t.Fatalf("DiscardRemovedScanSources: %v", err)
 	}
 }
 

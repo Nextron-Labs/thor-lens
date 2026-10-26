@@ -87,9 +87,11 @@ func stallStatusWrites(t *testing.T, caseDir string) func() {
 }
 
 // waitForStoredTrace waits until the newest stored trace row satisfies done.
+// On a loaded machine the writer can store fewer than 20 rows a second, so
+// the wait fails only once no new row arrives for testWaitTimeout.
 func waitForStoredTrace(t *testing.T, store *status.StatusStore, runID string, done func(status.InvestigationTraceEntry) bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	newest, progressed := int64(-1), time.Now()
 	for {
 		latest, err := store.GetInvestigationTrace(runID, 1)
 		if err != nil {
@@ -98,7 +100,10 @@ func waitForStoredTrace(t *testing.T, store *status.StatusStore, runID string, d
 		if len(latest) == 1 && done(latest[0]) {
 			return
 		}
-		if time.Now().After(deadline) {
+		if len(latest) == 1 && latest[0].Sequence != newest {
+			newest, progressed = latest[0].Sequence, time.Now()
+		}
+		if time.Since(progressed) > testWaitTimeout {
 			t.Fatalf("trace writer did not catch up; newest row = %#v", latest)
 		}
 		time.Sleep(time.Millisecond)

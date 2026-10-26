@@ -2,11 +2,13 @@ package storage
 
 import (
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
@@ -175,9 +177,9 @@ func TestResolvedScanStateFilterUsesHostAndScanCompositeIdentity(t *testing.T) {
 }
 
 // The scan-state filter compares the stored host and scan ID with the scans
-// of meta.json byte for byte after case folding and trimming spaces. Quotes,
-// backslashes, HTML characters, control and line-separator characters must not
-// change what matches.
+// of meta.json byte for byte after case folding and trimming surrounding
+// whitespace. Quotes, backslashes, HTML characters, control and line-separator
+// characters inside an identity must not change what matches.
 func TestScanStateFilterMatchesIdentitiesWithSpecialCharacters(t *testing.T) {
 	scans := []ScanIdentity{
 		{Hostname: `Host"Quote`, ScanID: `scan\back`},
@@ -253,6 +255,116 @@ func TestScanStateFilterMatchesIdentitiesWithSpecialCharacters(t *testing.T) {
 	}
 	if len(counts.ScanStates) != 2 || counts.ScanStates[string(ScanStateComplete)] != 3 || counts.ScanStates[string(ScanStateUnknown)] != 4 {
 		t.Errorf("scan state counts = %#v, want complete 3 and unknown 4", counts.ScanStates)
+	}
+}
+
+// An event's row label, the scan-state filter and the facet count must put it
+// in the same state. The receiver's scan key and the importer's scan evidence
+// trim identities with strings.TrimSpace, so meta.json lists them without
+// surrounding whitespace of any kind, while events keep the identity as THOR
+// logged it.
+func TestScanStateFilterAndCountsTrimWhitespaceLikeRowLabels(t *testing.T) {
+	events := []struct {
+		identity ScanIdentity
+		want     ScanState
+	}{
+		{ScanIdentity{Hostname: "host-a\t", ScanID: "scan-a"}, ScanStateComplete},             // a
+		{ScanIdentity{Hostname: "\nHOST-A", ScanID: "scan-a\r"}, ScanStateComplete},           // b
+		{ScanIdentity{Hostname: "host-a\v", ScanID: "\fscan-a"}, ScanStateComplete},           // c
+		{ScanIdentity{Hostname: "host-a\u0085", ScanID: "scan-a\u2028"}, ScanStateComplete},   // d
+		{ScanIdentity{Hostname: "\u2029host-a", ScanID: "scan-a\u00a0"}, ScanStateComplete},   // e
+		{ScanIdentity{Hostname: "\u3000host-a ", ScanID: " scan-a\u2003"}, ScanStateComplete}, // f
+		{ScanIdentity{Hostname: "host-a", ScanID: "scan-a"}, ScanStateComplete},               // g
+		{ScanIdentity{Hostname: "host\t-a", ScanID: "scan-a"}, ScanStateUnknown},              // h: inner whitespace stays
+		{ScanIdentity{Hostname: "host-a\u200b", ScanID: "scan-a"}, ScanStateUnknown},          // i: a zero-width space is not whitespace
+		{ScanIdentity{Hostname: "host-a", ScanID: "scan-a\ufeff"}, ScanStateUnknown},          // j: nor is a byte order mark
+		{ScanIdentity{Hostname: "\t", ScanID: "scan-a"}, ScanStateUnknown},                    // k: no host is left
+	}
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+	for index, event := range events {
+		id := string(rune('a' + index))
+		if err := writer.Write(timeline.Event{
+			EventID: id, ObjectID: id, Ts: at, TsPrecision: "second", TimeKind: "MODIFIED", ObjectType: "file",
+			Title: id, Entity: id, RawObject: `{}`, Hostname: event.identity.Hostname, ScanID: event.identity.ScanID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	resolver := NewScanStateResolver(&timeline.IngestionMeta{
+		Lifecycle: "open",
+		Scans: []timeline.IngestionScanMeta{
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "host-a", ScanID: "scan-a", FinishObserved: true}},
+		},
+	})
+
+	wantIDs := map[ScanState]string{}
+	wantCounts := map[string]int64{}
+	for index, event := range events {
+		wantIDs[event.want] += string(rune('a' + index))
+		wantCounts[string(event.want)]++
+	}
+	page, err := engine.GetEvents(EventsFilter{Limit: 100, IncludeUntimed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver.EnrichEvents(page.Events)
+	labeled := map[ScanState][]string{}
+	for _, event := range page.Events {
+		labeled[ScanState(event.ScanState)] = append(labeled[ScanState(event.ScanState)], event.EventID)
+	}
+	for _, state := range []ScanState{ScanStateComplete, ScanStateUnknown} {
+		slices.Sort(labeled[state])
+		if got := strings.Join(labeled[state], ""); got != wantIDs[state] {
+			t.Errorf("rows labeled %s: %q, want %q", state, got, wantIDs[state])
+		}
+		result, err := engine.GetEvents(EventsFilter{
+			Scan: resolver.ResolveFilter([]string{string(state)}, false), Limit: 100, IncludeUntimed: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(result.Events))
+		for _, event := range result.Events {
+			ids = append(ids, event.EventID)
+		}
+		slices.Sort(ids)
+		if got := strings.Join(ids, ""); got != wantIDs[state] {
+			t.Errorf("filter %s matched %q, want %q", state, got, wantIDs[state])
+		}
+	}
+	counts, err := engine.GetFilteredCountsWithFilter(EventsFilter{Scan: resolver.ResolveFilter(nil, false), IncludeUntimed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(counts.ScanStates, wantCounts) {
+		t.Errorf("scan state counts = %v, want %v", counts.ScanStates, wantCounts)
+	}
+}
+
+// The SQL identity must trim exactly what strings.TrimSpace trims, or the
+// filter, the facet count and the row label would disagree again.
+func TestScanIdentityWhitespaceIsWhatTrimSpaceRemoves(t *testing.T) {
+	var want []rune
+	for character := rune(0); character <= unicode.MaxRune; character++ {
+		if unicode.IsSpace(character) {
+			want = append(want, character)
+		}
+	}
+	if got := []rune(scanIdentityWhitespace); !slices.Equal(got, want) {
+		t.Fatalf("scanIdentityWhitespace = %q, want %q", string(got), string(want))
 	}
 }
 
