@@ -1,0 +1,115 @@
+package server
+
+import (
+	"context"
+	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
+	"github.com/NextronSystems/thor-lens/internal/agents/status"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+)
+
+// newAgentCaseHost returns a case host whose active runtime has an agent
+// service and nothing else.
+func newAgentCaseHost(t *testing.T) (*caseHost, *AgentService) {
+	t.Helper()
+	service, err := NewAgentService(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAgentService() error = %v", err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	runtime := &caseRuntime{meta: &timeline.CaseMeta{CaseName: "agent-case"}, agentService: service}
+	return &caseHost{serviceCase: serviceCase{runtime: runtime}}, service
+}
+
+// registerAgentRun registers a running run with service as StartRun does and
+// runs body as its worker. A body that returns on its own settles the run the
+// way Run settles a cancelled one.
+func registerAgentRun(t *testing.T, service *AgentService, runID string, body func(context.Context)) (*AgentWorker, context.Context) {
+	t.Helper()
+	if err := service.statusStore.CreateRunWithScenarioID(runID, "scenario", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.statusStore.UpdateRunStatus(runID, "running", ""); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewAgentWorker(runID, &scenario.Scenario{ID: "scenario"}, "scenario.yaml", nil, service.statusStore, false, 0)
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	t.Cleanup(cancelRun)
+	worker.SetRunCancel(cancelRun)
+	service.mu.Lock()
+	service.workers[runID] = worker
+	service.workerWG.Add(1)
+	service.mu.Unlock()
+	go service.runWorker(runCtx, cancelRun, worker, func(ctx context.Context) {
+		body(ctx)
+		worker.settleRun("cancelled", worker.cancellationMessage())
+	})
+	return worker, runCtx
+}
+
+// workUntilStopped is the body of a worker that works until its run is
+// stopped.
+func workUntilStopped(ctx context.Context) { <-ctx.Done() }
+
+// requireRunInterruptedByTheClose checks, in the case's status database, that
+// the run ended as interrupted by the closed service case.
+func requireRunInterruptedByTheClose(t *testing.T, caseDir, runID string) {
+	t.Helper()
+	store, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	run, err := store.GetRun(runID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if run.Status != "cancelled" || run.ErrorMessage != shutdownInterruptionMessage {
+		t.Errorf("run = status %q, message %q; want cancelled by the closed service case", run.Status, run.ErrorMessage)
+	}
+}
+
+// The service's shutdown first cancels the case's requests, MCP included,
+// and closes the case only after the HTTP servers have stopped. Its AI runs
+// stop in that first step: left running, they would spend model calls on tool
+// calls that MCP now refuses.
+func TestShutdownStopsAgentRunsWithTheCaseRequests(t *testing.T) {
+	host, service := newAgentCaseHost(t)
+	const runID = "run-shutdown"
+	_, runCtx := registerAgentRun(t, service, runID, workUntilStopped)
+
+	host.cancelActiveCaseRequests()
+	if runCtx.Err() == nil {
+		t.Error("the AI run still works after the shutdown cancelled the case's requests")
+	}
+
+	host.Close()
+	requireRunInterruptedByTheClose(t, service.caseDir, runID)
+}
+
+// An operator's close stops the case's AI runs before it waits for the
+// requests and operations in flight to return.
+func TestCaseCloseStopsAgentRunsBeforeItWaitsForRequests(t *testing.T) {
+	host, service := newAgentCaseHost(t)
+	const runID = "run-close"
+	_, runCtx := registerAgentRun(t, service, runID, workUntilStopped)
+	// An operation in flight, such as a receiver publication, holds the close
+	// until it returns.
+	release, acquired := host.runtime.acquireOperation()
+	if !acquired {
+		t.Fatal("acquireOperation() = false, want the active runtime")
+	}
+	t.Cleanup(release)
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		host.deactivateCase(true)
+	}()
+	waitForLifecycleSignal(t, runCtx.Done(), "the close to stop the AI run while an operation is in flight")
+
+	release()
+	waitForLifecycleSignal(t, closed, "the close to return after the operation")
+	requireRunInterruptedByTheClose(t, service.caseDir, runID)
+}
