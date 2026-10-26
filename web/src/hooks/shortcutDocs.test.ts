@@ -1,22 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import readme from '../../../README.md?raw';
 import timelineGuide from '../../../docs/timeline-ui.md?raw';
+import { SHORTCUTS } from './shortcuts';
 
 // The keys of every timeline shortcut, one row per shortcut, as
 // KeyboardEvent.key names.
-const SHORTCUT_KEYS = [
-  ['k', 'ArrowUp'],
-  ['j', 'ArrowDown'],
-  ['Enter', 'ArrowRight'],
-  ['ArrowLeft', 'Escape'],
-  ['b'],
-  ['t'],
-  ['f'],
-  ['p'],
-  ['d'],
-  ['c'],
-  ['/'],
-];
+const SHORTCUT_KEYS = SHORTCUTS.map(({ keys }) => keys);
 
 // The key names of the documentation.
 const DOCUMENTED_KEYS: Record<string, string> = {
