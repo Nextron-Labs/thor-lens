@@ -42,10 +42,8 @@ import {
 } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import {
-  observedScanCount,
   readableError,
-  reportedCompleteScanCount,
-  sameCaseName,
+  deriveReceiverView,
   sessionHostnames,
 } from '../utils/ingestView';
 import { CollectionSetupCard } from './CollectionSetupCard';
@@ -190,68 +188,45 @@ export function NetworkIngestPanel({
 
   if (!ingestResponse?.enabled) return null;
 
-  const snapshot = ingestResponse.session;
-  const statusOutOfDate = refreshError !== null;
-  const destinationCase = ingestResponse.case_name || snapshot?.case_name;
-  const state = snapshot?.lifecycle;
-  const automaticSessionResumed = ingestResponse.session_resumed === true
-    && ingestResponse.case_automatic !== false;
-  const completion = snapshot?.completeness;
-  const coverage = snapshot?.coverage;
-  const health = snapshot?.health;
-  const activeConnections = snapshot?.active_connections ?? 0;
-  const deniedConnections = snapshot?.denied_connections ?? 0;
-  const transportErrors = snapshot?.transport_errors ?? 0;
-  const connectionIssues = deniedConnections + transportErrors;
-  const validRecords = snapshot?.records;
-  const materializedRecords = snapshot?.materialized_records;
-  const availableRecords = materializedRecords ?? validRecords;
-  const recordsProcessing = validRecords !== undefined && materializedRecords !== undefined
-    ? Math.max(0, validRecords - materializedRecords)
-    : undefined;
-  const recordsAvailabilityDetail = validRecords === undefined
-    ? 'Received: —'
-    : recordsProcessing !== undefined && recordsProcessing > 0
-      ? `${formatCount(validRecords)} received · ${formatCount(recordsProcessing)} processing`
-      : `${formatCount(validRecords)} received · all available`;
-  const rejectedRecords = snapshot?.rejected;
-  const diagnostics = snapshot?.diagnostics;
-  const recordsNeedingAttention = rejectedRecords === undefined && diagnostics === undefined
-    ? undefined
-    : Math.max(rejectedRecords ?? 0, diagnostics ?? 0);
-  const receivedBytes = snapshot?.bytes;
-  const scansObserved = snapshot ? observedScanCount(snapshot) : undefined;
-  const scansComplete = snapshot ? reportedCompleteScanCount(snapshot) : undefined;
-  const scansPopulationEligible = snapshot?.population_eligible_scans;
-  const hostnames = currentHostnames;
-  const hostCount = snapshot ? hostnames.length : undefined;
+  const {
+    snapshot,
+    statusOutOfDate,
+    destinationCase,
+    state,
+    automaticSessionResumed,
+    completion,
+    coverage,
+    health,
+    activeConnections,
+    connectionIssues,
+    availableRecords,
+    recordsProcessing,
+    recordsAvailabilityDetail,
+    recordsNeedingAttention,
+    receivedBytes,
+    scansObserved,
+    scansComplete,
+    hostCount,
+    safeToFinalize,
+    noValidRecords,
+    canFinalize,
+    publishedCaseName,
+    receiverCaseActive,
+    anotherServiceCaseActive,
+    canOpenReceivedCase,
+    finalizeLabel,
+    connectionLabel,
+    coverageLabel,
+    healthLabel,
+    partialReasons,
+  } = deriveReceiverView(ingestResponse, {
+    activeServiceCaseName,
+    finalizePending,
+    hostCoverageSummary,
+    hostnames: currentHostnames,
+    refreshError,
+  });
   const scans = currentScans;
-  const safeToFinalize = completion === 'reported_complete'
-    && coverage === 'count_consistent'
-    && health === 'healthy'
-    && (scansPopulationEligible === undefined
-      || scansObserved === undefined
-      || scansPopulationEligible === scansObserved);
-  const noValidRecords = validRecords === 0;
-  const canFinalize = Boolean(snapshot)
-    && (state === 'open' || state === 'finalization_failed')
-    && activeConnections === 0
-    && !noValidRecords
-    && !finalizePending;
-  const publishedCaseName = snapshot?.case_name;
-  const receivedCaseAvailable = Boolean(
-    publishedCaseName
-    && ((materializedRecords ?? 0) > 0 || state === 'published'),
-  );
-  const receiverCaseActive = sameCaseName(publishedCaseName, activeServiceCaseName);
-  const anotherServiceCaseActive = Boolean(
-    activeServiceCaseName && publishedCaseName && !receiverCaseActive,
-  );
-  const canOpenReceivedCase = receiverCaseActive
-    || (receivedCaseAvailable && !anotherServiceCaseActive);
-  const finalizeLabel = state === 'finalization_failed'
-    ? 'Try sealing again'
-    : 'Stop receiving and seal case';
   const requestFinalize = () => {
     if (!canFinalize) return;
     setActionError(null);
@@ -274,47 +249,6 @@ export function NetworkIngestPanel({
       setOpeningCase(false);
     }
   };
-
-  const lastKnownPrefix = statusOutOfDate ? 'Last known: ' : '';
-  const connectionLabel = activeConnections > 0
-    ? `${formatCount(activeConnections)} ${activeConnections === 1 ? 'sender connected' : 'senders connected'}`
-    : 'No sender connected';
-  const coverageLabel = coverage === 'count_consistent'
-    ? `${lastKnownPrefix}Reported totals match received records`
-    : coverage === 'count_mismatch'
-      ? `${lastKnownPrefix}Reported totals do not match`
-      : `${lastKnownPrefix}Coverage could not be verified`;
-  const healthLabel = health === 'healthy'
-    ? `${lastKnownPrefix}No receiver errors`
-    : health === 'degraded'
-      ? `${lastKnownPrefix}Some records need attention`
-      : health === 'failed'
-        ? `${lastKnownPrefix}THOR Lens receiver error`
-        : `${lastKnownPrefix}Receiver health unavailable`;
-
-  const partialReasons = [
-    hostCoverageSummary.state === 'partial'
-      ? `${formatCount(hostCoverageSummary.uncoveredHostCount)} observed ${hostCoverageSummary.uncoveredHostCount === 1 ? 'host has' : 'hosts have'} no successfully completed scan.`
-      : hostCoverageSummary.state === 'unknown' && completion !== 'reported_complete'
-        ? 'Host coverage cannot be confirmed from the received scan metadata.'
-      : null,
-    coverage !== 'count_consistent'
-      ? coverage === 'count_mismatch'
-        ? 'THOR-reported totals do not match the records received by THOR Lens.'
-        : 'Record coverage could not be verified against THOR-reported totals.'
-      : null,
-    health !== 'healthy'
-      ? health === 'failed'
-        ? 'THOR Lens recorded a receiver error.'
-        : 'Some received records need attention.'
-      : null,
-    hostCoverageSummary.state !== 'complete'
-      && scansPopulationEligible !== undefined
-      && scansObserved !== undefined
-      && scansPopulationEligible !== scansObserved
-      ? `${formatCount(scansObserved - scansPopulationEligible)} identified scan ${scansObserved - scansPopulationEligible === 1 ? 'is' : 'are'} not eligible for clean population statistics.`
-      : null,
-  ].filter((reason): reason is string => reason !== null);
 
   return (
     <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
