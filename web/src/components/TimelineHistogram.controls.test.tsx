@@ -648,6 +648,18 @@ describe('TimelineHistogram focus', () => {
     expect(bucketCells().map((cell) => cell.tabIndex)).toEqual([0, -1, -1, -1]);
   });
 
+  // A cancelled key does not scroll the page.
+  it('cancels the keys that move the tab stop, and only those', () => {
+    renderHistogram({ buckets: COUNT_FILTERED });
+    act(() => bucketCells()[0].focus());
+
+    expect(fireEvent.keyDown(bucketCells()[0], { key: 'ArrowRight' })).toBe(false);
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'End' })).toBe(false);
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })).toBe(true);
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Home' })).toBe(false);
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })).toBe(true);
+  });
+
   it('moves to the first bar on Home', () => {
     renderHistogram({ buckets: COUNT_FILTERED });
     act(() => bucketCells()[0].focus());
