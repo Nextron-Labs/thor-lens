@@ -68,6 +68,7 @@ const HANDLED_MATCH_DATA_FIELDS = new Set([
   'string',
   'encoding',
 ]);
+const HANDLED_MATCH_CONTEXT_FIELDS = new Set(['data', 'value', 'match', 'string']);
 const HANDLED_REFERENCE_FIELDS = new Set([
   'target_id',
   'target',
@@ -676,15 +677,28 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
           const matchedValue = dataRecord
             ? firstScalar(dataRecord, ['data', 'value', 'match', 'string'])
             : optionalScalar(data);
+          // A data record without a value is shown whole in its place.
+          const pickedData = matchedValue !== undefined ? dataRecord : undefined;
           const encoding =
-            (dataRecord ? firstScalar(dataRecord, ['encoding']) : undefined) ??
+            (pickedData ? firstScalar(pickedData, ['encoding']) : undefined) ??
             firstScalar(match, ['encoding']);
-          const context = optionalScalar(match.context);
+          // THOR writes the context like the data, as {data, encoding}.
+          const context = match.context;
+          const contextRecord = isRecord(context) ? context : undefined;
+          const contextText = contextRecord
+            ? firstScalar(contextRecord, ['data', 'value', 'match', 'string'])
+            : optionalScalar(context);
+          const pickedContext = contextText !== undefined ? contextRecord : undefined;
           const field = optionalScalar(match.field);
           const offset = optionalScalar(match.offset);
           const extraEntries = scalarEntries(match, HANDLED_MATCH_FIELDS);
-          const extraDataEntries = dataRecord
-            ? scalarEntries(dataRecord, HANDLED_MATCH_DATA_FIELDS)
+          const extraDataEntries = pickedData
+            ? scalarEntries(pickedData, HANDLED_MATCH_DATA_FIELDS)
+            : [];
+          const extraContextEntries = pickedContext
+            ? scalarEntries(pickedContext, HANDLED_MATCH_CONTEXT_FIELDS).map(
+                ([key, value]): [string, StructuredScalar] => [`context_${key}`, value]
+              )
             : [];
           const hasDetails =
             context !== undefined ||
@@ -738,10 +752,16 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
                         <Text className="structured-key" mb={4}>
                           Context
                         </Text>
-                        <Text component="pre">{scalarText(context)}</Text>
+                        {contextText !== undefined ? (
+                          <Text component="pre">{scalarText(contextText)}</Text>
+                        ) : (
+                          <StructuredValueView value={context} />
+                        )}
                       </Box>
                     ) : null}
-                    <FieldGrid entries={[...extraDataEntries, ...extraEntries]} />
+                    <FieldGrid
+                      entries={[...extraDataEntries, ...extraContextEntries, ...extraEntries]}
+                    />
                   </Stack>
                 </Box>
               ) : null}
