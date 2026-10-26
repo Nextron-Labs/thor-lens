@@ -334,13 +334,13 @@ export function TimelineHistogram({
     bucketRefs.current[index] = node;
   }, []);
 
-  // Calculate bucket index from mouse X position
-  const getBucketIndexFromMouseX = useCallback((e: React.MouseEvent) => {
+  // The bar under the pointer, or the edge bar when the pointer is past it.
+  const getBucketIndexAtClientX = useCallback((clientX: number) => {
     const container = histogramContainerRef.current;
     if (!container || currentBuckets.length === 0) return 0;
 
     const rect = container.getBoundingClientRect();
-    return bucketIndexAtX(e.clientX - rect.left, rect.width, currentBuckets.length, barWidth);
+    return bucketIndexAtX(clientX - rect.left, rect.width, currentBuckets.length, barWidth);
   }, [currentBuckets.length, barWidth]);
 
   // Handle brush selection mouse events - now works on container level
@@ -349,17 +349,11 @@ export function TimelineHistogram({
     if (e.button !== 0) return;
     e.preventDefault();
     
-    const index = getBucketIndexFromMouseX(e);
+    const index = getBucketIndexAtClientX(e.clientX);
     setIsDragging(true);
     setDragStartIndex(index);
     setDragEndIndex(index);
-  }, [getBucketIndexFromMouseX]);
-
-  const handleContainerMouseMove = useCallback((e: React.MouseEvent) => {
-    if (isDragging) {
-      setDragEndIndex(getBucketIndexFromMouseX(e));
-    }
-  }, [isDragging, getBucketIndexFromMouseX]);
+  }, [getBucketIndexAtClientX]);
 
   const getSelectionTimes = useCallback((startIdx: number, endIdx: number) => {
     const startBucket = currentBuckets[startIdx];
@@ -438,17 +432,22 @@ export function TimelineHistogram({
     ? `${formatUtcDateTime(caseMinDate)} to ${formatUtcDateTime(caseMaxDate)}`
     : null;
 
-  // Add global mouse up listener to handle drag ending outside component
+  // While dragging, follow the pointer over the whole page: past an edge of
+  // the chart the selection reaches the edge bar, and a release anywhere
+  // ends the drag.
   useEffect(() => {
-    const handleGlobalMouseUp = () => {
-      if (isDragging) {
-        handleBrushEnd();
-      }
+    if (!isDragging) return;
+    const handleMouseMove = (event: MouseEvent) => {
+      setDragEndIndex(getBucketIndexAtClientX(event.clientX));
     };
 
-    document.addEventListener('mouseup', handleGlobalMouseUp);
-    return () => document.removeEventListener('mouseup', handleGlobalMouseUp);
-  }, [isDragging, handleBrushEnd]);
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleBrushEnd);
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleBrushEnd);
+    };
+  }, [isDragging, getBucketIndexAtClientX, handleBrushEnd]);
 
   return (
     <Box
@@ -526,7 +525,6 @@ export function TimelineHistogram({
       <Box
         ref={histogramContainerRef}
         onMouseDown={histogramInteractive ? handleContainerMouseDown : undefined}
-        onMouseMove={histogramInteractive ? handleContainerMouseMove : undefined}
         onDoubleClick={histogramInteractive ? handleDoubleClick : undefined}
         style={{
           height: histogramHeight,
