@@ -26,6 +26,24 @@ const maxFinalizeCleanupScans = 256
 
 const liveProjectionPollInterval = 250 * time.Millisecond
 
+// The projection loop coalesces what the receiver commits. Every projection
+// step writes and syncs one Parquet file per month its records touch while it
+// holds the query lock, and every query reads every file, so a step per tick
+// turned a trickle of records into thousands of small files. A tick leaves
+// committed records for a later tick until they amount to
+// liveProjectionBacklogBytes or liveProjectionBacklogDelay has passed since a
+// tick first left them: records become queryable up to that delay later. The
+// first batch of a case, the first tick after a start and the ticks while the
+// projection retries a failure do not wait. A seal projects every committed
+// record, as before; a scan removal preview and Close project the records
+// held back first.
+const (
+	liveProjectionBacklogBytes = 4 << 20
+	liveProjectionBacklogDelay = 5 * time.Second
+	// liveProjectionShutdownTimeout bounds how long Close projects them.
+	liveProjectionShutdownTimeout = 10 * time.Second
+)
+
 const liveProjectionRetryMessage = "THOR Lens could not prepare newly received records for analysis yet; it will retry automatically"
 
 var (
@@ -82,6 +100,11 @@ type ingestionService struct {
 	// checkpoint again.
 	idleGeneration   uint64
 	idleCheckpointID string
+	// Guarded by projectionMu: when a tick first left committed records for
+	// a later tick (zero while none are held back), and the receiver
+	// generation of the last tick that left them.
+	heldSince      time.Time
+	heldGeneration uint64
 
 	scanRemovalTokensMu sync.Mutex
 	scanRemovalTokens   map[string]scanRemovalToken
@@ -193,8 +216,11 @@ func (s *ingestionService) projectionLoop(ctx context.Context) {
 	ticker := time.NewTicker(liveProjectionPollInterval)
 	defer ticker.Stop()
 	var lastFailureLog time.Time
+	// The first tick projects at once what the receiver committed before this
+	// start, as recovery always has; later ticks coalesce.
+	err := s.projectCommittedAndMaybeActivate(ctx)
 	for {
-		if err := s.projectCommittedAndMaybeActivate(ctx); err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil {
 			if lastFailureLog.IsZero() || time.Since(lastFailureLog) >= 10*time.Second {
 				log.Warn().Err(err).Str("case", s.caseName).Msg("Live ingestion projection will retry")
 				lastFailureLog = time.Now()
@@ -207,27 +233,47 @@ func (s *ingestionService) projectionLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		err = s.projectDueAndMaybeActivate(ctx, time.Now())
 	}
 }
 
-// projectCommittedAndMaybeActivate keeps receiver-case activation outside the
+// projectCommittedAndMaybeActivate is projectDueAndMaybeActivate projecting
+// every committed record at once.
+func (s *ingestionService) projectCommittedAndMaybeActivate(ctx context.Context) error {
+	return s.projectDueAndMaybeActivate(ctx, time.Time{})
+}
+
+// projectDueAndMaybeActivate keeps receiver-case activation outside the
 // projection critical section. This preserves the global admission lock order
 // used by finalization and manual case lifecycle operations.
-func (s *ingestionService) projectCommittedAndMaybeActivate(ctx context.Context) error {
-	err := s.projectCommitted(ctx)
+func (s *ingestionService) projectDueAndMaybeActivate(ctx context.Context, now time.Time) error {
+	err := s.projectDue(ctx, now)
 	if s.host != nil && ctx.Err() == nil {
 		s.host.maybeActivateReceiverCase()
 	}
 	return err
 }
 
+// projectCommitted projects every record the receiver has committed.
 func (s *ingestionService) projectCommitted(ctx context.Context) error {
+	return s.projectDue(ctx, time.Time{})
+}
+
+// projectDue is a projection tick at now: it projects the committed records
+// once they are due (see liveProjectionBacklogBytes) and leaves them for a
+// later tick until then. A zero now projects them at once.
+func (s *ingestionService) projectDue(ctx context.Context, now time.Time) error {
 	// Scan removal and pre-seal cleanup change the receiver checkpoint and
 	// rebuild the projection under projectionMu. Read the checkpoint only
 	// after taking it: a tick that waited behind a removal must not apply the
 	// checkpoint from before it. CommittedCheckpoint takes no receiver lock.
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
+	return s.projectDueLocked(ctx, now)
+}
+
+// projectDueLocked is projectDue under projectionMu.
+func (s *ingestionService) projectDueLocked(ctx context.Context, now time.Time) error {
 	// A published live case accepts no further checkpoint.
 	if s.live != nil && s.live.Lifecycle() == string(ingest.LifecyclePublished) {
 		return nil
@@ -238,7 +284,7 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 	var generation uint64
 	if tracked {
 		generation = generations.CommittedGeneration()
-		if s.checkpointUnchangedLocked(generation) {
+		if s.checkpointUnchangedLocked(generation) || s.heldBackLocked(generation, now) {
 			return nil
 		}
 	}
@@ -264,6 +310,7 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 	alreadyCurrent := checkpointID == currentID && s.liveSnapshot.CaughtUp
 	s.statusMu.RUnlock()
 	if alreadyCurrent {
+		s.heldSince = time.Time{}
 		if tracked {
 			// Keep the projected identity, not the equal one just encoded:
 			// checkpointUnchangedLocked then compares a string with itself,
@@ -277,6 +324,10 @@ func (s *ingestionService) projectCommitted(ctx context.Context) error {
 	if projectionHoldsRemovedSource(s.live.Snapshot(), checkpoint) {
 		return s.finishInterruptedScanRemovalLocked(ctx, liveCheckpoint, checkpointID)
 	}
+	if !now.IsZero() && !s.backlogDueLocked(checkpoint, generation, now) {
+		return nil
+	}
+	s.heldSince = time.Time{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -316,6 +367,58 @@ func (s *ingestionService) checkpointUnchangedLocked(generation uint64) bool {
 	s.statusMu.RLock()
 	defer s.statusMu.RUnlock()
 	return s.idleCheckpointID == s.checkpointID && s.liveSnapshot.CaughtUp
+}
+
+// heldBackLocked reports whether a tick at now still leaves the records that
+// an earlier tick left for later: no manifest was published since, so they
+// have not grown, they are not due yet, and the projection is not retrying a
+// failure. Call only under projectionMu.
+func (s *ingestionService) heldBackLocked(generation uint64, now time.Time) bool {
+	if now.IsZero() || s.heldSince.IsZero() || generation != s.heldGeneration ||
+		!now.Before(s.heldSince.Add(liveProjectionBacklogDelay)) {
+		return false
+	}
+	s.statusMu.RLock()
+	defer s.statusMu.RUnlock()
+	return s.projectionStatus != "retrying"
+}
+
+// backlogDueLocked reports whether a tick at now projects the committed
+// records of checkpoint that the projection does not hold yet: once they
+// amount to liveProjectionBacklogBytes or liveProjectionBacklogDelay after a
+// tick first left them, and at once while the case has no batch or the
+// projection retries a failure. Otherwise it notes that this tick left them.
+// Call only under projectionMu.
+func (s *ingestionService) backlogDueLocked(checkpoint ingest.Checkpoint, generation uint64, now time.Time) bool {
+	since := s.heldSince
+	if since.IsZero() {
+		since = now
+	}
+	s.statusMu.RLock()
+	due := !s.liveSnapshot.Materialized || s.projectionStatus == "retrying" ||
+		!now.Before(since.Add(liveProjectionBacklogDelay)) ||
+		unprojectedBytes(s.liveSnapshot, checkpoint) >= liveProjectionBacklogBytes
+	s.statusMu.RUnlock()
+	if !due {
+		s.heldSince, s.heldGeneration = since, generation
+	}
+	return due
+}
+
+// unprojectedBytes is how many committed source bytes of checkpoint the
+// projection does not hold yet.
+func unprojectedBytes(projected importer.LiveSnapshot, checkpoint ingest.Checkpoint) int64 {
+	cursors := make(map[string]int64, len(projected.Sources))
+	for _, source := range projected.Sources {
+		cursors[source.Name] = source.Bytes
+	}
+	var pending int64
+	for _, source := range checkpoint.Sources {
+		if bytes := source.Bytes - cursors[source.Name]; bytes > 0 {
+			pending += bytes
+		}
+	}
+	return pending
 }
 
 // projectionHoldsRemovedSource reports whether the projection still holds a
@@ -484,6 +587,7 @@ func (s *ingestionService) Close() error {
 		if done != nil {
 			<-done
 		}
+		s.projectHeldBack()
 		s.projectionMu.Lock()
 		if s.live != nil {
 			_ = s.live.Close()
@@ -492,6 +596,25 @@ func (s *ingestionService) Close() error {
 		s.closeErr = s.receiver.Close()
 	})
 	return s.closeErr
+}
+
+// projectHeldBack projects every committed record when the projection loop
+// has left some for a later tick, so that the case keeps them while the
+// service is down. Records committed after the last tick are projected after
+// the next start, as before. Close calls it once the loop has stopped.
+func (s *ingestionService) projectHeldBack() {
+	s.projectionMu.Lock()
+	heldBack := !s.heldSince.IsZero()
+	s.projectionMu.Unlock()
+	if !heldBack {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), liveProjectionShutdownTimeout)
+	defer cancel()
+	if err := s.projectCommitted(ctx); err != nil {
+		log.Warn().Err(err).Str("case", s.caseName).
+			Msg("Live ingestion could not project held-back records before stopping; they are projected after the next start")
+	}
 }
 
 // caseAvailable reports what state reports as the session's CaseAvailable.
