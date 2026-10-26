@@ -944,6 +944,62 @@ describe('useAppState requests', () => {
       expect(server.take()).toEqual([]);
     });
 
+    it('pages on from the offset the server anchored the first page at', async () => {
+      const rows = Array.from({ length: 44 }, (_, index) => event(`e${index}`));
+      server.route('GET /api/events', (request) => {
+        // The first page as the server anchors it on a selected event.
+        if (!request.params.offset) return page(rows.slice(40, 42), { offset: 40, has_more: true });
+        const offset = Number(request.params.offset);
+        const limit = Number(request.params.limit);
+        return page(rows.slice(offset, offset + limit), { offset, has_more: offset + limit < rows.length });
+      });
+      server.route('POST /api/event/*', () => ({ created: true }));
+      const { result, rerender } = await mount();
+      server.take();
+
+      await run(() => result.current.loadMoreEvents());
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, offset: '42' })]);
+      expect(ids(result.current.events)).toEqual(['e40', 'e41', 'e42', 'e43']);
+
+      // A reload reads the loaded rows again from the same offset.
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      await run(() => result.current.addTagToEvent('e1', 'seen'));
+      server.take();
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take().filter((request) => request.path === '/api/events')).toEqual([
+        list({ ...LIST_SCOPE, ...SORT, offset: '40' }),
+      ]);
+    });
+
+    it('requests one page at a time', async () => {
+      server.route('GET /api/events', () => page([event('e1')], { has_more: true }));
+      const { result } = await mount();
+      server.take();
+      server.hold('GET /api/events');
+
+      await run(() => {
+        void result.current.loadMoreEvents();
+        void result.current.loadMoreEvents();
+      });
+      const [nextPage] = server.pending('GET /api/events');
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, offset: '1' })]);
+      expect(nextPage.signal?.aborted).toBe(false);
+    });
+
+    it('requests no page while the event list loads', async () => {
+      server.route('GET /api/events', () => page([event('e1')], { has_more: true }));
+      const { result } = await mount();
+      server.hold('GET /api/events');
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      server.take();
+
+      await run(() => result.current.loadMoreEvents());
+      expect(server.take()).toEqual([]);
+      expect(result.current.loadingMore).toBe(false);
+    });
+
     it('starts again at the first page after a filter change', async () => {
       server.route('GET /api/events', (request) => (request.params.offset
         ? page([event('e3')], { offset: 2, has_more: true })

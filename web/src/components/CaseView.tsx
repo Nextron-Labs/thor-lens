@@ -66,6 +66,7 @@ import type {
   EventSummary,
   TagAnnotation,
 } from '../api/types';
+import { usePagedList } from '../hooks/usePagedList';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
@@ -158,32 +159,12 @@ function responseLaneTotals(
   };
 }
 
-// Loads the first count case events, in as many requests as the server's
-// limit needs. The answer carries the totals of the last request.
-async function loadCaseEvents(
-  filter: Omit<CaseEventsFilter, 'limit' | 'offset'>,
-  count: number,
-  signal: AbortSignal,
-): Promise<CaseEventsResponse> {
-  const events: CaseEvent[] = [];
-  const loadedIDs = new Set<string>();
-  for (let offset = 0; ;) {
-    const data = await api.getCaseEvents({
-      ...filter,
-      limit: Math.min(count - offset, MAX_CASE_EVENTS_LIMIT),
-      offset,
-    }, signal);
-    const page = data.events || [];
-    offset += page.length;
-    for (const event of page) {
-      if (loadedIDs.has(event.event_id)) continue;
-      loadedIDs.add(event.event_id);
-      events.push(event);
-    }
-    if (!data.has_more || page.length === 0 || offset >= count) {
-      return { ...data, events };
-    }
-  }
+// The case events query without its page.
+type CaseEventsQuery = Omit<CaseEventsFilter, 'limit' | 'offset'>;
+
+// Requests limit case events of query from offset.
+function fetchCaseEventsPage(query: CaseEventsQuery, limit: number, offset: number, signal: AbortSignal) {
+  return api.getCaseEvents({ ...query, limit, offset }, signal);
 }
 
 function formatDayKey(event: CaseEvent): string {
@@ -716,13 +697,25 @@ export function CaseView({
   const [lane, setLane] = useState<CaseLane>('actionable');
   const [sortDirection, setSortDirection] = useState<CaseSortDirection>('desc');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);
-  const [events, setEvents] = useState<CaseEvent[]>([]);
+  const {
+    items: events,
+    hasMore,
+    loading,
+    loadingMore,
+    error,
+    load: loadCards,
+    reload: reloadCards,
+    loadMore: loadMoreCards,
+    updateItems: updateCards,
+    clear: clearCards,
+    cancel: cancelCardRequests,
+  } = usePagedList<CaseEventsQuery, CaseEvent, CaseEventsResponse>({
+    fetchPage: fetchCaseEventsPage,
+    pageSize: PAGE_SIZE,
+    maxLimit: MAX_CASE_EVENTS_LIMIT,
+  });
   const [total, setTotal] = useState(0);
   const [laneTotals, setLaneTotals] = useState<CaseLaneTotals>(EMPTY_LANE_TOTALS);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'html' | null>(null);
@@ -752,9 +745,6 @@ export function CaseView({
     }
   };
   const viewportRef = useRef<HTMLDivElement>(null);
-  const requestIdRef = useRef(0);
-  const pageAbortRef = useRef<AbortController | null>(null);
-  const loadingMoreRef = useRef(false);
   const actionEventIdRef = useRef<string | null>(null);
   const displayedDatasetKeyRef = useRef<string | null>(null);
 
@@ -766,125 +756,60 @@ export function CaseView({
   const datasetKeyRef = useRef(datasetKey);
   datasetKeyRef.current = datasetKey;
   const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
+  const caseQuery = useMemo<CaseEventsQuery>(
+    () => ({ types: queryTypes, categories, lane, sortDirection }),
+    [categories, lane, queryTypes, sortDirection],
+  );
+
+  // Shows the totals of a case events answer.
+  const showTotals = useCallback((data: CaseEventsResponse) => {
+    setTotal(data.total || 0);
+    setLaneTotals(responseLaneTotals(
+      data.lane_totals,
+      lane,
+      data.total || 0,
+      data.dismissed_total || 0,
+    ));
+  }, [lane]);
 
   useEffect(() => {
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
-    pageAbortRef.current?.abort();
-    loadingMoreRef.current = false;
-    setLoadingMore(false);
-
     if (displayedDatasetKeyRef.current !== datasetKey) {
       displayedDatasetKeyRef.current = null;
-      setEvents([]);
+      clearCards(true);
       setTotal(0);
-      setHasMore(false);
     }
 
     if (categories.length === 0) {
-      setEvents([]);
+      clearCards(false);
       setTotal(0);
-      setHasMore(false);
       setLaneTotals(EMPTY_LANE_TOTALS);
-      setError(null);
-      setLoading(false);
       displayedDatasetKeyRef.current = datasetKey;
       return;
     }
 
-    const controller = new AbortController();
-    pageAbortRef.current = controller;
-    setLoading(true);
-    setError(null);
     // A decision, an annotation change or Refresh reloads the shown cards: as
     // many as are loaded, so the analyst keeps their place. A new query starts
     // with the first page.
-    const count = displayedDatasetKeyRef.current === datasetKey
-      ? Math.max(PAGE_SIZE, events.length)
-      : PAGE_SIZE;
-    loadCaseEvents({
-      types: queryTypes,
-      categories,
-      lane,
-      sortDirection,
-    }, count, controller.signal).then((data) => {
-      if (controller.signal.aborted || requestId !== requestIdRef.current) return;
-      setEvents(data.events || []);
-      setTotal(data.total || 0);
-      setLaneTotals(responseLaneTotals(
-        data.lane_totals,
-        lane,
-        data.total || 0,
-        data.dismissed_total || 0,
-      ));
-      setHasMore(data.has_more);
-      displayedDatasetKeyRef.current = datasetKey;
-    }).catch((loadError: unknown) => {
-      if (controller.signal.aborted || requestId !== requestIdRef.current) return;
-      // Keep the last successful filter result visible while offering a retry.
-      // Clearing it here turns a short transport interruption into a blank view.
-      setHasMore(false);
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load case events');
-    }).finally(() => {
-      if (!controller.signal.aborted && requestId === requestIdRef.current) {
-        setLoading(false);
-      }
-    });
-
-    return () => controller.abort();
+    const request = {
+      fallbackError: 'Failed to load case events',
+      onAnswer: (data: CaseEventsResponse) => {
+        showTotals(data);
+        displayedDatasetKeyRef.current = datasetKey;
+      },
+    };
+    if (displayedDatasetKeyRef.current === datasetKey) {
+      void reloadCards(caseQuery, request);
+    } else {
+      void loadCards(caseQuery, request);
+    }
     // filterKey captures the complete serialized query and explicit refreshes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey]);
 
-  const loadMore = useCallback(async () => {
-    if (loading || loadingMoreRef.current || !hasMore || categories.length === 0) return;
-    const requestId = requestIdRef.current;
-    const requestDatasetKey = datasetKeyRef.current;
-    const controller = new AbortController();
-    pageAbortRef.current = controller;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    try {
-      const data = await api.getCaseEvents({
-        types: queryTypes,
-        categories,
-        lane,
-        sortDirection,
-        limit: PAGE_SIZE,
-        offset: events.length,
-      }, controller.signal);
-      if (
-        controller.signal.aborted ||
-        requestId !== requestIdRef.current ||
-        requestDatasetKey !== datasetKeyRef.current
-      ) return;
-      setEvents((current) => {
-        const existingIDs = new Set(current.map((event) => event.event_id));
-        return [...current, ...(data.events || []).filter((event) => !existingIDs.has(event.event_id))];
-      });
-      setTotal(data.total || 0);
-      setLaneTotals(responseLaneTotals(
-        data.lane_totals,
-        lane,
-        data.total || 0,
-        data.dismissed_total || 0,
-      ));
-      setHasMore(data.has_more);
-    } catch (loadError) {
-      if (
-        controller.signal.aborted ||
-        requestId !== requestIdRef.current ||
-        requestDatasetKey !== datasetKeyRef.current
-      ) return;
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load more case events');
-    } finally {
-      if (pageAbortRef.current === controller) {
-        loadingMoreRef.current = false;
-        pageAbortRef.current = null;
-        if (!controller.signal.aborted) setLoadingMore(false);
-      }
-    }
-  }, [categories, events.length, hasMore, lane, loading, queryTypes, sortDirection]);
+  const loadMore = useCallback(() => loadMoreCards(caseQuery, {
+    fallbackError: 'Failed to load more case events',
+    onAnswer: showTotals,
+  }), [caseQuery, loadMoreCards, showTotals]);
 
   const beginAction = useCallback((eventId: string) => {
     if (actionEventIdRef.current !== null) return false;
@@ -901,12 +826,9 @@ export function CaseView({
   }, []);
 
   const refreshAfterAction = useCallback(() => {
-    pageAbortRef.current?.abort();
-    requestIdRef.current += 1;
-    loadingMoreRef.current = false;
-    setLoadingMore(false);
+    cancelCardRequests();
     setRetryVersion((current) => current + 1);
-  }, []);
+  }, [cancelCardRequests]);
 
   const notifyAnnotationsChanged = useCallback(() => {
     void Promise.resolve(onAnnotationsChanged?.()).catch((notificationError: unknown) => {
@@ -924,7 +846,7 @@ export function CaseView({
     try {
       await api.dismissCaseEvent(event.event_id, reason, note);
       if (datasetKeyRef.current === actionDatasetKey) {
-        setEvents((current) => current.filter((item) => item.event_id !== event.event_id));
+        updateCards((current) => current.filter((item) => item.event_id !== event.event_id));
         setTotal((current) => Math.max(0, current - 1));
       }
       setUndoDismissal({
@@ -940,7 +862,7 @@ export function CaseView({
     } finally {
       finishAction(event.event_id);
     }
-  }, [beginAction, finishAction, notifyAnnotationsChanged, refreshAfterAction]);
+  }, [beginAction, finishAction, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
 
   const restoreEvent = useCallback(async (eventId: string) => {
     if (!beginAction(eventId)) return false;
@@ -950,7 +872,7 @@ export function CaseView({
       await api.restoreCaseEvent(eventId);
       setUndoDismissal((current) => current?.eventId === eventId ? null : current);
       if (datasetKeyRef.current === actionDatasetKey && removeFromCurrentView) {
-        setEvents((current) => current.filter((item) => item.event_id !== eventId));
+        updateCards((current) => current.filter((item) => item.event_id !== eventId));
         setTotal((current) => Math.max(0, current - 1));
       }
       notifyAnnotationsChanged();
@@ -962,7 +884,7 @@ export function CaseView({
     } finally {
       finishAction(eventId);
     }
-  }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction]);
+  }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -1009,12 +931,9 @@ export function CaseView({
   };
 
   const toggleSortDirection = () => {
-    pageAbortRef.current?.abort();
+    clearCards(true);
     viewportRef.current?.scrollTo({ top: 0 });
-    setEvents([]);
     setTotal(0);
-    setHasMore(false);
-    setLoading(true);
     setSortDirection((current) => current === 'desc' ? 'asc' : 'desc');
   };
 
@@ -1078,11 +997,8 @@ export function CaseView({
             onChange={(value) => {
               const nextLane = value as CaseLane;
               if (nextLane === lane) return;
-              pageAbortRef.current?.abort();
-              setEvents([]);
+              clearCards(true);
               setTotal(0);
-              setHasMore(false);
-              setLoading(true);
               setLane(nextLane);
             }}
             data={(Object.keys(CASE_LANE_DETAILS) as CaseLane[]).map((caseLane) => ({

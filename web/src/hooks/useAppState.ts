@@ -17,6 +17,7 @@ import type {
 import { buildEventsFilter } from '../utils/eventsFilter';
 import { parseAsUtc } from '../utils/eventTime';
 import { shallowEqual } from '../utils/shallowEqual';
+import { usePagedList } from './usePagedList';
 
 export type ConcreteBucketSize = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
 export type BucketSizeOption = 'auto' | ConcreteBucketSize;
@@ -124,6 +125,11 @@ function useStableValue<T>(value: T): T {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
+}
+
+// Requests limit events of the list filter from offset.
+function fetchEventsPage(filter: EventsFilter, limit: number, offset: number, signal: AbortSignal) {
+  return api.getEvents({ ...filter, limit, offset }, signal);
 }
 
 type TimelineQueryName = 'histogram' | 'list' | 'listAnnotations' | 'counts';
@@ -245,7 +251,23 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [baselineBuckets, setBaselineBuckets] = useState<TimeBucket[]>([]);
   const [baselineScoreBuckets, setBaselineScoreBuckets] = useState<ScoreBucket[]>([]);
   const [histogramMode, setHistogramMode] = useState<HistogramMode>('count');
-  const [events, setEvents] = useState<EventSummary[]>([]);
+  const {
+    items: events,
+    hasMore,
+    // No list has loaded yet: show the loader, not an empty result, until the
+    // first query (which can wait for metadata, see sortModeSettled) answers.
+    loading,
+    loadingMore,
+    error: eventLoadError,
+    load: loadEventList,
+    reload: reloadEventList,
+    loadMore: loadMoreEventList,
+    updateItems: updateEvents,
+  } = usePagedList<EventsFilter, EventSummary, EventsResponse>({
+    fetchPage: fetchEventsPage,
+    pageSize: PAGE_SIZE,
+    maxLimit: MAX_EVENTS_LIMIT,
+  });
   const [totalEvents, setTotalEvents] = useState<number | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<EventSummary | null>(null);
   const [eventDetail, setEventDetail] = useState<EventDetail | null>(null);
@@ -259,18 +281,11 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [hostnameCounts, setHostnameCounts] = useState<Record<string, number>>({});
   const [scanStateCounts, setScanStateCounts] = useState<Record<string, number>>({});
   const [hiddenEventsCount, setHiddenEventsCount] = useState(0);
-  const [eventLoadError, setEventLoadError] = useState<string | null>(null);
   const [histogramLoadError, setHistogramLoadError] = useState<string | null>(null);
   const [loadedHistogramRangeKey, setLoadedHistogramRangeKey] = useState<string | null>(null);
   const [facetCountsLoadError, setFacetCountsLoadError] = useState<string | null>(null);
-  // No list has loaded yet: show the loader, not an empty result, until the
-  // first query (which can wait for metadata, see sortModeSettled) answers.
-  const [loading, setLoading] = useState(true);
   // The first histogram waits for the case load, which sizes its bars.
   const [histogramLoading, setHistogramLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
-  const [currentOffset, setCurrentOffset] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
   const [showDetailPanel, setShowDetailPanel] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
@@ -313,11 +328,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
   const [exclusionFilters, setExclusionFilters] = useState<ExclusionFilter[]>([]);
   const exclusionFilterKey = JSON.stringify(exclusionFilters);
-  const eventListRequestId = useRef(0);
   const eventDetailRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
-  const eventListAbortController = useRef<AbortController | null>(null);
-  const eventPageAbortController = useRef<AbortController | null>(null);
   const filteredCountsAbortController = useRef<AbortController | null>(null);
   const histogramAbortController = useRef<AbortController | null>(null);
   const liveMetaAbortController = useRef<AbortController | null>(null);
@@ -338,8 +350,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [hiddenDataRevisions, setHiddenDataRevisions] = useState(0);
   // Counts the annotation changes made while the Timeline was hidden.
   const [hiddenAnnotationChanges, setHiddenAnnotationChanges] = useState(0);
-  // The offsets of the first and after the last row the list has loaded.
-  const loadedRowsRef = useRef({ start: 0, end: 0 });
   // The tag counts this page last received.
   const knownTagCountsRef = useRef<Record<string, number>>({});
 
@@ -350,15 +360,11 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, [filters.search, debouncedSearch]);
 
   useEffect(() => () => {
-    eventListAbortController.current?.abort();
-    eventPageAbortController.current?.abort();
     filteredCountsAbortController.current?.abort();
     histogramAbortController.current?.abort();
     liveMetaAbortController.current?.abort();
     eventDetailAbortController.current?.abort();
     tagRefreshAbortController.current?.abort();
-    eventListAbortController.current = null;
-    eventPageAbortController.current = null;
     filteredCountsAbortController.current = null;
     histogramAbortController.current = null;
     liveMetaAbortController.current = null;
@@ -743,164 +749,64 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const loadEvents = useCallback(async (filter: EventsFilter) => {
     const selectedEventForFilter = selectedEventRef.current;
     const selectedEventId = selectedEventForFilter?.event_id;
-    
-    const requestId = eventListRequestId.current + 1;
-    eventListRequestId.current = requestId;
-    eventListAbortController.current?.abort();
-    eventPageAbortController.current?.abort();
-    const controller = new AbortController();
-    eventListAbortController.current = controller;
-    setLoading(true);
-    setEventLoadError(null);
-    setCurrentOffset(0);
-    try {
-      const data = await api.getEvents({
-        ...filter,
-        selectedEventId,
-        selectedEventTs: selectedEventForFilter?.ts,
-        limit: PAGE_SIZE,
-        offset: 0,
-      }, controller.signal);
-      if (requestId !== eventListRequestId.current) return;
-      const newEvents = data.events || [];
-      setEvents(newEvents);
-      if (selectedEventId) {
-        const refreshedSelection = newEvents.find((event) => event.event_id === selectedEventId);
-        if (refreshedSelection && selectedEventRef.current?.event_id === selectedEventId) {
-          selectedEventRef.current = refreshedSelection;
-          setSelectedEvent(refreshedSelection);
+    await loadEventList({
+      ...filter,
+      selectedEventId,
+      selectedEventTs: selectedEventForFilter?.ts,
+    }, {
+      fallbackError: 'Failed to load events',
+      onAnswer: (data, rows) => {
+        if (selectedEventId) {
+          const refreshedSelection = rows.find((event) => event.event_id === selectedEventId);
+          if (refreshedSelection && selectedEventRef.current?.event_id === selectedEventId) {
+            selectedEventRef.current = refreshedSelection;
+            setSelectedEvent(refreshedSelection);
+          }
         }
-      }
-      setTotalEvents(typeof data.total === 'number' ? data.total : null);
-      setHiddenEventsCount(data.hidden_by_time_range || 0);
-      setHasMore(data.has_more);
-      setCurrentOffset(data.offset + newEvents.length);
-      loadedRowsRef.current = { start: data.offset, end: data.offset + newEvents.length };
-      if (
-        selectedEventId &&
-        data.selected_event_matches === false &&
-        selectedEventRef.current?.event_id === selectedEventId
-      ) {
-        clearSelection();
-      }
-    } catch (err) {
-      if (isAbortError(err)) return;
-      if (requestId !== eventListRequestId.current) return;
-      console.error('Failed to load events:', err);
-      setEvents([]);
-      setTotalEvents(null);
-      setHiddenEventsCount(0);
-      setHasMore(false);
-      loadedRowsRef.current = { start: 0, end: 0 };
-      setEventLoadError(err instanceof Error ? err.message : 'Failed to load events');
-    } finally {
-      if (
-        requestId === eventListRequestId.current &&
-        eventListAbortController.current === controller
-      ) {
-        setLoading(false);
-      }
-    }
-  }, [clearSelection]);
+        setTotalEvents(typeof data.total === 'number' ? data.total : null);
+        setHiddenEventsCount(data.hidden_by_time_range || 0);
+        if (
+          selectedEventId &&
+          data.selected_event_matches === false &&
+          selectedEventRef.current?.event_id === selectedEventId
+        ) {
+          clearSelection();
+        }
+      },
+      onError: (err) => {
+        console.error('Failed to load events:', err);
+        setTotalEvents(null);
+        setHiddenEventsCount(0);
+      },
+    });
+  }, [clearSelection, loadEventList]);
 
   // Reloads the rows the list has loaded, at their offsets, for their current
   // annotations. The list keeps its length, so the table keeps its scroll
-  // position.
+  // position. On a failure the rows stay; Refresh loads them again.
   const reloadLoadedEvents = useCallback(async (filter: EventsFilter) => {
-    const { start, end } = loadedRowsRef.current;
-    const count = Math.max(PAGE_SIZE, end - start);
-    const requestId = eventListRequestId.current + 1;
-    eventListRequestId.current = requestId;
-    eventListAbortController.current?.abort();
-    eventPageAbortController.current?.abort();
-    const controller = new AbortController();
-    eventListAbortController.current = controller;
-    setLoading(true);
-    setEventLoadError(null);
-    try {
-      const rows: EventSummary[] = [];
-      const rowIDs = new Set<string>();
-      let loaded = 0;
-      let data: EventsResponse;
-      for (;;) {
-        data = await api.getEvents({
-          ...filter,
-          limit: Math.min(count - loaded, MAX_EVENTS_LIMIT),
-          offset: start + loaded,
-        }, controller.signal);
-        const page = data.events || [];
-        loaded += page.length;
-        for (const row of page) {
-          if (rowIDs.has(row.event_id)) continue;
-          rowIDs.add(row.event_id);
-          rows.push(row);
+    await reloadEventList(filter, {
+      fallbackError: 'Failed to reload events',
+      onAnswer: (data, rows) => {
+        const refreshedSelection = rows.find((row) => row.event_id === selectedEventRef.current?.event_id);
+        if (refreshedSelection) {
+          selectedEventRef.current = refreshedSelection;
+          setSelectedEvent(refreshedSelection);
         }
-        if (!data.has_more || page.length === 0 || loaded >= count) break;
-      }
-      if (requestId !== eventListRequestId.current) return;
-      setEvents(rows);
-      const refreshedSelection = rows.find((row) => row.event_id === selectedEventRef.current?.event_id);
-      if (refreshedSelection) {
-        selectedEventRef.current = refreshedSelection;
-        setSelectedEvent(refreshedSelection);
-      }
-      setTotalEvents(typeof data.total === 'number' ? data.total : null);
-      setHiddenEventsCount(data.hidden_by_time_range || 0);
-      setHasMore(data.has_more);
-      setCurrentOffset(start + loaded);
-      loadedRowsRef.current = { start, end: start + loaded };
-    } catch (err) {
-      if (isAbortError(err)) return;
-      if (requestId !== eventListRequestId.current) return;
-      // The rows stay; Refresh loads them again.
-      console.error('Failed to reload events:', err);
-      setEventLoadError(err instanceof Error ? err.message : 'Failed to reload events');
-    } finally {
-      if (
-        requestId === eventListRequestId.current &&
-        eventListAbortController.current === controller
-      ) {
-        setLoading(false);
-      }
-    }
-  }, []);
+        setTotalEvents(typeof data.total === 'number' ? data.total : null);
+        setHiddenEventsCount(data.hidden_by_time_range || 0);
+      },
+      onError: (err) => console.error('Failed to reload events:', err),
+    });
+  }, [reloadEventList]);
 
   // Load more events (infinite scroll) - uses brushSelection if set
   const loadMoreEvents = useCallback(async () => {
-    if (loadingMore || !hasMore) return;
-    
-    eventPageAbortController.current?.abort();
-    const controller = new AbortController();
-    eventPageAbortController.current = controller;
-    
-    setLoadingMore(true);
-    setEventLoadError(null);
-    try {
-      const data = await api.getEvents({
-        ...listFilter,
-        limit: PAGE_SIZE,
-        offset: currentOffset,
-      }, controller.signal);
-      if (controller.signal.aborted) return;
-      const newEvents = data.events || [];
-      setEvents(prev => {
-        const loadedEventIDs = new Set(prev.map((event) => event.event_id));
-        const uniqueNewEvents = newEvents.filter((event) => !loadedEventIDs.has(event.event_id));
-        return [...prev, ...uniqueNewEvents];
-      });
-      setHasMore(data.has_more);
-      setCurrentOffset(data.offset + newEvents.length);
-      loadedRowsRef.current = { ...loadedRowsRef.current, end: data.offset + newEvents.length };
-    } catch (err) {
-      if (isAbortError(err)) return;
-      console.error('Failed to load more events:', err);
-      setEventLoadError(err instanceof Error ? err.message : 'Failed to load more events');
-    } finally {
-      if (eventPageAbortController.current === controller) {
-        setLoadingMore(false);
-      }
-    }
-  }, [listFilter, currentOffset, loadingMore, hasMore]);
+    await loadMoreEventList(listFilter, {
+      fallbackError: 'Failed to load more events',
+      onError: (err) => console.error('Failed to load more events:', err),
+    });
+  }, [listFilter, loadMoreEventList]);
 
   // Load event detail
   const loadEventDetail = useCallback(async (eventId: string) => {
@@ -1155,7 +1061,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       await api.deleteBookmark(eventId);
     }
     noteAnnotationsChanged();
-    setEvents((previousEvents) => previousEvents.map((event) => {
+    updateEvents((previousEvents) => previousEvents.map((event) => {
       if (event.event_id !== eventId) return event;
       const currentCategories = event.bookmark_categories || [];
       const bookmarkCategories = bookmarked
@@ -1170,7 +1076,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     if (selectedEventRef.current?.event_id === eventId) {
       await loadEventDetail(eventId);
     }
-  }, [loadEventDetail, noteAnnotationsChanged]);
+  }, [loadEventDetail, noteAnnotationsChanged, updateEvents]);
 
   const toggleBookmark = useCallback(async () => {
     if (!selectedEvent) return;
