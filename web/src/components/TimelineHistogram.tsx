@@ -535,10 +535,7 @@ export function TimelineHistogram({
 
           <ViewToggle
             histogramMode={histogramMode}
-            onHistogramModeChange={(mode) => {
-              setFocusedBucketIndex(0);
-              onHistogramModeChange(mode);
-            }}
+            onHistogramModeChange={onHistogramModeChange}
           />
 
           <HostBreakdownPicker
