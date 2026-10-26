@@ -3,8 +3,6 @@ import * as api from '../api/client';
 import type {
   EventSummary,
   EventDetail,
-  TimeBucket,
-  ScoreBucket,
   ExclusionFilter,
   EventsFilter,
   EventsResponse,
@@ -13,8 +11,9 @@ import { isAbortError } from '../utils/abort';
 import { shallowEqual } from '../utils/shallowEqual';
 import { liveMetaSignature, useCaseBootstrap } from './useCaseBootstrap';
 import { useFacetCounts } from './useFacetCounts';
+import { useHistogramData } from './useHistogramData';
 import { usePagedList } from './usePagedList';
-import { useTimelineFilters, type HistogramQuery } from './useTimelineFilters';
+import { useTimelineFilters } from './useTimelineFilters';
 
 // The filter types and helpers the components import from here.
 export {
@@ -133,10 +132,16 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     debouncedSearch,
     setDebouncedSearch,
   } = useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig });
-  const [buckets, setBuckets] = useState<TimeBucket[]>([]);
-  const [scoreBuckets, setScoreBuckets] = useState<ScoreBucket[]>([]);
-  const [baselineBuckets, setBaselineBuckets] = useState<TimeBucket[]>([]);
-  const [baselineScoreBuckets, setBaselineScoreBuckets] = useState<ScoreBucket[]>([]);
+  const {
+    buckets,
+    scoreBuckets,
+    baselineBuckets,
+    baselineScoreBuckets,
+    histogramLoading,
+    histogramLoadError,
+    histogramRangeReady,
+    loadHistogram,
+  } = useHistogramData({ histogramRangeKey });
   const {
     items: events,
     hasMore,
@@ -159,15 +164,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [eventDetail, setEventDetail] = useState<EventDetail | null>(null);
   const [eventDetailLoadError, setEventDetailLoadError] = useState<string | null>(null);
   const [hiddenEventsCount, setHiddenEventsCount] = useState(0);
-  const [histogramLoadError, setHistogramLoadError] = useState<string | null>(null);
-  const [loadedHistogramRangeKey, setLoadedHistogramRangeKey] = useState<string | null>(null);
-  // The first histogram waits for the case load, which sizes its bars.
-  const [histogramLoading, setHistogramLoading] = useState(true);
   const [showDetailPanel, setShowDetailPanel] = useState(false);
   const exclusionFilterKey = JSON.stringify(exclusionFilters);
   const eventDetailRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
-  const histogramAbortController = useRef<AbortController | null>(null);
   const liveMetaAbortController = useRef<AbortController | null>(null);
   const eventDetailAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
@@ -179,10 +179,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [hiddenAnnotationChanges, setHiddenAnnotationChanges] = useState(0);
 
   useEffect(() => () => {
-    histogramAbortController.current?.abort();
     liveMetaAbortController.current?.abort();
     eventDetailAbortController.current?.abort();
-    histogramAbortController.current = null;
     liveMetaAbortController.current = null;
     eventDetailAbortController.current = null;
     // The aborted queries have to run again if the hook mounts again (as
@@ -199,73 +197,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setEventDetail(null);
     setEventDetailLoadError(null);
     setShowDetailPanel(false);
-  }, []);
-
-  const histogramRangeReady = loadedHistogramRangeKey === histogramRangeKey;
-
-  // Loads the histogram of the query's mode, with the unfiltered baseline while
-  // filters are active. preserveExisting keeps the current bars on screen until
-  // the new ones arrive (live refresh).
-  const loadHistogram = useCallback((query: HistogramQuery, preserveExisting = false) => {
-    const load = async <T>(source: {
-      fetch: (filter: EventsFilter, bucket: string, minDate: string, signal: AbortSignal) => Promise<T[]>;
-      setData: (data: T[]) => void;
-      setBaseline: (data: T[]) => void;
-      failureLog: string;
-      // Shown when the failure carries no message.
-      failure: string;
-    }) => {
-      histogramAbortController.current?.abort();
-      const controller = new AbortController();
-      histogramAbortController.current = controller;
-      setHistogramLoading(true);
-      setHistogramLoadError(null);
-      if (!preserveExisting) {
-        source.setData([]);
-        source.setBaseline([]);
-      }
-      try {
-        const [data, baseline] = await Promise.all([
-          source.fetch(query.filter, query.bucketSize, query.minDate, controller.signal),
-          query.baseline
-            ? source.fetch(query.baseline, query.bucketSize, query.minDate, controller.signal)
-            : Promise.resolve([]),
-        ]);
-        if (controller.signal.aborted) return;
-        source.setData(data || []);
-        source.setBaseline(baseline || []);
-        setLoadedHistogramRangeKey(query.rangeKey);
-      } catch (err) {
-        if (isAbortError(err)) return;
-        if (histogramAbortController.current !== controller) return;
-        console.error(source.failureLog, err);
-        if (!preserveExisting) {
-          source.setData([]);
-          source.setBaseline([]);
-          setLoadedHistogramRangeKey(null);
-        }
-        setHistogramLoadError(err instanceof Error ? err.message : source.failure);
-      } finally {
-        if (histogramAbortController.current === controller) {
-          setHistogramLoading(false);
-        }
-      }
-    };
-    return query.mode === 'count'
-      ? load({
-          fetch: api.getBucketsByType,
-          setData: setBuckets,
-          setBaseline: setBaselineBuckets,
-          failureLog: 'Failed to load buckets:',
-          failure: 'Timeline counts could not be loaded.',
-        })
-      : load({
-          fetch: api.getBucketsByScore,
-          setData: setScoreBuckets,
-          setBaseline: setBaselineScoreBuckets,
-          failureLog: 'Failed to load score buckets:',
-          failure: 'Timeline scores could not be loaded.',
-        });
   }, []);
 
   // Load events (initial load) - uses brushSelection if set

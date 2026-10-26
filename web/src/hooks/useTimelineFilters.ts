@@ -5,6 +5,8 @@ import { buildEventsFilter } from '../utils/eventsFilter';
 import { parseAsUtc } from '../utils/eventTime';
 import type { CaseBootstrap } from './useCaseBootstrap';
 
+export type TimelineFilters = ReturnType<typeof useTimelineFilters>;
+
 export type ConcreteBucketSize = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
 export type BucketSizeOption = 'auto' | ConcreteBucketSize;
 export type BucketSizeAvailability = Record<ConcreteBucketSize, boolean>;
