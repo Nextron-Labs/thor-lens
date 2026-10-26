@@ -697,28 +697,34 @@ func getConfigPath() string {
 	return filepath.Join("config", "agent_config.yaml")
 }
 
-// GetConfig returns the current agent configuration as workers use it:
-// ${NAME} references in string values are replaced by the environment's values.
+// GetConfig returns the agent configuration a run started without one uses, as
+// workers use it: ${NAME} references in string values are replaced by the
+// environment's values. A file that exists but cannot be loaded is an error:
+// the run would otherwise start with other settings than the stored ones.
 func (s *AgentService) GetConfig() (*config.Config, error) {
-	return loadAgentConfig(config.LoadConfig, config.LoadDefaultConfig)
+	return loadAgentConfig(config.LoadConfig, config.LoadDefaultConfig, false)
 }
 
 // GetConfigRaw returns the current agent configuration with ${NAME} references
 // as written. The settings API reads and rewrites this form, so saving never
 // replaces a reference with the secret it stands for.
 func (s *AgentService) GetConfigRaw() (*config.Config, error) {
-	return loadAgentConfig(config.LoadConfigRaw, config.LoadDefaultConfigRaw)
+	return loadAgentConfig(config.LoadConfigRaw, config.LoadDefaultConfigRaw, true)
 }
 
 // loadAgentConfig loads the global configuration with one pair of loaders
-// (expanding or raw). It falls back to the home-directory file and then to the
-// defaults, and never fails.
-func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func() (*config.Config, error)) (*config.Config, error) {
+// (expanding or raw). A missing file falls back to the home-directory file and
+// then to the defaults. A file that exists but cannot be loaded falls back the
+// same way, with a warning, when fallBack is set, and is an error otherwise.
+func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func() (*config.Config, error), fallBack bool) (*config.Config, error) {
 	// Load from global config location
 	configPath := getConfigPath()
 	cfg, err := load(configPath)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
+			if !fallBack {
+				return nil, fmt.Errorf("%s: %w", configPath, err)
+			}
 			// A missing file is the normal first-run state. A file that exists
 			// but cannot be loaded is not: the settings shown, and the next
 			// save, are built from the fallback below.
@@ -728,6 +734,9 @@ func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func
 		// Fall back to default config
 		cfg, err = loadDefault()
 		if err != nil {
+			if !fallBack {
+				return nil, err
+			}
 			log.Warn().Err(err).Msg("Home-directory agent configuration could not be loaded; using defaults")
 			// If even default fails, return a minimal config with defaults applied
 			cfg = &config.Config{}

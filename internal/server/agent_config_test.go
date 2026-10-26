@@ -515,23 +515,24 @@ func TestGetConfigWarnsWhenExistingFileCannotBeLoaded(t *testing.T) {
 		t.Fatalf("a missing config was logged: %s", logs.String())
 	}
 
-	// An existing file that fails to load is replaced by defaults, which the
-	// operator needs to be told about.
+	// The settings API replaces an existing file that fails to load by
+	// defaults, which the operator needs to be told about. A run does not
+	// start with them: GetConfig returns the error.
 	writeAgentConfigFile(t, "llm:\n  timeout_seconds: 99999\n")
-	for name, get := range getters {
-		logs.Reset()
-		cfg, err := get()
-		if err != nil {
-			t.Fatalf("%s() with an unusable file error = %v", name, err)
+	cfg, err := service.GetConfigRaw()
+	if err != nil {
+		t.Fatalf("GetConfigRaw() with an unusable file error = %v", err)
+	}
+	if cfg.LLM.TimeoutSeconds != agentconfig.DefaultLLMTimeoutSeconds {
+		t.Fatalf("GetConfigRaw() did not fall back to the defaults: %+v", cfg.LLM)
+	}
+	for _, want := range []string{`"level":"warn"`, "agent_config.yaml", "timeout_seconds"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("GetConfigRaw() log lacks %q: %s", want, logs.String())
 		}
-		if cfg.LLM.TimeoutSeconds != agentconfig.DefaultLLMTimeoutSeconds {
-			t.Fatalf("%s() did not fall back to the defaults: %+v", name, cfg.LLM)
-		}
-		for _, want := range []string{`"level":"warn"`, "agent_config.yaml", "timeout_seconds"} {
-			if !strings.Contains(logs.String(), want) {
-				t.Errorf("%s() log lacks %q: %s", name, want, logs.String())
-			}
-		}
+	}
+	if cfg, err := service.GetConfig(); err == nil || !strings.Contains(err.Error(), "agent_config.yaml") || !strings.Contains(err.Error(), "timeout_seconds") {
+		t.Errorf("GetConfig() with an unusable file = %+v, %v; want an error naming the file and the reason", cfg, err)
 	}
 }
 
