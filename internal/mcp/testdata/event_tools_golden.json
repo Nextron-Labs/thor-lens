@@ -5959,7 +5959,10 @@
           ]
         }
       ],
+      "exclusions_applied": true,
       "has_more": false,
+      "limit": 100,
+      "offset": 0,
       "total_bookmarks": 3
     }
   },
@@ -6013,7 +6016,11 @@
           "comment_count": 2
         }
       ],
+      "exclusions_applied": true,
       "has_more": true,
+      "limit": 1,
+      "next_offset": 1,
+      "offset": 0,
       "total_bookmarks": 3
     }
   },
@@ -6024,15 +6031,51 @@
       "limit": 1,
       "offset": 1
     },
-    "is_error": true,
     "output": {
-      "allowed_arguments": [
-        "limit"
+      "count": 1,
+      "events": [
+        {
+          "event_id": "000000000000200b",
+          "object_id": "registry:run-evil",
+          "ts": "2026-03-01T10:06:00Z",
+          "ts_precision": "second",
+          "time_kind": "MODIFIED",
+          "time_basis": "artifact",
+          "object_type": "registry value",
+          "title": "Run\\evil = C:\\Temp\\evil.exe",
+          "entity": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\evil",
+          "score": 80,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 12,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "tags": [
+            {
+              "name": "ioc",
+              "category": "agent"
+            }
+          ],
+          "bookmarked": true,
+          "bookmark_categories": [
+            "human"
+          ]
+        }
       ],
-      "error": "unknown argument offset",
-      "unknown_arguments": [
-        "offset"
-      ]
+      "exclusions_applied": true,
+      "has_more": true,
+      "limit": 1,
+      "next_offset": 2,
+      "offset": 1,
+      "total_bookmarks": 3
     }
   },
   {
@@ -6041,15 +6084,118 @@
     "arguments": {
       "respect_exclusions": false
     },
-    "is_error": true,
     "output": {
-      "allowed_arguments": [
-        "limit"
+      "count": 3,
+      "events": [
+        {
+          "event_id": "0000000000002000",
+          "object_id": "file:evil",
+          "ts": "2026-03-01T10:00:00Z",
+          "ts_precision": "second",
+          "time_kind": "MODIFIED",
+          "time_basis": "artifact",
+          "object_type": "file",
+          "title": "evil.exe",
+          "entity": "C:\\Temp\\evil.exe",
+          "score": 90,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 1,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "tags": [
+            {
+              "name": "ioc",
+              "category": "human"
+            },
+            {
+              "name": "reviewed",
+              "category": "human"
+            }
+          ],
+          "bookmarked": true,
+          "bookmark_categories": [
+            "agent"
+          ],
+          "comment_count": 2
+        },
+        {
+          "event_id": "000000000000200b",
+          "object_id": "registry:run-evil",
+          "ts": "2026-03-01T10:06:00Z",
+          "ts_precision": "second",
+          "time_kind": "MODIFIED",
+          "time_basis": "artifact",
+          "object_type": "registry value",
+          "title": "Run\\evil = C:\\Temp\\evil.exe",
+          "entity": "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\evil",
+          "score": 80,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 12,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "tags": [
+            {
+              "name": "ioc",
+              "category": "agent"
+            }
+          ],
+          "bookmarked": true,
+          "bookmark_categories": [
+            "human"
+          ]
+        },
+        {
+          "event_id": "0000000000002014",
+          "object_id": "line-103",
+          "ts": "1970-01-01T00:00:00Z",
+          "ts_precision": "none",
+          "time_kind": "UNTIMED",
+          "object_type": "log line",
+          "title": "GET /shell.php?cmd=hostname",
+          "entity": "C:\\logs\\app.log",
+          "score": 0,
+          "hostname": "WS1",
+          "level": "Notice",
+          "module": "Golden",
+          "scan_id": "scan-1",
+          "record_kind": "assessment",
+          "source_file": "golden.jsonl",
+          "source_line": 21,
+          "scan_state": "complete",
+          "scan_completion_evidence": "reported_complete",
+          "scan_coverage": "count_consistent",
+          "scan_population_eligible": true,
+          "scan_first_received_at": "2026-03-01T09:00:00Z",
+          "scan_last_received_at": "2026-03-01T14:00:00Z",
+          "bookmarked": true,
+          "bookmark_categories": [
+            "agent"
+          ]
+        }
       ],
-      "error": "unknown argument respect_exclusions",
-      "unknown_arguments": [
-        "respect_exclusions"
-      ]
+      "exclusions_applied": false,
+      "has_more": false,
+      "limit": 100,
+      "offset": 0,
+      "total_bookmarks": 3
     }
   },
   {
