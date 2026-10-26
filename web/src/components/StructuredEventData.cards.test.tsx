@@ -269,6 +269,8 @@ describe('ReasonsDetails with THOR findings', () => {
       '57b649ef-ff42-4fb0-8bf6-62da243a1708',
       'References',
       'https:/<REDACTED_PATH>/troubleshoot-microsoft-defender-antivirus',
+      'False Positives',
+      'Unlikely',
     ]);
     expect(fields(details(card, 'Rule details'))).toEqual([
       ['Origin', 'internal'],
@@ -404,6 +406,8 @@ describe('ReasonsDetails with THOR findings', () => {
       '3',
       'References',
       'https://example.org/rules/ps-encoded',
+      'False Positives',
+      'Admin scripts',
       'Host',
       'WS-0042',
     ]);
@@ -543,6 +547,135 @@ describe('ReasonsDetails shows each field once', () => {
       '.text',
       'Virtual Size',
       '4096',
+    ]);
+  });
+});
+
+// The records and lists under keys a card does not read itself: a list of
+// values as chips and a record as its fields, under the key; anything else
+// in a section, as the Subject tab shows it.
+describe('records and lists a card does not read itself', () => {
+  it('shows the import diagnostic of an unparsed input record', () => {
+    // What the importer stores as the reasons of a record cut off mid-line.
+    const view = renderView(
+      <ReasonsDetails
+        raw={JSON.stringify({
+          import_diagnostic: {
+            kind: 'malformed_json',
+            line: 3,
+            message: 'unexpected end of JSON input',
+            preserved: true,
+            raw_sha256: 'f6e9a0d2214daf75bcd44f509d3ab6bc28181a93246134ef3509d4d7e268ff88',
+            source_file: 'audit.jsonl',
+          },
+        })}
+      />,
+    );
+    // Without a summary, the finding is titled by its place.
+    expect(lines(view)).toEqual([
+      'Detection reasons',
+      '1',
+      'Finding 1',
+      'Finding 1',
+      'Rule details',
+      'Import Diagnostic',
+      'Kind',
+      'malformed_json',
+      'Line',
+      '3',
+      'Message',
+      'unexpected end of JSON input',
+      'Preserved',
+      'True',
+      'Raw Sha256',
+      'f6e9a0d2214daf75bcd44f509d3ab6bc28181a93246134ef3509d4d7e268ff88',
+      'Source File',
+      'audit.jsonl',
+    ]);
+  });
+
+  it('puts an empty value and a list of records in sections', () => {
+    renderView(
+      <ReasonsDetails
+        raw={JSON.stringify([{
+          ...SIGMA_REASON,
+          signature: {
+            rule_name: 'Windows Defender Threat Detected',
+            false_positives: [],
+            related: [{ id: 'cf0c254b-22f1-4b2b-8221-e137b3c0af94', type: 'derived' }],
+          },
+          matched: undefined,
+        }])}
+      />,
+    );
+    expect(lines(details(cards('.reason-card')[0], 'Rule details'))).toEqual([
+      'Rule details',
+      'False Positives',
+      '0 items',
+      'Related',
+      '1 item',
+      'Id',
+      'Type',
+      'cf0c254b-22f1-4b2b-8221-e137b3c0af94',
+      'derived',
+    ]);
+  });
+
+  it('shows the records and lists of a match, its data and its context', () => {
+    renderView(
+      <ReasonsDetails
+        raw={JSON.stringify([{
+          ...YARA_REASON,
+          matched: [{
+            data: { data: 'UPX0', encoding: 'plain', sections: ['.text', 'UPX0'] },
+            context: { data: '00555058300000', encoding: 'hex', window: { before: 4, after: 4 } },
+            offset: 512,
+            field: '/content',
+            rule_strings: ['$upx0', '$upx1'],
+          }],
+        }])}
+      />,
+    );
+    expect(lines(details(cards('.reason-card')[0], 'String details'))).toEqual([
+      'String details',
+      'Context',
+      '00555058300000',
+      'Context Encoding',
+      'hex',
+      'Sections',
+      '.text',
+      'UPX0',
+      'Context Window',
+      'Before',
+      '4',
+      'After',
+      '4',
+      'Rule Strings',
+      '$upx0',
+      '$upx1',
+    ]);
+  });
+
+  it('shows the records and lists of a reference', () => {
+    renderView(
+      <ReferencesDetails
+        raw={JSON.stringify([{
+          target_id: 'Process:4242',
+          relation_name: 'parent',
+          image: { path: 'C:\\Windows\\explorer.exe', signed: true },
+        }])}
+      />,
+    );
+    expect(lines(cards('.reference-card')[0])).toEqual([
+      'Reference 1',
+      'parent',
+      'Target',
+      'Process:4242',
+      'Image',
+      'Path',
+      'C:\\Windows\\explorer.exe',
+      'Signed',
+      'True',
     ]);
   });
 });
