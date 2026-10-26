@@ -760,7 +760,7 @@ func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method s
 // while preserving the exact temporal window requested by the caller. A zero
 // window or limit omits the argument and retains the MCP server's default.
 func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string, timeWindowMinutes, limit int) ([]Event, error) {
-	result, err := c.FindRelatedEventsResult(ctx, eventID, timeWindowMinutes, limit)
+	result, err := c.FindRelatedEventsResult(ctx, eventID, timeWindowMinutes, limit, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -769,12 +769,18 @@ func (c *Client) FindRelatedEventsWithWindow(ctx context.Context, eventID string
 
 // FindRelatedEventsResult is FindRelatedEventsWithWindow with the matches of
 // each group, whether a group left matches out, and the scope of the search.
-func (c *Client) FindRelatedEventsResult(ctx context.Context, eventID string, timeWindowMinutes, limit int) (*RelatedEventsResult, error) {
+// A referenceLimit below limit caps the reference matches, so that the entity
+// and temporal matches share the rest of limit even when the event has more
+// reference matches than that; zero keeps the server's default, all of limit.
+func (c *Client) FindRelatedEventsResult(ctx context.Context, eventID string, timeWindowMinutes, limit, referenceLimit int) (*RelatedEventsResult, error) {
 	args := map[string]interface{}{
 		"event_id": eventID,
 	}
 	if limit > 0 {
 		args["limit"] = limit
+	}
+	if referenceLimit > 0 {
+		args["reference_limit"] = referenceLimit
 	}
 	if timeWindowMinutes > 0 {
 		args["time_window_minutes"] = timeWindowMinutes

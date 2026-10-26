@@ -642,7 +642,7 @@ disabled, and the warning explains that absence conclusions are unavailable.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `find_related_events` | `event_id`, `{time_window_minutes, limit, respect_exclusions}` | Separate reference, entity, and temporal matches, each with `has_more`. Reference matches include their match types and whether the relationship is direct; entity matches include their `match_basis`. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50. |
+| `find_related_events` | `event_id`, `{time_window_minutes, limit, reference_limit, respect_exclusions}` | Separate reference, entity, and temporal matches, each with `has_more`. Reference matches include their match types and whether the relationship is direct; entity matches include their `match_basis`. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50; default `reference_limit`: the limit. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot, max_raw_bytes}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. Raw fields are cut as for `get_event`. |
 | `summarize_time_range` | `from, to`, `{respect_exclusions}` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
 | `get_file_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | File-event search. |
@@ -663,8 +663,12 @@ matches; when the pivot references more, `reference_matches.warning` reports
 how many there are and that the rest were not searched. The field is absent
 otherwise.
 
-Reference matches come first; the entity and temporal branches share the rest
-of `limit` and take turns. Entity matches are the events with the pivot's
+Reference matches come first, up to `reference_limit` (default and at most
+`limit`); the entity and temporal branches share the rest of `limit` and take
+turns. A pivot whose reference target many events share, such as an event log
+file, or a process with many children can have more reference matches than
+`limit`. They then fill it unless `reference_limit` is lower, which keeps
+room for the other branches. Entity matches are the events with the pivot's
 entity (`match_basis: exact_entity`, compared case-insensitively), nearest to
 the pivot's time first. Only when those leave room does the tool add events
 that mention the entity text in their object ID, title, entity, raw object, or

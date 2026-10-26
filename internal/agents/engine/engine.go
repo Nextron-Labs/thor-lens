@@ -95,7 +95,7 @@ type temporalResultClient interface {
 }
 
 type relatedResultClient interface {
-	FindRelatedEventsResult(context.Context, string, int, int) (*mcpclient.RelatedEventsResult, error)
+	FindRelatedEventsResult(context.Context, string, int, int, int) (*mcpclient.RelatedEventsResult, error)
 }
 
 type logLineNeighborhoodClient interface {
@@ -1848,7 +1848,8 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 		// MCP server supports it, retrieve a bounded neighborhood by shared
 		// origin and line index instead.
 		if client, ok := e.mcpClient.(logLineNeighborhoodClient); ok {
-			result, err := client.GetLogLineNeighborhood(ctx, event.EventID, 20, 50)
+			const radius, limit = 20, 50
+			result, err := client.GetLogLineNeighborhood(ctx, event.EventID, radius, limit)
 			e.state.IncrementStat("mcp_calls")
 			queries++
 			if err != nil {
@@ -1859,17 +1860,24 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 				e.thinkingLog.AddWithContext(PhaseQuerying,
 					fmt.Sprintf("Retrieved %d neighboring source log lines", len(result.Events)),
 					"Untimed evidence was correlated by shared origin and line distance.", event.EventID, todo.ID)
+				if result.HasMore {
+					queryCut("get_log_line_neighborhood", map[string]any{
+						"event_id": event.EventID, "radius": radius, "limit": limit,
+					}, logLineCutNote(radius, result))
+				}
 			}
 		}
 	}
 
 	// Reference matches are returned first by the MCP client and also work for
-	// untimed evidence, so always ask for linked context.
-	relatedLimit := max(defaultContextEvents*5, 50)
-	if relatedLimit > maxContextCandidates {
-		relatedLimit = maxContextCandidates
-	}
-	related, err := e.relatedNeighborhood(ctx, event.EventID, relatedLimit)
+	// untimed evidence, so always ask for linked context. They get one half of
+	// the limit, and the entity and temporal matches at least the other: an
+	// event whose reference target many events share, such as an event log
+	// file, or a process with many children has more reference matches than
+	// any limit and would otherwise leave no room to search the other groups.
+	referenceLimit := min(max(defaultContextEvents*5, 50), maxContextCandidates)
+	relatedLimit := min(2*referenceLimit, maxContextCandidates)
+	related, err := e.relatedNeighborhood(ctx, event.EventID, relatedLimit, referenceLimit)
 	e.state.IncrementStat("mcp_calls")
 	queries++
 	if err != nil {
@@ -1878,7 +1886,9 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	} else {
 		merge(related.Events)
 		if note := relatedCutNote(related); note != "" {
-			queryCut("find_related_events", map[string]any{"event_id": event.EventID, "limit": relatedLimit}, note)
+			queryCut("find_related_events", map[string]any{
+				"event_id": event.EventID, "limit": relatedLimit, "reference_limit": referenceLimit,
+			}, note)
 		}
 	}
 
@@ -1938,13 +1948,14 @@ func (e *Engine) temporalNeighborhood(ctx context.Context, eventID string, windo
 }
 
 // relatedNeighborhood returns the reference, entity and temporal matches of an
-// event in the server's default time window, and which groups left matches
-// out when the client reports it.
-func (e *Engine) relatedNeighborhood(ctx context.Context, eventID string, limit int) (*mcpclient.RelatedEventsResult, error) {
+// event in the server's default time window, at most referenceLimit of them
+// reference matches, and which groups left matches out when the client
+// reports it. Older clients cannot cap the reference matches.
+func (e *Engine) relatedNeighborhood(ctx context.Context, eventID string, limit, referenceLimit int) (*mcpclient.RelatedEventsResult, error) {
 	if client, ok := e.mcpClient.(relatedResultClient); ok {
 		// A zero window keeps the server's default, as the "entity" method of
 		// FindRelatedEvents does.
-		return client.FindRelatedEventsResult(ctx, eventID, 0, limit)
+		return client.FindRelatedEventsResult(ctx, eventID, 0, limit, referenceLimit)
 	}
 	events, err := e.mcpClient.FindRelatedEvents(ctx, eventID, "entity", limit)
 	return &mcpclient.RelatedEventsResult{Events: events}, err
@@ -1959,6 +1970,17 @@ func temporalCutNote(windowMinutes int, result *mcpclient.EventsAroundTimeResult
 	}
 	return fmt.Sprintf("temporal context within ±%d minutes is incomplete: only the nearest %d events were retrieved",
 		windowMinutes, len(result.Events))
+}
+
+// logLineCutNote is the evidence gap of a source-log neighborhood that the
+// limit cut short. The server returns the lines nearest to the pivot.
+func logLineCutNote(radius int, result *mcpclient.LogLineNeighborhoodResult) string {
+	if result.Total > len(result.Events) {
+		return fmt.Sprintf("neighboring source log lines within ±%d lines are incomplete: the neighborhood holds %d log-line events and only the nearest %d were retrieved",
+			radius, result.Total, len(result.Events))
+	}
+	return fmt.Sprintf("neighboring source log lines within ±%d lines are incomplete: only the nearest %d log-line events were retrieved",
+		radius, len(result.Events))
 }
 
 // relatedCutNote is the evidence gap of a find_related_events result whose

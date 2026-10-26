@@ -409,7 +409,7 @@ func TestFindRelatedEventsResultReportsGroupsAndScope(t *testing.T) {
 	})
 	defer server.Close()
 
-	result, err := NewClient(server.URL).FindRelatedEventsResult(context.Background(), "pivot", 60, 2)
+	result, err := NewClient(server.URL).FindRelatedEventsResult(context.Background(), "pivot", 60, 2, 0)
 	if err != nil {
 		t.Fatalf("FindRelatedEventsResult() error = %v", err)
 	}

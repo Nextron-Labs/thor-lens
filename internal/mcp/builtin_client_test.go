@@ -137,7 +137,7 @@ func TestBuiltInMCPClientReportsTruncatedNeighborhoods(t *testing.T) {
 		t.Errorf("around time, limit 2 of 5 events: %d events, total %d, has_more %t", len(around.Events), around.Total, around.HasMore)
 	}
 
-	related, err := client.FindRelatedEventsResult(t.Context(), pivot, 5, 1)
+	related, err := client.FindRelatedEventsResult(t.Context(), pivot, 5, 1, 0)
 	if err != nil {
 		t.Fatalf("FindRelatedEventsResult() error = %v", err)
 	}
