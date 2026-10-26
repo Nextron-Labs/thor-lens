@@ -45,6 +45,7 @@ import type {
   MCPInfo,
   NetworkIngestResponse,
 } from '../api/types';
+import { useScanRemoval } from '../hooks/useScanRemoval';
 import { getHostnameColor } from '../theme';
 import {
   formatAbsoluteTime,
@@ -54,7 +55,6 @@ import {
 } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import {
-  scanIsComplete,
   scanRowKey,
   scanStatus,
 } from '../utils/ingestScan';
@@ -65,15 +65,15 @@ import {
   readableError,
   reportedCompleteScanCount,
   sameCaseName,
-  scanRemovalBlockReason,
   sessionAnnouncement,
   sessionHostnames,
   successfulScanRelation,
   type HostScanReview,
 } from '../utils/ingestView';
 import { CollectionSetupCard } from './CollectionSetupCard';
-import { ReceivedScansTable, ScanTime } from './ReceivedScansTable';
+import { ReceivedScansTable } from './ReceivedScansTable';
 import { ReceiverDataPathStatus } from './ReceiverDataPathStatus';
+import { ScanRemovalModal } from './ScanRemovalModal';
 
 const ACTIVE_POLL_INTERVAL_MS = 2_000;
 const IDLE_POLL_INTERVAL_MS = 5_000;
@@ -313,11 +313,6 @@ export function NetworkIngestPanel({
   const [cleanupReviewError, setCleanupReviewError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingCase, setOpeningCase] = useState(false);
-  const [removalTarget, setRemovalTarget] = useState<IngestScanSummary | null>(null);
-  const [removalPreview, setRemovalPreview] = useState<IngestScanRemovalPreview | null>(null);
-  const [removalPreviewPending, setRemovalPreviewPending] = useState(false);
-  const [removalPending, setRemovalPending] = useState(false);
-  const [removalError, setRemovalError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [disabledDetailsOpen, setDisabledDetailsOpen] = useState(false);
   const responseRef = useRef<NetworkIngestResponse | null>(initialState ?? null);
@@ -329,7 +324,6 @@ export function NetworkIngestPanel({
   );
   const focusTerminalStatusRef = useRef(false);
   const terminalStatusRef = useRef<HTMLDivElement>(null);
-  const removalRequestSequenceRef = useRef(0);
   const cleanupPreviewSequenceRef = useRef(0);
   const currentSnapshot = ingestResponse?.session;
   const currentTransportState = currentSnapshot?.lifecycle;
@@ -374,7 +368,6 @@ export function NetworkIngestPanel({
   }, [onCasesChanged]);
 
   useEffect(() => () => {
-    removalRequestSequenceRef.current += 1;
     cleanupPreviewSequenceRef.current += 1;
   }, []);
 
@@ -518,6 +511,14 @@ export function NetworkIngestPanel({
     setRefreshing(true);
     setRefreshVersion((version) => version + 1);
   };
+
+  const scanRemoval = useScanRemoval({
+    announce: setAnnouncement,
+    onRemoved: () => {
+      onCasesChangedRef.current();
+      triggerRefresh();
+    },
+  });
 
   const resetFinalizeReview = () => {
     cleanupPreviewSequenceRef.current += 1;
@@ -744,61 +745,6 @@ export function NetworkIngestPanel({
     }
   };
 
-  const closeRemovalDialog = () => {
-    if (removalPending) return;
-    removalRequestSequenceRef.current += 1;
-    setRemovalTarget(null);
-    setRemovalPreview(null);
-    setRemovalPreviewPending(false);
-    setRemovalError(null);
-  };
-
-  const requestScanRemoval = async (scan: IngestScanSummary) => {
-    if (!scan.scan_ref || scanRemovalBlockReason(scan)) return;
-    const sequence = removalRequestSequenceRef.current + 1;
-    removalRequestSequenceRef.current = sequence;
-    setRemovalTarget(scan);
-    setRemovalPreview(null);
-    setRemovalError(null);
-    setRemovalPreviewPending(true);
-    try {
-      const preview = await api.previewNetworkIngestScanRemoval(scan.scan_ref);
-      if (removalRequestSequenceRef.current !== sequence) return;
-      setRemovalPreview(preview);
-    } catch (error: unknown) {
-      if (removalRequestSequenceRef.current !== sequence) return;
-      setRemovalError(readableError(error));
-    } finally {
-      if (removalRequestSequenceRef.current === sequence) {
-        setRemovalPreviewPending(false);
-      }
-    }
-  };
-
-  const confirmScanRemoval = async () => {
-    const scanRef = removalTarget?.scan_ref;
-    const token = removalPreview?.confirmation_token;
-    if (!scanRef || !token || removalPreview?.removable !== true || removalPending) return;
-    setRemovalPending(true);
-    setRemovalError(null);
-    try {
-      await api.removeNetworkIngestScan(scanRef, token);
-      const removedScan = removalPreview.scan;
-      setAnnouncement(
-        `Removed scan ${removedScan.scan_id || scanRef} from ${removedScan.hostname || 'the receiver case'}.`,
-      );
-      removalRequestSequenceRef.current += 1;
-      setRemovalTarget(null);
-      setRemovalPreview(null);
-      onCasesChangedRef.current();
-      triggerRefresh();
-    } catch (error: unknown) {
-      setRemovalError(readableError(error));
-    } finally {
-      setRemovalPending(false);
-    }
-  };
-
   const lastKnownPrefix = statusOutOfDate ? 'Last known: ' : '';
   const connectionLabel = activeConnections > 0
     ? `${formatCount(activeConnections)} ${activeConnections === 1 ? 'sender connected' : 'senders connected'}`
@@ -886,11 +832,6 @@ export function NetworkIngestPanel({
   const toggleAllCleanupCandidates = () => {
     setSelectedCleanupRefs(allCleanupCandidatesSelected ? [] : removableCleanupRefs);
   };
-
-  const removalScan = removalPreview?.scan ?? removalTarget;
-  const removalScanComplete = removalScan ? scanIsComplete(removalScan) : false;
-  const removalConfirmationAvailable = removalPreview?.removable === true
-    && Boolean(removalPreview.confirmation_token);
 
   return (
     <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
@@ -1174,7 +1115,7 @@ export function NetworkIngestPanel({
 
               <ReceivedScansTable
                 scans={scans}
-                onRequestRemoval={(scan) => void requestScanRemoval(scan)}
+                onRequestRemoval={(scan) => void scanRemoval.requestScanRemoval(scan)}
                 removalDisabledReason={state === 'open'
                   ? undefined
                   : 'Scans can only be removed while the receiver case is open.'}
@@ -1250,111 +1191,7 @@ export function NetworkIngestPanel({
         )}
       </Stack>
 
-      <Modal
-        opened={removalTarget !== null}
-        onClose={closeRemovalDialog}
-        title="Remove received scan?"
-        centered
-        closeOnClickOutside={!removalPending}
-        closeOnEscape={!removalPending}
-        withCloseButton={!removalPending}
-        aria-describedby="network-scan-removal-description"
-      >
-        <Stack gap="md">
-          {removalScan ? (
-            <Paper p="sm" bg="dark.8" withBorder>
-              <Group gap={7} wrap="nowrap">
-                <Box
-                  aria-hidden="true"
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 2,
-                    background: getHostnameColor(removalScan.hostname || 'Unknown host'),
-                    flexShrink: 0,
-                  }}
-                />
-                <Box style={{ minWidth: 0 }}>
-                  <Text size="sm" fw={700} ff="monospace" truncate>
-                    {removalScan.hostname || 'Unknown host'}
-                  </Text>
-                  <Text size="xs" c="dimmed" ff="monospace" truncate>
-                    {removalScan.scan_id || 'Scan ID not identified'}
-                  </Text>
-                </Box>
-              </Group>
-              <SimpleGrid cols={2} spacing="xs" mt="sm">
-                <Box>
-                  <Text size="xs" c="dimmed">Scan started</Text>
-                  <ScanTime value={removalScan.startup_observed_at || removalScan.first_received_at} />
-                </Box>
-                <Box>
-                  <Text size="xs" c="dimmed">Events to remove</Text>
-                  <Text size="xs" ff="monospace" fw={700}>
-                    {formatCount(removalPreview?.affected_events ?? removalScan.records)}
-                  </Text>
-                </Box>
-              </SimpleGrid>
-            </Paper>
-          ) : null}
-
-          {removalPreviewPending ? (
-            <Group justify="center" py="md" role="status">
-              <Loader size="sm" />
-              <Text size="sm" c="dimmed">Checking whether this scan can be removed…</Text>
-            </Group>
-          ) : removalPreview?.removable === false ? (
-            <Alert color="orange" icon={<IconAlertTriangle size={17} />} role="status">
-              {removalPreview.blocking_reason || 'This scan cannot be removed.'}
-              {(removalPreview.annotation_references ?? 0) > 0 ? (
-                <Text size="xs" mt={5}>
-                  {formatCount(removalPreview.annotation_references)} analyst{' '}
-                  {removalPreview.annotation_references === 1 ? 'annotation refers' : 'annotations refer'}{' '}
-                  to events from this scan.
-                </Text>
-              ) : null}
-            </Alert>
-          ) : removalPreview?.removable === true ? (
-            <>
-              <Alert color="red" variant="light" icon={<IconAlertTriangle size={17} />}>
-                {removalScanComplete
-                  ? 'THOR reported this scan complete. Continuing permanently removes a complete evidence source and all of its received events from this network case. This action cannot be undone.'
-                  : 'This permanently removes the scan and all of its received events from this network case. This action cannot be undone.'}
-              </Alert>
-              <Text id="network-scan-removal-description" size="sm">
-                Use this only for an abandoned or accidental scan. Other scans can continue
-                receiving data while THOR Lens rebuilds the case without this scan.
-              </Text>
-              {!removalPreview.confirmation_token ? (
-                <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-                  The server did not provide a removal confirmation token. Refresh the preview and try again.
-                </Alert>
-              ) : null}
-            </>
-          ) : null}
-
-          {removalError ? (
-            <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-              {removalError}
-            </Alert>
-          ) : null}
-
-          <Group justify="flex-end">
-            <Button variant="default" onClick={closeRemovalDialog} disabled={removalPending}>
-              Cancel
-            </Button>
-            <Button
-              color="red"
-              leftSection={<IconTrash size={14} />}
-              disabled={!removalConfirmationAvailable || removalPreviewPending}
-              loading={removalPending}
-              onClick={() => void confirmScanRemoval()}
-            >
-              {removalScanComplete ? 'Remove complete scan' : 'Remove scan'}
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+      <ScanRemovalModal removal={scanRemoval} />
 
       <Modal
         opened={confirmationOpen}
