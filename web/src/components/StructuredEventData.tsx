@@ -38,46 +38,51 @@ interface ParsedData {
 }
 
 const URL_PATTERN = /^https?:\/\//i;
-const HANDLED_REASON_FIELDS = new Set([
-  'name',
-  'summary',
-  'message',
-  'type',
-  'score',
-  'signature',
-  'matched',
-  'sigtype',
-  'sigclass',
-]);
-const HANDLED_SIGNATURE_FIELDS = new Set([
-  'score',
-  'reference',
-  'ref',
-  'tags',
-  'description',
-  'rule_name',
-  'rulename',
-  'kind',
-  'origin',
-]);
-const HANDLED_MATCH_FIELDS = new Set(['data', 'context', 'field', 'offset', 'encoding']);
-const HANDLED_MATCH_DATA_FIELDS = new Set([
-  'data',
-  'value',
-  'match',
-  'string',
-  'encoding',
-]);
-const HANDLED_MATCH_CONTEXT_FIELDS = new Set(['data', 'value', 'match', 'string']);
-const HANDLED_REFERENCE_FIELDS = new Set([
-  'target_id',
-  'target',
-  'id',
-  'relation_name',
-  'relation_names',
-  'relation_type',
-]);
-const NO_FIELDS = new Set<string>();
+// What the cards read from a record: for each field a card shows, the keys
+// it is read from, in order of preference. pickFields leaves the record's
+// other scalars to the card's remainder grid.
+type FieldSpec = Readonly<Record<string, readonly string[]>>;
+
+const REASON_FIELDS = {
+  summary: ['summary', 'name', 'message'],
+  score: ['score'],
+  // Where a reason keeps the kind and origin its signature does not have.
+  kind: ['sigclass'],
+  origin: ['sigtype'],
+  signature: ['signature'],
+  matched: ['matched'],
+  // THOR's record type, always "reason": not shown.
+  type: ['type'],
+} as const satisfies FieldSpec;
+const SIGNATURE_FIELDS = {
+  ruleName: ['rule_name', 'rulename'],
+  description: ['description'],
+  score: ['score'],
+  kind: ['kind'],
+  origin: ['origin'],
+  tags: ['tags'],
+  references: ['reference', 'ref'],
+} as const satisfies FieldSpec;
+const MATCH_FIELDS = {
+  data: ['data'],
+  context: ['context'],
+  field: ['field'],
+  offset: ['offset'],
+  encoding: ['encoding'],
+} as const satisfies FieldSpec;
+// THOR writes a match's data and context as {data, encoding} records.
+const MATCH_VALUE_KEYS = ['data', 'value', 'match', 'string'] as const;
+const MATCH_DATA_FIELDS = {
+  value: MATCH_VALUE_KEYS,
+  encoding: ['encoding'],
+} as const satisfies FieldSpec;
+const MATCH_CONTEXT_FIELDS = { value: MATCH_VALUE_KEYS } as const satisfies FieldSpec;
+const REFERENCE_FIELDS = {
+  target: ['target_id', 'target', 'id'],
+  relationName: ['relation_name'],
+  relationNames: ['relation_names'],
+  relationType: ['relation_type'],
+} as const satisfies FieldSpec;
 
 function isRecord(value: StructuredValue | undefined): value is StructuredRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -85,19 +90,6 @@ function isRecord(value: StructuredValue | undefined): value is StructuredRecord
 
 function isScalar(value: StructuredValue): value is StructuredScalar {
   return value === null || typeof value !== 'object';
-}
-
-function scalarEntries(
-  record: StructuredRecord,
-  excludedFields: Set<string> = NO_FIELDS
-): Array<[string, StructuredScalar]> {
-  const entries: Array<[string, StructuredScalar]> = [];
-  for (const [key, value] of Object.entries(record)) {
-    if (!excludedFields.has(key) && isScalar(value)) {
-      entries.push([key, value]);
-    }
-  }
-  return entries;
 }
 
 function parseStructuredData(raw: string | undefined): ParsedData {
@@ -610,7 +602,7 @@ function optionalScalar(
 
 function firstScalar(
   record: StructuredRecord,
-  keys: string[]
+  keys: readonly string[]
 ): StructuredScalar | undefined {
   for (const key of keys) {
     const value = optionalScalar(record[key]);
@@ -619,8 +611,42 @@ function firstScalar(
   return undefined;
 }
 
-function referenceValues(signature: StructuredRecord): StructuredValue[] {
-  const value = signature.reference ?? signature.ref;
+interface PickedFields<Spec extends FieldSpec> {
+  // Each field's first scalar that is neither null nor empty, for the
+  // fields shown as text.
+  scalars: { [Field in keyof Spec]?: StructuredScalar };
+  // Each field's keys chained with ??, for the fields shown as records,
+  // lists or with their null.
+  values: { [Field in keyof Spec]?: StructuredValue };
+  // The scalars under keys the spec does not name, in record order.
+  rest: Array<[string, StructuredScalar]>;
+}
+
+function pickFields<Spec extends FieldSpec>(
+  record: StructuredRecord,
+  spec: Spec
+): PickedFields<Spec> {
+  const scalars: PickedFields<Spec>['scalars'] = {};
+  const values: PickedFields<Spec>['values'] = {};
+  const named = new Set<string>();
+  for (const field of Object.keys(spec) as Array<keyof Spec & string>) {
+    const keys = spec[field];
+    scalars[field] = firstScalar(record, keys);
+    values[field] = keys.reduce<StructuredValue | undefined>(
+      (value, key) => value ?? record[key],
+      undefined
+    );
+    for (const key of keys) named.add(key);
+  }
+
+  const rest: Array<[string, StructuredScalar]> = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (!named.has(key) && isScalar(value)) rest.push([key, value]);
+  }
+  return { scalars, values, rest };
+}
+
+function referenceValues(value: StructuredValue | undefined): StructuredValue[] {
   if (value === undefined || value === null) return [];
   return Array.isArray(value) ? value : [value];
 }
@@ -672,34 +698,27 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
             );
           }
 
-          const data = match.data;
-          const dataRecord = isRecord(data) ? data : undefined;
-          const matchedValue = dataRecord
-            ? firstScalar(dataRecord, ['data', 'value', 'match', 'string'])
-            : optionalScalar(data);
+          const { scalars, values, rest: extraEntries } = pickFields(match, MATCH_FIELDS);
+          const data = values.data;
+          const dataFields = isRecord(data) ? pickFields(data, MATCH_DATA_FIELDS) : undefined;
+          const matchedValue = dataFields ? dataFields.scalars.value : optionalScalar(data);
           // A data record without a value is shown whole in its place.
-          const pickedData = matchedValue !== undefined ? dataRecord : undefined;
-          const encoding =
-            (pickedData ? firstScalar(pickedData, ['encoding']) : undefined) ??
-            firstScalar(match, ['encoding']);
-          // THOR writes the context like the data, as {data, encoding}.
-          const context = match.context;
-          const contextRecord = isRecord(context) ? context : undefined;
-          const contextText = contextRecord
-            ? firstScalar(contextRecord, ['data', 'value', 'match', 'string'])
+          const pickedData = matchedValue !== undefined ? dataFields : undefined;
+          const encoding = pickedData?.scalars.encoding ?? scalars.encoding;
+          const context = values.context;
+          const contextFields = isRecord(context)
+            ? pickFields(context, MATCH_CONTEXT_FIELDS)
+            : undefined;
+          const contextText = contextFields
+            ? contextFields.scalars.value
             : optionalScalar(context);
-          const pickedContext = contextText !== undefined ? contextRecord : undefined;
-          const field = optionalScalar(match.field);
-          const offset = optionalScalar(match.offset);
-          const extraEntries = scalarEntries(match, HANDLED_MATCH_FIELDS);
-          const extraDataEntries = pickedData
-            ? scalarEntries(pickedData, HANDLED_MATCH_DATA_FIELDS)
-            : [];
-          const extraContextEntries = pickedContext
-            ? scalarEntries(pickedContext, HANDLED_MATCH_CONTEXT_FIELDS).map(
-                ([key, value]): [string, StructuredScalar] => [`context_${key}`, value]
-              )
-            : [];
+          const pickedContext = contextText !== undefined ? contextFields : undefined;
+          const field = optionalScalar(values.field);
+          const offset = optionalScalar(values.offset);
+          const extraDataEntries = pickedData?.rest ?? [];
+          const extraContextEntries = (pickedContext?.rest ?? []).map(
+            ([key, value]): [string, StructuredScalar] => [`context_${key}`, value]
+          );
           const hasDetails =
             context !== undefined ||
             extraEntries.length > 0 ||
@@ -804,34 +823,34 @@ function ReasonCard({
   reason: StructuredRecord;
   index: number;
 }) {
-  const signature = isRecord(reason.signature) ? reason.signature : {};
-  const summary =
-    firstScalar(reason, ['summary', 'name', 'message']) ?? `Finding ${index + 1}`;
-  const ruleName = firstScalar(signature, ['rule_name', 'rulename']);
+  const { scalars: reasonFields, values, rest: extraReasonEntries } = pickFields(
+    reason,
+    REASON_FIELDS
+  );
+  const signature = pickFields(
+    isRecord(values.signature) ? values.signature : {},
+    SIGNATURE_FIELDS
+  );
+  const rule = signature.scalars;
+  const summary = reasonFields.summary ?? `Finding ${index + 1}`;
+  const ruleName = rule.ruleName;
   const title = ruleName ?? summary;
-  const description =
-    firstScalar(signature, ['description']) ??
-    descriptionFromSummary(summary, ruleName);
-  const scoreValue = firstScalar(signature, ['score']) ?? firstScalar(reason, ['score']);
+  const description = rule.description ?? descriptionFromSummary(summary, ruleName);
+  const scoreValue = rule.score ?? reasonFields.score;
   const score = typeof scoreValue === 'number' ? scoreValue : Number(scoreValue);
   const validScore = Number.isFinite(score);
-  const kind =
-    firstScalar(signature, ['kind']) ??
-    firstScalar(reason, ['sigclass']);
-  const origin =
-    firstScalar(signature, ['origin']) ??
-    firstScalar(reason, ['sigtype']);
-  const tags = Array.isArray(signature.tags)
-    ? signature.tags.filter(isScalar)
+  const kind = rule.kind ?? reasonFields.kind;
+  const origin = rule.origin ?? reasonFields.origin;
+  const tags = Array.isArray(signature.values.tags)
+    ? signature.values.tags.filter(isScalar)
     : [];
   // First, where THOR writes them; a reason without them in its signature
   // carries them as sigtype and sigclass.
   const detailEntries: Array<[string, StructuredScalar]> = [];
   if (origin !== undefined) detailEntries.push(['origin', origin]);
   if (kind !== undefined) detailEntries.push(['kind', kind]);
-  detailEntries.push(...scalarEntries(signature, HANDLED_SIGNATURE_FIELDS));
-  const extraReasonEntries = scalarEntries(reason, HANDLED_REASON_FIELDS);
-  const references = referenceValues(signature);
+  detailEntries.push(...signature.rest);
+  const references = referenceValues(signature.values.references);
   const hasRuleDetails =
     detailEntries.length > 0 ||
     extraReasonEntries.length > 0 ||
@@ -873,7 +892,7 @@ function ReasonCard({
       </Group>
 
       <Stack gap="xs" mt="xs">
-        {reason.matched !== undefined ? <MatchedStrings matched={reason.matched} /> : null}
+        {values.matched !== undefined ? <MatchedStrings matched={values.matched} /> : null}
         {hasRuleDetails ? (
           <Box component="details" className="reason-details">
             <Text component="summary" className="structured-key">
@@ -948,13 +967,13 @@ function ReferenceCard({
     targetId: string,
   ) => void | Promise<void>;
 }) {
-  const relationName = firstScalar(reference, ['relation_name']);
-  const relationNames = Array.isArray(reference.relation_names)
-    ? reference.relation_names.filter(isScalar)
+  const { scalars, values, rest: extraEntries } = pickFields(reference, REFERENCE_FIELDS);
+  const relationName = scalars.relationName;
+  const relationNames = Array.isArray(values.relationNames)
+    ? values.relationNames.filter(isScalar)
     : [];
-  const relationType = firstScalar(reference, ['relation_type']);
-  const target = firstScalar(reference, ['target_id', 'target', 'id']);
-  const extraEntries = scalarEntries(reference, HANDLED_REFERENCE_FIELDS);
+  const relationType = scalars.relationType;
+  const target = scalars.target;
   const targetId = target === undefined || target === null ? '' : String(target).trim();
   const targetIsExternalLink = typeof target === 'string' && URL_PATTERN.test(target);
   const [resolution, setResolution] = useState<{
@@ -1222,7 +1241,7 @@ export const ReferencesDetails = memo(function ReferencesDetails({
       {references.length > 0 ? (
         references.map((reference, index) => (
           <ReferenceCard
-            key={`${index}:${String(firstScalar(reference, ['target_id', 'target', 'id']) ?? '')}`}
+            key={`${index}:${String(firstScalar(reference, REFERENCE_FIELDS.target) ?? '')}`}
             reference={reference}
             index={index}
             onSelectEvent={onSelectEvent}
