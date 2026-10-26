@@ -1044,8 +1044,10 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 		return nil, nil, fmt.Errorf("%w: audit record has no object", errUnsupportedRecordSchema)
 	}
 
-	// Get object type for routing
-	objectType, err := record.GetObjectType()
+	// Get object type for routing. The type and the handler calls below share
+	// one decode of the object.
+	object := types.NewObject(record.Object)
+	objectType, err := readObjectType(object)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: invalid audit object: %v", errUnsupportedRecordSchema, err)
 	}
@@ -1100,15 +1102,15 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	// not assigned incorrect occurrence times.
 	var timestamps []timeline.TimestampCandidate
 	if referenceAware, ok := handler.(types.ReferenceAwareTypeHandler); ok {
-		timestamps = referenceAware.ExtractTimestampsWithReferences(record.Object, record.Timestamps, record.References)
+		timestamps = referenceAware.ExtractTimestampsWithReferences(object, record.Timestamps, record.References)
 	} else {
-		timestamps = handler.ExtractTimestamps(record.Object, record.Timestamps)
+		timestamps = handler.ExtractTimestamps(object, record.Timestamps)
 	}
 	if len(timestamps) == 0 {
 		if record.Type == auditRecordType {
-			timestamps = auditV3SchemaTimestamps(objectType, record, handler)
+			timestamps = auditV3SchemaTimestamps(objectType, record, object, handler)
 		} else {
-			timestamps = types.ExtractObjectTimestamps(record.Object)
+			timestamps = types.ExtractObjectTimestamps(object)
 		}
 	}
 	// Explicit v3 audit records share the standard log's unknown-date
@@ -1132,12 +1134,12 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	}
 
 	// Extract title and entity
-	title := handler.ExtractTitle(record.Object)
+	title := handler.ExtractTitle(object)
 	var entity string
 	if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
-		entity = reasonAware.ExtractEntityWithReasons(record.Object, record.Reasons)
+		entity = reasonAware.ExtractEntityWithReasons(object, record.Reasons)
 	} else {
-		entity = handler.ExtractEntity(record.Object)
+		entity = handler.ExtractEntity(object)
 	}
 
 	// Convert to raw JSON strings

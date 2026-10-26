@@ -86,10 +86,10 @@ func TestFileHandler(t *testing.T) {
 		"MODIFIED": "2024-11-14T02:57:15Z",
 	}
 
-	handler := &FileHandler{}
+	handler := NewRegistry().Get("file")
 
 	// Test timestamp extraction
-	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	ts := handler.ExtractTimestamps(NewObject(sampleObject), timestamps)
 	if len(ts) == 0 {
 		t.Error("FileHandler.ExtractTimestamps returned empty")
 	}
@@ -114,13 +114,13 @@ func TestFileHandler(t *testing.T) {
 	}
 
 	// Test title extraction
-	title := handler.ExtractTitle(sampleObject)
+	title := handler.ExtractTitle(NewObject(sampleObject))
 	if title != "SecurityHealthSystray.exe" {
 		t.Errorf("FileHandler.ExtractTitle = %q, want SecurityHealthSystray.exe", title)
 	}
 
 	// Test entity extraction
-	entity := handler.ExtractEntity(sampleObject)
+	entity := handler.ExtractEntity(NewObject(sampleObject))
 	if entity != "<REDACTED_PATH>\\SecurityHealthSystray.exe" {
 		t.Errorf("FileHandler.ExtractEntity = %q, want path", entity)
 	}
@@ -142,10 +142,10 @@ func TestProcessHandler(t *testing.T) {
 		"IMAGE_ACCESSED": "2025-04-10T05:43:19Z",
 	}
 
-	handler := &ProcessHandler{}
+	handler := NewRegistry().Get("process")
 
 	// Test timestamp extraction
-	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	ts := handler.ExtractTimestamps(NewObject(sampleObject), timestamps)
 	if len(ts) == 0 {
 		t.Error("ProcessHandler.ExtractTimestamps returned empty")
 	}
@@ -170,13 +170,13 @@ func TestProcessHandler(t *testing.T) {
 	}
 
 	// Test title extraction
-	title := handler.ExtractTitle(sampleObject)
+	title := handler.ExtractTitle(NewObject(sampleObject))
 	if title != "svchost.exe" {
 		t.Errorf("ProcessHandler.ExtractTitle = %q, want svchost.exe", title)
 	}
 
 	// Test entity extraction
-	entity := handler.ExtractEntity(sampleObject)
+	entity := handler.ExtractEntity(NewObject(sampleObject))
 	if entity != "<REDACTED_PATH>\\svchost.exe -k LocalSystemNetworkRestricted -p -s DsSvc" {
 		t.Errorf("ProcessHandler.ExtractEntity = %q, want command", entity)
 	}
@@ -195,7 +195,7 @@ func TestExtractObjectTimestamps(t *testing.T) {
 		}
 	}`)
 
-	ts := ExtractObjectTimestamps(obj)
+	ts := ExtractObjectTimestamps(NewObject(obj))
 	if len(ts) != 3 {
 		t.Fatalf("ExtractObjectTimestamps() produced %d timestamps, want 3", len(ts))
 	}
@@ -236,7 +236,7 @@ func TestParseWindowsFiletimeRejectsValuesBeyondInt64Nanoseconds(t *testing.T) {
 
 	// 0x7FFFFFFFFFFFFFFF is Windows' "never" value; it must not reach the timeline.
 	never := json.RawMessage(`{"type":"Windows user","account_expires_time":"9223372036854775807","last_logon_time":"300000000000000000"}`)
-	if candidates := ExtractObjectTimestamps(never); len(candidates) != 0 {
+	if candidates := ExtractObjectTimestamps(NewObject(never)); len(candidates) != 0 {
 		t.Fatalf("ExtractObjectTimestamps() = %#v, want no candidates for out-of-range FILETIMEs", candidates)
 	}
 }
@@ -256,19 +256,19 @@ func TestRegistryHandler(t *testing.T) {
 	handler := &RegistryHandler{}
 
 	// Test title extraction
-	title := handler.ExtractTitle(sampleObject)
+	title := handler.ExtractTitle(NewObject(sampleObject))
 	if title != "reg: Run" {
 		t.Errorf("RegistryHandler.ExtractTitle = %q, want reg: Run", title)
 	}
 
 	// Test entity extraction
-	entity := handler.ExtractEntity(sampleObject)
+	entity := handler.ExtractEntity(NewObject(sampleObject))
 	if entity != "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run" {
 		t.Errorf("RegistryHandler.ExtractEntity = %q, want key path", entity)
 	}
 
 	// Test timestamp extraction
-	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	ts := handler.ExtractTimestamps(NewObject(sampleObject), timestamps)
 	if len(ts) != 1 {
 		t.Errorf("RegistryHandler.ExtractTimestamps returned %d, want 1", len(ts))
 	}
@@ -297,7 +297,7 @@ func TestRegistryValueEntityIncludesUpToFiveReasonMatches(t *testing.T) {
 		}
 	]`)
 
-	got := handler.ExtractEntityWithReasons(obj, reasons)
+	got := handler.ExtractEntityWithReasons(NewObject(obj), reasons)
 	want := `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Updater · alpha1 · bravo2 · charlie3 · delta4 · echo5 · +1 matches`
 	if got != want {
 		t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, want)
@@ -307,7 +307,7 @@ func TestRegistryValueEntityIncludesUpToFiveReasonMatches(t *testing.T) {
 func TestRegistryValueEntityFallsBackToBoundedValue(t *testing.T) {
 	handler := &RegistryHandler{}
 	obj := json.RawMessage(`{"type":"registry value","key":"HKLM\\Software\\Run\\Updater","value":"cmd.exe /c whoami"}`)
-	if got, want := handler.ExtractEntityWithReasons(obj, nil), `HKLM\Software\Run\Updater = cmd.exe /c whoami`; got != want {
+	if got, want := handler.ExtractEntityWithReasons(NewObject(obj), nil), `HKLM\Software\Run\Updater = cmd.exe /c whoami`; got != want {
 		t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, want)
 	}
 }
@@ -322,7 +322,7 @@ func TestEventlogHandlerUsesDisagreeingNativeTimestampAsCanonical(t *testing.T) 
 			"TimeCreated_SystemTime":"2026-08-03T18:52:12.751214504Z"
 		}
 	}`)
-	got := handler.ExtractTimestamps(obj, map[string]string{"EVENT_TIME": "2026-08-03T20:52:12Z"})
+	got := handler.ExtractTimestamps(NewObject(obj), map[string]string{"EVENT_TIME": "2026-08-03T20:52:12Z"})
 	if len(got) != 1 {
 		t.Fatalf("ExtractTimestamps() returned %d candidates, want only the provider-native timestamp", len(got))
 	}
@@ -337,7 +337,7 @@ func TestEventlogHandlerUsesDisagreeingNativeTimestampAsCanonical(t *testing.T) 
 func TestEventlogHandlerSuppressesDuplicateNativeTimestamp(t *testing.T) {
 	handler := &EventlogHandler{}
 	obj := json.RawMessage(`{"type":"eventlog entry","entry":{"TimeCreated_SystemTime":"2026-08-03T18:52:12Z"}}`)
-	got := handler.ExtractTimestamps(obj, map[string]string{"EVENT_TIME": "2026-08-03T18:52:12Z"})
+	got := handler.ExtractTimestamps(NewObject(obj), map[string]string{"EVENT_TIME": "2026-08-03T18:52:12Z"})
 	if len(got) != 1 || got[0].TimeKind != "EVENT_TIME" {
 		t.Fatalf("ExtractTimestamps() = %#v, want one normalized candidate", got)
 	}
@@ -373,7 +373,7 @@ func TestEventlogHandlerBuildsEntityFromHighestScoreReasonAndMatches(t *testing.
 		}
 	]`)
 
-	got := handler.ExtractEntityWithReasons(obj, reasons)
+	got := handler.ExtractEntityWithReasons(NewObject(obj), reasons)
 	want := `Sigma rule Suspicious Process By Web Server Process · \cmd.exe · \httpd.exe · Add-MpPreference -ExclusionPath · +2 reasons`
 	if got != want {
 		t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, want)
@@ -407,7 +407,7 @@ func TestEventlogHandlerLimitsEntityToFiveMatches(t *testing.T) {
 func TestEventlogHandlerReasonEntityFallsBackToObject(t *testing.T) {
 	handler := &EventlogHandler{}
 	obj := json.RawMessage(`{"type":"eventlog entry","entry":{"Computer":"HOST-1"}}`)
-	if got := handler.ExtractEntityWithReasons(obj, json.RawMessage(`null`)); got != "HOST-1" {
+	if got := handler.ExtractEntityWithReasons(NewObject(obj), json.RawMessage(`null`)); got != "HOST-1" {
 		t.Fatalf("ExtractEntityWithReasons() = %q, want object fallback", got)
 	}
 }
@@ -450,7 +450,7 @@ func TestLogLineHandlerExtractsKnownSourceTimestamps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := handler.ExtractTimestampsWithReferences(obj, map[string]string{}, references)
+			got := handler.ExtractTimestampsWithReferences(NewObject(obj), map[string]string{}, references)
 			if len(got) != 1 {
 				t.Fatalf("ExtractTimestamps() returned %d candidates, want 1", len(got))
 			}
@@ -513,7 +513,7 @@ func TestLogLineHandlerExtractsGenericPrefixTimestamps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := handler.ExtractTimestampsWithReferences(obj, nil, test.references)
+			got := handler.ExtractTimestampsWithReferences(NewObject(obj), nil, test.references)
 			if len(got) != 1 {
 				t.Fatalf("ExtractTimestampsWithReferences() = %#v, want one candidate", got)
 			}
@@ -581,7 +581,7 @@ func TestLogLineHandlerReadsOffsetAfterSpace(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := handler.ExtractTimestamps(obj, nil)
+			got := handler.ExtractTimestamps(NewObject(obj), nil)
 			if len(got) != 1 {
 				t.Fatalf("ExtractTimestamps() = %#v, want one candidate", got)
 			}
@@ -649,7 +649,7 @@ func TestLogLineHandlerReadsDSTGapsAndOverlapsWithTheOffsetBeforeTheChange(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := handler.ExtractTimestamps(obj, nil)
+			got := handler.ExtractTimestamps(NewObject(obj), nil)
 			if len(got) != 1 {
 				t.Fatalf("ExtractTimestamps() = %#v, want one candidate", got)
 			}
@@ -674,7 +674,7 @@ func TestLogLineHandlerRejectsAmbiguousOrInvalidPrefixTimestamps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := handler.ExtractTimestamps(obj, nil); len(got) != 0 {
+		if got := handler.ExtractTimestamps(NewObject(obj), nil); len(got) != 0 {
 			t.Fatalf("line %q produced candidates %#v", line, got)
 		}
 	}
@@ -684,7 +684,7 @@ func TestLogLineHandlerRequiresMatchingOrigin(t *testing.T) {
 	handler := &LogLineHandler{}
 	obj := json.RawMessage(`{"type":"log line","line_index":1,"line":"info 2026-08-03 18:54:22.141 service - ordinary application message"}`)
 	references := json.RawMessage(`[{"target_id":"File:/var/log/application.log","relation_name":"origin"}]`)
-	if got := handler.ExtractTimestampsWithReferences(obj, map[string]string{}, references); len(got) != 0 {
+	if got := handler.ExtractTimestampsWithReferences(NewObject(obj), map[string]string{}, references); len(got) != 0 {
 		t.Fatalf("ExtractTimestampsWithReferences() = %#v, want no candidates for unrelated source", got)
 	}
 }
@@ -692,7 +692,7 @@ func TestLogLineHandlerRequiresMatchingOrigin(t *testing.T) {
 func TestLogLineHandlerDoesNotParseArbitraryEmbeddedDates(t *testing.T) {
 	handler := &LogLineHandler{}
 	obj := json.RawMessage(`{"type":"log line","line_index":7,"line":"IOC published 2026-08-03 18:54:22.141 and reviewed [03/Aug/2026:20:48:41 +0200]"}`)
-	if got := handler.ExtractTimestamps(obj, map[string]string{}); len(got) != 0 {
+	if got := handler.ExtractTimestamps(NewObject(obj), map[string]string{}); len(got) != 0 {
 		t.Fatalf("ExtractTimestamps() = %#v, want no candidates", got)
 	}
 }
@@ -700,7 +700,7 @@ func TestLogLineHandlerDoesNotParseArbitraryEmbeddedDates(t *testing.T) {
 func TestLogLineHandlerPrefersStructuredTimestamp(t *testing.T) {
 	handler := &LogLineHandler{}
 	obj := json.RawMessage(`{"type":"log line","line_index":1,"line":"127.0.0.1 - - [03/Aug/2026:20:48:41 +0200] \"GET / HTTP/1.1\" 200 1"}`)
-	got := handler.ExtractTimestamps(obj, map[string]string{"LOG_TIME": "2026-08-03T19:00:00Z"})
+	got := handler.ExtractTimestamps(NewObject(obj), map[string]string{"LOG_TIME": "2026-08-03T19:00:00Z"})
 	if len(got) != 1 || got[0].TimeKind != "LOG_TIME" || got[0].Source != "timestamps" {
 		t.Fatalf("ExtractTimestamps() = %#v, want the structured timestamp only", got)
 	}
@@ -719,7 +719,7 @@ func TestDefaultHandler(t *testing.T) {
 	handler := &DefaultHandler{}
 
 	// Test timestamp extraction
-	ts := handler.ExtractTimestamps(sampleObject, timestamps)
+	ts := handler.ExtractTimestamps(NewObject(sampleObject), timestamps)
 	if len(ts) != 1 {
 		t.Errorf("DefaultHandler.ExtractTimestamps returned %d, want 1", len(ts))
 	}
@@ -728,13 +728,13 @@ func TestDefaultHandler(t *testing.T) {
 	}
 
 	// Test title extraction
-	title := handler.ExtractTitle(sampleObject)
+	title := handler.ExtractTitle(NewObject(sampleObject))
 	if title != "unknown type" {
 		t.Errorf("DefaultHandler.ExtractTitle = %q, want unknown type", title)
 	}
 
 	// Test entity extraction
-	entity := handler.ExtractEntity(sampleObject)
+	entity := handler.ExtractEntity(NewObject(sampleObject))
 	if entity != "test-entity" {
 		t.Errorf("DefaultHandler.ExtractEntity = %q, want test-entity", entity)
 	}
@@ -800,12 +800,12 @@ func TestEntityFallbacksForKindsWithoutHandler(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			object := json.RawMessage(tt.object)
-			handler := registry.Get(getStringField(object, "type"))
-			if got := handler.ExtractEntity(object); got != tt.wantEntity {
+			handler := registry.Get(getStringField(NewObject(object), "type"))
+			if got := handler.ExtractEntity(NewObject(object)); got != tt.wantEntity {
 				t.Fatalf("ExtractEntity() = %q, want %q", got, tt.wantEntity)
 			}
 			if reasonAware, ok := handler.(ReasonAwareTypeHandler); ok {
-				if got := reasonAware.ExtractEntityWithReasons(object, json.RawMessage(`null`)); got != tt.wantEntity {
+				if got := reasonAware.ExtractEntityWithReasons(NewObject(object), json.RawMessage(`null`)); got != tt.wantEntity {
 					t.Fatalf("ExtractEntityWithReasons() = %q, want %q", got, tt.wantEntity)
 				}
 			}
@@ -877,7 +877,7 @@ func TestEntityFallbacksKeepExistingEntities(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := registry.Get(tt.objectType).ExtractEntity(json.RawMessage(tt.object)); got != tt.wantEntity {
+			if got := registry.Get(tt.objectType).ExtractEntity(NewObject(json.RawMessage(tt.object))); got != tt.wantEntity {
 				t.Fatalf("ExtractEntity() = %q, want %q", got, tt.wantEntity)
 			}
 		})
@@ -1017,11 +1017,11 @@ func TestEntityExtractionByObjectType(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := registry.Get(tt.objectType)
-			if got := handler.ExtractEntity(tt.object); got != tt.wantEntity {
+			if got := handler.ExtractEntity(NewObject(tt.object)); got != tt.wantEntity {
 				t.Fatalf("ExtractEntity() = %q, want %q", got, tt.wantEntity)
 			}
 			if tt.wantTitle != "" {
-				if got := handler.ExtractTitle(tt.object); got != tt.wantTitle {
+				if got := handler.ExtractTitle(NewObject(tt.object)); got != tt.wantTitle {
 					t.Fatalf("ExtractTitle() = %q, want %q", got, tt.wantTitle)
 				}
 			}
@@ -1034,8 +1034,8 @@ func TestRegistry(t *testing.T) {
 
 	// Test known type
 	fileHandler := r.Get("file")
-	if _, ok := fileHandler.(*FileHandler); !ok {
-		t.Error("Registry.Get(file) should return FileHandler")
+	if _, ok := fileHandler.(*specHandler); !ok {
+		t.Error("Registry.Get(file) should return the file row of typeSpecs")
 	}
 
 	// Test unknown type - should return default
@@ -1141,7 +1141,7 @@ func TestEventlogHandlerEntityKeepsNonASCIISummaryValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal object: %v", err)
 	}
-	got := (&EventlogHandler{}).ExtractEntity(obj)
+	got := (&EventlogHandler{}).ExtractEntity(NewObject(obj))
 	if !utf8.ValidString(got) {
 		t.Fatalf("ExtractEntity() returned invalid UTF-8: %q", got)
 	}
