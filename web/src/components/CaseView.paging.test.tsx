@@ -510,6 +510,20 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     expect(server.take()).toEqual([caseEvents({ offset: '50' })]);
   });
 
+  it('clears a page error when a later page loads', async () => {
+    lanes.actionable = cards(1, 120);
+    renderCaseView();
+    await expectCards(cards(1, 50));
+    server.route('GET /api/case-events', () => new Reply(500, { error: 'busy' }));
+    await scrollToEnd();
+    await waitFor(() => expect(errorAlert()).not.toBeNull());
+
+    server.route('GET /api/case-events', caseEventsRoute);
+    await scrollToEnd();
+    await expectCards(cards(1, 100));
+    expect(errorAlert()).toBeNull();
+  });
+
   it('drops a page that was loading when the query changed', async () => {
     lanes.actionable = cards(1, 120);
     lanes.needs_review = cards(200, 3);
