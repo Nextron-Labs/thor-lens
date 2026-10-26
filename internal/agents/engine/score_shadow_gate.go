@@ -82,25 +82,14 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 		return scoreShadowAnnotationBundle{}, false, "Forensic client does not support atomic score-shadow annotation bundles"
 	}
 
-	return scoreShadowAnnotationBundle{
-		tags:     tags,
-		comment:  comment,
-		bookmark: bookmark,
-		provenance: mcpclient.AnnotationProvenance{
-			RunID:            e.state.RunID,
-			ScenarioID:       e.state.ScenarioID,
-			SeedEventID:      todo.SeedEventID,
-			ParentEventID:    expectedParent,
-			Relationship:     todo.Relationship,
-			RelationType:     todo.RelationType,
-			EvidenceEventIDs: expectedEvidence,
-			CandidateFamily:  todo.CandidateFamily,
-			Severity:         severity,
-			Disposition:      disposition,
-			GateVersion:      scoreShadowGateVersion,
-			Reason:           strings.TrimSpace(analysis.Summary),
-		},
-	}, true, ""
+	// The bundle binds the lineage the claim was checked against.
+	lineage := todo.Lineage
+	lineage.ParentEventID, lineage.EvidenceEventIDs = expectedParent, expectedEvidence
+	provenance := lineage.provenance(e.state.RunID, e.state.ScenarioID)
+	provenance.Severity, provenance.Disposition = severity, disposition
+	provenance.GateVersion = scoreShadowGateVersion
+	provenance.Reason = strings.TrimSpace(analysis.Summary)
+	return scoreShadowAnnotationBundle{tags: tags, comment: comment, bookmark: bookmark, provenance: provenance}, true, ""
 }
 
 // scoreShadowClaimMismatch returns why the model's structured claim does not
