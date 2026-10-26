@@ -18,11 +18,12 @@ import (
 // neighborhoodCase is how the MCP endpoint of
 // newNeighborhoodServer answers: every temporal window holds windowTotal
 // events, of which get_events_around_time returns the limit nearest,
-// find_related_events answers with the related groups, and
-// get_log_line_neighborhood with logLines.
+// find_related_events answers with the related groups, or with relatedFor
+// its arguments when it is set, and get_log_line_neighborhood with logLines.
 type neighborhoodCase struct {
 	windowTotal int
 	related     map[string]any
+	relatedFor  func(arguments map[string]any) map[string]any
 	logLines    map[string]any
 }
 
@@ -64,6 +65,9 @@ func newNeighborhoodServer(t *testing.T, pivot mcpclient.Event, answers neighbor
 			}
 		case "find_related_events":
 			result = answers.related
+			if answers.relatedFor != nil {
+				result = answers.relatedFor(request.Params.Arguments)
+			}
 		case "get_log_line_neighborhood":
 			result = answers.logLines
 		default:
@@ -318,4 +322,57 @@ func logLineNeighbors(pivot mcpclient.Event, count int) []mcpclient.Event {
 		})
 	}
 	return lines
+}
+
+// A pivot whose reference target many events share, such as an event log
+// file, or a process with many children, has more reference matches than the
+// related limit. They must not take all of it: the entity and temporal
+// matches are searched too, and the other events of the pivot's entity reach
+// the model ahead of the matches that only share a reference target.
+func TestManyReferenceMatchesLeaveRoomForEntityAndTemporalMatches(t *testing.T) {
+	pivot := timedContextGapFinding()
+	pivot.ScanID = "scan-1"
+	// Other objects with the pivot's entity, such as processes started from
+	// the file.
+	sameEntity := neighborhoodEvents("entity", pivot, 4)
+	for index := range sameEntity {
+		sameEntity[index].ObjectID = "object-" + sameEntity[index].EventID
+		sameEntity[index].Entity = pivot.Entity
+	}
+	const limitReason = "result limit reached by reference matches"
+	var requested map[string]any
+	answers := neighborhoodCase{windowTotal: 120, relatedFor: func(arguments map[string]any) map[string]any {
+		requested = arguments
+		// find_related_events as the server answers it for an event with
+		// hundreds of reference matches: they come first, up to
+		// reference_limit (default and at most: limit), and the entity and
+		// temporal matches share the rest of the limit.
+		limit := intArgument(arguments, "limit", 50)
+		reference := neighborhoodEvents("reference", pivot, min(intArgument(arguments, "reference_limit", limit), limit))
+		for index := range reference {
+			reference[index].MatchTypes = []string{"shared_reference_target"}
+		}
+		remaining := limit - len(reference)
+		if remaining == 0 {
+			return relatedAnswer(relatedGroup(reference, true, "", ""),
+				relatedGroup(nil, true, limitReason, ""), relatedGroup(nil, true, limitReason, ""))
+		}
+		entity := sameEntity[:min(len(sameEntity), remaining)]
+		return relatedAnswer(relatedGroup(reference, true, "", ""),
+			relatedGroup(entity, false, "", ""),
+			relatedGroup(neighborhoodEvents("related-temporal", pivot, remaining-len(entity)), true, "", ""))
+	}}
+
+	model := investigateNeighborhood(t, pivot, answers, [][]string{
+		{"linked and reference-related events are incomplete", "more may exist among the reference matches and temporal matches"},
+	})
+	read := make(map[string]bool, len(model.context))
+	for _, contextEvent := range model.context {
+		read[contextEvent.EventID] = true
+	}
+	for _, event := range sameEntity {
+		if !read[event.EventID] {
+			t.Errorf("the model did not read entity match %s; find_related_events arguments %v", event.EventID, requested)
+		}
+	}
 }
