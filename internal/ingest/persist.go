@@ -592,7 +592,11 @@ func (r *Receiver) recoverSpools() (valid bool, err error) {
 		log.Error().Err(err).Str("case", r.cfg.CaseName).Msg("Network ingestion recovery failed: " + r.state.Error)
 		// Do not overwrite the last checkpoint after a partial replay failure.
 		// A later restart must replay from the same durable offsets without
-		// double-counting lines already reduced in this failed attempt.
+		// double-counting lines already reduced in this failed attempt. Only
+		// the stop is recorded on it, as failLocked does, so that a restart
+		// after a crash does not report the session healthy. Open has started
+		// no other goroutine yet, so r.mu is not needed.
+		r.recordReceiveStopLocked()
 		return false, nil
 	}
 	if changed {
