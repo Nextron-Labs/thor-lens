@@ -28,7 +28,7 @@ import {
 } from '@tabler/icons-react';
 import { useState } from 'react';
 import type { MCPInfo } from '../api/types';
-import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
+import { mcpActivity, mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 import { CopyField } from './CopyField';
 import { RoleAlert } from './RoleAlert';
 
@@ -170,6 +170,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   const deliberatelyDeactivated = info?.status_reason === 'deactivated';
   const availability = mcpStatus(info, activeCaseName);
   const bindingLabel = mcpBindingLabel(info);
+  const activity = mcpActivity(info);
   const snippet = clientSnippet(client, endpoint);
   const tunnel = tunnelEndpointDetails(endpoint);
   const requestedLocalPort = localTunnelPort.trim() || tunnel.port;
@@ -300,14 +301,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No active case'}>
               {activeCase || 'No active case'}
             </Text>
-            {info && (info.active_requests !== undefined || info.active_agent_runs !== undefined) ? (
-              <Text size="xs" c="dimmed" mt={3}>
-                {(info.active_requests ?? 0).toLocaleString()} active MCP{' '}
-                {(info.active_requests ?? 0) === 1 ? 'request' : 'requests'} ·{' '}
-                {(info.active_agent_runs ?? 0).toLocaleString()} running AI{' '}
-                {(info.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}
-              </Text>
-            ) : null}
+            {activity ? <Text size="xs" c="dimmed" mt={3}>{activity}</Text> : null}
           </Paper>
           <Paper p="sm" bg="dark.8" withBorder>
             <Text size="xs" c="dimmed">Case binding</Text>
