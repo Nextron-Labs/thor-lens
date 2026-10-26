@@ -362,6 +362,8 @@ describe('ServiceOperationsView scans table', () => {
       description: within(section).getByText('Receiver progress by source host and THOR scan.').tagName,
       count: badge(within(section).getByText('4 scans')),
       scrollLabel: section.querySelectorAll('[aria-label="Received scans in the active case"]').length,
+      // The column headers stay in view while the rows scroll, as in the Receiver.
+      sticky: table.querySelector('thead')?.hasAttribute('data-sticky'),
       headers: within(table).getAllByRole('columnheader').map((header) => header.textContent),
       cells: cells(table),
       badges: rows.map((row) => [...row.querySelectorAll('.mantine-Badge-root')].map(badge)),
@@ -371,6 +373,7 @@ describe('ServiceOperationsView scans table', () => {
       description: 'P',
       count: ['4 scans', 'gray'],
       scrollLabel: 1,
+      sticky: true,
       headers: ['Host', 'Scan ID', 'Records', 'Completion / health', 'Last received'],
       cells: [
         ['host-a', 'scan-a', '30', 'ReceivingNot reported', '2h ago'],
@@ -399,7 +402,8 @@ describe('ServiceOperationsView scans table', () => {
       table: within(section).queryByRole('table'),
       count: within(section).getByText('0 scans').tagName,
       title: within(section).getByText('No identified scan yet').tagName,
-      caption: within(section).getByText('Rows appear after hostname and scan metadata arrive.').tagName,
+      // The Receiver's words for when a row appears.
+      caption: within(section).getByText('Scan rows appear as soon as THOR Lens can identify a hostname and scan ID.').tagName,
     }).toEqual({ table: null, count: 'SPAN', title: 'P', caption: 'P' });
   });
 

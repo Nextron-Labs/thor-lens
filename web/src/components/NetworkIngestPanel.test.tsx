@@ -1740,9 +1740,10 @@ describe('NetworkIngestPanel received scans', () => {
     renderReceiverPanel();
 
     const card = await screen.findByRole('region', { name: 'live' });
-    const table = within(card).getByRole('table');
+    // Like the Operations table, the scans are a section named by its title.
+    const frame = within(card).getByRole('region', { name: 'Received scans' });
+    const table = within(frame).getByRole('table');
     const rows = within(table).getAllByRole('row').slice(1);
-    const frame = table.closest('.mantine-Paper-root') as HTMLElement;
     expect({
       title: within(frame).getByText('Received scans').tagName,
       description: within(frame).getByText('Each row is one THOR scan. A host can contribute more than one scan.').tagName,
@@ -1828,7 +1829,7 @@ describe('NetworkIngestPanel received scans', () => {
     renderReceiverPanel();
 
     const card = await screen.findByRole('region', { name: 'live' });
-    const frame = within(card).getByText('Received scans').closest('.mantine-Paper-root') as HTMLElement;
+    const frame = within(card).getByRole('region', { name: 'Received scans' });
     expect({
       table: within(frame).queryByRole('table'),
       count: within(frame).getByText('0 scans').tagName,
