@@ -23,8 +23,11 @@ import (
 // at this moment: every byte written so far survives, in the page cache if
 // not on disk. It holds r.mu, so no record is half written, and copies the
 // manifest first, so a checkpoint that publishes meanwhile lists no more than
-// the spools copied after it hold. It returns a configuration that opens the
-// copy and the state the receiver held, which a restart must recover.
+// the spools copied after it hold. The session lock file is left out: a crash
+// releases the lock, and opening the copy takes it again as a restart does
+// (on Windows, the live lock file cannot even be read). It returns a
+// configuration that opens the copy and the state the receiver held, which a
+// restart must recover.
 func crashImage(t *testing.T, receiver *Receiver) (Config, recoveredState) {
 	t.Helper()
 	cfg := receiver.cfg
@@ -54,7 +57,7 @@ func crashImage(t *testing.T, receiver *Receiver) (Config, recoveredState) {
 			return err
 		}
 		relative, err := filepath.Rel(receiver.sessionDir, path)
-		if err != nil || relative == "." || relative == manifestFileName {
+		if err != nil || relative == "." || relative == manifestFileName || relative == sessionLockFileName {
 			return err
 		}
 		if entry.IsDir() {
