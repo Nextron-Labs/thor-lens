@@ -341,3 +341,54 @@ func TestTagAddPathsStoreTheTagTrimmed(t *testing.T) {
 		"provenance 3 comment child row=1 value='note' run=run-score-shadow/score-shadow-correlation recorded=1 created=1 previous=0:NULL digest=1 reverted=0",
 	})
 }
+
+// Every add path stores a comment and a bookmark label without the blanks
+// around them, as the bundle does, and their provenance records the stored
+// value. The HTTP API and the MCP tools trim both before they store them; the
+// store must not depend on that.
+func TestCommentAndLabelAddPathsStoreThemTrimmed(t *testing.T) {
+	store := openAnnotationsStore(t)
+	run := AnnotationProvenance{RunID: "run-a", ScenarioID: "scenario-a"}
+	for _, step := range []struct {
+		name  string
+		write func() error
+	}{
+		{"human comment", func() error { return store.AddComment("event-1", " analyst note\n") }},
+		{"agent comment", func() error {
+			return store.AddCommentWithCategory("event-1", "\tagent note ", AnnotationCategoryAgent)
+		}},
+		{"attributed comment", reports(true, func() (bool, error) {
+			return store.AddCommentWithProvenanceIfMissing("event-2", " run note ", run)
+		})},
+		{"human bookmark", func() error { return store.SetBookmark("event-1", " analyst pick ") }},
+		{"agent bookmark", func() error {
+			return store.SetBookmarkWithCategory("event-1", " agent pick", AnnotationCategoryAgent)
+		}},
+		{"attributed bookmark", func() error { return store.SetBookmarkWithProvenance("event-2", " run pick ", run) }},
+		{"bundle", func() error {
+			return store.ApplyAgentAnnotationBundle("child", []string{"beacon"}, " bundle note ", true, " bundle pick ",
+				validScoreShadowBundleProvenance("child", "seed", "parent"))
+		}},
+	} {
+		if err := step.write(); err != nil {
+			t.Errorf("%s: %v", step.name, err)
+		}
+	}
+
+	requireRowsUnchanged(t, store, []string{
+		"tag child agent 'beacon'",
+		"comment 1 event-1 human 'analyst note'",
+		"comment 2 event-1 agent 'agent note'",
+		"comment 3 event-2 agent 'run note'",
+		"comment 4 child agent 'bundle note'",
+		"bookmark child agent 'bundle pick'",
+		"bookmark event-1 agent 'agent pick'",
+		"bookmark event-1 human 'analyst pick'",
+		"bookmark event-2 agent 'run pick'",
+		"provenance 1 comment event-2 row=3 value='run note' run=run-a/scenario-a recorded=1 created=1 previous=0:NULL digest=1 reverted=0",
+		"provenance 2 bookmark event-2 row=NULL value='run pick' run=run-a/scenario-a recorded=1 created=1 previous=0:NULL digest=0 reverted=0",
+		"provenance 3 tag child row=NULL value='beacon' run=run-score-shadow/score-shadow-correlation recorded=1 created=1 previous=0:NULL digest=0 reverted=0",
+		"provenance 4 comment child row=4 value='bundle note' run=run-score-shadow/score-shadow-correlation recorded=1 created=1 previous=0:NULL digest=1 reverted=0",
+		"provenance 5 bookmark child row=NULL value='bundle pick' run=run-score-shadow/score-shadow-correlation recorded=1 created=1 previous=0:NULL digest=0 reverted=0",
+	})
+}
