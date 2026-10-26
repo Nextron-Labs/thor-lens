@@ -57,7 +57,6 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	// cannot alter the case metadata being staged for publication.
 	cfg.Ingestion = timeline.CloneIngestionMeta(cfg.Ingestion)
 	progress := newProgressReporter(cfg.Progress, cfg.LogPaths)
-	cfg.progressReporter = progress
 	progress.report(Progress{
 		Phase:     ProgressPhaseStarting,
 		FileCount: len(cfg.LogPaths),
@@ -101,7 +100,7 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	stageCfg.EventsDir = filepath.Join(stageDir, "events")
 	stageCfg.Replace = false
 
-	result, err := runIntoCase(stageCfg, writerFactory)
+	result, err := runIntoCase(stageCfg, writerFactory, progress)
 	if err != nil {
 		return nil, err
 	}

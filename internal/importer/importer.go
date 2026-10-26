@@ -55,8 +55,6 @@ type Config struct {
 	// the case is the last point at which it is checked; a nil Context is
 	// never cancelled.
 	Context context.Context
-
-	progressReporter *progressReporter
 }
 
 // Result holds import statistics. Its JSON encoding is written by MarshalJSON
@@ -108,12 +106,9 @@ type eventWriterAborter interface {
 
 type eventWriterFactory func(string) (eventWriter, error)
 
-// runIntoCase executes an import into a private staging case directory.
-func runIntoCase(cfg Config, writerFactory eventWriterFactory) (*Result, error) {
-	progress := cfg.progressReporter
-	if progress == nil {
-		progress = newProgressReporter(cfg.Progress, cfg.LogPaths)
-	}
+// runIntoCase executes an import into a private staging case directory and
+// reports its progress to progress.
+func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progressReporter) (*Result, error) {
 	fileCount := len(cfg.LogPaths)
 
 	if cfg.CaseDir != "" {
