@@ -48,6 +48,48 @@ func TestScanEventReferenceStatsUsesCompositeIdentity(t *testing.T) {
 	}
 }
 
+// The receiver keys a scan by its identity trimmed with strings.TrimSpace, so
+// removing the scan removes events whose identity has other surrounding
+// whitespace too, and the guard must count their references.
+func TestScanEventReferenceStatsTrimsWhitespaceLikeTheScanKey(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, event := range []timeline.Event{
+		{EventID: "plain", ObjectID: "a1", Hostname: "host-a", ScanID: "scan-a", RawObject: `{}`},
+		{EventID: "line-separator", ObjectID: "a2", Hostname: "host-a\u2028", ScanID: "\u0085scan-a", RawObject: `{}`},
+		{EventID: "inner", ObjectID: "a3", Hostname: "host\u2028-a", ScanID: "scan-a", RawObject: `{}`},
+	} {
+		event.Ts = time.Date(2026, 8, 24, 12, 0, index, 0, time.UTC)
+		event.TsPrecision = "second"
+		event.TimeKind = "LOG_TIME"
+		event.ObjectType = "log line"
+		if err := writer.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	stats, err := engine.ScanEventReferenceStatsContext(context.Background(), ScanIdentity{
+		Hostname: "host-a", ScanID: "scan-a",
+	}, []string{"line-separator", "inner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Events != 2 || stats.ReferencedEventIDs != 1 {
+		t.Fatalf("stats = %#v, want 2 events and 1 referenced event", stats)
+	}
+}
+
 func TestReferencedEventIDsIncludesAnalystAndAgentState(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {
