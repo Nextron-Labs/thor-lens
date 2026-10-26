@@ -376,6 +376,15 @@ committed but not yet projected when the process ended, for example in a
 crash, are projected as soon as the service starts again; the receive session
 is their durable copy.
 
+A batch records only its own source ranges and counts. The receiver's
+inventory of scans and sources is kept once per case, and each batch names the
+inventory it was published with by its checksum, so the metadata of a case
+does not grow with its batches times its scans. Cases written by earlier
+versions, whose batches each repeat the whole inventory, stay readable and
+continue with batches of the current format. An earlier version still opens
+such a case for analysis but cannot continue projecting it: it reports the
+projection as retrying until a current version resumes it.
+
 If Lens cannot process a committed checkpoint into the case, it keeps the
 received data and retries. Until a retry succeeds, the **Network receiver** tab
 shows **Newly received records are not ready for analysis** below its

@@ -16,6 +16,16 @@ const (
 	defaultLiveWorkers    = 4
 )
 
+// Versions of the batch metadata. A version 1 batch, which earlier releases
+// wrote, carries the receiver's ingestion metadata inline, and with it the
+// inventory of every scan and source received so far. A version 2 batch
+// names that metadata by the SHA-256 of its JSON encoding instead, and the
+// case keeps one copy of it in .live/ingestion.json.
+const (
+	liveBatchInlineIngestionVersion = 1
+	liveBatchMetadataVersion        = 2
+)
+
 var (
 	ErrLiveCaseConflict   = errors.New("live case belongs to a different session")
 	ErrLiveCasePublished  = errors.New("live case is already published")
@@ -146,4 +156,5 @@ type liveBatchMetadata struct {
 	Ranges           []liveSourceRange       `json:"ranges"`
 	Delta            liveDelta               `json:"delta"`
 	Ingestion        *timeline.IngestionMeta `json:"ingestion,omitempty"`
+	IngestionSHA256  string                  `json:"ingestion_sha256,omitempty"`
 }

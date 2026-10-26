@@ -17,7 +17,10 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/version"
 )
 
-const liveStateFileName = "state.json"
+const (
+	liveStateFileName     = "state.json"
+	liveIngestionFileName = "ingestion.json"
+)
 
 func newLiveProjectionState(cfg LiveConfig, importTime time.Time) liveProjectionState {
 	return liveProjectionState{
@@ -78,8 +81,71 @@ func liveBatchID(metadata liveBatchMetadata) (string, error) {
 	return fmt.Sprintf("r%012d-%s", metadata.Revision, hex.EncodeToString(digest[:12])), nil
 }
 
+// liveIngestion is the receiver's ingestion metadata that a batch is
+// committed with, and its JSON encoding, which a batch names by SHA-256.
+type liveIngestion struct {
+	meta    *timeline.IngestionMeta
+	encoded []byte
+	sha256  string
+}
+
+func encodeLiveIngestion(meta *timeline.IngestionMeta) (liveIngestion, error) {
+	if meta == nil {
+		return liveIngestion{}, nil
+	}
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return liveIngestion{}, err
+	}
+	digest := sha256.Sum256(encoded)
+	return liveIngestion{meta: meta, encoded: encoded, sha256: hex.EncodeToString(digest[:])}, nil
+}
+
+// write keeps the copy of the case that recovery reads while state.json does
+// not hold the newest batch yet. It must be durable before a batch that names
+// it is committed.
+func (ingestion liveIngestion) write(caseDir string) error {
+	if ingestion.encoded == nil {
+		return nil
+	}
+	return writeAtomicJSON(filepath.Join(caseDir, ".live", liveIngestionFileName), json.RawMessage(ingestion.encoded), 0o600)
+}
+
+// loadLiveBatchIngestion returns the receiver's ingestion metadata that a
+// batch was committed with: inline in a version 1 batch, and for a version 2
+// batch that names one the copy in .live/ingestion.json, which must be that
+// one.
+func loadLiveBatchIngestion(caseDir string, metadata liveBatchMetadata) (*timeline.IngestionMeta, error) {
+	if metadata.IngestionSHA256 == "" {
+		return timeline.CloneIngestionMeta(metadata.Ingestion), nil
+	}
+	path := filepath.Join(caseDir, ".live", liveIngestionFileName)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, ErrLiveStateCorrupt
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var encoded bytes.Buffer
+	if err := json.Compact(&encoded, data); err != nil {
+		return nil, ErrLiveStateCorrupt
+	}
+	digest := sha256.Sum256(encoded.Bytes())
+	var ingestion timeline.IngestionMeta
+	if hex.EncodeToString(digest[:]) != metadata.IngestionSHA256 || json.Unmarshal(encoded.Bytes(), &ingestion) != nil {
+		return nil, ErrLiveStateCorrupt
+	}
+	return &ingestion, nil
+}
+
+// applyLiveBatchMetadata advances state by one batch. The batch's ingestion
+// metadata is the caller's to set: only that of the newest batch counts.
 func applyLiveBatchMetadata(state *liveProjectionState, metadata liveBatchMetadata) error {
-	if metadata.Version != liveProjectionVersion || metadata.SchemaVersion != liveSchemaVersion ||
+	inline := metadata.Version == liveBatchInlineIngestionVersion && metadata.IngestionSHA256 == ""
+	named := metadata.Version == liveBatchMetadataVersion && metadata.Ingestion == nil
+	if (!inline && !named) || metadata.SchemaVersion != liveSchemaVersion ||
 		metadata.SessionID != state.SessionID || metadata.CaseName != state.CaseName ||
 		metadata.PreviousRevision != state.Revision || metadata.Revision != state.Revision+1 ||
 		metadata.LogTimezone != state.LogTimezone || !metadata.ImportTime.Equal(state.ImportTime) {
@@ -112,7 +178,6 @@ func applyLiveBatchMetadata(state *liveProjectionState, metadata liveBatchMetada
 	mergeLiveDelta(state, metadata.Delta)
 	state.Revision = metadata.Revision
 	state.Batches = append(state.Batches, metadata.BatchID)
-	state.Ingestion = timeline.CloneIngestionMeta(metadata.Ingestion)
 	return validateLiveAccounting(*state)
 }
 
@@ -207,6 +272,7 @@ func (l *LiveCase) recoverExistingState() (bool, error) {
 			return false, err
 		}
 	}
+	stateCurrent := false
 	if persistedExists && !rebuildPending {
 		if persisted.Version != liveProjectionVersion || persisted.SchemaVersion != liveSchemaVersion ||
 			persisted.SessionID != l.cfg.SessionID || persisted.CaseName != l.cfg.CaseName ||
@@ -214,8 +280,16 @@ func (l *LiveCase) recoverExistingState() (bool, error) {
 			return false, ErrLiveStateCorrupt
 		}
 		if persisted.Revision == derived.Revision {
+			stateCurrent = true
 			derived.Ingestion = timeline.CloneIngestionMeta(persisted.Ingestion)
 			derived.Lifecycle = persisted.Lifecycle
+		}
+	}
+	if !stateCurrent {
+		// state.json is missing, a crash came before it took the newest batch,
+		// or a rebuild replaced every batch.
+		if derived.Ingestion, err = loadLiveBatchIngestion(l.cfg.CaseDir, metadata[len(metadata)-1]); err != nil {
+			return false, err
 		}
 	}
 	if meta, metaErr := timeline.LoadCaseMeta(l.cfg.CaseDir); !rebuildPending && metaErr == nil && meta.Ingestion != nil {

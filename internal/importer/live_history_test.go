@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -361,6 +362,102 @@ func TestLiveBatchesDoNotRepeatTheScanInventory(t *testing.T) {
 	assertLiveIngestion(t, caseDir, crashed.Ingestion)
 }
 
+// Recovery reads .live/ingestion.json only when state.json does not hold the
+// newest batch, and accepts only the copy that batch names by SHA-256; how
+// its JSON is laid out does not matter.
+func TestLiveRecoveryReadsOnlyTheIngestionTheNewestBatchNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		crash   bool // the newest batch is committed without state.json
+		damage  func(t *testing.T, path string, earlier []byte)
+		corrupt bool
+	}{
+		{name: "state current, copy removed", damage: func(t *testing.T, path string, _ []byte) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy intact", crash: true},
+		{name: "crash, copy compacted", crash: true, damage: func(t *testing.T, path string, _ []byte) {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, readLiveFile(t, path)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, compact.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy removed", crash: true, corrupt: true, damage: func(t *testing.T, path string, _ []byte) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy of the batch before", crash: true, corrupt: true, damage: func(t *testing.T, path string, earlier []byte) {
+			if err := os.WriteFile(path, earlier, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy is a symlink", crash: true, corrupt: true, damage: func(t *testing.T, path string, _ []byte) {
+			target := path + ".target"
+			if err := os.Rename(path, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			caseDir := filepath.Join(root, "named-ingestion")
+			spool := filepath.Join(root, "host.jsonl")
+			writeLiveLines(t, spool, liveUntimedAssessment)
+			const sessionID = "session-named-ingestion"
+			config := LiveConfig{CaseName: "named-ingestion", CaseDir: caseDir, SessionID: sessionID, LogTimezone: "UTC"}
+			live, err := OpenLive(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for records := int64(1); records <= 2; records++ {
+				if records > 1 {
+					appendLiveLines(t, spool, liveTimedAssessment)
+				}
+				if _, err := live.Apply(context.Background(), liveTestCheckpoint(t, sessionID, spool, records, false, "open")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(caseDir, ".live", liveIngestionFileName)
+			earlier := readLiveFile(t, path)
+			appendLiveLines(t, spool, liveMessage)
+			newest := liveTestCheckpoint(t, sessionID, spool, 3, false, "open")
+			if tt.crash {
+				publishLiveBatchWithoutCheckpoint(t, live, newest)
+			} else if _, err := live.Apply(context.Background(), newest); err != nil {
+				t.Fatal(err)
+			}
+			if tt.damage != nil {
+				tt.damage(t, path, earlier)
+			}
+
+			recovered, err := OpenLive(config)
+			if tt.corrupt {
+				if !errors.Is(err, ErrLiveStateCorrupt) {
+					t.Fatalf("OpenLive() error = %v, want %v", err, ErrLiveStateCorrupt)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("OpenLive() error = %v", err)
+			}
+			if snapshot := recovered.Snapshot(); snapshot.Revision != 3 || snapshot.Result.InputLines != 3 {
+				t.Fatalf("recovered snapshot = %#v", snapshot)
+			}
+			assertLiveIngestion(t, caseDir, newest.Ingestion)
+		})
+	}
+}
+
 // liveScanInventory is receiver ingestion metadata with an inventory of
 // scans scans and their sources, shaped as the receiver reports a fleet.
 func liveScanInventory(sessionID string, scans int, records int64) *timeline.IngestionMeta {
@@ -421,12 +518,16 @@ func publishLiveBatchWithoutCheckpoint(t *testing.T, live *LiveCase, checkpoint 
 	if err != nil {
 		t.Fatal(err)
 	}
+	ingestion, err := encodeLiveIngestion(checkpoint.Ingestion)
+	if err != nil {
+		t.Fatal(err)
+	}
 	metadata := liveBatchMetadata{
-		Version: liveProjectionVersion, SchemaVersion: liveSchemaVersion,
+		Version: liveBatchMetadataVersion, SchemaVersion: liveSchemaVersion,
 		SessionID: live.state.SessionID, CaseName: live.state.CaseName,
 		PreviousRevision: live.state.Revision, Revision: live.state.Revision + 1,
 		ImportTime: live.state.ImportTime, LogTimezone: live.state.LogTimezone,
-		Ranges: ranges, Delta: delta, Ingestion: timeline.CloneIngestionMeta(checkpoint.Ingestion),
+		Ranges: ranges, Delta: delta, IngestionSHA256: ingestion.sha256,
 	}
 	if metadata.BatchID, err = liveBatchID(metadata); err != nil {
 		t.Fatal(err)
@@ -438,6 +539,9 @@ func publishLiveBatchWithoutCheckpoint(t *testing.T, live *LiveCase, checkpoint 
 	var artifacts map[string][]byte
 	if len(diagnostics) > 0 {
 		artifacts = map[string][]byte{"diagnostics.jsonl": diagnostics}
+	}
+	if err := ingestion.write(live.cfg.CaseDir); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := storage.WriteLiveBatch(
 		filepath.Join(live.cfg.CaseDir, "events"), filepath.Join(live.cfg.CaseDir, ".live", "staging"),

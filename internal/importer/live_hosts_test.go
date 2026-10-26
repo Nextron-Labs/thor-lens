@@ -20,12 +20,23 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
-// manyHostsBatchIDs are the batches that earlier releases commit for the
+// manyHostsBatchIDs are the batches that this release commits for the
 // fixture of TestLiveProjectionOfManyHostsMatchesWholeFileImport. A batch ID
 // is a digest of the batch metadata: its source ranges, counters and host
 // names. Recovery verifies every committed batch against its ID, so a change
 // of any of them would make existing live cases unreadable.
 var manyHostsBatchIDs = []string{
+	"r000000000001-627e5543ba841fac470964c8", "r000000000002-940328731f400a300c238fab",
+	"r000000000003-92bcf188f3cfc5025166f9e1", "r000000000004-f028d3b27f902a5c264eb5eb",
+	"r000000000005-8c55772d4eb7b9e80c679110", "r000000000006-baab89bde818be3d6d625ac3",
+	"r000000000007-62ead4f955c4d2d8fed4cba5", "r000000000008-d9e594e1e074b12dbef51778",
+	"r000000000009-8170dcca74cfc3c3319e9a27", "r000000000010-d186a90f6d5a74b92d06e18b",
+}
+
+// manyHostsInlineBatchIDs are the batches that earlier releases committed for
+// the same fixture, with the receiver's ingestion metadata inline (batch
+// metadata version 1).
+var manyHostsInlineBatchIDs = []string{
 	"r000000000001-1a90209b897a42c1bdad66de", "r000000000002-0f7b353dc0688ff0d8c72d80",
 	"r000000000003-c9bcfd1defe386317a1e3741", "r000000000004-c112d52fe7d5d68586572b3b",
 	"r000000000005-152e82b24b9598e6f7c3210a", "r000000000006-17d4ab3da835f404045fbad9",
@@ -35,9 +46,10 @@ var manyHostsBatchIDs = []string{
 
 // TestLiveProjectionOfManyHostsMatchesWholeFileImport projects a THOR log
 // whose records come from 300 hosts, and a legacy audit trail, through many
-// live batches. The batches keep the IDs earlier releases gave them, and the
-// case holds exactly the rows, event IDs, counters, host names and
-// diagnostics that a whole-file import of the same inputs holds.
+// live batches. The batches keep their IDs and, with the ingestion metadata
+// put back inline, the IDs earlier releases gave them. The case holds exactly
+// the rows, event IDs, counters, host names and diagnostics that a whole-file
+// import of the same inputs holds.
 func TestLiveProjectionOfManyHostsMatchesWholeFileImport(t *testing.T) {
 	root := t.TempDir()
 	fixture := writeManyHostsFixture(t, root, 300)
@@ -58,6 +70,30 @@ func TestLiveProjectionOfManyHostsMatchesWholeFileImport(t *testing.T) {
 	}
 	if got := manyHostsCommittedBatchIDs(t, liveDir); !reflect.DeepEqual(got, manyHostsBatchIDs) {
 		t.Errorf("committed live batch IDs changed:\n got: %#v\nwant: %#v", got, manyHostsBatchIDs)
+	}
+	batches, err := storage.ListLiveBatches(filepath.Join(liveDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlineIDs := make([]string, 0, len(batches))
+	for _, batch := range batches {
+		var metadata liveBatchMetadata
+		if err := json.Unmarshal(batch.Metadata, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		ingestion, err := loadLiveBatchIngestion(liveDir, metadata)
+		if err != nil || ingestion == nil {
+			t.Fatalf("ingestion metadata of batch %s = %v, error = %v", batch.ID, ingestion, err)
+		}
+		metadata.Version, metadata.Ingestion, metadata.IngestionSHA256 = liveBatchInlineIngestionVersion, ingestion, ""
+		id, err := liveBatchID(metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inlineIDs = append(inlineIDs, id)
+	}
+	if !reflect.DeepEqual(inlineIDs, manyHostsInlineBatchIDs) {
+		t.Errorf("batch IDs with inline ingestion metadata changed:\n got: %#v\nwant: %#v", inlineIDs, manyHostsInlineBatchIDs)
 	}
 
 	wholeJSON := resultWithoutFiles(t, whole)
