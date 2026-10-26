@@ -29,9 +29,50 @@ func mayHoldJSONString(text, value string) bool {
 // with a non-ASCII letter that folds to a letter of key, or with some of its
 // characters as \u escapes.
 func mayHoldJSONKey(text, key string) bool {
-	if containsFoldASCII(text, key) {
+	return containsFoldASCII(text, key) || mayHoldSpelledJSONKey(text, key)
+}
+
+// mayHoldNonStringJSONMember reports whether text, a JSON document, can hold
+// an object member whose key encoding/json matches to the struct field key,
+// as in mayHoldJSONKey, and whose value is neither a string nor null.
+// Decoding such a member into a string field fails.
+func mayHoldNonStringJSONMember(text, key string) bool {
+	if mayHoldSpelledJSONKey(text, key) {
 		return true
 	}
+	for offset := 0; ; {
+		i := indexFoldASCII(text[offset:], key)
+		if i < 0 {
+			return false
+		}
+		start := offset + i
+		offset = start + 1
+		// A member is the key in quotes, a colon and the value, with optional
+		// whitespace between them.
+		if start == 0 || text[start-1] != '"' {
+			continue
+		}
+		value, ok := strings.CutPrefix(text[start+len(key):], `"`)
+		if !ok {
+			continue
+		}
+		if value, ok = strings.CutPrefix(strings.TrimLeft(value, jsonWhitespace), ":"); !ok {
+			continue
+		}
+		if value = strings.TrimLeft(value, jsonWhitespace); value != "" && value[0] != '"' && value[0] != 'n' {
+			return true
+		}
+	}
+}
+
+// jsonWhitespace holds the characters JSON allows between tokens.
+const jsonWhitespace = " \t\n\r"
+
+// mayHoldSpelledJSONKey reports whether text can hold an object key that
+// encoding/json matches to key but that is not key in some ASCII case: one
+// with a non-ASCII letter that folds to a letter of key, or with some of its
+// characters as \u escapes.
+func mayHoldSpelledJSONKey(text, key string) bool {
 	for i := 0; i < len(key); i++ {
 		if r, ok := asciiLetterFolds[key[i]]; ok && strings.ContainsRune(text, r) {
 			return true
@@ -45,6 +86,22 @@ func mayHoldJSONKey(text, key string) bool {
 		}
 		return false
 	})
+}
+
+// indexFoldASCII returns the index of the first occurrence of key, which is
+// lower-case ASCII, in text, ignoring the case of ASCII letters, or -1.
+func indexFoldASCII(text, key string) int {
+	firstLetters := key[:1] + strings.ToUpper(key[:1])
+	for offset := 0; ; {
+		i := strings.IndexAny(text[offset:], firstLetters)
+		if i < 0 || len(text)-offset-i < len(key) {
+			return -1
+		}
+		if equalFoldASCII(text[offset+i:offset+i+len(key)], key) {
+			return offset + i
+		}
+		offset += i + 1
+	}
 }
 
 // asciiLetterFolds holds, by the lower-case ASCII letter they fold to, the

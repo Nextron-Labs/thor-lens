@@ -283,9 +283,12 @@ Example client configuration:
   observation-only scan messages.
 - THOR v11 audit trails likewise retain `timestamps.OBSERVED` and audit-message
   `time` as `observed_at`, without using scan time to position incident evidence.
-  An assessment can have `time_kind: UNTIMED` and a populated `observed_at`;
-  `fully_untimed_rows` counts assessments without timeline time, not necessarily
-  without any timestamp. Structured `Init` system and invocation information is
+  An assessment can have `time_kind: UNTIMED` and a populated `observed_at`.
+  `fully_untimed_rows` counts every row without timeline time except scan
+  messages with an observation time, so it includes unparsed records and other
+  diagnostics; `assessment_source_records - timed_assessment_records` is the
+  number of assessments without timeline time, which may still have an
+  observation time. Structured `Init` system and invocation information is
   preserved, with hostname and scan ID applied to subsequent records in the
   same finite input file. Audit Report counters do not establish complete
   assessment coverage or population eligibility.
@@ -376,6 +379,16 @@ blanks are trimmed; it has 65`. An accepted value is stored, and echoed in
 the reply, without the blanks. Earlier versions stored any length and,
 except in the bundle, kept the blanks; values they stored are left as they
 are.
+
+`remove_tag` and `get_events_by_tags` trim the tags they are given the same
+way, without the limit, and compare each stored tag without its blanks too.
+So `remove_tag` with `" x "` removes the tag `x` that `add_tag` stored for
+`" x "`, and a tag that an earlier version stored with blanks is removed and
+found under any spelling, its trimmed one included; `remove_tag` removes
+every spelling of the tag on the event. A `tag` that is blank after trimming
+is refused, as `add_tag` refuses it, and `remove_tag` echoes the trimmed
+`tag`. Earlier versions compared tags exactly, so `remove_tag` answered
+`unchanged` for the spelling that `add_tag` had been given.
 
 ### Structured-assessment boundary
 

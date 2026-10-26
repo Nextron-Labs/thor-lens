@@ -84,6 +84,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		if tl.Meta.Time != "" {
 			if parsed, err := parseTimestamp(tl.Meta.Time); err == nil {
 				observedAt = &parsed
+				diagnostic = observedAtOutsideStorageDiagnostic("meta.time", tl.Meta.Time, parsed)
 			} else {
 				diagnostic = &lineDiagnostic{
 					kind:    diagnosticInvalidTimestamp,
@@ -111,15 +112,14 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		}
 	}
 
-	// Determine object type
+	// Determine object type. The type and the handler calls below share one
+	// decode of the subject.
 	objectType := module
+	subject := types.NewObject(tl.Subject)
 	if (tl.Type == "THOR finding" || tl.Type == "THOR assessment") && tl.Subject != nil {
 		// v3 findings: use subject.type if available
-		var subjectHeader struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(tl.Subject, &subjectHeader); err == nil && subjectHeader.Type != "" {
-			objectType = subjectHeader.Type
+		if subjectType, err := readObjectType(subject); err == nil && subjectType != "" {
+			objectType = subjectType
 		}
 	} else if tl.Type == "THOR message" {
 		objectType = "message"
@@ -147,10 +147,10 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 	entity := ""
 	if len(tl.Subject) > 0 && string(tl.Subject) != "null" {
 		if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
-			entity = reasonAware.ExtractEntityWithReasons(tl.Subject, tl.Reasons)
+			entity = reasonAware.ExtractEntityWithReasons(subject, tl.Reasons)
 		}
 		if entity == "" {
-			entity = handler.ExtractEntity(tl.Subject)
+			entity = handler.ExtractEntity(subject)
 		}
 	}
 	if entity == "" {
@@ -183,7 +183,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 			rawReferences = string(adaptedReferences)
 		}
 		var invalidSources []string
-		candidates, invalidSources = extractStandardV3Timestamps(objectType, tl.Subject, adaptedReferences, handler)
+		candidates, invalidSources = extractStandardV3Timestamps(objectType, subject, adaptedReferences, handler)
 		if len(invalidSources) > 0 && diagnostic == nil {
 			diagnostic = &lineDiagnostic{
 				kind: diagnosticInvalidTimestamp,

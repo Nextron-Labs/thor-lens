@@ -8,9 +8,13 @@ interface KeyboardHintsProps {
 }
 
 export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
+  // Read the stored count on the first render: the effect below adds this
+  // visit to it, and until its own effect has read storage useLocalStorage
+  // serves the default.
   const [visitCount, setVisitCount] = useLocalStorage({
     key: 'thor-lens:keyboard-hint-visits:v1',
     defaultValue: 0,
+    getInitialValueInEffect: false,
   });
   const [collapsed, setCollapsed] = useLocalStorage({
     key: 'thor-lens:keyboard-hints-collapsed:v1',

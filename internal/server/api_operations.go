@@ -50,13 +50,13 @@ type operationsResponse struct {
 // It is registered with the case API so the host's activation binding and
 // lifecycle cancellation apply just like they do for timeline requests.
 func (h *APIHandler) HandleOperations(w http.ResponseWriter, r *http.Request) {
-	snapshot, err := h.querySnapshot(r.Context())
-	if err != nil || snapshot.meta == nil {
+	meta, err := h.operationsMeta(r.Context())
+	if err != nil || meta == nil {
 		writeError(w, http.StatusInternalServerError, "case metadata is unavailable")
 		return
 	}
 
-	measurement, err := h.operationsMeasurement(r.Context(), snapshot.meta)
+	measurement, err := h.operationsMeasurement(r.Context(), meta)
 	if err != nil {
 		if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return
@@ -66,14 +66,33 @@ func (h *APIHandler) HandleOperations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, operationsResponse{
-		CaseName:          snapshot.meta.CaseName,
+		CaseName:          meta.CaseName,
 		CaseStorageBytes:  measurement.CaseStorageBytes,
-		InputBytes:        snapshot.meta.InputBytes,
+		InputBytes:        meta.InputBytes,
 		MeasuredAt:        measurement.MeasuredAt,
 		StorageVolume:     measurement.StorageVolume,
 		ObservedHostCount: measurement.ObservedHostCount,
 		HostCountBasis:    measurement.HostCountBasis,
 	})
+}
+
+// operationsMeta returns the case metadata for Operations. The service routes
+// it outside the query-generation lease, so it reads meta.json through the
+// metadata cache of the case API with the current generation: the cache key
+// includes the file's identity, size and modification time, so an entry
+// always holds what the file says. A poll then decodes meta.json only after a
+// publication or another change of the file. Without a query engine there is
+// no generation, and meta.json is read on every request.
+func (h *APIHandler) operationsMeta(ctx context.Context) (*timeline.CaseMeta, error) {
+	if _, leased := ctx.Value(apiSnapshotContextKey{}).(*apiQuerySnapshot); leased || h.query == nil {
+		snapshot, err := h.querySnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return snapshot.meta, nil
+	}
+	meta, _, err := h.metaCache.load(h.caseDir, h.query.CurrentQueryGeneration())
+	return meta, err
 }
 
 func (h *APIHandler) operationsMeasurement(ctx context.Context, meta *timeline.CaseMeta) (operationsMeasurement, error) {

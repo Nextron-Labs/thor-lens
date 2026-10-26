@@ -24,7 +24,7 @@ import {
   NEUTRAL_HOST_COLOR,
 } from '../theme';
 import { formatUtcDate, formatUtcDateTime } from '../utils/eventTime';
-import { getThorScoreBand, THOR_SCORE_LEGEND, type ThorScoreBand } from '../utils/thorScore';
+import { getThorScoreBand, getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -61,22 +61,10 @@ interface TimelineHistogramProps {
   onReset: () => void;
 }
 
-const SCORE_BAND_BAR_COLORS = {
-  unscored: 'var(--mantine-color-dark-3)',
-  info: 'var(--mantine-color-forensicGreen-5)',
-  notice: 'var(--mantine-color-forensicBlue-5)',
-  warning: 'var(--mantine-color-forensicYellow-5)',
-  alert: 'var(--mantine-color-red-6)',
-} satisfies Record<ThorScoreBand, string>;
-
 const SCORE_COLOR_LEGEND = THOR_SCORE_LEGEND.map(({ band, label }) => ({
-  color: SCORE_BAND_BAR_COLORS[band],
+  color: scoreBandColor(band, 'css'),
   label,
 }));
-
-function getSeverityBarColor(score: number): string {
-  return SCORE_BAND_BAR_COLORS[getThorScoreBand(score)];
-}
 
 const BUCKET_SIZE_OPTIONS: Array<{ value: BucketSizeOption; label: string }> = [
   { value: 'auto', label: 'Auto' },
@@ -988,7 +976,7 @@ export function TimelineHistogram({
           minHeight: bucket.total > 0
             ? (showHostBreakdown ? HOST_BREAKDOWN_HEIGHT + 2 : 4)
             : 0,
-          color: getSeverityBarColor(bucket.max_score || 0),
+          color: getThorScoreColor(bucket.max_score || 0, 'css'),
           hostStrip: showHostBreakdown
             ? comparedHostComposition(
                 bucket.hostname_counts,
@@ -1015,7 +1003,7 @@ export function TimelineHistogram({
         baselineOpacity: hasScoreBaseline ? 0.28 : 0,
         height: `${getLogScaledHeightPercent(bucket.sum_score, maxScoreSum)}%`,
         minHeight: bucket.count > 0 ? 4 : 0,
-        color: getSeverityBarColor(bucket.max_score),
+        color: getThorScoreColor(bucket.max_score, 'css'),
         hostStrip: [],
       };
     });

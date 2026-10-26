@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+import type { ComponentProps } from 'react';
+import { MantineProvider } from '@mantine/core';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { CaseMeta } from '../api/types';
+import { DEFAULT_FILTERS, type Filters } from '../hooks/useAppState';
+import { theme } from '../theme';
+import { EvidenceScopeBar } from './EvidenceScopeBar';
+
+// Ten assessment records (six of them timed, three with detections) and five
+// scan messages with an observation time. The four untimed assessments are
+// the only rows without any time.
+const META: CaseMeta = {
+  case_name: 'case1',
+  source_file: 'audit.jsonl',
+  import_time: '2026-01-01T00:00:00Z',
+  tool_version: '11.0.0',
+  input_lines: 15,
+  parse_errors: 0,
+  timeline_rows: 15,
+  source_records: 15,
+  timeline_timed_rows: 6,
+  untimed_rows: 9,
+  observation_only_rows: 5,
+  fully_untimed_rows: 4,
+  assessment_source_records: 10,
+  timed_assessment_records: 6,
+  detection_bearing_source_records: 3,
+  min_ts: '2024-01-01T00:00:00Z',
+  max_ts: '2024-02-01T00:00:00Z',
+  object_type_counts: { file: 10, message: 5 },
+  record_kind_counts: { assessment: 10, message: 5 },
+};
+
+beforeAll(() => {
+  // Mantine needs browser APIs that jsdom does not implement.
+  window.matchMedia = (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function renderBar(props: Partial<ComponentProps<typeof EvidenceScopeBar>> = {}) {
+  const handlers = {
+    onShowAssessments: vi.fn(),
+    onShowDetections: vi.fn(),
+    onShowUntimed: vi.fn(),
+    onShowScanActivity: vi.fn(),
+  };
+  render(
+    <MantineProvider theme={theme} defaultColorScheme="dark">
+      <EvidenceScopeBar
+        meta={META}
+        totalEvents={15}
+        shownEvents={15}
+        loading={false}
+        filters={DEFAULT_FILTERS}
+        exclusionFilters={[]}
+        hiddenEventsCount={0}
+        compact={false}
+        onClearAll={() => {}}
+        recordRoleSemanticsAvailable
+        onOpenFilters={() => {}}
+        {...handlers}
+        {...props}
+      />
+    </MantineProvider>,
+  );
+  return handlers;
+}
+
+// The labelled buttons of the bar (its icon buttons have no text). The
+// shortcut of the current view is filled in its own colour.
+function shortcuts(): string[] {
+  return screen.getAllByRole('button')
+    .filter((button) => button.textContent)
+    .map((button) => {
+      const label = button.textContent || '';
+      if (button.getAttribute('data-variant') !== 'filled') return label;
+      const color = button.getAttribute('style')?.match(/--button-bg: var\(--mantine-color-(\w+)-filled\)/)?.[1];
+      return `${label} (active, ${color})`;
+    });
+}
+
+async function tooltipOf(name: string): Promise<string> {
+  fireEvent.mouseEnter(screen.getByRole('button', { name }));
+  const tooltip = await screen.findByRole('tooltip');
+  const text = tooltip.textContent || '';
+  fireEvent.mouseLeave(screen.getByRole('button', { name }));
+  await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+  return text;
+}
+
+describe('EvidenceScopeBar shortcuts', () => {
+  it.each<[string, boolean, string[]]>([
+    ['the full labels', false, ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages']],
+    ['the compact labels', true, ['Assessments', '3 detections', '4 no timeline', '5 scan']],
+  ])('show %s', (_, compact, expected) => {
+    renderBar({ compact });
+    expect(shortcuts()).toEqual(expected);
+  });
+
+  it.each<[string, Partial<Filters>, string[]]>([
+    ['no shortcut view', {}, ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages']],
+    [
+      'the assessments',
+      { selectedRecordKinds: ['assessment'] },
+      ['10 assessments (active, forensicBlue)', '3 detection-bearing', '4 no timeline time', '5 scan messages'],
+    ],
+    [
+      'the detection-bearing assessments',
+      { selectedRecordKinds: ['assessment'], detectionBearing: true },
+      ['10 assessments', '3 detection-bearing (active, forensicYellow)', '4 no timeline time', '5 scan messages'],
+    ],
+    [
+      'the untimed assessments',
+      { selectedRecordKinds: ['assessment'], selectedTimeKinds: ['UNTIMED'], timeKindMode: 'include' },
+      ['10 assessments', '3 detection-bearing', '4 no timeline time (active, forensicBlue)', '5 scan messages'],
+    ],
+    [
+      'excluded untimed rows',
+      { selectedRecordKinds: ['assessment'], selectedTimeKinds: ['UNTIMED'], timeKindMode: 'exclude' },
+      ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages'],
+    ],
+    [
+      'the scan messages',
+      { selectedRecordKinds: ['message'] },
+      ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages (active, forensicBlue)'],
+    ],
+  ])('mark %s', (_, filters, expected) => {
+    renderBar({ filters: { ...DEFAULT_FILTERS, ...filters } });
+    expect(shortcuts()).toEqual(expected);
+  });
+
+  it('explain what each shortcut shows', async () => {
+    renderBar();
+
+    expect({
+      assessments: await tooltipOf('10 assessments'),
+      detections: await tooltipOf('3 detection-bearing'),
+      untimed: await tooltipOf('4 no timeline time'),
+      scan: await tooltipOf('5 scan messages'),
+    }).toEqual({
+      assessments: 'Show all THOR assessment evidence',
+      detections: 'Show assessment records that contain one or more THOR detection reasons',
+      untimed: 'Show assessments without an incident or artifact timestamp suitable for timeline placement. THOR observation times may still be available.',
+      scan: 'Show THOR scan messages separately from incident-timeline evidence',
+    });
+  });
+
+  it('open their views', () => {
+    const handlers = renderBar();
+
+    fireEvent.click(screen.getByRole('button', { name: '10 assessments' }));
+    fireEvent.click(screen.getByRole('button', { name: '3 detection-bearing' }));
+    fireEvent.click(screen.getByRole('button', { name: '4 no timeline time' }));
+    fireEvent.click(screen.getByRole('button', { name: '5 scan messages' }));
+
+    expect({
+      assessments: handlers.onShowAssessments.mock.calls.length,
+      detections: handlers.onShowDetections.mock.calls.length,
+      untimed: handlers.onShowUntimed.mock.calls.length,
+      scan: handlers.onShowScanActivity.mock.calls.length,
+    }).toEqual({ assessments: 1, detections: 1, untimed: 1, scan: 1 });
+  });
+
+  it('hide a shortcut without rows', () => {
+    renderBar({
+      meta: {
+        ...META,
+        detection_bearing_source_records: 0,
+        observation_only_rows: 0,
+        untimed_rows: 4,
+      },
+    });
+    expect(shortcuts()).toEqual(['10 assessments', '4 no timeline time']);
+  });
+
+  // With record roles the untimed shortcut opens the untimed assessments.
+  // Unparsed records and other diagnostics have no timeline time either, but
+  // they are not assessments.
+  it.each<[string, Partial<CaseMeta>, string[]]>([
+    [
+      'an audit trail with unparsed records',
+      {
+        input_lines: 17,
+        source_records: 17,
+        timeline_rows: 17,
+        untimed_rows: 11,
+        fully_untimed_rows: 6,
+        fallback_lines: 2,
+        import_diagnostics: 2,
+        record_kind_counts: { assessment: 10, diagnostic: 2, message: 5 },
+      },
+      ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages'],
+    ],
+    [
+      // Legacy records have no record role: the diagnostic role of the
+      // unparsed record is the only one.
+      'a legacy audit trail with an unparsed record',
+      {
+        input_lines: 4,
+        source_records: 4,
+        timeline_rows: 4,
+        timeline_timed_rows: 1,
+        untimed_rows: 3,
+        observation_only_rows: 0,
+        fully_untimed_rows: 3,
+        assessment_source_records: 0,
+        timed_assessment_records: 0,
+        detection_bearing_source_records: 0,
+        fallback_lines: 1,
+        import_diagnostics: 1,
+        record_kind_counts: { diagnostic: 1 },
+      },
+      [],
+    ],
+  ])('count only the untimed assessments of %s', (_, meta, expected) => {
+    renderBar({ meta: { ...META, ...meta } });
+    expect(shortcuts()).toEqual(expected);
+  });
+
+  // Without record roles, the untimed shortcut shows every untimed row and
+  // the assessment shortcuts are hidden.
+  it('offer the untimed evidence of a case without record roles', async () => {
+    renderBar({
+      recordRoleSemanticsAvailable: false,
+      meta: {
+        ...META,
+        record_kind_counts: null,
+        assessment_source_records: 0,
+        timed_assessment_records: 0,
+        detection_bearing_source_records: 0,
+        observation_only_rows: 0,
+        untimed_rows: 4,
+      },
+      filters: { ...DEFAULT_FILTERS, selectedTimeKinds: ['UNTIMED'], timeKindMode: 'include' },
+    });
+
+    expect(shortcuts()).toEqual(['4 no timeline time (active, forensicBlue)']);
+    expect(await tooltipOf('4 no timeline time'))
+      .toBe('Show evidence without a usable timeline timestamp. THOR observation times may still be available.');
+  });
+});

@@ -140,6 +140,21 @@ func (s *ingestionService) previewScanRemoval(ctx context.Context, scanRef strin
 	if err != nil {
 		return scanRemovalPreviewDTO{}, err
 	}
+	// The confirmation binds the scan's events in the case. When the case
+	// does not hold all of the scan's records yet, project the committed
+	// records first, including those the projection loop holds back:
+	// projecting them later would change the events and refuse it. A case
+	// without a batch and a projection retrying a failure are left to the
+	// projection loop.
+	s.statusMu.RLock()
+	lacksScanRecords := s.liveSnapshot.Materialized && s.projectionStatus != "retrying" &&
+		liveSnapshotSourceBytes(s.liveSnapshot, removal.Source.Name) < removal.Source.Bytes
+	s.statusMu.RUnlock()
+	if lacksScanRecords {
+		if err := s.projectDueLocked(ctx, time.Time{}); err != nil {
+			log.Warn().Err(err).Str("case", s.caseName).Msg("Live ingestion could not project committed records for a scan removal preview")
+		}
+	}
 	snapshot := s.receiver.Snapshot()
 	scan := scanSummaryForRemoval(snapshot, removal)
 	stats, activeAgent, err := s.scanRemovalReferenceStats(ctx, removal)
@@ -577,6 +592,17 @@ func checkpointContainsSource(checkpoint ingest.Checkpoint, name string) bool {
 		}
 	}
 	return false
+}
+
+// liveSnapshotSourceBytes is how many bytes of source name the projection
+// holds.
+func liveSnapshotSourceBytes(snapshot importer.LiveSnapshot, name string) int64 {
+	for _, source := range snapshot.Sources {
+		if source.Name == name {
+			return source.Bytes
+		}
+	}
+	return 0
 }
 
 func liveSnapshotContainsSource(snapshot importer.LiveSnapshot, name string) bool {

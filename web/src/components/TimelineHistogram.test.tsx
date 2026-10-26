@@ -127,8 +127,8 @@ const pct = (value: number, max: number) => `${(Math.log1p(value) / Math.log1p(m
 
 const ALERT = 'var(--mantine-color-red-6)';
 const WARNING = 'var(--mantine-color-forensicYellow-5)';
-const NOTICE = 'var(--mantine-color-forensicBlue-5)';
-const INFO = 'var(--mantine-color-forensicGreen-5)';
+const NOTICE = 'var(--mantine-color-forensicBlue-4)';
+const INFO = 'var(--mantine-color-forensicGreen-4)';
 const UNSCORED = 'var(--mantine-color-dark-3)';
 const OUTLINE = '1px solid var(--mantine-color-gray-1)';
 

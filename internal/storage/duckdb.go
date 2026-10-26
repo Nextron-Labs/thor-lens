@@ -129,9 +129,10 @@ var entityRegistry = eventtypes.NewRegistry()
 func canonicalEntity(storedEntity, objectType, rawObject, rawReasons string) string {
 	if strings.TrimSpace(rawObject) != "" {
 		handler := entityRegistry.Get(objectType)
-		derived := handler.ExtractEntity(json.RawMessage(rawObject))
+		object := eventtypes.NewObject(json.RawMessage(rawObject))
+		derived := handler.ExtractEntity(object)
 		if reasonAware, ok := handler.(eventtypes.ReasonAwareTypeHandler); ok {
-			derived = reasonAware.ExtractEntityWithReasons(json.RawMessage(rawObject), json.RawMessage(rawReasons))
+			derived = reasonAware.ExtractEntityWithReasons(object, json.RawMessage(rawReasons))
 		}
 		if strings.TrimSpace(derived) != "" {
 			return derived
@@ -624,8 +625,8 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 	timeBasisWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetTimeBasis)
 	recordKindWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetRecordKind)
 	hostnameWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetHostname)
-	scanStateWhere, args, argNum := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetScanState)
-	scanStateExpression, args, _ := appendScanStateExpression(args, argNum, f.Scan)
+	scanStateWhere, args, _ := appendFacetEventFilters("WHERE 1=1", args, argNum, f, eventFacetScanState)
+	scanStates := scanStatesByIdentity(f.Scan)
 
 	result := &FilteredCountsResult{
 		ObjectTypes: make(map[string]int64),
@@ -638,7 +639,10 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 
 	// The materialized CTE keeps the expensive shared Parquet scope to one scan.
 	// Each UNION arm then applies every facet dimension except the one it counts,
-	// preserving alternative choices for multi-select controls.
+	// preserving alternative choices for multi-select controls. The scan-state
+	// arm counts events per scan identity, and the loop below adds them up by
+	// the state meta.json gives that identity: a SQL expression would compare
+	// every event with every known scan.
 	query := fmt.Sprintf(`
 		WITH scoped_events AS MATERIALIZED (
 			SELECT object_type,
@@ -646,33 +650,33 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 			       COALESCE(time_basis, '') AS time_basis,
 			       COALESCE(record_kind, '') AS record_kind,
 			       COALESCE(hostname, '') AS hostname,
-			       COALESCE(scan_id, '') AS scan_id,
-			       %s AS scan_state
+			       COALESCE(scan_id, '') AS scan_id
 			FROM events
 			%s
 		), facet_counts AS (
-			SELECT 'object_types' AS facet, object_type AS value, COUNT(*) AS count
+			SELECT 'object_types' AS facet, object_type AS value, '' AS identity_scan_id, COUNT(*) AS count
 			FROM scoped_events %s GROUP BY object_type
 			UNION ALL
-			SELECT 'time_kinds' AS facet, time_kind AS value, COUNT(*) AS count
+			SELECT 'time_kinds' AS facet, time_kind AS value, '' AS identity_scan_id, COUNT(*) AS count
 			FROM scoped_events %s GROUP BY time_kind
 			UNION ALL
-			SELECT 'time_bases' AS facet, time_basis AS value, COUNT(*) AS count
+			SELECT 'time_bases' AS facet, time_basis AS value, '' AS identity_scan_id, COUNT(*) AS count
 			FROM scoped_events %s GROUP BY time_basis
 			UNION ALL
-			SELECT 'record_kinds' AS facet, record_kind AS value, COUNT(*) AS count
+			SELECT 'record_kinds' AS facet, record_kind AS value, '' AS identity_scan_id, COUNT(*) AS count
 			FROM scoped_events %s GROUP BY record_kind
 			UNION ALL
-			SELECT 'hostnames' AS facet, hostname AS value, COUNT(*) AS count
+			SELECT 'hostnames' AS facet, hostname AS value, '' AS identity_scan_id, COUNT(*) AS count
 			FROM scoped_events %s GROUP BY hostname
 			UNION ALL
-			SELECT 'scan_states' AS facet, scan_state AS value, COUNT(*) AS count
-			FROM scoped_events %s GROUP BY scan_state
+			SELECT 'scan_states' AS facet, %s AS value, %s AS identity_scan_id, COUNT(*) AS count
+			FROM scoped_events %s GROUP BY %s, %s
 		)
-		SELECT facet, value, count
+		SELECT facet, value, identity_scan_id, count
 		FROM facet_counts
 		ORDER BY facet, count DESC, value
-	`, scanStateExpression, whereClause, objectTypeWhere, timeKindWhere, timeBasisWhere, recordKindWhere, hostnameWhere, scanStateWhere)
+	`, whereClause, objectTypeWhere, timeKindWhere, timeBasisWhere, recordKindWhere, hostnameWhere,
+		scanIdentityHostnameSQL, scanIdentityScanIDSQL, scanStateWhere, scanIdentityHostnameSQL, scanIdentityScanIDSQL)
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -682,9 +686,9 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 
 	for rows.Next() {
 		var facet string
-		var value sql.NullString
+		var value, identityScanID sql.NullString
 		var count int64
-		if err := rows.Scan(&facet, &value, &count); err != nil {
+		if err := rows.Scan(&facet, &value, &identityScanID, &count); err != nil {
 			return nil, err
 		}
 		switch facet {
@@ -717,10 +721,34 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 			}
 			result.Hostnames[name] = count
 		case "scan_states":
-			result.ScanStates[value.String] = count
+			state, known := scanStates[ScanIdentity{Hostname: value.String, ScanID: identityScanID.String}]
+			if !known {
+				state = ScanStateUnknown
+			}
+			result.ScanStates[string(state)] += count
 		}
 	}
 	return result, rows.Err()
+}
+
+// scanStatesByIdentity maps each scan of a resolved filter, keyed as
+// scanIdentityHostnameSQL and scanIdentityScanIDSQL give an event's identity,
+// to its state. Events of any other identity are unknown. An identity listed
+// under two states keeps the first of receiving, complete and partial.
+func scanStatesByIdentity(filter *ScanFilter) map[ScanIdentity]ScanState {
+	states := make(map[ScanIdentity]ScanState)
+	if filter == nil {
+		return states
+	}
+	for _, state := range []ScanState{ScanStateReceiving, ScanStateComplete, ScanStatePartial} {
+		for _, identity := range filter.ByState[state] {
+			key := boundScanIdentity(identity)
+			if _, listed := states[key]; !listed {
+				states[key] = state
+			}
+		}
+	}
+	return states
 }
 
 // GetBuckets returns time-bucketed event counts (with min date filter for timeline)
@@ -1735,40 +1763,48 @@ func appendScanFilter(query string, args []interface{}, argNum int, filter *Scan
 	return query + " AND " + predicate, args, argNum
 }
 
-func appendScanStateExpression(args []interface{}, argNum int, filter *ScanFilter) (string, []interface{}, int) {
-	if filter == nil {
-		return "'unknown'", args, argNum
+// An event's scan identity in SQL. It matches a ScanIdentity when it equals
+// boundScanIdentity of it.
+const (
+	scanIdentityHostnameSQL = "LOWER(TRIM(COALESCE(hostname, '')))"
+	scanIdentityScanIDSQL   = "TRIM(COALESCE(scan_id, ''))"
+)
+
+// boundScanIdentity is the value of scanIdentityHostnameSQL and
+// scanIdentityScanIDSQL that matches identity.
+func boundScanIdentity(identity ScanIdentity) ScanIdentity {
+	return ScanIdentity{
+		Hostname: strings.ToLower(strings.TrimSpace(identity.Hostname)),
+		ScanID:   strings.TrimSpace(identity.ScanID),
 	}
-	clauses := make([]string, 0, 3)
-	for _, state := range []ScanState{ScanStateReceiving, ScanStateComplete, ScanStatePartial} {
-		identities := filter.ByState[state]
-		if len(identities) == 0 {
-			continue
-		}
-		predicate, nextArgs, nextArgNum := appendScanIdentityPredicate(args, argNum, identities)
-		args, argNum = nextArgs, nextArgNum
-		clauses = append(clauses, fmt.Sprintf("WHEN %s THEN '%s'", predicate, state))
-	}
-	if len(clauses) == 0 {
-		return "'unknown'", args, argNum
-	}
-	return "CASE " + strings.Join(clauses, " ") + " ELSE 'unknown' END", args, argNum
 }
 
+// appendScanIdentityPredicate matches the events of the listed scans. The
+// identities travel in one JSON parameter and form a table that DuckDB joins
+// once. One OR term per scan made it compare every event with every scan, and
+// two parameters per scan cost binding time that grows with the square of
+// their number.
 func appendScanIdentityPredicate(args []interface{}, argNum int, identities []ScanIdentity) (string, []interface{}, int) {
-	parts := make([]string, 0, len(identities))
-	for _, identity := range identities {
-		parts = append(parts, fmt.Sprintf(
-			"(LOWER(TRIM(COALESCE(hostname, ''))) = $%d AND TRIM(COALESCE(scan_id, '')) = $%d)",
-			argNum, argNum+1,
-		))
-		args = append(args, strings.ToLower(strings.TrimSpace(identity.Hostname)), strings.TrimSpace(identity.ScanID))
-		argNum += 2
-	}
-	if len(parts) == 0 {
+	if len(identities) == 0 {
 		return "FALSE", args, argNum
 	}
-	return "(" + strings.Join(parts, " OR ") + ")", args, argNum
+	type jsonScanIdentity struct {
+		Hostname string `json:"identity_hostname"`
+		ScanID   string `json:"identity_scan_id"`
+	}
+	rows := make([]jsonScanIdentity, 0, len(identities))
+	for _, identity := range identities {
+		rows = append(rows, jsonScanIdentity(boundScanIdentity(identity)))
+	}
+	// A slice of string pairs always encodes.
+	encoded, _ := json.Marshal(rows)
+	predicate := fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM (SELECT unnest(from_json($%d, "+
+			`'[{"identity_hostname":"VARCHAR","identity_scan_id":"VARCHAR"}]'`+
+			")) AS scan_identity) WHERE scan_identity.identity_hostname = %s AND scan_identity.identity_scan_id = %s)",
+		argNum, scanIdentityHostnameSQL, scanIdentityScanIDSQL,
+	)
+	return predicate, append(args, string(encoded)), argNum + 1
 }
 
 func appendDetectionBearingFilter(query string, detectionBearing *bool) string {

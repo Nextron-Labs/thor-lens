@@ -30,12 +30,3 @@ type AuditRecord struct {
 type ObjectHeader struct {
 	Type string `json:"type"`
 }
-
-// GetObjectType extracts the object.type value for routing
-func (r *AuditRecord) GetObjectType() (string, error) {
-	var header ObjectHeader
-	if err := json.Unmarshal(r.Object, &header); err != nil {
-		return "", err
-	}
-	return header.Type, nil
-}

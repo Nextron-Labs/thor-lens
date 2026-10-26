@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { createRef, useCallback, useRef, useState } from 'react';
-import { MantineProvider } from '@mantine/core';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MantineProvider, Slider } from '@mantine/core';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventDetail, ReferenceTargetResponse } from '../api/types';
+import { DEFAULT_FILTERS } from '../hooks/useAppState';
+import { useKeyboard } from '../hooks/useKeyboard';
 import { theme } from '../theme';
 import { CompactDetailDrawer } from './CompactDetailDrawer';
 import { DetailPane } from './DetailPane';
 import { EventContextMenu } from './EventContextMenu';
+import { EventTable } from './EventTable';
 
 // Counts how often a comment's Markdown is parsed and a stored record is
 // pretty-printed or highlighted, so a test can tell what an interaction rebuilt.
@@ -312,6 +315,141 @@ describe('DetailPane annotation drafts', () => {
   });
 });
 
+describe('DetailPane saves', () => {
+  interface HeldSave {
+    annotation: Annotation;
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }
+
+  // Holds every save until the test answers it, like a request the server
+  // has not answered yet.
+  let held: HeldSave[];
+  const holdSave = (annotation: Annotation) => new Promise<void>((resolve, reject) => {
+    held.push({ annotation, resolve, reject });
+  });
+  const heldFor = (eventId: string) => held
+    .filter((save) => save.annotation.eventId === eventId)
+    .map((save) => save.annotation.text);
+  async function answer(eventId: string, outcome: Error | null) {
+    await act(async () => {
+      for (const save of held.filter((candidate) => candidate.annotation.eventId === eventId)) {
+        if (outcome) save.reject(outcome);
+        else save.resolve();
+      }
+    });
+  }
+
+  const addTagButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add' });
+  // Whether the Add buttons show a running save and can be clicked.
+  const controls = () => ({
+    tag: { saving: addTagButton().hasAttribute('data-loading'), disabled: addTagButton().disabled },
+    comment: { saving: addCommentButton().hasAttribute('data-loading'), disabled: addCommentButton().disabled },
+  });
+  const alerts = () => screen.queryAllByRole('alert').map((alert) => alert.textContent);
+
+  function saveDrafts() {
+    fireEvent.keyDown(tagBox(), { key: 'Enter' });
+    fireEvent.click(addCommentButton());
+  }
+
+  beforeEach(() => {
+    held = [];
+    saveTag = holdSave;
+    saveComment = holdSave;
+  });
+
+  it('shows a running save only on the event it was started for', async () => {
+    renderInspector();
+    typeDrafts('Drops the payload', 'dropper');
+    saveDrafts();
+    const loaderSaving = controls();
+
+    await followReferenceToPayload();
+    typeDrafts('Written by the loader', 'payload');
+    const payloadWhileLoaderSaves = controls();
+    saveDrafts();
+
+    await goBackToLoader();
+    expect({
+      loaderSaving,
+      payloadWhileLoaderSaves,
+      loaderAfterBack: controls(),
+      saved: { loader: heldFor(LOADER.event_id), payload: heldFor(PAYLOAD.event_id) },
+    }).toEqual({
+      loaderSaving: {
+        tag: { saving: true, disabled: true },
+        comment: { saving: true, disabled: true },
+      },
+      payloadWhileLoaderSaves: {
+        tag: { saving: false, disabled: false },
+        comment: { saving: false, disabled: false },
+      },
+      loaderAfterBack: {
+        tag: { saving: true, disabled: true },
+        comment: { saving: true, disabled: true },
+      },
+      saved: {
+        loader: ['dropper', 'Drops the payload'],
+        payload: ['payload', 'Written by the loader'],
+      },
+    });
+  });
+
+  it('reports a late failure to the event it was saved for', async () => {
+    renderInspector();
+    typeDrafts('Drops the payload', 'dropper');
+    saveDrafts();
+    await followReferenceToPayload();
+
+    await answer(LOADER.event_id, new Error('database is locked'));
+    const payload = {
+      alerts: alerts(),
+      invalid: [tagBox().getAttribute('aria-invalid'), commentBox().getAttribute('aria-invalid')],
+      controls: controls().tag,
+    };
+
+    await goBackToLoader();
+    expect({
+      payload,
+      loader: {
+        alerts: alerts(),
+        invalid: [tagBox().getAttribute('aria-invalid'), commentBox().getAttribute('aria-invalid')],
+        drafts: [tagBox().value, commentBox().value],
+        controls: controls().tag,
+      },
+    }).toEqual({
+      payload: {
+        alerts: [],
+        invalid: ['false', 'false'],
+        controls: { saving: false, disabled: false },
+      },
+      loader: {
+        alerts: ['database is locked', 'database is locked'],
+        invalid: ['true', 'true'],
+        drafts: ['dropper', 'Drops the payload'],
+        controls: { saving: false, disabled: false },
+      },
+    });
+  });
+
+  it('leaves the error of the shown event when another event\'s save succeeds', async () => {
+    renderInspector();
+    typeDrafts('', 'dropper');
+    fireEvent.keyDown(tagBox(), { key: 'Enter' });
+    await followReferenceToPayload();
+    saveTag = () => { throw new Error('Tag could not be saved'); };
+    fireEvent.click(screen.getByRole('button', { name: 'suspicious' }));
+    await screen.findByRole('alert');
+
+    await answer(LOADER.event_id, null);
+
+    expect(alerts()).toEqual(['Tag could not be saved']);
+    await goBackToLoader();
+    expect({ alerts: alerts(), tag: tagBox().value }).toEqual({ alerts: [], tag: '' });
+  });
+});
+
 describe('DetailPane comments', () => {
   it('shows comment times in UTC', () => {
     renderInspector({
@@ -414,7 +552,7 @@ describe('DetailPane tabs', () => {
 
     expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Overview');
     expect(within(panel).getByText('Evidence overview')).toBeTruthy();
-    expect(within(panel).getByText('Critical')).toBeTruthy();
+    expect(within(panel).getByText('Aggregated score from findings').previousElementSibling?.textContent).toBe('Alert');
     expect(within(panel).getByText('Aggregated score from findings')).toBeTruthy();
     expect(within(panel).getByText('host1')).toBeTruthy();
     expect(fieldPairs(panel)).toEqual([
@@ -430,6 +568,23 @@ describe('DetailPane tabs', () => {
       ['Source Record', 'thor.jsonl:42'],
       ['Entity', 'C:\\Temp\\implant.exe'],
       ['Object Id', `object-${RICH_ID}`],
+    ]);
+  });
+
+  it('colours the score badge of the header by its band', () => {
+    const headerBadge = (score: number) => {
+      renderInspector({ root: detail('00000000000000c1', `score-${score}`, { score }) });
+      const badge = screen.getByText(`score-${score}`).parentElement!.firstElementChild as HTMLElement;
+      const shown = [badge.textContent, badge.style.getPropertyValue('--badge-bg')];
+      cleanup();
+      return shown;
+    };
+    expect([12, 35, 45, 75, 90].map(headerBadge)).toEqual([
+      ['12', 'var(--mantine-color-dark-3)'],
+      ['35', 'var(--mantine-color-forensicGreen-4)'],
+      ['45', 'var(--mantine-color-forensicBlue-4)'],
+      ['75', 'var(--mantine-color-forensicYellow-5)'],
+      ['90', 'var(--mantine-color-red-6)'],
     ]);
   });
 
@@ -594,6 +749,67 @@ describe('DetailPane tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: `Open referenced object ${PAYLOAD_TARGET}` }));
     await screen.findByRole('button', { name: 'Back to loader' });
     expect(shownTab()).toBe('Reasons');
+  });
+});
+
+// The Timeline shows the event table and the filters' score slider next to
+// the details pane, whose Back keys listen on the whole document.
+function renderTimelineControls() {
+  return render(
+    <MantineProvider theme={theme} defaultColorScheme="dark">
+      <EventTable
+        events={[LOADER, PAYLOAD]}
+        selectedEventId={PAYLOAD.event_id}
+        loading={false}
+        loadingMore={false}
+        hasMore={false}
+        filters={DEFAULT_FILTERS}
+        sortMode="time-desc"
+        exclusionFilters={[]}
+        onSelectEvent={() => {}}
+        onLoadMore={() => {}}
+        onSortModeChange={() => {}}
+        caseStorageKey="case"
+        multiHost={false}
+        comparedHostnames={[]}
+        hostnameAvailable={false}
+        semanticTimeAvailable={false}
+        recordRoleSemanticsAvailable={false}
+        observationTimeAvailable={false}
+        observationFocused={false}
+        standardLog={false}
+      />
+      <Slider thumbLabel="Minimum score" defaultValue={50} step={5} />
+    </MantineProvider>,
+  );
+}
+
+describe('DetailPane Back keys', () => {
+  const backShown = () => Boolean(screen.queryByRole('button', { name: 'Back to loader' }));
+
+  it.each([
+    ['a column-resize separator', () => screen.getByRole('separator', { name: 'Resize Title column' }), '210'],
+    ['a slider', () => screen.getByRole('slider', { name: 'Minimum score' }), '45'],
+  ])('leaves ArrowLeft and Escape to %s while a reference is open', async (_name, control, narrowed) => {
+    // The event table keeps its column widths there.
+    window.localStorage.clear();
+    renderInspector();
+    await followReferenceToPayload();
+    renderTimelineControls();
+    act(() => control().focus());
+
+    fireEvent.keyDown(control(), { key: 'ArrowLeft' });
+    const afterArrowLeft = { back: backShown(), value: control().getAttribute('aria-valuenow') };
+    fireEvent.keyDown(control(), { key: 'Escape' });
+    expect({ afterArrowLeft, backAfterEscape: backShown() }).toEqual({
+      afterArrowLeft: { back: true, value: narrowed },
+      backAfterEscape: true,
+    });
+
+    // Outside a control, ArrowLeft still goes back.
+    act(() => control().blur());
+    fireEvent.keyDown(document.body, { key: 'ArrowLeft' });
+    await waitFor(() => expect(backShown()).toBe(false));
   });
 });
 
@@ -977,6 +1193,43 @@ describe('CompactDetailDrawer', () => {
     const shiftTabLeaves = fireEvent.keyDown(document.activeElement || document.body, { key: 'Tab', shiftKey: true });
     expect({ shiftTabLeaves, focused: focusedControl() })
       .toEqual({ shiftTabLeaves: false, focused: 'false-positive' });
+  });
+
+  // App's timeline shortcuts listen on the whole document.
+  it.each([
+    ['the drawer', () => screen.getByRole('dialog', { name: 'Evidence details' })],
+    ['a tab in it', () => screen.getByRole('tab', { name: 'Overview' })],
+    ['the page', () => document.body],
+  ])('runs only the shortcuts for the shown event from %s', async (_, target) => {
+    const shortcuts = {
+      onNext: vi.fn(),
+      onPrev: vi.fn(),
+      onToggleBookmark: vi.fn(),
+      onFocusSearch: vi.fn(),
+      onFocusTag: vi.fn(),
+      onOpenDetail: vi.fn(),
+      onCloseDetail: vi.fn(),
+      onClearBrushSelection: vi.fn(),
+      onAddEntityToExclusion: vi.fn(),
+      onAddPathToExclusion: vi.fn(),
+      onClearSearch: vi.fn(),
+    };
+    renderHook(() => useKeyboard(shortcuts));
+    await openDrawer();
+
+    // Escape closes the drawer itself (see above).
+    const ran: Record<string, string[]> = {};
+    for (const key of ['j', 'ArrowDown', 'k', 'ArrowUp', 'b', '/', 't', 'd', 'f', 'p', 'c', 'Enter', 'ArrowRight', 'ArrowLeft']) {
+      for (const shortcut of Object.values(shortcuts)) shortcut.mockClear();
+      fireEvent.keyDown(target(), { key });
+      const handlers = Object.entries(shortcuts)
+        .filter(([, shortcut]) => shortcut.mock.calls.length > 0)
+        .map(([name]) => name);
+      if (handlers.length) ran[key] = handlers;
+    }
+
+    expect(ran).toEqual({ b: ['onToggleBookmark'], t: ['onFocusTag'] });
+    expect(drawer()).not.toBeNull();
   });
 
   it('keeps focus in the drawer when the focused control goes away', async () => {

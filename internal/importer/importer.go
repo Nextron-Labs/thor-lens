@@ -772,6 +772,23 @@ func ambiguousLocalTimeDiagnostic(candidate timeline.TimestampCandidate) *lineDi
 	return &lineDiagnostic{kind: diagnosticAmbiguousLocalTime, message: candidate.AmbiguousLocalTime}
 }
 
+// observedAtOutsideStorageDiagnostic reports an observation time, read from
+// field, that storage normalization drops from observed_at because the
+// timestamp columns cannot hold it, like an unreadable one. It returns nil for
+// a storable time and for THOR's unset times, which are no observation.
+func observedAtOutsideStorageDiagnostic(field, value string, observed time.Time) *lineDiagnostic {
+	if storage.TimestampInStorageRange(observed) || isStandardV3SentinelTimestamp(observed) {
+		return nil
+	}
+	return &lineDiagnostic{
+		kind: diagnosticInvalidTimestamp,
+		message: fmt.Sprintf(
+			"observation timestamp %s %q is outside the storable range 1677-09-22 to 2262-04-11 UTC; record preserved without observed_at",
+			field, value,
+		),
+	}
+}
+
 type parsedLine struct {
 	work       lineWork
 	events     []timeline.Event
@@ -1027,8 +1044,10 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 		return nil, nil, fmt.Errorf("%w: audit record has no object", errUnsupportedRecordSchema)
 	}
 
-	// Get object type for routing
-	objectType, err := record.GetObjectType()
+	// Get object type for routing. The type and the handler calls below share
+	// one decode of the object.
+	object := types.NewObject(record.Object)
+	objectType, err := readObjectType(object)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: invalid audit object: %v", errUnsupportedRecordSchema, err)
 	}
@@ -1071,6 +1090,9 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	if observed, exists := record.Timestamps["OBSERVED"]; exists {
 		if parsed, err := parseTimestamp(observed); err == nil && !isStandardV3SentinelTimestamp(parsed) {
 			observedAt = &parsed
+			if diagnostic == nil {
+				diagnostic = observedAtOutsideStorageDiagnostic("OBSERVED", observed, parsed)
+			}
 		}
 		delete(record.Timestamps, "OBSERVED")
 	}
@@ -1080,15 +1102,15 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	// not assigned incorrect occurrence times.
 	var timestamps []timeline.TimestampCandidate
 	if referenceAware, ok := handler.(types.ReferenceAwareTypeHandler); ok {
-		timestamps = referenceAware.ExtractTimestampsWithReferences(record.Object, record.Timestamps, record.References)
+		timestamps = referenceAware.ExtractTimestampsWithReferences(object, record.Timestamps, record.References)
 	} else {
-		timestamps = handler.ExtractTimestamps(record.Object, record.Timestamps)
+		timestamps = handler.ExtractTimestamps(object, record.Timestamps)
 	}
 	if len(timestamps) == 0 {
 		if record.Type == auditRecordType {
-			timestamps = auditV3SchemaTimestamps(objectType, record, handler)
+			timestamps = auditV3SchemaTimestamps(objectType, record, object, handler)
 		} else {
-			timestamps = types.ExtractObjectTimestamps(record.Object)
+			timestamps = types.ExtractObjectTimestamps(object)
 		}
 	}
 	// Explicit v3 audit records share the standard log's unknown-date
@@ -1112,12 +1134,12 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	}
 
 	// Extract title and entity
-	title := handler.ExtractTitle(record.Object)
+	title := handler.ExtractTitle(object)
 	var entity string
 	if reasonAware, ok := handler.(types.ReasonAwareTypeHandler); ok {
-		entity = reasonAware.ExtractEntityWithReasons(record.Object, record.Reasons)
+		entity = reasonAware.ExtractEntityWithReasons(object, record.Reasons)
 	} else {
-		entity = handler.ExtractEntity(record.Object)
+		entity = handler.ExtractEntity(object)
 	}
 
 	// Convert to raw JSON strings

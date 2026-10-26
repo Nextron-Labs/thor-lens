@@ -65,7 +65,7 @@ the new one is published instead.`,
 }
 
 func init() {
-	importCmd.Flags().StringSliceVarP(&importLogPaths, "log", "l", nil, "Path to THOR log file(s) - can be specified multiple times")
+	importCmd.Flags().StringArrayVarP(&importLogPaths, "log", "l", nil, "Path to a THOR log file; repeat --log for each file (a comma is part of the path)")
 	importCmd.Flags().StringVar(&importLogDir, "log-dir", "", "Import all log files from a directory")
 	importCmd.Flags().StringVarP(&importCase, "case", "c", "", "Case name (required)")
 	importCmd.Flags().StringVar(&importCasesDir, "cases-dir", defaultCasesDir, "Directory in which to create the case")
@@ -167,6 +167,10 @@ func runImport(cmd *cobra.Command, args []string) error {
 	// Validate all files exist
 	for _, p := range paths {
 		if _, err := os.Stat(p); os.IsNotExist(err) {
+			if strings.Contains(p, ",") {
+				// Before --log took one path per value, a comma separated paths.
+				return fmt.Errorf("log file not found: %s (--log takes one path; repeat --log for each file)", p)
+			}
 			return fmt.Errorf("log file not found: %s", p)
 		}
 	}
@@ -286,16 +290,7 @@ func printImportSummary(
 	result *importer.Result,
 ) {
 	counts := calculateImportOutcomeCounts(result)
-	sourceRecords := result.SourceRecords
-	if sourceRecords == 0 && result.InputLines > 0 {
-		sourceRecords = result.InputLines - result.BlankLines
-	}
-	timelineTimedRows := result.TimelineTimedRows
-	fullyUntimedRows := result.FullyUntimedRows
-	if timelineTimedRows == 0 && result.ObservationOnlyRows == 0 && fullyUntimedRows == 0 && result.TimelineRows > 0 {
-		timelineTimedRows = result.TimelineRows - result.UntimedRows
-		fullyUntimedRows = result.UntimedRows
-	}
+	normalized := result.NormalizedSourceCounts()
 	heading := "IMPORT COMPLETED SUCCESSFULLY"
 	if counts.NeedsReview > 0 || counts.Unparsed > 0 || counts.Lost > 0 {
 		heading = "IMPORT COMPLETED WITH WARNINGS"
@@ -332,7 +327,7 @@ func printImportSummary(
 			filepath.Base(fr.Path), fr.Format.String(), fr.InputLines-fr.BlankLines, fr.TimelineRows, suffix)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "  Source records read:             %d\n", sourceRecords)
+	fmt.Fprintf(w, "  Source records read:             %d\n", normalized.SourceRecords)
 	if result.BlankLines > 0 {
 		fmt.Fprintf(w, "  Blank lines skipped:             %d\n", result.BlankLines)
 	}
@@ -345,12 +340,12 @@ func printImportSummary(
 	fmt.Fprintf(w, "  Records lost:                     %d\n", counts.Lost)
 	fmt.Fprintf(w, "  Total records needing review:     %d\n", counts.NeedsReview)
 	fmt.Fprintf(w, "  Persisted event rows:             %d\n", result.TimelineRows)
-	fmt.Fprintf(w, "  Timeline points:                  %d\n", timelineTimedRows)
+	fmt.Fprintf(w, "  Timeline points:                  %d\n", normalized.TimelineTimedRows)
 	if result.ObservationOnlyRows > 0 {
 		fmt.Fprintf(w, "  Observation-only scan rows:       %d\n", result.ObservationOnlyRows)
 	}
-	if fullyUntimedRows > 0 {
-		fmt.Fprintf(w, "  Evidence without timeline time:   %d\n", fullyUntimedRows)
+	if normalized.FullyUntimedRows > 0 {
+		fmt.Fprintf(w, "  Evidence without timeline time:   %d\n", normalized.FullyUntimedRows)
 	}
 	if result.AssessmentSourceRecords > 0 {
 		fmt.Fprintf(w, "  Assessment source records:        %d\n", result.AssessmentSourceRecords)

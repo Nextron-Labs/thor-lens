@@ -101,16 +101,7 @@ func (h *Handler) buildCaseInfo(ctx context.Context) (CaseInfoResponse, error) {
 		return CaseInfoResponse{}, err
 	}
 	meta := snapshot.meta
-	sourceRecords := meta.SourceRecords
-	if sourceRecords == 0 && meta.InputLines > 0 {
-		sourceRecords = meta.InputLines
-	}
-	timelineTimedRows := meta.TimelineTimedRows
-	fullyUntimedRows := meta.FullyUntimedRows
-	if timelineTimedRows == 0 && meta.ObservationOnlyRows == 0 && fullyUntimedRows == 0 && meta.TimelineRows > 0 {
-		timelineTimedRows = meta.TimelineRows - meta.UntimedRows
-		fullyUntimedRows = meta.UntimedRows
-	}
+	normalized := meta.NormalizedSourceCounts()
 	sourceObjectTypeCounts := meta.SourceObjectTypeCounts
 	info := CaseInfoResponse{
 		CaseName:                      meta.CaseName,
@@ -129,10 +120,10 @@ func (h *Handler) buildCaseInfo(ctx context.Context) (CaseInfoResponse, error) {
 		ParseErrorReport:              meta.ParseErrorReport,
 		TimelineRows:                  meta.TimelineRows,
 		UntimedRows:                   meta.UntimedRows,
-		SourceRecords:                 sourceRecords,
-		TimelineTimedRows:             timelineTimedRows,
+		SourceRecords:                 normalized.SourceRecords,
+		TimelineTimedRows:             normalized.TimelineTimedRows,
 		ObservationOnlyRows:           meta.ObservationOnlyRows,
-		FullyUntimedRows:              fullyUntimedRows,
+		FullyUntimedRows:              normalized.FullyUntimedRows,
 		AssessmentSourceRecords:       meta.AssessmentSourceRecords,
 		TimedAssessmentRecords:        meta.TimedAssessmentRecords,
 		DetectionBearingSourceRecords: meta.DetectionBearingSourceRecords,

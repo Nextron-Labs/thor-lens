@@ -38,6 +38,7 @@ import type {
   OperationsResponse,
 } from '../api/types';
 import { getHostnameColor } from '../theme';
+import { timelinePointCount } from '../utils/caseCoverage';
 import {
   formatAbsoluteTime,
   formatBytes,
@@ -530,12 +531,7 @@ export function ServiceOperationsView({
     receiverHasCaseData ? caseScans.length : undefined,
   );
   const sourceRecords = finiteNumber(meta?.source_records, meta?.input_lines);
-  const timelinePoints = meta
-    ? finiteNumber(
-      meta.timeline_timed_rows,
-      Math.max(0, meta.timeline_rows - (meta.untimed_rows ?? 0)),
-    )
-    : undefined;
+  const timelinePoints = meta ? timelinePointCount(meta) : undefined;
   const fallbackHostCount = Math.max(caseHostnames.size, observedHostCount ?? 0);
   const isNetworkCase = receiverHasCaseData;
   const hostCount = isNetworkCase

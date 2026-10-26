@@ -264,7 +264,9 @@ uses `live-thor-network-YYYY-MM-DD` and adds the first free suffix (`-2`, `-3`,
 and so on) when the daily name is already sealed or belongs to another case. If
 more than one unfinished automatic session exists, startup stops with a clear
 request for an explicit `--ingest-case` rather than merging or abandoning
-evidence by guessing. The Operations page shows the selected case, but does not
+evidence by guessing. A session whose manifest the receiver cannot read is not
+resumed but keeps its name; `--ingest-case` with that name reports why the
+receiver refuses it. The Operations page shows the selected case, but does not
 allow switching the receiver destination while records may be arriving. This
 prevents a single receive session from being split silently across cases. One
 case can still receive scans from many hosts concurrently.
@@ -354,6 +356,22 @@ but pauses receiver auto-activation for the rest of the process. A case can
 still be opened manually to restore MCP access; restarting restores automatic
 receiver binding.
 
+Lens collects committed records into larger batches instead of publishing one
+per checkpoint: it publishes the waiting records once they amount to 4 MiB, or
+5 seconds after it first found them waiting, whichever comes first. Each batch
+writes one Parquet file per month its events fall into, and every query reads
+every file, so fewer, larger batches keep a long-running case fast. A record
+therefore becomes queryable up to about 5 seconds after its checkpoint, plus
+the time to normalize the batch; until then the **Network receiver** tab counts
+it as processing. The first batch of a case is published at once, so the case
+can be opened as soon as records arrive. Sealing projects every committed
+record before it publishes the case, a scan removal preview first projects the
+waiting records when the case does not hold all of that scan's records yet, and
+stopping the service projects the records Lens was holding back. Records
+committed but not yet projected when the process ended, for example in a
+crash, are projected as soon as the service starts again; the receive session
+is their durable copy.
+
 If Lens cannot process a committed checkpoint into the case, it keeps the
 received data and retries. Until a retry succeeds, the **Network receiver** tab
 shows **Newly received records are not ready for analysis** below its
@@ -420,8 +438,15 @@ published successfully.
 The seal action can combine several already previewed removals with finalization
 in one request. Lens revalidates every scan, confirmation token, active
 connection, annotation reference, and active-agent guard before changing any
-scan. It then removes the confirmed set in one durable receiver checkpoint,
-rebuilds the live projection once, and seals only after cleanup succeeds. This
+scan. It also checks that the seal would be accepted once those scans are
+gone, and refuses the request with `409 Conflict` before removing anything
+when it would not: when the remaining scans are incomplete and the request
+does not allow a partial seal, when no received records would remain, or
+while any sender is connected. It then removes the confirmed set in one
+durable receiver checkpoint, rebuilds the live projection once, and seals only
+after cleanup succeeds. That check does not pause receipt: a sender that
+connects while the cleanup rebuilds the case still makes the seal fail after
+the removal, and the seal can be tried again once it disconnects. This
 supports the common workflow of removing failed attempts after successful
 same-host retries without a sequence of separate rebuilds. One seal removes at
 most 256 scans. When more attempts qualify, the review checks and offers the
@@ -430,9 +455,12 @@ scans** before sealing, or keep them.
 
 After a receive case is sealed, a later receiver without an explicit case name
 uses the next free daily suffix. Use `--ingest-case` when separate populations
-need stable, meaningful names. The configured case name is reserved while its
-receiver session exists, so a browser import cannot silently take the same
-destination.
+need stable, meaningful names. A new name follows the rules of `import --case`:
+no path separators, no `< > : " | ? *`, no trailing period, and no Windows
+device name such as `CON`. A receive session or case that already uses a name,
+for example one started by an older version, keeps it. The configured case
+name is reserved while its receiver session exists, so a browser import cannot
+silently take the same destination.
 
 ## Local API
 
@@ -452,7 +480,10 @@ The browser uses these loopback-only control-plane endpoints:
   ```
 
   Every cleanup entry is prevalidated before any is removed. A stale, blocked,
-  connected, or referenced scan prevents both cleanup and finalization.
+  connected, or referenced scan prevents both cleanup and finalization. So
+  does a seal that would be refused once the selected scans are gone
+  (`409 Conflict`: incomplete remaining scans with `allow_partial: false`, no
+  remaining records, or a connected sender).
   `cleanup_scans` holds at most 256 entries; a longer list is refused with
   `400 Bad Request` before anything changes.
 - `POST /api/ingest/scans/{scan_ref}/removal-preview` checks whether a
@@ -472,8 +503,9 @@ the separate TCP/TLS listener, not to the HTTP API.
 
 - Input is limited to THOR JSON Log v3 (`v3.x`) records.
 - Records become queryable after their durable receive checkpoint has been
-  normalized into an immutable live batch. They are not exposed from an
-  uncommitted socket buffer or partial frame.
+  normalized into an immutable live batch, up to about 5 seconds after the
+  checkpoint (see above). They are not exposed from an uncommitted socket
+  buffer or partial frame.
 - The receiver reports what Lens observed. It does not claim that THOR is still
   running, failed, or reached a percentage of completion.
 - TCP provides ordered delivery and backpressure, but native Syslog has no

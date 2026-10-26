@@ -96,6 +96,7 @@ func processAuditMessageLine(caseName, line string) ([]timeline.Event, *lineDiag
 		if observed, err := parseTimestamp(message.Time); err == nil {
 			if !isStandardV3SentinelTimestamp(observed) {
 				base.ObservedAt = &observed
+				diagnostic = observedAtOutsideStorageDiagnostic("time", message.Time, observed)
 			}
 		} else {
 			diagnostic = &lineDiagnostic{
@@ -131,8 +132,8 @@ func processAuditMessageLine(caseName, line string) ([]timeline.Event, *lineDiag
 // usable timestamp (typically just OBSERVED), so compiler headers, certificate
 // validity and other payload dates never position the record, just as they
 // do not in the standard log. Legacy records keep the generic object search.
-func auditV3SchemaTimestamps(objectType string, record timeline.AuditRecord, handler types.TypeHandler) []timeline.TimestampCandidate {
-	extracted, _ := extractStandardV3Timestamps(objectType, record.Object, record.References, handler)
+func auditV3SchemaTimestamps(objectType string, record timeline.AuditRecord, object *types.Object, handler types.TypeHandler) []timeline.TimestampCandidate {
+	extracted, _ := extractStandardV3Timestamps(objectType, object, record.References, handler)
 	candidates := make([]timeline.TimestampCandidate, 0, len(extracted))
 	for _, candidate := range extracted {
 		candidates = append(candidates, candidate.TimestampCandidate)

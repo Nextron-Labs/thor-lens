@@ -157,6 +157,10 @@ bucket API does not expose per-host score sums. Tooltips provide exact host
 counts and percentages, rank the five largest host contributions, and summarize
 the remainder instead of relying on color alone.
 
+Scores have the same color in every view, in the bands of the histogram legend:
+up to 20 unscored, 21–39 Info, 40–59 Notice, 60–80 Warning, and 81 or more
+Alert. The score card of the **Overview** tab names the band.
+
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
 year interval. Drag across the plot to select a range, click a bucket to zoom,
@@ -205,6 +209,9 @@ select the inspected event in the table, and retain a reference-target search
 when one was used. An unsent comment or tag stays with the event it was typed
 for: a referenced event starts with its own fields, and **Back** restores the
 text. Closing the details or selecting another table row discards unsent text.
+A save belongs to its event as well: while it runs, only that event's **Add**
+buttons wait, and if it fails, the error shows on that event, also after
+**Back**, until its text changes.
 
 Detail tabs are:
 
@@ -301,7 +308,10 @@ See [agent configuration](agents/config.md) and
 ## Keyboard shortcuts
 
 Timeline shortcuts are disabled while focus is in an input or textarea and do
-not intercept Command/Ctrl/Alt combinations.
+not intercept Command/Ctrl/Alt combinations. While the details drawer of
+narrower screens is open, `b` and `t` act on the event it shows and `Esc`
+closes the drawer; the other shortcuts would change the timeline behind it and
+do nothing.
 
 | Key | Action |
 |---|---|

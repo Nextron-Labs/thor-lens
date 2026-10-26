@@ -47,6 +47,35 @@ type CaseMeta struct {
 	Ingestion                     *IngestionMeta   `json:"ingestion,omitempty"`
 }
 
+// SourceCounts are the source records of a case and the timeline rows that
+// have a timeline time and that have no time at all.
+type SourceCounts struct {
+	SourceRecords     int64
+	TimelineTimedRows int64
+	FullyUntimedRows  int64
+}
+
+// NormalizedSourceCounts returns the source counts of m. Metadata written
+// before the importer counted source records has none; every input line that
+// is not blank was one record then. Metadata written before the importer split
+// the rows by time has none of the split counts; every untimed row counts as
+// fully untimed then.
+func (m *CaseMeta) NormalizedSourceCounts() SourceCounts {
+	counts := SourceCounts{
+		SourceRecords:     m.SourceRecords,
+		TimelineTimedRows: m.TimelineTimedRows,
+		FullyUntimedRows:  m.FullyUntimedRows,
+	}
+	if counts.SourceRecords == 0 && m.InputLines > 0 {
+		counts.SourceRecords = m.InputLines - m.BlankLines
+	}
+	if counts.TimelineTimedRows == 0 && m.ObservationOnlyRows == 0 && counts.FullyUntimedRows == 0 && m.TimelineRows > 0 {
+		counts.TimelineTimedRows = m.TimelineRows - m.UntimedRows
+		counts.FullyUntimedRows = m.UntimedRows
+	}
+	return counts
+}
+
 // IngestionMeta records source-scan evidence for both finite files and
 // network-received populations. NetworkReceived distinguishes receiver
 // sessions from file imports. Completion, count coverage, and ingestion health

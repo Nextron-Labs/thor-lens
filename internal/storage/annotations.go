@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -932,53 +934,13 @@ func parseSQLiteTimestamp(value string) (time.Time, error) {
 
 // Tag operations
 
-// GetTags returns all tags for an event
+// GetTags returns the tags of an event as GetEventAnnotations does.
 func (s *AnnotationsStore) GetTags(eventID string) ([]Tag, error) {
-	rows, err := s.db.Query(`
-		SELECT t.tag, t.category,
-		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
-		FROM tags t
-		LEFT JOIN annotation_provenance p ON p.id = (
-			SELECT latest.id
-			FROM annotation_provenance latest
-			WHERE latest.annotation_type = 'tag'
-			  AND latest.event_id = t.event_id
-			  AND latest.value = t.tag
-			  AND latest.category = t.category
-			  AND latest.reverted_at IS NULL
-			ORDER BY latest.id DESC
-			LIMIT 1
-		)
-		WHERE t.event_id = ?
-		ORDER BY t.tag`, eventID)
-	if err != nil {
+	annotations := map[string]*EventAnnotations{eventID: {}}
+	if err := readTags(s.db, []string{eventID}, true, annotations); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var tags []Tag
-	for rows.Next() {
-		var tag Tag
-		var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
-		if err := rows.Scan(
-			&tag.Name, &tag.Category,
-			&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
-		); err != nil {
-			return nil, err
-		}
-		// Default to "human" if category is empty
-		if tag.Category == "" {
-			tag.Category = "human"
-		}
-		tag.Provenance, err = scanAnnotationProvenance(
-			runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
-		)
-		if err != nil {
-			return nil, err
-		}
-		tags = append(tags, tag)
-	}
-	return tags, rows.Err()
+	return annotations[eventID].Tags, nil
 }
 
 // AddTag adds a tag to an event with optional category
@@ -1256,7 +1218,8 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 
 // DeleteTagWithCategoryIfPresent removes a tag like DeleteTagWithCategory and
 // reports whether it did. It returns false when the event carries no such tag
-// in that category.
+// in that category. Tags are compared as TrimTag leaves them, so every
+// spelling of the tag goes, also one an older version stored with blanks.
 func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category string) (bool, error) {
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
@@ -1267,13 +1230,14 @@ func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category
 		return false, err
 	}
 	defer tx.Rollback()
+	tag = TrimTag(tag)
 	reserved := isReservedCaseDispositionTag(tag)
 	result, err := tx.Exec(`
 		DELETE FROM tags
 		WHERE event_id = ? AND category = ?
 		  AND (
-			(? = 1 AND tag = ? COLLATE NOCASE)
-			OR (? = 0 AND tag = ?)
+			(? = 1 AND trim(tag, ?) = ? COLLATE NOCASE)
+			OR (? = 0 AND trim(tag, ?) = ?)
 		  )
 		  AND NOT (
 			? = 1 AND EXISTS (
@@ -1282,7 +1246,7 @@ func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category
 			)
 		  )`,
 		eventID, category,
-		reserved, tag, reserved, tag,
+		reserved, blanks, tag, reserved, blanks, tag,
 		reserved, CaseDispositionDismissed,
 	)
 	if err != nil {
@@ -1375,54 +1339,14 @@ func (s *AnnotationsStore) DeleteAllTagsWithCategory(category string) error {
 
 // Comment operations
 
-// GetComments returns all comments for an event
+// GetComments returns the comments of an event as
+// GetEventAnnotationsFullBatch does.
 func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
-	rows, err := s.db.Query(
-		`SELECT c.id, c.event_id, c.comment, c.category, c.created_at,
-		        p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
-		 FROM comments c
-		 LEFT JOIN annotation_provenance p ON p.id = (
-			 SELECT latest.id
-			 FROM annotation_provenance latest
-			 WHERE latest.annotation_type = 'comment'
-			   AND latest.annotation_row_id = c.id
-			   AND latest.reverted_at IS NULL
-			 ORDER BY latest.id DESC
-			 LIMIT 1
-		 )
-		 WHERE c.event_id = ?
-		 ORDER BY c.created_at, c.id`,
-		eventID,
-	)
-	if err != nil {
+	annotations := map[string]*EventAnnotations{eventID: {}}
+	if err := readComments(s.db, []string{eventID}, annotations); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var comments []Comment
-	for rows.Next() {
-		var c Comment
-		var createdAt string
-		var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
-		if err := rows.Scan(
-			&c.ID, &c.EventID, &c.Comment, &c.Category, &createdAt,
-			&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
-		); err != nil {
-			return nil, err
-		}
-		c.CreatedAt, err = parseSQLiteTimestamp(createdAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse comment timestamp: %w", err)
-		}
-		c.Provenance, err = scanAnnotationProvenance(
-			runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
-		)
-		if err != nil {
-			return nil, err
-		}
-		comments = append(comments, c)
-	}
-	return comments, rows.Err()
+	return annotations[eventID].Comments, nil
 }
 
 // AddComment adds a comment to an event
@@ -1697,56 +1621,16 @@ func bookmarkStateTx(tx *sql.Tx, eventID, category string) (*string, bool, error
 	return &label, true, nil
 }
 
-// GetBookmarks returns the human and agent bookmark records for an event.
-// For agent bookmarks, Provenance contains the most recent attribution;
-// callers needing every contributing run should use GetAnnotationProvenance.
+// GetBookmarks returns the human and agent bookmark records for an event as
+// GetEventAnnotations does. For agent bookmarks, Provenance contains the most
+// recent attribution; callers needing every contributing run should use
+// GetAnnotationProvenance.
 func (s *AnnotationsStore) GetBookmarks(eventID string) ([]Bookmark, error) {
-	rows, err := s.db.Query(`
-		SELECT b.event_id, COALESCE(b.label, ''), b.category, b.created_at,
-		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
-		FROM bookmarks b
-		LEFT JOIN annotation_provenance p ON p.id = (
-			SELECT latest.id
-			FROM annotation_provenance latest
-			WHERE latest.annotation_type = 'bookmark'
-			  AND latest.event_id = b.event_id
-			  AND latest.category = b.category
-			  AND latest.value = COALESCE(b.label, '')
-			  AND latest.reverted_at IS NULL
-			ORDER BY latest.id DESC
-			LIMIT 1
-		)
-		WHERE b.event_id = ?
-		ORDER BY b.category`, eventID)
-	if err != nil {
+	annotations := map[string]*EventAnnotations{eventID: {}}
+	if err := readBookmarks(s.db, []string{eventID}, true, annotations); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	bookmarks := make([]Bookmark, 0, 2)
-	for rows.Next() {
-		var bookmark Bookmark
-		var createdAt string
-		var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
-		if err := rows.Scan(
-			&bookmark.EventID, &bookmark.Label, &bookmark.Category, &createdAt,
-			&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
-		); err != nil {
-			return nil, err
-		}
-		bookmark.CreatedAt, err = parseSQLiteTimestamp(createdAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse bookmark timestamp: %w", err)
-		}
-		bookmark.Provenance, err = scanAnnotationProvenance(
-			runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
-		)
-		if err != nil {
-			return nil, err
-		}
-		bookmarks = append(bookmarks, bookmark)
-	}
-	return bookmarks, rows.Err()
+	return annotations[eventID].Bookmarks, nil
 }
 
 // DeleteBookmark removes a bookmark
@@ -1792,44 +1676,60 @@ func (s *AnnotationsStore) DeleteBookmarkWithCategoryIfPresent(eventID, category
 	return deleted > 0, nil
 }
 
-// GetEventAnnotations returns merged annotation data for an event
-func (s *AnnotationsStore) GetEventAnnotations(eventID string) (*EventAnnotations, error) {
-	annotations := &EventAnnotations{}
+// Annotation readers
+//
+// Every reader of the tags, bookmarks and comments of given events runs the
+// statements below, so the event detail, the event list, the Case View and the
+// MCP tools report the same annotations with the same provenance and in the
+// same order: tags by tag text and category, bookmarks by category, comments
+// in the order they were written.
 
-	// Get tags
-	tags, err := s.GetTags(eventID)
-	if err != nil {
-		return nil, err
-	}
-	annotations.Tags = tags
-
-	// Load bookmarks and retain the legacy merged fields.
-	bookmarks, err := s.GetBookmarks(eventID)
-	if err != nil {
-		return nil, err
-	}
-	annotations.Bookmarks = bookmarks
-	annotations.Bookmarked = len(bookmarks) > 0
-	for _, bookmark := range bookmarks {
-		annotations.BookmarkCategories = append(annotations.BookmarkCategories, bookmark.Category)
-	}
-
-	// Count comments
-	var count int
-	err = s.db.QueryRow(
-		"SELECT COUNT(*) FROM comments WHERE event_id = ?",
-		eventID,
-	).Scan(&count)
-	if err != nil {
-		return nil, err
-	}
-	annotations.CommentCount = count
-
-	return annotations, nil
+// annotationLoad selects what loadAnnotations reads. Every load reads the
+// tags, the bookmark categories and the comment count.
+type annotationLoad struct {
+	// details adds the provenance of each agent tag and the bookmarks with
+	// their labels and provenance.
+	details bool
+	// comments adds every comment with its provenance.
+	comments bool
 }
 
-// GetEventAnnotationsBatch returns annotations for every requested event using batched queries.
+// annotationQuerier is the part of *sql.DB and *sql.Conn the readers use.
+type annotationQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// GetEventAnnotations returns the tags and bookmarks of an event with their
+// provenance, and its comment count.
+func (s *AnnotationsStore) GetEventAnnotations(eventID string) (*EventAnnotations, error) {
+	annotations, err := s.loadAnnotations([]string{eventID}, annotationLoad{details: true})
+	if err != nil {
+		return nil, err
+	}
+	if event := annotations[eventID]; event != nil {
+		return event, nil
+	}
+	return &EventAnnotations{}, nil
+}
+
+// GetEventAnnotationsBatch returns the annotation summary the event list
+// shows for every requested event: the tags without provenance, the bookmark
+// categories and the comment count.
 func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[string]*EventAnnotations, error) {
+	return s.loadAnnotations(eventIDs, annotationLoad{})
+}
+
+// GetEventAnnotationsFullBatch returns the annotation content needed by the
+// case view: what GetEventAnnotations returns plus every comment. The normal
+// event list deliberately uses GetEventAnnotationsBatch so it does not
+// transfer every comment and bookmark label for table rows.
+func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[string]*EventAnnotations, error) {
+	return s.loadAnnotations(eventIDs, annotationLoad{details: true, comments: true})
+}
+
+// loadAnnotations returns the annotations of every requested event that is
+// not empty, all read in one snapshot of the database.
+func (s *AnnotationsStore) loadAnnotations(eventIDs []string, load annotationLoad) (map[string]*EventAnnotations, error) {
 	result := make(map[string]*EventAnnotations, len(eventIDs))
 	unique := make([]string, 0, len(eventIDs))
 	for _, eventID := range eventIDs {
@@ -1839,206 +1739,260 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 		if _, exists := result[eventID]; exists {
 			continue
 		}
-		result[eventID] = &EventAnnotations{Tags: []Tag{}}
+		result[eventID] = &EventAnnotations{}
 		unique = append(unique, eventID)
 	}
+	if len(unique) == 0 {
+		return result, nil
+	}
 
-	const chunkSize = 500
-	for start := 0; start < len(unique); start += chunkSize {
-		end := min(start+chunkSize, len(unique))
-		chunk := unique[start:end]
-		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]interface{}, len(chunk))
-		for i, eventID := range chunk {
-			args[i] = eventID
-		}
-
-		tagRows, err := s.db.Query("SELECT event_id, tag, category FROM tags WHERE event_id IN ("+placeholders+")", args...)
-		if err != nil {
-			return nil, err
-		}
-		for tagRows.Next() {
-			var eventID string
-			var tag Tag
-			if err := tagRows.Scan(&eventID, &tag.Name, &tag.Category); err != nil {
-				tagRows.Close()
-				return nil, err
+	readCommentsOrCount := readCommentCounts
+	if load.comments {
+		readCommentsOrCount = readComments
+	}
+	err := s.readSnapshot(func(q annotationQuerier) error {
+		const chunkSize = 500
+		for start := 0; start < len(unique); start += chunkSize {
+			chunk := unique[start:min(start+chunkSize, len(unique))]
+			if err := readTags(q, chunk, load.details, result); err != nil {
+				return err
 			}
-			if tag.Category == "" {
-				tag.Category = "human"
+			if err := readBookmarks(q, chunk, load.details, result); err != nil {
+				return err
 			}
-			result[eventID].Tags = append(result[eventID].Tags, tag)
-		}
-		if err := tagRows.Err(); err != nil {
-			tagRows.Close()
-			return nil, err
-		}
-		if err := tagRows.Close(); err != nil {
-			return nil, err
-		}
-
-		bookmarkRows, err := s.db.Query("SELECT event_id, category FROM bookmarks WHERE event_id IN ("+placeholders+")", args...)
-		if err != nil {
-			return nil, err
-		}
-		for bookmarkRows.Next() {
-			var eventID string
-			var category string
-			if err := bookmarkRows.Scan(&eventID, &category); err != nil {
-				bookmarkRows.Close()
-				return nil, err
+			if err := readCommentsOrCount(q, chunk, result); err != nil {
+				return err
 			}
-			result[eventID].Bookmarked = true
-			result[eventID].BookmarkCategories = append(result[eventID].BookmarkCategories, category)
 		}
-		if err := bookmarkRows.Err(); err != nil {
-			bookmarkRows.Close()
-			return nil, err
-		}
-		if err := bookmarkRows.Close(); err != nil {
-			return nil, err
-		}
-
-		commentRows, err := s.db.Query("SELECT event_id, COUNT(*) FROM comments WHERE event_id IN ("+placeholders+") GROUP BY event_id", args...)
-		if err != nil {
-			return nil, err
-		}
-		for commentRows.Next() {
-			var eventID string
-			var count int
-			if err := commentRows.Scan(&eventID, &count); err != nil {
-				commentRows.Close()
-				return nil, err
-			}
-			result[eventID].CommentCount = count
-		}
-		if err := commentRows.Err(); err != nil {
-			commentRows.Close()
-			return nil, err
-		}
-		if err := commentRows.Close(); err != nil {
-			return nil, err
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
 
-// GetEventAnnotationsFullBatch returns the annotation content needed by the
-// case view. The normal event list deliberately uses GetEventAnnotationsBatch
-// so it does not transfer every comment and bookmark label for table rows.
-func (s *AnnotationsStore) GetEventAnnotationsFullBatch(eventIDs []string) (map[string]*EventAnnotations, error) {
-	result, err := s.GetEventAnnotationsBatch(eventIDs)
+// readSnapshot runs read inside one read transaction, so all of its statements
+// see the database as one commit left it. The store's DSN makes db.Begin take
+// the write lock (_txlock=immediate), which would make readers wait for every
+// writer and for each other; a deferred transaction on a dedicated connection
+// takes none. Its snapshot starts with the first statement.
+func (s *AnnotationsStore) readSnapshot(read func(annotationQuerier) error) error {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	unique := make([]string, 0, len(result))
-	for eventID := range result {
-		unique = append(unique, eventID)
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+		return err
 	}
+	defer func() {
+		if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+			// A connection that may still be inside the transaction must not
+			// return to the pool, where later statements would run in it.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	return read(conn)
+}
 
-	const chunkSize = 500
-	for start := 0; start < len(unique); start += chunkSize {
-		end := min(start+chunkSize, len(unique))
-		chunk := unique[start:end]
-		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]interface{}, len(chunk))
-		for i, eventID := range chunk {
-			args[i] = eventID
-		}
-
-		bookmarkRows, err := s.db.Query(
-			"SELECT event_id, COALESCE(label, ''), category, created_at FROM bookmarks WHERE event_id IN ("+placeholders+") ORDER BY created_at, category",
-			args...,
-		)
-		if err != nil {
-			return nil, err
-		}
-		for bookmarkRows.Next() {
-			var bookmark Bookmark
-			var createdAt string
-			if err := bookmarkRows.Scan(
-				&bookmark.EventID, &bookmark.Label, &bookmark.Category, &createdAt,
-			); err != nil {
-				bookmarkRows.Close()
-				return nil, err
-			}
-			bookmark.CreatedAt, err = parseSQLiteTimestamp(createdAt)
-			if err != nil {
-				bookmarkRows.Close()
-				return nil, fmt.Errorf("parse bookmark timestamp: %w", err)
-			}
-			result[bookmark.EventID].Bookmarks = append(
-				result[bookmark.EventID].Bookmarks,
-				bookmark,
-			)
-		}
-		if err := bookmarkRows.Err(); err != nil {
-			bookmarkRows.Close()
-			return nil, err
-		}
-		if err := bookmarkRows.Close(); err != nil {
-			return nil, err
-		}
-
-		commentRows, err := s.db.Query(
-			`SELECT c.id, c.event_id, c.comment, c.category, c.created_at,
-			        p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
-			 FROM comments c
-			 LEFT JOIN annotation_provenance p ON p.id = (
-				 SELECT latest.id
-				 FROM annotation_provenance latest
-				 WHERE latest.annotation_type = 'comment'
-				   AND latest.annotation_row_id = c.id
-				   AND latest.reverted_at IS NULL
-				 ORDER BY latest.id DESC
-				 LIMIT 1
-			 )
-			 WHERE c.event_id IN (`+placeholders+`)
-			 ORDER BY c.created_at, c.id`,
-			args...,
-		)
-		if err != nil {
-			return nil, err
-		}
-		for commentRows.Next() {
-			var comment Comment
-			var createdAt string
-			var runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
-			if err := commentRows.Scan(
-				&comment.ID, &comment.EventID, &comment.Comment, &comment.Category, &createdAt,
-				&runID, &scenarioID, &seedEventID, &relationship, &reason, &metadataJSON,
-			); err != nil {
-				commentRows.Close()
-				return nil, err
-			}
-			comment.CreatedAt, err = parseSQLiteTimestamp(createdAt)
-			if err != nil {
-				commentRows.Close()
-				return nil, fmt.Errorf("parse comment timestamp: %w", err)
-			}
-			comment.Provenance, err = scanAnnotationProvenance(
-				runID.String, scenarioID.String, seedEventID, relationship, reason, metadataJSON,
-			)
-			if err != nil {
-				commentRows.Close()
-				return nil, err
-			}
-			result[comment.EventID].Comments = append(
-				result[comment.EventID].Comments,
-				comment,
-			)
-		}
-		if err := commentRows.Err(); err != nil {
-			commentRows.Close()
-			return nil, err
-		}
-		if err := commentRows.Close(); err != nil {
-			return nil, err
-		}
+// annotationIDArgs returns the placeholders and arguments of an IN list of
+// event IDs.
+func annotationIDArgs(eventIDs []string) (string, []any) {
+	args := make([]any, len(eventIDs))
+	for i, eventID := range eventIDs {
+		args[i] = eventID
 	}
+	return strings.TrimRight(strings.Repeat("?,", len(eventIDs)), ","), args
+}
 
-	return result, nil
+// latestProvenanceJoin joins as p the newest provenance record that was not
+// reverted among the records match selects.
+func latestProvenanceJoin(match string) string {
+	return `
+		LEFT JOIN annotation_provenance p ON p.id = (
+			SELECT latest.id
+			FROM annotation_provenance latest
+			WHERE ` + match + `
+			  AND latest.reverted_at IS NULL
+			ORDER BY latest.id DESC
+			LIMIT 1
+		)`
+}
+
+const latestProvenanceColumns = "p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json"
+
+// provenanceColumns receives the latestProvenanceColumns of a row.
+type provenanceColumns struct {
+	runID, scenarioID, seedEventID, relationship, reason, metadataJSON sql.NullString
+}
+
+func (c *provenanceColumns) dest() []any {
+	return []any{&c.runID, &c.scenarioID, &c.seedEventID, &c.relationship, &c.reason, &c.metadataJSON}
+}
+
+func (c *provenanceColumns) provenance() (*AnnotationProvenance, error) {
+	return scanAnnotationProvenance(c.runID.String, c.scenarioID.String, c.seedEventID, c.relationship, c.reason, c.metadataJSON)
+}
+
+// readTags appends the tags of the events to their annotations, ordered by
+// tag and category. With provenance, each agent tag carries its latest
+// attribution that was not reverted.
+func readTags(q annotationQuerier, eventIDs []string, provenance bool, annotations map[string]*EventAnnotations) error {
+	columns, join := "", ""
+	if provenance {
+		columns = ", " + latestProvenanceColumns
+		join = latestProvenanceJoin(`latest.annotation_type = 'tag'
+			  AND latest.event_id = t.event_id
+			  AND latest.value = t.tag
+			  AND latest.category = t.category`)
+	}
+	placeholders, args := annotationIDArgs(eventIDs)
+	rows, err := q.QueryContext(context.Background(), `
+		SELECT t.event_id, t.tag, t.category`+columns+`
+		FROM tags t`+join+`
+		WHERE t.event_id IN (`+placeholders+`)
+		ORDER BY t.event_id, t.tag, t.category`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventID string
+		var tag Tag
+		var attribution provenanceColumns
+		dest := []any{&eventID, &tag.Name, &tag.Category}
+		if provenance {
+			dest = append(dest, attribution.dest()...)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		if tag.Category == "" {
+			tag.Category = AnnotationCategoryHuman
+		}
+		if provenance {
+			if tag.Provenance, err = attribution.provenance(); err != nil {
+				return err
+			}
+		}
+		annotations[eventID].Tags = append(annotations[eventID].Tags, tag)
+	}
+	return rows.Err()
+}
+
+// readBookmarks records the bookmarks of the events, ordered by category: the
+// categories always, and with details the bookmarks with their labels and the
+// latest attribution of each agent bookmark that was not reverted.
+func readBookmarks(q annotationQuerier, eventIDs []string, details bool, annotations map[string]*EventAnnotations) error {
+	columns, join := "", ""
+	if details {
+		columns = ", COALESCE(b.label, ''), b.created_at, " + latestProvenanceColumns
+		join = latestProvenanceJoin(`latest.annotation_type = 'bookmark'
+			  AND latest.event_id = b.event_id
+			  AND latest.category = b.category
+			  AND latest.value = COALESCE(b.label, '')`)
+	}
+	placeholders, args := annotationIDArgs(eventIDs)
+	rows, err := q.QueryContext(context.Background(), `
+		SELECT b.event_id, b.category`+columns+`
+		FROM bookmarks b`+join+`
+		WHERE b.event_id IN (`+placeholders+`)
+		ORDER BY b.event_id, b.category`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bookmark Bookmark
+		var createdAt string
+		var attribution provenanceColumns
+		dest := []any{&bookmark.EventID, &bookmark.Category}
+		if details {
+			dest = append(dest, &bookmark.Label, &createdAt)
+			dest = append(dest, attribution.dest()...)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		event := annotations[bookmark.EventID]
+		event.Bookmarked = true
+		event.BookmarkCategories = append(event.BookmarkCategories, bookmark.Category)
+		if !details {
+			continue
+		}
+		if bookmark.CreatedAt, err = parseSQLiteTimestamp(createdAt); err != nil {
+			return fmt.Errorf("parse bookmark timestamp: %w", err)
+		}
+		if bookmark.Provenance, err = attribution.provenance(); err != nil {
+			return err
+		}
+		event.Bookmarks = append(event.Bookmarks, bookmark)
+	}
+	return rows.Err()
+}
+
+// commentsQuery selects the comments of the events listed by placeholders with
+// the latest attribution of each agent comment that was not reverted, in the
+// order they were written.
+func commentsQuery(placeholders string) string {
+	return `
+		SELECT c.id, c.event_id, c.comment, c.category, c.created_at, ` + latestProvenanceColumns + `
+		FROM comments c` + latestProvenanceJoin(`latest.annotation_type = 'comment'
+			  AND latest.annotation_row_id = c.id`) + `
+		WHERE c.event_id IN (` + placeholders + `)
+		ORDER BY c.created_at, c.id`
+}
+
+// readComments appends the comments of the events to their annotations and
+// counts them.
+func readComments(q annotationQuerier, eventIDs []string, annotations map[string]*EventAnnotations) error {
+	placeholders, args := annotationIDArgs(eventIDs)
+	rows, err := q.QueryContext(context.Background(), commentsQuery(placeholders), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var comment Comment
+		var createdAt string
+		var attribution provenanceColumns
+		dest := append([]any{&comment.ID, &comment.EventID, &comment.Comment, &comment.Category, &createdAt}, attribution.dest()...)
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		if comment.CreatedAt, err = parseSQLiteTimestamp(createdAt); err != nil {
+			return fmt.Errorf("parse comment timestamp: %w", err)
+		}
+		if comment.Provenance, err = attribution.provenance(); err != nil {
+			return err
+		}
+		event := annotations[comment.EventID]
+		event.Comments = append(event.Comments, comment)
+		event.CommentCount = len(event.Comments)
+	}
+	return rows.Err()
+}
+
+// readCommentCounts sets the comment count of the events.
+func readCommentCounts(q annotationQuerier, eventIDs []string, annotations map[string]*EventAnnotations) error {
+	placeholders, args := annotationIDArgs(eventIDs)
+	rows, err := q.QueryContext(context.Background(),
+		"SELECT event_id, COUNT(*) FROM comments WHERE event_id IN ("+placeholders+") GROUP BY event_id", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventID string
+		var count int
+		if err := rows.Scan(&eventID, &count); err != nil {
+			return err
+		}
+		annotations[eventID].CommentCount = count
+	}
+	return rows.Err()
 }
 
 func (s *AnnotationsStore) SelectionExists(selectionID int64) (bool, error) {
@@ -2147,6 +2101,7 @@ func (s *AnnotationsStore) RemoveFromSelectionIfPresent(selectionID int64, event
 
 // GetEventIDsByTags returns event IDs that have the specified tags
 // tagLogic can be "or" (any of the tags) or "and" (all of the tags)
+// Tags are compared as TrimTag leaves them, the requested and the stored ones.
 // Blank and repeated tags are ignored.
 func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]string, error) {
 	tags = distinctNonBlankTags(tags)
@@ -2155,9 +2110,10 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 	}
 
 	var query string
-	args := make([]interface{}, len(tags))
-	for i, tag := range tags {
-		args[i] = tag
+	args := make([]interface{}, 0, len(tags)+3)
+	args = append(args, blanks)
+	for _, tag := range tags {
+		args = append(args, tag)
 	}
 
 	if tagLogic == "and" {
@@ -2173,11 +2129,11 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 		query = `
 			SELECT event_id 
 			FROM tags 
-			WHERE tag IN (` + placeholders + `)
+			WHERE trim(tag, ?) IN (` + placeholders + `)
 			GROUP BY event_id 
-			HAVING COUNT(DISTINCT tag) = ?
+			HAVING COUNT(DISTINCT trim(tag, ?)) = ?
 		`
-		args = append(args, len(tags))
+		args = append(args, blanks, len(tags))
 	} else {
 		// OR logic: event must have ANY of the specified tags
 		placeholders := ""
@@ -2190,7 +2146,7 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 		query = `
 			SELECT DISTINCT event_id 
 			FROM tags 
-			WHERE tag IN (` + placeholders + `)
+			WHERE trim(tag, ?) IN (` + placeholders + `)
 		`
 	}
 
@@ -2211,16 +2167,16 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 	return eventIDs, rows.Err()
 }
 
-// distinctNonBlankTags drops blank and repeated entries from a tag filter.
-// Without this the AND query, which requires COUNT(DISTINCT tag) to equal the
-// number of tags, can never match a filter that repeats a tag or carries a
-// blank entry. Tags are compared exactly, as stored, so a tag saved with
-// surrounding spaces stays findable.
+// distinctNonBlankTags trims the entries of a tag filter as TrimTag does and
+// drops blank and repeated ones. Without this the AND query, which requires
+// the number of distinct matching tags to equal the number of tags, can never
+// match a filter that repeats a tag, in any spelling, or carries a blank entry.
 func distinctNonBlankTags(tags []string) []string {
 	distinct := make([]string, 0, len(tags))
 	seen := make(map[string]struct{}, len(tags))
 	for _, tag := range tags {
-		if strings.TrimSpace(tag) == "" {
+		tag = TrimTag(tag)
+		if tag == "" {
 			continue
 		}
 		if _, duplicate := seen[tag]; duplicate {

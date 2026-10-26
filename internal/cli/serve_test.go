@@ -2,12 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/server"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/spf13/cobra"
 )
 
@@ -125,6 +128,40 @@ func TestValidateServeConfigNetworkIngestionSafety(t *testing.T) {
 	}
 }
 
+// --ingest-case refuses a new case name that is not a valid Windows folder
+// name, as import --case does, as a mistake in the command line. A name that a
+// receive session or a case directory already uses keeps working.
+func TestValidateServeConfigAppliesNewCaseNameRulesToIngestCase(t *testing.T) {
+	casesDir := t.TempDir()
+	cfg := server.Config{CasesDir: casesDir, IngestListen: "127.0.0.1:9443", IngestMaxConnections: 1024}
+	for _, name := range []string{"CON", "a:b", "report."} {
+		rule := timeline.ValidateNewCaseName(name)
+		if rule == nil {
+			t.Fatalf("timeline.ValidateNewCaseName(%q) = nil, want an error", name)
+		}
+		cfg.IngestCase = name
+		err := validateServeConfig(cfg)
+		var usage *usageError
+		if want := "invalid --ingest-case: " + rule.Error(); err == nil || err.Error() != want || !errors.As(err, &usage) {
+			t.Errorf("validateServeConfig() with new --ingest-case %q: error = %v, want the usage error %q", name, err, want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, dir := range []string{filepath.Join(casesDir, ".incoming", "CON"), filepath.Join(casesDir, "a:b")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"CON", "a:b"} {
+		cfg.IngestCase = name
+		if err := validateServeConfig(cfg); err != nil {
+			t.Errorf("validateServeConfig() with existing --ingest-case %q: error = %v, want nil", name, err)
+		}
+	}
+}
+
 func TestPrintServeBannerShowsSafeIngestionEndpoint(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -230,6 +267,7 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 		want string
 	}{
 		{name: "same port", cfg: server.Config{Port: 8080, MCPPort: -1}, want: "MCP:  http://127.0.0.1:8080/mcp"},
+		{name: "explicit same port", cfg: server.Config{Port: 8080, MCPPort: 8080}, want: "MCP:  http://127.0.0.1:8080/mcp"},
 		{name: "separate port", cfg: server.Config{Port: 8080, MCPPort: 9091}, want: "MCP:  http://127.0.0.1:9091/mcp"},
 	}
 	for _, test := range tests {
@@ -244,6 +282,15 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 				t.Fatalf("banner still advertises the compatibility route:\n%s", stdout.String())
 			}
 		})
+	}
+}
+
+func TestPrintServeBannerOmitsDisabledMCP(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 0, CaseDir: "/evidence/cases/incident"})
+	if strings.Contains(stdout.String(), "MCP:") || strings.Contains(stdout.String(), "/mcp") {
+		t.Fatalf("banner advertises MCP although it is disabled:\n%s", stdout.String())
 	}
 }
 

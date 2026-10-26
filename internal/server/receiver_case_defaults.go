@@ -14,8 +14,6 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/ingest"
 )
 
-const receiverManifestVersion = 1
-
 var automaticReceiverCaseName = regexp.MustCompile(`^live-thor-network-(\d{4}-\d{2}-\d{2})(?:-([2-9][0-9]*))?$`)
 
 // resolveReceiverCaseDefault chooses a durable receiver session only when the
@@ -38,14 +36,6 @@ func resolveReceiverCaseDefault(cfg Config, now time.Time) (Config, error) {
 	cfg.IngestCase = caseName
 	cfg.IngestCaseAutomatic = true
 	return cfg, nil
-}
-
-type receiverManifestIdentity struct {
-	Version     int                   `json:"version"`
-	SessionID   string                `json:"session_id"`
-	CaseName    string                `json:"case_name"`
-	AutoManaged bool                  `json:"auto_managed"`
-	Lifecycle   ingest.LifecycleState `json:"lifecycle"`
 }
 
 type receiverCaseIdentity struct {
@@ -149,29 +139,16 @@ func receiverCaseNames(casesDir string) (map[string][]string, error) {
 	return names, nil
 }
 
-func readReceiverManifestIdentity(sessionDir, expectedName string) (receiverManifestIdentity, bool) {
+func readReceiverManifestIdentity(sessionDir, expectedName string) (ingest.SessionIdentity, bool) {
 	info, err := os.Lstat(sessionDir)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return receiverManifestIdentity{}, false
+		return ingest.SessionIdentity{}, false
 	}
-	manifestPath := filepath.Join(sessionDir, "manifest.json")
-	manifestInfo, err := os.Lstat(manifestPath)
-	if err != nil || manifestInfo.Mode()&os.ModeSymlink != 0 || !manifestInfo.Mode().IsRegular() {
-		return receiverManifestIdentity{}, false
+	identity, err := ingest.ReadSessionIdentity(sessionDir, expectedName)
+	if err != nil || !identity.AutoManaged || strings.TrimSpace(identity.SessionID) == "" {
+		return ingest.SessionIdentity{}, false
 	}
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return receiverManifestIdentity{}, false
-	}
-	var manifest receiverManifestIdentity
-	if err := json.Unmarshal(data, &manifest); err != nil ||
-		manifest.Version != receiverManifestVersion ||
-		manifest.CaseName != expectedName ||
-		!manifest.AutoManaged ||
-		strings.TrimSpace(manifest.SessionID) == "" {
-		return receiverManifestIdentity{}, false
-	}
-	return manifest, true
+	return identity, true
 }
 
 func isRecoverableReceiverLifecycle(lifecycle ingest.LifecycleState) bool {
