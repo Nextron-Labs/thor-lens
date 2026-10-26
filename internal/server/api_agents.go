@@ -144,11 +144,6 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, map[string]string{"run_id": runID})
 }
 
-// HandleStartAllScenarios starts a single agent that processes all scenarios sequentially
-func (h *APIHandler) HandleStartAllScenarios(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, "All-scenarios mode is not implemented; use batch runs")
-}
-
 // HandleStartBatchAgentRuns starts multiple agent runs in parallel
 func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Request) {
 	var req struct {

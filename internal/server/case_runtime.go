@@ -297,7 +297,6 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/agents/runs", api.HandleListAgentRuns)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}", api.HandleGetAgentRun)
 	mux.HandleFunc("POST /api/agents/runs", api.HandleStartAgentRun)
-	mux.HandleFunc("POST /api/agents/runs/all", api.HandleStartAllScenarios)
 	mux.HandleFunc("POST /api/agents/runs/batch", api.HandleStartBatchAgentRuns)
 	mux.HandleFunc("POST /api/agents/runs/{run_id}/stop", api.HandleStopAgentRun)
 	mux.HandleFunc("POST /api/agents/runs/{run_id}/pause", api.HandlePauseAgentRun)

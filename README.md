@@ -983,6 +983,10 @@ and `500` when the run history cannot be read or written. `/steps` answers
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 
+Earlier versions also routed `POST /api/agents/runs/all`, which started
+nothing and always answered `501`. The route is gone, so such a request now
+answers `405`; `POST /api/agents/runs/batch` starts several scenarios.
+
 Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/event/{id}/tags` then answers `{"status": "ok", "created": false}`, and `POST
 /api/exclusion-filters` answers with the saved filter's `id` and `"created": false`;
