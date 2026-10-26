@@ -492,6 +492,54 @@ describe('ReasonsDetails shows each field once', () => {
       ['Author', 'Analyst'],
     ]);
   });
+
+  it('shows the context THOR records with a match, and its encoding', () => {
+    const card = reasonCard(YARA_REASON);
+    const stringDetails = details(card, 'String details');
+    expect(lines(stringDetails)).toEqual([
+      'String details',
+      'Context',
+      '8d4424806a0039c475fa83ec80e9764efeff',
+      'Context Encoding',
+      'hex',
+    ]);
+  });
+
+  it('shows the fields of a match data record without a value once', () => {
+    const card = reasonCard({
+      summary: 'Section match',
+      matched: [{ data: { section: '.text', virtual_size: 4096, encoding: 'plain' }, field: '/sections/0' }],
+    });
+    expect(lines(card)).toEqual([
+      'Finding 1',
+      'Section match',
+      'Matched strings',
+      '1',
+      'String 1',
+      'Section',
+      '.text',
+      'Virtual Size',
+      '4096',
+      'Encoding',
+      'plain',
+      'field /sections/0',
+    ]);
+  });
+
+  it('shows the fields of a match context record without a value once', () => {
+    const card = reasonCard({
+      summary: 'Section match',
+      matched: [{ data: 'UPX0', context: { section: '.text', virtual_size: 4096 }, field: '/sections/0' }],
+    });
+    expect(lines(details(card, 'String details'))).toEqual([
+      'String details',
+      'Context',
+      'Section',
+      '.text',
+      'Virtual Size',
+      '4096',
+    ]);
+  });
 });
 
 describe('ReferencesDetails with THOR references', () => {
