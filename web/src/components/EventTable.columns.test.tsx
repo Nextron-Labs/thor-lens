@@ -1,0 +1,299 @@
+// @vitest-environment jsdom
+import { MantineProvider } from '@mantine/core';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { EventSummary } from '../api/types';
+import { DEFAULT_FILTERS } from '../hooks/useAppState';
+import { theme } from '../theme';
+import { EventTable } from './EventTable';
+
+beforeAll(() => {
+  // Mantine needs browser APIs that jsdom does not implement.
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  Element.prototype.scrollIntoView = () => {};
+});
+
+const ALL_COLUMN_IDS = [
+  'score', 'level', 'time', 'observed_at', 'hostname', 'type', 'time_kind',
+  'time_basis', 'record_kind', 'module', 'title', 'entity', 'source', 'tags',
+];
+
+beforeEach(() => {
+  window.localStorage.clear();
+  // Every column shown, and the recommended columns already applied.
+  window.localStorage.setItem('thor-lens:table-columns:v3:case', JSON.stringify(ALL_COLUMN_IDS));
+  window.localStorage.setItem(
+    'thor-lens:table-recommended-columns:v2:case',
+    JSON.stringify(['multi-host', 'semantic-time', 'observation', 'standard-log', 'multi-host-compact']),
+  );
+});
+
+afterEach(cleanup);
+
+const PLAIN: EventSummary = {
+  event_id: 'plain',
+  ts: '2024-03-01T12:00:00Z',
+  ts_precision: 'second',
+  object_type: 'file',
+  time_kind: '',
+  title: 'Plain event',
+  entity: 'C:\\Temp\\plain.exe',
+  score: 0,
+};
+
+const RICH: EventSummary = {
+  event_id: 'rich',
+  ts: '2024-03-01T12:30:15Z',
+  ts_precision: 'second',
+  object_type: 'process',
+  time_kind: 'CREATED',
+  time_basis: 'none',
+  record_kind: 'message',
+  observed_at: '2024-03-02T08:00:00Z',
+  hostname: 'host-b',
+  level: 'Alert',
+  module: 'ProcessCheck',
+  title: 'Rich event',
+  entity: 'C:\\Windows\\rich.exe',
+  score: 72.6,
+  bookmarked: true,
+  comment_count: 3,
+  scan_state: 'receiving',
+  source_file: 'C:\\logs\\scan.jsonl',
+  source_line: 12,
+  tags: ['dropper', 'persistence', 'lateral'],
+};
+
+const ASSESSED: EventSummary = {
+  event_id: 'assessed',
+  ts: '2024-03-01T13:00:00Z',
+  ts_precision: 'second',
+  object_type: 'registry',
+  time_kind: 'MODIFIED',
+  time_basis: 'occurrence',
+  record_kind: 'assessment',
+  hostname: 'host-a',
+  level: 'Notice',
+  title: 'Assessed event',
+  entity: 'HKLM\\Software\\Run',
+  score: 45,
+  comment_count: 0,
+  scan_state: 'complete',
+  source_file: '/var/log/thor.json',
+  tags: ['triage'],
+};
+
+function renderTable(events: EventSummary[]) {
+  const noop = () => {};
+  render(
+    <MantineProvider theme={theme} env="test">
+      <EventTable
+        events={events}
+        selectedEventId={null}
+        loading={false}
+        loadingMore={false}
+        hasMore={false}
+        filters={DEFAULT_FILTERS}
+        sortMode="time-desc"
+        exclusionFilters={[]}
+        onSelectEvent={noop}
+        onLoadMore={noop}
+        onSortModeChange={noop}
+        caseStorageKey="case"
+        multiHost={false}
+        comparedHostnames={['host-a', 'host-b']}
+        hostnameAvailable
+        semanticTimeAvailable
+        recordRoleSemanticsAvailable
+        observationTimeAvailable
+        observationFocused={false}
+        standardLog
+      />
+    </MantineProvider>,
+  );
+}
+
+// What a cell shows: its texts, its tooltips, the colours and fonts it sets
+// and its icons. Empty parts are left out.
+function cellView(cell: HTMLElement) {
+  const styled = [cell, ...cell.querySelectorAll<HTMLElement>('[style]')];
+  const view = {
+    text: [...cell.querySelectorAll('*')]
+      .filter((element) => element.children.length === 0 && element.textContent)
+      .map((element) => element.textContent),
+    titles: [cell, ...cell.querySelectorAll('[title]')].map((element) => element.getAttribute('title')).filter((title) => title !== null),
+    backgrounds: styled.map((element) => element.style.backgroundColor || element.style.background).filter(Boolean),
+    colors: styled.map((element) => element.style.color).filter(Boolean),
+    fonts: styled.map((element) => element.style.fontFamily).filter(Boolean),
+    icons: [...cell.querySelectorAll('svg')]
+      .map((icon) => [...icon.classList].find((name) => name.startsWith('tabler-icon-'))),
+  };
+  return Object.fromEntries(Object.entries(view).filter(([, value]) => value.length > 0));
+}
+
+// Each body row by column header.
+function rowViews() {
+  const headers = screen.getAllByRole('columnheader').map((header) => header.textContent);
+  return screen.getAllByRole('row').slice(1).map((row) => {
+    const cells = [...row.querySelectorAll<HTMLElement>('td')];
+    expect(cells).toHaveLength(headers.length);
+    return Object.fromEntries(cells.map((cell, index) => [headers[index], cellView(cell)]));
+  });
+}
+
+const MONO = 'var(--mantine-font-family-monospace)';
+const DIMMED = 'var(--mantine-color-dimmed)';
+
+// A loaded runner takes longer than Vitest's 5 s default for these renders.
+describe('EventTable columns', { timeout: 15_000 }, () => {
+  it('heads every column with its label, description, width and resize handle', () => {
+    renderTable([PLAIN]);
+    expect(screen.getAllByRole('columnheader').map((header) => {
+      const handle = within(header).getByRole('separator');
+      return [
+        header.textContent,
+        header.getAttribute('title'),
+        header.style.width || null,
+        header.style.paddingInline || null,
+        handle.getAttribute('aria-label'),
+        handle.getAttribute('aria-valuemin'),
+        handle.getAttribute('aria-valuenow'),
+      ];
+    })).toEqual([
+      ['Score', null, '50px', '4px', 'Resize Score column', '40', '50'],
+      ['Level', null, '55px', null, 'Resize Level column', '50', '55'],
+      [
+        'Timeline Time (UTC)',
+        'Incident or artifact time used for timeline placement. Observed only means THOR recorded when it assessed the element, but no timeline time is available.',
+        '125px', null, 'Resize Timeline Time (UTC) column', '50', '125',
+      ],
+      [
+        'Observed (UTC)',
+        'When THOR observed or assessed the element. This scan time does not determine incident timeline placement.',
+        '125px', null, 'Resize Observed (UTC) column', '50', '125',
+      ],
+      ['Host', null, '110px', null, 'Resize Host column', '50', '110'],
+      ['Type', null, '95px', null, 'Resize Type column', '50', '95'],
+      [
+        'Time Kind',
+        'The kind of timeline timestamp. UNTIMED means no suitable timeline time; a THOR observation time may still be available.',
+        '75px', null, 'Resize Time Kind column', '50', '75',
+      ],
+      ['Time Basis', null, '90px', null, 'Resize Time Basis column', '50', '90'],
+      ['Role', null, '100px', null, 'Resize Role column', '50', '100'],
+      ['Module', null, '95px', null, 'Resize Module column', '50', '95'],
+      ['Title', null, '220px', null, 'Resize Title column', '50', '220'],
+      // The entity column takes the remaining width.
+      ['Entity', null, null, null, 'Resize Entity column', '50', '450'],
+      ['Source', null, '150px', null, 'Resize Source column', '50', '150'],
+      ['Tags', null, '90px', null, 'Resize Tags column', '50', '90'],
+    ]);
+  });
+
+  it('lists the available columns in the columns menu', () => {
+    renderTable([PLAIN]);
+    fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Score', 'Level', 'Timeline Time (UTC)', 'Observed (UTC)', 'Host', 'Type', 'Time Kind',
+      'Time Basis', 'Role', 'Module', 'Title', 'Entity', 'Source', 'Tags',
+    ]);
+  });
+
+  it('renders every cell of a row under its header', () => {
+    renderTable([PLAIN, RICH, ASSESSED]);
+    const [plain, rich, assessed] = rowViews();
+
+    expect(plain).toEqual({
+      Score: { text: ['-'], colors: [DIMMED] },
+      Level: { text: ['-'], colors: [DIMMED] },
+      'Timeline Time (UTC)': { text: ['2024-03-01 12:00:00'], colors: [DIMMED], fonts: [MONO] },
+      'Observed (UTC)': { text: ['-'], colors: [DIMMED], fonts: [MONO] },
+      Host: { text: ['-'], colors: [DIMMED], fonts: [MONO] },
+      Type: { text: ['file'], backgrounds: ['rgb(53, 220, 255)'], colors: ['rgb(0, 0, 0)'] },
+      'Time Kind': { text: ['-'], colors: [DIMMED] },
+      'Time Basis': { text: ['-'] },
+      Role: { text: ['-'], colors: [DIMMED] },
+      Module: { text: ['-'], colors: [DIMMED] },
+      Title: { text: ['Plain event'] },
+      Entity: { text: ['C:\\Temp\\plain.exe'], titles: ['C:\\Temp\\plain.exe'], colors: [DIMMED] },
+      Source: { text: ['-'], titles: ['-'], colors: [DIMMED], fonts: [MONO] },
+      Tags: {},
+    });
+
+    expect(rich).toEqual({
+      Score: { text: ['73'], backgrounds: ['var(--mantine-color-forensicYellow-5)'], colors: ['rgb(0, 0, 0)'] },
+      Level: { text: ['Alert'], colors: ['var(--mantine-color-forensicRed-5)'] },
+      'Timeline Time (UTC)': { text: ['2024-03-01 12:30:15'], colors: [DIMMED], fonts: [MONO] },
+      'Observed (UTC)': { text: ['2024-03-02 08:00:00'], colors: [DIMMED], fonts: [MONO] },
+      Host: {
+        text: ['host-b'],
+        backgrounds: ['rgb(255, 210, 31)'],
+        colors: [DIMMED],
+        fonts: [MONO],
+      },
+      Type: { text: ['process'], backgrounds: ['rgb(66, 233, 37)'], colors: ['rgb(0, 0, 0)'] },
+      'Time Kind': { text: ['CREATED'], colors: [DIMMED] },
+      'Time Basis': { text: ['No timeline time'], titles: ['none'], colors: [DIMMED] },
+      Role: { text: ['Scan activity'], colors: [DIMMED] },
+      Module: { text: ['ProcessCheck'], titles: ['ProcessCheck'], colors: [DIMMED] },
+      Title: {
+        text: ['3', 'Live', 'Rich event'],
+        colors: ['var(--mantine-color-forensicYellow-4)'],
+        icons: ['tabler-icon-star-filled', 'tabler-icon-message-circle'],
+      },
+      Entity: { text: ['C:\\Windows\\rich.exe'], titles: ['C:\\Windows\\rich.exe'], colors: [DIMMED] },
+      Source: { text: ['scan.jsonl:12'], titles: ['scan.jsonl:12'], colors: [DIMMED], fonts: [MONO] },
+      Tags: { text: ['dropper', 'persistence', '+1'], colors: [DIMMED] },
+    });
+
+    expect(assessed).toEqual({
+      Score: { text: ['45'], backgrounds: ['var(--mantine-color-forensicBlue-4)'], colors: ['rgb(0, 0, 0)'] },
+      Level: { text: ['Notice'], colors: ['var(--mantine-color-forensicBlue-4)'] },
+      'Timeline Time (UTC)': { text: ['2024-03-01 13:00:00'], colors: [DIMMED], fonts: [MONO] },
+      'Observed (UTC)': { text: ['-'], colors: [DIMMED], fonts: [MONO] },
+      Host: {
+        text: ['host-a'],
+        backgrounds: ['rgb(53, 220, 255)'],
+        colors: [DIMMED],
+        fonts: [MONO],
+      },
+      Type: { text: ['registry'], backgrounds: ['rgb(255, 210, 31)'], colors: ['rgb(0, 0, 0)'] },
+      'Time Kind': { text: ['MODIFIED'], colors: [DIMMED] },
+      'Time Basis': { text: ['Occurred'], titles: ['occurrence'] },
+      Role: { text: ['Assessment'], colors: [DIMMED] },
+      Module: { text: ['-'], colors: [DIMMED] },
+      Title: { text: ['Assessed event'] },
+      Entity: { text: ['HKLM\\Software\\Run'], titles: ['HKLM\\Software\\Run'], colors: [DIMMED] },
+      Source: { text: ['thor.json'], titles: ['thor.json'], colors: [DIMMED], fonts: [MONO] },
+      Tags: { text: ['triage'] },
+    });
+  });
+
+  it('shows only the visible columns, in table order', () => {
+    window.localStorage.setItem('thor-lens:table-columns:v3:case', JSON.stringify(['tags', 'entity', 'score']));
+    renderTable([RICH]);
+    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Score', 'Entity', 'Tags']);
+    expect(rowViews()).toEqual([{
+      Score: { text: ['73'], backgrounds: ['var(--mantine-color-forensicYellow-5)'], colors: ['rgb(0, 0, 0)'] },
+      Entity: { text: ['C:\\Windows\\rich.exe'], titles: ['C:\\Windows\\rich.exe'], colors: [DIMMED] },
+      Tags: { text: ['dropper', 'persistence', '+1'], colors: [DIMMED] },
+    }]);
+  });
+});
