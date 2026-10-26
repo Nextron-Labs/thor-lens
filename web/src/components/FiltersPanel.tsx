@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
@@ -33,6 +33,10 @@ interface FiltersPanelProps {
   // The enclosing drawer focuses the search box when it opens.
   autoFocusSearch?: boolean;
   onFiltersChange: (filters: Filters) => void;
+  // Applies a search text at once. The search box calls it after a pause in
+  // typing, on Enter and when it loses the focus.
+  onSearchChange: (search: string) => void;
+  // Enter with nothing new typed: searches again.
   onSearch: () => void;
   onRefresh: () => void;
   onRetryFacetCounts: () => void;
@@ -269,6 +273,83 @@ function FacetCheckboxList<Value extends string>({
   );
 }
 
+// How long the search box waits after the last keystroke before it applies
+// the typed text.
+const SEARCH_DEBOUNCE_MS = 300;
+
+// The search box keeps the typed text to itself and applies it after a pause,
+// on Enter and when it loses the focus, so a keystroke re-renders only this
+// box: not the facet sections and not the rest of the Timeline.
+function SearchBox({
+  search,
+  inputRef,
+  autoFocus,
+  onSearchChange,
+  onSearch,
+}: {
+  search: string;
+  inputRef: React.RefObject<HTMLInputElement>;
+  autoFocus: boolean;
+  onSearchChange: (search: string) => void;
+  onSearch: () => void;
+}) {
+  const [draft, setDraft] = useState(search);
+  // The text this box applied, until it comes back as the search.
+  const appliedRef = useRef<string | null>(null);
+
+  // A search set elsewhere (a reset, a pivot) replaces the typed text. The
+  // text this box applied coming back keeps what was typed since.
+  useEffect(() => {
+    const ownText = search === appliedRef.current;
+    appliedRef.current = null;
+    if (!ownText) setDraft(search);
+  }, [search]);
+
+  const apply = useCallback((text: string) => {
+    if (text === search || text === appliedRef.current) return;
+    appliedRef.current = text;
+    onSearchChange(text);
+  }, [search, onSearchChange]);
+
+  useEffect(() => {
+    if (draft === search) return undefined;
+    const timer = window.setTimeout(() => apply(draft), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [draft, search, apply]);
+
+  return (
+    <TextInput
+      ref={inputRef}
+      data-autofocus={autoFocus || undefined}
+      placeholder="Search evidence… (/)"
+      aria-label="Search evidence"
+      size="xs"
+      leftSection={<IconSearch size={14} />}
+      rightSection={
+        draft ? (
+          <CloseButton
+            size="xs"
+            onClick={() => {
+              setDraft('');
+              apply('');
+            }}
+            aria-label="Clear search"
+          />
+        ) : null
+      }
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter') return;
+        if (draft !== search) apply(draft);
+        else onSearch();
+      }}
+      onBlur={() => apply(draft)}
+      style={{ flex: 1 }}
+    />
+  );
+}
+
 export function FiltersPanel({
   filters,
   objectTypeCounts,
@@ -288,6 +369,7 @@ export function FiltersPanel({
   searchInputRef,
   autoFocusSearch = false,
   onFiltersChange,
+  onSearchChange,
   onSearch,
   onRefresh,
   onRetryFacetCounts,
@@ -355,28 +437,12 @@ export function FiltersPanel({
       }}
     >
       <Group gap="xs" mb="sm" align="flex-start" wrap="nowrap">
-        <TextInput
-          ref={searchInputRef}
-          data-autofocus={autoFocusSearch || undefined}
-          placeholder="Search evidence… (/)"
-          aria-label="Search evidence"
-          size="xs"
-          leftSection={<IconSearch size={14} />}
-          rightSection={
-            filters.search ? (
-              <CloseButton
-                size="xs"
-                onClick={() => {
-                  onFiltersChange({ ...filters, search: '' });
-                }}
-                aria-label="Clear search"
-              />
-            ) : null
-          }
-          value={filters.search}
-          onChange={(e) => onFiltersChange({ ...filters, search: e.target.value })}
-          onKeyDown={(e) => e.key === 'Enter' && onSearch()}
-          style={{ flex: 1 }}
+        <SearchBox
+          search={filters.search}
+          inputRef={searchInputRef}
+          autoFocus={autoFocusSearch}
+          onSearchChange={onSearchChange}
+          onSearch={onSearch}
         />
         <Tooltip label={refreshIndicatorActive ? 'Updating evidence and filter counts' : 'Refresh evidence and annotations'}>
           <ActionIcon
