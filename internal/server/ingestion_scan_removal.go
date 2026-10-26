@@ -547,18 +547,19 @@ func (s *ingestionService) applyScanRemovalsLocked(ctx context.Context, removed 
 		s.statusMu.Unlock()
 	}
 
-	discarded := true
+	scanRefs := make([]string, 0, len(removed))
 	for _, removal := range removed {
 		s.invalidateScanRemovalTokens(removal.ScanRef)
-		if discardErr := s.receiver.DiscardRemovedScanSource(removal.ScanRef); discardErr != nil {
-			// The tombstone and filtered projection are already durable. Retaining
-			// the protected spool consumes space but cannot restore queryable data.
-			discarded = false
-			log.Warn().Err(discardErr).Str("scan_ref", removal.ScanRef).
-				Msg("Removed scan spool could not be discarded automatically")
-		}
+		scanRefs = append(scanRefs, removal.ScanRef)
 	}
-	return discarded, nil
+	if discardErr := s.receiver.DiscardRemovedScanSources(scanRefs); discardErr != nil {
+		// The tombstones and filtered projection are already durable. Retaining
+		// a protected spool consumes space but cannot restore queryable data.
+		log.Warn().Err(discardErr).Int("scans", len(scanRefs)).
+			Msg("Removed scan spools could not all be discarded automatically")
+		return false, nil
+	}
+	return true, nil
 }
 
 // rebuildWithoutSourcesLocked rebuilds the live projection from a checkpoint

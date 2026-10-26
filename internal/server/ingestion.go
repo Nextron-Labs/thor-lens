@@ -67,7 +67,7 @@ type networkIngestionReceiver interface {
 	PreviewScanRemoval(string) (ingest.ScanRemoval, error)
 	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)
 	RestoreScans([]ingest.ScanRemoval) error
-	DiscardRemovedScanSource(string) error
+	DiscardRemovedScanSources([]string) error
 }
 
 // generationNetworkIngestionReceiver tells an idle projection tick that the

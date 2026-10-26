@@ -35,8 +35,8 @@ func (r *Receiver) PreviewScanRemoval(scanRef string) (ScanRemoval, error) {
 // connected, disappeared, or is no longer mutable.
 //
 // The protected source spools are retained until the caller has rebuilt and
-// published the filtered live case and calls DiscardRemovedScanSource for each
-// returned scan.
+// published the filtered live case and calls DiscardRemovedScanSources for
+// the returned scans.
 func (r *Receiver) RemoveScansIfUnchanged(expected []ScanRemoval) ([]ScanRemoval, error) {
 	if len(expected) == 0 {
 		return nil, nil
@@ -223,51 +223,95 @@ func (r *Receiver) RestoreScans(removals []ScanRemoval) error {
 	return nil
 }
 
-// DiscardRemovedScanSource permanently deletes the retained spool after the
-// caller has successfully published a rebuilt live case. The tombstone remains
-// durable so reconnects can never recreate the removed scan.
-func (r *Receiver) DiscardRemovedScanSource(scanRef string) error {
+// DiscardRemovedScanSources permanently deletes the retained spools of
+// removed scans after the caller has successfully published a rebuilt live
+// case. It syncs their directory once and marks them discarded in one
+// manifest write. The tombstones remain durable so reconnects can never
+// recreate a removed scan. A spool that does not match its tombstone, or
+// cannot be deleted, is kept and named in the error; the others are
+// discarded.
+//
+// A crash before the manifest write leaves tombstones not yet marked
+// discarded whose spools may be gone. Recovery accepts them, and discarding
+// them again marks them.
+func (r *Receiver) DiscardRemovedScanSources(scanRefs []string) error {
 	r.finalizeMu.Lock()
 	defer r.finalizeMu.Unlock()
 	r.processMu.Lock()
 	defer r.processMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	removed := removedScanForRef(r.state, scanRef)
-	if removed == nil {
-		return ErrScanNotFound
-	}
-	if removed.SourceDiscarded {
-		return nil
-	}
-	path, err := r.sourcePath(removed.SourceRelativePath)
-	if err != nil {
-		return fmt.Errorf("resolve removed scan source")
-	}
-	info, statErr := os.Lstat(path)
-	if statErr == nil {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != removed.Bytes {
-			return fmt.Errorf("removed scan source does not match tombstone")
+	var failures []error
+	keys := make([]string, 0, len(scanRefs))
+	directories := make(map[string]struct{})
+	for _, scanRef := range scanRefs {
+		key, err := r.discardRemovedSpoolLocked(scanRef, directories)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("scan %s: %w", scanRef, err))
+		} else if key != "" {
+			keys = append(keys, key)
 		}
-		if err := removeWithRetry(path); err != nil {
-			return fmt.Errorf("discard removed scan source: %w", err)
-		}
-		if err := syncDirectory(filepath.Dir(path)); err != nil {
+	}
+	if err := r.recordDiscardedSpoolsLocked(keys, directories); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
+}
+
+// recordDiscardedSpoolsLocked syncs the directories of deleted spools, and
+// then marks the tombstones with these keys discarded in one manifest write.
+func (r *Receiver) recordDiscardedSpoolsLocked(keys []string, directories map[string]struct{}) error {
+	for directory := range directories {
+		if err := syncDirectory(directory); err != nil {
 			return fmt.Errorf("sync removed scan source directory: %w", err)
 		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return fmt.Errorf("inspect removed scan source")
+	}
+	if len(keys) == 0 {
+		return nil
 	}
 	next, err := cloneManifest(r.state)
 	if err != nil {
 		return fmt.Errorf("prepare removed scan source checkpoint")
 	}
-	next.RemovedScans[removed.Key].SourceDiscarded = true
+	for _, key := range keys {
+		next.RemovedScans[key].SourceDiscarded = true
+	}
 	if err := saveManifest(r.sessionDir, next); err != nil {
 		return fmt.Errorf("checkpoint removed scan source discard: %w", err)
 	}
 	r.state = next
 	return nil
+}
+
+// discardRemovedSpoolLocked deletes the retained spool of the removed scan
+// scanRef, if it is still there, and adds its directory to directories. It
+// returns the scan's tombstone key, or "" when the tombstone already records
+// the discard.
+func (r *Receiver) discardRemovedSpoolLocked(scanRef string, directories map[string]struct{}) (string, error) {
+	removed := removedScanForRef(r.state, scanRef)
+	if removed == nil {
+		return "", ErrScanNotFound
+	}
+	if removed.SourceDiscarded {
+		return "", nil
+	}
+	path, err := r.sourcePath(removed.SourceRelativePath)
+	if err != nil {
+		return "", fmt.Errorf("resolve removed scan source")
+	}
+	info, statErr := os.Lstat(path)
+	if statErr == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != removed.Bytes {
+			return "", fmt.Errorf("removed scan source does not match tombstone")
+		}
+		if err := removeWithRetry(path); err != nil {
+			return "", fmt.Errorf("discard removed scan source: %w", err)
+		}
+		directories[filepath.Dir(path)] = struct{}{}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect removed scan source")
+	}
+	return removed.Key, nil
 }
 
 func (r *Receiver) scanMutationStateErrorLocked() error {

@@ -43,8 +43,8 @@ func (receiverWithoutScans) PauseReceipt() func() { return func() {} }
 func (receiverWithoutScans) RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error) {
 	return nil, ingest.ErrScanNotFound
 }
-func (receiverWithoutScans) RestoreScans([]ingest.ScanRemoval) error { return ingest.ErrScanNotFound }
-func (receiverWithoutScans) DiscardRemovedScanSource(string) error   { return ingest.ErrScanNotFound }
+func (receiverWithoutScans) RestoreScans([]ingest.ScanRemoval) error  { return ingest.ErrScanNotFound }
+func (receiverWithoutScans) DiscardRemovedScanSources([]string) error { return ingest.ErrScanNotFound }
 
 type stubNetworkIngestionReceiver struct {
 	receiverWithoutScans
