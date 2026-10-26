@@ -261,9 +261,9 @@ func TestNanosecondTimestampsRoundTripAndSortDistinctly(t *testing.T) {
 		t.Fatalf("anchored events = %#v, want a-later", anchored.Events)
 	}
 
-	around, err := engine.GetEventsAroundTime(lateTs, lateTs, lateTs, "a-later", 10)
+	around, err := engine.GetEventsAroundTimeExcludingContext(t.Context(), lateTs, lateTs, lateTs, "a-later", 10, nil)
 	if err != nil {
-		t.Fatalf("GetEventsAroundTime(nanosecond boundary) error = %v", err)
+		t.Fatalf("GetEventsAroundTimeExcludingContext(nanosecond boundary) error = %v", err)
 	}
 	if len(around.Events) != 1 || around.Events[0].EventID != "a-later" {
 		t.Fatalf("events around exact nanosecond = %#v, want a-later", around.Events)

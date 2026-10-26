@@ -40,8 +40,8 @@ func newQueryContextTestEngine(t *testing.T) (*DuckDBEngine, timeline.Event) {
 }
 
 // TestContextQueriesStopOnCancelledContext covers the context-aware variants
-// that request-bound callers use, and checks that the context-free signatures
-// still return the same data.
+// that request-bound callers use, and checks that the context-free signatures,
+// where one exists, still return the same data.
 func TestContextQueriesStopOnCancelledContext(t *testing.T) {
 	engine, event := newQueryContextTestEngine(t)
 	center := event.Ts
@@ -74,13 +74,11 @@ func TestContextQueriesStopOnCancelledContext(t *testing.T) {
 		{"EventExistsContext",
 			func(ctx context.Context) (any, error) { return engine.EventExistsContext(ctx, event.EventID) },
 			func() (any, error) { return engine.EventExists(event.EventID) }},
-		{"GetEventsAroundTimeContext",
+		{"GetEventsAroundTimeExcludingContext",
 			func(ctx context.Context) (any, error) {
-				return engine.GetEventsAroundTimeContext(ctx, center, center.Add(-time.Minute), center.Add(time.Minute), "", 5)
+				return engine.GetEventsAroundTimeExcludingContext(ctx, center, center.Add(-time.Minute), center.Add(time.Minute), "", 5, nil)
 			},
-			func() (any, error) {
-				return engine.GetEventsAroundTime(center, center.Add(-time.Minute), center.Add(time.Minute), "", 5)
-			}},
+			nil},
 		{"GetEventsMatchingReferenceIDsForCorrelationContext",
 			func(ctx context.Context) (any, error) {
 				return engine.GetEventsMatchingReferenceIDsForCorrelationContext(ctx, []string{event.ObjectID}, 5)
@@ -103,6 +101,9 @@ func TestContextQueriesStopOnCancelledContext(t *testing.T) {
 		t.Run(query.name, func(t *testing.T) {
 			if _, err := query.run(cancelled); !errors.Is(err, context.Canceled) {
 				t.Fatalf("%s with a cancelled context error = %v, want context.Canceled", query.name, err)
+			}
+			if query.legacy == nil {
+				return
 			}
 			got, gotErr := query.run(context.Background())
 			want, wantErr := query.legacy()
