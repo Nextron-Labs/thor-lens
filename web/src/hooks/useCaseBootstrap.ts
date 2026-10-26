@@ -3,6 +3,8 @@ import * as api from '../api/client';
 import type { CaseMeta, ExclusionFilter, UIConfig } from '../api/types';
 import type { FacetCounts } from './useFacetCounts';
 
+export type CaseBootstrap = ReturnType<typeof useCaseBootstrap>;
+
 const DEFAULT_CONFIG: UIConfig = {
   timeline_min_date: '2000-01-01T00:00:00Z',
   timeline_future_days: 7,
