@@ -14,9 +14,11 @@ import type {
   AnnotationCategory,
   ScanState,
 } from '../api/types';
+import { isAbortError } from '../utils/abort';
 import { buildEventsFilter } from '../utils/eventsFilter';
 import { parseAsUtc } from '../utils/eventTime';
 import { shallowEqual } from '../utils/shallowEqual';
+import { useFacetCounts } from './useFacetCounts';
 import { usePagedList } from './usePagedList';
 
 export type ConcreteBucketSize = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
@@ -121,10 +123,6 @@ interface HistogramQuery {
 function useStableValue<T>(value: T): T {
   const key = JSON.stringify(value);
   return useMemo(() => JSON.parse(key) as T, [key]);
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError';
 }
 
 // Requests limit events of the list filter from offset.
@@ -240,6 +238,24 @@ export interface AppStateOptions {
 }
 
 export function useAppState({ caseName, timelineActive }: AppStateOptions) {
+  const {
+    objectTypeCounts,
+    objectTypeCountsReady,
+    allTags,
+    allTimeKinds,
+    allTimeBases,
+    allRecordKinds,
+    hostnameCounts,
+    scanStateCounts,
+    facetCountsLoadError,
+    loadFilteredCounts,
+    refreshTags,
+    metaRef,
+    facetCountsAppliedRef,
+    knownTagCountsRef,
+    setAllTags,
+    setHostnameCounts,
+  } = useFacetCounts();
   const [meta, setMeta] = useState<CaseMeta | null>(null);
   const [initialMetaSettled, setInitialMetaSettled] = useState(false);
   // Counts the case loads: retryBootstrap starts another.
@@ -272,18 +288,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [selectedEvent, setSelectedEvent] = useState<EventSummary | null>(null);
   const [eventDetail, setEventDetail] = useState<EventDetail | null>(null);
   const [eventDetailLoadError, setEventDetailLoadError] = useState<string | null>(null);
-  const [objectTypeCounts, setObjectTypeCounts] = useState<Record<string, number>>({});
-  const [objectTypeCountsReady, setObjectTypeCountsReady] = useState(false);
-  const [allTags, setAllTags] = useState<Record<string, number>>({});
-  const [allTimeKinds, setAllTimeKinds] = useState<Record<string, number>>({});
-  const [allTimeBases, setAllTimeBases] = useState<Record<string, number>>({});
-  const [allRecordKinds, setAllRecordKinds] = useState<Record<string, number>>({});
-  const [hostnameCounts, setHostnameCounts] = useState<Record<string, number>>({});
-  const [scanStateCounts, setScanStateCounts] = useState<Record<string, number>>({});
   const [hiddenEventsCount, setHiddenEventsCount] = useState(0);
   const [histogramLoadError, setHistogramLoadError] = useState<string | null>(null);
   const [loadedHistogramRangeKey, setLoadedHistogramRangeKey] = useState<string | null>(null);
-  const [facetCountsLoadError, setFacetCountsLoadError] = useState<string | null>(null);
   // The first histogram waits for the case load, which sizes its bars.
   const [histogramLoading, setHistogramLoading] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
@@ -330,19 +337,11 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const exclusionFilterKey = JSON.stringify(exclusionFilters);
   const eventDetailRequestId = useRef(0);
   const selectedEventRef = useRef<EventSummary | null>(null);
-  const filteredCountsAbortController = useRef<AbortController | null>(null);
   const histogramAbortController = useRef<AbortController | null>(null);
   const liveMetaAbortController = useRef<AbortController | null>(null);
   const liveDataRevisionRef = useRef<number | undefined>(undefined);
   const liveMetaSignatureRef = useRef<string | undefined>(undefined);
-  // The facet counts fall back to the metadata's totals. They read it here: a
-  // metadata update alone must not reload them.
-  const metaRef = useRef<CaseMeta | null>(null);
-  // Set once a facet counts answer has applied. The case-wide hostname counts
-  // of the case load only stand in until then.
-  const facetCountsAppliedRef = useRef(false);
   const eventDetailAbortController = useRef<AbortController | null>(null);
-  const tagRefreshAbortController = useRef<AbortController | null>(null);
   const timelineShownRef = useRef(timelineActive);
   // The key each Timeline query last ran for (claimTimelineQuery).
   const ranTimelineQueries = useRef<Partial<Record<TimelineQueryName, string>>>({});
@@ -350,8 +349,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [hiddenDataRevisions, setHiddenDataRevisions] = useState(0);
   // Counts the annotation changes made while the Timeline was hidden.
   const [hiddenAnnotationChanges, setHiddenAnnotationChanges] = useState(0);
-  // The tag counts this page last received.
-  const knownTagCountsRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     if (filters.search === debouncedSearch) return undefined;
@@ -360,16 +357,12 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, [filters.search, debouncedSearch]);
 
   useEffect(() => () => {
-    filteredCountsAbortController.current?.abort();
     histogramAbortController.current?.abort();
     liveMetaAbortController.current?.abort();
     eventDetailAbortController.current?.abort();
-    tagRefreshAbortController.current?.abort();
-    filteredCountsAbortController.current = null;
     histogramAbortController.current = null;
     liveMetaAbortController.current = null;
     eventDetailAbortController.current = null;
-    tagRefreshAbortController.current = null;
     // The aborted queries have to run again if the hook mounts again (as
     // StrictMode does in development).
     ranTimelineQueries.current = {};
@@ -631,7 +624,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
     void init();
     return () => controller.abort();
-  }, [bootstrapAttempt]);
+  }, [bootstrapAttempt, facetCountsAppliedRef, knownTagCountsRef, metaRef, setAllTags, setHostnameCounts]);
 
   // Loads the case again after a failure. The error clears while it loads.
   const retryBootstrap = useCallback(() => {
@@ -702,47 +695,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
           failureLog: 'Failed to load score buckets:',
           failure: 'Timeline scores could not be loaded.',
         });
-  }, []);
-
-  // Load filtered counts (uses brushSelection if set, otherwise main filters)
-  const loadFilteredCounts = useCallback(async (filter: EventsFilter) => {
-    filteredCountsAbortController.current?.abort();
-    const controller = new AbortController();
-    filteredCountsAbortController.current = controller;
-    setObjectTypeCountsReady(false);
-    
-    try {
-      const data = await api.getFilteredCounts(filter, controller.signal);
-      if (controller.signal.aborted) return;
-      setObjectTypeCounts(data.object_types || {});
-      setAllTimeKinds(data.time_kinds || {});
-      setAllTimeBases(data.time_bases || metaRef.current?.time_basis_counts || {});
-      setAllRecordKinds(data.record_kinds || metaRef.current?.record_kind_counts || {});
-      setHostnameCounts(data.hostnames || {});
-      setScanStateCounts(data.scan_states || {});
-      setFacetCountsLoadError(null);
-    } catch (err) {
-      if (isAbortError(err)) return;
-      if (filteredCountsAbortController.current !== controller) return;
-      console.error('Failed to load filtered counts:', err);
-      const clearVisibleCounts = (current: Record<string, number>) => Object.fromEntries(
-        Object.keys(current).map((key) => [key, 0]),
-      );
-      setObjectTypeCounts(clearVisibleCounts);
-      setAllTimeKinds(clearVisibleCounts);
-      setAllTimeBases(clearVisibleCounts);
-      setAllRecordKinds(clearVisibleCounts);
-      setHostnameCounts(clearVisibleCounts);
-      setScanStateCounts(clearVisibleCounts);
-      setFacetCountsLoadError(
-        err instanceof Error ? err.message : 'Filter counts could not be loaded.',
-      );
-    } finally {
-      if (filteredCountsAbortController.current === controller) {
-        facetCountsAppliedRef.current = true;
-        setObjectTypeCountsReady(true);
-      }
-    }
   }, []);
 
   // Load events (initial load) - uses brushSelection if set
@@ -921,31 +873,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   }, [countsFilter, loadFilteredCounts]);
 
   // Tag operations
-  // Reloads the tag facet; a newer reload aborts this one. A failure keeps the
-  // current counts and only logs: the reload runs after tag writes that
-  // succeeded and from the Refresh button, and neither should fail because of it.
-  const refreshTags = useCallback(async () => {
-    tagRefreshAbortController.current?.abort();
-    const controller = new AbortController();
-    tagRefreshAbortController.current = controller;
-    try {
-      const tags = await api.getAllTags(controller.signal);
-      if (controller.signal.aborted) return;
-      // The Timeline polls tags every 5 s: keep the previous object when the
-      // counts are unchanged so the poll does not re-render the whole tree.
-      const nextTags = tags || {};
-      knownTagCountsRef.current = nextTags;
-      setAllTags((previous) => (shallowEqual(previous, nextTags) ? previous : nextTags));
-    } catch (err) {
-      if (isAbortError(err)) return;
-      console.warn('Failed to refresh Timeline tags:', err);
-    } finally {
-      if (tagRefreshAbortController.current === controller) {
-        tagRefreshAbortController.current = null;
-      }
-    }
-  }, []);
-
   // Annotations changed, here or in another view. A hidden Timeline reloads
   // what shows them when it is shown again (see the query effects).
   const noteAnnotationsChanged = useCallback(() => {
@@ -971,7 +898,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     if (selected && !eventDetailAbortController.current) {
       void loadEventDetail(selected.event_id);
     }
-  }, [timelineActive, loadEventDetail, refreshTags]);
+  }, [timelineActive, loadEventDetail, refreshTags, knownTagCountsRef]);
 
   // Resolves to whether the tag was added; false when the event already had it.
   const addTagToEvent = useCallback(async (eventId: string, tag: string): Promise<boolean> => {
@@ -1224,7 +1151,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       liveMetaAbortController.current?.abort();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [meta?.case_name, meta?.ingestion?.lifecycle, meta?.ingestion?.network_received, refreshLiveCaseData]);
+  }, [meta?.case_name, meta?.ingestion?.lifecycle, meta?.ingestion?.network_received, refreshLiveCaseData, metaRef]);
 
   return {
     // Data
