@@ -827,9 +827,10 @@ export function CaseView({
       displayedDatasetKeyRef.current = datasetKey;
     }).catch((loadError: unknown) => {
       if (controller.signal.aborted || requestId !== requestIdRef.current) return;
-      // Keep the last successful filter result visible while offering a retry.
+      // Keep the last successful result visible while offering a retry.
       // Clearing it here turns a short transport interruption into a blank view.
-      setHasMore(false);
+      // A new query emptied the list first, so the kept cards are this
+      // query's, and further pages still follow them.
       setError(loadError instanceof Error ? loadError.message : 'Failed to load case events');
     }).finally(() => {
       if (!controller.signal.aborted && requestId === requestIdRef.current) {
