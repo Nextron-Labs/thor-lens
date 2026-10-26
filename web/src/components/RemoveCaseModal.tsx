@@ -60,6 +60,7 @@ export function RemoveCaseModal({
             <li>Normalized timeline and event files</li>
             <li>Import metadata and diagnostics</li>
             <li>Tags, comments, bookmarks, selections, and exclusion filters</li>
+            <li>Structured AI assessments, evidence references, and human dispositions</li>
             <li>Agent run history, traces, logs, and status</li>
           </Box>
         </Box>
