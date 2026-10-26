@@ -993,7 +993,37 @@ describe('App untimed evidence shortcut', () => {
     object_type_counts: { file: 2, 'named pipe': 3, 'unparsed record': 2, message: 3 },
   });
 
+  // A legacy audit trail (records without the audit record envelope) has no
+  // record roles: one timed and two untimed records. The diagnostic role of
+  // its one unparsed input line is the only role of the case.
+  const LEGACY_ROWS = [
+    row(0, 'Timed legacy record', '', 'file', 'MODIFIED'),
+    row(1, 'Untimed legacy record 1', '', 'named pipe', 'UNTIMED'),
+    row(2, 'Untimed legacy record 2', '', 'named pipe', 'UNTIMED'),
+    row(3, 'Unparsed input record', 'diagnostic', 'unparsed record', 'UNTIMED'),
+  ];
+
+  const LEGACY_META = caseMeta({
+    input_lines: 4,
+    source_records: 4,
+    timeline_rows: 4,
+    timeline_timed_rows: 1,
+    untimed_rows: 3,
+    observation_only_rows: 0,
+    fully_untimed_rows: 3,
+    assessment_source_records: 0,
+    timed_assessment_records: 0,
+    detection_bearing_source_records: 0,
+    fallback_lines: 1,
+    import_diagnostics: 1,
+    record_kind_counts: { diagnostic: 1 },
+    object_type_counts: { file: 1, 'named pipe': 2, 'unparsed record': 1 },
+  });
+
+  let rows: EventSummary[];
+
   beforeEach(() => {
+    rows = ROWS;
     server.meta = META;
     server.events = ROWS;
     // The fake API answers every event query with server.events. Filter
@@ -1005,7 +1035,7 @@ describe('App untimed evidence shortcut', () => {
         const recordKinds = url.searchParams.get('record_kinds')?.split(',');
         const timeKinds = url.searchParams.get('time_kinds')?.split(',');
         const includeTimeKinds = url.searchParams.get('time_kind_mode') !== 'exclude';
-        server.events = ROWS.filter((event) => (
+        server.events = rows.filter((event) => (
           (!recordKinds || recordKinds.includes(event.record_kind || ''))
           && (!timeKinds || timeKinds.includes(event.time_kind) === includeTimeKinds)
         ));
@@ -1026,6 +1056,26 @@ describe('App untimed evidence shortcut', () => {
 
     await waitFor(() => expect(screen.queryByText('Timed assessment 1')).toBeNull());
     expect({ counted, shown: tableResults() }).toEqual({ counted: 3, shown: 3 });
+  });
+
+  // Without record roles the shortcut shows every untimed row, the unparsed
+  // line included.
+  it('shows every untimed row of a legacy audit trail with an unparsed line', async () => {
+    rows = LEGACY_ROWS;
+    server.meta = LEGACY_META;
+    server.events = LEGACY_ROWS;
+    renderApp();
+    await screen.findByText('Timed legacy record');
+    expect(screen.queryAllByRole('button', { name: /no timeline time$/ }).map((button) => button.textContent))
+      .toEqual(['3 no timeline time']);
+
+    fireEvent.click(screen.getByRole('button', { name: '3 no timeline time' }));
+
+    await waitFor(() => expect(screen.queryByText('Timed legacy record')).toBeNull());
+    expect({ shown: tableResults(), query: latestEventQuery() }).toEqual({
+      shown: 3,
+      query: { include_untimed: 'true', time_kinds: 'UNTIMED', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'desc' },
+    });
   });
 });
 
@@ -1127,6 +1177,14 @@ describe('App facet semantics', () => {
     ],
     ['a record role in the filtered counts', {}, { record_kinds: { message: 2 } }, { assessments: true, timeBasisColumn: false, timelineMeaning: true }],
     ['a placeholder role in the filtered counts', {}, { record_kinds: { '(unknown)': 2 } }, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
+    // The role of unparsed input lines, as in a legacy audit trail.
+    [
+      'only the diagnostic role in the metadata',
+      { record_kind_counts: { diagnostic: 1 } },
+      { record_kinds: {} },
+      { assessments: false, timeBasisColumn: false, timelineMeaning: false },
+    ],
+    ['only the diagnostic role in the filtered counts', {}, { record_kinds: { diagnostic: 1, '': 3 } }, { assessments: false, timeBasisColumn: false, timelineMeaning: false }],
   ])('%s', async (_, metaOverrides, countOverrides, expected) => {
     server.meta = caseMeta({ assessment_source_records: 5, ...metaOverrides });
     server.filteredCounts = { ...server.filteredCounts, ...countOverrides };
