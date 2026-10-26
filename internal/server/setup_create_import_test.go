@@ -169,6 +169,17 @@ func TestCreateImportRefusals(t *testing.T) {
 			wantError:  "could not read form field",
 		},
 		{
+			name: "form field cut off by a stop",
+			request: func(t *testing.T, host *caseHost) *http.Request {
+				return newRawUploadRequest(io.MultiReader(
+					strings.NewReader("--"+rawUploadBoundary+"\r\nContent-Disposition: form-data; name=\"case_name\"\r\n\r\nnew-ca"),
+					stopThenFail(host),
+				))
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantError:  uploadDiscardedOnShutdown,
+		},
+		{
 			name:       "unknown log timezone",
 			request:    uploadOf(uploadField("case_name", "new-case"), uploadField("log_timezone", "Mars/Olympus"), file),
 			wantStatus: http.StatusBadRequest,
