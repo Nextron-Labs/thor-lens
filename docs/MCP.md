@@ -441,7 +441,7 @@ event is not cut.
 | `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`, the highest count first and equal counts by name. |
 | `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname; rows without one count as `(unknown)`. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
-| `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
+| `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score: the highest count first, then the highest score, and equal ones by entity and object type. Default limit: 25; maximum: 200. |
 
 `get_case_info` and `case://info` stay small however many scans a case has.
 They list the first 20 entries of `ingestion.scans` and `ingestion.sources`

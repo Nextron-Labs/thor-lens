@@ -68,10 +68,9 @@ func TestMCPEventToolsMatchGoldenOutput(t *testing.T) {
 		{Name: "bookmarked without exclusions", Tool: "get_bookmarked_events", Arguments: map[string]any{"respect_exclusions": false}},
 		{Name: "by ids", Tool: "get_events_by_ids", Arguments: map[string]any{"event_ids": []any{id(3), id(0), "ffffffffffffffff", id(3)}, "max_raw_bytes": 24}},
 		{Name: "event detail", Tool: "get_event", Arguments: map[string]any{"event_id": id(0)}},
-		// get_top_entities lists ties on count and max_score in no fixed
-		// order, so these calls avoid them.
 		{Name: "top entities", Tool: "get_top_entities", Arguments: map[string]any{"min_score": 1}},
 		{Name: "top entities limit", Tool: "get_top_entities", Arguments: map[string]any{"limit": 2}},
+		{Name: "top entities with ties", Tool: "get_top_entities", Arguments: map[string]any{}},
 		{Name: "object type counts", Tool: "get_object_type_counts", Arguments: map[string]any{}},
 		{Name: "object type counts without exclusions", Tool: "get_object_type_counts", Arguments: map[string]any{"respect_exclusions": false}},
 		{Name: "time kind counts", Tool: "get_time_kind_counts", Arguments: map[string]any{}},
