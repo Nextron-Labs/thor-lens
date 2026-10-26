@@ -588,6 +588,8 @@ func (r *Receiver) recoverSpools() (valid bool, err error) {
 		r.state.Health = HealthFailed
 		r.state.Lifecycle = LifecycleReceiveFailed
 		r.state.Error = "one or more durable source spools failed recovery validation"
+		// As in failLocked, the cause is only logged: it can name local paths.
+		log.Error().Err(err).Str("case", r.cfg.CaseName).Msg("Network ingestion recovery failed: " + r.state.Error)
 		// Do not overwrite the last checkpoint after a partial replay failure.
 		// A later restart must replay from the same durable offsets without
 		// double-counting lines already reduced in this failed attempt.
@@ -653,11 +655,17 @@ func (r *Receiver) replaySpoolTails() (changed bool, torn []string, err error) {
 // recoverSpool replays the tail of the spool of source beyond its checkpoint:
 // it validates the spool against the checkpoint, replays the tail, makes it
 // durable and advances the checkpoint past it. replayed is false when the
-// spool holds no tail. A failure leaves the manifest partly replayed.
+// spool holds no tail. A failure leaves the manifest partly replayed, and its
+// error names the spool for the log.
 func (r *Receiver) recoverSpool(source *manifestSource, diagnostic bool) (replayed bool, err error) {
 	if source == nil {
 		return false, nil
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("spool %s: %w", source.RelativePath, err)
+		}
+	}()
 	path, info, err := r.statSpool(source)
 	if err != nil || info == nil {
 		return false, err
