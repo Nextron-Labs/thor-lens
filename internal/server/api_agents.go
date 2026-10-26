@@ -63,9 +63,18 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enrich with steps and stats
-	steps, _ := h.agentService.GetRunSteps(runID)
-	stats, _ := h.agentService.GetRunStats(runID)
+	// Enrich with steps and stats. A run from before stats rows existed has
+	// none; any other failure is the store's.
+	steps, err := h.agentService.GetRunSteps(runID)
+	if err != nil {
+		writeError(w, agentErrorStatus(err), err.Error())
+		return
+	}
+	stats, err := h.agentService.GetRunStats(runID)
+	if err != nil && !errors.Is(err, status.ErrStatsNotFound) {
+		writeError(w, agentErrorStatus(err), err.Error())
+		return
+	}
 
 	response := map[string]interface{}{
 		"run_id":                   run.RunID,
