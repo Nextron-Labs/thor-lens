@@ -127,12 +127,11 @@ export function TimelineHistogram({
   const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
   const histogramContainerRef = useRef<HTMLDivElement>(null);
   const bucketRefs = useRef<Array<HTMLDivElement | null>>([]);
-  
-  // Brush selection state
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStartIndex, setDragStartIndex] = useState<number | null>(null);
-  const [dragEndIndex, setDragEndIndex] = useState<number | null>(null);
-  
+  // The bars a drag started and ends on, by bucket: a refresh that adds or
+  // removes bars during the drag leaves it on the same bars.
+  const [drag, setDrag] = useState<{ anchorKey: string; endKey: string } | null>(null);
+  const isDragging = drag !== null;
+
   // Track container width for responsive bar sizing
   useEffect(() => {
     const container = histogramContainerRef.current;
@@ -334,14 +333,26 @@ export function TimelineHistogram({
     bucketRefs.current[index] = node;
   }, []);
 
-  // The bar under the pointer, or the edge bar when the pointer is past it.
-  const getBucketIndexAtClientX = useCallback((clientX: number) => {
+  // The bucket of the bar under the pointer, or of the edge bar when the
+  // pointer is past it.
+  const getBucketKeyAtClientX = useCallback((clientX: number) => {
     const container = histogramContainerRef.current;
-    if (!container || currentBuckets.length === 0) return 0;
+    if (!container || currentBuckets.length === 0) return null;
 
     const rect = container.getBoundingClientRect();
-    return bucketIndexAtX(clientX - rect.left, rect.width, currentBuckets.length, barWidth);
-  }, [currentBuckets.length, barWidth]);
+    return currentBuckets[bucketIndexAtX(clientX - rect.left, rect.width, currentBuckets.length, barWidth)].bucket;
+  }, [currentBuckets, barWidth]);
+
+  // The dragged bars, or null when a refresh removed a bar the drag started
+  // or ends on.
+  const dragRange = useMemo(() => {
+    if (!drag) return null;
+    const keys = currentBuckets.map((bucket) => bucket.bucket);
+    const anchorIdx = keys.indexOf(drag.anchorKey);
+    const endIdx = keys.indexOf(drag.endKey);
+    if (anchorIdx < 0 || endIdx < 0) return null;
+    return { startIdx: Math.min(anchorIdx, endIdx), endIdx: Math.max(anchorIdx, endIdx) };
+  }, [currentBuckets, drag]);
 
   // Handle brush selection mouse events - now works on container level
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
@@ -349,11 +360,9 @@ export function TimelineHistogram({
     if (e.button !== 0) return;
     e.preventDefault();
     
-    const index = getBucketIndexAtClientX(e.clientX);
-    setIsDragging(true);
-    setDragStartIndex(index);
-    setDragEndIndex(index);
-  }, [getBucketIndexAtClientX]);
+    const key = getBucketKeyAtClientX(e.clientX);
+    if (key !== null) setDrag({ anchorKey: key, endKey: key });
+  }, [getBucketKeyAtClientX]);
 
   const getSelectionTimes = useCallback((startIdx: number, endIdx: number) => {
     const startBucket = currentBuckets[startIdx];
@@ -394,20 +403,14 @@ export function TimelineHistogram({
   }, [currentBuckets.length, getSelectionTimes, onBrushSelectionChange]);
 
   const handleBrushEnd = useCallback(() => {
-    if (isDragging && dragStartIndex !== null && dragEndIndex !== null) {
-      const startIdx = Math.min(dragStartIndex, dragEndIndex);
-      const endIdx = Math.max(dragStartIndex, dragEndIndex);
-
-      const selection = getSelectionTimes(startIdx, endIdx);
+    if (dragRange) {
+      const selection = getSelectionTimes(dragRange.startIdx, dragRange.endIdx);
       if (selection) {
         onBrushSelectionChange(selection);
       }
     }
-    
-    setIsDragging(false);
-    setDragStartIndex(null);
-    setDragEndIndex(null);
-  }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, onBrushSelectionChange]);
+    setDrag(null);
+  }, [dragRange, getSelectionTimes, onBrushSelectionChange]);
 
   // Clear selection on double-click
   const handleDoubleClick = useCallback(() => {
@@ -416,9 +419,6 @@ export function TimelineHistogram({
 
   // The bars to mark: the dragged ones, or those a committed selection reaches
   // into.
-  const dragRange = isDragging && dragStartIndex !== null && dragEndIndex !== null
-    ? { startIdx: Math.min(dragStartIndex, dragEndIndex), endIdx: Math.max(dragStartIndex, dragEndIndex) }
-    : null;
   const selectionRange = dragRange
     ?? (activeBrushSelection ? bucketIndexesInRange(currentBuckets, bucketSize, activeBrushSelection) : null);
   const hasSelection = selectionRange !== null || activeBrushSelection !== null;
@@ -438,7 +438,9 @@ export function TimelineHistogram({
   useEffect(() => {
     if (!isDragging) return;
     const handleMouseMove = (event: MouseEvent) => {
-      setDragEndIndex(getBucketIndexAtClientX(event.clientX));
+      const endKey = getBucketKeyAtClientX(event.clientX);
+      if (endKey === null) return;
+      setDrag((current) => (current && current.endKey !== endKey ? { ...current, endKey } : current));
     };
 
     document.addEventListener('mousemove', handleMouseMove);
@@ -447,7 +449,7 @@ export function TimelineHistogram({
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleBrushEnd);
     };
-  }, [isDragging, getBucketIndexAtClientX, handleBrushEnd]);
+  }, [isDragging, getBucketKeyAtClientX, handleBrushEnd]);
 
   return (
     <Box
