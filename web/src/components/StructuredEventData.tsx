@@ -41,6 +41,7 @@ const URL_PATTERN = /^https?:\/\//i;
 const HANDLED_REASON_FIELDS = new Set([
   'name',
   'summary',
+  'message',
   'type',
   'score',
   'signature',
@@ -56,6 +57,8 @@ const HANDLED_SIGNATURE_FIELDS = new Set([
   'description',
   'rule_name',
   'rulename',
+  'kind',
+  'origin',
 ]);
 const HANDLED_MATCH_FIELDS = new Set(['data', 'context', 'field', 'offset', 'encoding']);
 const HANDLED_MATCH_DATA_FIELDS = new Set([
@@ -801,16 +804,12 @@ function ReasonCard({
   const tags = Array.isArray(signature.tags)
     ? signature.tags.filter(isScalar)
     : [];
-  const detailEntries = scalarEntries(signature, HANDLED_SIGNATURE_FIELDS);
-  if (origin !== undefined && !detailEntries.some(([key]) => key === 'origin')) {
-    detailEntries.push(['origin', origin]);
-  }
-  if (
-    kind !== undefined &&
-    !detailEntries.some(([key]) => key === 'kind' || key === 'sigclass')
-  ) {
-    detailEntries.push(['kind', kind]);
-  }
+  // First, where THOR writes them; a reason without them in its signature
+  // carries them as sigtype and sigclass.
+  const detailEntries: Array<[string, StructuredScalar]> = [];
+  if (origin !== undefined) detailEntries.push(['origin', origin]);
+  if (kind !== undefined) detailEntries.push(['kind', kind]);
+  detailEntries.push(...scalarEntries(signature, HANDLED_SIGNATURE_FIELDS));
   const extraReasonEntries = scalarEntries(reason, HANDLED_REASON_FIELDS);
   const references = referenceValues(signature);
   const hasRuleDetails =
