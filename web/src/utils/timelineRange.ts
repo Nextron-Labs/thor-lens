@@ -7,27 +7,23 @@ import { formatUtcDate, formatUtcDateTime, parseAsUtc } from './eventTime';
 // between the ones the server returns.
 
 export function formatBucketLabel(bucket: string, bucketSize: string): string {
-  try {
-    const d = parseAsUtc(bucket);
-    switch (bucketSize) {
-      case 'minute':
-      case 'hour':
-        return formatUtcDateTime(bucket, false);
-      case 'week':
-        return `Week of ${formatUtcDate(bucket)} UTC`;
-      case 'month':
-        return `${d.toLocaleDateString('en-US', {
-          year: 'numeric',
-          month: 'long',
-          timeZone: 'UTC',
-        })} UTC`;
-      case 'year':
-        return `${d.getUTCFullYear()} UTC`;
-      default:
-        return `${formatUtcDate(bucket)} UTC`;
-    }
-  } catch {
-    return bucket;
+  const d = parseAsUtc(bucket);
+  switch (bucketSize) {
+    case 'minute':
+    case 'hour':
+      return formatUtcDateTime(bucket, false);
+    case 'week':
+      return `Week of ${formatUtcDate(bucket)} UTC`;
+    case 'month':
+      return `${d.toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        timeZone: 'UTC',
+      })} UTC`;
+    case 'year':
+      return `${d.getUTCFullYear()} UTC`;
+    default:
+      return `${formatUtcDate(bucket)} UTC`;
   }
 }
 
