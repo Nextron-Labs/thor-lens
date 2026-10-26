@@ -1,11 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -171,4 +178,161 @@ func TestUndoingAStoppedRunWaitsForItsWorker(t *testing.T) {
 	if got := currentAnnotations(); got != 0 {
 		t.Errorf("annotations after the undo = %d, want none", got)
 	}
+}
+
+// A start reads the service's MCP URL and assessment store under the lock
+// their setters take. The race detector reports a read without it.
+func TestAgentRunStartReadsTheServiceSettingsUnderItsLock(t *testing.T) {
+	_, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	annotations, err := storage.NewAnnotationsStore(service.caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+
+	stop := make(chan struct{})
+	setting := make(chan struct{})
+	go func() {
+		defer close(setting)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				service.SetAssessmentStore(annotations)
+				service.SetMCPServerURL("http://127.0.0.1:1/mcp")
+			}
+		}
+	}()
+	for range 20 {
+		if _, err := service.StartRun(context.Background(), "mission.yaml", &config.Config{}, true, 0); err != nil {
+			t.Errorf("StartRun() error = %v", err)
+		}
+	}
+	close(stop)
+	<-setting
+	if err := service.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+}
+
+// holdStatusWriteLock takes the write lock of the case's status database
+// through a second connection, so that the next write there waits for it
+// (up to the store's busy timeout). The returned function releases it.
+func holdStatusWriteLock(t *testing.T, caseDir string) func() {
+	t.Helper()
+	db, err := sql.Open("sqlite3", filepath.Join(caseDir, "agent_status.sqlite"))
+	if err != nil {
+		t.Fatalf("open status database: %v", err)
+	}
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("connect to the status database: %v", err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("lock the status database: %v", err)
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			_ = conn.Close()
+			_ = db.Close()
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// createRunFunction is in the stack of a goroutine that writes a run record.
+const createRunFunction = "status.(*StatusStore).CreateRunWithLimits("
+
+// goroutineIsIn reports whether the stack of some goroutine contains function.
+func goroutineIsIn(function string) bool {
+	stacks := make([]byte, 1<<16)
+	for {
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			return bytes.Contains(stacks[:n], []byte(function))
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+}
+
+// waitForGoroutineIn waits until some goroutine is in function.
+func waitForGoroutineIn(t *testing.T, function, what string) {
+	t.Helper()
+	for deadline := time.Now().Add(testWaitTimeout); !goroutineIsIn(function); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// A start writes its run record without holding the service's lock. Every
+// reader of the service takes that lock (the active run count of app-state,
+// the run controls, the thinking log), so with the lock held they all waited
+// for the database, up to its 5 s busy timeout.
+func TestAgentRunStartWritesTheRunWithoutHoldingTheServiceLock(t *testing.T) {
+	_, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	release := holdStatusWriteLock(t, service.caseDir)
+	started := make(chan error, 1)
+	go func() {
+		_, err := service.StartRun(context.Background(), "mission.yaml", &config.Config{}, true, 0)
+		started <- err
+	}()
+	waitForGoroutineIn(t, createRunFunction, "the start to wait for the status database")
+
+	counted := make(chan int, 1)
+	go func() { counted <- service.ActiveRunCount() }()
+	<-counted
+	if !goroutineIsIn(createRunFunction) {
+		t.Error("the active run count answered only after the start stopped waiting for the database")
+	}
+
+	release()
+	if err := <-started; err != nil {
+		t.Errorf("StartRun() error = %v", err)
+	}
+}
+
+// A close that begins while a start writes its run record refuses new runs at
+// once, waits for the start and ends its run as interrupted by the closed
+// service case.
+func TestAgentServiceCloseDuringAStartInterruptsTheRun(t *testing.T) {
+	_, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	release := holdStatusWriteLock(t, service.caseDir)
+	type start struct {
+		runID string
+		err   error
+	}
+	started := make(chan start, 1)
+	go func() {
+		runID, err := service.StartRun(context.Background(), "mission.yaml", &config.Config{}, true, 0)
+		started <- start{runID, err}
+	}()
+	waitForGoroutineIn(t, createRunFunction, "the start to wait for the status database")
+
+	closed := make(chan error, 1)
+	go func() { closed <- service.Close() }()
+	closing := func() bool {
+		service.mu.RLock()
+		defer service.mu.RUnlock()
+		return service.closing
+	}
+	for deadline := time.Now().Add(testWaitTimeout); !closing(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the close did not begin")
+		}
+	}
+
+	release()
+	result := <-started
+	if result.err != nil {
+		t.Fatalf("StartRun() error = %v", result.err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	requireRunInterruptedByTheClose(t, service.caseDir, result.runID)
 }
