@@ -955,6 +955,88 @@ export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: strin
   );
 });
 
+// The events a reference's target matches, each a button that opens it.
+function ReferenceMatchList({
+  targetId,
+  events,
+  hasMore,
+  openingEventId,
+  onOpen,
+}: {
+  targetId: string;
+  events: ReferenceTargetMatch[];
+  hasMore: boolean;
+  // The event being opened, with a spinner instead of its arrow.
+  openingEventId?: string;
+  onOpen: (event: ReferenceTargetMatch) => void;
+}) {
+  return (
+    <Stack gap={5} mt="xs" aria-label={`Events matching ${targetId}`}>
+      <Text size="xs" c="dimmed">
+        {events.length} matching timeline events
+        {hasMore ? ' · more matches available' : ''}
+      </Text>
+      {events.map((event) => {
+        const opening = openingEventId === event.event_id;
+        return (
+          <UnstyledButton
+            key={event.event_id}
+            onClick={() => onOpen(event)}
+            aria-label={`Open ${event.title || event.entity || event.event_id}`}
+            p={6}
+            style={{
+              width: '100%',
+              textAlign: 'left',
+              border: '1px solid var(--mantine-color-dark-5)',
+              borderRadius: 'var(--mantine-radius-xs)',
+              background: 'rgba(0, 0, 0, 0.14)',
+            }}
+          >
+            <Group gap={6} wrap="nowrap" align="flex-start">
+              {event.score > 0 ? (
+                <Badge
+                  size="xs"
+                  variant="filled"
+                  color="gray"
+                  style={{ backgroundColor: getThorScoreColor(event.score, 'css'), color: '#000' }}
+                >
+                  {Math.round(event.score)}
+                </Badge>
+              ) : null}
+              <Box style={{ minWidth: 0, flex: 1 }}>
+                <Group gap={6} wrap="wrap">
+                  <Text size="xs" c="dimmed" ff="monospace">
+                    {formatEventTime(event, true)}
+                  </Text>
+                  <Badge
+                    size="xs"
+                    variant="light"
+                    color={getObjectTypeColor(event.object_type)}
+                    tt="none"
+                  >
+                    {event.object_type}
+                  </Badge>
+                </Group>
+                <Text size="xs" fw={600} lineClamp={1} mt={2}>
+                  {event.title || event.entity || 'Untitled event'}
+                </Text>
+                <Text size="xs" c="dimmed" lineClamp={1}>
+                  {event.time_kind}
+                </Text>
+              </Box>
+              {opening ? (
+                <Loader size={13} color="forensicBlue" />
+              ) : (
+                <IconArrowRight size={14} color="var(--mantine-color-dimmed)" />
+              )}
+            </Group>
+          </UnstyledButton>
+        );
+      })}
+    </Stack>
+  );
+}
+
 function ReferenceCard({
   reference,
   index,
@@ -1044,70 +1126,15 @@ function ReferenceCard({
               ) : null}
 
               {resolution.events.length > 1 ? (
-                <Stack gap={5} mt="xs" aria-label={`Events matching ${targetId}`}>
-                  <Text size="xs" c="dimmed">
-                    {resolution.events.length} matching timeline events
-                    {resolution.hasMore ? ' · more matches available' : ''}
-                  </Text>
-                  {resolution.events.map((event) => {
-                    const opening = resolution.status === 'opening'
-                      && resolution.openingEventId === event.event_id;
-                    return (
-                      <UnstyledButton
-                        key={event.event_id}
-                        onClick={() => void openMatch(event)}
-                        aria-label={`Open ${event.title || event.entity || event.event_id}`}
-                        p={6}
-                        style={{
-                          width: '100%',
-                          textAlign: 'left',
-                          border: '1px solid var(--mantine-color-dark-5)',
-                          borderRadius: 'var(--mantine-radius-xs)',
-                          background: 'rgba(0, 0, 0, 0.14)',
-                        }}
-                      >
-                        <Group gap={6} wrap="nowrap" align="flex-start">
-                          {event.score > 0 ? (
-                            <Badge
-                              size="xs"
-                              variant="filled"
-                              color="gray"
-                              style={{ backgroundColor: getThorScoreColor(event.score, 'css'), color: '#000' }}
-                            >
-                              {Math.round(event.score)}
-                            </Badge>
-                          ) : null}
-                          <Box style={{ minWidth: 0, flex: 1 }}>
-                            <Group gap={6} wrap="wrap">
-                              <Text size="xs" c="dimmed" ff="monospace">
-                                {formatEventTime(event, true)}
-                              </Text>
-                              <Badge
-                                size="xs"
-                                variant="light"
-                                color={getObjectTypeColor(event.object_type)}
-                                tt="none"
-                              >
-                                {event.object_type}
-                              </Badge>
-                            </Group>
-                            <Text size="xs" fw={600} lineClamp={1} mt={2}>
-                              {event.title || event.entity || 'Untitled event'}
-                            </Text>
-                            <Text size="xs" c="dimmed" lineClamp={1}>
-                              {event.time_kind}
-                            </Text>
-                          </Box>
-                          {opening ? (
-                            <Loader size={13} color="forensicBlue" />
-                          ) : (
-                            <IconArrowRight size={14} color="var(--mantine-color-dimmed)" />
-                          )}
-                        </Group>
-                      </UnstyledButton>
-                    );
-                  })}
-                </Stack>
+                <ReferenceMatchList
+                  targetId={targetId}
+                  events={resolution.events}
+                  hasMore={resolution.hasMore}
+                  openingEventId={
+                    resolution.status === 'opening' ? resolution.openingEventId : undefined
+                  }
+                  onOpen={(event) => void openMatch(event)}
+                />
               ) : null}
 
               {resolution.status === 'error' ? (
