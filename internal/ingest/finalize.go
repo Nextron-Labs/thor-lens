@@ -83,17 +83,7 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 			completeness = CompletenessPartialUnknown
 		}
 		scans = append(scans, ScanSummary{
-			ScanRef: scan.ScanRef, Hostname: scan.Hostname, ScanID: scan.ScanID, Records: scan.Records,
-			FirstReceivedAt: copyTime(scan.FirstReceivedAt), LastReceivedAt: copyTime(scan.LastReceivedAt),
-			StartupObservedAt: copyTime(scan.StartupObservedAt), StartupTimeBasis: scan.StartupTimeBasis,
-			LastErrorMessage: scan.LastErrorMessage, LastErrorAt: copyTime(scan.LastErrorAt),
-			LastErrorTimeBasis: scan.LastErrorTimeBasis,
-			Assessments:        copyCounts(scan.Assessments), Messages: copyCounts(scan.Messages),
-			ReportedAssessments: copyCounts(scan.ReportedAssessments), ReportedMessages: copyCounts(scan.ReportedMessages),
-			FinishObserved: scan.FinishObserved, CompletionMarkerCount: scan.CompletionMarkerCount,
-			FinishObservedAt: copyTime(scan.FinishObservedAt),
-			FinishEndTime:    copyTime(scan.FinishEndTime), PostFinishRecords: scan.PostFinishRecords,
-			ConflictingFinish: scan.ConflictingFinish, Coverage: coverage,
+			ScanRef: scan.ScanRef, ScanEvidence: scan.ScanEvidence.CloneUTC(), Coverage: coverage,
 		})
 	}
 	if hasMismatch {
@@ -180,17 +170,6 @@ func ScanPopulationEligible(
 ) bool {
 	return health == HealthHealthy && finishObserved && coverage == CoverageConsistent &&
 		postFinishRecords == 0 && !conflictingFinish
-}
-
-func copyCounts(input map[string]int64) map[string]int64 {
-	if input == nil {
-		return nil
-	}
-	result := make(map[string]int64, len(input))
-	for key, value := range input {
-		result[key] = value
-	}
-	return result
 }
 
 func copyTime(input *time.Time) *time.Time {

@@ -42,8 +42,8 @@ func TestAnalyzePopulationSeparatesTimelineRowsSourceRecordsAndLiveCohorts(t *te
 	meta := &timeline.IngestionMeta{
 		Lifecycle: "open",
 		Scans: []timeline.IngestionScanMeta{
-			{Hostname: "HOST-A", ScanID: "shared-scan", FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, Records: 1},
-			{Hostname: "HOST-B", ScanID: "shared-scan", Coverage: "in_progress", Records: 1},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "shared-scan", FinishObserved: true, Records: 1}, Coverage: "count_consistent", PopulationEligible: true},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "shared-scan", Records: 1}, Coverage: "in_progress"},
 		},
 	}
 	result, err := engine.AnalyzePopulationContext(context.Background(), PopulationQuery{
@@ -165,7 +165,10 @@ func TestListPopulationScansUnionsMetadataAndEventOnlyIdentities(t *testing.T) {
 	}
 	defer engine.Close()
 	meta := &timeline.IngestionMeta{Lifecycle: "open", Scans: []timeline.IngestionScanMeta{{
-		Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true, PopulationEligible: true, Records: 1,
+		ScanEvidence: timeline.ScanEvidence{
+			Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true, Records: 1,
+		},
+		PopulationEligible: true,
 	}}}
 	list, err := engine.ListPopulationScansContext(context.Background(), meta, 1)
 	if err != nil {
@@ -207,7 +210,7 @@ func TestAnalyzePopulationSealedIncompleteScanIsPartialObservedSoFar(t *testing.
 	defer engine.Close()
 	meta := &timeline.IngestionMeta{
 		Lifecycle: "published",
-		Scans:     []timeline.IngestionScanMeta{{Hostname: "HOST-B", ScanID: "scan-b", Coverage: "partial", PopulationEligible: false}},
+		Scans:     []timeline.IngestionScanMeta{{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "scan-b"}, Coverage: "partial", PopulationEligible: false}},
 	}
 	result, err := engine.AnalyzePopulationContext(context.Background(), PopulationQuery{Filter: EventsFilter{IncludeUntimed: true}, Meta: meta})
 	if err != nil {
@@ -345,10 +348,10 @@ func TestPopulationScanScopeUsesHostAndScanCompositeIdentity(t *testing.T) {
 	meta := &timeline.IngestionMeta{
 		Lifecycle: "open",
 		Scans: []timeline.IngestionScanMeta{
-			{Hostname: "HOST-A", ScanID: "same", FinishObserved: true, PopulationEligible: true},
-			{Hostname: "HOST-B", ScanID: "same"},
-			{Hostname: "", ScanID: "missing-host"},
-			{Hostname: "HOST-C", ScanID: ""},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "same", FinishObserved: true}, PopulationEligible: true},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "same"}},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "", ScanID: "missing-host"}},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-C", ScanID: ""}},
 		},
 	}
 	resolver := NewScanStateResolver(meta)

@@ -39,13 +39,13 @@ var scanStateEvents = []scanStateEvent{
 // differently from the events and lists host-c's scan twice, which makes it
 // ambiguous. host-g's scan has no events, and the last entry has no host.
 var scanStateScans = []timeline.IngestionScanMeta{
-	{Hostname: "host-a", ScanID: "scan-a", FinishObserved: true, Coverage: "complete", PopulationEligible: true},
-	{Hostname: " HOST-B ", ScanID: " scan-b ", Coverage: "unknown"},
-	{Hostname: "host-c", ScanID: "scan-c", FinishObserved: true},
-	{Hostname: "HOST-C", ScanID: "scan-c"},
-	{Hostname: "HÖST-E", ScanID: "scan-e", FinishObserved: true},
-	{Hostname: "host-g", ScanID: "scan-g"},
-	{Hostname: "", ScanID: "scan-z", FinishObserved: true},
+	{ScanEvidence: timeline.ScanEvidence{Hostname: "host-a", ScanID: "scan-a", FinishObserved: true}, Coverage: "complete", PopulationEligible: true},
+	{ScanEvidence: timeline.ScanEvidence{Hostname: " HOST-B ", ScanID: " scan-b "}, Coverage: "unknown"},
+	{ScanEvidence: timeline.ScanEvidence{Hostname: "host-c", ScanID: "scan-c", FinishObserved: true}},
+	{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-C", ScanID: "scan-c"}},
+	{ScanEvidence: timeline.ScanEvidence{Hostname: "HÖST-E", ScanID: "scan-e", FinishObserved: true}},
+	{ScanEvidence: timeline.ScanEvidence{Hostname: "host-g", ScanID: "scan-g"}},
+	{ScanEvidence: timeline.ScanEvidence{Hostname: "", ScanID: "scan-z", FinishObserved: true}},
 }
 
 // newScanStateCaseHost activates a case with scanStateEvents through the

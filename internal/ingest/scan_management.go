@@ -332,16 +332,7 @@ func removedScanForRef(state manifest, scanRef string) *manifestRemovedScan {
 
 func cloneManifestScan(scan *manifestScan) manifestScan {
 	clone := *scan
-	clone.FirstReceivedAt = copyTime(scan.FirstReceivedAt)
-	clone.LastReceivedAt = copyTime(scan.LastReceivedAt)
-	clone.StartupObservedAt = copyTime(scan.StartupObservedAt)
-	clone.LastErrorAt = copyTime(scan.LastErrorAt)
-	clone.FinishObservedAt = copyTime(scan.FinishObservedAt)
-	clone.FinishEndTime = copyTime(scan.FinishEndTime)
-	clone.Assessments = copyCounts(scan.Assessments)
-	clone.Messages = copyCounts(scan.Messages)
-	clone.ReportedAssessments = copyCounts(scan.ReportedAssessments)
-	clone.ReportedMessages = copyCounts(scan.ReportedMessages)
+	clone.ScanEvidence = scan.ScanEvidence.CloneUTC()
 	return clone
 }
 

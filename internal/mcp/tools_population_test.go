@@ -509,10 +509,10 @@ func newPopulationContractHandler(t *testing.T) *Handler {
 			NetworkReceived: true, Lifecycle: "open", Health: "healthy", Records: 7, MaterializedRecords: 7,
 			FirstReceivedAt: &first, LastReceivedAt: &last,
 			Scans: []timeline.IngestionScanMeta{
-				{Hostname: "HOST-A", ScanID: "shared-scan", Records: 1, FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "HOST-A", ScanID: "scan-a-previous", Records: 1, FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "HOST-B", ScanID: "shared-scan", Records: 1, Coverage: "in_progress", FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "HOST-C", ScanID: "scan-c", Records: 3, FinishObserved: true, Coverage: "count_mismatch", PopulationEligible: false, FirstReceivedAt: &first, LastReceivedAt: &last},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "shared-scan", Records: 1, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_consistent", PopulationEligible: true},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-a-previous", Records: 1, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_consistent", PopulationEligible: true},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "shared-scan", Records: 1, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "in_progress"},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-C", ScanID: "scan-c", Records: 3, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_mismatch", PopulationEligible: false},
 			},
 		},
 	}

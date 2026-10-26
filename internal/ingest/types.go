@@ -129,30 +129,11 @@ type SourceSummary struct {
 // exact THOR 11 completion message was durably received; it is not a claim that
 // THOR is currently running or that the receiver saw every earlier record.
 type ScanSummary struct {
-	ScanRef               string           `json:"scan_ref"`
-	Hostname              string           `json:"hostname"`
-	ScanID                string           `json:"scan_id"`
-	Records               int64            `json:"records"`
-	FirstReceivedAt       *time.Time       `json:"first_received_at,omitempty"`
-	LastReceivedAt        *time.Time       `json:"last_received_at,omitempty"`
-	StartupObservedAt     *time.Time       `json:"startup_observed_at,omitempty"`
-	StartupTimeBasis      string           `json:"startup_time_basis,omitempty"`
-	LastErrorMessage      string           `json:"last_error_message,omitempty"`
-	LastErrorAt           *time.Time       `json:"last_error_at,omitempty"`
-	LastErrorTimeBasis    string           `json:"last_error_time_basis,omitempty"`
-	Connected             bool             `json:"connected"`
-	ActiveConnections     int              `json:"active_connections"`
-	Assessments           map[string]int64 `json:"assessments,omitempty"`
-	Messages              map[string]int64 `json:"messages,omitempty"`
-	ReportedAssessments   map[string]int64 `json:"reported_assessments,omitempty"`
-	ReportedMessages      map[string]int64 `json:"reported_messages,omitempty"`
-	FinishObserved        bool             `json:"finish_observed"`
-	CompletionMarkerCount int64            `json:"completion_marker_count"`
-	FinishObservedAt      *time.Time       `json:"finish_observed_at,omitempty"`
-	FinishEndTime         *time.Time       `json:"finish_end_time,omitempty"`
-	PostFinishRecords     int64            `json:"post_finish_records,omitempty"`
-	ConflictingFinish     bool             `json:"conflicting_finish,omitempty"`
-	Coverage              CoverageState    `json:"coverage"`
+	ScanRef string `json:"scan_ref"`
+	timeline.ScanEvidence
+	Connected         bool          `json:"connected"`
+	ActiveConnections int           `json:"active_connections"`
+	Coverage          CoverageState `json:"coverage"`
 	// PopulationEligible is the receiver's verdict on whether this scan may be
 	// a denominator element in population statistics. It already folds in the
 	// session health, so it cannot be rebuilt from this scan's other fields;

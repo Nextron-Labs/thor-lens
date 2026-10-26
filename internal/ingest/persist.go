@@ -64,29 +64,10 @@ type manifestSource struct {
 }
 
 type manifestScan struct {
-	Key                   string           `json:"key"`
-	ScanRef               string           `json:"scan_ref,omitempty"`
-	Hostname              string           `json:"hostname"`
-	ScanID                string           `json:"scan_id"`
-	Records               int64            `json:"records"`
-	FirstReceivedAt       *time.Time       `json:"first_received_at,omitempty"`
-	LastReceivedAt        *time.Time       `json:"last_received_at,omitempty"`
-	StartupObservedAt     *time.Time       `json:"startup_observed_at,omitempty"`
-	StartupTimeBasis      string           `json:"startup_time_basis,omitempty"`
-	LastErrorMessage      string           `json:"last_error_message,omitempty"`
-	LastErrorAt           *time.Time       `json:"last_error_at,omitempty"`
-	LastErrorTimeBasis    string           `json:"last_error_time_basis,omitempty"`
-	Assessments           map[string]int64 `json:"assessments,omitempty"`
-	Messages              map[string]int64 `json:"messages,omitempty"`
-	ReportedAssessments   map[string]int64 `json:"reported_assessments,omitempty"`
-	ReportedMessages      map[string]int64 `json:"reported_messages,omitempty"`
-	FooterStarted         bool             `json:"footer_started,omitempty"`
-	FinishObserved        bool             `json:"finish_observed"`
-	CompletionMarkerCount int64            `json:"completion_marker_count,omitempty"`
-	FinishObservedAt      *time.Time       `json:"finish_observed_at,omitempty"`
-	FinishEndTime         *time.Time       `json:"finish_end_time,omitempty"`
-	PostFinishRecords     int64            `json:"post_finish_records,omitempty"`
-	ConflictingFinish     bool             `json:"conflicting_finish,omitempty"`
+	Key     string `json:"key"`
+	ScanRef string `json:"scan_ref,omitempty"`
+	timeline.ScanEvidence
+	FooterStarted bool `json:"footer_started,omitempty"`
 }
 
 type manifestRemovedScan struct {

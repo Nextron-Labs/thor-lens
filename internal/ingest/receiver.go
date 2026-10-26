@@ -700,8 +700,10 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 	scan := r.state.Scans[key]
 	if scan == nil {
 		scan = &manifestScan{
-			Key: key, ScanRef: stableScanRef(r.state.SessionID, key), Hostname: hostname, ScanID: scanID,
-			Assessments: make(map[string]int64), Messages: make(map[string]int64),
+			Key: key, ScanRef: stableScanRef(r.state.SessionID, key), ScanEvidence: timeline.ScanEvidence{
+				Hostname: hostname, ScanID: scanID,
+				Assessments: make(map[string]int64), Messages: make(map[string]int64),
+			},
 		}
 		r.state.Scans[key] = scan
 	}

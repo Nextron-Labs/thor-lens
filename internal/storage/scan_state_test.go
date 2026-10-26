@@ -17,8 +17,8 @@ func TestScanStateResolverKeepsCompletionAndPopulationEligibilitySeparate(t *tes
 	meta := &timeline.IngestionMeta{
 		Lifecycle: "open",
 		Scans: []timeline.IngestionScanMeta{
-			{Hostname: "HOST-A", ScanID: "scan-shared", FinishObserved: true, Coverage: "count_mismatch", PopulationEligible: false},
-			{Hostname: "HOST-B", ScanID: "scan-shared", Coverage: "unknown", PopulationEligible: false, FirstReceivedAt: &firstReceived, LastReceivedAt: &lastReceived},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-shared", FinishObserved: true}, Coverage: "count_mismatch", PopulationEligible: false},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "scan-shared", FirstReceivedAt: &firstReceived, LastReceivedAt: &lastReceived}, Coverage: "unknown", PopulationEligible: false},
 		},
 	}
 	resolver := NewScanStateResolver(meta)
@@ -58,8 +58,11 @@ func TestScanStateResolverFailsClosedWhileLiveProjectionIsBehind(t *testing.T) {
 	meta := &timeline.IngestionMeta{
 		NetworkReceived: true, Lifecycle: "open", Records: 5, MaterializedRecords: 2,
 		Scans: []timeline.IngestionScanMeta{{
-			Hostname: "HOST-A", ScanID: "scan-a", Records: 5,
-			FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true,
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: "HOST-A", ScanID: "scan-a", Records: 5,
+				FinishObserved: true,
+			},
+			Coverage: "count_consistent", PopulationEligible: true,
 		}},
 	}
 	event := EventRow{Hostname: "HOST-A", ScanID: "scan-a"}
@@ -126,8 +129,8 @@ func TestResolvedScanStateFilterUsesHostAndScanCompositeIdentity(t *testing.T) {
 	resolver := NewScanStateResolver(&timeline.IngestionMeta{
 		Lifecycle: "open",
 		Scans: []timeline.IngestionScanMeta{
-			{Hostname: "HOST-A", ScanID: "same-scan", FinishObserved: true},
-			{Hostname: "HOST-B", ScanID: "same-scan"},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "same-scan", FinishObserved: true}},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "same-scan"}},
 		},
 	})
 
@@ -215,7 +218,7 @@ func TestScanStateFilterMatchesIdentitiesWithSpecialCharacters(t *testing.T) {
 	defer engine.Close()
 	meta := &timeline.IngestionMeta{Lifecycle: "open"}
 	for _, scan := range scans {
-		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{Hostname: scan.Hostname, ScanID: scan.ScanID, FinishObserved: true})
+		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{ScanEvidence: timeline.ScanEvidence{Hostname: scan.Hostname, ScanID: scan.ScanID, FinishObserved: true}})
 	}
 	resolver := NewScanStateResolver(meta)
 

@@ -39,7 +39,9 @@ func BenchmarkScanStateQueriesWithManyScans(b *testing.B) {
 	for scan := range scans {
 		hostname, scanID := fmt.Sprintf("host-%05d", scan/2), fmt.Sprintf("scan-%08d", scan)
 		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{
-			Hostname: hostname, ScanID: scanID, FinishObserved: scan%10 != 9,
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: hostname, ScanID: scanID, FinishObserved: scan%10 != 9,
+			},
 		})
 		for event := range 5 {
 			id := fmt.Sprintf("%08x%08x", scan, event)

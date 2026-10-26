@@ -73,7 +73,7 @@ func publishedPopulationCacheEvent() timeline.Event {
 }
 
 func receivingPopulationCacheMeta() *timeline.IngestionMeta {
-	return &timeline.IngestionMeta{Lifecycle: "open", Scans: []timeline.IngestionScanMeta{{Hostname: "HOST-A", ScanID: "scan-a", Records: 1}}}
+	return &timeline.IngestionMeta{Lifecycle: "open", Scans: []timeline.IngestionScanMeta{{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-a", Records: 1}}}}
 }
 
 // populationCacheScans summarizes a scan list: the metadata-backed fields and
@@ -176,8 +176,8 @@ func TestListPopulationScansMergesFreshMetadataIntoSharedEvidence(t *testing.T) 
 	requirePopulationCacheScans(t, list, receivingPopulationCacheScans)
 
 	finished := &timeline.IngestionMeta{Lifecycle: "open", Scans: []timeline.IngestionScanMeta{
-		{Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true, PopulationEligible: true, Records: 1},
-		{Hostname: "HOST-E", ScanID: "scan-e", Records: 3},
+		{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true, Records: 1}, PopulationEligible: true},
+		{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-E", ScanID: "scan-e", Records: 3}},
 	}}
 	list, err = engine.ListPopulationScansContext(context.Background(), finished, 1)
 	if err != nil {

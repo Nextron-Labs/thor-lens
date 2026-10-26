@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -210,9 +211,9 @@ func TestNewScansSurviveACrashBeforeTheirFirstCheckpoint(t *testing.T) {
 			}
 			want := test.want
 			want.records++
-			want.scans = copyCounts(want.scans)
+			want.scans = maps.Clone(want.scans)
 			want.scans["scan-b"]++
-			want.sources = copyCounts(want.sources)
+			want.sources = maps.Clone(want.sources)
 			want.sources["scan-b"]++
 			last, err := Open(cfg)
 			if err != nil {

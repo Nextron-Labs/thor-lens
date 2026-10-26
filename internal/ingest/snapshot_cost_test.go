@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,12 +75,13 @@ func openReceiverWithScans(tb testing.TB, scans int, durable bool) *Receiver {
 			}
 		}
 		receiver.state.Scans[key] = &manifestScan{
-			Key: key, ScanRef: stableScanRef(receiver.state.SessionID, key),
-			Hostname: fmt.Sprintf("HOST%05d", index), ScanID: fmt.Sprintf("SCAN%05d", index), Records: 1,
-			FirstReceivedAt: &now, LastReceivedAt: &now,
-			Assessments: copyCounts(counts), ReportedAssessments: copyCounts(counts),
-			Messages: map[string]int64{}, ReportedMessages: map[string]int64{},
-			FinishObserved: true, CompletionMarkerCount: 1,
+			Key: key, ScanRef: stableScanRef(receiver.state.SessionID, key), ScanEvidence: timeline.ScanEvidence{
+				Hostname: fmt.Sprintf("HOST%05d", index), ScanID: fmt.Sprintf("SCAN%05d", index), Records: 1,
+				FirstReceivedAt: &now, LastReceivedAt: &now,
+				Assessments: maps.Clone(counts), ReportedAssessments: maps.Clone(counts),
+				Messages: map[string]int64{}, ReportedMessages: map[string]int64{},
+				FinishObserved: true, CompletionMarkerCount: 1,
+			},
 		}
 		receiver.state.Sources[key] = &manifestSource{
 			Key: key, RelativePath: relative,

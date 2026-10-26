@@ -327,14 +327,18 @@ func goldenManifestFixture() manifest {
 			},
 		}},
 		Scans: map[string]*manifestScan{key: {
-			Key: key, ScanRef: "scan-00aa", Hostname: "HOST-A", ScanID: "scan-a", Records: 10,
-			FirstReceivedAt: goldenTime(2), LastReceivedAt: goldenTime(50),
-			StartupObservedAt: goldenTime(3), StartupTimeBasis: ScanTimeBasisTHORStartupRecord,
-			LastErrorMessage: "lock failed", LastErrorAt: goldenTime(40), LastErrorTimeBasis: ScanTimeBasisTHORRecord,
-			Assessments: map[string]int64{"alerts": 2, "warnings": 1}, Messages: map[string]int64{"infos": 4},
-			ReportedAssessments: map[string]int64{"alerts": 2, "warnings": 1}, ReportedMessages: map[string]int64{"infos": 5},
-			FooterStarted: true, FinishObserved: true, CompletionMarkerCount: 2,
-			FinishObservedAt: goldenTime(45), FinishEndTime: goldenTime(44), PostFinishRecords: 8, ConflictingFinish: true,
+			Key: key, ScanRef: "scan-00aa",
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: "HOST-A", ScanID: "scan-a", Records: 10,
+				FirstReceivedAt: goldenTime(2), LastReceivedAt: goldenTime(50),
+				StartupObservedAt: goldenTime(3), StartupTimeBasis: ScanTimeBasisTHORStartupRecord,
+				LastErrorMessage: "lock failed", LastErrorAt: goldenTime(40), LastErrorTimeBasis: ScanTimeBasisTHORRecord,
+				Assessments: map[string]int64{"alerts": 2, "warnings": 1}, Messages: map[string]int64{"infos": 4},
+				ReportedAssessments: map[string]int64{"alerts": 2, "warnings": 1}, ReportedMessages: map[string]int64{"infos": 5},
+				FinishObserved: true, CompletionMarkerCount: 2,
+				FinishObservedAt: goldenTime(45), FinishEndTime: goldenTime(44), PostFinishRecords: 8, ConflictingFinish: true,
+			},
+			FooterStarted: true,
 		}},
 		RemovedScans: map[string]*manifestRemovedScan{removedKey: {
 			Key: removedKey, ScanRef: "scan-00bb", Hostname: "HOST-B", ScanID: "scan-b", Records: 12, Bytes: 900,
@@ -365,9 +369,12 @@ func goldenMinimalManifestFixture() manifest {
 			},
 		}},
 		Scans: map[string]*manifestScan{key: {
-			Key: key, ScanRef: "scan-00aa", Hostname: "HOST-A", ScanID: "scan-a", Records: 1,
-			FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(1),
-			StartupObservedAt: goldenTime(1), StartupTimeBasis: ScanTimeBasisTHORStartupRecord,
+			Key: key, ScanRef: "scan-00aa",
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: "HOST-A", ScanID: "scan-a", Records: 1,
+				FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(1),
+				StartupObservedAt: goldenTime(1), StartupTimeBasis: ScanTimeBasisTHORStartupRecord,
+			},
 		}},
 		RemovedScans: map[string]*manifestRemovedScan{},
 	}

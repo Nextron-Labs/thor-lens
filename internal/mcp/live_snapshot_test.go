@@ -81,7 +81,10 @@ func TestPopulationContextReadsFreshMetadataWithinAGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta.Ingestion = &timeline.IngestionMeta{Lifecycle: "open", Scans: []timeline.IngestionScanMeta{{
-		Hostname: "HOST1", ScanID: "scan-1", FinishObserved: true, PopulationEligible: true, Records: 1,
+		ScanEvidence: timeline.ScanEvidence{
+			Hostname: "HOST1", ScanID: "scan-1", FinishObserved: true, Records: 1,
+		},
+		PopulationEligible: true,
 	}}}
 	if err := meta.Save(handler.caseDir); err != nil {
 		t.Fatal(err)
@@ -213,8 +216,11 @@ func TestMCPSearchEventsFiltersAndEnrichesScanState(t *testing.T) {
 	meta.Ingestion = &timeline.IngestionMeta{
 		Lifecycle: "open",
 		Scans: []timeline.IngestionScanMeta{{
-			Hostname: "HOST1", ScanID: "scan-1", Coverage: "unknown",
-			FirstReceivedAt: &first, LastReceivedAt: &last,
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: "HOST1", ScanID: "scan-1",
+				FirstReceivedAt: &first, LastReceivedAt: &last,
+			},
+			Coverage: "unknown",
 		}},
 	}
 	if err := meta.Save(handler.caseDir); err != nil {
