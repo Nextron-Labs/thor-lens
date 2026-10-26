@@ -153,7 +153,7 @@ func TestStructuredSearchFollowUpExecutesWithScoreShadowBoundsAndLineage(t *test
 	}
 	err := engine.executeQuery(context.Background(), &TodoItem{
 		ID: "follow-up", Type: "query", Source: "follow-up:seed", Depth: 1,
-		SeedEventID: "seed", ParentEventID: "seed", Relationship: "shared web-shell path",
+		Lineage:  Lineage{SeedEventID: "seed", ParentEventID: "seed", Relationship: "shared web-shell path"},
 		Metadata: map[string]interface{}{"tool_request": request},
 	})
 	if err != nil {
@@ -186,7 +186,7 @@ func TestStructuredSearchFollowUpExecutesWithScoreShadowBoundsAndLineage(t *test
 
 func TestModelStructuredFollowUpIsQueuedOnceAsExecutableQuery(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
-	todo := &TodoItem{ID: "seed-todo", EventID: "seed", SeedEventID: "seed", Depth: 0}
+	todo := &TodoItem{ID: "seed-todo", EventID: "seed", Lineage: Lineage{SeedEventID: "seed"}, Depth: 0}
 	event := &mcpclient.Event{EventID: "seed", Score: 84}
 	request := llm.ToolRequest{
 		Tool: "find_related_events", Arguments: map[string]interface{}{"limit": 50},
@@ -217,7 +217,7 @@ func TestModelStructuredFollowUpIsQueuedOnceAsExecutableQuery(t *testing.T) {
 
 func TestScoreShadowFollowUpDeduplicationUsesMaterializedDefaults(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
-	todo := &TodoItem{ID: "seed-todo", EventID: "seed", SeedEventID: "seed", Depth: 0}
+	todo := &TodoItem{ID: "seed-todo", EventID: "seed", Lineage: Lineage{SeedEventID: "seed"}, Depth: 0}
 	event := &mcpclient.Event{EventID: "seed", Score: 84}
 	engine.queueModelFollowUps(todo, event, &llm.Analysis{
 		Severity: "high",
@@ -244,7 +244,7 @@ func TestScoreShadowFollowUpDeduplicationUsesMaterializedDefaults(t *testing.T) 
 
 func TestScoreShadowFocusedFollowUpsRunBeforeBroadExpansions(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
-	todo := &TodoItem{ID: "seed-todo", EventID: "seed", SeedEventID: "seed", Depth: 0}
+	todo := &TodoItem{ID: "seed-todo", EventID: "seed", Lineage: Lineage{SeedEventID: "seed"}, Depth: 0}
 	event := &mcpclient.Event{EventID: "seed", Score: 84}
 	engine.queueModelFollowUps(todo, event, &llm.Analysis{
 		Severity: "high",
@@ -442,7 +442,7 @@ func TestTemporalProximityAloneDoesNotPromoteScoreShadowCandidate(t *testing.T) 
 
 	// An exact model request can still promote the same read-only context event.
 	engine.promoteContextEvents(
-		&TodoItem{ID: "seed-todo", EventID: "seed", SeedEventID: "seed", Depth: 0},
+		&TodoItem{ID: "seed-todo", EventID: "seed", Lineage: Lineage{SeedEventID: "seed"}, Depth: 0},
 		primary,
 		[]mcpclient.Event{*candidate},
 		[]llm.EventData{{EventID: candidate.EventID}},
@@ -477,7 +477,8 @@ func TestScoreShadowRootBranchHasGlobalChildBudget(t *testing.T) {
 	for index := 0; index < 9; index++ {
 		if engine.addTodo(TodoItem{
 			Type: "investigate", EventID: fmt.Sprintf("child-%d", index),
-			SeedEventID: "seed", ParentEventID: "parent", Depth: 1,
+			Lineage: Lineage{SeedEventID: "seed", ParentEventID: "parent"},
+			Depth:   1,
 		}) {
 			added++
 		}
@@ -501,7 +502,7 @@ func TestScoreShadowFollowUpsAreCappedAcrossEntireRootBranch(t *testing.T) {
 		})
 	}
 	engine.queueModelFollowUps(
-		&TodoItem{ID: "child", EventID: "child", SeedEventID: "seed", Depth: 1},
+		&TodoItem{ID: "child", EventID: "child", Lineage: Lineage{SeedEventID: "seed"}, Depth: 1},
 		&mcpclient.Event{EventID: "child"},
 		&llm.Analysis{FollowUpRequests: requests},
 		&llm.ActionPlan{},
@@ -518,7 +519,7 @@ func TestScoreShadowFollowUpsAreCappedAcrossEntireRootBranch(t *testing.T) {
 func TestLowInfoScoreShadowChildQueuesNoRecursiveFollowUps(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
 	engine.queueModelFollowUps(
-		&TodoItem{ID: "child", EventID: "child", SeedEventID: "seed", ParentEventID: "seed", Depth: 1},
+		&TodoItem{ID: "child", EventID: "child", Lineage: Lineage{SeedEventID: "seed", ParentEventID: "seed"}, Depth: 1},
 		&mcpclient.Event{EventID: "child", Score: 0},
 		&llm.Analysis{Severity: "info", FollowUpRequests: []llm.ToolRequest{{
 			Tool: "search_events", Arguments: map[string]interface{}{"query": "specific.exe"},
@@ -541,7 +542,7 @@ func TestLowInfoScoreShadowRootAllowsOneNarrowVerification(t *testing.T) {
 		{Tool: "search_events", Arguments: map[string]interface{}{"query": "second.exe"}},
 	}
 	engine.queueModelFollowUps(
-		&TodoItem{ID: "seed", EventID: "seed", SeedEventID: "seed", Depth: 0},
+		&TodoItem{ID: "seed", EventID: "seed", Lineage: Lineage{SeedEventID: "seed"}, Depth: 0},
 		&mcpclient.Event{EventID: "seed", Score: 84},
 		&llm.Analysis{Severity: "low", FollowUpRequests: requests},
 		&llm.ActionPlan{},
@@ -561,7 +562,7 @@ func TestLowInfoScoreShadowRootAllowsOneNarrowVerification(t *testing.T) {
 
 func TestRoutineScoreShadowConclusionSuppressesPromotionAndFollowUps(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
-	todo := &TodoItem{ID: "seed", EventID: "seed", SeedEventID: "seed", Depth: 0}
+	todo := &TodoItem{ID: "seed", EventID: "seed", Lineage: Lineage{SeedEventID: "seed"}, Depth: 0}
 	primary := &mcpclient.Event{EventID: "seed", Entity: "same.exe", Score: 84}
 	analysis := &llm.Analysis{
 		Summary:         "Likely benign routine activity and a false positive",
@@ -602,7 +603,7 @@ func TestTemporalAndRelatedFollowUpsApplyMaxScoreCeiling(t *testing.T) {
 	}
 	client := &scoreShadowForensicClient{temporalResults: results, relatedResults: results}
 	engine := newScoreShadowTestEngine(client)
-	todo := &TodoItem{EventID: "child", SeedEventID: "seed", ParentEventID: "seed", Depth: 1}
+	todo := &TodoItem{EventID: "child", Lineage: Lineage{SeedEventID: "seed", ParentEventID: "seed"}, Depth: 1}
 
 	around, err := normalizeToolRequest(llm.ToolRequest{
 		Tool: "get_events_around_time", Arguments: map[string]interface{}{"event_id": "child", "window_minutes": 5},
@@ -646,11 +647,11 @@ func TestRelatedFollowUpPreservesRequestedTimeWindow(t *testing.T) {
 		Arguments: map[string]interface{}{
 			"event_id": "child", "time_window_minutes": 5, "limit": 20,
 		},
-	}, &TodoItem{EventID: "child", SeedEventID: "seed"})
+	}, &TodoItem{EventID: "child", Lineage: Lineage{SeedEventID: "seed"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "child", SeedEventID: "seed"}); err != nil {
+	if _, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "child", Lineage: Lineage{SeedEventID: "seed"}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(client.relatedWindows) != 1 || client.relatedWindows[0] != 5 {
@@ -665,11 +666,11 @@ func TestLogLineNeighborhoodAppliesScoreShadowChildCeiling(t *testing.T) {
 	engine := newScoreShadowTestEngine(client)
 	request, err := normalizeToolRequest(llm.ToolRequest{
 		Tool: "get_log_line_neighborhood", Arguments: map[string]interface{}{"event_id": "pivot", "radius": 5},
-	}, &TodoItem{EventID: "pivot", SeedEventID: "seed"})
+	}, &TodoItem{EventID: "pivot", Lineage: Lineage{SeedEventID: "seed"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "pivot", SeedEventID: "seed"})
+	result, err := engine.executeToolRequest(context.Background(), request, &TodoItem{EventID: "pivot", Lineage: Lineage{SeedEventID: "seed"}})
 	events := result.Events
 	if err != nil {
 		t.Fatal(err)
@@ -682,12 +683,12 @@ func TestLogLineNeighborhoodAppliesScoreShadowChildCeiling(t *testing.T) {
 func TestCrossSeedPromotionTransfersChildReservationAndLineage(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
 	event := mcpclient.Event{EventID: "shared-child", Entity: "C:/attack/shared.exe", Score: 0}
-	if !engine.queueContextInvestigation(event, 20, 2, "parent-a", &TodoItem{SeedEventID: "seed-a"}, "temporal candidate; relationship requires verification") {
+	if !engine.queueContextInvestigation(event, 20, 2, "parent-a", &TodoItem{Lineage: Lineage{SeedEventID: "seed-a"}}, "temporal candidate; relationship requires verification") {
 		t.Fatal("initial child was not queued")
 	}
 	engine.cacheEvent(mcpclient.Event{EventID: "seed-b", Entity: event.Entity, Score: 84})
 	engine.cacheEvent(mcpclient.Event{EventID: "parent-b", Entity: event.Entity, Score: 84})
-	if !engine.queueContextInvestigation(event, -10, 1, "parent-b", &TodoItem{SeedEventID: "seed-b"}, "direct/reference relationship to parent event parent-b") {
+	if !engine.queueContextInvestigation(event, -10, 1, "parent-b", &TodoItem{Lineage: Lineage{SeedEventID: "seed-b"}}, "direct/reference relationship to parent event parent-b") {
 		t.Fatal("stronger cross-seed lineage did not promote queued child")
 	}
 	queued := engine.state.GetQueuedEvent(event.EventID)
@@ -711,7 +712,7 @@ func TestUntimedLogLinePivotUsesSourceLineNeighborhood(t *testing.T) {
 	}}
 	engine := newScoreShadowTestEngine(client)
 	pivot := &mcpclient.Event{EventID: "pivot", ObjectType: "log line", TimeKind: "UNTIMED", TsPrecision: "none"}
-	contextEvents, _, err := engine.collectInvestigationContext(context.Background(), pivot, &TodoItem{ID: "todo", SeedEventID: "pivot"})
+	contextEvents, _, err := engine.collectInvestigationContext(context.Background(), pivot, &TodoItem{ID: "todo", Lineage: Lineage{SeedEventID: "pivot"}})
 	if err != nil {
 		t.Fatalf("collectInvestigationContext() error = %v", err)
 	}
@@ -792,10 +793,14 @@ func TestPerEventAnalysisCarriesMissionGoalsAndSeedLineage(t *testing.T) {
 	engine := newScoreShadowTestEngine(client)
 	engine.llmClient = model
 	err := engine.investigateEvent(context.Background(), &TodoItem{
-		ID: "child-todo", Type: "investigate", EventID: "child", SeedEventID: "seed",
-		ParentEventID: "parent", Relationship: "same source log access.log", Depth: 1,
-		CandidateFamily: "discovery", RelationType: scoreShadowRelationSameSourceLog,
-		EvidenceEventIDs: []string{"seed", "parent", "child"},
+		ID: "child-todo", Type: "investigate", EventID: "child",
+		Lineage: Lineage{
+			SeedEventID:   "seed",
+			ParentEventID: "parent", Relationship: "same source log access.log",
+			CandidateFamily: "discovery", RelationType: scoreShadowRelationSameSourceLog,
+			EvidenceEventIDs: []string{"seed", "parent", "child"},
+		},
+		Depth: 1,
 	})
 	if err != nil {
 		t.Fatalf("investigateEvent() error = %v", err)
@@ -847,7 +852,8 @@ func TestInvestigationRetriesWhenVisibleAnnotationsChangeBeforeMutation(t *testi
 	engine.llmClient = model
 
 	err := engine.investigateEvent(context.Background(), &TodoItem{
-		ID: "todo", Type: "investigate", EventID: "event", SeedEventID: "event",
+		ID: "todo", Type: "investigate", EventID: "event",
+		Lineage: Lineage{SeedEventID: "event"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "annotations changed during analysis") {
 		t.Fatalf("investigateEvent() error = %v, want fresh-context retry", err)
@@ -992,10 +998,14 @@ func TestScoreShadowMutationQualityGuard(t *testing.T) {
 			engine := newScoreShadowTestEngine(client)
 			engine.llmClient = model
 			err := engine.investigateEvent(context.Background(), &TodoItem{
-				ID: "todo", Type: "investigate", EventID: "event", SeedEventID: test.seedEventID,
-				ParentEventID: "parent", Relationship: test.relationship, Depth: test.depth,
-				CandidateFamily: "discovery", RelationType: test.relationType,
-				EvidenceEventIDs: []string{"seed", "parent", "event"},
+				ID: "todo", Type: "investigate", EventID: "event",
+				Lineage: Lineage{
+					SeedEventID:   test.seedEventID,
+					ParentEventID: "parent", Relationship: test.relationship,
+					CandidateFamily: "discovery", RelationType: test.relationType,
+					EvidenceEventIDs: []string{"seed", "parent", "event"},
+				},
+				Depth: test.depth,
 			})
 			if err != nil {
 				t.Fatalf("investigateEvent() error = %v", err)
@@ -1031,12 +1041,14 @@ func TestScoreShadowBundleSeparatesAnalystCommentFromStructuredProvenance(t *tes
 	client := &scoreShadowForensicClient{}
 	engine := newScoreShadowTestEngine(client)
 	todo := &TodoItem{
-		SeedEventID:      "seed-event",
-		ParentEventID:    "parent-event",
-		Relationship:     "same source log access.log as seed seed-event; line distance 2",
-		RelationType:     scoreShadowRelationSameSourceLog,
-		CandidateFamily:  "anydesk",
-		EvidenceEventIDs: []string{"seed-event", "parent-event", "child-event"},
+		Lineage: Lineage{
+			SeedEventID:      "seed-event",
+			ParentEventID:    "parent-event",
+			Relationship:     "same source log access.log as seed seed-event; line distance 2",
+			RelationType:     scoreShadowRelationSameSourceLog,
+			CandidateFamily:  "anydesk",
+			EvidenceEventIDs: []string{"seed-event", "parent-event", "child-event"},
+		},
 	}
 	event := &mcpclient.Event{EventID: "child-event"}
 	analysis := &llm.Analysis{

@@ -81,7 +81,7 @@ func TestInvestigationRedactsCompleteModelRequestWithoutChangingEvidence(t *test
 			engine.state.Mission = "Review /home/alice/secret on HOST-A at 192.0.2.8"
 			engine.scenario.Mission = engine.state.Mission
 			engine.state.Goals = []Goal{{ID: "goal-1", Description: relationship, SuccessCriteria: "Review HOST-B at 192.0.2.8"}}
-			todo := &TodoItem{ID: "todo", Type: "investigate", EventID: "child", SeedEventID: "seed", Relationship: relationship}
+			todo := &TodoItem{ID: "todo", Type: "investigate", EventID: "child", Lineage: Lineage{SeedEventID: "seed", Relationship: relationship}}
 			if err := engine.investigateEvent(context.Background(), todo); err != nil {
 				t.Fatal(err)
 			}
@@ -136,9 +136,13 @@ func TestScoreShadowRedactedClaimsRemainExactAndPreserveRawProof(t *testing.T) {
 			engine.config = &agentconfig.Config{}
 			engine.config.Safety.Redaction.StripPaths = true
 			todo := &TodoItem{
-				ID: "todo", Type: "investigate", EventID: "child", SeedEventID: "seed", ParentEventID: "seed",
-				Relationship: relationship, RelationType: scoreShadowRelationSameSourceLog,
-				CandidateFamily: "discovery", EvidenceEventIDs: []string{"seed", "child"}, Depth: 1,
+				ID: "todo", Type: "investigate", EventID: "child",
+				Lineage: Lineage{
+					SeedEventID: "seed", ParentEventID: "seed",
+					Relationship: relationship, RelationType: scoreShadowRelationSameSourceLog,
+					CandidateFamily: "discovery", EvidenceEventIDs: []string{"seed", "child"},
+				},
+				Depth: 1,
 			}
 			if err := engine.investigateEvent(context.Background(), todo); err != nil {
 				t.Fatal(err)

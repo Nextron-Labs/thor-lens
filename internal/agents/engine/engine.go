@@ -830,18 +830,20 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		e.cacheEvent(candidate.Event)
 		e.cacheEvent(candidate.Seed)
 		if e.addTodo(TodoItem{
-			Type:             "investigate",
-			Description:      fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
-			Priority:         scoreShadowHarvestPriorityBase + index,
-			Source:           "candidate_harvest:" + candidate.Family,
-			EventID:          candidate.Event.EventID,
-			Depth:            1,
-			SeedEventID:      candidate.Seed.EventID,
-			ParentEventID:    candidate.Seed.EventID,
-			Relationship:     candidate.Relationship,
-			CandidateFamily:  candidate.Family,
-			RelationType:     candidate.RelationType,
-			EvidenceEventIDs: append([]string(nil), candidate.EvidenceEventIDs...),
+			Type:        "investigate",
+			Description: fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
+			Priority:    scoreShadowHarvestPriorityBase + index,
+			Source:      "candidate_harvest:" + candidate.Family,
+			EventID:     candidate.Event.EventID,
+			Depth:       1,
+			Lineage: Lineage{
+				SeedEventID:      candidate.Seed.EventID,
+				ParentEventID:    candidate.Seed.EventID,
+				Relationship:     candidate.Relationship,
+				CandidateFamily:  candidate.Family,
+				RelationType:     candidate.RelationType,
+				EvidenceEventIDs: append([]string(nil), candidate.EvidenceEventIDs...),
+			},
 		}) {
 			harvestedAdded++
 		}
@@ -946,19 +948,21 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		}
 
 		if e.addTodo(TodoItem{
-			Type:             "investigate",
-			Description:      fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
-			Priority:         priority,
-			Source:           "query",
-			EventID:          event.EventID,
-			Depth:            todo.Depth,
-			SeedEventID:      seedEventID,
-			ParentEventID:    parentEventID,
-			Relationship:     relationship,
-			CandidateFamily:  candidateFamily,
-			DiscoveryFamily:  discoveryFamily,
-			RelationType:     relationType,
-			EvidenceEventIDs: evidenceEventIDs,
+			Type:        "investigate",
+			Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
+			Priority:    priority,
+			Source:      "query",
+			EventID:     event.EventID,
+			Depth:       todo.Depth,
+			Lineage: Lineage{
+				SeedEventID:      seedEventID,
+				ParentEventID:    parentEventID,
+				Relationship:     relationship,
+				CandidateFamily:  candidateFamily,
+				DiscoveryFamily:  discoveryFamily,
+				RelationType:     relationType,
+				EvidenceEventIDs: evidenceEventIDs,
+			},
 		}) {
 			addedCount++
 			if e.deterministicDiscoveryPolicy() != nil {
@@ -1611,7 +1615,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 		if queued >= maxNextStepsPerEvent || (rootVerificationOnly && queued >= 1) {
 			break
 		}
-		normalized, err := normalizeToolRequest(request, &TodoItem{ParentEventID: event.EventID})
+		normalized, err := normalizeToolRequest(request, &TodoItem{Lineage: Lineage{ParentEventID: event.EventID}})
 		if err != nil {
 			e.debugLog("Rejected model follow-up: %v", err)
 			rejected = append(rejected, err.Error())
@@ -1671,15 +1675,17 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			candidateFamily = ""
 		}
 		followUp := TodoItem{
-			Type:            "query",
-			Description:     fmt.Sprintf("Execute %s follow-up: %s", normalized.Tool, normalized.Rationale),
-			Priority:        e.scoreShadowFollowUpPriority(normalized, todo, requestIndex),
-			Source:          "follow-up:" + event.EventID,
-			Depth:           todo.Depth + 1,
-			SeedEventID:     seedEventID,
-			ParentEventID:   event.EventID,
-			Relationship:    relationship,
-			CandidateFamily: candidateFamily,
+			Type:        "query",
+			Description: fmt.Sprintf("Execute %s follow-up: %s", normalized.Tool, normalized.Rationale),
+			Priority:    e.scoreShadowFollowUpPriority(normalized, todo, requestIndex),
+			Source:      "follow-up:" + event.EventID,
+			Depth:       todo.Depth + 1,
+			Lineage: Lineage{
+				SeedEventID:     seedEventID,
+				ParentEventID:   event.EventID,
+				Relationship:    relationship,
+				CandidateFamily: candidateFamily,
+			},
 			Metadata: map[string]interface{}{
 				"tool_request": normalized,
 			},
@@ -2395,19 +2401,21 @@ func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, dept
 		evidenceEventIDs = append([]string(nil), discoveryProof.EvidenceEventIDs...)
 	}
 	item := TodoItem{
-		Type:             "investigate",
-		Description:      fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
-		Priority:         priority,
-		Depth:            depth,
-		Source:           source,
-		EventID:          event.EventID,
-		SeedEventID:      seedEventID,
-		ParentEventID:    sourceEventID,
-		Relationship:     relationship,
-		CandidateFamily:  candidateFamily,
-		DiscoveryFamily:  discoveryFamily,
-		RelationType:     relationType,
-		EvidenceEventIDs: evidenceEventIDs,
+		Type:        "investigate",
+		Description: fmt.Sprintf("Investigate related context: %s (score: %g)", event.Title, event.Score),
+		Priority:    priority,
+		Depth:       depth,
+		Source:      source,
+		EventID:     event.EventID,
+		Lineage: Lineage{
+			SeedEventID:      seedEventID,
+			ParentEventID:    sourceEventID,
+			Relationship:     relationship,
+			CandidateFamily:  candidateFamily,
+			DiscoveryFamily:  discoveryFamily,
+			RelationType:     relationType,
+			EvidenceEventIDs: evidenceEventIDs,
+		},
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
 		if queued := e.state.GetQueuedEvent(event.EventID); queued != nil {

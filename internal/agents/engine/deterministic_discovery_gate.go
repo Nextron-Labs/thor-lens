@@ -85,16 +85,18 @@ func (e *Engine) queueDeterministicDiscoveryRoot(
 		Strength:         1000,
 	}
 	item := TodoItem{
-		Type:             "investigate",
-		Description:      fmt.Sprintf("Assess discovered %s event: %s (score: %g)", configured.ID, event.Title, event.Score),
-		Priority:         priority,
-		Source:           "deterministic_discovery:" + configured.ID,
-		EventID:          event.EventID,
-		SeedEventID:      event.EventID,
-		Relationship:     relationship,
-		DiscoveryFamily:  admission.Family,
-		RelationType:     admission.RelationType,
-		EvidenceEventIDs: append([]string(nil), admission.EvidenceEventIDs...),
+		Type:        "investigate",
+		Description: fmt.Sprintf("Assess discovered %s event: %s (score: %g)", configured.ID, event.Title, event.Score),
+		Priority:    priority,
+		Source:      "deterministic_discovery:" + configured.ID,
+		EventID:     event.EventID,
+		Lineage: Lineage{
+			SeedEventID:      event.EventID,
+			Relationship:     relationship,
+			DiscoveryFamily:  admission.Family,
+			RelationType:     admission.RelationType,
+			EvidenceEventIDs: append([]string(nil), admission.EvidenceEventIDs...),
+		},
 	}
 	if !e.addTodo(item) {
 		return false

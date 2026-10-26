@@ -33,25 +33,19 @@ type Goal struct {
 
 // TodoItem represents an item in the investigation queue
 type TodoItem struct {
-	ID               string                 `json:"id"`
-	Type             string                 `json:"type"` // "query", "investigate", "action"
-	Description      string                 `json:"description"`
-	Priority         int                    `json:"priority"` // Lower = more important (1 = highest priority)
-	Depth            int                    `json:"depth"`    // Link-expansion depth; seed events start at zero
-	Source           string                 `json:"source"`   // What triggered this todo
-	EventID          string                 `json:"event_id,omitempty"`
-	SeedEventID      string                 `json:"seed_event_id,omitempty"`      // Root high-score pivot for this branch
-	ParentEventID    string                 `json:"parent_event_id,omitempty"`    // Exact event that discovered this item
-	Relationship     string                 `json:"relationship,omitempty"`       // Why the child may be related to its parent/seed
-	CandidateFamily  string                 `json:"candidate_family,omitempty"`   // Independent score-shadow behavior/artifact budget
-	DiscoveryFamily  string                 `json:"discovery_family,omitempty"`   // Engine-admitted deterministic discovery family
-	RelationType     string                 `json:"relation_type,omitempty"`      // Engine-verified structured relationship class
-	EvidenceEventIDs []string               `json:"evidence_event_ids,omitempty"` // Exact evidence rows supporting the relationship
-	Metadata         map[string]interface{} `json:"metadata,omitempty"`
-	CreatedAt        time.Time              `json:"created_at"`
-	Attempts         int                    `json:"attempts,omitempty"` // Failed processing attempts
-	index            int                    // Used by heap
-	seq              uint64                 // Discovery order, set on first push; breaks priority ties
+	ID          string                 `json:"id"`
+	Type        string                 `json:"type"` // "query", "investigate", "action"
+	Description string                 `json:"description"`
+	Priority    int                    `json:"priority"` // Lower = more important (1 = highest priority)
+	Depth       int                    `json:"depth"`    // Link-expansion depth; seed events start at zero
+	Source      string                 `json:"source"`   // What triggered this todo
+	EventID     string                 `json:"event_id,omitempty"`
+	Lineage                            // Seed, parent and relation proof; encoded flat in this position
+	Metadata    map[string]interface{} `json:"metadata,omitempty"`
+	CreatedAt   time.Time              `json:"created_at"`
+	Attempts    int                    `json:"attempts,omitempty"` // Failed processing attempts
+	index       int                    // Used by heap
+	seq         uint64                 // Discovery order, set on first push; breaks priority ties
 }
 
 // PromoteQueuedEvent raises an already queued investigation to a more urgent

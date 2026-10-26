@@ -14,7 +14,8 @@ func TestScoreShadowRootSeedRequiresRegisteredHighScoreRootShape(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
 	event := &mcpclient.Event{EventID: "harvested-root", Score: 84}
 	todo := &TodoItem{
-		Type: "investigate", EventID: event.EventID, SeedEventID: event.EventID, Depth: 0,
+		Type: "investigate", EventID: event.EventID, Depth: 0,
+		Lineage: Lineage{SeedEventID: event.EventID},
 	}
 
 	if engine.isScoreShadowRootSeed(todo, event) {
@@ -30,10 +31,10 @@ func TestScoreShadowRootSeedRequiresRegisteredHighScoreRootShape(t *testing.T) {
 		todo  TodoItem
 		event mcpclient.Event
 	}{
-		{name: "non-zero depth", todo: TodoItem{Type: "investigate", EventID: event.EventID, SeedEventID: event.EventID, Depth: 1}, event: *event},
-		{name: "parent present", todo: TodoItem{Type: "investigate", EventID: event.EventID, SeedEventID: event.EventID, ParentEventID: "parent"}, event: *event},
-		{name: "todo event mismatch", todo: TodoItem{Type: "investigate", EventID: "other", SeedEventID: event.EventID}, event: *event},
-		{name: "seed mismatch", todo: TodoItem{Type: "investigate", EventID: event.EventID, SeedEventID: "other"}, event: *event},
+		{name: "non-zero depth", todo: TodoItem{Type: "investigate", EventID: event.EventID, Lineage: Lineage{SeedEventID: event.EventID}, Depth: 1}, event: *event},
+		{name: "parent present", todo: TodoItem{Type: "investigate", EventID: event.EventID, Lineage: Lineage{SeedEventID: event.EventID, ParentEventID: "parent"}}, event: *event},
+		{name: "todo event mismatch", todo: TodoItem{Type: "investigate", EventID: "other", Lineage: Lineage{SeedEventID: event.EventID}}, event: *event},
+		{name: "seed mismatch", todo: TodoItem{Type: "investigate", EventID: event.EventID, Lineage: Lineage{SeedEventID: "other"}}, event: *event},
 		{name: "below seed threshold", todo: *todo, event: mcpclient.Event{EventID: event.EventID, Score: 59}},
 		{name: "invalid score", todo: *todo, event: mcpclient.Event{EventID: event.EventID, Score: math.NaN()}},
 	}
@@ -87,7 +88,7 @@ func TestScoreShadowDynamicFollowUpFamilyRequiresVerifiedProof(t *testing.T) {
 	engine.cacheEvent(seed)
 	if err := engine.executeQuery(context.Background(), &TodoItem{
 		ID: "follow-up", Type: "query", Source: "follow-up:seed", Depth: 1,
-		SeedEventID: seed.EventID, ParentEventID: seed.EventID, CandidateFamily: "configured-family",
+		Lineage: Lineage{SeedEventID: seed.EventID, ParentEventID: seed.EventID, CandidateFamily: "configured-family"},
 		Metadata: map[string]interface{}{"tool_request": llm.ToolRequest{
 			Tool: "search_events", Arguments: map[string]interface{}{"query": "tool.exe", "max_score": 20},
 		}},
@@ -114,8 +115,10 @@ func TestScoreShadowModelFollowUpDoesNotPropagateUnverifiedFamily(t *testing.T) 
 	engine.queueModelFollowUps(
 		&TodoItem{
 			ID: "unverified-parent", Type: "investigate", EventID: "parent", Depth: 1,
-			SeedEventID: "seed", ParentEventID: "seed", CandidateFamily: "must-not-leak",
-			RelationType: scoreShadowRelationTemporal,
+			Lineage: Lineage{
+				SeedEventID: "seed", ParentEventID: "seed", CandidateFamily: "must-not-leak",
+				RelationType: scoreShadowRelationTemporal,
+			},
 		},
 		&mcpclient.Event{EventID: "parent", Score: 0},
 		&llm.Analysis{Severity: "high", FollowUpRequests: []llm.ToolRequest{{
@@ -135,7 +138,7 @@ func TestScoreShadowDynamicContextPromotionFamilyRequiresVerifiedProof(t *testin
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
 	engine.cacheEvent(*primary)
 	engine.promoteContextEvents(
-		&TodoItem{ID: "seed-todo", Type: "investigate", EventID: primary.EventID, SeedEventID: primary.EventID},
+		&TodoItem{ID: "seed-todo", Type: "investigate", EventID: primary.EventID, Lineage: Lineage{SeedEventID: primary.EventID}},
 		primary,
 		[]mcpclient.Event{verified},
 		[]llm.EventData{{EventID: verified.EventID}},
@@ -159,7 +162,7 @@ func TestScoreShadowDynamicContextPromotionFamilyRequiresVerifiedProof(t *testin
 	engine = newScoreShadowTestEngine(&scoreShadowForensicClient{})
 	engine.cacheEvent(*primary)
 	engine.promoteContextEvents(
-		&TodoItem{ID: "seed-todo", Type: "investigate", EventID: primary.EventID, SeedEventID: primary.EventID},
+		&TodoItem{ID: "seed-todo", Type: "investigate", EventID: primary.EventID, Lineage: Lineage{SeedEventID: primary.EventID}},
 		primary,
 		[]mcpclient.Event{temporal},
 		[]llm.EventData{{EventID: temporal.EventID}},
@@ -174,9 +177,12 @@ func TestScoreShadowDynamicContextPromotionFamilyRequiresVerifiedProof(t *testin
 
 func TestScoreShadowLineagePromotionStrengthIgnoresQueuePosition(t *testing.T) {
 	queued := &TodoItem{
-		Priority: 50, Depth: 4, SeedEventID: "seed", ParentEventID: "parent",
-		Relationship: "same specific entity as seed", RelationType: scoreShadowRelationSameEntity,
-		EvidenceEventIDs: []string{"seed", "parent", "child"},
+		Priority: 50, Depth: 4,
+		Lineage: Lineage{
+			SeedEventID: "seed", ParentEventID: "parent",
+			Relationship: "same specific entity as seed", RelationType: scoreShadowRelationSameEntity,
+			EvidenceEventIDs: []string{"seed", "parent", "child"},
+		},
 	}
 	candidate := *queued
 	candidate.Priority = -100
@@ -213,10 +219,12 @@ func TestScoreShadowQueuePriorityPromotionPreservesExistingProof(t *testing.T) {
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
 	queued := TodoItem{
 		Type: "investigate", EventID: "shared-child", Priority: 50, Depth: 3,
-		SeedEventID: "seed-a", ParentEventID: "parent-a",
-		Relationship: "direct event reference", CandidateFamily: "harvest-family",
-		RelationType:     scoreShadowRelationDirectReference,
-		EvidenceEventIDs: []string{"seed-a", "parent-a", "shared-child"},
+		Lineage: Lineage{
+			SeedEventID: "seed-a", ParentEventID: "parent-a",
+			Relationship: "direct event reference", CandidateFamily: "harvest-family",
+			RelationType:     scoreShadowRelationDirectReference,
+			EvidenceEventIDs: []string{"seed-a", "parent-a", "shared-child"},
+		},
 	}
 	if !engine.addTodo(queued) {
 		t.Fatal("failed to queue initial child")
@@ -225,7 +233,7 @@ func TestScoreShadowQueuePriorityPromotionPreservesExistingProof(t *testing.T) {
 	engine.cacheEvent(mcpclient.Event{EventID: "parent-b", Entity: "C:/different/parent.exe", Score: 84})
 	if !engine.queueContextInvestigation(
 		mcpclient.Event{EventID: queued.EventID, Entity: "C:/unrelated/child.exe", Score: 0},
-		1, 1, "parent-b", &TodoItem{SeedEventID: "seed-b", CandidateFamily: "unverified-family"},
+		1, 1, "parent-b", &TodoItem{Lineage: Lineage{SeedEventID: "seed-b", CandidateFamily: "unverified-family"}},
 		"temporal candidate; relationship requires verification",
 	) {
 		t.Fatal("more urgent queue position was not promoted")
@@ -246,7 +254,8 @@ func TestScoreShadowQueuedRootCannotPreemptRemainingCandidateHarvest(t *testing.
 	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
 	root := TodoItem{
 		Type: "investigate", EventID: "related-root", Priority: 7, Depth: 0,
-		Source: "query", SeedEventID: "related-root",
+		Source:  "query",
+		Lineage: Lineage{SeedEventID: "related-root"},
 	}
 	engine.state.RegisterScoreShadowRootSeed(root.EventID)
 	if !engine.addTodo(root) {
@@ -254,14 +263,18 @@ func TestScoreShadowQueuedRootCannotPreemptRemainingCandidateHarvest(t *testing.
 	}
 	if !engine.addTodo(TodoItem{
 		Type: "investigate", EventID: "remaining-harvest", Priority: scoreShadowHarvestPriorityBase + 2,
-		Depth: 1, Source: "candidate_harvest:payload", SeedEventID: "seed", ParentEventID: "seed",
-		CandidateFamily: "payload",
+		Depth: 1, Source: "candidate_harvest:payload",
+		Lineage: Lineage{
+			SeedEventID: "seed", ParentEventID: "seed",
+			CandidateFamily: "payload",
+		},
 	}) {
 		t.Fatal("failed to queue remaining harvested candidate")
 	}
 
 	parentTodo := &TodoItem{
-		Type: "investigate", EventID: "harvested-parent", SeedEventID: "seed",
+		Type: "investigate", EventID: "harvested-parent",
+		Lineage:  Lineage{SeedEventID: "seed"},
 		Priority: scoreShadowHarvestPriorityBase, Depth: 1,
 	}
 	parent := &mcpclient.Event{EventID: parentTodo.EventID, Entity: "C:/shared/tool.exe", Score: 0}
