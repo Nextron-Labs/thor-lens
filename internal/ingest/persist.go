@@ -247,16 +247,36 @@ func newSessionID() (string, error) {
 }
 
 func saveManifest(sessionDir string, state manifest) error {
-	defer manifestPublications.Add(1)
+	data, err := encodeManifest(state)
+	if err != nil {
+		return err
+	}
+	temp, err := writeManifestFile(sessionDir, data)
+	if err != nil {
+		return err
+	}
+	if err := renameManifest(sessionDir, temp); err != nil {
+		return err
+	}
+	return syncManifestDirectory(sessionDir)
+}
+
+func encodeManifest(state manifest) ([]byte, error) {
 	// Compact: every group checkpoint rewrites the whole manifest, and
 	// indenting it doubles the encoding time and adds 40% to its size.
 	data, err := json.Marshal(state)
 	if err != nil {
-		return fmt.Errorf("encode ingestion manifest: %w", err)
+		return nil, fmt.Errorf("encode ingestion manifest: %w", err)
 	}
+	return data, nil
+}
+
+// writeManifestFile writes data to a new synced temporary file in sessionDir
+// and returns its path, for renameManifest.
+func writeManifestFile(sessionDir string, data []byte) (string, error) {
 	temp, err := os.CreateTemp(sessionDir, ".manifest-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("create temporary ingestion manifest: %w", err)
 	}
 	removeTemp := true
 	defer func() {
@@ -266,43 +286,140 @@ func saveManifest(sessionDir string, state manifest) error {
 		}
 	}()
 	if err := temp.Chmod(0o600); err != nil {
-		return fmt.Errorf("protect temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("protect temporary ingestion manifest: %w", err)
 	}
 	if _, err := temp.Write(data); err != nil {
-		return fmt.Errorf("write temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("write temporary ingestion manifest: %w", err)
 	}
 	if err := temp.Sync(); err != nil {
-		return fmt.Errorf("sync temporary ingestion manifest: %w", err)
+		return "", fmt.Errorf("sync temporary ingestion manifest: %w", err)
 	}
 	if err := temp.Close(); err != nil {
-		return fmt.Errorf("close temporary ingestion manifest: %w", err)
-	}
-	if err := renameWithRetry(temp.Name(), filepath.Join(sessionDir, manifestFileName)); err != nil {
-		return fmt.Errorf("publish ingestion manifest: %w", err)
+		return "", fmt.Errorf("close temporary ingestion manifest: %w", err)
 	}
 	removeTemp = false
+	return temp.Name(), nil
+}
+
+// renameManifest replaces the manifest in sessionDir with the temporary file
+// temp, or removes temp if it cannot.
+func renameManifest(sessionDir, temp string) error {
+	defer manifestPublications.Add(1)
+	if err := renameWithRetry(temp, filepath.Join(sessionDir, manifestFileName)); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("publish ingestion manifest: %w", err)
+	}
+	return nil
+}
+
+// syncManifestDirectory makes the rename of a manifest durable.
+func syncManifestDirectory(sessionDir string) error {
 	if err := syncDirectory(sessionDir); err != nil {
 		return fmt.Errorf("sync ingestion session directory: %w", err)
 	}
 	return nil
 }
 
-func (r *Receiver) markDirtyLocked(source *manifestSource) error {
+// markDirtyLocked records a change for the next group checkpoint. It returns
+// true when the record that the change appended to source fills a group of
+// checkpointRecordLimit records; the caller then asks for a checkpoint (see
+// checkpointRequestLocked).
+func (r *Receiver) markDirtyLocked(source *manifestSource) bool {
 	r.dirtyManifest = true
-	if source != nil {
-		r.dirtySources[source.RelativePath] = struct{}{}
-		r.pendingRecords++
+	if source == nil {
+		return false
 	}
-	if r.pendingRecords >= checkpointRecordLimit {
-		return r.flushLocked()
-	}
-	return nil
+	r.dirtySources[source.RelativePath] = struct{}{}
+	r.pendingRecords++
+	return r.pendingRecords >= checkpointRecordLimit
 }
 
-// flushLocked is the group-commit boundary. Every dirty spool is fsynced
-// before the manifest can advertise its new byte/count state. A crash before
-// the manifest rename leaves only a replayable spool tail; a crash afterward
-// has a checkpoint whose source sizes are already durable.
+// checkpointSnapshot is a receiver state fixed for a group checkpoint: its
+// generation, its encoded manifest, and the spools that must be synced before
+// the manifest may list their bytes.
+type checkpointSnapshot struct {
+	generation uint64
+	manifest   []byte
+	spools     []string
+}
+
+// checkpointRequest asks for a group checkpoint once the caller has released
+// r.mu: need is the generation the checkpoint must reach, failure the public
+// error if it fails. The zero request asks for none.
+type checkpointRequest struct {
+	need    uint64
+	failure string
+}
+
+// checkpointRequestLocked asks for a checkpoint of every change so far.
+func (r *Receiver) checkpointRequestLocked(failure string) checkpointRequest {
+	return checkpointRequest{need: r.generation + 1, failure: failure}
+}
+
+// checkpointIfRequested runs the checkpoint that request asks for, if any.
+// Callers defer it before they defer releasing r.mu, so it runs after that.
+func (r *Receiver) checkpointIfRequested(request *checkpointRequest) {
+	if request.need != 0 {
+		r.checkpoint(*request)
+	}
+}
+
+// checkpoint is the group commit of the flush loop and of a sender whose
+// record asked for one. It fixes the state under r.mu, syncs the spools and
+// writes the new manifest after releasing r.mu, so records keep arriving
+// meanwhile, and renames the manifest into place under r.mu again. flushMu
+// keeps one such checkpoint in flight. The caller holds processMu for reading,
+// which keeps the checkpoint apart from Finalize, scan removal and Close. A
+// request that an earlier checkpoint reached returns at once: that checkpoint
+// was published, or the receiver has stopped.
+func (r *Receiver) checkpoint(request checkpointRequest) {
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
+	r.mu.Lock()
+	if r.persistFailed || !r.dirtyManifest || r.generation >= request.need {
+		r.mu.Unlock()
+		return
+	}
+	snapshot, err := r.snapshotLocked()
+	if err != nil {
+		r.failLocked(request.failure, err)
+		r.mu.Unlock()
+		return
+	}
+	r.inFlight = &snapshot
+	r.mu.Unlock()
+
+	temp, err := r.prepareCheckpoint(snapshot)
+
+	r.mu.Lock()
+	r.inFlight = nil
+	published := false
+	if err == nil {
+		published, err = r.publishCheckpointLocked(snapshot.generation, temp)
+	}
+	// errCheckpointsStopped means that another checkpoint failed first, and
+	// its caller stops the receiver.
+	if err != nil && !errors.Is(err, errCheckpointsStopped) {
+		r.failLocked(request.failure, err)
+	}
+	r.mu.Unlock()
+	if !published {
+		return
+	}
+	if err := syncManifestDirectory(r.sessionDir); err != nil {
+		r.mu.Lock()
+		r.failLocked(request.failure, err)
+		r.mu.Unlock()
+	}
+}
+
+// flushLocked is the group-commit boundary for callers that hold r.mu until
+// the checkpoint is published: Finalize, scan removal, Close and the first
+// diagnostic. Every dirty spool is fsynced before the manifest can advertise
+// its new byte/count state. A crash before the manifest rename leaves only a
+// replayable spool tail; a crash afterward has a checkpoint whose source sizes
+// are already durable. A checkpoint in flight outside r.mu is included, so the
+// manifest in place holds the current state when flushLocked returns.
 //
 // After failLocked it writes nothing and returns errCheckpointsStopped: a
 // retried fsync can report success for data that never reached the disk.
@@ -310,14 +427,73 @@ func (r *Receiver) flushLocked() error {
 	if r.persistFailed {
 		return errCheckpointsStopped
 	}
-	if !r.dirtyManifest {
+	if !r.dirtyManifest && r.inFlight == nil {
 		return nil
 	}
-	paths := make([]string, 0, len(r.dirtySources))
-	for relative := range r.dirtySources {
-		paths = append(paths, relative)
+	snapshot, err := r.snapshotLocked()
+	if err != nil {
+		return err
 	}
-	sort.Strings(paths)
+	temp, err := r.prepareCheckpoint(snapshot)
+	if err != nil {
+		return err
+	}
+	if _, err := r.publishCheckpointLocked(snapshot.generation, temp); err != nil {
+		return err
+	}
+	return syncManifestDirectory(r.sessionDir)
+}
+
+// snapshotLocked fixes the receiver state for a checkpoint. Its spools are
+// the dirty ones and those of a checkpoint in flight, which may not have
+// synced them yet although this manifest lists their bytes too. The changes
+// count as checkpointed from here on: if the checkpoint fails, its caller
+// stops the receiver.
+func (r *Receiver) snapshotLocked() (checkpointSnapshot, error) {
+	data, err := encodeManifest(r.state)
+	if err != nil {
+		return checkpointSnapshot{}, err
+	}
+	spools := make([]string, 0, len(r.dirtySources))
+	for relative := range r.dirtySources {
+		spools = append(spools, relative)
+	}
+	if r.inFlight != nil {
+		for _, relative := range r.inFlight.spools {
+			if _, dirty := r.dirtySources[relative]; !dirty {
+				spools = append(spools, relative)
+			}
+		}
+	}
+	sort.Strings(spools)
+	r.generation++
+	clear(r.dirtySources)
+	r.dirtyManifest = false
+	r.pendingRecords = 0
+	return checkpointSnapshot{generation: r.generation, manifest: data, spools: spools}, nil
+}
+
+// prepareCheckpoint syncs the spools of snapshot and writes its manifest to a
+// synced temporary file: the part of a checkpoint that may run outside r.mu.
+// writeMu keeps two of them apart. After a failure it writes nothing more and
+// returns errCheckpointsStopped: a retried fsync can report success for data
+// that never reached the disk.
+func (r *Receiver) prepareCheckpoint(snapshot checkpointSnapshot) (string, error) {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	if r.writeFailed {
+		return "", errCheckpointsStopped
+	}
+	temp := ""
+	err := r.syncSpools(snapshot.spools)
+	if err == nil {
+		temp, err = writeManifestFile(r.sessionDir, snapshot.manifest)
+	}
+	r.writeFailed = err != nil
+	return temp, err
+}
+
+func (r *Receiver) syncSpools(paths []string) error {
 	for _, relative := range paths {
 		path, err := r.sourcePath(relative)
 		if err != nil {
@@ -333,13 +509,24 @@ func (r *Receiver) flushLocked() error {
 			return fmt.Errorf("sync dirty source before checkpoint: %w", errors.Join(syncErr, closeErr))
 		}
 	}
-	if err := saveManifest(r.sessionDir, r.state); err != nil {
-		return err
-	}
-	clear(r.dirtySources)
-	r.dirtyManifest = false
-	r.pendingRecords = 0
 	return nil
+}
+
+// publishCheckpointLocked renames temp, the prepared manifest of the snapshot
+// with generation, into place, and reports whether it did. A newer manifest in
+// place lists the same spool bytes, which its checkpoint synced (see
+// snapshotLocked), so an older snapshot is dropped instead, as is one that a
+// receiver failure overtook: the last manifest stays the recovery boundary.
+func (r *Receiver) publishCheckpointLocked(generation uint64, temp string) (bool, error) {
+	if r.persistFailed || generation <= r.publishedGeneration {
+		_ = os.Remove(temp)
+		return false, nil
+	}
+	if err := renameManifest(r.sessionDir, temp); err != nil {
+		return false, err
+	}
+	r.publishedGeneration = generation
+	return true, nil
 }
 
 func (r *Receiver) flushLoop() {
@@ -351,13 +538,12 @@ func (r *Receiver) flushLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			r.mu.Lock()
-			if !r.persistFailed {
-				if err := r.flushLocked(); err != nil {
-					r.failLocked("could not checkpoint received THOR records", err)
-				}
-			}
-			r.mu.Unlock()
+			r.processMu.RLock()
+			r.mu.RLock()
+			request := r.checkpointRequestLocked("could not checkpoint received THOR records")
+			r.mu.RUnlock()
+			r.checkpoint(request)
+			r.processMu.RUnlock()
 		case <-r.flushStop:
 			// The receiver is closing, perhaps after the cause of a failure was
 			// fixed: a stop that failLocked could not record gets one more try.
@@ -1014,15 +1200,13 @@ func (r *Receiver) appendSource(source *manifestSource, line []byte) error {
 
 func (r *Receiver) appendDiagnostic(frame []byte, reason string) error {
 	if r.state.Diagnostic == nil {
-		if err := r.flushLocked(); err != nil {
-			return err
-		}
 		r.state.Diagnostic = &manifestSource{
 			Key: "receiver-diagnostics", Name: diagnosticFileName, RelativePath: diagnosticFileName, Fallback: true,
 		}
-		// Persist the source identity before its first append so a crash before the
+		// Checkpoint the source identity before its first append so a crash before the
 		// next group checkpoint cannot leave an undiscoverable orphan.
-		if err := saveManifest(r.sessionDir, r.state); err != nil {
+		r.dirtyManifest = true
+		if err := r.flushLocked(); err != nil {
 			r.state.Diagnostic = nil
 			return err
 		}
