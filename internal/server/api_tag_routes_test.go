@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -120,4 +121,21 @@ func TestDeleteTagRejectsTheDismissalTagOfADismissedEvent(t *testing.T) {
 	requireRouteError(t, routes, http.MethodDelete, "/api/event/"+ids[0]+"/tags/"+url.PathEscape(storage.ReservedCaseDispositionTag), "",
 		http.StatusBadRequest, storage.ErrReservedCaseDispositionTag.Error())
 	requireEventTags(t, routes, ids[0], "human:"+storage.ReservedCaseDispositionTag)
+}
+
+// GET /api/event/{id}/tags answers an empty list, not null, for an event
+// without tags, also after its last tag was removed.
+func TestEventTagRouteListsNoTagsAsAnEmptyList(t *testing.T) {
+	handler, routes, ids := newRouteTestServer(t)
+	requireEmptyList := func(when string) {
+		t.Helper()
+		recorder := routeResponse(t, routes, http.MethodGet, "/api/event/"+ids[0]+"/tags", "")
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "[]" {
+			t.Fatalf("tags %s: status = %d, body = %s; want 200 and []", when, recorder.Code, recorder.Body.String())
+		}
+	}
+	requireEmptyList("of an event never tagged")
+	addTestTags(t, handler, ids[0], storage.AnnotationCategoryHuman, "alpha")
+	requireRouteOK(t, routes, http.MethodDelete, "/api/event/"+ids[0]+"/tags/alpha", "", nil)
+	requireEmptyList("after the last tag was removed")
 }
