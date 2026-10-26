@@ -21,20 +21,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// ControlState represents the agent execution state
-type ControlState string
-
-const (
-	StateIdle     ControlState = "idle"
-	StateRunning  ControlState = "running"
-	StatePaused   ControlState = "paused"
-	StateStopping ControlState = "stopping"
-	StateStopped  ControlState = "stopped"
-	StateComplete ControlState = "complete"
-	StateFailed   ControlState = "failed"
-
-	maxTodoAttempts = 2
-)
+const maxTodoAttempts = 2
 
 // Common errors
 var (
@@ -2786,85 +2773,6 @@ func (e *Engine) generateSummary() {
 			stats.EventsAnalyzed, stats.TagsApplied, stats.CommentsAdded, stats.TodosSkipped, stats.TodosFailed))
 }
 
-// checkControlPoint checks for pause/stop signals
-func (e *Engine) checkControlPoint(ctx context.Context) error {
-	for {
-		// The state and the channel that ends the current pause are read
-		// together: a Resume that lands before the select below has already
-		// closed that channel, so it cannot be missed.
-		e.control.mu.RLock()
-		state, resumed := e.control.state, e.control.resumed
-		e.control.mu.RUnlock()
-
-		switch state {
-		case StatePaused:
-			e.thinkingLog.Add(PhasePaused, "Agent paused", "Waiting for resume...")
-			select {
-			case <-resumed:
-				e.thinkingLog.Add(PhaseResumed, "Agent resumed", "Continuing investigation...")
-				continue // Resume has moved the state on; evaluate it again
-			case <-e.control.stopCh:
-				return ErrStopped
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		case StateStopping, StateStopped:
-			return ErrStopped
-		}
-
-		// Also check for stop signal without blocking
-		select {
-		case <-e.control.stopCh:
-			return ErrStopped
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-			return nil
-		}
-	}
-}
-
-// checkLimits checks if any limits have been reached
-func (e *Engine) checkLimits() error {
-	stats := e.state.GetStats()
-
-	if stats.LLMCalls >= e.limits.maxLLMCalls {
-		return fmt.Errorf("%w: max LLM calls (%d)", ErrLimitReached, e.limits.maxLLMCalls)
-	}
-
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if actions >= e.limits.maxActions {
-		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
-	}
-
-	if stats.TodosProcessed >= e.limits.maxTodos {
-		return fmt.Errorf("%w: max todos (%d)", ErrLimitReached, e.limits.maxTodos)
-	}
-
-	if e.stepsTaken >= e.limits.maxSteps {
-		return fmt.Errorf("%w: scenario max steps (%d)", ErrLimitReached, e.limits.maxSteps)
-	}
-
-	return nil
-}
-
-func (e *Engine) beginLLMCall() error {
-	if e.state.GetStats().LLMCalls >= e.limits.maxLLMCalls {
-		return fmt.Errorf("%w: max LLM calls (%d)", ErrLimitReached, e.limits.maxLLMCalls)
-	}
-	e.state.IncrementStat("llm_calls")
-	return nil
-}
-
-func (e *Engine) ensureActionBudget() error {
-	stats := e.state.GetStats()
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if actions >= e.limits.maxActions {
-		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
-	}
-	return nil
-}
-
 func (e *Engine) addTodo(todo TodoItem) bool {
 	if todo.Depth < 0 {
 		todo.Depth = 0
@@ -2954,87 +2862,6 @@ func (e *Engine) releaseScoreShadowChild(seedEventID, eventID string) {
 	}
 }
 
-// Control methods
-
-// Pause pauses the engine after the current step
-func (e *Engine) Pause() error {
-	e.control.mu.Lock()
-	if state := e.control.state; state != StateRunning {
-		e.control.mu.Unlock()
-		return fmt.Errorf("cannot pause: engine is %s", state)
-	}
-	e.control.state = StatePaused
-	e.control.resumed = make(chan struct{})
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(StatePaused)
-	return nil
-}
-
-// Resume resumes a paused engine. The state changes immediately: an engine
-// that has not reached its control point yet never pauses, and one that is
-// parked there is released.
-func (e *Engine) Resume() error {
-	e.control.mu.Lock()
-	if state := e.control.state; state != StatePaused {
-		e.control.mu.Unlock()
-		return fmt.Errorf("cannot resume: engine is %s", state)
-	}
-	e.control.state = StateRunning
-	close(e.control.resumed)
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(StateRunning)
-	return nil
-}
-
-// Stop stops the engine gracefully
-func (e *Engine) Stop() error {
-	e.control.mu.Lock()
-	if state := e.control.state; state == StateStopping || state == StateStopped || state == StateComplete {
-		e.control.mu.Unlock()
-		return nil
-	}
-	e.control.state = StateStopping
-	e.control.stopOnce.Do(func() { close(e.control.stopCh) })
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(StateStopping)
-	return nil
-}
-
-// GetControlState returns the current control state
-func (e *Engine) GetControlState() ControlState {
-	return e.getControlState()
-}
-
-func (e *Engine) getControlState() ControlState {
-	e.control.mu.RLock()
-	defer e.control.mu.RUnlock()
-	return e.control.state
-}
-
-func (e *Engine) setControlState(state ControlState) {
-	e.control.mu.Lock()
-	e.control.state = state
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(state)
-}
-
-// notifyStateChange reports a state change to the registered callback. It runs
-// on the goroutine that made the change (the engine's for Run, the caller's for
-// Pause, Resume and Stop) and must not be called with the control lock held.
-func (e *Engine) notifyStateChange(state ControlState) {
-	e.control.mu.RLock()
-	onStateChange := e.onStateChange
-	e.control.mu.RUnlock()
-
-	if onStateChange != nil {
-		onStateChange(state)
-	}
-}
-
 // GetState returns the current investigation state, or nil before Run has
 // created it. It is safe to call from any goroutine.
 func (e *Engine) GetState() *InvestigationState {
@@ -3081,13 +2908,6 @@ func (e *Engine) LimitReached() bool {
 func (e *Engine) HasIncompleteWork() bool {
 	state := e.GetState()
 	return state != nil && state.HasIncompleteWork()
-}
-
-// SetOnStateChange sets the state change callback
-func (e *Engine) SetOnStateChange(fn func(ControlState)) {
-	e.control.mu.Lock()
-	e.onStateChange = fn
-	e.control.mu.Unlock()
 }
 
 // SetOnProgress sets the progress callback
