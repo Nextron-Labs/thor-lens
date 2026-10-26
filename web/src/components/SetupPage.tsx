@@ -8,9 +8,7 @@ import {
   Container,
   Group,
   Paper,
-  Progress,
   ScrollArea,
-  SimpleGrid,
   Stack,
   Tabs,
   Text,
@@ -35,7 +33,6 @@ import {
   IconRobot,
   IconTrash,
   IconUpload,
-  IconX,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api/client';
@@ -52,17 +49,15 @@ import {
   ACTIVE_IMPORT_STATUSES,
   MAX_IMPORT_FILES,
   deriveCaseName,
-  displayPhase,
-  displaySourceFileName,
   duplicateLogicalSources,
-  importProgress,
   isActiveCaseConflict,
   readableError,
 } from '../utils/setupImport';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
-import { ImportSummary, SummaryMetric } from './ImportSummary';
+import { ImportFailedView, ImportLostView, ImportProgressView } from './ImportProgressViews';
+import { ImportSummary } from './ImportSummary';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
 import { RemoveCaseModal } from './RemoveCaseModal';
@@ -451,9 +446,6 @@ export function SetupPage({
   };
 
   const activeJob = job && ACTIVE_IMPORT_STATUSES.has(job.status) ? job : null;
-  const uploadPercent = uploadProgress.total > 0
-    ? Math.max(0, Math.min(100, (uploadProgress.loaded / uploadProgress.total) * 100))
-    : 0;
   // A reload keeps the listed cases on screen, with their focus and open
   // details; only an empty list waits behind the spinner.
   const casesPending = casesLoading && cases.length === 0;
@@ -473,173 +465,21 @@ export function SetupPage({
       />
     );
   } else if (importState.phase === 'failed') {
-    pageContent = (
-      <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-        <Stack gap="lg">
-          <Group gap="md" wrap="nowrap" align="flex-start">
-            <ThemeIcon size={46} radius="xl" color="red" variant="light">
-              <IconAlertCircle size={24} />
-            </ThemeIcon>
-            <Box>
-              <Title order={2} size="h3">Import failed</Title>
-              <Text c="dimmed" mt={3}>
-                No incomplete case was activated. You can correct the problem and try again.
-              </Text>
-            </Box>
-          </Group>
-          <Alert color="red" icon={<IconAlertCircle size={17} />} role="alert">
-            {importState.job.error || 'The import stopped before it could be completed.'}
-          </Alert>
-          <Group justify="flex-end">
-            <Button
-              variant="light"
-              leftSection={<IconRefresh size={15} />}
-              onClick={resetFailedImport}
-            >
-              Back to import
-            </Button>
-          </Group>
-        </Stack>
-      </Paper>
-    );
+    pageContent = <ImportFailedView job={importState.job} onBack={resetFailedImport} />;
   } else if (importState.phase === 'lost') {
-    const lostCaseName = importState.job.case_name;
-    pageContent = (
-      <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-        <Stack gap="lg">
-          <Group gap="md" wrap="nowrap" align="flex-start">
-            <ThemeIcon size={46} radius="xl" color="orange" variant="light">
-              <IconAlertTriangle size={24} />
-            </ThemeIcon>
-            <Box>
-              <Title order={2} size="h3">Import status unknown</Title>
-              <Text c="dimmed" mt={3}>
-                The service no longer knows the import of case “{lostCaseName}”, most likely because it restarted.
-              </Text>
-            </Box>
-          </Group>
-          <Alert color="orange" icon={<IconAlertTriangle size={17} />}>
-            A restart stops an import that is still running, without creating its case.
-            {' '}If “{lostCaseName}” is listed under Open case, the import finished before the restart;
-            {' '}otherwise, import the files again.
-          </Alert>
-          <Group justify="flex-end">
-            <Button
-              variant="light"
-              leftSection={<IconRefresh size={15} />}
-              onClick={resetFailedImport}
-            >
-              Back to import
-            </Button>
-          </Group>
-        </Stack>
-      </Paper>
-    );
+    pageContent = <ImportLostView job={importState.job} onBack={resetFailedImport} />;
   } else if (uploading || activeJob) {
-    const progress = uploading ? uploadPercent : importProgress(activeJob!);
-    const phase = uploading ? 'Uploading evidence' : displayPhase(activeJob!);
-    const processedBytes = uploading ? uploadProgress.loaded : activeJob!.processed_bytes;
-    const totalBytes = uploading ? uploadProgress.total : activeJob!.total_bytes;
-    const currentFile = activeJob?.current_file
-      ? displaySourceFileName(activeJob.current_file)
-      : activeJob?.file_count && activeJob.file_count > 1
-        ? null
-        : activeJob?.file_names?.[0] || activeJob?.file_name;
-    const fileCount = activeJob?.file_count ?? files.length;
-    const currentFileIndex = activeJob?.current_file_index;
-    const activeFileCount = activeJob?.file_count;
-    const currentFilePosition = currentFileIndex
-      && activeFileCount
-      && currentFileIndex <= activeFileCount
-      ? `File ${currentFileIndex} of ${activeFileCount}`
-      : null;
-    const progressTitle = uploading
-      ? files.length === 1
-        ? `Uploading ${files[0].name}`
-        : `Uploading ${files.length} files`
-      : currentFile
-        ? `Importing ${currentFile}`
-        : `Importing ${fileCount || 'THOR'} ${fileCount === 1 ? 'file' : 'files'}`;
-
     pageContent = (
-      <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-        <Stack gap="xl" aria-live="polite">
-          <Group gap="md" wrap="nowrap">
-            <ThemeIcon size={48} radius="xl" color="forensicBlue" variant="light">
-              <IconFileImport size={25} />
-            </ThemeIcon>
-            <Box>
-              <Title order={2} size="h3">{progressTitle}</Title>
-              <Text c="dimmed" mt={3}>
-                {currentFilePosition ? `${currentFilePosition} · ` : ''}
-                Creating case {activeJob?.case_name || caseName}
-              </Text>
-            </Box>
-          </Group>
-
-          <Box>
-            <Group justify="space-between" mb={7}>
-              <Text size="sm" fw={600} tt="capitalize">{phase}</Text>
-              <Text size="xs" c="dimmed" ff="monospace">
-                {formatBytes(processedBytes)} / {formatBytes(totalBytes)}
-              </Text>
-            </Group>
-            <Progress
-              value={progress}
-              size="lg"
-              striped
-              animated
-              aria-label={`${phase}: ${Math.round(progress)} percent`}
-            />
-          </Box>
-
-          <SimpleGrid cols={{ base: 1, sm: 3, lg: 5 }} spacing="sm">
-            <SummaryMetric label="Records read" value={activeJob?.input_lines ?? 0} />
-            <SummaryMetric
-              label="Assessments with timeline time"
-              value={activeJob?.assessment_source_records
-                ? `${formatCount(activeJob.timed_assessment_records)} / ${formatCount(activeJob.assessment_source_records)}`
-                : '—'}
-            />
-            <SummaryMetric
-              label="Detection-bearing assessments"
-              value={activeJob?.assessment_source_records
-                ? activeJob.detection_bearing_source_records ?? 0
-                : '—'}
-              color="forensicYellow.3"
-            />
-            <SummaryMetric
-              label="Timeline points generated"
-              value={activeJob?.timeline_timed_rows ?? 0}
-            />
-            <SummaryMetric label="Diagnostics" value={activeJob?.diagnostics ?? 0} color="orange.3" />
-          </SimpleGrid>
-
-          <Text size="xs" c="dimmed">
-            Keep this window open while THOR Lens processes the selected {fileCount === 1 ? 'file' : 'files'} as one case.
-            {' '}Large or compressed logs can take a while.
-          </Text>
-
-          {uploading ? (
-            <Group justify="flex-end">
-              <Button
-                variant="default"
-                leftSection={<IconX size={15} />}
-                disabled={!uploadCancellable}
-                onClick={cancelUpload}
-              >
-                Cancel upload
-              </Button>
-            </Group>
-          ) : null}
-
-          {pollError ? (
-            <Alert color="orange" icon={<IconAlertTriangle size={16} />}>
-              Progress could not be refreshed: {pollError}. THOR Lens will keep trying.
-            </Alert>
-          ) : null}
-        </Stack>
-      </Paper>
+      <ImportProgressView
+        uploading={uploading}
+        uploadProgress={uploadProgress}
+        activeJob={activeJob}
+        files={files}
+        caseName={caseName}
+        uploadCancellable={uploadCancellable}
+        onCancelUpload={cancelUpload}
+        pollError={pollError}
+      />
     );
   } else {
     pageContent = (
