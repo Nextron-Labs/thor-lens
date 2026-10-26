@@ -65,6 +65,23 @@ describe('KeyboardHints', () => {
     expect(window.localStorage.getItem(VISITS_KEY)).toBe('1');
   });
 
+  it('counts each browser session and collapses on the third visit', () => {
+    const visits: Array<{ count: string | null; collapsed: boolean }> = [];
+    for (let session = 0; session < 3; session += 1) {
+      // A new browser session starts with empty session storage.
+      window.sessionStorage.clear();
+      renderHints();
+      visits.push({ count: window.localStorage.getItem(VISITS_KEY), collapsed: collapsed() });
+      cleanup();
+    }
+
+    expect(visits).toEqual([
+      { count: '1', collapsed: false },
+      { count: '2', collapsed: false },
+      { count: '3', collapsed: true },
+    ]);
+  });
+
   it('stays collapsed once collapsed', () => {
     window.localStorage.setItem(COLLAPSED_KEY, 'true');
     renderHints();
