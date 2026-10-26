@@ -420,8 +420,15 @@ published successfully.
 The seal action can combine several already previewed removals with finalization
 in one request. Lens revalidates every scan, confirmation token, active
 connection, annotation reference, and active-agent guard before changing any
-scan. It then removes the confirmed set in one durable receiver checkpoint,
-rebuilds the live projection once, and seals only after cleanup succeeds. This
+scan. It also checks that the seal would be accepted once those scans are
+gone, and refuses the request with `409 Conflict` before removing anything
+when it would not: when the remaining scans are incomplete and the request
+does not allow a partial seal, when no received records would remain, or
+while any sender is connected. It then removes the confirmed set in one
+durable receiver checkpoint, rebuilds the live projection once, and seals only
+after cleanup succeeds. That check does not pause receipt: a sender that
+connects while the cleanup rebuilds the case still makes the seal fail after
+the removal, and the seal can be tried again once it disconnects. This
 supports the common workflow of removing failed attempts after successful
 same-host retries without a sequence of separate rebuilds. One seal removes at
 most 256 scans. When more attempts qualify, the review checks and offers the
@@ -452,7 +459,10 @@ The browser uses these loopback-only control-plane endpoints:
   ```
 
   Every cleanup entry is prevalidated before any is removed. A stale, blocked,
-  connected, or referenced scan prevents both cleanup and finalization.
+  connected, or referenced scan prevents both cleanup and finalization. So
+  does a seal that would be refused once the selected scans are gone
+  (`409 Conflict`: incomplete remaining scans with `allow_partial: false`, no
+  remaining records, or a connected sender).
   `cleanup_scans` holds at most 256 entries; a longer list is refused with
   `400 Bad Request` before anything changes.
 - `POST /api/ingest/scans/{scan_ref}/removal-preview` checks whether a

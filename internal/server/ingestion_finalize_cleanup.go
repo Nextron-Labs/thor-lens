@@ -44,9 +44,10 @@ func scanCleanupConflictMessage(err error, fallback string) string {
 }
 
 // cleanupAndFinalize serializes evidence-set mutations with finalization. All
-// requested scan confirmations are revalidated before the receiver manifest or
-// live projection is changed. Finalize is never called when cleanup validation
-// or publication fails.
+// requested scan confirmations are revalidated, and the seal is checked
+// against the receiver without the requested scans, before the receiver
+// manifest or live projection is changed. Finalize is never called when
+// cleanup validation or publication fails.
 func (s *ingestionService) cleanupAndFinalize(
 	ctx context.Context,
 	allowPartial bool,
@@ -59,7 +60,7 @@ func (s *ingestionService) cleanupAndFinalize(
 	defer s.mutationMu.Unlock()
 
 	if len(cleanup) > 0 {
-		if err := s.cleanupScansForFinalize(ctx, cleanup); err != nil {
+		if err := s.cleanupScansForFinalize(ctx, allowPartial, cleanup); err != nil {
 			return err
 		}
 	}
@@ -68,6 +69,7 @@ func (s *ingestionService) cleanupAndFinalize(
 
 func (s *ingestionService) cleanupScansForFinalize(
 	ctx context.Context,
+	allowPartial bool,
 	cleanup []finalizeScanCleanupRequest,
 ) error {
 	s.projectionMu.Lock()
@@ -77,7 +79,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return s.cleanupScansForFinalizeWithLease(ctx, cleanup, runtime, lease)
+		return s.cleanupScansForFinalizeWithLease(ctx, allowPartial, cleanup, runtime, lease)
 	}
 	if s.host == nil {
 		return update(nil, nil)
@@ -86,7 +88,7 @@ func (s *ingestionService) cleanupScansForFinalize(
 }
 
 func (s *ingestionService) cleanupScansForFinalizeWithLease(
-	ctx context.Context, cleanup []finalizeScanCleanupRequest,
+	ctx context.Context, allowPartial bool, cleanup []finalizeScanCleanupRequest,
 	runtime *caseRuntime, lease *storage.QueryGenerationLease,
 ) error {
 
@@ -133,6 +135,11 @@ func (s *ingestionService) cleanupScansForFinalizeWithLease(
 		expected = append(expected, removal)
 	}
 
+	// A removed scan's spool is discarded, so a seal refused after the
+	// removal could not bring the scan back. Refuse such a seal first.
+	if err := s.receiver.CheckFinalize(allowPartial, expected); err != nil {
+		return fmt.Errorf("check finalization without the cleanup scans: %w", err)
+	}
 	removed, err := s.receiver.RemoveScansIfUnchanged(expected)
 	if err != nil {
 		return fmt.Errorf("remove confirmed scans before finalization: %w", err)
