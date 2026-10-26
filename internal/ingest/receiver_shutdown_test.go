@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -140,6 +141,92 @@ func TestCloseDuringAPartialFrameDoesNotDegradeTheSession(t *testing.T) {
 	}
 	if entry["connections"] != float64(1) || entry["discarded_frames"] != float64(1) {
 		t.Errorf("receiver stopped warning = %v, want 1 connection and 1 discarded frame", entry)
+	}
+}
+
+// A frame that the receiver has read before it stops is settled: a record
+// that the sender sent in full, or a frame that its sender left incomplete,
+// which is rejected evidence. A stop that begins while the frame waits for a
+// frame permit must not drop it, because the sender cannot know that it was
+// dropped, and Close waits for the connection handlers before its last
+// checkpoint. Other frames hold every permit here, so the frame waits for one
+// until Close has begun, and nothing but the stop can end that wait.
+func TestCloseKeepsAFrameReadBeforeTheStop(t *testing.T) {
+	record := v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "read before the stop", `{}`)
+	for _, test := range []struct {
+		name string
+		// send writes the frame to the sender's end of the connection, and
+		// returns once the receiver has read it.
+		send              func(t *testing.T, peer net.Conn)
+		records, rejected int64
+		health            HealthState
+	}{
+		{
+			name: "read in full", records: 1, health: HealthHealthy,
+			send: func(t *testing.T, peer net.Conn) {
+				if _, err := io.WriteString(peer, record+"\n"); err != nil {
+					t.Fatalf("send: %v", err)
+				}
+			},
+		},
+		{
+			name: "left incomplete by its sender", rejected: 1, health: HealthDegraded,
+			send: func(t *testing.T, peer net.Conn) {
+				if _, err := io.WriteString(peer, record[:len(record)/2]); err != nil {
+					t.Fatalf("send: %v", err)
+				}
+				// The frame timeout runs out on the bubble's clock.
+				time.Sleep(2 * time.Second)
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			captureLogs(t)
+			synctest.Test(t, func(t *testing.T) {
+				cfg := Config{
+					CasesDir: t.TempDir(), CaseName: "stop-after-frame", ListenAddress: "127.0.0.1:0",
+					FrameTimeout: time.Second,
+				}
+				receiver, err := Open(cfg)
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				permits := cap(receiver.framePermits)
+				for range permits {
+					receiver.framePermits <- struct{}{}
+				}
+				connection, peer := net.Pipe()
+				defer peer.Close()
+				if added, _ := receiver.addConnection(connection); !added {
+					t.Fatal("the receiver refused the connection")
+				}
+				go receiver.handleConnection(connection)
+				test.send(t, peer)
+				// The handler has read the frame and waits for a permit.
+				synctest.Wait()
+				closed := make(chan error, 1)
+				go func() { closed <- receiver.Close() }()
+				// Close has stopped the receiver and waits for the handler.
+				synctest.Wait()
+				for range permits {
+					<-receiver.framePermits
+				}
+				if err := <-closed; err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+
+				snapshot := receiver.Snapshot()
+				if discarded := receiver.discardedFrames.Load(); snapshot.Records != test.records ||
+					snapshot.Rejected != test.rejected || snapshot.Health != test.health || discarded != 0 {
+					t.Errorf("after Close: records=%d rejected=%d health=%s discarded frames=%d, want records=%d rejected=%d health=%s and none discarded",
+						snapshot.Records, snapshot.Rejected, snapshot.Health, discarded, test.records, test.rejected, test.health)
+				}
+				if disk := readManifest(t, receiver.sessionDir); disk.Records != test.records || disk.Rejected != test.rejected {
+					t.Errorf("last checkpoint: records=%d rejected=%d, want records=%d rejected=%d",
+						disk.Records, disk.Rejected, test.records, test.rejected)
+				}
+			})
+		})
 	}
 }
 

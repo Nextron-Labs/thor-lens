@@ -245,9 +245,11 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 			want:      receiveFailed, wantHealth: HealthFailed, onDisk: receiveFailed,
 		},
 		{
+			// The stop is recorded on the last checkpoint, as for a receive
+			// failure while receiving.
 			name:   "damaged spool stops an open session",
 			damage: damageSpool,
-			want:   receiveFailed, wantHealth: HealthFailed, onDisk: LifecycleOpen,
+			want:   receiveFailed, wantHealth: HealthFailed, onDisk: receiveFailed,
 		},
 		{
 			name: "stop marker resumes", marker: true,
@@ -320,6 +322,55 @@ func TestReceiverLifecycleTransitions(t *testing.T) {
 				t.Errorf("manifest lifecycle=%s, want %s", disk.Lifecycle, test.onDisk)
 			}
 		})
+	}
+}
+
+// A spool that fails recovery when the session opens stops receipt, like a
+// receive failure while receiving: records sent until a restart may be
+// missing. The stop must be on disk as soon as receipt stops, not only once
+// the receiver closes, so that a restart after a crash, with the spool
+// repaired, still reports the session degraded.
+func TestRecoveryFailureSurvivesACrash(t *testing.T) {
+	const message = "one or more durable source spools failed recovery validation"
+	logs := captureLogs(t)
+	cfg := Config{CasesDir: t.TempDir(), CaseName: "recovery-crash", ListenAddress: "127.0.0.1:0"}
+	sessionDir, spool := committedTestSession(t, cfg)
+	contents := readSpool(t, spool)
+	if err := os.Truncate(spool, int64(len(contents)-1)); err != nil {
+		t.Fatal(err)
+	}
+
+	failed, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open with a damaged spool: %v", err)
+	}
+	if snapshot := failed.Snapshot(); snapshot.Lifecycle != receiveFailed || snapshot.Error != message {
+		t.Errorf("with a damaged spool: lifecycle=%s error=%q, want %s %q", snapshot.Lifecycle, snapshot.Error, receiveFailed, message)
+	}
+	if disk := readManifest(t, sessionDir); disk.Lifecycle != receiveFailed || disk.Health != HealthFailed ||
+		disk.Error != message || disk.Records != 1 {
+		t.Errorf("manifest after the failed recovery: lifecycle=%s health=%s error=%q records=%d, want %s failed %q records=1",
+			disk.Lifecycle, disk.Health, disk.Error, disk.Records, receiveFailed, message)
+	}
+	crash(t, failed)
+	if err := os.WriteFile(spool, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open with the repaired spool: %v", err)
+	}
+	defer recovered.Close()
+	snapshot := recovered.Snapshot()
+	listening := snapshot.Transport != TransportClosed && snapshot.ListenAddress != ""
+	if snapshot.Lifecycle != LifecycleOpen || !listening || snapshot.Health != HealthDegraded ||
+		snapshot.Error != "" || snapshot.Records != 1 {
+		t.Errorf("after the repair: lifecycle=%s listening=%t health=%s error=%q records=%d, want open listening=true health=degraded error=\"\" records=1",
+			snapshot.Lifecycle, listening, snapshot.Health, snapshot.Error, snapshot.Records)
+	}
+	if entry := logs.find("continues a session whose receipt stopped"); entry == nil || entry["reason"] != message {
+		t.Errorf("resume log = %v, want one with reason %q", entry, message)
 	}
 }
 

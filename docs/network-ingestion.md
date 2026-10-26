@@ -319,15 +319,19 @@ or coverage: either its finish message never arrives, or THOR's Report totals
 no longer match the records received. When the receiver closes, the service log
 records one warning, `Network ingestion receiver stopped while THOR senders
 were connected; records still in transit were not received`, with the number
-of `connections` it ended and of `discarded_frames`.
+of `connections` it ended and of `discarded_frames`. A frame that Lens had
+already read when the service stopped is not discarded: it is processed before
+the last checkpoint, so a record is stored and a frame that its sender left
+incomplete is rejected.
 
 If Lens cannot store received data (a full or failing disk), a spool no longer
 matches its checkpoint, or a spool that the checkpoint does not list does not
 start with a record of the scan it is named after, it stops receiving from all senders
 and the setup page shows **Receiving stopped** (lifecycle `receive_failed`). The data
 up to the last checkpoint is kept, and sealing is refused in this state because
-the process can no longer checkpoint safely. Fix the cause and restart the
-service: if the spools validate, the session receives again from its last
+the process can no longer checkpoint safely. The service log has the cause; for
+a spool that fails validation at startup, it names the spool. Fix the cause and
+restart the service: if the spools validate, the session receives again from its last
 checkpoint. Receiver health then stays at least degraded, because records sent
 while receipt was stopped may be missing. Lens records the stop on the last
 checkpoint as it happens, without the records received after that checkpoint,
