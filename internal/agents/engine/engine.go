@@ -253,8 +253,48 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	return e, nil
 }
 
-// Run executes the investigation scenario
+// Run executes the investigation scenario: it starts the run, plans the
+// mission, works through the todo queue, and finishes with the run's outcome.
 func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) error {
+	// Set up debug logging to file
+	if e.debugMode {
+		if err := e.setupDebugLog(runID); err != nil {
+			log.Warn().Err(err).Msg("Failed to set up debug log file")
+		} else {
+			defer e.closeDebugLog()
+		}
+	}
+
+	e.startRun(sc, runID)
+	defer func() {
+		// A context that ends while the engine is paused leaves it paused.
+		switch e.getControlState() {
+		case StateRunning, StatePaused:
+			e.setControlState(StateComplete)
+		}
+	}()
+
+	// Create deadline context
+	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
+	defer cancel()
+
+	// Phase 1: Parse mission into goals and initial todos
+	e.debugLog("--- PHASE 1: PARSE MISSION ---")
+	if err := e.parseMission(ctx); err != nil {
+		e.debugLog("ERROR: Failed to parse mission: %v", err)
+		e.setControlState(StateFailed)
+		return fmt.Errorf("failed to parse mission: %w", err)
+	}
+
+	// Phase 2: Investigation loop
+	e.debugLog("--- PHASE 2: INVESTIGATION LOOP ---")
+	e.debugLog("Initial todos in queue: %d", e.state.GetProgress().Pending)
+	return e.finishRun(ctx, e.investigationLoop(ctx))
+}
+
+// startRun resets the engine for a run of the scenario, publishes the run's
+// investigation state and sets the engine running.
+func (e *Engine) startRun(sc *scenario.Scenario, runID string) {
 	e.scenario = sc
 	e.runID = runID
 	e.completionReason = ""
@@ -265,15 +305,6 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	e.shadowChildren = make(map[string]map[string]struct{})
 	e.shadowFollowUps = make(map[string]int)
 	e.discoveryAdmissions = make(map[string]discoveryAdmission)
-
-	// Set up debug logging to file
-	if e.debugMode {
-		if err := e.setupDebugLog(runID); err != nil {
-			log.Warn().Err(err).Msg("Failed to set up debug log file")
-		} else {
-			defer e.closeDebugLog()
-		}
-	}
 
 	// Initialize state
 	goals := make([]Goal, 0)
@@ -293,13 +324,6 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 
 	// Set control state
 	e.setControlState(StateRunning)
-	defer func() {
-		// A context that ends while the engine is paused leaves it paused.
-		switch e.getControlState() {
-		case StateRunning, StatePaused:
-			e.setControlState(StateComplete)
-		}
-	}()
 
 	log.Info().
 		Str("run_id", runID).
@@ -318,23 +342,14 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	}
 
 	e.thinkingLog.Add(PhasePlanning, "Starting investigation", fmt.Sprintf("Scenario: %s", sc.Name))
+}
 
-	// Create deadline context
-	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
-	defer cancel()
-
-	// Phase 1: Parse mission into goals and initial todos
-	e.debugLog("--- PHASE 1: PARSE MISSION ---")
-	if err := e.parseMission(ctx); err != nil {
-		e.debugLog("ERROR: Failed to parse mission: %v", err)
-		e.setControlState(StateFailed)
-		return fmt.Errorf("failed to parse mission: %w", err)
-	}
-
-	// Phase 2: Investigation loop
-	e.debugLog("--- PHASE 2: INVESTIGATION LOOP ---")
-	e.debugLog("Initial todos in queue: %d", e.state.GetProgress().Pending)
-	if err := e.investigationLoop(ctx); err != nil {
+// finishRun ends the run whose investigation loop returned err. A run that was
+// stopped, reached a limit or its runtime, or whose context ended keeps its
+// pending work and succeeds; any other loop error fails it. A run that worked
+// through its queue is summarized.
+func (e *Engine) finishRun(ctx context.Context, err error) error {
+	if err != nil {
 		if errors.Is(err, ErrStopped) {
 			e.debugLog("Investigation stopped by user")
 			e.setControlState(StateStopped)
