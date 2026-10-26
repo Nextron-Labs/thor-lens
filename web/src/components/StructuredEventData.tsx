@@ -705,6 +705,8 @@ interface PickedFields<Spec extends FieldSpec> {
   values: { [Field in keyof Spec]?: StructuredValue };
   // The scalars under keys the spec does not name, in record order.
   rest: Array<[string, StructuredScalar]>;
+  // The records and lists under keys the spec does not name, in record order.
+  nested: Array<[string, StructuredValue]>;
 }
 
 function pickFields<Spec extends FieldSpec>(
@@ -725,10 +727,39 @@ function pickFields<Spec extends FieldSpec>(
   }
 
   const rest: Array<[string, StructuredScalar]> = [];
+  const nested: Array<[string, StructuredValue]> = [];
   for (const [key, value] of Object.entries(record)) {
-    if (!named.has(key) && isScalar(value)) rest.push([key, value]);
+    if (named.has(key)) continue;
+    if (isScalar(value)) rest.push([key, value]);
+    else nested.push([key, value]);
   }
-  return { scalars, values, rest };
+  return { scalars, values, rest, nested };
+}
+
+// The records and lists under keys a card does not read itself. A list of
+// values shows as chips and a record as its fields, under the key, as the
+// tags and a match's context do; anything else, an empty value or a list of
+// records or lists, in a section, as the Subject tab shows it.
+function NestedFields({ entries }: { entries: Array<[string, StructuredValue]> }) {
+  return entries.map(([key, value]) => {
+    const content =
+      Array.isArray(value) && value.length > 0 && value.every(isScalar) ? (
+        <ScalarList values={value} />
+      ) : isRecord(value) && Object.keys(value).length > 0 ? (
+        <StructuredObject value={value} bare />
+      ) : null;
+    if (content === null) {
+      return <StructuredProperty key={key} name={key} value={value} depth={0} />;
+    }
+    return (
+      <Box key={key}>
+        <Text className="structured-key" mb={5}>
+          {humanizeKey(key)}
+        </Text>
+        {content}
+      </Box>
+    );
+  });
 }
 
 function referenceValues(value: StructuredValue | undefined): StructuredValue[] {
@@ -783,7 +814,12 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
             );
           }
 
-          const { scalars, values, rest: extraEntries } = pickFields(match, MATCH_FIELDS);
+          const {
+            scalars,
+            values,
+            rest: extraEntries,
+            nested: extraNestedEntries,
+          } = pickFields(match, MATCH_FIELDS);
           const data = values.data;
           const dataFields = isRecord(data) ? pickFields(data, MATCH_DATA_FIELDS) : undefined;
           const matchedValue = dataFields ? dataFields.scalars.value : optionalScalar(data);
@@ -804,10 +840,18 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
           const extraContextEntries = (pickedContext?.rest ?? []).map(
             ([key, value]): [string, StructuredScalar] => [`context_${key}`, value]
           );
+          const nestedEntries = [
+            ...(pickedData?.nested ?? []),
+            ...(pickedContext?.nested ?? []).map(
+              ([key, value]): [string, StructuredValue] => [`context_${key}`, value]
+            ),
+            ...extraNestedEntries,
+          ];
           const hasDetails =
             context !== undefined ||
             extraEntries.length > 0 ||
-            extraDataEntries.length > 0;
+            extraDataEntries.length > 0 ||
+            nestedEntries.length > 0;
 
           return (
             <Box className="evidence-card" key={index}>
@@ -862,6 +906,7 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
                   <FieldGrid
                     entries={[...extraDataEntries, ...extraContextEntries, ...extraEntries]}
                   />
+                  <NestedFields entries={nestedEntries} />
                 </EvidenceDetails>
               ) : null}
             </Box>
@@ -903,10 +948,12 @@ function ReasonCard({
   reason: StructuredRecord;
   index: number;
 }) {
-  const { scalars: reasonFields, values, rest: extraReasonEntries } = pickFields(
-    reason,
-    REASON_FIELDS
-  );
+  const {
+    scalars: reasonFields,
+    values,
+    rest: extraReasonEntries,
+    nested: nestedReasonEntries,
+  } = pickFields(reason, REASON_FIELDS);
   const signature = pickFields(
     isRecord(values.signature) ? values.signature : {},
     SIGNATURE_FIELDS
@@ -935,7 +982,9 @@ function ReasonCard({
     detailEntries.length > 0 ||
     extraReasonEntries.length > 0 ||
     tags.length > 0 ||
-    references.length > 0;
+    references.length > 0 ||
+    signature.nested.length > 0 ||
+    nestedReasonEntries.length > 0;
 
   return (
     <EvidenceCard
@@ -970,7 +1019,9 @@ function ReasonCard({
                 </Box>
               ) : null}
               <ReasonReferences values={references} />
+              <NestedFields entries={signature.nested} />
               <FieldGrid entries={extraReasonEntries} />
+              <NestedFields entries={nestedReasonEntries} />
             </EvidenceDetails>
           ) : null}
         </>
@@ -1121,7 +1172,12 @@ function ReferenceCard({
     targetId: string,
   ) => void | Promise<void>;
 }) {
-  const { scalars, values, rest: extraEntries } = pickFields(reference, REFERENCE_FIELDS);
+  const {
+    scalars,
+    values,
+    rest: extraEntries,
+    nested: nestedEntries,
+  } = pickFields(reference, REFERENCE_FIELDS);
   const relationName = scalars.relationName;
   const relationNames = Array.isArray(values.relationNames)
     ? values.relationNames.filter(isScalar)
@@ -1233,6 +1289,12 @@ function ReferenceCard({
         <Box mt="xs">
           <FieldGrid entries={extraEntries} />
         </Box>
+      ) : null}
+
+      {nestedEntries.length > 0 ? (
+        <Stack gap="xs" mt="xs">
+          <NestedFields entries={nestedEntries} />
+        </Stack>
       ) : null}
     </EvidenceCard>
   );
