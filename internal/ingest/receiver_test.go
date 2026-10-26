@@ -606,7 +606,7 @@ func TestServeKeepsAcceptingAfterTransientAcceptErrors(t *testing.T) {
 	connection := dialReceiver(t, receiver)
 	defer connection.Close()
 	fmt.Fprintf(connection, "%s\n", v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "one", `{}`))
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(testWaitTimeout)
 	for receiver.Snapshot().Records != 1 {
 		select {
 		case err := <-serveDone:
@@ -625,7 +625,7 @@ func TestServeKeepsAcceptingAfterTransientAcceptErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Serve after cancellation = %v, want nil", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("Serve did not return after cancellation")
 	}
 }
@@ -644,7 +644,7 @@ func TestServeReturnsPromptlyWhenStoppedDuringAcceptBackoff(t *testing.T) {
 			// Waits of 5, 10, ..., 640 ms precede the ninth failure, which
 			// starts a wait at the 1 s ceiling.
 			const failuresBeforeCeiling = 9
-			deadline := time.After(5 * time.Second)
+			deadline := time.After(testWaitTimeout)
 			for listener.calls() < failuresBeforeCeiling {
 				select {
 				case err := <-serveDone:
@@ -670,7 +670,7 @@ func TestServeReturnsPromptlyWhenStoppedDuringAcceptBackoff(t *testing.T) {
 				if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 					t.Fatalf("Serve returned %v after stop, want it to interrupt the 1 s backoff", elapsed)
 				}
-			case <-time.After(3 * time.Second):
+			case <-time.After(testWaitTimeout):
 				t.Fatal("Serve did not return after stop")
 			}
 			if calls := listener.calls(); calls > failuresBeforeCeiling+1 {
@@ -974,7 +974,7 @@ func dialReceiver(t *testing.T, receiver *Receiver) net.Conn {
 
 func waitSnapshot(t *testing.T, receiver *Receiver, ready func(Snapshot) bool) Snapshot {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		snapshot := receiver.Snapshot()
 		if ready(snapshot) {
