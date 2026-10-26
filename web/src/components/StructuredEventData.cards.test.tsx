@@ -610,6 +610,58 @@ describe('ReferencesDetails with THOR references', () => {
   });
 });
 
+// THOR writes its reasons and references as lists of records. A list that
+// also holds other values shows each entry under its number, as many as the
+// heading counts.
+describe('lists that mix records with other values', () => {
+  const heading = () => lines(document.querySelector('.structured-view-heading')!);
+
+  it('shows every entry of a reason list', () => {
+    renderView(
+      <ReasonsDetails raw={JSON.stringify([HEURISTIC_REASON, 'Registry key larger than 1 MB', ['T1112', 'T1547']])} />,
+    );
+    expect({ heading: heading(), cards: cards('.reason-card').map((card) => lines(card)) }).toEqual({
+      heading: ['Detection reasons', '3'],
+      cards: [
+        [
+          'Finding 1',
+          'Uncommon size of registry key',
+          '50',
+          'Matched strings',
+          '1',
+          'String 1',
+          '1096142',
+          'field <REDACTED_PATH>/size',
+          'offset 0',
+          'Rule details',
+          'Origin',
+          'internal',
+          'Kind',
+          'Internal Heuristic',
+        ],
+        ['Finding 2', 'Registry key larger than 1 MB'],
+        ['Finding 3', 'Items', '2 items', 'T1112', 'T1547'],
+      ],
+    });
+  });
+
+  it('shows every entry of a reference list, numbered by its place', () => {
+    renderView(
+      <ReferencesDetails raw={JSON.stringify(['Process:4242', THOR_REFERENCES[2]])} onSelectEvent={() => {}} />,
+    );
+    expect({ heading: heading(), cards: cards('.reference-card').map((card) => lines(card)) }).toEqual({
+      heading: ['Related objects', '2'],
+      cards: [
+        ['Reference 1', 'Process:4242'],
+        ['Reference 2', 'file', 'relates to', 'Target', 'File:<REDACTED_PATH>\\64bitmailagent.exe'],
+      ],
+    });
+    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Open referenced object File:<REDACTED_PATH>\\64bitmailagent.exe',
+    ]);
+  });
+});
+
 describe('SubjectDetails with a THOR file subject', () => {
   it('shows the scalars in a grid and each nested record or list in its own section', () => {
     const view = renderView(<SubjectDetails raw={JSON.stringify(FILE_SUBJECT)} />);
