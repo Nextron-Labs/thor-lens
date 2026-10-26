@@ -8,6 +8,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 func TestCommittedCheckpointReadsPublishedGenerationWithoutReceiverLock(t *testing.T) {
@@ -33,8 +35,10 @@ func TestCommittedCheckpointReadsPublishedGenerationWithoutReceiverLock(t *testi
 	state.FirstReceivedAt = timePointer(now)
 	state.LastReceivedAt = timePointer(now)
 	state.Sources["host\x00scan"] = &manifestSource{
-		Key: "host\x00scan", Name: spoolName, RelativePath: filepath.Join("sources", spoolName),
-		Hostname: "HOST", ScanID: "scan", Records: 1, Bytes: int64(len(committed)),
+		Key: "host\x00scan", RelativePath: filepath.Join("sources", spoolName),
+		SourceEvidence: timeline.SourceEvidence{
+			Name: spoolName, Hostname: "HOST", ScanID: "scan", Records: 1, Bytes: int64(len(committed)),
+		},
 	}
 	if err := saveManifest(sessionDir, state); err != nil {
 		t.Fatal(err)
@@ -117,6 +121,49 @@ func TestInspectPublishedCaseSessionDistinguishesSameSessionLiveCase(t *testing.
 	}
 	if !inspection.Exists || inspection.SessionID != "same-session" || !inspection.Published {
 		t.Fatalf("published inspection = %#v", inspection)
+	}
+}
+
+// TestInspectPublishedCaseSessionReadsThePublishedMarker checks which
+// ingestion lifecycle and finalization status of case metadata mark the case
+// published. Metadata from before live cases has neither marker.
+func TestInspectPublishedCaseSessionReadsThePublishedMarker(t *testing.T) {
+	for _, test := range []struct {
+		lifecycle, finalization string
+		published               bool
+	}{
+		{"", "", true},
+		{" ", "\t", true},
+		{"published", "", true},
+		{"", "published", true},
+		{"Published", "open", true},
+		{"open", " PUBLISHED ", true},
+		{"open", "open", false},
+		{"open", "", false},
+		{"", "open", false},
+		{"finalization_failed", "finalization_failed", false},
+		{"receive_failed", "", false},
+	} {
+		casesDir := t.TempDir()
+		caseDir := filepath.Join(casesDir, "live-case")
+		if err := os.Mkdir(caseDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(map[string]any{"ingestion": map[string]any{
+			"session_id": "same-session", "lifecycle": test.lifecycle,
+			"finalization": map[string]any{"status": test.finalization},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(caseDir, "meta.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		inspection, err := inspectPublishedCaseSession(casesDir, "live-case")
+		if err != nil || inspection.Published != test.published {
+			t.Errorf("lifecycle %q, finalization %q: inspection = %#v, %v; want published %v",
+				test.lifecycle, test.finalization, inspection, err, test.published)
+		}
 	}
 }
 

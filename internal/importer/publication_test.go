@@ -248,9 +248,11 @@ func TestRunPersistsImmutableNetworkIngestionMetadata(t *testing.T) {
 			Status: "published", FinalizedAt: finalizedAt, AllowPartial: false,
 		},
 		Scans: []timeline.IngestionScanMeta{{
-			Hostname: "HOST-A", ScanID: "scan-1", Records: 1,
-			Assessments:    map[string]int64{"warnings": 1},
-			FinishObserved: true, CompletionMarkerCount: 1,
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: "HOST-A", ScanID: "scan-1", Records: 1,
+				Assessments:    map[string]int64{"warnings": 1},
+				FinishObserved: true, CompletionMarkerCount: 1,
+			},
 			Coverage: "count_consistent", PopulationEligible: true,
 		}},
 	}

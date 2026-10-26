@@ -296,11 +296,11 @@ func newPopulationGoldenHandler(t *testing.T) *Handler {
 			NetworkReceived: true, Lifecycle: "open", Health: "healthy", Records: 40, MaterializedRecords: 40,
 			FirstReceivedAt: &first, LastReceivedAt: &last,
 			Scans: []timeline.IngestionScanMeta{
-				{Hostname: "HOST-A", ScanID: "scan-a1", Records: 10, FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "HOST-A", ScanID: "scan-a2", Records: 5, FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "HOST-B", ScanID: "scan-b1", Records: 10, Coverage: "in_progress", FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "HOST-C", ScanID: "scan-c1", Records: 9, FinishObserved: true, Coverage: "count_mismatch", FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "HOST-E", ScanID: "scan-e1", Records: 1, FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, FirstReceivedAt: &first, LastReceivedAt: &last},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-a1", Records: 10, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_consistent", PopulationEligible: true},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-a2", Records: 5, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_consistent", PopulationEligible: true},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "scan-b1", Records: 10, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "in_progress"},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-C", ScanID: "scan-c1", Records: 9, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_mismatch"},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-E", ScanID: "scan-e1", Records: 1, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_consistent", PopulationEligible: true},
 			},
 		},
 	}

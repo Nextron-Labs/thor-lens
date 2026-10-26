@@ -115,7 +115,10 @@ type IngestionFinalizationMeta struct {
 	AllowPartial bool      `json:"allow_partial"`
 }
 
-type IngestionSourceMeta struct {
+// SourceEvidence describes one source file of received THOR records. The
+// receiver manifest, the receiver's summaries and the case ingestion metadata
+// embed it, so a source field is declared once.
+type SourceEvidence struct {
 	Name        string `json:"name"`
 	Hostname    string `json:"hostname,omitempty"`
 	ScanID      string `json:"scan_id,omitempty"`
@@ -125,8 +128,15 @@ type IngestionSourceMeta struct {
 	Fallback    bool   `json:"fallback,omitempty"`
 }
 
-type IngestionScanMeta struct {
-	ScanRef               string           `json:"scan_ref,omitempty"`
+type IngestionSourceMeta struct {
+	SourceEvidence
+}
+
+// ScanEvidence is what was observed of one THOR scan: its records and their
+// counts by level, and its startup, last error and finish. The receiver
+// manifest, the receiver's scan summaries and the case ingestion metadata
+// embed it, so a scan field is declared once and copied by Clone or CloneUTC.
+type ScanEvidence struct {
 	Hostname              string           `json:"hostname"`
 	ScanID                string           `json:"scan_id"`
 	Records               int64            `json:"records"`
@@ -147,8 +157,38 @@ type IngestionScanMeta struct {
 	FinishEndTime         *time.Time       `json:"finish_end_time,omitempty"`
 	PostFinishRecords     int64            `json:"post_finish_records,omitempty"`
 	ConflictingFinish     bool             `json:"conflicting_finish,omitempty"`
-	Coverage              string           `json:"coverage"`
-	PopulationEligible    bool             `json:"population_eligible"`
+}
+
+// Clone returns a copy of e that shares no time or count map with e.
+func (e ScanEvidence) Clone() ScanEvidence {
+	return e.clone(cloneTimePointer)
+}
+
+// CloneUTC is Clone with every time converted to UTC.
+func (e ScanEvidence) CloneUTC() ScanEvidence {
+	return e.clone(utcTimePointer)
+}
+
+func (e ScanEvidence) clone(copyTime func(*time.Time) *time.Time) ScanEvidence {
+	clone := e
+	clone.FirstReceivedAt = copyTime(e.FirstReceivedAt)
+	clone.LastReceivedAt = copyTime(e.LastReceivedAt)
+	clone.StartupObservedAt = copyTime(e.StartupObservedAt)
+	clone.LastErrorAt = copyTime(e.LastErrorAt)
+	clone.FinishObservedAt = copyTime(e.FinishObservedAt)
+	clone.FinishEndTime = copyTime(e.FinishEndTime)
+	clone.Assessments = cloneInt64Map(e.Assessments)
+	clone.Messages = cloneInt64Map(e.Messages)
+	clone.ReportedAssessments = cloneInt64Map(e.ReportedAssessments)
+	clone.ReportedMessages = cloneInt64Map(e.ReportedMessages)
+	return clone
+}
+
+type IngestionScanMeta struct {
+	ScanRef string `json:"scan_ref,omitempty"`
+	ScanEvidence
+	Coverage           string `json:"coverage"`
+	PopulationEligible bool   `json:"population_eligible"`
 }
 
 // CloneIngestionMeta returns a deep copy suitable for passing immutable
@@ -164,16 +204,7 @@ func CloneIngestionMeta(meta *IngestionMeta) *IngestionMeta {
 	clone.Scans = make([]IngestionScanMeta, len(meta.Scans))
 	for index, scan := range meta.Scans {
 		clone.Scans[index] = scan
-		clone.Scans[index].Assessments = cloneInt64Map(scan.Assessments)
-		clone.Scans[index].Messages = cloneInt64Map(scan.Messages)
-		clone.Scans[index].ReportedAssessments = cloneInt64Map(scan.ReportedAssessments)
-		clone.Scans[index].ReportedMessages = cloneInt64Map(scan.ReportedMessages)
-		clone.Scans[index].FirstReceivedAt = cloneTimePointer(scan.FirstReceivedAt)
-		clone.Scans[index].LastReceivedAt = cloneTimePointer(scan.LastReceivedAt)
-		clone.Scans[index].StartupObservedAt = cloneTimePointer(scan.StartupObservedAt)
-		clone.Scans[index].LastErrorAt = cloneTimePointer(scan.LastErrorAt)
-		clone.Scans[index].FinishObservedAt = cloneTimePointer(scan.FinishObservedAt)
-		clone.Scans[index].FinishEndTime = cloneTimePointer(scan.FinishEndTime)
+		clone.Scans[index].ScanEvidence = scan.ScanEvidence.Clone()
 	}
 	return &clone
 }
@@ -183,6 +214,14 @@ func cloneTimePointer(value *time.Time) *time.Time {
 		return nil
 	}
 	clone := *value
+	return &clone
+}
+
+func utcTimePointer(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	clone := value.UTC()
 	return &clone
 }
 

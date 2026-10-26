@@ -471,15 +471,18 @@ func liveScanInventory(sessionID string, scans int, records int64) *timeline.Ing
 	for index := 0; index < scans; index++ {
 		host, scanID := fmt.Sprintf("HOST-%05d", index), fmt.Sprintf("scan-%05d", index)
 		last := received.Add(time.Duration(index) * time.Second)
-		meta.Sources = append(meta.Sources, timeline.IngestionSourceMeta{
+		meta.Sources = append(meta.Sources, timeline.IngestionSourceMeta{SourceEvidence: timeline.SourceEvidence{
 			Name: host + "_" + scanID + ".jsonl", Hostname: host, ScanID: scanID, Records: 10, Bytes: 4000,
-		})
+		}})
 		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{
-			ScanRef: fmt.Sprintf("scan-%032x", index), Hostname: host, ScanID: scanID, Records: 10,
-			FirstReceivedAt: &received, LastReceivedAt: &last, StartupObservedAt: &received, StartupTimeBasis: "log_time",
-			Assessments: map[string]int64{"Alert": 1, "Notice": 3}, Messages: map[string]int64{"Info": 6},
-			FinishObserved: true, CompletionMarkerCount: 1, FinishObservedAt: &last, Coverage: "complete",
-			PopulationEligible: true,
+			ScanRef: fmt.Sprintf("scan-%032x", index),
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: host, ScanID: scanID, Records: 10,
+				FirstReceivedAt: &received, LastReceivedAt: &last, StartupObservedAt: &received, StartupTimeBasis: "log_time",
+				Assessments: map[string]int64{"Alert": 1, "Notice": 3}, Messages: map[string]int64{"Info": 6},
+				FinishObserved: true, CompletionMarkerCount: 1, FinishObservedAt: &last,
+			},
+			Coverage: "complete", PopulationEligible: true,
 		})
 	}
 	return meta

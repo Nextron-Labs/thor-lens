@@ -221,8 +221,8 @@ func newEventGoldenHandler(t *testing.T) *Handler {
 			Records: int64(len(events)), MaterializedRecords: int64(len(events)),
 			FirstReceivedAt: &first, LastReceivedAt: &last,
 			Scans: []timeline.IngestionScanMeta{
-				{Hostname: "WS1", ScanID: "scan-1", Records: 17, FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, FirstReceivedAt: &first, LastReceivedAt: &last},
-				{Hostname: "WS2", ScanID: "scan-2", Records: 5, Coverage: "in_progress", FirstReceivedAt: &first, LastReceivedAt: &last},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "WS1", ScanID: "scan-1", Records: 17, FinishObserved: true, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "count_consistent", PopulationEligible: true},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "WS2", ScanID: "scan-2", Records: 5, FirstReceivedAt: &first, LastReceivedAt: &last}, Coverage: "in_progress"},
 			},
 		},
 	}

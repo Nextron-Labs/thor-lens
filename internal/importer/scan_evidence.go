@@ -156,10 +156,10 @@ func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *t
 		key := strings.ToLower(hostname) + "\x00" + scanID
 		scan := scans[key]
 		if scan == nil {
-			scan = &accumulatedFileScan{meta: timeline.IngestionScanMeta{
+			scan = &accumulatedFileScan{meta: timeline.IngestionScanMeta{ScanEvidence: timeline.ScanEvidence{
 				Hostname: hostname, ScanID: scanID,
 				Assessments: make(map[string]int64), Messages: make(map[string]int64),
-			}}
+			}}}
 			scans[key] = scan
 		}
 		scan.auditTrail = scan.auditTrail || auditTrail

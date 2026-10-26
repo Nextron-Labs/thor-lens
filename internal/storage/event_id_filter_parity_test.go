@@ -437,8 +437,8 @@ func TestEventIDFilterScopesPopulationAnalysis(t *testing.T) {
 		Meta: &timeline.IngestionMeta{
 			Lifecycle: "open",
 			Scans: []timeline.IngestionScanMeta{
-				{Hostname: "HOST-A", ScanID: "scan-1", FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, Records: 600},
-				{Hostname: "HOST-B", ScanID: "scan-1", FinishObserved: true, Coverage: "count_consistent", PopulationEligible: true, Records: 300},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-1", FinishObserved: true, Records: 600}, Coverage: "count_consistent", PopulationEligible: true},
+				{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "scan-1", FinishObserved: true, Records: 300}, Coverage: "count_consistent", PopulationEligible: true},
 			},
 		},
 		Limits: PopulationLimits{HostSummaries: 10, DistributionValues: 10, RepresentativeSamples: 5},

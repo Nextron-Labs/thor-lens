@@ -1018,10 +1018,7 @@ func ingestionMetaFromSummary(summary ingest.Summary, tlsEnabled bool) *timeline
 	}
 	meta.Sources = make([]timeline.IngestionSourceMeta, 0, len(summary.Sources))
 	for _, source := range summary.Sources {
-		meta.Sources = append(meta.Sources, timeline.IngestionSourceMeta{
-			Name: source.Name, Hostname: source.Hostname, ScanID: source.ScanID,
-			Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
-		})
+		meta.Sources = append(meta.Sources, timeline.IngestionSourceMeta{SourceEvidence: source.SourceEvidence})
 	}
 	meta.Scans = make([]timeline.IngestionScanMeta, 0, len(summary.Scans))
 	populationEligibleScans := 0
@@ -1030,22 +1027,8 @@ func ingestionMetaFromSummary(summary ingest.Summary, tlsEnabled bool) *timeline
 			populationEligibleScans++
 		}
 		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{
-			ScanRef: scan.ScanRef, Hostname: scan.Hostname, ScanID: scan.ScanID, Records: scan.Records,
-			FirstReceivedAt:    cloneIngestionTime(scan.FirstReceivedAt),
-			LastReceivedAt:     cloneIngestionTime(scan.LastReceivedAt),
-			StartupObservedAt:  cloneIngestionTime(scan.StartupObservedAt),
-			StartupTimeBasis:   scan.StartupTimeBasis,
-			LastErrorMessage:   scan.LastErrorMessage,
-			LastErrorAt:        cloneIngestionTime(scan.LastErrorAt),
-			LastErrorTimeBasis: scan.LastErrorTimeBasis,
-			Assessments:        cloneIngestionCounts(scan.Assessments), Messages: cloneIngestionCounts(scan.Messages),
-			ReportedAssessments: cloneIngestionCounts(scan.ReportedAssessments),
-			ReportedMessages:    cloneIngestionCounts(scan.ReportedMessages),
-			FinishObserved:      scan.FinishObserved, CompletionMarkerCount: scan.CompletionMarkerCount,
-			FinishObservedAt: cloneIngestionTime(scan.FinishObservedAt),
-			FinishEndTime:    cloneIngestionTime(scan.FinishEndTime), PostFinishRecords: scan.PostFinishRecords,
-			ConflictingFinish: scan.ConflictingFinish, Coverage: string(scan.Coverage),
-			PopulationEligible: scan.PopulationEligible,
+			ScanRef: scan.ScanRef, ScanEvidence: scan.ScanEvidence.CloneUTC(),
+			Coverage: string(scan.Coverage), PopulationEligible: scan.PopulationEligible,
 		})
 	}
 	// The receiver's per-scan verdict is the only source of eligibility. Count
@@ -1061,15 +1044,4 @@ func cloneIngestionTime(value *time.Time) *time.Time {
 	}
 	clone := value.UTC()
 	return &clone
-}
-
-func cloneIngestionCounts(value map[string]int64) map[string]int64 {
-	if value == nil {
-		return nil
-	}
-	clone := make(map[string]int64, len(value))
-	for key, count := range value {
-		clone[key] = count
-	}
-	return clone
 }

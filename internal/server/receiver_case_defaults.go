@@ -202,12 +202,7 @@ func inspectReceiverCaseIdentity(
 		metadata.Ingestion.SessionID != expectedSessionID {
 		return receiverCaseOccupied
 	}
-	lifecycle := strings.TrimSpace(metadata.Ingestion.Lifecycle)
-	finalization := strings.TrimSpace(metadata.Ingestion.Finalization.Status)
-	published := (lifecycle == "" && finalization == "") ||
-		strings.EqualFold(lifecycle, string(ingest.LifecyclePublished)) ||
-		strings.EqualFold(finalization, string(ingest.LifecyclePublished))
-	if published {
+	if ingest.IsPublishedMarker(metadata.Ingestion.Lifecycle, metadata.Ingestion.Finalization.Status) {
 		return receiverCaseOccupied
 	}
 	return receiverCaseResumable

@@ -40,17 +40,20 @@ func writeManyScanCaseMeta(t *testing.T, handler *Handler, count int) {
 		meta.Hostnames = append(meta.Hostnames, hostname)
 		meta.SourceFiles = append(meta.SourceFiles, source)
 		meta.SkippedFiles = append(meta.SkippedFiles, `C:\Collect\`+source+".tmp")
-		ingestion.Sources = append(ingestion.Sources, timeline.IngestionSourceMeta{
+		ingestion.Sources = append(ingestion.Sources, timeline.IngestionSourceMeta{SourceEvidence: timeline.SourceEvidence{
 			Name: source, Hostname: hostname, ScanID: scanID, Records: 1000, Bytes: 4 << 20,
-		})
+		}})
 		ingestion.Scans = append(ingestion.Scans, timeline.IngestionScanMeta{
-			ScanRef: fmt.Sprintf("%064x", index), Hostname: hostname, ScanID: scanID, Records: 1000,
-			FirstReceivedAt: &received, LastReceivedAt: &received, StartupObservedAt: &received, StartupTimeBasis: "thor_time",
-			Assessments:         map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 900},
-			Messages:            map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 983},
-			ReportedAssessments: map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 900},
-			ReportedMessages:    map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 983},
-			FinishObserved:      true, CompletionMarkerCount: 1, FinishObservedAt: &received, FinishEndTime: &received,
+			ScanRef: fmt.Sprintf("%064x", index),
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: hostname, ScanID: scanID, Records: 1000,
+				FirstReceivedAt: &received, LastReceivedAt: &received, StartupObservedAt: &received, StartupTimeBasis: "thor_time",
+				Assessments:         map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 900},
+				Messages:            map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 983},
+				ReportedAssessments: map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 900},
+				ReportedMessages:    map[string]int64{"alert": 1, "warning": 4, "notice": 12, "info": 983},
+				FinishObserved:      true, CompletionMarkerCount: 1, FinishObservedAt: &received, FinishEndTime: &received,
+			},
 			Coverage: "complete", PopulationEligible: true,
 		})
 	}

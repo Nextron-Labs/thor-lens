@@ -44,15 +44,19 @@ func newFleetCaseHost(tb testing.TB, scans int) http.Handler {
 		hostname := fmt.Sprintf("host-%05d", i)
 		scanID := fmt.Sprintf("scan-%08d", i)
 		meta.Hostnames = append(meta.Hostnames, hostname)
-		meta.Ingestion.Sources = append(meta.Ingestion.Sources, timeline.IngestionSourceMeta{
+		meta.Ingestion.Sources = append(meta.Ingestion.Sources, timeline.IngestionSourceMeta{SourceEvidence: timeline.SourceEvidence{
 			Name: fmt.Sprintf("%s/%s.jsonl", hostname, scanID), Hostname: hostname, ScanID: scanID, Records: 1000, Bytes: 1 << 20,
-		})
+		}})
 		meta.Ingestion.Scans = append(meta.Ingestion.Scans, timeline.IngestionScanMeta{
-			ScanRef: fmt.Sprintf("ref-%d", i), Hostname: hostname, ScanID: scanID, Records: 1000,
-			FirstReceivedAt: &received, LastReceivedAt: &received, StartupObservedAt: &received,
-			Assessments: map[string]int64{"alert": 3, "warning": 5, "notice": 7}, Messages: map[string]int64{"info": 100, "error": 2},
-			ReportedAssessments: map[string]int64{"alert": 3, "warning": 5, "notice": 7}, ReportedMessages: map[string]int64{"info": 100},
-			FinishObserved: true, FinishObservedAt: &received, FinishEndTime: &received, Coverage: "complete", PopulationEligible: true,
+			ScanRef: fmt.Sprintf("ref-%d", i),
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: hostname, ScanID: scanID, Records: 1000,
+				FirstReceivedAt: &received, LastReceivedAt: &received, StartupObservedAt: &received,
+				Assessments: map[string]int64{"alert": 3, "warning": 5, "notice": 7}, Messages: map[string]int64{"info": 100, "error": 2},
+				ReportedAssessments: map[string]int64{"alert": 3, "warning": 5, "notice": 7}, ReportedMessages: map[string]int64{"info": 100},
+				FinishObserved: true, FinishObservedAt: &received, FinishEndTime: &received,
+			},
+			Coverage: "complete", PopulationEligible: true,
 		})
 	}
 	if err := meta.Save(caseDir); err != nil {

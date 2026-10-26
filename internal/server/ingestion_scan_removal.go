@@ -14,6 +14,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/ingest"
 	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
 
@@ -205,11 +206,13 @@ func scanSummaryForRemoval(snapshot ingest.Snapshot, removal ingest.ScanRemoval)
 		}
 	}
 	return ingest.ScanSummary{
-		ScanRef: removal.ScanRef, Hostname: removal.Hostname, ScanID: removal.ScanID,
-		Records: removal.Records, FirstReceivedAt: removal.FirstReceivedAt,
-		LastReceivedAt: removal.LastReceivedAt, StartupObservedAt: removal.StartupObservedAt,
-		FinishObserved: removal.FinishObserved, Connected: removal.Connected,
-		ActiveConnections: removal.ActiveConnections,
+		ScanRef: removal.ScanRef, ScanEvidence: timeline.ScanEvidence{
+			Hostname: removal.Hostname, ScanID: removal.ScanID,
+			Records: removal.Records, FirstReceivedAt: removal.FirstReceivedAt,
+			LastReceivedAt: removal.LastReceivedAt, StartupObservedAt: removal.StartupObservedAt,
+			FinishObserved: removal.FinishObserved,
+		},
+		Connected: removal.Connected, ActiveConnections: removal.ActiveConnections,
 	}
 }
 

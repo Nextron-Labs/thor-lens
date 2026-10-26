@@ -308,10 +308,7 @@ func (r *Receiver) scanRemovalLocked(key string, scan *manifestScan, counts map[
 		FirstReceivedAt: copyTime(scan.FirstReceivedAt), LastReceivedAt: copyTime(scan.LastReceivedAt),
 		StartupObservedAt: copyTime(scan.StartupObservedAt), FinishObserved: scan.FinishObserved,
 		Connected: active > 0, ActiveConnections: active,
-		Source: Source{
-			Name: source.Name, Path: path, Hostname: source.Hostname, ScanID: source.ScanID,
-			Records: source.Records, Bytes: source.Bytes, Diagnostics: source.Diagnostics, Fallback: source.Fallback,
-		},
+		Source: Source{SourceEvidence: source.SourceEvidence, Path: path},
 	}, nil
 }
 
@@ -335,16 +332,7 @@ func removedScanForRef(state manifest, scanRef string) *manifestRemovedScan {
 
 func cloneManifestScan(scan *manifestScan) manifestScan {
 	clone := *scan
-	clone.FirstReceivedAt = copyTime(scan.FirstReceivedAt)
-	clone.LastReceivedAt = copyTime(scan.LastReceivedAt)
-	clone.StartupObservedAt = copyTime(scan.StartupObservedAt)
-	clone.LastErrorAt = copyTime(scan.LastErrorAt)
-	clone.FinishObservedAt = copyTime(scan.FinishObservedAt)
-	clone.FinishEndTime = copyTime(scan.FinishEndTime)
-	clone.Assessments = copyCounts(scan.Assessments)
-	clone.Messages = copyCounts(scan.Messages)
-	clone.ReportedAssessments = copyCounts(scan.ReportedAssessments)
-	clone.ReportedMessages = copyCounts(scan.ReportedMessages)
+	clone.ScanEvidence = scan.ScanEvidence.CloneUTC()
 	return clone
 }
 

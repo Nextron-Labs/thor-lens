@@ -92,8 +92,8 @@ func newParityHandler(t *testing.T) (*APIHandler, []string) {
 	meta := &timeline.CaseMeta{CaseName: "parity", Ingestion: &timeline.IngestionMeta{
 		Lifecycle: "open",
 		Scans: []timeline.IngestionScanMeta{
-			{Hostname: "host-a", ScanID: "scan-a", FinishObserved: true},
-			{Hostname: "host-b", ScanID: "scan-b"},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "host-a", ScanID: "scan-a", FinishObserved: true}},
+			{ScanEvidence: timeline.ScanEvidence{Hostname: "host-b", ScanID: "scan-b"}},
 		},
 	}}
 	if err := meta.Save(caseDir); err != nil {

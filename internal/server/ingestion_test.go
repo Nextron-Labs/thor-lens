@@ -1108,15 +1108,22 @@ func liveServerTestCheckpoint(caseName, path string, bytes, records int64, lifec
 		Completeness: ingest.CompletenessPartialUnknown, Coverage: ingest.CoverageUnknown,
 		Records: records, Bytes: bytes, IdentifiedScans: 1,
 		FirstReceivedAt: &now, LastReceivedAt: &now,
-		Sources: []ingest.SourceSummary{{Name: name, Hostname: "HOST-A", ScanID: "scan-a", Records: records, Bytes: bytes}},
+		Sources: []ingest.SourceSummary{{SourceEvidence: timeline.SourceEvidence{
+			Name: name, Hostname: "HOST-A", ScanID: "scan-a", Records: records, Bytes: bytes,
+		}}},
 		Scans: []ingest.ScanSummary{{
-			Hostname: "HOST-A", ScanID: "scan-a", Records: records,
-			FirstReceivedAt: &now, LastReceivedAt: &now, Coverage: ingest.CoverageUnknown,
+			ScanEvidence: timeline.ScanEvidence{
+				Hostname: "HOST-A", ScanID: "scan-a", Records: records,
+				FirstReceivedAt: &now, LastReceivedAt: &now,
+			},
+			Coverage: ingest.CoverageUnknown,
 		}},
 	}
 	return ingest.Checkpoint{
 		Summary: summary,
-		Sources: []ingest.Source{{Name: name, Path: path, Hostname: "HOST-A", ScanID: "scan-a", Records: records, Bytes: bytes}},
+		Sources: []ingest.Source{{Path: path, SourceEvidence: timeline.SourceEvidence{
+			Name: name, Hostname: "HOST-A", ScanID: "scan-a", Records: records, Bytes: bytes,
+		}}},
 	}
 }
 
@@ -1155,8 +1162,12 @@ func TestFinalizeReceivedCasePublishesWithoutActivationAndPropagatesMetadata(t *
 	request := ingest.FinalizeRequest{
 		CaseName: "received-population",
 		Sources: []ingest.Source{
-			{Name: filepath.Base(sourcePathA), Path: sourcePathA, Records: 1, Bytes: infoA.Size(), Hostname: "HOST-A", ScanID: "scan-a"},
-			{Name: filepath.Base(sourcePathB), Path: sourcePathB, Records: 1, Bytes: infoB.Size(), Hostname: "HOST-B", ScanID: "scan-b"},
+			{Path: sourcePathA, SourceEvidence: timeline.SourceEvidence{
+				Name: filepath.Base(sourcePathA), Records: 1, Bytes: infoA.Size(), Hostname: "HOST-A", ScanID: "scan-a",
+			}},
+			{Path: sourcePathB, SourceEvidence: timeline.SourceEvidence{
+				Name: filepath.Base(sourcePathB), Records: 1, Bytes: infoB.Size(), Hostname: "HOST-B", ScanID: "scan-b",
+			}},
 		},
 		IngestionSummary: ingest.Summary{
 			SessionID: "session-a", CaseName: "received-population", Sessions: 1, ConnectionsAccepted: 2,
@@ -1166,14 +1177,28 @@ func TestFinalizeReceivedCasePublishesWithoutActivationAndPropagatesMetadata(t *
 			Records: 2, Bytes: totalBytes, IdentifiedScans: 2, ReportedCompleteScans: 2,
 			PopulationEligibleScans: 2, FinalizedAt: &finalizedAt, AllowPartial: false,
 			Sources: []ingest.SourceSummary{
-				{Name: filepath.Base(sourcePathA), Records: 1, Bytes: infoA.Size(), Hostname: "HOST-A", ScanID: "scan-a"},
-				{Name: filepath.Base(sourcePathB), Records: 1, Bytes: infoB.Size(), Hostname: "HOST-B", ScanID: "scan-b"},
+				{SourceEvidence: timeline.SourceEvidence{
+					Name: filepath.Base(sourcePathA), Records: 1, Bytes: infoA.Size(), Hostname: "HOST-A", ScanID: "scan-a",
+				}},
+				{SourceEvidence: timeline.SourceEvidence{
+					Name: filepath.Base(sourcePathB), Records: 1, Bytes: infoB.Size(), Hostname: "HOST-B", ScanID: "scan-b",
+				}},
 			},
 			Scans: []ingest.ScanSummary{
-				{Hostname: "HOST-A", ScanID: "scan-a", Records: 1, FinishObserved: true, CompletionMarkerCount: 1,
-					Coverage: ingest.CoverageConsistent, PopulationEligible: true, Assessments: map[string]int64{"infos": 1}},
-				{Hostname: "HOST-B", ScanID: "scan-b", Records: 1, FinishObserved: true, CompletionMarkerCount: 1,
-					Coverage: ingest.CoverageConsistent, PopulationEligible: true, Assessments: map[string]int64{"notices": 1}},
+				{
+					ScanEvidence: timeline.ScanEvidence{
+						Hostname: "HOST-A", ScanID: "scan-a", Records: 1, FinishObserved: true, CompletionMarkerCount: 1,
+						Assessments: map[string]int64{"infos": 1},
+					},
+					Coverage: ingest.CoverageConsistent, PopulationEligible: true,
+				},
+				{
+					ScanEvidence: timeline.ScanEvidence{
+						Hostname: "HOST-B", ScanID: "scan-b", Records: 1, FinishObserved: true, CompletionMarkerCount: 1,
+						Assessments: map[string]int64{"notices": 1},
+					},
+					Coverage: ingest.CoverageConsistent, PopulationEligible: true,
+				},
 			},
 		},
 	}
@@ -1238,9 +1263,9 @@ func TestIngestionMetaCarriesTheReceiversPopulationVerdicts(t *testing.T) {
 			summary: ingest.Summary{
 				Health: ingest.HealthHealthy, PopulationEligibleScans: 99,
 				Scans: []ingest.ScanSummary{
-					{Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true, Coverage: ingest.CoverageConsistent, PopulationEligible: true},
+					{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true}, Coverage: ingest.CoverageConsistent, PopulationEligible: true},
 					// Finished and consistent, but the receiver did not clear it.
-					{Hostname: "HOST-B", ScanID: "scan-b", FinishObserved: true, Coverage: ingest.CoverageConsistent},
+					{ScanEvidence: timeline.ScanEvidence{Hostname: "HOST-B", ScanID: "scan-b", FinishObserved: true}, Coverage: ingest.CoverageConsistent},
 				},
 			},
 			want: []bool{true, false},
@@ -1250,8 +1275,11 @@ func TestIngestionMetaCarriesTheReceiversPopulationVerdicts(t *testing.T) {
 			summary: ingest.Summary{
 				Health: ingest.HealthDegraded, PopulationEligibleScans: 99,
 				Scans: []ingest.ScanSummary{{
-					Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true,
-					CompletionMarkerCount: 1, Coverage: ingest.CoverageConsistent,
+					ScanEvidence: timeline.ScanEvidence{
+						Hostname: "HOST-A", ScanID: "scan-a", FinishObserved: true,
+						CompletionMarkerCount: 1,
+					},
+					Coverage: ingest.CoverageConsistent,
 				}},
 			},
 			want: []bool{false},
