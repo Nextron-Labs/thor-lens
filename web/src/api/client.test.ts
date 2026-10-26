@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { bindCaseAPIToAppState, downloadCaseExport, onCaseAPIBindingChange } from './client';
+import { bindCaseAPIToAppState, downloadCaseExport, fetchJSON, onCaseAPIBindingChange } from './client';
 import type { MCPInfo, ServerAppState } from './types';
 
 describe('downloadCaseExport', () => {
@@ -71,5 +71,38 @@ describe('onCaseAPIBindingChange', () => {
     bindCaseAPIToAppState(ready('case-c', 'act-3'));
     expect(changed).toHaveBeenCalledTimes(4);
     bindCaseAPIToAppState({ mode: 'setup' });
+  });
+});
+
+describe('fetchJSON', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('ends a GET at once when it is aborted while it waits to be repeated', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      // Like a real fetch, an aborted request is not sent.
+      if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      throw new TypeError('Failed to fetch');
+    });
+    vi.stubGlobal('fetch', send);
+    const controller = new AbortController();
+    let outcome: unknown;
+    fetchJSON('/api/ingest', { signal: controller.signal }).then(
+      () => { outcome = 'resolved'; },
+      (error: unknown) => { outcome = error; },
+    );
+
+    // The network error is repeated after 150 ms. The caller aborts first.
+    await vi.advanceTimersByTimeAsync(50);
+    expect(send).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outcome).toMatchObject({ name: 'AbortError' });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
