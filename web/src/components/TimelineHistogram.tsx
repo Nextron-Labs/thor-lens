@@ -24,6 +24,14 @@ import {
 } from '../theme';
 import { formatUtcDateTime } from '../utils/eventTime';
 import {
+  bucketIndexAtX,
+  HISTOGRAM_BAR_GAP,
+  HISTOGRAM_HORIZONTAL_PADDING,
+  histogramBarsWidth,
+  histogramBarWidth,
+  maxBarsForWidth,
+} from '../utils/histogramLayout';
+import {
   comparedHostComposition,
   hostAccessibleSummary,
   MAX_COMPARED_HOSTS,
@@ -99,23 +107,6 @@ const BUCKET_SIZE_OPTIONS: Array<{ value: BucketSizeOption; label: string }> = [
 const BUCKET_SIZE_LABELS = Object.fromEntries(
   BUCKET_SIZE_OPTIONS.map(({ value, label }) => [value, label]),
 ) as Record<BucketSizeOption, string>;
-
-const HISTOGRAM_HORIZONTAL_PADDING = 8;
-const HISTOGRAM_BAR_GAP = 1;
-const MIN_HISTOGRAM_BAR_WIDTH = 2;
-const MAX_HISTOGRAM_BAR_WIDTH = 24;
-
-// How many bars of the minimum width fit a chart this wide.
-function maxBarsForWidth(width: number): number {
-  const availableWidth = Math.max(0, width - HISTOGRAM_HORIZONTAL_PADDING);
-  return Math.max(
-    1,
-    Math.floor(
-      (availableWidth + HISTOGRAM_BAR_GAP)
-        / (MIN_HISTOGRAM_BAR_WIDTH + HISTOGRAM_BAR_GAP),
-    ),
-  );
-}
 
 export function TimelineHistogram({
   buckets,
@@ -362,26 +353,8 @@ export function TimelineHistogram({
     onDateRangeChange(range.from, range.to);
   };
 
-  // Calculate bar width based on bucket count and container width
-  // Bars should scale proportionally with available space
-  const barWidth = useMemo(() => {
-    const count = currentBuckets.length;
-    if (count === 0) return 16;
-    
-    // Available width minus gaps (1px per gap)
-    const availableWidth = containerWidth - HISTOGRAM_HORIZONTAL_PADDING;
-    const gaps = (count - 1) * HISTOGRAM_BAR_GAP;
-    const widthPerBar = (availableWidth - gaps) / count;
-    
-    // Clamp between 2px and 24px
-    return Math.max(
-      MIN_HISTOGRAM_BAR_WIDTH,
-      Math.min(MAX_HISTOGRAM_BAR_WIDTH, widthPerBar),
-    );
-  }, [currentBuckets.length, containerWidth]);
-  // The width the bars take up, centred in the chart.
-  const barsWidth = currentBuckets.length * barWidth
-    + Math.max(0, currentBuckets.length - 1) * HISTOGRAM_BAR_GAP;
+  const barWidth = histogramBarWidth(currentBuckets.length, containerWidth);
+  const barsWidth = histogramBarsWidth(currentBuckets.length, barWidth);
 
   const barModels = useMemo((): HistogramBarModel[] => {
     if (histogramMode === 'count') {
@@ -454,23 +427,14 @@ export function TimelineHistogram({
     bucketRefs.current[index] = node;
   }, []);
 
-  // Calculate bucket index from mouse X position, accounting for centered bars
-  // when a short range does not need the full histogram width.
+  // Calculate bucket index from mouse X position
   const getBucketIndexFromMouseX = useCallback((e: React.MouseEvent) => {
     const container = histogramContainerRef.current;
     if (!container || currentBuckets.length === 0) return 0;
-    
+
     const rect = container.getBoundingClientRect();
-    const padding = HISTOGRAM_HORIZONTAL_PADDING / 2;
-    const gap = HISTOGRAM_BAR_GAP;
-    const availableWidth = rect.width - HISTOGRAM_HORIZONTAL_PADDING;
-    const contentLeft = padding + Math.max(0, (availableWidth - barsWidth) / 2);
-    const x = e.clientX - rect.left - contentLeft;
-    const index = Math.floor(x / (barWidth + gap));
-    
-    // Clamp to valid range
-    return Math.max(0, Math.min(currentBuckets.length - 1, index));
-  }, [currentBuckets.length, barWidth, barsWidth]);
+    return bucketIndexAtX(e.clientX - rect.left, rect.width, currentBuckets.length, barWidth);
+  }, [currentBuckets.length, barWidth]);
 
   // Handle brush selection mouse events - now works on container level
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
