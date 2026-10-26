@@ -950,7 +950,8 @@ func (s *AnnotationsStore) AddTag(eventID, tag, category string) error {
 }
 
 // AddTagIfMissing adds a tag like AddTag and reports whether it did. It
-// returns false when the event already carries the tag in that category.
+// returns false when the event already carries the tag in that category. Like
+// every add path, it stores the tag as TrimTag leaves it.
 func (s *AnnotationsStore) AddTagIfMissing(eventID, tag, category string) (bool, error) {
 	if isReservedCaseDispositionTag(tag) {
 		return false, ErrReservedCaseDispositionTag
@@ -959,6 +960,7 @@ func (s *AnnotationsStore) AddTagIfMissing(eventID, tag, category string) (bool,
 	if err != nil {
 		return false, err
 	}
+	tag = TrimTag(tag)
 	if category != AnnotationCategoryAgent {
 		result, err := s.db.Exec(
 			`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
@@ -1000,7 +1002,7 @@ func (s *AnnotationsStore) AddTagIfMissing(eventID, tag, category string) (bool,
 
 // AddTagWithProvenance adds an agent tag and records append-only run and
 // scenario attribution. The existing AddTag method remains unchanged for
-// human and legacy callers.
+// human and legacy callers. The tag is stored as TrimTag leaves it.
 func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance AnnotationProvenance) error {
 	if isReservedCaseDispositionTag(tag) {
 		return ErrReservedCaseDispositionTag
@@ -1011,6 +1013,7 @@ func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance 
 	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
 		return err
 	}
+	tag = TrimTag(tag)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
