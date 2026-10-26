@@ -52,6 +52,7 @@ import {
   scanRowKey,
 } from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
+import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 
 const POLL_INTERVAL_MS = 5_000;
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
@@ -123,20 +124,6 @@ function receiverPresentation(
   if ((snapshot?.active_connections ?? 0) > 0) return { color: 'blue', label: 'Receiving' };
   if (response.accepting === false) return { color: 'orange', label: 'Not accepting' };
   return { color: 'green', label: 'Listening' };
-}
-
-function mcpPresentation(info: MCPInfo | undefined): StatusPresentation {
-  if (!info) return { color: 'gray', label: 'Unavailable' };
-  if (!info.enabled) return { color: 'gray', label: 'Disabled' };
-  if (info.available) return { color: 'green', label: 'Ready' };
-  if (info.status_reason === 'activation_failed') return { color: 'red', label: 'Activation failed' };
-  return { color: 'orange', label: 'Waiting' };
-}
-
-function bindingLabel(info: MCPInfo | undefined): string {
-  if (info?.binding_mode === 'receiver') return 'Automatic receiver case';
-  if (info?.binding_mode === 'manual') return 'Manually activated case';
-  return 'Not reported';
 }
 
 function readableError(error: unknown): string {
@@ -551,7 +538,7 @@ export function ServiceOperationsView({
           ? 'No reliable host identity found in the imported data'
           : 'Host identity unavailable';
   const receiverStatus = receiverPresentation(ingestResponse, snapshot);
-  const mcpStatus = mcpPresentation(mcpInfo);
+  const mcpPresentation = mcpStatus(mcpInfo, meta?.case_name);
   const historicalReceiverMetrics = snapshot ? undefined : historicalIngestion;
   const receiverRecords = finiteNumber(snapshot?.records, historicalReceiverMetrics?.records);
   const receiverBytes = finiteNumber(snapshot?.bytes, historicalReceiverMetrics?.bytes);
@@ -672,13 +659,13 @@ export function ServiceOperationsView({
                     icon={<IconRobot size={18} />}
                     title="MCP & AI workers"
                     description="Access to the active service case from connected AI clients."
-                    status={mcpStatus}
+                    status={mcpPresentation}
                     headingId="mcp-operations-heading"
                   />
                   <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
                     <InlineMetric
-                      label="Binding"
-                      value={bindingLabel(mcpInfo)}
+                      label="Case binding"
+                      value={mcpBindingLabel(mcpInfo)}
                       detail={mcpInfo?.active_case || 'No MCP data source'}
                     />
                     <InlineMetric label="Active MCP requests" value={formatCount(mcpInfo?.active_requests)} />

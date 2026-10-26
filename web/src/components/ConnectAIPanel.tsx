@@ -28,6 +28,7 @@ import {
 } from '@tabler/icons-react';
 import { useState } from 'react';
 import type { MCPInfo } from '../api/types';
+import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 import { CopyField } from './CopyField';
 import { RoleAlert } from './RoleAlert';
 
@@ -164,32 +165,11 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   })();
   const localOnly = info?.local_only ?? inferredLocalOnly;
   const explicitlyDisabled = info?.enabled === false;
-  const isAvailable = info?.available === true;
   const waitingForReceiverData = info?.status_reason === 'waiting_for_first_batch';
   const activationFailed = info?.status_reason === 'activation_failed';
   const deliberatelyDeactivated = info?.status_reason === 'deactivated';
-  const availability = !info
-    ? { label: 'Status unavailable', color: 'gray' }
-    : explicitlyDisabled
-      ? { label: 'Disabled', color: 'gray' }
-      : activationFailed
-        ? { label: 'Activation failed', color: 'red' }
-        : deliberatelyDeactivated
-          ? { label: 'Deactivated', color: 'orange' }
-          : isAvailable
-            ? { label: 'Available', color: 'green' }
-            : activeCase
-              ? { label: 'Check connection', color: 'orange' }
-              : waitingForReceiverData
-                ? { label: 'Waiting for receiver data', color: 'blue' }
-                : { label: 'Waiting for service case', color: 'gray' };
-  const bindingLabel = deliberatelyDeactivated && info?.binding_mode === 'receiver'
-    ? 'Receiver following paused'
-    : info?.binding_mode === 'receiver'
-      ? 'Follows receiver'
-    : info?.binding_mode === 'manual'
-      ? 'Manual service case'
-      : 'Active service case';
+  const availability = mcpStatus(info, activeCaseName);
+  const bindingLabel = mcpBindingLabel(info);
   const snippet = clientSnippet(client, endpoint);
   const tunnel = tunnelEndpointDetails(endpoint);
   const requestedLocalPort = localTunnelPort.trim() || tunnel.port;
