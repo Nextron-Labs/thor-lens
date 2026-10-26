@@ -597,12 +597,11 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	case len(frame) == 0:
 		return true
 	}
-	select {
-	case r.framePermits <- struct{}{}:
-	case <-r.shutdown:
-		r.recordInterruptedConnection(true)
-		return false
-	}
+	// The frame is read, in full or as far as its sender sent it, so a stop
+	// that begins now does not change what it is: wait for a permit even then.
+	// Close waits for this handler before its last checkpoint, and after a
+	// receive failure the frame is not stored.
+	r.framePermits <- struct{}{}
 	defer func() { <-r.framePermits }()
 	r.processMu.RLock()
 	defer r.processMu.RUnlock()
