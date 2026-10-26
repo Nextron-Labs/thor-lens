@@ -100,6 +100,13 @@ body {
   }
 }
 
+/* Mantine's `styles` prop sets inline styles, which cannot select the
+   active tab. */
+.settings-tab[data-active] {
+  background: var(--mantine-color-dark-6);
+  border-right: 2px solid var(--mantine-color-forensicBlue-5);
+}
+
 [role="separator"]:focus-visible,
 [data-timeline-bucket]:focus-visible {
   outline: 2px solid var(--mantine-color-forensicBlue-4);
