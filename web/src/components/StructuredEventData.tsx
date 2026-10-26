@@ -522,6 +522,24 @@ function EvidenceCard({
   );
 }
 
+// An entry of a reason or reference list that is not a record, shown as it
+// is under its number.
+function ValueCard({
+  className,
+  eyebrow,
+  value,
+}: {
+  className: string;
+  eyebrow: string;
+  value: StructuredValue;
+}) {
+  return (
+    <EvidenceCard className={className} eyebrow={eyebrow}>
+      <StructuredValueView value={value} />
+    </EvidenceCard>
+  );
+}
+
 // A collapsed section of a card, under its label.
 function EvidenceDetails({
   className,
@@ -968,15 +986,15 @@ function ReasonCard({
   );
 }
 
+// The entries of a stored list, or the stored value as the only one.
+function listEntries(parsed: ParsedData): StructuredValue[] {
+  if (!parsed.valid) return [];
+  return Array.isArray(parsed.value) ? parsed.value : [parsed.value];
+}
+
 export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: string | undefined }) {
   const parsed = useMemo(() => parseStructuredData(raw), [raw]);
-  const reasons = parsed.valid
-    ? Array.isArray(parsed.value)
-      ? parsed.value.filter(isRecord)
-      : isRecord(parsed.value)
-        ? [parsed.value]
-        : []
-    : [];
+  const entries = listEntries(parsed);
 
   if (parsed.empty) {
     return (
@@ -987,7 +1005,7 @@ export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: strin
     );
   }
 
-  if (!parsed.valid || reasons.length === 0) {
+  if (!entries.some(isRecord)) {
     return <UnstructuredData value={parsed.value} />;
   }
 
@@ -996,11 +1014,15 @@ export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: strin
       <ViewHeading
         icon={<IconAlertTriangle size={15} />}
         title="Detection reasons"
-        count={reasons.length}
+        count={entries.length}
       />
-      {reasons.map((reason, index) => (
-        <ReasonCard key={index} reason={reason} index={index} />
-      ))}
+      {entries.map((entry, index) =>
+        isRecord(entry) ? (
+          <ReasonCard key={index} reason={entry} index={index} />
+        ) : (
+          <ValueCard key={index} className="reason-card" eyebrow={`Finding ${index + 1}`} value={entry} />
+        )
+      )}
     </Stack>
   );
 });
@@ -1227,13 +1249,7 @@ export const ReferencesDetails = memo(function ReferencesDetails({
   ) => void | Promise<void>;
 }) {
   const parsed = useMemo(() => parseStructuredData(raw), [raw]);
-  const references = parsed.valid
-    ? Array.isArray(parsed.value)
-      ? parsed.value.filter(isRecord)
-      : isRecord(parsed.value)
-        ? [parsed.value]
-        : []
-    : [];
+  const entries = listEntries(parsed);
 
   if (parsed.empty) {
     return (
@@ -1253,17 +1269,21 @@ export const ReferencesDetails = memo(function ReferencesDetails({
       <ViewHeading
         icon={<IconLink size={15} />}
         title="Related objects"
-        count={Array.isArray(parsed.value) ? parsed.value.length : 1}
+        count={entries.length}
       />
-      {references.length > 0 ? (
-        references.map((reference, index) => (
-          <ReferenceCard
-            key={`${index}:${String(firstScalar(reference, REFERENCE_FIELDS.target) ?? '')}`}
-            reference={reference}
-            index={index}
-            onSelectEvent={onSelectEvent}
-          />
-        ))
+      {entries.some(isRecord) ? (
+        entries.map((entry, index) =>
+          isRecord(entry) ? (
+            <ReferenceCard
+              key={`${index}:${String(firstScalar(entry, REFERENCE_FIELDS.target) ?? '')}`}
+              reference={entry}
+              index={index}
+              onSelectEvent={onSelectEvent}
+            />
+          ) : (
+            <ValueCard key={index} className="reference-card" eyebrow={`Reference ${index + 1}`} value={entry} />
+          )
+        )
       ) : (
         <StructuredValueView value={parsed.value} />
       )}
