@@ -43,12 +43,12 @@ import type {
   NetworkIngestResponse,
 } from '../api/types';
 import { useImportJob } from '../hooks/useImportJob';
+import { useImportSelection } from '../hooks/useImportSelection';
 import { useLauncherState } from '../hooks/useLauncherState';
 import { formatBytes, formatCount } from '../utils/format';
 import {
   ACTIVE_IMPORT_STATUSES,
   MAX_IMPORT_FILES,
-  deriveCaseName,
   duplicateLogicalSources,
   isActiveCaseConflict,
   readableError,
@@ -85,14 +85,8 @@ export function SetupPage({
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const caseNameInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
-  const [files, setFiles] = useState<File[]>([]);
-  const [caseName, setCaseName] = useState('');
-  const [caseNameEdited, setCaseNameEdited] = useState(false);
-  const [logTimezone, setLogTimezone] = useState('Local');
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [casesLoading, setCasesLoading] = useState(true);
@@ -141,6 +135,21 @@ export function SetupPage({
     importStatus: job?.status,
     onReady,
   });
+  const importBlocked = activeServiceCase !== null;
+  const selection = useImportSelection({ blocked: importBlocked, clearFormError });
+  const {
+    fileInputRef,
+    files,
+    caseName,
+    logTimezone,
+    advancedOpen,
+    setAdvancedOpen,
+    addFiles,
+    removeFile,
+    clearFiles,
+    editCaseName,
+    editLogTimezone,
+  } = selection;
   const currentJobStatus = job?.status;
   const contentMode = uploading ? 'uploading' : currentJobStatus || 'setup';
   const selectedBytes = files.reduce((total, file) => total + file.size, 0);
@@ -152,7 +161,6 @@ export function SetupPage({
   const duplicateSourceGroups = duplicateLogicalSources(files);
   const emptyFiles = files.filter((file) => file.size === 0);
   const tooManyFiles = files.length > MAX_IMPORT_FILES;
-  const importBlocked = activeServiceCase !== null;
 
   useEffect(() => {
     pageRef.current?.scrollTo({ top: 0 });
@@ -181,33 +189,6 @@ export function SetupPage({
     void loadCases(controller.signal);
     return () => controller.abort();
   }, [loadCases]);
-
-  const addFiles = useCallback((nextFiles: FileList | File[]) => {
-    if (activeServiceCase) return;
-    const addedFiles = Array.from(nextFiles);
-    if (addedFiles.length === 0) return;
-    if (files.length === 0 && !caseNameEdited) {
-      setCaseName(deriveCaseName(addedFiles[0].name));
-      clearFormError('caseNameError');
-    }
-    setFiles((selectedFiles) => [...selectedFiles, ...addedFiles]);
-    clearFormError('submitError');
-  }, [activeServiceCase, caseNameEdited, clearFormError, files.length]);
-
-  const removeFile = (indexToRemove: number) => {
-    if (importBlocked) return;
-    setFiles((selectedFiles) => (
-      selectedFiles.filter((_, index) => index !== indexToRemove)
-    ));
-    clearFormError('submitError');
-  };
-
-  const clearFiles = () => {
-    if (importBlocked) return;
-    setFiles([]);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    clearFormError('submitError');
-  };
 
   const startImport = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -662,11 +643,7 @@ export function SetupPage({
                   : 'THOR Lens creates a case folder with this name.'}
                 ref={caseNameInputRef}
                 value={caseName}
-                onChange={(event) => {
-                  setCaseName(event.currentTarget.value);
-                  setCaseNameEdited(true);
-                  clearFormError('caseNameError');
-                }}
+                onChange={(event) => editCaseName(event.currentTarget.value)}
                 error={caseNameError}
                 placeholder="investigation-name"
                 required
@@ -699,10 +676,7 @@ export function SetupPage({
                       label="Log timezone"
                       description="Used only for timestamps without an explicit offset. Enter Local, UTC or an IANA timezone such as Europe/Berlin."
                       value={logTimezone}
-                      onChange={(event) => {
-                        setLogTimezone(event.currentTarget.value);
-                        clearFormError('logTimezoneError');
-                      }}
+                      onChange={(event) => editLogTimezone(event.currentTarget.value)}
                       error={logTimezoneError}
                       required
                       disabled={importBlocked}
