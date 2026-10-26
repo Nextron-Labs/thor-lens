@@ -164,6 +164,7 @@ func TestIngestionAPIDisabledContractAndSetupProtection(t *testing.T) {
 
 func TestIngestionAPIExposesSafeSessionAndMapsFinalizeConflicts(t *testing.T) {
 	host, handler := newSetupTestHost(t)
+	host.cfg.IngestCase = "incoming"
 	host.cfg.IngestAllowCIDRs = []string{"192.168.178.0/24", "10.20.0.0/16"}
 	host.cfg.IngestLogTimezone = "Europe/Berlin"
 	host.cfg.IngestMaxConnections = 37

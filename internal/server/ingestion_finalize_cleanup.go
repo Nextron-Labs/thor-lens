@@ -45,9 +45,9 @@ func scanCleanupConflictMessage(err error, fallback string) string {
 
 // cleanupAndFinalize serializes evidence-set mutations with finalization. All
 // requested scan confirmations are revalidated, and the seal is checked
-// against the receiver without the requested scans, before the receiver
-// manifest or live projection is changed. Finalize is never called when
-// cleanup validation or publication fails.
+// against the host and against the receiver without the requested scans,
+// before the receiver manifest or live projection is changed. Finalize is
+// never called when cleanup validation or publication fails.
 func (s *ingestionService) cleanupAndFinalize(
 	ctx context.Context,
 	allowPartial bool,
@@ -59,6 +59,17 @@ func (s *ingestionService) cleanupAndFinalize(
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
+	// The host publishes the case only after Finalize has stopped receipt,
+	// and after the cleanup has removed its scans. Refuse what the host
+	// would refuse then now, and keep browser imports and case activation
+	// out until the seal has ended.
+	if s.host != nil {
+		s.host.importAdmission.Lock()
+		defer s.host.importAdmission.Unlock()
+		if _, err := s.host.checkSealTarget(s.caseName, s.liveConfig.SessionID); err != nil {
+			return err
+		}
+	}
 	if len(cleanup) > 0 {
 		if err := s.cleanupScansForFinalize(ctx, allowPartial, cleanup); err != nil {
 			return err
