@@ -536,14 +536,14 @@ describe('SetupPage import flow', () => {
         unparsed: 0,
         lost: 0,
         timeline_rows: 15_000,
+        timeline_timed_rows: 13_000,
         untimed_rows: 2_000,
         assessment_source_records: 10_000,
         timed_assessment_records: 9_999,
         diagnostics: 0,
         duration_ms: 1500,
         file_results: [
-          // Older results report no timeline_timed_rows.
-          { ...fileResult, file_name: 'host-a.jsonl' },
+          { ...fileResult, file_name: 'host-a.jsonl', timeline_timed_rows: 8_000 },
           { ...fileResult, file_name: 'host-b.jsonl', timeline_timed_rows: 7_500 },
         ],
       },

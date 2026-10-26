@@ -182,13 +182,9 @@ function ImportSummary({
     || (result?.unparsed ?? 0) > 0
     || (result?.lost ?? 0) > 0;
   const observationOnlyRows = result?.observation_only_rows ?? job.observation_only_rows ?? 0;
-  const fullyUntimedRows = result?.fully_untimed_rows
-    ?? job.fully_untimed_rows
-    ?? Math.max(0, (result?.untimed_rows ?? 0) - observationOnlyRows);
+  const fullyUntimedRows = result?.fully_untimed_rows ?? job.fully_untimed_rows ?? 0;
   const timelinePoints = timelinePointCount({
     timeline_timed_rows: result?.timeline_timed_rows ?? job.timeline_timed_rows,
-    timeline_rows: result?.timeline_rows ?? job.timeline_rows,
-    untimed_rows: result?.untimed_rows,
   });
   const assessmentRecords = result?.assessment_source_records ?? job.assessment_source_records;
   const timedAssessmentRecords = result?.timed_assessment_records ?? job.timed_assessment_records;
@@ -226,7 +222,7 @@ function ImportSummary({
         </Group>
 
         <SimpleGrid cols={{ base: 2, sm: 3, md: 4 }} spacing="sm">
-          <SummaryMetric label="Source records" value={result?.source_records ?? job.source_records ?? result?.input_lines ?? job.input_lines} />
+          <SummaryMetric label="Source records" value={result?.source_records ?? job.source_records ?? 0} />
           <SummaryMetric label="Imported normally" value={result?.imported_normally ?? '—'} color="forensicGreen.3" />
           <SummaryMetric label="Imported with warnings" value={result?.imported_with_warnings ?? '—'} color="orange.4" />
           <SummaryMetric label="Unparsed but preserved" value={result?.unparsed ?? '—'} color="orange.3" />
@@ -265,12 +261,12 @@ function ImportSummary({
                     <Table.Tr key={`${fileResult.file_name}-${fileResult.format}-${index}`}>
                       <Table.Td>{fileResult.file_name}</Table.Td>
                       <Table.Td><Badge variant="outline" color="gray">{fileResult.format}</Badge></Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.source_records ?? fileResult.input_lines)}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.source_records)}</Table.Td>
                       <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.assessment_source_records) : '—'}</Table.Td>
                       <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.timed_assessment_records) : '—'}</Table.Td>
                       <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.detection_bearing_source_records) : '—'}</Table.Td>
                       <Table.Td ta="right">{formatCount(timelinePointCount(fileResult))}</Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.fully_untimed_rows ?? Math.max(0, fileResult.untimed_rows - (fileResult.observation_only_rows ?? 0)))}</Table.Td>
+                      <Table.Td ta="right">{formatCount(fileResult.fully_untimed_rows)}</Table.Td>
                       <Table.Td ta="right">{formatCount(fileResult.observation_only_rows ?? 0)}</Table.Td>
                       <Table.Td ta="right">{formatCount(fileResult.timeline_rows)}</Table.Td>
                       <Table.Td ta="right">{formatCount(fileResult.unparsed)}</Table.Td>
@@ -807,9 +803,7 @@ export function SetupPage({
       : activeJob?.file_count && activeJob.file_count > 1
         ? null
         : activeJob?.file_names?.[0] || activeJob?.file_name;
-    const fileCount = activeJob?.file_count
-      || activeJob?.file_names?.length
-      || (activeJob?.file_name ? 1 : files.length);
+    const fileCount = activeJob?.file_count ?? files.length;
     const currentFileIndex = activeJob?.current_file_index;
     const activeFileCount = activeJob?.file_count;
     const currentFilePosition = currentFileIndex
@@ -874,7 +868,7 @@ export function SetupPage({
             />
             <SummaryMetric
               label="Timeline points generated"
-              value={activeJob?.timeline_timed_rows ?? activeJob?.timeline_rows ?? 0}
+              value={activeJob?.timeline_timed_rows ?? 0}
             />
             <SummaryMetric label="Diagnostics" value={activeJob?.diagnostics ?? 0} color="orange.3" />
           </SimpleGrid>

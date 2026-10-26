@@ -3,18 +3,16 @@
 // everywhere.
 
 export interface TimelineRowCounts {
-  timeline_rows?: number;
-  untimed_rows?: number;
   timeline_timed_rows?: number;
 }
 
 /**
- * The timestamped timeline points. Metadata from before timeline_timed_rows
- * counts them as the expanded rows minus the untimed ones.
+ * The timestamped timeline points. The case metadata and the import counts
+ * always carry them: for metadata written before the importer counted them,
+ * the server derives them from the expanded and the untimed rows.
  */
 export function timelinePointCount(counts: TimelineRowCounts): number {
-  return counts.timeline_timed_rows
-    ?? Math.max(0, (counts.timeline_rows || 0) - (counts.untimed_rows || 0));
+  return counts.timeline_timed_rows ?? 0;
 }
 
 /**
