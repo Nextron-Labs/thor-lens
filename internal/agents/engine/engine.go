@@ -130,19 +130,16 @@ type AssessmentRecorder func(context.Context, EventAssessment) (AssessmentWriteO
 // Engine orchestrates the investigation process
 type Engine struct {
 	// Core components
-	mcpClient           forensicClient
-	llmClient           llm.Client
-	state               *InvestigationState
-	patternTracker      *PatternTracker
-	thinkingLog         *ThinkingLog
-	config              *config.Config
-	scenario            *scenario.Scenario
-	dryRun              bool
-	eventCache          map[string]mcpclient.Event
-	queuedFollowUps     map[string]struct{}
-	shadowChildren      map[string]map[string]struct{}
-	shadowFollowUps     map[string]int
-	discoveryAdmissions map[string]discoveryAdmission
+	mcpClient      forensicClient
+	llmClient      llm.Client
+	state          *InvestigationState
+	patternTracker *PatternTracker
+	thinkingLog    *ThinkingLog
+	config         *config.Config
+	scenario       *scenario.Scenario
+	dryRun         bool
+
+	runState
 
 	// Debug logging
 	debugMode          bool
@@ -163,12 +160,34 @@ type Engine struct {
 		maxSteps    int
 		maxDepth    int
 	}
-	completionReason string
-	limitReached     bool
-	stepsTaken       int
 
 	// Callback for progress updates
 	onProgress func(progress TodoProgress)
+}
+
+// runState is what the engine learned during the current run and how the run
+// ended. NewEngine creates one and every Run starts with a new one, so its
+// maps always exist.
+type runState struct {
+	eventCache          map[string]mcpclient.Event
+	queuedFollowUps     map[string]struct{}
+	shadowChildren      map[string]map[string]struct{}
+	shadowFollowUps     map[string]int
+	discoveryAdmissions map[string]discoveryAdmission
+
+	completionReason string
+	limitReached     bool
+	stepsTaken       int
+}
+
+func newRunState() runState {
+	return runState{
+		eventCache:          make(map[string]mcpclient.Event),
+		queuedFollowUps:     make(map[string]struct{}),
+		shadowChildren:      make(map[string]map[string]struct{}),
+		shadowFollowUps:     make(map[string]int),
+		discoveryAdmissions: make(map[string]discoveryAdmission),
+	}
 }
 
 // EngineConfig holds configuration for the engine
@@ -224,20 +243,16 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 
 	e := &Engine{
-		mcpClient:           mcpClient,
-		llmClient:           llmClient,
-		patternTracker:      NewPatternTracker(cfg.PatternThreshold),
-		thinkingLog:         NewThinkingLog(cfg.DebugMode),
-		config:              cfg.AgentConfig,
-		dryRun:              cfg.DryRun,
-		eventCache:          make(map[string]mcpclient.Event),
-		queuedFollowUps:     make(map[string]struct{}),
-		shadowChildren:      make(map[string]map[string]struct{}),
-		shadowFollowUps:     make(map[string]int),
-		discoveryAdmissions: make(map[string]discoveryAdmission),
-		debugMode:           cfg.DebugMode,
-		debugLogger:         log.Logger, // Will be replaced if debug mode enabled
-		assessmentRecorder:  cfg.AssessmentRecorder,
+		mcpClient:          mcpClient,
+		llmClient:          llmClient,
+		patternTracker:     NewPatternTracker(cfg.PatternThreshold),
+		thinkingLog:        NewThinkingLog(cfg.DebugMode),
+		config:             cfg.AgentConfig,
+		dryRun:             cfg.DryRun,
+		runState:           newRunState(),
+		debugMode:          cfg.DebugMode,
+		debugLogger:        log.Logger, // Will be replaced if debug mode enabled
+		assessmentRecorder: cfg.AssessmentRecorder,
 	}
 
 	e.control.state = StateIdle
@@ -297,14 +312,7 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 func (e *Engine) startRun(sc *scenario.Scenario, runID string) {
 	e.scenario = sc
 	e.runID = runID
-	e.completionReason = ""
-	e.limitReached = false
-	e.stepsTaken = 0
-	e.eventCache = make(map[string]mcpclient.Event)
-	e.queuedFollowUps = make(map[string]struct{})
-	e.shadowChildren = make(map[string]map[string]struct{})
-	e.shadowFollowUps = make(map[string]int)
-	e.discoveryAdmissions = make(map[string]discoveryAdmission)
+	e.runState = newRunState()
 
 	// Initialize state
 	goals := make([]Goal, 0)
@@ -1118,9 +1126,6 @@ func (e *Engine) cacheEvent(event mcpclient.Event) {
 	if event.EventID == "" {
 		return
 	}
-	if e.eventCache == nil {
-		e.eventCache = make(map[string]mcpclient.Event)
-	}
 	e.eventCache[event.EventID] = event
 }
 
@@ -1690,9 +1695,6 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 		return
 	}
 	rootVerificationOnly := e.scoreShadowPolicy() != nil && lowOrInfo && rootSeed
-	if e.shadowFollowUps == nil {
-		e.shadowFollowUps = make(map[string]int)
-	}
 	requests := make([]llm.ToolRequest, 0, len(analysis.FollowUpRequests)+len(actionPlan.FollowUpRequests))
 	requests = append(requests, analysis.FollowUpRequests...)
 	requests = append(requests, actionPlan.FollowUpRequests...)
@@ -1746,9 +1748,6 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			Arguments map[string]interface{} `json:"arguments"`
 		}{Seed: seedEventID, Tool: normalized.Tool, Arguments: normalized.Arguments})
 		key := string(keyData)
-		if e.queuedFollowUps == nil {
-			e.queuedFollowUps = make(map[string]struct{})
-		}
 		if _, exists := e.queuedFollowUps[key]; exists {
 			continue
 		}
@@ -2842,9 +2841,6 @@ func (e *Engine) reserveScoreShadowChild(todo TodoItem) (reserved, allowed bool)
 		return false, true
 	}
 	cap := scoreShadowChildCap(policy)
-	if e.shadowChildren == nil {
-		e.shadowChildren = make(map[string]map[string]struct{})
-	}
 	children := e.shadowChildren[todo.SeedEventID]
 	if children == nil {
 		children = make(map[string]struct{})
