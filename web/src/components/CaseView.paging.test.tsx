@@ -605,4 +605,17 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     view.unmount();
     expect(firstPage.signal?.aborted).toBe(true);
   });
+
+  it('aborts a further page that loads when the case closes', async () => {
+    lanes.actionable = cards(1, 120);
+    const view = renderCaseView();
+    await expectCards(cards(1, 50));
+    server.hold('GET /api/case-events');
+    await scrollToEnd();
+    const [nextPage] = server.pending('GET /api/case-events');
+    expect(nextPage.params.offset).toBe('50');
+
+    view.unmount();
+    expect(nextPage.signal?.aborted).toBe(true);
+  });
 });
