@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
+import { useMemo, useRef, useCallback } from 'react';
 import { ActionIcon, Box, Group, Button, Loader, Tooltip, Text } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import {
@@ -12,33 +12,30 @@ import type {
   HistogramMode,
   BrushSelection,
 } from '../hooks/useAppState';
+import { useBrushDrag, type BucketIndexRange } from '../hooks/useBrushDrag';
+import { useHistogramWidth } from '../hooks/useHistogramWidth';
+import { usePresetAnchor } from '../hooks/usePresetAnchor';
+import { useRovingFocus } from '../hooks/useRovingFocus';
 import { formatUtcDateTime } from '../utils/eventTime';
 import {
-  bucketIndexAtX,
   HISTOGRAM_BAR_GAP,
   histogramBarsWidth,
   histogramBarWidth,
   maxBarsForWidth,
 } from '../utils/histogramLayout';
-import {
-  comparedHostComposition,
-  hostAccessibleSummary,
-  resolveComparedHostnames,
-} from '../utils/hostBreakdown';
-import { getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
+import { toBarModel, type HistogramBarModel } from '../utils/histogramBarModel';
+import { resolveComparedHostnames } from '../utils/hostBreakdown';
+import { scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
 import {
   bucketIndexesInRange,
   bucketSelectionRange,
   emptyCountBucket,
   emptyScoreBucket,
-  formatBucketLabel,
-  getLogScaledHeightPercent,
-  getPresetAnchor,
   timelineDateTimesEqual,
   withEmptyBuckets,
 } from '../utils/timelineRange';
 import { HistogramAxis } from './HistogramAxis';
-import { HistogramBar, HOST_BREAKDOWN_HEIGHT, type HistogramBarModel } from './HistogramBar';
+import { HistogramBar } from './HistogramBar';
 import { DateWindowStatus } from './DateWindowStatus';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
 import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
@@ -123,33 +120,8 @@ export function TimelineHistogram({
     defaultValue: 120,
     getInitialValueInEffect: false,
   });
-  const [containerWidth, setContainerWidth] = useState(800);
-  const [focusedBucketIndex, setFocusedBucketIndex] = useState(0);
-  const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
   const histogramContainerRef = useRef<HTMLDivElement>(null);
-  const bucketRefs = useRef<Array<HTMLDivElement | null>>([]);
-  
-  // Brush selection state
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStartIndex, setDragStartIndex] = useState<number | null>(null);
-  const [dragEndIndex, setDragEndIndex] = useState<number | null>(null);
-  
-  // Track container width for responsive bar sizing
-  useEffect(() => {
-    const container = histogramContainerRef.current;
-    if (!container) return;
-
-    const resizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const width = entry.contentRect.width;
-        setContainerWidth(width);
-        onMaxBucketsChange(maxBarsForWidth(width));
-      }
-    });
-
-    resizeObserver.observe(container);
-    return () => resizeObserver.disconnect();
-  }, [onMaxBucketsChange]);
+  const containerWidth = useHistogramWidth(histogramContainerRef, onMaxBucketsChange);
 
   const countBucketsByTime = useMemo(
     () => new Map(buckets.map((bucket) => [bucket.bucket, bucket])),
@@ -208,22 +180,12 @@ export function TimelineHistogram({
   const comparisonHasOtherHosts = availableHostnames.some(
     (hostname) => !comparedHostnameSet.has(hostname),
   );
-  const showHostBreakdown = histogramMode === 'count'
-    && effectiveComparedHostnames.length > 0;
-  const tabbableBucketIndex = currentBuckets.length === 0
-    ? 0
-    : Math.min(focusedBucketIndex, currentBuckets.length - 1);
-
-  useEffect(() => {
-    bucketRefs.current.length = currentBuckets.length;
-    setFocusedBucketIndex((current) => (
-      currentBuckets.length === 0 ? 0 : Math.min(current, currentBuckets.length - 1)
-    ));
-  }, [currentBuckets.length]);
-
-  useEffect(() => {
-    setFocusedBucketIndex(0);
-  }, [histogramMode]);
+  const {
+    tabbableBucketIndex,
+    setFocusedBucketIndex,
+    registerBucket,
+    moveBucketFocus,
+  } = useRovingFocus(currentBuckets.length, histogramMode);
   // Once a brush selection becomes the visible range, it is no longer an
   // active selection within the chart. Keeping it highlighted would outline
   // every newly loaded bucket after zooming.
@@ -251,70 +213,33 @@ export function TimelineHistogram({
   );
   const baselineVisible = histogramMode === 'count' ? hasCountBaseline : hasScoreBaseline;
 
-  useEffect(() => {
-    if (from || to || currentBuckets.length === 0) return;
-    setPresetAnchorTimestamp(getPresetAnchor(currentBuckets[currentBuckets.length - 1], bucketSize, caseMaxDate));
-  }, [bucketSize, caseMaxDate, currentBuckets, from, to]);
-
-  const presetAnchor = useMemo(
-    () => presetAnchorTimestamp ? new Date(presetAnchorTimestamp) : new Date(),
-    [presetAnchorTimestamp],
-  );
+  const presetAnchor = usePresetAnchor({ currentBuckets, bucketSize, caseMaxDate, from, to });
 
   const barWidth = histogramBarWidth(currentBuckets.length, containerWidth);
   const barsWidth = histogramBarsWidth(currentBuckets.length, barWidth);
 
   const barModels = useMemo((): HistogramBarModel[] => {
+    const options = {
+      bucketSize,
+      comparedHostnames: effectiveComparedHostnames,
+      includeOther: comparisonHasOtherHosts,
+    };
     if (histogramMode === 'count') {
-      // Count mode: bar height is event count; color is highest severity in the bucket.
-      return displayCountBuckets.map((totalBucket) => {
-        const bucket = hasCountBaseline
+      return displayCountBuckets.map((totalBucket) => toBarModel({
+        mode: 'count',
+        bucket: hasCountBaseline
           ? countBucketsByTime.get(totalBucket.bucket) || emptyCountBucket(totalBucket.bucket)
-          : totalBucket;
-        return {
-          mode: 'count',
-          bucket,
-          totalBucket,
-          key: totalBucket.bucket,
-          ariaLabel: `${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.total.toLocaleString()} selected of ${totalBucket.total.toLocaleString()} total timeline points, highest selected score ${Math.round(bucket.max_score || 0)}, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`,
-          baselineHeight: `${getLogScaledHeightPercent(totalBucket.total, maxCount)}%`,
-          baselineMinHeight: totalBucket.total > 0 ? 4 : 0,
-          baselineOpacity: hasCountBaseline ? 0.28 : 0,
-          height: `${getLogScaledHeightPercent(bucket.total, maxCount)}%`,
-          minHeight: bucket.total > 0
-            ? (showHostBreakdown ? HOST_BREAKDOWN_HEIGHT + 2 : 4)
-            : 0,
-          color: getThorScoreColor(bucket.max_score || 0, 'css'),
-          hostStrip: showHostBreakdown
-            ? comparedHostComposition(
-                bucket.hostname_counts,
-                effectiveComparedHostnames,
-                comparisonHasOtherHosts,
-              ).filter((entry) => entry.count > 0)
-            : [],
-        };
-      });
-    }
-    // Score mode: bar height is summed score; color is highest severity in the bucket.
-    return displayScoreBuckets.map((totalBucket) => {
-      const bucket = hasScoreBaseline
-        ? scoreBucketsByTime.get(totalBucket.bucket) || emptyScoreBucket(totalBucket.bucket)
-        : totalBucket;
-      return {
-        mode: 'score',
-        bucket,
+          : totalBucket,
         totalBucket,
-        key: totalBucket.bucket,
-        ariaLabel: `${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.count.toLocaleString()} selected of ${totalBucket.count.toLocaleString()} total timeline points, selected score ${Math.round(bucket.sum_score).toLocaleString()}, highest selected score ${Math.round(bucket.max_score)}, host distribution is based on timeline-point counts, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`,
-        baselineHeight: `${getLogScaledHeightPercent(totalBucket.sum_score, maxScoreSum)}%`,
-        baselineMinHeight: totalBucket.count > 0 ? 4 : 0,
-        baselineOpacity: hasScoreBaseline ? 0.28 : 0,
-        height: `${getLogScaledHeightPercent(bucket.sum_score, maxScoreSum)}%`,
-        minHeight: bucket.count > 0 ? 4 : 0,
-        color: getThorScoreColor(bucket.max_score, 'css'),
-        hostStrip: [],
-      };
-    });
+      }, { ...options, maxValue: maxCount, hasBaseline: hasCountBaseline }));
+    }
+    return displayScoreBuckets.map((totalBucket) => toBarModel({
+      mode: 'score',
+      bucket: hasScoreBaseline
+        ? scoreBucketsByTime.get(totalBucket.bucket) || emptyScoreBucket(totalBucket.bucket)
+        : totalBucket,
+      totalBucket,
+    }, { ...options, maxValue: maxScoreSum, hasBaseline: hasScoreBaseline }));
   }, [
     bucketSize,
     comparisonHasOtherHosts,
@@ -328,39 +253,7 @@ export function TimelineHistogram({
     maxCount,
     maxScoreSum,
     scoreBucketsByTime,
-    showHostBreakdown,
   ]);
-
-  const registerBucket = useCallback((index: number, node: HTMLDivElement | null) => {
-    bucketRefs.current[index] = node;
-  }, []);
-
-  // Calculate bucket index from mouse X position
-  const getBucketIndexFromMouseX = useCallback((e: React.MouseEvent) => {
-    const container = histogramContainerRef.current;
-    if (!container || currentBuckets.length === 0) return 0;
-
-    const rect = container.getBoundingClientRect();
-    return bucketIndexAtX(e.clientX - rect.left, rect.width, currentBuckets.length, barWidth);
-  }, [currentBuckets.length, barWidth]);
-
-  // Handle brush selection mouse events - now works on container level
-  const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
-    // Only start brush on left mouse button
-    if (e.button !== 0) return;
-    e.preventDefault();
-    
-    const index = getBucketIndexFromMouseX(e);
-    setIsDragging(true);
-    setDragStartIndex(index);
-    setDragEndIndex(index);
-  }, [getBucketIndexFromMouseX]);
-
-  const handleContainerMouseMove = useCallback((e: React.MouseEvent) => {
-    if (isDragging) {
-      setDragEndIndex(getBucketIndexFromMouseX(e));
-    }
-  }, [isDragging, getBucketIndexFromMouseX]);
 
   const getSelectionTimes = useCallback((startIdx: number, endIdx: number) => {
     const startBucket = currentBuckets[startIdx];
@@ -371,22 +264,25 @@ export function TimelineHistogram({
     return bucketSelectionRange(startBucket.bucket, endBucket.bucket, bucketSize, from, to);
   }, [bucketSize, currentBuckets, from, to]);
 
+  const selectDraggedBars = useCallback(({ startIdx, endIdx }: BucketIndexRange) => {
+    const selection = getSelectionTimes(startIdx, endIdx);
+    if (selection) {
+      onBrushSelectionChange(selection);
+    }
+  }, [getSelectionTimes, onBrushSelectionChange]);
+
+  const { isDragging, dragRange, handleContainerMouseDown } = useBrushDrag({
+    histogramContainerRef,
+    currentBuckets,
+    barWidth,
+    onBrushEnd: selectDraggedBars,
+  });
+
   const handleBucketKeyDown = useCallback((
     event: React.KeyboardEvent<HTMLDivElement>,
     index: number,
   ) => {
-    let nextIndex = index;
-    if (event.key === 'ArrowRight') nextIndex = Math.min(currentBuckets.length - 1, index + 1);
-    if (event.key === 'ArrowLeft') nextIndex = Math.max(0, index - 1);
-    if (event.key === 'Home') nextIndex = 0;
-    if (event.key === 'End') nextIndex = currentBuckets.length - 1;
-
-    if (nextIndex !== index) {
-      event.preventDefault();
-      setFocusedBucketIndex(nextIndex);
-      bucketRefs.current[nextIndex]?.focus();
-      return;
-    }
+    if (moveBucketFocus(event, index)) return;
 
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -398,23 +294,7 @@ export function TimelineHistogram({
       event.preventDefault();
       onBrushSelectionChange(null);
     }
-  }, [currentBuckets.length, getSelectionTimes, onBrushSelectionChange]);
-
-  const handleBrushEnd = useCallback(() => {
-    if (isDragging && dragStartIndex !== null && dragEndIndex !== null) {
-      const startIdx = Math.min(dragStartIndex, dragEndIndex);
-      const endIdx = Math.max(dragStartIndex, dragEndIndex);
-
-      const selection = getSelectionTimes(startIdx, endIdx);
-      if (selection) {
-        onBrushSelectionChange(selection);
-      }
-    }
-    
-    setIsDragging(false);
-    setDragStartIndex(null);
-    setDragEndIndex(null);
-  }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, onBrushSelectionChange]);
+  }, [getSelectionTimes, moveBucketFocus, onBrushSelectionChange]);
 
   // Clear selection on double-click
   const handleDoubleClick = useCallback(() => {
@@ -423,9 +303,6 @@ export function TimelineHistogram({
 
   // The bars to mark: the dragged ones, or those a committed selection reaches
   // into.
-  const dragRange = isDragging && dragStartIndex !== null && dragEndIndex !== null
-    ? { startIdx: Math.min(dragStartIndex, dragEndIndex), endIdx: Math.max(dragStartIndex, dragEndIndex) }
-    : null;
   const selectionRange = dragRange
     ?? (activeBrushSelection ? bucketIndexesInRange(currentBuckets, bucketSize, activeBrushSelection) : null);
   const hasSelection = selectionRange !== null || activeBrushSelection !== null;
@@ -438,18 +315,6 @@ export function TimelineHistogram({
   const caseRangeDescription = caseMinDate && caseMaxDate
     ? `${formatUtcDateTime(caseMinDate)} to ${formatUtcDateTime(caseMaxDate)}`
     : null;
-
-  // Add global mouse up listener to handle drag ending outside component
-  useEffect(() => {
-    const handleGlobalMouseUp = () => {
-      if (isDragging) {
-        handleBrushEnd();
-      }
-    };
-
-    document.addEventListener('mouseup', handleGlobalMouseUp);
-    return () => document.removeEventListener('mouseup', handleGlobalMouseUp);
-  }, [isDragging, handleBrushEnd]);
 
   return (
     <Box
@@ -527,7 +392,6 @@ export function TimelineHistogram({
       <Box
         ref={histogramContainerRef}
         onMouseDown={histogramInteractive ? handleContainerMouseDown : undefined}
-        onMouseMove={histogramInteractive ? handleContainerMouseMove : undefined}
         onDoubleClick={histogramInteractive ? handleDoubleClick : undefined}
         style={{
           height: histogramHeight,
@@ -626,10 +490,7 @@ export function TimelineHistogram({
 
           <ViewToggle
             histogramMode={histogramMode}
-            onHistogramModeChange={(mode) => {
-              setFocusedBucketIndex(0);
-              onHistogramModeChange(mode);
-            }}
+            onHistogramModeChange={onHistogramModeChange}
           />
 
           <HostBreakdownPicker

@@ -34,6 +34,7 @@ import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
 import { timelinePointCount } from './utils/caseCoverage';
+import { formatUtcFilterDateTime } from './utils/timelineRange';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -183,10 +184,6 @@ function validateComparedHostnames(
 function comparedHostnamesEqual(left: string[], right: string[]): boolean {
   return left.length === right.length
     && left.every((hostname, index) => hostname === right[index]);
-}
-
-function formatUtcFilterDateTime(d: Date): string {
-  return d.toISOString().slice(0, 19);
 }
 
 interface AppProps {
