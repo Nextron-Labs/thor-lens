@@ -25,16 +25,16 @@ interface BootstrapError {
 function bootstrapError(error: unknown): BootstrapError {
   const message = error instanceof Error
     ? error.message
-    : 'TorLens could not determine the server state.';
+    : 'THOR Lens could not determine the server state.';
 
   if (message.includes('404') && message.includes('API endpoint not found')) {
     return {
-      title: 'TorLens needs to be restarted',
-      message: 'An older TorLens server is still running. Stop that process, start the newly built TorLens binary again, and then try again.',
+      title: 'THOR Lens needs to be restarted',
+      message: 'An older THOR Lens server is still running. Stop that process, start the newly built THOR Lens binary again, and then try again.',
     };
   }
 
-  return { title: 'TorLens is not available', message };
+  return { title: 'THOR Lens is not available', message };
 }
 
 export default function RootApp() {
@@ -72,7 +72,7 @@ export default function RootApp() {
   ) => {
     const appState = await closeCase(caseActivationID);
     if (appState.mode !== 'setup') {
-      throw new Error('TorLens did not return to the start page.');
+      throw new Error('THOR Lens did not return to the start page.');
     }
     setSetupInitialTab(targetTab);
     setBootstrap({ status: 'setup', appState });
@@ -150,7 +150,7 @@ export default function RootApp() {
         {bootstrap.status === 'loading' ? (
           <Stack align="center" gap="sm" role="status" aria-live="polite">
             <Loader color="forensicBlue" />
-            <Text c="dimmed">Connecting to TorLens…</Text>
+            <Text c="dimmed">Connecting to THOR Lens…</Text>
           </Stack>
         ) : (
           <Alert
