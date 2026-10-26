@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { createRef, useCallback, useRef, useState } from 'react';
 import { MantineProvider } from '@mantine/core';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventDetail, ReferenceTargetResponse } from '../api/types';
+import { useKeyboard } from '../hooks/useKeyboard';
 import { theme } from '../theme';
 import { CompactDetailDrawer } from './CompactDetailDrawer';
 import { DetailPane } from './DetailPane';
@@ -309,6 +310,141 @@ describe('DetailPane annotation drafts', () => {
     await goBackToLoader();
     expect(commentBox().value).toBe('');
     expect(comments).toEqual([{ eventId: LOADER.event_id, text: 'Drops the payload' }]);
+  });
+});
+
+describe('DetailPane saves', () => {
+  interface HeldSave {
+    annotation: Annotation;
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }
+
+  // Holds every save until the test answers it, like a request the server
+  // has not answered yet.
+  let held: HeldSave[];
+  const holdSave = (annotation: Annotation) => new Promise<void>((resolve, reject) => {
+    held.push({ annotation, resolve, reject });
+  });
+  const heldFor = (eventId: string) => held
+    .filter((save) => save.annotation.eventId === eventId)
+    .map((save) => save.annotation.text);
+  async function answer(eventId: string, outcome: Error | null) {
+    await act(async () => {
+      for (const save of held.filter((candidate) => candidate.annotation.eventId === eventId)) {
+        if (outcome) save.reject(outcome);
+        else save.resolve();
+      }
+    });
+  }
+
+  const addTagButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add' });
+  // Whether the Add buttons show a running save and can be clicked.
+  const controls = () => ({
+    tag: { saving: addTagButton().hasAttribute('data-loading'), disabled: addTagButton().disabled },
+    comment: { saving: addCommentButton().hasAttribute('data-loading'), disabled: addCommentButton().disabled },
+  });
+  const alerts = () => screen.queryAllByRole('alert').map((alert) => alert.textContent);
+
+  function saveDrafts() {
+    fireEvent.keyDown(tagBox(), { key: 'Enter' });
+    fireEvent.click(addCommentButton());
+  }
+
+  beforeEach(() => {
+    held = [];
+    saveTag = holdSave;
+    saveComment = holdSave;
+  });
+
+  it('shows a running save only on the event it was started for', async () => {
+    renderInspector();
+    typeDrafts('Drops the payload', 'dropper');
+    saveDrafts();
+    const loaderSaving = controls();
+
+    await followReferenceToPayload();
+    typeDrafts('Written by the loader', 'payload');
+    const payloadWhileLoaderSaves = controls();
+    saveDrafts();
+
+    await goBackToLoader();
+    expect({
+      loaderSaving,
+      payloadWhileLoaderSaves,
+      loaderAfterBack: controls(),
+      saved: { loader: heldFor(LOADER.event_id), payload: heldFor(PAYLOAD.event_id) },
+    }).toEqual({
+      loaderSaving: {
+        tag: { saving: true, disabled: true },
+        comment: { saving: true, disabled: true },
+      },
+      payloadWhileLoaderSaves: {
+        tag: { saving: false, disabled: false },
+        comment: { saving: false, disabled: false },
+      },
+      loaderAfterBack: {
+        tag: { saving: true, disabled: true },
+        comment: { saving: true, disabled: true },
+      },
+      saved: {
+        loader: ['dropper', 'Drops the payload'],
+        payload: ['payload', 'Written by the loader'],
+      },
+    });
+  });
+
+  it('reports a late failure to the event it was saved for', async () => {
+    renderInspector();
+    typeDrafts('Drops the payload', 'dropper');
+    saveDrafts();
+    await followReferenceToPayload();
+
+    await answer(LOADER.event_id, new Error('database is locked'));
+    const payload = {
+      alerts: alerts(),
+      invalid: [tagBox().getAttribute('aria-invalid'), commentBox().getAttribute('aria-invalid')],
+      controls: controls().tag,
+    };
+
+    await goBackToLoader();
+    expect({
+      payload,
+      loader: {
+        alerts: alerts(),
+        invalid: [tagBox().getAttribute('aria-invalid'), commentBox().getAttribute('aria-invalid')],
+        drafts: [tagBox().value, commentBox().value],
+        controls: controls().tag,
+      },
+    }).toEqual({
+      payload: {
+        alerts: [],
+        invalid: ['false', 'false'],
+        controls: { saving: false, disabled: false },
+      },
+      loader: {
+        alerts: ['database is locked', 'database is locked'],
+        invalid: ['true', 'true'],
+        drafts: ['dropper', 'Drops the payload'],
+        controls: { saving: false, disabled: false },
+      },
+    });
+  });
+
+  it('leaves the error of the shown event when another event\'s save succeeds', async () => {
+    renderInspector();
+    typeDrafts('', 'dropper');
+    fireEvent.keyDown(tagBox(), { key: 'Enter' });
+    await followReferenceToPayload();
+    saveTag = () => { throw new Error('Tag could not be saved'); };
+    fireEvent.click(screen.getByRole('button', { name: 'suspicious' }));
+    await screen.findByRole('alert');
+
+    await answer(LOADER.event_id, null);
+
+    expect(alerts()).toEqual(['Tag could not be saved']);
+    await goBackToLoader();
+    expect({ alerts: alerts(), tag: tagBox().value }).toEqual({ alerts: [], tag: '' });
   });
 });
 
@@ -994,6 +1130,43 @@ describe('CompactDetailDrawer', () => {
     const shiftTabLeaves = fireEvent.keyDown(document.activeElement || document.body, { key: 'Tab', shiftKey: true });
     expect({ shiftTabLeaves, focused: focusedControl() })
       .toEqual({ shiftTabLeaves: false, focused: 'false-positive' });
+  });
+
+  // App's timeline shortcuts listen on the whole document.
+  it.each([
+    ['the drawer', () => screen.getByRole('dialog', { name: 'Evidence details' })],
+    ['a tab in it', () => screen.getByRole('tab', { name: 'Overview' })],
+    ['the page', () => document.body],
+  ])('runs only the shortcuts for the shown event from %s', async (_, target) => {
+    const shortcuts = {
+      onNext: vi.fn(),
+      onPrev: vi.fn(),
+      onToggleBookmark: vi.fn(),
+      onFocusSearch: vi.fn(),
+      onFocusTag: vi.fn(),
+      onOpenDetail: vi.fn(),
+      onCloseDetail: vi.fn(),
+      onClearBrushSelection: vi.fn(),
+      onAddEntityToExclusion: vi.fn(),
+      onAddPathToExclusion: vi.fn(),
+      onClearSearch: vi.fn(),
+    };
+    renderHook(() => useKeyboard(shortcuts));
+    await openDrawer();
+
+    // Escape closes the drawer itself (see above).
+    const ran: Record<string, string[]> = {};
+    for (const key of ['j', 'ArrowDown', 'k', 'ArrowUp', 'b', '/', 't', 'd', 'f', 'p', 'c', 'Enter', 'ArrowRight', 'ArrowLeft']) {
+      for (const shortcut of Object.values(shortcuts)) shortcut.mockClear();
+      fireEvent.keyDown(target(), { key });
+      const handlers = Object.entries(shortcuts)
+        .filter(([, shortcut]) => shortcut.mock.calls.length > 0)
+        .map(([name]) => name);
+      if (handlers.length) ran[key] = handlers;
+    }
+
+    expect(ran).toEqual({ b: ['onToggleBookmark'], t: ['onFocusTag'] });
+    expect(drawer()).not.toBeNull();
   });
 
   it('keeps focus in the drawer when the focused control goes away', async () => {

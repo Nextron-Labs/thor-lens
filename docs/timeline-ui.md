@@ -209,6 +209,9 @@ select the inspected event in the table, and retain a reference-target search
 when one was used. An unsent comment or tag stays with the event it was typed
 for: a referenced event starts with its own fields, and **Back** restores the
 text. Closing the details or selecting another table row discards unsent text.
+A save belongs to its event as well: while it runs, only that event's **Add**
+buttons wait, and if it fails, the error shows on that event, also after
+**Back**, until its text changes.
 
 Detail tabs are:
 
@@ -305,7 +308,10 @@ See [agent configuration](agents/config.md) and
 ## Keyboard shortcuts
 
 Timeline shortcuts are disabled while focus is in an input or textarea and do
-not intercept Command/Ctrl/Alt combinations.
+not intercept Command/Ctrl/Alt combinations. While the details drawer of
+narrower screens is open, `b` and `t` act on the event it shows and `Esc`
+closes the drawer; the other shortcuts would change the timeline behind it and
+do nothing.
 
 | Key | Action |
 |---|---|
