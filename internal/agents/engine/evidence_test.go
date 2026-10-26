@@ -466,3 +466,80 @@ func TestEnsureLineageEvidenceSkipsWhatDoesNotFit(t *testing.T) {
 		t.Fatalf("details sent: seed %v, small %v; want only the required seed shrunk", result[0].Details != nil, result[1].Details != nil)
 	}
 }
+
+func TestAdmitWithinBudget(t *testing.T) {
+	primary := llm.EventData{EventID: "primary", Title: "Suspicious service binary"}
+	small := func(eventID string) llm.EventData { return llm.EventData{EventID: eventID, Title: "linked artifact"} }
+	rich := small("rich")
+	rich.Details = map[string]interface{}{"blob": strings.Repeat("d", 2000)}
+	shrunk := rich
+	omitEventDetails(&shrunk)
+	// room is the budget that fits primary and exactly the given events.
+	room := func(events ...llm.EventData) int {
+		total := encodedSize(primary)
+		for _, event := range events {
+			total += encodedSize(event)
+		}
+		return total
+	}
+
+	tests := []struct {
+		name       string
+		candidates []llm.EventData
+		required   string
+		maxEvents  int
+		maxBytes   int
+		want       []string
+		wantRead   int
+	}{
+		{
+			name:       "an event that does not fit is skipped",
+			candidates: []llm.EventData{small("a"), rich, small("b")},
+			maxEvents:  5, maxBytes: room(small("a"), small("b")),
+			want: []string{"a", "b"}, wantRead: 3,
+		},
+		{
+			name:       "a required event loses its details to fit",
+			candidates: []llm.EventData{rich, small("a")},
+			required:   "rich", maxEvents: 5, maxBytes: room(shrunk, small("a")),
+			want: []string{"rich", "a"}, wantRead: 2,
+		},
+		{
+			name:       "a required event that does not fit without details is skipped",
+			candidates: []llm.EventData{rich, small("a")},
+			required:   "rich", maxEvents: 5, maxBytes: room(small("a")),
+			want: []string{"a"}, wantRead: 2,
+		},
+		{
+			name:       "nothing is read past the event cap",
+			candidates: []llm.EventData{small("a"), small("b"), small("c")},
+			maxEvents:  2, maxBytes: 32000,
+			want: []string{"a", "b"}, wantRead: 2,
+		},
+		{
+			name:       "the byte budget is shared by every admitted event",
+			candidates: []llm.EventData{small("a"), small("b"), small("c"), small("d")},
+			maxEvents:  10, maxBytes: room(small("a"), small("b")),
+			want: []string{"a", "b"}, wantRead: 4,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			read := 0
+			admitted := admitWithinBudget(primary, len(test.candidates), test.maxEvents, test.maxBytes, func(index int) (llm.EventData, bool) {
+				read++
+				return test.candidates[index], test.candidates[index].EventID == test.required
+			})
+			var got []string
+			for _, event := range admitted {
+				got = append(got, event.EventID)
+				if event.EventID == test.required && event.Details != nil {
+					t.Fatalf("required event %s was admitted with its details", event.EventID)
+				}
+			}
+			if !slices.Equal(got, test.want) || read != test.wantRead {
+				t.Fatalf("admitWithinBudget() = %v after reading %d candidates, want %v after %d", got, read, test.want, test.wantRead)
+			}
+		})
+	}
+}

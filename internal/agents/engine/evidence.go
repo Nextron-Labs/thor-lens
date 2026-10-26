@@ -47,31 +47,49 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 	primary := e.prepareEventData(event)
 	primary.Investigation = investigation
 	maxEvents, maxBytes := e.evidenceLimits()
-	used := encodedSize(primary)
-	if used > maxBytes {
+	if encodedSize(primary) > maxBytes {
 		omitEventDetails(&primary)
-		used = encodedSize(primary)
 	}
 
 	prioritized := prioritizeContextEvents(event, contextEvents)
 	if policy := e.scoreShadowPolicy(); policy != nil {
 		prioritized = stratifyScoreShadowContext(prioritized, maxEvents, float64(policy.ChildMaxScore))
 	}
-	contextData := make([]llm.EventData, 0, min(len(prioritized), maxEvents))
-	for i := range prioritized {
-		if len(contextData) >= maxEvents {
-			break
+	contextData := admitWithinBudget(primary, len(prioritized), maxEvents, maxBytes, func(index int) (llm.EventData, bool) {
+		return e.prepareEventData(&prioritized[index]), false
+	})
+	return primary, contextData
+}
+
+// admitWithinBudget admits up to maxEvents of count context candidates, in
+// order, while primary and the admitted events together stay within maxBytes.
+// A candidate that does not fit is skipped, so one unusually large event cannot
+// hide all later evidence. candidate returns the evidence at index and whether
+// it is required; a required one that does not fit gets its details omitted
+// first. Once maxEvents are admitted, no further candidate is prepared.
+func admitWithinBudget(
+	primary llm.EventData,
+	count, maxEvents, maxBytes int,
+	candidate func(index int) (data llm.EventData, required bool),
+) []llm.EventData {
+	used := encodedSize(primary)
+	admitted := make([]llm.EventData, 0, min(count, maxEvents))
+	for index := 0; index < count && len(admitted) < maxEvents; index++ {
+		data, required := candidate(index)
+		size := encodedSize(data)
+		if used+size > maxBytes && required {
+			// Preserve the identifying lineage fields when one unusually rich
+			// event would otherwise displace the lineage entirely.
+			omitEventDetails(&data)
+			size = encodedSize(data)
 		}
-		candidate := e.prepareEventData(&prioritized[i])
-		size := encodedSize(candidate)
 		if used+size > maxBytes {
-			// One unusually large event must not hide all later evidence.
 			continue
 		}
-		contextData = append(contextData, candidate)
+		admitted = append(admitted, data)
 		used += size
 	}
-	return primary, contextData
+	return admitted
 }
 
 // ensureLineageEvidence reserves existing context capacity for the exact root
@@ -134,27 +152,9 @@ func (e *Engine) ensureLineageEvidence(primary llm.EventData, context []llm.Even
 	}
 
 	maxEvents, maxBytes := e.evidenceLimits()
-	used := encodedSize(primary)
-	result := make([]llm.EventData, 0, min(maxEvents, len(candidates)))
-	for _, candidate := range candidates {
-		if len(result) >= maxEvents {
-			break
-		}
-		data := candidate.data
-		size := encodedSize(data)
-		if used+size > maxBytes && candidate.required {
-			// Preserve the identifying lineage fields when one unusually rich
-			// event would otherwise displace the lineage entirely.
-			omitEventDetails(&data)
-			size = encodedSize(data)
-		}
-		if used+size > maxBytes {
-			continue
-		}
-		result = append(result, data)
-		used += size
-	}
-	return result
+	return admitWithinBudget(primary, len(candidates), maxEvents, maxBytes, func(index int) (llm.EventData, bool) {
+		return candidates[index].data, candidates[index].required
+	})
 }
 
 // omitEventDetails drops the raw fields of an event that does not fit the
