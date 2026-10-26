@@ -67,7 +67,7 @@ func TestSealThatWouldBeRefusedRemovesNoScan(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = connection.Close() })
-				deadline := time.Now().Add(5 * time.Second)
+				deadline := time.Now().Add(testWaitTimeout)
 				for stack.receiver.Snapshot().ActiveConnections != 1 {
 					if time.Now().After(deadline) {
 						t.Fatal("the receiver did not accept the sender connection")

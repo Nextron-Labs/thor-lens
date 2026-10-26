@@ -194,8 +194,9 @@ func TestRecordsCommittedButNotProjectedBeforeACrashAreProjectedAtTheNextStart(t
 	second := openProjectionReconcileStack(t, casesDir, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	started := time.Now()
 	second.service.startProjection(ctx)
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := started.Add(testWaitTimeout)
 	for {
 		second.service.statusMu.RLock()
 		projected := second.service.liveSnapshot.ProjectedRecords
@@ -204,9 +205,15 @@ func TestRecordsCommittedButNotProjectedBeforeACrashAreProjectedAtTheNextStart(t
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("3 s after the restart the case holds %d records, want 10", projected)
+			t.Fatalf("%s after the restart the case holds %d records, want 10", testWaitTimeout, projected)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	// A tick that held the records back as a small backlog would project
+	// them liveProjectionBacklogDelay later at the earliest.
+	if elapsed := time.Since(started); elapsed >= liveProjectionBacklogDelay {
+		t.Fatalf("the records were projected %s after the restart, want the first tick to project them before %s",
+			elapsed.Round(time.Millisecond), liveProjectionBacklogDelay)
 	}
 	requireLiveCaseHoldsCommittedRecords(t, second.receiver, second.service.caseDir)
 }
@@ -228,7 +235,7 @@ func coalescingTicks(t *testing.T, stack *idleTickStack) func(time.Duration) int
 // records and no sender is connected.
 func (s *idleTickStack) waitForCommittedRecords(t *testing.T, records int64) {
 	t.Helper()
-	deadline := time.Now().Add(time.Minute)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		checkpoint, err := s.receiver.CommittedCheckpoint()
 		if err == nil && checkpoint.Summary.Records == records && s.receiver.Snapshot().ActiveConnections == 0 {

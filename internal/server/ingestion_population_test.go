@@ -12,7 +12,7 @@ import (
 // (accepted or rejected) and no connection is left.
 func waitForReceivedFrames(t *testing.T, receiver *ingest.Receiver, count int) ingest.Snapshot {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		snapshot := receiver.Snapshot()
 		if snapshot.ActiveConnections == 0 && snapshot.Records+snapshot.Rejected == int64(count) {

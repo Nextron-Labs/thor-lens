@@ -46,13 +46,13 @@ func TestSealRequestFinishesAfterTheBrowserDisconnects(t *testing.T) {
 		host.Close()
 		select {
 		case <-serveDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Error("receiver did not stop")
 		}
 	})
 
 	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, receivedCompleteScanTestRecords("HOST-A", "scan-a"))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for snapshot := receiver.Snapshot(); snapshot.Records != 5 || snapshot.ActiveConnections != 0; snapshot = receiver.Snapshot() {
 		if time.Now().After(deadline) {
 			t.Fatalf("receiver did not store the scan: %#v", snapshot)

@@ -72,14 +72,14 @@ func newConcurrentScanRemovalFixture(t *testing.T) (*ingestionService, *caseRunt
 		host.Close()
 		select {
 		case <-serveDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Error("receiver did not stop")
 		}
 	})
 
 	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, receivedCompleteScanTestRecords("RUNE", "scan-remove"))
 	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, receivedCompleteScanTestRecords("OTHER", "scan-keep"))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		snapshot := receiver.Snapshot()
 		checkpoint, checkpointErr := receiver.CommittedCheckpoint()
@@ -178,7 +178,7 @@ func TestScanRemovalSerializesConcurrentAnnotations(t *testing.T) {
 					go annotate()
 					select {
 					case <-body.entered: // The HTTP request already owns a query lease.
-					case <-time.After(3 * time.Second):
+					case <-time.After(testWaitTimeout):
 						t.Fatal("annotation did not acquire its snapshot")
 					}
 					go remove()
@@ -192,7 +192,7 @@ func TestScanRemovalSerializesConcurrentAnnotations(t *testing.T) {
 					go remove()
 					select {
 					case <-removalEntered: // Reference validation has finished.
-					case <-time.After(3 * time.Second):
+					case <-time.After(testWaitTimeout):
 						t.Fatal("removal did not reach receiver mutation")
 					}
 					releaseAnnotation()
@@ -214,7 +214,7 @@ func TestScanRemovalSerializesConcurrentAnnotations(t *testing.T) {
 					if response.Code != want {
 						t.Fatalf("annotation = %d %s, want %d", response.Code, response.Body.String(), want)
 					}
-				case <-time.After(3 * time.Second):
+				case <-time.After(testWaitTimeout):
 					t.Fatal("annotation did not finish")
 				}
 				select {
@@ -222,7 +222,7 @@ func TestScanRemovalSerializesConcurrentAnnotations(t *testing.T) {
 					if annotationFirst && !errors.Is(err, errScanRemovalBlocked) || !annotationFirst && err != nil {
 						t.Fatalf("removal = %v (annotation first: %v)", err, annotationFirst)
 					}
-				case <-time.After(3 * time.Second):
+				case <-time.After(testWaitTimeout):
 					t.Fatal("removal did not finish")
 				}
 				exists, err := runtime.query.EventExists(eventID)

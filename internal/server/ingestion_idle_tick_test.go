@@ -92,7 +92,7 @@ func openIdleTickStack(tb testing.TB) *idleTickStack {
 		host.Close()
 		select {
 		case <-serveDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			tb.Error("receiver did not stop")
 		}
 	}))
@@ -123,7 +123,7 @@ func (s *idleTickStack) receiveScans(tb testing.TB, first, count int) {
 		tb.Fatal(err)
 	}
 	want := int64(first + count)
-	deadline := time.Now().Add(time.Minute)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		checkpoint, err := s.receiver.CommittedCheckpoint()
 		if err == nil && checkpoint.Summary.Records == want && s.receiver.Snapshot().ActiveConnections == 0 {
