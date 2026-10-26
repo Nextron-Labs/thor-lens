@@ -290,6 +290,7 @@ make build-agents
 
 Directory validation is recursive. `validate` exits unsuccessfully when it
 finds invalid YAML; `list` reports invalid files but still lists valid ones.
+Both exit unsuccessfully for a `--scenario-dir` that does not exist.
 
 ## Run a scenario
 
