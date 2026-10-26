@@ -247,6 +247,45 @@ func TestScoreShadowGateRejectionReasons(t *testing.T) {
 	}
 }
 
+// When several claim fields are wrong, the stored reason names the first one
+// in lineage order: seed_event_id, parent_event_id, relation_type, then
+// relationship. The same claim must always give the same reason.
+func TestScoreShadowGateNamesTheFirstMismatchingClaimField(t *testing.T) {
+	wrongClaim := map[string]func(claim *llm.CorrelationAssessment){
+		"seed_event_id":   func(claim *llm.CorrelationAssessment) { claim.SeedEventID = "other-seed" },
+		"parent_event_id": func(claim *llm.CorrelationAssessment) { claim.ParentEventID = "other-parent" },
+		"relation_type":   func(claim *llm.CorrelationAssessment) { claim.RelationType = scoreShadowRelationSameObject },
+		"relationship":    func(claim *llm.CorrelationAssessment) { claim.Relationship = "a relationship the engine never proved" },
+	}
+	tests := []struct {
+		wrong []string
+		want  string
+	}{
+		{wrong: []string{"relationship", "relation_type", "parent_event_id", "seed_event_id"}, want: "seed_event_id"},
+		{wrong: []string{"relationship", "relation_type", "parent_event_id"}, want: "parent_event_id"},
+		{wrong: []string{"relationship", "relation_type"}, want: "relation_type"},
+	}
+	for _, test := range tests {
+		t.Run(strings.Join(test.wrong, ","), func(t *testing.T) {
+			engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
+			input := newScoreShadowGateInput()
+			for _, field := range test.wrong {
+				wrongClaim[field](input.analysis.Correlation)
+			}
+			want := "Structured correlation " + test.want + " does not exactly match the engine proof"
+
+			reasons := make(map[string]int)
+			for range 200 {
+				_, _, reason := engine.scoreShadowAnnotationBundleAllowed(input.todo, input.event, input.analysis, input.actionPlan)
+				reasons[reason]++
+			}
+			if len(reasons) != 1 || reasons[want] != 200 {
+				t.Fatalf("200 identical calls gave the reasons %v, want %q every time", reasons, want)
+			}
+		})
+	}
+}
+
 // The bundle gate runs only for an assessment that analysisMutationAllowed
 // already accepted: investigateEvent drops every proposed action of an
 // assessment below the confidence, severity or verdict threshold first.
