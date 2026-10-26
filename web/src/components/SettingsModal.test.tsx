@@ -2,7 +2,7 @@
 import { MantineProvider } from '@mantine/core';
 import { DatesProvider } from '@mantine/dates';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { theme } from '../theme';
 import { SettingsModal } from './SettingsModal';
 
@@ -28,7 +28,19 @@ beforeAll(() => {
   };
 });
 
-afterEach(cleanup);
+beforeEach(() => {
+  // The tab styles use a nested selector that React warns about on every
+  // render; keep the other errors.
+  const consoleError = console.error;
+  vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    if (!String(args[0]).includes('Unsupported style property')) consoleError(...args);
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function renderSettings() {
   const noop = () => {};
@@ -61,21 +73,20 @@ function shortcutRows() {
 
 // A loaded runner takes longer than Vitest's 5 s default for these renders.
 describe('SettingsModal shortcuts', { timeout: 15_000 }, () => {
-  it('lists the timeline shortcuts', () => {
+  it('lists every timeline shortcut once', () => {
     renderSettings();
     expect(shortcutRows()).toEqual([
-      ['↑', 'Previous event'],
-      ['↓', 'Next event'],
-      ['←', 'Hide detail pane'],
-      ['→', 'Show detail pane'],
+      ['k ↑', 'Previous event'],
+      ['j ↓', 'Next event'],
+      ['Enter →', 'Show detail pane'],
+      ['← Esc', 'Go back in reference inspection or hide detail pane'],
       ['b', 'Toggle bookmark'],
       ['t', 'Focus tag input'],
-      ['/', 'Focus search'],
-      ['d', 'Clear brush selection'],
-      ['c', 'Clear search'],
       ['f', 'Add entity to exclusion filters'],
       ['p', 'Add parent path to exclusion filters'],
-      ['Esc', 'Hide detail pane'],
+      ['d', 'Clear the histogram time range'],
+      ['c', 'Clear search'],
+      ['/', 'Focus search'],
     ]);
   });
 });
