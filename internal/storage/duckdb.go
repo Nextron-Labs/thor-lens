@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1765,10 +1766,35 @@ func appendScanFilter(query string, args []interface{}, argNum int, filter *Scan
 
 // An event's scan identity in SQL. It matches a ScanIdentity when it equals
 // boundScanIdentity of it.
-const (
-	scanIdentityHostnameSQL = "LOWER(TRIM(COALESCE(hostname, '')))"
-	scanIdentityScanIDSQL   = "TRIM(COALESCE(scan_id, ''))"
+var (
+	scanIdentityHostnameSQL = "LOWER(" + trimSpaceSQL("hostname") + ")"
+	scanIdentityScanIDSQL   = trimSpaceSQL("scan_id")
 )
+
+// scanIdentityWhitespace holds the characters strings.TrimSpace removes: the
+// receiver's scan key, the importer's scan evidence and the row labels trim
+// identities with it. TRIM without a list removes only the space separators
+// and keeps tabs, line breaks, U+0085, U+2028 and U+2029.
+const scanIdentityWhitespace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+// trimSpaceSQL is column, or an empty string for NULL, trimmed as
+// strings.TrimSpace trims it. TRIM with a list of characters decodes the list
+// for every row and takes about 25 times as long as TRIM without one, a
+// regular expression about 3 times as long, so only a value that begins or
+// ends with whitespace goes through the regular expression.
+func trimSpaceSQL(column string) string {
+	codes := make([]string, 0, len(scanIdentityWhitespace))
+	var class strings.Builder
+	for _, character := range scanIdentityWhitespace {
+		codes = append(codes, strconv.Itoa(int(character)))
+		fmt.Fprintf(&class, `\x{%x}`, character)
+	}
+	return fmt.Sprintf(
+		"(CASE WHEN unicode(%[1]s) IN (%[2]s) OR unicode(right(%[1]s, 1)) IN (%[2]s)"+
+			" THEN regexp_replace(%[1]s, '^[%[3]s]+|[%[3]s]+$', '', 'g') ELSE %[1]s END)",
+		"COALESCE("+column+", '')", strings.Join(codes, ", "), class.String(),
+	)
+}
 
 // boundScanIdentity is the value of scanIdentityHostnameSQL and
 // scanIdentityScanIDSQL that matches identity.

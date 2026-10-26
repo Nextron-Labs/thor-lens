@@ -24,7 +24,7 @@ type scanStateEvent struct {
 var scanStateEvents = []scanStateEvent{
 	{"HOST-A", "scan-a", "file", "2026-03-01T10:00:00Z"},         // complete: the host matches case-insensitively
 	{" host-a ", "scan-a ", "process", "2026-03-01T11:00:00Z"},   // complete: spaces are trimmed
-	{"host-a\t", "scan-a", "file", "2026-03-01T12:00:00Z"},       // unknown: SQL TRIM keeps the tab (the page's enrichment says complete)
+	{"host-a\t", "scan-a", "file", "2026-03-01T12:00:00Z"},       // complete: other whitespace is trimmed too
 	{"host-a", "scan-other", "file", "2026-03-01T13:00:00Z"},     // unknown: another scan of a known host
 	{"host-b", "scan-b", "registry key", "2026-03-02T10:00:00Z"}, // unfinished: receiving while open, partial once sealed
 	{"host-b", "scan-b", "file", "2026-03-02T11:00:00Z"},         // unfinished
@@ -149,7 +149,9 @@ func eventScanStates(t *testing.T, body []byte) string {
 
 // The facet counts, event pages and histograms classify events by scan state
 // from host and scan identities. These responses are pinned as they were
-// before the facet count stopped evaluating one OR term per known scan.
+// before the facet count stopped evaluating one OR term per known scan, except
+// that event 3, whose host ends in a tab, now counts as complete everywhere,
+// as its row label always said.
 func TestScanStateResponsesArePinned(t *testing.T) {
 	const counts = "/api/filtered-counts?include_untimed=true"
 	const events = "/api/events?include_untimed=true&limit=100"
@@ -160,20 +162,20 @@ func TestScanStateResponsesArePinned(t *testing.T) {
 		want      string
 		page      bool
 	}{
-		{"open", counts, `{"hostnames":{" host-a ":1,"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":3,"host-c":1,"host-f":1},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":11},"scan_states":{"complete":3,"receiving":2,"unknown":6},"time_bases":{"(empty)":11},"time_kinds":{"MODIFIED":11}}`, false},
-		{"open", counts + "&scan_states=complete", `{"hostnames":{" host-a ":1,"HOST-A":1,"Höst-E":1},"object_types":{"file":2,"process":1},"record_kinds":{"(empty)":3},"scan_states":{"complete":3,"receiving":2,"unknown":6},"time_bases":{"(empty)":3},"time_kinds":{"MODIFIED":3}}`, false},
-		{"open", counts + "&scan_states=unknown", `{"hostnames":{"(unknown)":1,"host-a":1,"host-a\t":1,"host-b":1,"host-c":1,"host-f":1},"object_types":{"file":4,"process":1,"service":1},"record_kinds":{"(empty)":6},"scan_states":{"complete":3,"receiving":2,"unknown":6},"time_bases":{"(empty)":6},"time_kinds":{"MODIFIED":6}}`, false},
-		{"open", counts + "&scan_states=receiving,unknown&scan_state_mode=exclude", `{"hostnames":{" host-a ":1,"HOST-A":1,"Höst-E":1},"object_types":{"file":2,"process":1},"record_kinds":{"(empty)":3},"scan_states":{"complete":3,"receiving":2,"unknown":6},"time_bases":{"(empty)":3},"time_kinds":{"MODIFIED":3}}`, false},
+		{"open", counts, `{"hostnames":{" host-a ":1,"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":3,"host-c":1,"host-f":1},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":11},"scan_states":{"complete":4,"receiving":2,"unknown":5},"time_bases":{"(empty)":11},"time_kinds":{"MODIFIED":11}}`, false},
+		{"open", counts + "&scan_states=complete", `{"hostnames":{" host-a ":1,"HOST-A":1,"Höst-E":1,"host-a\t":1},"object_types":{"file":3,"process":1},"record_kinds":{"(empty)":4},"scan_states":{"complete":4,"receiving":2,"unknown":5},"time_bases":{"(empty)":4},"time_kinds":{"MODIFIED":4}}`, false},
+		{"open", counts + "&scan_states=unknown", `{"hostnames":{"(unknown)":1,"host-a":1,"host-b":1,"host-c":1,"host-f":1},"object_types":{"file":3,"process":1,"service":1},"record_kinds":{"(empty)":5},"scan_states":{"complete":4,"receiving":2,"unknown":5},"time_bases":{"(empty)":5},"time_kinds":{"MODIFIED":5}}`, false},
+		{"open", counts + "&scan_states=receiving,unknown&scan_state_mode=exclude", `{"hostnames":{" host-a ":1,"HOST-A":1,"Höst-E":1,"host-a\t":1},"object_types":{"file":3,"process":1},"record_kinds":{"(empty)":4},"scan_states":{"complete":4,"receiving":2,"unknown":5},"time_bases":{"(empty)":4},"time_kinds":{"MODIFIED":4}}`, false},
 		{"open", counts + "&hostnames=host-b&scan_states=receiving", `{"hostnames":{"host-b":2},"object_types":{"file":1,"registry key":1},"record_kinds":{"(empty)":2},"scan_states":{"receiving":2,"unknown":1},"time_bases":{"(empty)":2},"time_kinds":{"MODIFIED":2}}`, false},
-		{"open", counts + "&object_types=file", `{"hostnames":{"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":2},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":7},"scan_states":{"complete":2,"receiving":1,"unknown":4},"time_bases":{"(empty)":7},"time_kinds":{"MODIFIED":7}}`, false},
+		{"open", counts + "&object_types=file", `{"hostnames":{"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":2},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":7},"scan_states":{"complete":3,"receiving":1,"unknown":3},"time_bases":{"(empty)":7},"time_kinds":{"MODIFIED":7}}`, false},
 		{"open", counts + "&from=2026-03-02T00:00:00Z&to=2026-03-02T23:59:59Z", `{"hostnames":{"host-b":3,"host-c":1},"object_types":{"file":2,"process":1,"registry key":1},"record_kinds":{"(empty)":4},"scan_states":{"receiving":2,"unknown":2},"time_bases":{"(empty)":4},"time_kinds":{"MODIFIED":4}}`, false},
 		{"open", events + "&scan_states=receiving", `total=2 5:receiving 6:receiving`, true},
-		{"open", events + "&scan_states=unknown", `total=6 3:complete 4:unknown 7:unknown 8:unknown a:unknown b:unknown`, true},
-		{"open", events + "&scan_states=complete&scan_state_mode=exclude", `total=8 3:complete 4:unknown 5:receiving 6:receiving 7:unknown 8:unknown a:unknown b:unknown`, true},
-		{"open", buckets + "&scan_states=complete", `[{"bucket":"2026-03-01T00:00:00Z","hostname_counts":{" host-a ":1,"HOST-A":1},"latest_ts":"2026-03-01T11:00:00Z","max_score":20,"total":2,"type_counts":{"file":1,"process":1}},{"bucket":"2026-03-03T00:00:00Z","hostname_counts":{"Höst-E":1},"latest_ts":"2026-03-03T10:00:00Z","max_score":90,"total":1,"type_counts":{"file":1}}]`, false},
-		{"published", counts, `{"hostnames":{" host-a ":1,"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":3,"host-c":1,"host-f":1},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":11},"scan_states":{"complete":3,"partial":2,"unknown":6},"time_bases":{"(empty)":11},"time_kinds":{"MODIFIED":11}}`, false},
-		{"published", counts + "&scan_states=partial", `{"hostnames":{"host-b":2},"object_types":{"file":1,"registry key":1},"record_kinds":{"(empty)":2},"scan_states":{"complete":3,"partial":2,"unknown":6},"time_bases":{"(empty)":2},"time_kinds":{"MODIFIED":2}}`, false},
-		{"published", events + "&scan_states=partial,complete", `total=5 1:complete 2:complete 5:partial 6:partial 9:complete`, true},
+		{"open", events + "&scan_states=unknown", `total=5 4:unknown 7:unknown 8:unknown a:unknown b:unknown`, true},
+		{"open", events + "&scan_states=complete&scan_state_mode=exclude", `total=7 4:unknown 5:receiving 6:receiving 7:unknown 8:unknown a:unknown b:unknown`, true},
+		{"open", buckets + "&scan_states=complete", `[{"bucket":"2026-03-01T00:00:00Z","hostname_counts":{" host-a ":1,"HOST-A":1,"host-a\t":1},"latest_ts":"2026-03-01T12:00:00Z","max_score":30,"total":3,"type_counts":{"file":2,"process":1}},{"bucket":"2026-03-03T00:00:00Z","hostname_counts":{"Höst-E":1},"latest_ts":"2026-03-03T10:00:00Z","max_score":90,"total":1,"type_counts":{"file":1}}]`, false},
+		{"published", counts, `{"hostnames":{" host-a ":1,"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":3,"host-c":1,"host-f":1},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":11},"scan_states":{"complete":4,"partial":2,"unknown":5},"time_bases":{"(empty)":11},"time_kinds":{"MODIFIED":11}}`, false},
+		{"published", counts + "&scan_states=partial", `{"hostnames":{"host-b":2},"object_types":{"file":1,"registry key":1},"record_kinds":{"(empty)":2},"scan_states":{"complete":4,"partial":2,"unknown":5},"time_bases":{"(empty)":2},"time_kinds":{"MODIFIED":2}}`, false},
+		{"published", events + "&scan_states=partial,complete", `total=6 1:complete 2:complete 3:complete 5:partial 6:partial 9:complete`, true},
 		{"", counts, `{"hostnames":{" host-a ":1,"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":3,"host-c":1,"host-f":1},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":11},"scan_states":{"unknown":11},"time_bases":{"(empty)":11},"time_kinds":{"MODIFIED":11}}`, false},
 		{"", counts + "&scan_states=unknown", `{"hostnames":{" host-a ":1,"(unknown)":1,"HOST-A":1,"Höst-E":1,"host-a":1,"host-a\t":1,"host-b":3,"host-c":1,"host-f":1},"object_types":{"file":7,"process":2,"registry key":1,"service":1},"record_kinds":{"(empty)":11},"scan_states":{"unknown":11},"time_bases":{"(empty)":11},"time_kinds":{"MODIFIED":11}}`, false},
 		{"", counts + "&scan_states=complete", `{"hostnames":{},"object_types":{},"record_kinds":{},"scan_states":{"unknown":11},"time_bases":{},"time_kinds":{}}`, false},

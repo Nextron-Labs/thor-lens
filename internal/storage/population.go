@@ -599,8 +599,8 @@ END)`
 
 func populationFilteredCTE(filter EventsFilter, exactPredicates []PopulationExactPredicate) (string, []interface{}, int) {
 	query := `SELECT events.*,
-		LOWER(TRIM(COALESCE(hostname, ''))) AS population_hostname_key,
-		TRIM(COALESCE(scan_id, '')) AS population_scan_key,
+		` + scanIdentityHostnameSQL + ` AS population_hostname_key,
+		` + scanIdentityScanIDSQL + ` AS population_scan_key,
 		` + populationSourceRecordKeyExpression + ` AS population_source_record_key,
 		` + detectionBearingPredicate + ` AS population_detection_bearing
 		FROM events WHERE 1=1`
@@ -640,7 +640,7 @@ func populationFilteredCTE(filter EventsFilter, exactPredicates []PopulationExac
 }
 
 func appendPopulationHostnameFilter(query string, args []interface{}, argNum int, filter EventsFilter) (string, []interface{}, int) {
-	expression := "LOWER(TRIM(COALESCE(hostname, '')))"
+	expression := scanIdentityHostnameSQL
 	if filter.Hostname != "" {
 		query += fmt.Sprintf(" AND %s = $%d", expression, argNum)
 		args = append(args, strings.ToLower(strings.TrimSpace(storedHostnameFilterValue(filter.Hostname))))

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
@@ -176,9 +177,9 @@ func TestResolvedScanStateFilterUsesHostAndScanCompositeIdentity(t *testing.T) {
 }
 
 // The scan-state filter compares the stored host and scan ID with the scans
-// of meta.json byte for byte after case folding and trimming spaces. Quotes,
-// backslashes, HTML characters, control and line-separator characters must not
-// change what matches.
+// of meta.json byte for byte after case folding and trimming surrounding
+// whitespace. Quotes, backslashes, HTML characters, control and line-separator
+// characters inside an identity must not change what matches.
 func TestScanStateFilterMatchesIdentitiesWithSpecialCharacters(t *testing.T) {
 	scans := []ScanIdentity{
 		{Hostname: `Host"Quote`, ScanID: `scan\back`},
@@ -350,6 +351,20 @@ func TestScanStateFilterAndCountsTrimWhitespaceLikeRowLabels(t *testing.T) {
 	}
 	if !maps.Equal(counts.ScanStates, wantCounts) {
 		t.Errorf("scan state counts = %v, want %v", counts.ScanStates, wantCounts)
+	}
+}
+
+// The SQL identity must trim exactly what strings.TrimSpace trims, or the
+// filter, the facet count and the row label would disagree again.
+func TestScanIdentityWhitespaceIsWhatTrimSpaceRemoves(t *testing.T) {
+	var want []rune
+	for character := rune(0); character <= unicode.MaxRune; character++ {
+		if unicode.IsSpace(character) {
+			want = append(want, character)
+		}
+	}
+	if got := []rune(scanIdentityWhitespace); !slices.Equal(got, want) {
+		t.Fatalf("scanIdentityWhitespace = %q, want %q", string(got), string(want))
 	}
 }
 
