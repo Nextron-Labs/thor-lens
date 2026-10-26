@@ -962,16 +962,7 @@ func (s *AnnotationsStore) AddTagIfMissing(eventID, tag, category string) (bool,
 	}
 	tag = TrimTag(tag)
 	if category != AnnotationCategoryAgent {
-		result, err := s.db.Exec(
-			`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
-			 ON CONFLICT(event_id, tag, category) DO NOTHING`,
-			eventID, tag, category,
-		)
-		if err != nil {
-			return false, err
-		}
-		inserted, err := result.RowsAffected()
-		return inserted > 0, err
+		return insertTag(s.db, eventID, tag, category)
 	}
 
 	tx, err := s.db.Begin()
@@ -982,22 +973,14 @@ func (s *AnnotationsStore) AddTagIfMissing(eventID, tag, category string) (bool,
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
 		return false, err
 	}
-	result, err := tx.Exec(
-		`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
-		 ON CONFLICT(event_id, tag, category) DO NOTHING`,
-		eventID, tag, category,
-	)
-	if err != nil {
-		return false, err
-	}
-	inserted, err := result.RowsAffected()
+	inserted, err := insertTag(tx, eventID, tag, category)
 	if err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	return inserted > 0, nil
+	return inserted, nil
 }
 
 // AddTagWithProvenance adds an agent tag and records append-only run and
@@ -1022,26 +1005,38 @@ func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance 
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
 		return err
 	}
-
-	result, err := tx.Exec(
-		`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
-		 ON CONFLICT(event_id, tag, category) DO NOTHING`,
-		eventID, tag, AnnotationCategoryAgent,
-	)
-	if err != nil {
-		return err
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if err := insertAnnotationProvenance(
-		tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
-		annotationMutation{recorded: true, created: rowsAffected > 0},
-	); err != nil {
+	if err := insertAgentTagTx(tx, eventID, tag, provenance); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// insertTag adds a tag that the event does not carry in that category yet and
+// reports whether it did.
+func insertTag(db sqlExecutor, eventID, tag, category string) (bool, error) {
+	result, err := db.Exec(
+		`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
+		 ON CONFLICT(event_id, tag, category) DO NOTHING`,
+		eventID, tag, category,
+	)
+	if err != nil {
+		return false, err
+	}
+	inserted, err := result.RowsAffected()
+	return inserted > 0, err
+}
+
+// insertAgentTagTx adds an agent tag for the run of provenance and records the
+// run's claim on it, also when the event already carried the tag.
+func insertAgentTagTx(tx *sql.Tx, eventID, tag string, provenance AnnotationProvenance) error {
+	created, err := insertTag(tx, eventID, tag, AnnotationCategoryAgent)
+	if err != nil {
+		return err
+	}
+	return insertAnnotationProvenance(
+		tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
+		annotationMutation{recorded: true, created: created},
+	)
 }
 
 // ApplyAgentAnnotationBundle applies a bundle like
@@ -1111,65 +1106,15 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundleIfMissing(
 	}
 
 	for _, tag := range normalizedTags {
-		result, err := tx.Exec(
-			`INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)
-			 ON CONFLICT(event_id, tag, category) DO NOTHING`,
-			eventID, tag, AnnotationCategoryAgent,
-		)
-		if err != nil {
-			return false, err
-		}
-		rowsAffected, err := result.RowsAffected()
-		if err != nil {
-			return false, err
-		}
-		if err := insertAnnotationProvenance(
-			tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
-			annotationMutation{recorded: true, created: rowsAffected > 0},
-		); err != nil {
+		if err := insertAgentTagTx(tx, eventID, tag, provenance); err != nil {
 			return false, err
 		}
 	}
-
-	result, err := tx.Exec(
-		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
-		eventID, comment, AnnotationCategoryAgent,
-	)
-	if err != nil {
+	if err := insertAgentCommentTx(tx, eventID, comment, provenance, payloadDigest); err != nil {
 		return false, err
 	}
-	commentID, err := result.LastInsertId()
-	if err != nil {
-		return false, err
-	}
-	if err := insertAnnotationProvenance(
-		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
-		annotationMutation{recorded: true, created: true, payloadDigest: payloadDigest},
-	); err != nil {
-		return false, err
-	}
-
 	if bookmark {
-		previousLabel, previousExists, err := bookmarkStateTx(tx, eventID, AnnotationCategoryAgent)
-		if err != nil {
-			return false, err
-		}
-		if _, err := tx.Exec(
-			`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
-			 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
-			eventID, bookmarkLabel, AnnotationCategoryAgent,
-		); err != nil {
-			return false, err
-		}
-		if err := insertAnnotationProvenance(
-			tx, "bookmark", nil, eventID, bookmarkLabel, AnnotationCategoryAgent, provenance,
-			annotationMutation{
-				recorded:       true,
-				created:        !previousExists,
-				previousExists: previousExists,
-				previousValue:  previousLabel,
-			},
-		); err != nil {
+		if err := upsertAgentBookmarkTx(tx, eventID, bookmarkLabel, provenance); err != nil {
 			return false, err
 		}
 	}
@@ -1366,10 +1311,7 @@ func (s *AnnotationsStore) AddCommentWithCategory(eventID, comment, category str
 	}
 	comment = strings.TrimSpace(comment)
 	if category != AnnotationCategoryAgent {
-		_, err = s.db.Exec(
-			"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
-			eventID, comment, category,
-		)
+		_, err = insertComment(s.db, eventID, comment, category)
 		return err
 	}
 
@@ -1381,10 +1323,7 @@ func (s *AnnotationsStore) AddCommentWithCategory(eventID, comment, category str
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(
-		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
-		eventID, comment, category,
-	); err != nil {
+	if _, err := insertComment(tx, eventID, comment, category); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1425,28 +1364,38 @@ func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment st
 	if err != nil || alreadyApplied {
 		return false, err
 	}
-
-	result, err := tx.Exec(
-		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
-		eventID, comment, AnnotationCategoryAgent,
-	)
-	if err != nil {
-		return false, err
-	}
-	commentID, err := result.LastInsertId()
-	if err != nil {
-		return false, err
-	}
-	if err := insertAnnotationProvenance(
-		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
-		annotationMutation{recorded: true, created: true, payloadDigest: payloadDigest},
-	); err != nil {
+	if err := insertAgentCommentTx(tx, eventID, comment, provenance, payloadDigest); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// insertComment adds a comment and returns its row ID.
+func insertComment(db sqlExecutor, eventID, comment, category string) (int64, error) {
+	result, err := db.Exec(
+		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
+		eventID, comment, category,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
+}
+
+// insertAgentCommentTx adds an agent comment for the run of provenance and
+// records it with the digest of the payload that wrote it.
+func insertAgentCommentTx(tx *sql.Tx, eventID, comment string, provenance AnnotationProvenance, payloadDigest string) error {
+	commentID, err := insertComment(tx, eventID, comment, AnnotationCategoryAgent)
+	if err != nil {
+		return err
+	}
+	return insertAnnotationProvenance(
+		tx, "comment", &commentID, eventID, comment, AnnotationCategoryAgent, provenance,
+		annotationMutation{recorded: true, created: true, payloadDigest: payloadDigest},
+	)
 }
 
 // activeAgentCommentForRunQuery counts the run's active agent comments on the
@@ -1546,12 +1495,7 @@ func (s *AnnotationsStore) SetBookmarkWithCategory(eventID, label, category stri
 	}
 	label = strings.TrimSpace(label)
 	if category != AnnotationCategoryAgent {
-		_, err = s.db.Exec(
-			`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
-			 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
-			eventID, label, category,
-		)
-		return err
+		return upsertBookmark(s.db, eventID, label, category)
 	}
 
 	tx, err := s.db.Begin()
@@ -1562,11 +1506,7 @@ func (s *AnnotationsStore) SetBookmarkWithCategory(eventID, label, category stri
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(
-		`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
-		 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
-		eventID, label, category,
-	); err != nil {
+	if err := upsertBookmark(tx, eventID, label, category); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1591,19 +1531,35 @@ func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, prov
 	if err := ensureAgentMutationAllowedTx(tx, eventID); err != nil {
 		return err
 	}
+	if err := upsertAgentBookmarkTx(tx, eventID, label, provenance); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// upsertBookmark bookmarks the event in that category, or relabels its
+// bookmark there.
+func upsertBookmark(db sqlExecutor, eventID, label, category string) error {
+	_, err := db.Exec(
+		`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
+		 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
+		eventID, label, category,
+	)
+	return err
+}
+
+// upsertAgentBookmarkTx sets the agent bookmark of the event for the run of
+// provenance and records the label it replaced, which a revert of the run
+// restores.
+func upsertAgentBookmarkTx(tx *sql.Tx, eventID, label string, provenance AnnotationProvenance) error {
 	previousLabel, previousExists, err := bookmarkStateTx(tx, eventID, AnnotationCategoryAgent)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(
-		`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
-		 ON CONFLICT(event_id, category) DO UPDATE SET label = excluded.label`,
-		eventID, label, AnnotationCategoryAgent,
-	); err != nil {
+	if err := upsertBookmark(tx, eventID, label, AnnotationCategoryAgent); err != nil {
 		return err
 	}
-	if err := insertAnnotationProvenance(
+	return insertAnnotationProvenance(
 		tx, "bookmark", nil, eventID, label, AnnotationCategoryAgent, provenance,
 		annotationMutation{
 			recorded:       true,
@@ -1611,10 +1567,7 @@ func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, prov
 			previousExists: previousExists,
 			previousValue:  previousLabel,
 		},
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	)
 }
 
 func bookmarkStateTx(tx *sql.Tx, eventID, category string) (*string, bool, error) {
