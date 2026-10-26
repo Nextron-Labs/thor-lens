@@ -1,5 +1,5 @@
 import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
-import { ActionIcon, Badge, Box, Group, Button, Loader, Tooltip, Text } from '@mantine/core';
+import { ActionIcon, Box, Group, Button, Loader, Tooltip, Text } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import {
   IconRefresh,
@@ -39,6 +39,7 @@ import {
 } from '../utils/timelineRange';
 import { HistogramAxis } from './HistogramAxis';
 import { HistogramBar, HOST_BREAKDOWN_HEIGHT, type HistogramBarModel } from './HistogramBar';
+import { DateWindowStatus } from './DateWindowStatus';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
 import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
 import { HistogramResizeHandle } from './HistogramResizeHandle';
@@ -433,11 +434,9 @@ export function TimelineHistogram({
   const currentSelection = histogramInteractive
     ? (dragRange && getSelectionTimes(dragRange.startIdx, dragRange.endIdx)) || activeBrushSelection
     : null;
-  const caseRangeAvailable = Boolean(caseMinDate && caseMaxDate);
   const caseRangeDescription = caseMinDate && caseMaxDate
     ? `${formatUtcDateTime(caseMinDate)} to ${formatUtcDateTime(caseMaxDate)}`
     : null;
-  const configuredDateWindowActive = !fullCaseRange && !from && !to;
 
   // Add global mouse up listener to handle drag ending outside component
   useEffect(() => {
@@ -488,76 +487,16 @@ export function TimelineHistogram({
             </ActionIcon>
           </Tooltip>
           <HostCountBadge availableHostnames={availableHostnames} comparedHostnames={effectiveComparedHostnames} />
-          {fullCaseRange && caseRangeDescription ? (
-            <Tooltip label={`Full case range: ${caseRangeDescription}`} withArrow>
-              <Badge size="sm" variant="light" color="forensicBlue" tt="none">
-                Full case range
-              </Badge>
-            </Tooltip>
-          ) : configuredDateWindowActive && caseRangeAvailable && configuredRangeCountLoading ? (
-            <Group gap={4} wrap="nowrap" role="status" aria-live="polite">
-              <Loader size={10} color="forensicBlue" />
-              <Text size="xs" c="dimmed">Checking date-window scope…</Text>
-            </Group>
-          ) : configuredDateWindowActive && caseRangeAvailable && configuredRangeExcludedCount !== null ? (
-            configuredRangeExcludedCount > 0 ? (
-              <Tooltip
-                label={`${configuredRangeExcludedCount.toLocaleString()} timeline points lie outside the configured date window. Show the full case range: ${caseRangeDescription}.`}
-                withArrow
-                multiline
-                maw={360}
-              >
-                <Button
-                  size="compact-xs"
-                  variant="light"
-                  color="forensicYellow"
-                  onClick={onReset}
-                  aria-label={`${configuredRangeExcludedCount.toLocaleString()} timeline points outside the configured date window. Show full case range.`}
-                >
-                  {configuredRangeExcludedCount.toLocaleString()} outside date window · Show full case
-                </Button>
-              </Tooltip>
-            ) : (
-              <Tooltip label="All timeline points are inside the configured date window" withArrow>
-                <Badge size="sm" variant="outline" color="gray" tt="none">
-                  Configured window covers full case
-                </Badge>
-              </Tooltip>
-            )
-          ) : configuredDateWindowActive && caseRangeAvailable && error ? (
-            <Tooltip
-              label={`The exact outside-window count is unavailable because the timeline failed to load. Show the full case range: ${caseRangeDescription}.`}
-              withArrow
-              multiline
-              maw={360}
-            >
-              <Button
-                size="compact-xs"
-                variant="light"
-                color="forensicYellow"
-                onClick={onReset}
-              >
-                Configured date window · Show full case
-              </Button>
-            </Tooltip>
-          ) : configuredDateWindowActive && caseRangeAvailable ? (
-            <Tooltip
-              label={`An exact outside-window count is unavailable for the current view. Show the full usable case range: ${caseRangeDescription}.`}
-              withArrow
-              multiline
-              maw={360}
-            >
-              <Button
-                size="compact-xs"
-                variant="light"
-                color="forensicYellow"
-                onClick={onReset}
-                aria-label="Configured date window active. Show full case range."
-              >
-                Configured date window · Show full case
-              </Button>
-            </Tooltip>
-          ) : null}
+          <DateWindowStatus
+            fullCaseRange={fullCaseRange}
+            from={from}
+            to={to}
+            caseRangeDescription={caseRangeDescription}
+            configuredRangeCountLoading={configuredRangeCountLoading}
+            configuredRangeExcludedCount={configuredRangeExcludedCount}
+            error={error}
+            onReset={onReset}
+          />
         </Group>
         <Group gap={8} visibleFrom="sm">
           <Text size="xs" c="dimmed">
