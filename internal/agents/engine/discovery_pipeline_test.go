@@ -945,7 +945,7 @@ func TestScoreShadowHarvestOfTwoFamiliesSharingAQuery(t *testing.T) {
 
 	var got []string
 	for _, candidate := range selected {
-		got = append(got, fmt.Sprintf("%s/%s<-%s %s verified=%v", candidate.Event.EventID, candidate.Family, candidate.Seed.EventID, candidate.RelationType, candidate.Verified))
+		got = append(got, fmt.Sprintf("%s/%s<-%s %s verified=%v", candidate.Event.EventID, candidate.CandidateFamily, candidate.Seed.EventID, candidate.RelationType, candidate.Verified))
 	}
 	// Families alternate; the object both families found goes to the first.
 	if want := []string{

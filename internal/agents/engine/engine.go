@@ -831,19 +831,12 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		e.cacheEvent(candidate.Seed)
 		if e.addTodo(TodoItem{
 			Type:        "investigate",
-			Description: fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
+			Description: fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.CandidateFamily, candidate.Event.Title, candidate.Event.Score),
 			Priority:    scoreShadowHarvestPriorityBase + index,
-			Source:      "candidate_harvest:" + candidate.Family,
+			Source:      "candidate_harvest:" + candidate.CandidateFamily,
 			EventID:     candidate.Event.EventID,
 			Depth:       1,
-			Lineage: Lineage{
-				SeedEventID:      candidate.Seed.EventID,
-				ParentEventID:    candidate.Seed.EventID,
-				Relationship:     candidate.Relationship,
-				CandidateFamily:  candidate.Family,
-				RelationType:     candidate.RelationType,
-				EvidenceEventIDs: append([]string(nil), candidate.EvidenceEventIDs...),
-			},
+			Lineage:     candidate.Lineage.clone(),
 		}) {
 			harvestedAdded++
 		}
