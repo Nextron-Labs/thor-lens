@@ -75,7 +75,12 @@ For an AI client on another machine, expand **Connect from another system**.
 The panel generates either a one-time SSH tunnel command or a reusable
 `~/.ssh/config` entry. Enter the SSH account, the hostname or IP of the system
 running THOR Lens, and optionally a different local port if the suggested port
-is occupied. The resulting client-side MCP endpoint is shown separately.
+is occupied. The command and the entry can be copied once the account and host
+are filled in; brackets around an IPv6 address are dropped, because `ssh` would
+keep them as part of the host name. The resulting client-side MCP endpoint is
+shown separately, with the setup command or configuration of the selected
+client for that endpoint. When the browser refuses a copy, the panel says so;
+select and copy the text manually.
 
 THOR Lens uses the browser hostname as a suggestion only when the page was
 opened through a non-loopback address. It does not guess a LAN address from
