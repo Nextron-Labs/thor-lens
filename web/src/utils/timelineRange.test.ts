@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { TimeBucket } from '../api/types';
 import {
+  bucketIndexesInRange,
+  bucketSelectionRange,
   emptyCountBucket,
   emptyScoreBucket,
   formatBucketLabel,
+  formatRangeDuration,
   formatUtcFilterDateTime,
   formatUtcInclusiveRangeEnd,
+  getBucketEndTime,
   getBucketRangeEnd,
   getLogScaledHeightPercent,
+  getPresetAnchor,
+  lastDaysRange,
+  lastMonthsRange,
   normalizeTimelineDateTime,
   parseUtcTimelineDateTime,
   timelineDateTimesEqual,
@@ -105,6 +112,120 @@ describe('getBucketRangeEnd', () => {
     ['decade', '2024-03-01T00:00:00Z', '2024-03-01T23:59:59.000Z'],
   ])('ends a %s bucket at its last second', (bucketSize, bucket, end) => {
     expect(getBucketRangeEnd(bucket, bucketSize).toISOString()).toBe(end);
+  });
+
+  it('writes the end as an inclusive range string', () => {
+    expect(getBucketEndTime('2024-03-01T00:00:00Z', 'day')).toBe('2024-03-01T23:59:59.999999999');
+  });
+});
+
+describe('bucketSelectionRange', () => {
+  const select = (from: string | null, to: string | null) => (
+    bucketSelectionRange('2024-03-01T00:00:00Z', '2024-03-03T00:00:00Z', 'day', from, to)
+  );
+
+  it('runs from the start of the first bucket to the end of the last', () => {
+    expect(select(null, null)).toEqual({ from: '2024-03-01T00:00:00', to: '2024-03-03T23:59:59.999999999' });
+  });
+
+  it('keeps to the visible range when the bars reach past it', () => {
+    expect(select('2024-03-01T12:00:00', '2024-03-03T06:00:00Z')).toEqual({ from: '2024-03-01T12:00:00', to: '2024-03-03T06:00:00Z' });
+  });
+
+  it('keeps the bucket bounds when the visible range is wider', () => {
+    expect(select('2024-02-01T00:00:00', '2024-04-01T00:00:00')).toEqual({ from: '2024-03-01T00:00:00', to: '2024-03-03T23:59:59.999999999' });
+  });
+
+  it('lets the range bounds win a tie at second precision', () => {
+    expect(select('2024-03-01T00:00:00.5', '2024-03-03T23:59:59.25')).toEqual({ from: '2024-03-01T00:00:00.5', to: '2024-03-03T23:59:59.25' });
+  });
+});
+
+describe('bucketIndexesInRange', () => {
+  const days = ['2024-03-01T00:00:00Z', '2024-03-02T00:00:00Z', '2024-03-03T00:00:00Z'].map((bucket) => ({ bucket }));
+  const indexes = (from: string, to: string, buckets = days) => bucketIndexesInRange(buckets, 'day', { from, to });
+
+  it.each([
+    ['2024-03-02T00:00:00', '2024-03-02T23:59:59.999999999', { startIdx: 1, endIdx: 1 }],
+    ['2024-03-01T12:00:00', '2024-03-03T00:00:01', { startIdx: 0, endIdx: 2 }],
+    ['2024-02-01T00:00:00', '2024-03-01T00:00:01', { startIdx: 0, endIdx: 0 }],
+    ['2024-03-03T23:00:00', '2024-04-01T00:00:00', { startIdx: 2, endIdx: 2 }],
+  ])('finds the buckets that %s to %s reaches into', (from, to, expected) => {
+    expect(indexes(from, to)).toEqual(expected);
+  });
+
+  it.each([
+    ['before', '2024-02-01T00:00:00', '2024-03-01T00:00:00'],
+    ['after', '2024-03-04T00:00:00', '2024-03-05T00:00:00'],
+  ])('finds none for a selection %s the buckets', (_name, from, to) => {
+    expect(indexes(from, to)).toBeNull();
+  });
+
+  it('finds none without buckets', () => {
+    expect(indexes('2024-03-01T00:00:00', '2024-03-02T00:00:00', [])).toBeNull();
+  });
+
+  // Between two server buckets that the chart could not fill, the first bucket
+  // after the selection comes after the last one before it: no bar is marked.
+  // Both are read to the second, so a selection that starts in the last
+  // second of a bucket does not reach into it.
+  it('leaves out a bucket whose last second starts the selection', () => {
+    expect(indexes('2024-03-01T23:59:59.5', '2024-03-02T12:00:00')).toEqual({ startIdx: 1, endIdx: 1 });
+  });
+
+  it('crosses over in a gap between buckets', () => {
+    const gap = [{ bucket: '2024-03-01T00:00:00Z' }, { bucket: '2024-03-05T00:00:00Z' }];
+
+    expect(indexes('2024-03-02T00:00:00', '2024-03-03T00:00:00', gap)).toEqual({ startIdx: 1, endIdx: 0 });
+  });
+});
+
+describe('formatRangeDuration', () => {
+  it.each([
+    ['2024-03-02T00:00:00', '2024-03-02T00:00:00', '1 minute'],
+    ['2024-03-02T00:00:00', '2024-03-02T00:01:59.999999999', '2 minutes'],
+    ['2024-03-02T00:00:00', '2024-03-02T00:59:59', '1 hour'],
+    ['2024-03-02T00:00:00', '2024-03-02T23:59:58', '23 hours'],
+    ['2024-03-02T00:00:00', '2024-03-02T23:59:59.999999999', '1 day'],
+    ['2024-03-01T00:00:00Z', '2024-03-30T23:59:59+02:00', '30 days'],
+  ])('names %s to %s %j', (from, to, duration) => {
+    expect(formatRangeDuration(from, to)).toBe(duration);
+  });
+});
+
+describe('getPresetAnchor', () => {
+  const lastBar = { bucket: '2024-03-01T00:00:00Z' };
+
+  it('takes the latest timestamp inside the last bar', () => {
+    expect(getPresetAnchor({ ...lastBar, latest_ts: '2024-03-12T10:00:00Z' }, 'month', '2024-03-20T00:00:00Z')).toBe('2024-03-12T10:00:00.000Z');
+  });
+
+  it('takes the latest case evidence inside the last bar', () => {
+    expect(getPresetAnchor(lastBar, 'month', '2024-03-20T00:00:00Z')).toBe('2024-03-20T00:00:00.000Z');
+  });
+
+  it('takes the end of the last bar without evidence inside it', () => {
+    expect(getPresetAnchor(lastBar, 'month', '2025-01-01T00:00:00Z')).toBe('2024-03-31T23:59:59.000Z');
+    expect(getPresetAnchor(lastBar, 'month', null)).toBe('2024-03-31T23:59:59.000Z');
+  });
+});
+
+describe('preset ranges', () => {
+  const anchor = new Date('2024-03-01T05:00:00Z');
+
+  it('covers whole UTC days up to the anchor day', () => {
+    expect(lastDaysRange(anchor, 1)).toEqual({ from: '2024-03-01T00:00:00', to: '2024-03-01T23:59:59.999999999' });
+    expect(lastDaysRange(anchor, 2)).toEqual({ from: '2024-02-29T00:00:00', to: '2024-03-01T23:59:59.999999999' });
+  });
+
+  it('counts months back from the anchor day', () => {
+    expect(lastMonthsRange(anchor, 3)).toEqual({ from: '2023-12-01T00:00:00', to: '2024-03-01T23:59:59.999999999' });
+  });
+
+  // JavaScript moves a day that the earlier month does not have into the
+  // month after it.
+  it('rolls a missing day over into the next month', () => {
+    expect(lastMonthsRange(new Date('2024-05-31T05:00:00Z'), 3).from).toBe('2024-03-02T00:00:00');
   });
 });
 

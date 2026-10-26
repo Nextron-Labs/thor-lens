@@ -26,15 +26,16 @@ import {
 import { formatUtcDateTime } from '../utils/eventTime';
 import { getThorScoreBand, getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
 import {
+  bucketIndexesInRange,
+  bucketSelectionRange,
   emptyCountBucket,
   emptyScoreBucket,
   formatBucketLabel,
-  formatUtcFilterDateTime,
-  formatUtcInclusiveRangeEnd,
-  getBucketRangeEnd,
+  formatRangeDuration,
   getLogScaledHeightPercent,
-  normalizeTimelineDateTime,
-  parseUtcTimelineDateTime,
+  getPresetAnchor,
+  lastDaysRange,
+  lastMonthsRange,
   timelineDateTimesEqual,
   withEmptyBuckets,
 } from '../utils/timelineRange';
@@ -730,21 +731,7 @@ export function TimelineHistogram({
 
   useEffect(() => {
     if (from || to || currentBuckets.length === 0) return;
-    const lastBucket = currentBuckets[currentBuckets.length - 1];
-    // A week, month or year bar can end long after the latest evidence, so
-    // count back from the latest timestamp inside the last bar. Without it,
-    // use the case's latest timestamp unless it lies beyond the last bar (a
-    // far-future outlier), which keeps the end of the last bar.
-    const latestInBucket = lastBucket.latest_ts ? new Date(lastBucket.latest_ts).getTime() : Number.NaN;
-    const lastBucketEnd = getBucketRangeEnd(lastBucket.bucket, bucketSize).getTime();
-    const latestEvidence = caseMaxDate ? new Date(caseMaxDate).getTime() : Number.NaN;
-    let anchor = lastBucketEnd;
-    if (Number.isFinite(latestInBucket)) {
-      anchor = latestInBucket;
-    } else if (Number.isFinite(latestEvidence)) {
-      anchor = Math.min(lastBucketEnd, latestEvidence);
-    }
-    setPresetAnchorTimestamp(new Date(anchor).toISOString());
+    setPresetAnchorTimestamp(getPresetAnchor(currentBuckets[currentBuckets.length - 1], bucketSize, caseMaxDate));
   }, [bucketSize, caseMaxDate, currentBuckets, from, to]);
 
   const presetAnchor = useMemo(
@@ -752,35 +739,14 @@ export function TimelineHistogram({
     [presetAnchorTimestamp],
   );
 
-  // Presets use complete UTC calendar days relative to the latest case evidence.
   const setLastDays = (days: number) => {
-    const end = new Date(Date.UTC(
-      presetAnchor.getUTCFullYear(),
-      presetAnchor.getUTCMonth(),
-      presetAnchor.getUTCDate(),
-      23,
-      59,
-      59,
-    ));
-    const start = new Date(end);
-    start.setUTCDate(start.getUTCDate() - (days - 1));
-    start.setUTCHours(0, 0, 0, 0);
-    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcInclusiveRangeEnd(end));
+    const range = lastDaysRange(presetAnchor, days);
+    onDateRangeChange(range.from, range.to);
   };
 
   const setLast3Months = () => {
-    const end = new Date(Date.UTC(
-      presetAnchor.getUTCFullYear(),
-      presetAnchor.getUTCMonth(),
-      presetAnchor.getUTCDate(),
-      23,
-      59,
-      59,
-    ));
-    const start = new Date(end);
-    start.setUTCMonth(start.getUTCMonth() - 3);
-    start.setUTCHours(0, 0, 0, 0);
-    onDateRangeChange(formatUtcFilterDateTime(start), formatUtcInclusiveRangeEnd(end));
+    const range = lastMonthsRange(presetAnchor, 3);
+    onDateRangeChange(range.from, range.to);
   };
 
   // Calculate bar width based on bucket count and container width
@@ -875,11 +841,6 @@ export function TimelineHistogram({
     bucketRefs.current[index] = node;
   }, []);
 
-  // Get bucket end time based on bucket size
-  const getBucketEndTime = useCallback((bucketTime: string): string => {
-    return formatUtcInclusiveRangeEnd(getBucketRangeEnd(bucketTime, bucketSize));
-  }, [bucketSize]);
-
   // Calculate bucket index from mouse X position, accounting for centered bars
   // when a short range does not need the full histogram width.
   const getBucketIndexFromMouseX = useCallback((e: React.MouseEvent) => {
@@ -922,25 +883,8 @@ export function TimelineHistogram({
     if (!startBucket || !endBucket) {
       return null;
     }
-
-    // The first and last bars can reach past the active range while counting
-    // only the events inside it, so keep the selection to that range: a
-    // selection never widens the view. The range bound wins a tie at second
-    // precision because bucket starts are whole seconds and bucket ends reach
-    // the last nanosecond of their second.
-    const bucketFrom = normalizeTimelineDateTime(startBucket.bucket);
-    const bucketTo = getBucketEndTime(endBucket.bucket);
-    const fromTime = from
-      && parseUtcTimelineDateTime(from).getTime() >= parseUtcTimelineDateTime(bucketFrom).getTime()
-      ? from
-      : bucketFrom;
-    const toTime = to
-      && parseUtcTimelineDateTime(to).getTime() <= parseUtcTimelineDateTime(bucketTo).getTime()
-      ? to
-      : bucketTo;
-
-    return { from: fromTime, to: toTime };
-  }, [currentBuckets, from, getBucketEndTime, to]);
+    return bucketSelectionRange(startBucket.bucket, endBucket.bucket, bucketSize, from, to);
+  }, [bucketSize, currentBuckets, from, to]);
 
   const handleBucketKeyDown = useCallback((
     event: React.KeyboardEvent<HTMLDivElement>,
@@ -992,82 +936,20 @@ export function TimelineHistogram({
     onBrushSelectionChange(null);
   }, [onBrushSelectionChange]);
 
-  // Calculate which buckets are selected
-  const getSelectionRange = useCallback(() => {
-    // If actively dragging, use drag indices
-    if (isDragging && dragStartIndex !== null && dragEndIndex !== null) {
-      return {
-        startIdx: Math.min(dragStartIndex, dragEndIndex),
-        endIdx: Math.max(dragStartIndex, dragEndIndex),
-      };
-    }
-    
-    // If we have a brush selection, find matching bucket indices
-    if (activeBrushSelection && currentBuckets.length > 0) {
-      const brushFrom = parseUtcTimelineDateTime(activeBrushSelection.from).getTime();
-      const brushTo = parseUtcTimelineDateTime(activeBrushSelection.to).getTime();
-      
-      let startIdx = -1;
-      let endIdx = -1;
-      
-      for (let i = 0; i < currentBuckets.length; i++) {
-        const bucketTime = parseUtcTimelineDateTime(currentBuckets[i].bucket).getTime();
-        const bucketEnd = parseUtcTimelineDateTime(getBucketEndTime(currentBuckets[i].bucket)).getTime();
-        
-        if (startIdx === -1 && bucketEnd > brushFrom) {
-          startIdx = i;
-        }
-        if (bucketTime < brushTo) {
-          endIdx = i;
-        }
-      }
-      
-      if (startIdx !== -1 && endIdx !== -1) {
-        return { startIdx, endIdx };
-      }
-    }
-    
-    return null;
-  }, [isDragging, dragStartIndex, dragEndIndex, activeBrushSelection, currentBuckets, getBucketEndTime]);
-
-  const selectionRange = getSelectionRange();
+  // The bars to mark: the dragged ones, or those a committed selection reaches
+  // into.
+  const dragRange = isDragging && dragStartIndex !== null && dragEndIndex !== null
+    ? { startIdx: Math.min(dragStartIndex, dragEndIndex), endIdx: Math.max(dragStartIndex, dragEndIndex) }
+    : null;
+  const selectionRange = dragRange
+    ?? (activeBrushSelection ? bucketIndexesInRange(currentBuckets, bucketSize, activeBrushSelection) : null);
   const hasSelection = selectionRange !== null || activeBrushSelection !== null;
 
-  // Format duration for display. The end is inclusive through its last second,
-  // so the span runs to the start of the next one: one day bar reads "1 day".
-  const formatDuration = useCallback((fromStr: string, toStr: string): string => {
-    const fromDate = parseUtcTimelineDateTime(fromStr);
-    const toDate = parseUtcTimelineDateTime(toStr);
-    const diffMs = toDate.getTime() + 1000 - fromDate.getTime();
-    
-    const minutes = Math.floor(diffMs / 60000);
-    const hours = Math.floor(minutes / 60);
-    const days = Math.floor(hours / 24);
-    
-    if (days > 0) {
-      return days === 1 ? '1 day' : `${days} days`;
-    }
-    if (hours > 0) {
-      return hours === 1 ? '1 hour' : `${hours} hours`;
-    }
-    return minutes <= 1 ? '1 minute' : `${minutes} minutes`;
-  }, []);
-
-  // Get current brush selection times (from drag or committed selection)
-  const getCurrentSelectionTimes = useCallback(() => {
-    if (isDragging && dragStartIndex !== null && dragEndIndex !== null) {
-      const startIdx = Math.min(dragStartIndex, dragEndIndex);
-      const endIdx = Math.max(dragStartIndex, dragEndIndex);
-      const selection = getSelectionTimes(startIdx, endIdx);
-      if (selection) {
-        return selection;
-      }
-    }
-    return activeBrushSelection;
-  }, [isDragging, dragStartIndex, dragEndIndex, getSelectionTimes, activeBrushSelection]);
-
   const histogramInteractive = !loading && !error;
-  const currentSelection = histogramInteractive ? getCurrentSelectionTimes() : null;
+  // The range shown under the axis: the dragged one, or the committed one.
+  const currentSelection = histogramInteractive
+    ? (dragRange && getSelectionTimes(dragRange.startIdx, dragRange.endIdx)) || activeBrushSelection
+    : null;
   const caseRangeAvailable = Boolean(caseMinDate && caseMaxDate);
   const caseRangeDescription = caseMinDate && caseMaxDate
     ? `${formatUtcDateTime(caseMinDate)} to ${formatUtcDateTime(caseMaxDate)}`
@@ -1432,7 +1314,7 @@ export function TimelineHistogram({
                 }}
               >
                 <Text size="xs" fw={600} c="white">
-                  {formatDuration(currentSelection.from, currentSelection.to)}
+                  {formatRangeDuration(currentSelection.from, currentSelection.to)}
                 </Text>
               </Box>
               <Text size="xs" ff="monospace" c="forensicBlue.2">

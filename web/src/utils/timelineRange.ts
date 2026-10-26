@@ -1,4 +1,5 @@
 import type { ScoreBucket, TimeBucket } from '../api/types';
+import type { BrushSelection } from '../hooks/useAppState';
 import { formatUtcDate, formatUtcDateTime } from './eventTime';
 
 // The timeline histogram's time arithmetic: bucket labels and bounds in UTC,
@@ -91,6 +92,11 @@ export function getBucketRangeEnd(bucketTime: string, bucketSize: string): Date 
   return date;
 }
 
+// The inclusive end of a bucket as a range string.
+export function getBucketEndTime(bucketTime: string, bucketSize: string): string {
+  return formatUtcInclusiveRangeEnd(getBucketRangeEnd(bucketTime, bucketSize));
+}
+
 export function emptyCountBucket(bucket: string): TimeBucket {
   return { bucket, total: 0, type_counts: {}, hostname_counts: {}, max_score: 0 };
 }
@@ -168,4 +174,132 @@ export function withEmptyBuckets<T extends { bucket: string }>(
     }
   }
   return filled.length === buckets.length ? buckets : filled;
+}
+
+// The range from the start of one bucket to the end of another.
+export function bucketSelectionRange(
+  startBucket: string,
+  endBucket: string,
+  bucketSize: string,
+  from: string | null,
+  to: string | null,
+): BrushSelection {
+  // The first and last bars can reach past the active range while counting
+  // only the events inside it, so keep the selection to that range: a
+  // selection never widens the view. The range bound wins a tie at second
+  // precision because bucket starts are whole seconds and bucket ends reach
+  // the last nanosecond of their second.
+  const bucketFrom = normalizeTimelineDateTime(startBucket);
+  const bucketTo = getBucketEndTime(endBucket, bucketSize);
+  const fromTime = from
+    && parseUtcTimelineDateTime(from).getTime() >= parseUtcTimelineDateTime(bucketFrom).getTime()
+    ? from
+    : bucketFrom;
+  const toTime = to
+    && parseUtcTimelineDateTime(to).getTime() <= parseUtcTimelineDateTime(bucketTo).getTime()
+    ? to
+    : bucketTo;
+
+  return { from: fromTime, to: toTime };
+}
+
+// The first and the last of the buckets that a selection reaches into, or null
+// when it reaches into none.
+export function bucketIndexesInRange(
+  buckets: Array<{ bucket: string }>,
+  bucketSize: string,
+  selection: BrushSelection,
+): { startIdx: number; endIdx: number } | null {
+  const brushFrom = parseUtcTimelineDateTime(selection.from).getTime();
+  const brushTo = parseUtcTimelineDateTime(selection.to).getTime();
+
+  let startIdx = -1;
+  let endIdx = -1;
+
+  for (let i = 0; i < buckets.length; i++) {
+    const bucketTime = parseUtcTimelineDateTime(buckets[i].bucket).getTime();
+    const bucketEnd = parseUtcTimelineDateTime(getBucketEndTime(buckets[i].bucket, bucketSize)).getTime();
+
+    if (startIdx === -1 && bucketEnd > brushFrom) {
+      startIdx = i;
+    }
+    if (bucketTime < brushTo) {
+      endIdx = i;
+    }
+  }
+
+  if (startIdx !== -1 && endIdx !== -1) {
+    return { startIdx, endIdx };
+  }
+  return null;
+}
+
+// How long a range lasts. The end is inclusive through its last second, so
+// the span runs to the start of the next one: one day bar reads "1 day".
+export function formatRangeDuration(fromStr: string, toStr: string): string {
+  const fromDate = parseUtcTimelineDateTime(fromStr);
+  const toDate = parseUtcTimelineDateTime(toStr);
+  const diffMs = toDate.getTime() + 1000 - fromDate.getTime();
+
+  const minutes = Math.floor(diffMs / 60000);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+
+  if (days > 0) {
+    return days === 1 ? '1 day' : `${days} days`;
+  }
+  if (hours > 0) {
+    return hours === 1 ? '1 hour' : `${hours} hours`;
+  }
+  return minutes <= 1 ? '1 minute' : `${minutes} minutes`;
+}
+
+// The time the range presets count back from, given the last bar.
+export function getPresetAnchor(
+  lastBucket: { bucket: string; latest_ts?: string },
+  bucketSize: string,
+  caseMaxDate: string | null,
+): string {
+  // A week, month or year bar can end long after the latest evidence, so
+  // count back from the latest timestamp inside the last bar. Without it,
+  // use the case's latest timestamp unless it lies beyond the last bar (a
+  // far-future outlier), which keeps the end of the last bar.
+  const latestInBucket = lastBucket.latest_ts ? new Date(lastBucket.latest_ts).getTime() : Number.NaN;
+  const lastBucketEnd = getBucketRangeEnd(lastBucket.bucket, bucketSize).getTime();
+  const latestEvidence = caseMaxDate ? new Date(caseMaxDate).getTime() : Number.NaN;
+  let anchor = lastBucketEnd;
+  if (Number.isFinite(latestInBucket)) {
+    anchor = latestInBucket;
+  } else if (Number.isFinite(latestEvidence)) {
+    anchor = Math.min(lastBucketEnd, latestEvidence);
+  }
+  return new Date(anchor).toISOString();
+}
+
+// Presets use complete UTC calendar days relative to the latest case evidence.
+function presetRangeEnd(presetAnchor: Date): Date {
+  return new Date(Date.UTC(
+    presetAnchor.getUTCFullYear(),
+    presetAnchor.getUTCMonth(),
+    presetAnchor.getUTCDate(),
+    23,
+    59,
+    59,
+  ));
+}
+
+export function lastDaysRange(presetAnchor: Date, days: number): BrushSelection {
+  const end = presetRangeEnd(presetAnchor);
+  const start = new Date(end);
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+  start.setUTCHours(0, 0, 0, 0);
+  return { from: formatUtcFilterDateTime(start), to: formatUtcInclusiveRangeEnd(end) };
+}
+
+export function lastMonthsRange(presetAnchor: Date, months: number): BrushSelection {
+  const end = presetRangeEnd(presetAnchor);
+  const start = new Date(end);
+  start.setUTCMonth(start.getUTCMonth() - months);
+  start.setUTCHours(0, 0, 0, 0);
+  return { from: formatUtcFilterDateTime(start), to: formatUtcInclusiveRangeEnd(end) };
 }
