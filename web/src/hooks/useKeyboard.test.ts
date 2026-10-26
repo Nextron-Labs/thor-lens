@@ -220,6 +220,27 @@ describe('useKeyboard', () => {
     expect(Object.keys(prevented).filter((key) => prevented[key])).toEqual(['b', 't']);
   });
 
+  // App marks the filters drawer of narrow screens while it is open; then
+  // only the shortcuts for the search box it shows run.
+  it.each([
+    ['the page body', () => document.body],
+    ['the filters drawer', () => document.querySelector('[data-filters-drawer]')!],
+  ])('runs only / and c from %s while the filters drawer is open', (_, target) => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+    const drawer = document.createElement('section');
+    drawer.setAttribute('data-filters-drawer', '');
+    drawer.tabIndex = -1;
+    document.body.append(drawer);
+
+    const prevented: Record<string, boolean> = {};
+    for (const [key] of SHORTCUTS) prevented[key] = press(key, target()).defaultPrevented;
+    drawer.remove();
+
+    expect(ran(calls)).toEqual({ onFocusSearch: 1, onClearSearch: 1 });
+    expect(Object.keys(prevented).filter((key) => prevented[key])).toEqual(['/', 'c']);
+  });
+
   it('leaves a key that another handler already used', () => {
     const calls = handlers();
     renderHook(() => useKeyboard(calls));

@@ -56,13 +56,17 @@ const WIDGET_SELECTOR =
   'button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="slider"], [role="separator"]';
 
 // Narrow screens show the evidence details in a modal dialog over the
-// timeline (CompactDetailDrawer). While it is open, only the shortcuts for
-// the event it shows act: the others would move the selection, search,
-// range or exclusions behind it, and the dialog closes on Escape itself.
-const EVIDENCE_DIALOG_SELECTOR = '[data-evidence-dialog]';
-const EVIDENCE_DIALOG_KEYS = new Set(
-  SHORTCUTS.filter((shortcut) => shortcut.inEvidenceDialog).flatMap((shortcut) => shortcut.keys),
+// timeline (CompactDetailDrawer) and the filters in a drawer (App). While one
+// is open, only the shortcuts for what it shows act: the others would move
+// the selection, search, range or exclusions behind it, or open the details
+// over the drawer. Both close on Escape themselves.
+const keysWhere = (shownIn: 'inEvidenceDialog' | 'inFiltersDrawer') => new Set(
+  SHORTCUTS.filter((shortcut) => shortcut[shownIn]).flatMap((shortcut) => shortcut.keys),
 );
+const OVERLAYS = [
+  { selector: '[data-evidence-dialog]', keys: keysWhere('inEvidenceDialog') },
+  { selector: '[data-filters-drawer]', keys: keysWhere('inFiltersDrawer') },
+];
 
 const SHORTCUTS_BY_KEY = new Map<string, Shortcut>(
   SHORTCUTS.flatMap((shortcut) => shortcut.keys.map((key) => [key, shortcut] as const)),
@@ -99,7 +103,7 @@ export function useKeyboard(
       if (widgetKey && target?.closest(WIDGET_SELECTOR)) {
         return;
       }
-      if (!EVIDENCE_DIALOG_KEYS.has(e.key) && document.querySelector(EVIDENCE_DIALOG_SELECTOR)) {
+      if (OVERLAYS.some(({ selector, keys }) => !keys.has(e.key) && document.querySelector(selector))) {
         return;
       }
 

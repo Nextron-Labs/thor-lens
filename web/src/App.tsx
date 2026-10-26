@@ -1338,6 +1338,7 @@ function App({
   };
 
   const detailsShown = timelineShown || caseShown;
+  const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
   return (
     <PageShell currentView={viewMode} {...shellProps}>
@@ -1404,8 +1405,11 @@ function App({
       ) : null}
 
       <Drawer
-        opened={compactLayout && timelineShown && filtersDrawerOpen}
+        opened={filtersDrawerShown}
         onClose={closeFiltersDrawer}
+        // Its root stays mounted while it is closed. While it is open,
+        // useKeyboard keeps only the shortcuts for its search box.
+        data-filters-drawer={filtersDrawerShown || undefined}
         title="Filters"
         position="left"
         size="min(360px, 92vw)"
