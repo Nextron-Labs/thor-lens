@@ -340,6 +340,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const [hiddenAnnotationChanges, setHiddenAnnotationChanges] = useState(0);
   // The offsets of the first and after the last row the list has loaded.
   const loadedRowsRef = useRef({ start: 0, end: 0 });
+  // Set while a page loads, so a second call before the next render waits.
+  const loadingMoreRef = useRef(false);
   // The tag counts this page last received.
   const knownTagCountsRef = useRef<Record<string, number>>({});
 
@@ -865,14 +867,17 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     }
   }, []);
 
-  // Load more events (infinite scroll) - uses brushSelection if set
+  // Load more events (infinite scroll) - uses brushSelection if set. A page
+  // waits for the list: while it loads, the rows and offsets are the
+  // previous query's.
   const loadMoreEvents = useCallback(async () => {
-    if (loadingMore || !hasMore) return;
+    if (loading || loadingMoreRef.current || !hasMore) return;
     
     eventPageAbortController.current?.abort();
     const controller = new AbortController();
     eventPageAbortController.current = controller;
     
+    loadingMoreRef.current = true;
     setLoadingMore(true);
     setEventLoadError(null);
     try {
@@ -897,10 +902,11 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
       setEventLoadError(err instanceof Error ? err.message : 'Failed to load more events');
     } finally {
       if (eventPageAbortController.current === controller) {
+        loadingMoreRef.current = false;
         setLoadingMore(false);
       }
     }
-  }, [listFilter, currentOffset, loadingMore, hasMore]);
+  }, [listFilter, currentOffset, loading, hasMore]);
 
   // Load event detail
   const loadEventDetail = useCallback(async (eventId: string) => {
