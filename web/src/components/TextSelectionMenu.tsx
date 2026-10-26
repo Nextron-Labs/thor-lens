@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Box, Menu, Text } from '@mantine/core';
+import { Menu, Text } from '@mantine/core';
 import { IconCopy, IconFilter, IconFolderOff, IconSearch } from '@tabler/icons-react';
 import { extractParentPath } from '../hooks/useKeyboard';
+import { AnchoredMenu } from './AnchoredMenu';
 
 interface TextSelectionMenuProps {
   onAddToExclusion: (pattern: string, filterType: 'entity' | 'path') => void;
@@ -83,9 +84,11 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
 
     // On right-click: if text is selected show our menu (with Copy) instead of the native one;
     // if nothing is selected, close our menu and let the native context menu through.
+    // A table row or the evidence details that opened its own menu has prevented the
+    // default already: close ours as well, so only one menu is open.
     const handleContextMenu = (e: MouseEvent) => {
       const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && sel.toString().trim()) {
+      if (!e.defaultPrevented && sel && !sel.isCollapsed && sel.toString().trim()) {
         const selectedText = sel.toString().trim();
         if (selectedText.length >= 2 && selectedText.length <= 500) {
           e.preventDefault();
@@ -164,81 +167,55 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
   const copyFailed = copyFailedFor === selection;
 
   return (
-    <Box
-      style={{
-        position: 'fixed',
-        left: selection.x,
-        top: selection.y,
-        transform: 'translateX(-50%)',
-        zIndex: 1000,
+    <AnchoredMenu
+      x={selection.x}
+      y={selection.y}
+      centered
+      onClose={() => {
+        setMenuOpened(false);
+        setSelection(null);
       }}
+      dropdownRef={dropdownRef}
     >
-      <Menu
-        opened={true}
-        onClose={() => {
-          setMenuOpened(false);
-          setSelection(null);
-        }}
-        onOpen={() => setMenuOpened(true)}
-        position="bottom"
-        withArrow
-        arrowPosition="center"
-        shadow="md"
-        styles={{
-          dropdown: {
-            background: 'var(--mantine-color-dark-6)',
-            border: '1px solid var(--mantine-color-dark-4)',
-          },
-          item: {
-            fontSize: 12,
-          },
-        }}
+      <Menu.Label>
+        <Text size="xs" lineClamp={1} maw={200} title={selection.text}>
+          "{selection.text}"
+        </Text>
+      </Menu.Label>
+      <Menu.Item
+        leftSection={<IconFilter size={14} />}
+        onClick={handleAddToExclusion}
       >
-        <Menu.Target>
-          <Box />
-        </Menu.Target>
-        <Menu.Dropdown ref={dropdownRef}>
-          <Menu.Label>
-            <Text size="xs" lineClamp={1} maw={200} title={selection.text}>
-              "{selection.text}"
-            </Text>
-          </Menu.Label>
-          <Menu.Item
-            leftSection={<IconFilter size={14} />}
-            onClick={handleAddToExclusion}
-          >
-            Add to exclusion filters
-          </Menu.Item>
-          {canExtractPath && (
-            <Menu.Item
-              leftSection={<IconFolderOff size={14} />}
-              onClick={handleAddPathToExclusion}
-            >
-              Add parent path to exclusions
-            </Menu.Item>
-          )}
-          <Menu.Divider />
-          <Menu.Item
-            leftSection={<IconSearch size={14} />}
-            onClick={handleSearchFor}
-          >
-            Search for this
-          </Menu.Item>
-          <Menu.Item
-            leftSection={<IconCopy size={14} />}
-            onClick={() => void handleCopy()}
-            closeMenuOnClick={false}
-          >
-            Copy string
-          </Menu.Item>
-          {copyFailed && (
-            <Text size="xs" c="red" role="alert" px="sm" py={4} maw={240}>
-              Could not copy automatically. The text is still selected: press Ctrl+C (Cmd+C on macOS).
-            </Text>
-          )}
-        </Menu.Dropdown>
-      </Menu>
-    </Box>
+        Add to exclusion filters
+      </Menu.Item>
+      {canExtractPath && (
+        <Menu.Item
+          leftSection={<IconFolderOff size={14} />}
+          onClick={handleAddPathToExclusion}
+        >
+          Add parent path to exclusions
+        </Menu.Item>
+      )}
+      <Menu.Divider />
+      <Menu.Item
+        leftSection={<IconSearch size={14} />}
+        onClick={handleSearchFor}
+      >
+        Search for this
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconCopy size={14} />}
+        onClick={() => void handleCopy()}
+        closeMenuOnClick={false}
+      >
+        Copy string
+      </Menu.Item>
+      {copyFailed && (
+        <Text size="xs" c="red" role="alert" px="sm" py={4} maw={240}>
+          Could not copy automatically. The text is still selected: press Ctrl+C (Cmd+C on macOS).
+        </Text>
+      )}
+    </AnchoredMenu>
   );
 }
 

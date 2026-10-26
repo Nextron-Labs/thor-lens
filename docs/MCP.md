@@ -283,9 +283,12 @@ Example client configuration:
   observation-only scan messages.
 - THOR v11 audit trails likewise retain `timestamps.OBSERVED` and audit-message
   `time` as `observed_at`, without using scan time to position incident evidence.
-  An assessment can have `time_kind: UNTIMED` and a populated `observed_at`;
-  `fully_untimed_rows` counts assessments without timeline time, not necessarily
-  without any timestamp. Structured `Init` system and invocation information is
+  An assessment can have `time_kind: UNTIMED` and a populated `observed_at`.
+  `fully_untimed_rows` counts every row without timeline time except scan
+  messages with an observation time, so it includes unparsed records and other
+  diagnostics; `assessment_source_records - timed_assessment_records` is the
+  number of assessments without timeline time, which may still have an
+  observation time. Structured `Init` system and invocation information is
   preserved, with hostname and scan ID applied to subsequent records in the
   same finite input file. Audit Report counters do not establish complete
   assessment coverage or population eligibility.

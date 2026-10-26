@@ -940,6 +940,150 @@ describe('App filter presets', () => {
   });
 });
 
+describe('App untimed evidence shortcut', () => {
+  function row(index: number, title: string, recordKind: string, objectType: string, timeKind: string): EventSummary {
+    const untimed = timeKind === 'UNTIMED';
+    return {
+      event_id: (0x100 + index).toString(16).padStart(16, '0'),
+      ts: untimed ? '1970-01-01T00:00:00Z' : new Date(Date.UTC(2024, 0, 10, 12, index)).toISOString(),
+      ts_precision: untimed ? 'none' : 'second',
+      object_type: objectType,
+      time_kind: timeKind,
+      record_kind: recordKind,
+      title,
+      entity: `/evidence/${index}`,
+      score: 50,
+      hostname: 'host1',
+      ...(recordKind === 'message' ? { observed_at: '2024-01-10T12:00:00Z' } : {}),
+    };
+  }
+
+  // An audit trail as the importer stores it: two timed and three untimed
+  // assessment records, two unparsed input lines and three scan messages
+  // with an observation time. A row without a timeline time is UNTIMED.
+  const ROWS = [
+    row(0, 'Timed assessment 1', 'assessment', 'file', 'MODIFIED'),
+    row(1, 'Timed assessment 2', 'assessment', 'file', 'MODIFIED'),
+    row(2, 'Untimed assessment 1', 'assessment', 'named pipe', 'UNTIMED'),
+    row(3, 'Untimed assessment 2', 'assessment', 'named pipe', 'UNTIMED'),
+    row(4, 'Untimed assessment 3', 'assessment', 'named pipe', 'UNTIMED'),
+    row(5, 'Unparsed input record 1', 'diagnostic', 'unparsed record', 'UNTIMED'),
+    row(6, 'Unparsed input record 2', 'diagnostic', 'unparsed record', 'UNTIMED'),
+    row(7, 'Scan message 1', 'message', 'message', 'UNTIMED'),
+    row(8, 'Scan message 2', 'message', 'message', 'UNTIMED'),
+    row(9, 'Scan message 3', 'message', 'message', 'UNTIMED'),
+  ];
+
+  // The importer's counts for these rows: fully_untimed_rows is every
+  // untimed row except the scan messages with an observation time.
+  const META = caseMeta({
+    input_lines: 10,
+    source_records: 10,
+    timeline_rows: 10,
+    timeline_timed_rows: 2,
+    untimed_rows: 8,
+    observation_only_rows: 3,
+    fully_untimed_rows: 5,
+    assessment_source_records: 5,
+    timed_assessment_records: 2,
+    fallback_lines: 2,
+    parse_errors: 2,
+    import_diagnostics: 2,
+    record_kind_counts: { assessment: 5, diagnostic: 2, message: 3 },
+    object_type_counts: { file: 2, 'named pipe': 3, 'unparsed record': 2, message: 3 },
+  });
+
+  beforeEach(() => {
+    server.meta = META;
+    server.events = ROWS;
+    // The fake API answers every event query with server.events. Filter
+    // them by record role and time kind first, as the server does.
+    const fakeApi = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if (url.pathname === '/api/events') {
+        const recordKinds = url.searchParams.get('record_kinds')?.split(',');
+        const timeKinds = url.searchParams.get('time_kinds')?.split(',');
+        const includeTimeKinds = url.searchParams.get('time_kind_mode') !== 'exclude';
+        server.events = ROWS.filter((event) => (
+          (!recordKinds || recordKinds.includes(event.record_kind || ''))
+          && (!timeKinds || timeKinds.includes(event.time_kind) === includeTimeKinds)
+        ));
+      }
+      return fakeApi(input, init);
+    });
+  });
+
+  const tableResults = () => Number(screen.getByText(/^\d+ table results?$/).textContent!.split(' ')[0]);
+
+  it('counts the rows that its click shows', async () => {
+    renderApp();
+    await screen.findByText('Timed assessment 1');
+    const shortcut = screen.getByRole('button', { name: /^\d+ no timeline time$/ });
+    const counted = Number(shortcut.textContent!.split(' ')[0]);
+
+    fireEvent.click(shortcut);
+
+    await waitFor(() => expect(screen.queryByText('Timed assessment 1')).toBeNull());
+    expect({ counted, shown: tableResults() }).toEqual({ counted: 3, shown: 3 });
+  });
+});
+
+describe('App right-click menus', () => {
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+  });
+
+  function select(element: Element) {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  // The event menu offers the related-event pivots; the selection menu
+  // copies the selected text.
+  const openMenus = () => screen.queryAllByRole('menu').map((menu) => (
+    within(menu).queryByRole('menuitem', { name: 'Copy string' }) ? 'selection' : 'event'
+  ));
+
+  it('opens only the event menu on a table row while text is selected', async () => {
+    await renderTimeline();
+    select(screen.getByText('Event 1 title'));
+
+    fireEvent.contextMenu(screen.getByText('Event 0 title'));
+
+    await screen.findByRole('menuitem', { name: 'Based on time' });
+    expect(openMenus()).toEqual(['event']);
+  });
+
+  it('opens only the event menu on selected text in the evidence details', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByText('Event 0 title'));
+    await screen.findByRole('tab', { name: 'Overview' });
+    // The title in the details header; the other one is in the table row.
+    const title = screen.getAllByText('Event 0 title').find((node) => !node.closest('[aria-selected]'))!;
+    select(title);
+
+    fireEvent.contextMenu(title);
+
+    await screen.findByRole('menuitem', { name: 'Based on time' });
+    expect(openMenus()).toEqual(['event']);
+  });
+
+  it('opens the selection menu on selected text outside the evidence', async () => {
+    await renderTimeline();
+    const resultCount = screen.getByText('3 table results');
+    select(resultCount);
+
+    fireEvent.contextMenu(resultCount);
+
+    await screen.findByRole('menuitem', { name: 'Copy string' });
+    expect(openMenus()).toEqual(['selection']);
+  });
+});
+
 describe('App facet semantics', () => {
   // App shows the assessment presets and the Time Basis column when the case
   // metadata or the filtered counts carry a meaningful record role or time
