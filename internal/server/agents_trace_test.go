@@ -3,8 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -342,6 +345,97 @@ func TestHandleGetAgentRunAnnotationsFiltersByRunAndType(t *testing.T) {
 	}
 	if payload.Annotations[0].AnnotationType != "tag" || payload.Annotations[0].Provenance.SeedEventID != "seed-1" {
 		t.Fatalf("annotation = %#v", payload.Annotations[0])
+	}
+}
+
+// GET /api/agents/runs/{run_id}/annotations says when records follow the
+// ones it returns, and after_id reads them.
+func TestHandleGetAgentRunAnnotationsPagesByID(t *testing.T) {
+	caseDir := t.TempDir()
+	statusStore, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = statusStore.Close() })
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = annotations.Close() })
+	if err := statusStore.CreateRunWithScenarioID("run-1", "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	provenance := storage.AnnotationProvenance{RunID: "run-1", ScenarioID: "scenario-1"}
+	for _, tag := range []string{"first", "second", "third"} {
+		if err := annotations.AddTagWithProvenance("event-1", tag, provenance); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := &APIHandler{
+		annotations: annotations,
+		agentService: &AgentService{
+			statusStore: statusStore,
+			workers:     make(map[string]*AgentWorker),
+		},
+	}
+	type page struct {
+		Annotations []storage.AnnotationProvenanceRecord `json:"annotations"`
+		Count       int                                  `json:"count"`
+		Truncated   bool                                 `json:"truncated"`
+	}
+	get := func(query string) (int, page, string) {
+		request := httptest.NewRequest(http.MethodGet, "/api/agents/runs/run-1/annotations?"+query, nil)
+		request.SetPathValue("run_id", "run-1")
+		response := httptest.NewRecorder()
+		handler.HandleGetAgentRunAnnotations(response, request)
+		var payload page
+		if response.Code == http.StatusOK {
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode %s: %v", query, err)
+			}
+		}
+		return response.Code, payload, response.Body.String()
+	}
+	values := func(records []storage.AnnotationProvenanceRecord) []string {
+		got := make([]string, 0, len(records))
+		for _, record := range records {
+			got = append(got, record.Value)
+		}
+		return got
+	}
+
+	for _, test := range []struct {
+		name, query string
+		want        []string
+		truncated   bool
+	}{
+		{"every record", "", []string{"first", "second", "third"}, false},
+		{"limit below the records", "limit=2", []string{"first", "second"}, true},
+		{"limit at the records", "limit=3", []string{"first", "second", "third"}, false},
+	} {
+		code, payload, body := get(test.query)
+		if code != http.StatusOK {
+			t.Fatalf("%s: status = %d body=%s", test.name, code, body)
+		}
+		if got := values(payload.Annotations); !slices.Equal(got, test.want) || payload.Count != len(test.want) || payload.Truncated != test.truncated {
+			t.Fatalf("%s: annotations %q, count %d, truncated %v; want %q, %d, %v",
+				test.name, got, payload.Count, payload.Truncated, test.want, len(test.want), test.truncated)
+		}
+	}
+
+	_, first, _ := get("limit=2")
+	code, next, body := get(fmt.Sprintf("limit=2&after_id=%d", first.Annotations[1].ID))
+	if code != http.StatusOK {
+		t.Fatalf("next page: status = %d body=%s", code, body)
+	}
+	if got := values(next.Annotations); !slices.Equal(got, []string{"third"}) || next.Truncated {
+		t.Fatalf("next page = %q, truncated %v; want [third], false", got, next.Truncated)
+	}
+
+	for _, query := range []string{"after_id=-1", "after_id=x"} {
+		if code, _, body := get(query); code != http.StatusBadRequest || !strings.Contains(body, "after_id") {
+			t.Fatalf("%s: status = %d body=%s; want 400 naming after_id", query, code, body)
+		}
 	}
 }
 
