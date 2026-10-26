@@ -380,6 +380,16 @@ the reply, without the blanks. Earlier versions stored any length and,
 except in the bundle, kept the blanks; values they stored are left as they
 are.
 
+`remove_tag` and `get_events_by_tags` trim the tags they are given the same
+way, without the limit, and compare each stored tag without its blanks too.
+So `remove_tag` with `" x "` removes the tag `x` that `add_tag` stored for
+`" x "`, and a tag that an earlier version stored with blanks is removed and
+found under any spelling, its trimmed one included; `remove_tag` removes
+every spelling of the tag on the event. A `tag` that is blank after trimming
+is refused, as `add_tag` refuses it, and `remove_tag` echoes the trimmed
+`tag`. Earlier versions compared tags exactly, so `remove_tag` answered
+`unchanged` for the spelling that `add_tag` had been given.
+
 ### Structured-assessment boundary
 
 Ordinary MCP annotation calls such as `add_tag`, `add_comment`, and

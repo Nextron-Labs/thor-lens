@@ -1218,7 +1218,8 @@ func (s *AnnotationsStore) DeleteTagWithCategory(eventID, tag, category string) 
 
 // DeleteTagWithCategoryIfPresent removes a tag like DeleteTagWithCategory and
 // reports whether it did. It returns false when the event carries no such tag
-// in that category.
+// in that category. Tags are compared as TrimTag leaves them, so every
+// spelling of the tag goes, also one an older version stored with blanks.
 func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category string) (bool, error) {
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
@@ -1229,13 +1230,14 @@ func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category
 		return false, err
 	}
 	defer tx.Rollback()
+	tag = TrimTag(tag)
 	reserved := isReservedCaseDispositionTag(tag)
 	result, err := tx.Exec(`
 		DELETE FROM tags
 		WHERE event_id = ? AND category = ?
 		  AND (
-			(? = 1 AND tag = ? COLLATE NOCASE)
-			OR (? = 0 AND tag = ?)
+			(? = 1 AND trim(tag, ?) = ? COLLATE NOCASE)
+			OR (? = 0 AND trim(tag, ?) = ?)
 		  )
 		  AND NOT (
 			? = 1 AND EXISTS (
@@ -1244,7 +1246,7 @@ func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category
 			)
 		  )`,
 		eventID, category,
-		reserved, tag, reserved, tag,
+		reserved, blanks, tag, reserved, blanks, tag,
 		reserved, CaseDispositionDismissed,
 	)
 	if err != nil {
@@ -2099,6 +2101,7 @@ func (s *AnnotationsStore) RemoveFromSelectionIfPresent(selectionID int64, event
 
 // GetEventIDsByTags returns event IDs that have the specified tags
 // tagLogic can be "or" (any of the tags) or "and" (all of the tags)
+// Tags are compared as TrimTag leaves them, the requested and the stored ones.
 // Blank and repeated tags are ignored.
 func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]string, error) {
 	tags = distinctNonBlankTags(tags)
@@ -2107,9 +2110,10 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 	}
 
 	var query string
-	args := make([]interface{}, len(tags))
-	for i, tag := range tags {
-		args[i] = tag
+	args := make([]interface{}, 0, len(tags)+3)
+	args = append(args, blanks)
+	for _, tag := range tags {
+		args = append(args, tag)
 	}
 
 	if tagLogic == "and" {
@@ -2125,11 +2129,11 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 		query = `
 			SELECT event_id 
 			FROM tags 
-			WHERE tag IN (` + placeholders + `)
+			WHERE trim(tag, ?) IN (` + placeholders + `)
 			GROUP BY event_id 
-			HAVING COUNT(DISTINCT tag) = ?
+			HAVING COUNT(DISTINCT trim(tag, ?)) = ?
 		`
-		args = append(args, len(tags))
+		args = append(args, blanks, len(tags))
 	} else {
 		// OR logic: event must have ANY of the specified tags
 		placeholders := ""
@@ -2142,7 +2146,7 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 		query = `
 			SELECT DISTINCT event_id 
 			FROM tags 
-			WHERE tag IN (` + placeholders + `)
+			WHERE trim(tag, ?) IN (` + placeholders + `)
 		`
 	}
 
@@ -2163,16 +2167,16 @@ func (s *AnnotationsStore) GetEventIDsByTags(tags []string, tagLogic string) ([]
 	return eventIDs, rows.Err()
 }
 
-// distinctNonBlankTags drops blank and repeated entries from a tag filter.
-// Without this the AND query, which requires COUNT(DISTINCT tag) to equal the
-// number of tags, can never match a filter that repeats a tag or carries a
-// blank entry. Tags are compared exactly, as stored, so a tag saved with
-// surrounding spaces stays findable.
+// distinctNonBlankTags trims the entries of a tag filter as TrimTag does and
+// drops blank and repeated ones. Without this the AND query, which requires
+// the number of distinct matching tags to equal the number of tags, can never
+// match a filter that repeats a tag, in any spelling, or carries a blank entry.
 func distinctNonBlankTags(tags []string) []string {
 	distinct := make([]string, 0, len(tags))
 	seen := make(map[string]struct{}, len(tags))
 	for _, tag := range tags {
-		if strings.TrimSpace(tag) == "" {
+		tag = TrimTag(tag)
+		if tag == "" {
 			continue
 		}
 		if _, duplicate := seen[tag]; duplicate {
