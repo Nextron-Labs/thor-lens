@@ -46,9 +46,9 @@ import {
   formatRelativeTime,
 } from '../utils/format';
 import {
+  recentScanOrder,
   scanCompletion,
-  scanIsComplete,
-  scanIsConnected,
+  scanHealth,
   scanRowKey,
 } from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
@@ -82,32 +82,6 @@ function snapshotCaseName(
   snapshot: NetworkIngestSnapshot | undefined,
 ): string | undefined {
   return snapshot?.case_name ?? response?.case_name;
-}
-
-function scanHealth(scan: IngestScanSummary): StatusPresentation {
-  const coverage = scan.coverage;
-  if (scan.last_error_message) return { color: 'red', label: 'Error' };
-  if (coverage === 'count_mismatch'
-    || scan.conflicting_finish === true
-    || (scan.post_finish_records ?? 0) > 0) {
-    return { color: 'orange', label: 'Needs review' };
-  }
-  if (scanIsComplete(scan) && coverage === 'count_consistent') {
-    return { color: 'green', label: 'Healthy' };
-  }
-  return { color: 'gray', label: 'Not reported' };
-}
-
-function sortedScans(scans: IngestScanSummary[]): IngestScanSummary[] {
-  return [...scans].sort((left, right) => {
-    if (scanIsConnected(left) !== scanIsConnected(right)) return scanIsConnected(left) ? -1 : 1;
-    const leftTime = Date.parse(left.last_received_at || left.first_received_at || '');
-    const rightTime = Date.parse(right.last_received_at || right.first_received_at || '');
-    const safeLeft = Number.isFinite(leftTime) ? leftTime : 0;
-    const safeRight = Number.isFinite(rightTime) ? rightTime : 0;
-    if (safeLeft !== safeRight) return safeRight - safeLeft;
-    return scanRowKey(left, 0).localeCompare(scanRowKey(right, 0));
-  });
 }
 
 function receiverPresentation(
@@ -375,7 +349,7 @@ const ScanRowsTable = memo(function ScanRowsTable({
   && sameLabels(previous.lastReceivedLabels, next.lastReceivedLabels));
 
 function ReceivedScansTable({ scans }: { scans: IngestScanSummary[] }) {
-  const orderedScans = useMemo(() => sortedScans(scans), [scans]);
+  const orderedScans = useMemo(() => [...scans].sort(recentScanOrder), [scans]);
   // Relative times move with the clock rather than with the data, so they are
   // recomputed on every render and passed down as plain strings.
   const lastReceivedLabels = orderedScans.map((scan) => (
