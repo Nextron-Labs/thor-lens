@@ -72,7 +72,8 @@ type annotationMutation struct {
 var ErrAgentAnnotationConflict = errors.New("this run already commented on the event with a different comment or bundle")
 
 // AnnotationProvenanceFilter limits attribution queries. Empty fields match
-// all values; Limit defaults to 1000 and is capped at 10,000.
+// all values; Limit defaults to 1000 and is capped at 10,000. Records come in
+// ID order, so passing the last ID returned as AfterID reads the next ones.
 type AnnotationProvenanceFilter struct {
 	RunID          string
 	ScenarioID     string
@@ -80,6 +81,7 @@ type AnnotationProvenanceFilter struct {
 	EventID        string
 	AnnotationType string
 	CurrentOnly    bool
+	AfterID        int64
 	Limit          int
 }
 
@@ -2191,6 +2193,10 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 		}
 		conditions = append(conditions, "p.annotation_type = ?")
 		args = append(args, filter.AnnotationType)
+	}
+	if filter.AfterID > 0 {
+		conditions = append(conditions, "p.id > ?")
+		args = append(args, filter.AfterID)
 	}
 	if filter.CurrentOnly {
 		conditions = append(conditions, `p.reverted_at IS NULL AND (

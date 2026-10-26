@@ -986,7 +986,10 @@ pause or resume now. `GET /api/agents/runs/{id}`, its `/thinking`, `/steps`,
 `/stats` and `/annotations`, `POST /api/agents/runs/{id}/revert-annotations`
 and `DELETE /api/agents/runs/{id}` answer `404` for a run that does not exist,
 and `500` when the run history cannot be read or written. `/steps` answers
-`[]` for a run without steps. The scenario editor's `GET` and `PUT
+`[]` for a run without steps. `/annotations` lists the run's attribution
+records in ID order, at most `limit` (default 1000, at most 10,000); its
+`truncated` is `true` when more follow, and `after_id` set to the last `id`
+returned reads them. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 
