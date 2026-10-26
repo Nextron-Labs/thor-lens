@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, useRef, useEffect, useCallback } from 'react';
+import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
 import { ActionIcon, Badge, Box, Group, Button, Loader, Tooltip, Text, Stack, Select, SegmentedControl, Popover, Checkbox, ScrollArea, TextInput } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import {
@@ -20,7 +20,6 @@ import type {
 } from '../hooks/useAppState';
 import {
   getComparisonHostnameColor,
-  getObjectTypeColor,
   NEUTRAL_HOST_COLOR,
 } from '../theme';
 import { formatUtcDateTime } from '../utils/eventTime';
@@ -28,10 +27,9 @@ import {
   comparedHostComposition,
   hostAccessibleSummary,
   MAX_COMPARED_HOSTS,
-  rankedHostCounts,
   resolveComparedHostnames,
 } from '../utils/hostBreakdown';
-import { getThorScoreBand, getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
+import { getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
 import {
   bucketIndexesInRange,
   bucketSelectionRange,
@@ -46,6 +44,7 @@ import {
   timelineDateTimesEqual,
   withEmptyBuckets,
 } from '../utils/timelineRange';
+import { HistogramBar, HOST_BREAKDOWN_HEIGHT, type HistogramBarModel } from './HistogramBar';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -105,74 +104,6 @@ const HISTOGRAM_HORIZONTAL_PADDING = 8;
 const HISTOGRAM_BAR_GAP = 1;
 const MIN_HISTOGRAM_BAR_WIDTH = 2;
 const MAX_HISTOGRAM_BAR_WIDTH = 24;
-const SELECTED_BAR_OUTLINE = '1px solid var(--mantine-color-gray-1)';
-const MAX_TOOLTIP_HOSTS = 5;
-const HOST_BREAKDOWN_HEIGHT = 6;
-// A bucket's type and host counts are only in its details: show them on
-// keyboard focus and touch as well as on mouse hover.
-const BUCKET_TOOLTIP_EVENTS = { hover: true, focus: true, touch: true };
-
-function HostBreakdown({
-  counts,
-  comparedHostnames,
-  includeOther = false,
-  scoreMode = false,
-}: {
-  counts: Record<string, number> | undefined;
-  comparedHostnames: string[];
-  includeOther?: boolean;
-  scoreMode?: boolean;
-}) {
-  const ranked = rankedHostCounts(counts);
-  if (ranked.length === 0) return null;
-
-  const total = ranked.reduce((sum, [, count]) => sum + count, 0);
-  const explicitBreakdown = comparedHostnames.length > 0;
-  const visible = explicitBreakdown
-    ? comparedHostComposition(counts, comparedHostnames, includeOther)
-    : ranked.slice(0, MAX_TOOLTIP_HOSTS).map(([hostname, count]) => ({
-        key: hostname,
-        label: hostname,
-        count,
-        color: NEUTRAL_HOST_COLOR,
-      }));
-  const remaining = explicitBreakdown ? 0 : ranked.length - visible.length;
-
-  return (
-    <Stack gap={3} mt={3}>
-      <Text size="xs" c="gray.4">
-        {scoreMode
-          ? 'Timeline points by host (not score)'
-          : explicitBreakdown
-            ? 'Host breakdown (timeline-point share)'
-            : `Hosts in bucket (${ranked.length})`}
-      </Text>
-      {visible.map((entry) => (
-        <Group key={entry.key} gap="xs" justify="space-between" wrap="nowrap">
-          <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-            <Box
-              aria-hidden="true"
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: 2,
-                background: entry.color,
-                flexShrink: 0,
-              }}
-            />
-            <Text size="xs" c="gray.2" ff="monospace" truncate>{entry.label}</Text>
-          </Group>
-          <Text size="xs" c="gray.3" ff="monospace">
-            {entry.count.toLocaleString()} · {total > 0 ? Math.round((entry.count / total) * 100) : 0}%
-          </Text>
-        </Group>
-      ))}
-      {remaining > 0 ? (
-        <Text size="xs" c="gray.5">+{remaining} other {remaining === 1 ? 'host' : 'hosts'}</Text>
-      ) : null}
-    </Stack>
-  );
-}
 
 // How many bars of the minimum width fit a chart this wide.
 function maxBarsForWidth(width: number): number {
@@ -185,270 +116,6 @@ function maxBarsForWidth(width: number): number {
     ),
   );
 }
-
-function CountBucketTooltip({
-  bucket,
-  totalBucket,
-  bucketSize,
-  comparedHostnames,
-  includeOther,
-}: {
-  bucket: TimeBucket;
-  totalBucket: TimeBucket;
-  bucketSize: string;
-  comparedHostnames: string[];
-  includeOther: boolean;
-}) {
-  const typeCounts = Object.entries(bucket.type_counts || {})
-    .sort(([, left], [, right]) => right - left);
-  const visibleTypes = typeCounts.slice(0, 5);
-  const remainingTypes = typeCounts.length - visibleTypes.length;
-
-  return (
-    <Stack gap={4} miw={190}>
-      <Text size="xs" fw={600} c="gray.0">
-        {formatBucketLabel(bucket.bucket, bucketSize)}
-      </Text>
-      <Text size="xs" c="gray.3">
-        {totalBucket.total !== bucket.total
-          ? `${bucket.total.toLocaleString()} selected / ${totalBucket.total.toLocaleString()} total`
-          : `${bucket.total.toLocaleString()} timeline point${bucket.total === 1 ? '' : 's'}`}
-      </Text>
-      <Group gap="md" justify="space-between" wrap="nowrap">
-        <Text size="xs" c="gray.3">Highest score</Text>
-        <Text size="xs" c="gray.1" ff="monospace">
-          {Math.round(bucket.max_score || 0)}
-        </Text>
-      </Group>
-      {visibleTypes.map(([type, count]) => (
-        <Group key={type} gap="xs" justify="space-between" wrap="nowrap">
-          <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-            <Box
-              style={{
-                width: 8,
-                height: 8,
-                flexShrink: 0,
-                borderRadius: 2,
-                background: getObjectTypeColor(type),
-              }}
-            />
-            <Text size="xs" c="gray.2" truncate>
-              {type}
-            </Text>
-          </Group>
-          <Text size="xs" c="gray.3" ff="monospace">
-            {count.toLocaleString()}
-          </Text>
-        </Group>
-      ))}
-      {remainingTypes > 0 && (
-        <Text size="xs" c="gray.5">
-          +{remainingTypes} more object type{remainingTypes === 1 ? '' : 's'}
-        </Text>
-      )}
-      <HostBreakdown
-        counts={bucket.hostname_counts}
-        comparedHostnames={comparedHostnames}
-        includeOther={includeOther}
-      />
-    </Stack>
-  );
-}
-
-function ScoreBucketTooltip({
-  bucket,
-  totalBucket,
-  bucketSize,
-  comparedHostnames,
-  includeOther,
-}: {
-  bucket: ScoreBucket;
-  totalBucket: ScoreBucket;
-  bucketSize: string;
-  comparedHostnames: string[];
-  includeOther: boolean;
-}) {
-  return (
-    <Stack gap={4} miw={170}>
-      <Text size="xs" fw={600} c="gray.0">
-        {formatBucketLabel(bucket.bucket, bucketSize)}
-      </Text>
-      <Group gap="md" justify="space-between" wrap="nowrap">
-        <Text size="xs" c="gray.3">{totalBucket.count !== bucket.count ? 'Selected / total' : 'Timeline points'}</Text>
-        <Text size="xs" c="gray.1" ff="monospace">
-          {totalBucket.count !== bucket.count
-            ? `${bucket.count.toLocaleString()} / ${totalBucket.count.toLocaleString()}`
-            : bucket.count.toLocaleString()}
-        </Text>
-      </Group>
-      <Group gap="md" justify="space-between" wrap="nowrap">
-        <Text size="xs" c="gray.3">Score sum</Text>
-        <Text size="xs" c="gray.1" ff="monospace">
-          {Math.round(bucket.sum_score).toLocaleString()}
-        </Text>
-      </Group>
-      <Group gap="md" justify="space-between" wrap="nowrap">
-        <Text size="xs" c="gray.3">Highest score</Text>
-        <Text size="xs" c="gray.1" ff="monospace">
-          {Math.round(bucket.max_score)}
-        </Text>
-      </Group>
-      {getThorScoreBand(bucket.max_score) === 'unscored' && (
-        <Text size="xs" c="gray.5">No score above 20 in this bucket</Text>
-      )}
-      <HostBreakdown
-        counts={bucket.hostname_counts}
-        comparedHostnames={comparedHostnames}
-        includeOther={includeOther}
-        scoreMode
-      />
-    </Stack>
-  );
-}
-
-// What one bar shows. It depends only on the loaded buckets and the display
-// options, so dragging a selection or moving focus does not rebuild it.
-type HistogramBarModel = {
-  key: string;
-  ariaLabel: string;
-  baselineHeight: string;
-  baselineMinHeight: number;
-  baselineOpacity: number;
-  height: string;
-  minHeight: number;
-  color: string;
-  hostStrip: Array<{ key: string; count: number; color: string }>;
-} & (
-  | { mode: 'count'; bucket: TimeBucket; totalBucket: TimeBucket }
-  | { mode: 'score'; bucket: ScoreBucket; totalBucket: ScoreBucket }
-);
-
-interface HistogramBarProps {
-  model: HistogramBarModel;
-  index: number;
-  width: number;
-  tabbable: boolean;
-  selected: boolean;
-  dimmed: boolean;
-  dragging: boolean;
-  bucketSize: string;
-  comparedHostnames: string[];
-  includeOther: boolean;
-  registerBucket: (index: number, node: HTMLDivElement | null) => void;
-  onFocusBucket: (index: number) => void;
-  onBucketKeyDown: (event: React.KeyboardEvent<HTMLDivElement>, index: number) => void;
-}
-
-// A histogram can hold more than a thousand bars. Each one re-renders only when
-// its own props change, such as entering the selection or becoming tabbable.
-const HistogramBar = memo(function HistogramBar({
-  model,
-  index,
-  width,
-  tabbable,
-  selected,
-  dimmed,
-  dragging,
-  bucketSize,
-  comparedHostnames,
-  includeOther,
-  registerBucket,
-  onFocusBucket,
-  onBucketKeyDown,
-}: HistogramBarProps) {
-  return (
-    <Tooltip
-      label={model.mode === 'count' ? (
-        <CountBucketTooltip
-          bucket={model.bucket}
-          totalBucket={model.totalBucket}
-          bucketSize={bucketSize}
-          comparedHostnames={comparedHostnames}
-          includeOther={includeOther}
-        />
-      ) : (
-        <ScoreBucketTooltip
-          bucket={model.bucket}
-          totalBucket={model.totalBucket}
-          bucketSize={bucketSize}
-          comparedHostnames={comparedHostnames}
-          includeOther={includeOther}
-        />
-      )}
-      position="top"
-      withArrow
-      openDelay={100}
-      events={BUCKET_TOOLTIP_EVENTS}
-      color="dark.8"
-      styles={{ tooltip: { border: '1px solid var(--mantine-color-dark-4)' } }}
-    >
-      <Box
-        ref={(node) => registerBucket(index, node)}
-        data-timeline-bucket={index}
-        role="button"
-        tabIndex={tabbable ? 0 : -1}
-        aria-label={model.ariaLabel}
-        onFocus={() => onFocusBucket(index)}
-        onKeyDown={(event) => onBucketKeyDown(event, index)}
-        style={{
-          width,
-          flexShrink: 0,
-          height: '100%',
-          position: 'relative',
-          opacity: selected ? 1 : dimmed ? 0.3 : 0.8,
-          transition: dragging ? 'none' : 'opacity 0.15s',
-        }}
-      >
-        <Box
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: model.baselineHeight,
-            minHeight: model.baselineMinHeight,
-            background: 'var(--mantine-color-dark-3)',
-            opacity: model.baselineOpacity,
-            borderRadius: '2px 2px 0 0',
-          }}
-        />
-        <Box
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: model.height,
-            minHeight: model.minHeight,
-            background: model.color,
-            borderRadius: '2px 2px 0 0',
-            outline: selected ? SELECTED_BAR_OUTLINE : 'none',
-            overflow: 'hidden',
-          }}
-        >
-          {model.hostStrip.length > 0 ? (
-            <Box
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: HOST_BREAKDOWN_HEIGHT,
-                display: 'flex',
-              }}
-            >
-              {model.hostStrip.map((entry) => (
-                <Box key={entry.key} style={{ flex: entry.count, background: entry.color }} />
-              ))}
-            </Box>
-          ) : null}
-        </Box>
-      </Box>
-    </Tooltip>
-  );
-});
 
 export function TimelineHistogram({
   buckets,
