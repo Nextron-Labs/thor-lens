@@ -657,7 +657,6 @@ export interface AgentRun {
   annotations_reverted_at?: string;
   annotation_revert_status?: 'completed' | 'partial';
   limits?: AgentRunLimits;
-  current_step?: AgentStep;
   stats?: AgentStats;
   steps?: AgentStep[];
 }

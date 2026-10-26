@@ -28,7 +28,7 @@ import {
   IconAlertTriangle,
   IconRestore,
 } from '@tabler/icons-react';
-import type { AgentRun, AgentStep } from '../api/types';
+import type { AgentRun } from '../api/types';
 import { 
   stopAgentRun, 
   pauseAgentRun, 
@@ -211,10 +211,6 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
   const isActive = isRunning || run.status === 'pending';
-  const totalSteps = run.steps?.length || 0;
-  const completedSteps = run.steps?.filter((s) => s.status === 'completed').length || 0;
-  const currentStep = run.steps?.find((s) => s.status === 'running');
-  const stepProgress = totalSteps > 0 ? (completedSteps / totalSteps) * 100 : 0;
 
   // Poll for thinking log and progress every 2 s when running. A hidden page
   // skips the poll and fetches once when it is shown again. When the run
@@ -642,21 +638,6 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
           </Box>
         )}
 
-        {/* Step Progress (fallback) */}
-        {isRunning && !todoProgress && totalSteps > 0 && (
-          <Box>
-            <Group justify="space-between" mb={4}>
-              <Text size="sm" c="dimmed">
-                {currentStep ? `Step ${currentStep.step_index + 1}: ${currentStep.step_name}` : 'Starting...'}
-              </Text>
-              <Text size="sm" c="dimmed">
-                {completedSteps} / {totalSteps}
-              </Text>
-            </Group>
-            <Progress value={stepProgress} size="xl" color={statusColor} />
-          </Box>
-        )}
-
         {/* Live thinking for active workers; durable operational trace afterward. */}
         {(isRunning ? thinkingLog.length > 0 : run.status !== 'pending') && (
           <Box>
@@ -791,17 +772,7 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
         {/* Expanded details */}
         <Collapse in={expanded}>
           <Stack gap="xs" mt="sm">
-            <Text size="xs" fw={600}>Steps:</Text>
-            {run.steps && run.steps.length > 0 ? (
-              <Stack gap={4}>
-                {run.steps.map((step) => (
-                  <StepItem key={step.step_index} step={step} />
-                ))}
-              </Stack>
-            ) : (
-              <Text size="xs" c="dimmed">No steps yet</Text>
-            )}
-            <Text size="xs" c="dimmed" mt="xs">
+            <Text size="xs" c="dimmed">
               Started: {new Date(run.started_at).toLocaleString()}
             </Text>
             {run.completed_at && (
@@ -857,26 +828,5 @@ function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
         </Text>
       )}
     </Box>
-  );
-}
-
-function StepItem({ step }: { step: AgentStep }) {
-  const statusColor = step.status === 'completed' ? 'forensicGreen' : 
-                     step.status === 'partial' ? 'orange' :
-                     step.status === 'failed' ? 'forensicRed' :
-                     step.status === 'running' ? 'forensicBlue' : 'gray';
-  
-  return (
-    <Group gap="xs" p="xs" style={{ background: 'var(--mantine-color-dark-6)', borderRadius: 'var(--mantine-radius-sm)' }}>
-      <Badge size="xs" color={statusColor} variant="light">
-        {step.step_type}
-      </Badge>
-      <Text size="xs" style={{ flex: 1 }}>
-        {step.step_name}
-      </Text>
-      <Badge size="xs" variant="outline" color={statusColor}>
-        {step.status}
-      </Badge>
-    </Group>
   );
 }

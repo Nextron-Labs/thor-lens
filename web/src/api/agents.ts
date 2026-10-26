@@ -1,7 +1,5 @@
 import type {
   AgentRun,
-  AgentStats,
-  AgentStep,
   AgentConfig,
   ScenarioDocument,
   ScenariosResponse,
@@ -31,19 +29,6 @@ export async function startAgentRun(request: {
   config?: AgentConfig;
 }): Promise<{ run_id: string }> {
   return fetchJSON<{ run_id: string }>(`${API_BASE}/agents/runs`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-  });
-}
-
-// Start all scenarios sequentially (single agent)
-export async function startAllScenarios(request: {
-  dry_run?: boolean;
-  max_actions?: number;
-  config?: AgentConfig;
-}): Promise<{ run_id: string }> {
-  return fetchJSON<{ run_id: string }>(`${API_BASE}/agents/runs/all`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
@@ -168,16 +153,6 @@ export interface AgentProgress {
   skipped: number;
   failed: number;
   current_todo: string;
-}
-
-// Get steps for a run
-export async function getAgentRunSteps(runId: string): Promise<AgentStep[]> {
-  return fetchJSON<AgentStep[]>(`${API_BASE}/agents/runs/${runId}/steps`);
-}
-
-// Get statistics for a run
-export async function getAgentRunStats(runId: string): Promise<AgentStats> {
-  return fetchJSON<AgentStats>(`${API_BASE}/agents/runs/${runId}/stats`);
 }
 
 // Get agent configuration

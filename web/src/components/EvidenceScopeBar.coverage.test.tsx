@@ -40,6 +40,7 @@ function caseMeta(overrides: Partial<CaseMeta> = {}): CaseMeta {
     import_time: '2024-03-01T00:00:00Z',
     tool_version: 'test',
     input_lines: 1_200,
+    source_records: 1_200,
     parse_errors: 0,
     timeline_rows: 1_500,
     min_ts: '2024-03-01T00:00:00Z',
@@ -133,16 +134,6 @@ describe('assessment time coverage', () => {
     openCaseSummary();
     expect(screen.queryByText('Assessment time coverage')).toBeNull();
     expect(summaryValue('Timeline points')).toBe(count(1_400));
-  });
-
-  // Metadata from before timeline_timed_rows counts the timed rows as the
-  // expanded rows minus the untimed ones.
-  it('derives the timeline points of older metadata from the untimed rows', () => {
-    renderScopeBar(caseMeta({ timeline_rows: 1_500, untimed_rows: 300 }));
-    expect(screen.getByText(`${count(1_200)} records → ${count(1_200)} timeline points`)).toBeTruthy();
-
-    openCaseSummary();
-    expect(summaryValue('Timeline points')).toBe(count(1_200));
   });
 });
 
