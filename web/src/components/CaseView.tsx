@@ -771,6 +771,10 @@ export function CaseView({
   datasetKeyRef.current = datasetKey;
   const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
 
+  // Closing the case also stops a further page; the effect below stops its
+  // own load.
+  useEffect(() => () => pageAbortRef.current?.abort(), []);
+
   useEffect(() => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
