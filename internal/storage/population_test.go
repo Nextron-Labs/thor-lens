@@ -427,6 +427,52 @@ func TestAnalyzePopulationRunsThreeStatements(t *testing.T) {
 	}
 }
 
+// TestAnalyzePopulationWithoutDistributionsSkipsTheirStatement pins that an
+// analysis without distributions, as get_host's of its important findings,
+// runs two statements and answers everything else as the full analysis does.
+func TestAnalyzePopulationWithoutDistributionsSkipsTheirStatement(t *testing.T) {
+	engine, _ := newPopulationCacheEngine(t)
+	statement := &statementCountingContext{Context: context.Background()}
+	rows, err := engine.db.QueryContext(statement, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	perStatement := statement.calls.Load()
+
+	query := PopulationQuery{
+		Filter: EventsFilter{IncludeUntimed: true, MinScore: 1}, Meta: receivingPopulationCacheMeta(),
+		Limits: PopulationLimits{RepresentativeSamples: 3},
+	}
+	full, err := engine.AnalyzePopulationContext(context.Background(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Distributions) == 0 || len(full.RepresentativeSamples) == 0 || full.Matches.SourceRecords == 0 {
+		t.Fatalf("the fixture yields no distributions, samples or matches: %#v", full)
+	}
+	query.WithoutDistributions = true
+	analysis := &statementCountingContext{Context: context.Background()}
+	partial, err := engine.AnalyzePopulationContext(analysis, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := analysis.calls.Load(); perStatement == 0 || got != 2*perStatement {
+		t.Fatalf("analysis without distributions made %d context checks, want %d: two statements of %d checks each", got, 2*perStatement, perStatement)
+	}
+	if len(partial.Distributions) != 0 {
+		t.Errorf("analysis without distributions has distributions: %#v", partial.Distributions)
+	}
+	full.Distributions = nil
+	if !reflect.DeepEqual(partial, full) {
+		t.Errorf("analysis without distributions =\n%#v\nwant the full analysis without them:\n%#v", partial, full)
+	}
+}
+
 // TestAnalyzePopulationOfOneHostReusesCachedScanGroups pins that a condition
 // selecting one host and nothing else, as get_host's, reads its scan groups
 // from the cached scan evidence the host's scan list already loaded, and that

@@ -381,9 +381,11 @@ func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest
 	}
 	importantFilter := filter
 	importantFilter.MinScore = minScore
+	// Only the findings and their count are returned, not their distributions.
 	importantQuery := storage.PopulationQuery{
 		Filter: importantFilter, Meta: snapshot.meta.Ingestion, ExpectedGeneration: snapshot.generation,
-		Limits: storage.PopulationLimits{HostSummaries: 1, DistributionValues: 1, RepresentativeSamples: findingLimit},
+		Limits:               storage.PopulationLimits{HostSummaries: 1, RepresentativeSamples: findingLimit},
+		WithoutDistributions: true,
 	}
 	important, err := h.analyzePopulationForSnapshot(ctx, snapshot, importantQuery)
 	if err != nil {

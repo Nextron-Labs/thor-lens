@@ -55,6 +55,10 @@ type PopulationQuery struct {
 	Meta               *timeline.IngestionMeta
 	Limits             PopulationLimits
 	ExpectedGeneration uint64
+	// WithoutDistributions skips the statement that computes the
+	// distributions, for a caller that reads only the counts and samples;
+	// the analysis then has none.
+	WithoutDistributions bool
 }
 
 // PopulationExactPredicate adds an exact, case-insensitive characteristic to
@@ -296,7 +300,8 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	// Three statements, each scanning the events view once, answer the whole
 	// analysis: the per-scan groups, which also yield the totals and the host
 	// summaries, the distributions, and the samples. One host's scan groups
-	// come from the cached scan evidence instead.
+	// come from the cached scan evidence instead, and a query without
+	// distributions skips their statement.
 	cte, args, argNum := populationFilteredCTE(query.Filter, normalizedPredicates)
 	matchedScans, err := e.populationAnalysisScanMatches(ctx, lease, query.Filter, normalizedPredicates, cte, args)
 	if err != nil {
@@ -325,11 +330,13 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	result.HostsHasMore = hasMore
 	result.HostsTruncated = limits.HostOffset > 0 || hasMore
 
-	distributions, err := e.loadPopulationDistributions(ctx, cte, args, argNum, limits.DistributionValues)
-	if err != nil {
-		return nil, err
+	if !query.WithoutDistributions {
+		distributions, err := e.loadPopulationDistributions(ctx, cte, args, argNum, limits.DistributionValues)
+		if err != nil {
+			return nil, err
+		}
+		result.Distributions = distributions
 	}
-	result.Distributions = distributions
 
 	samples, err := e.loadPopulationSamples(ctx, cte, args, argNum, limits.RepresentativeSamples, NewScanStateResolver(query.Meta))
 	if err != nil {
