@@ -17,6 +17,7 @@ func TestEventPromptsTreatMissingEvidenceAsUncertainty(t *testing.T) {
 			lower := strings.Join(strings.Fields(strings.ToLower(prompt)), " ")
 			for _, rule := range []string{
 				"investigation_context.evidence_gaps",
+				"failed or were cut short",
 				"evidence_notes",
 				"omitted_tag_count",
 				"missing, not absent",

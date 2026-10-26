@@ -88,6 +88,16 @@ type windowedRelatedClient interface {
 	FindRelatedEventsWithWindow(context.Context, string, int, int) ([]mcpclient.Event, error)
 }
 
+// temporalResultClient and relatedResultClient also report whether the
+// limit cut a neighborhood short.
+type temporalResultClient interface {
+	GetEventsAroundTimeResult(context.Context, string, int, int) (*mcpclient.EventsAroundTimeResult, error)
+}
+
+type relatedResultClient interface {
+	FindRelatedEventsResult(context.Context, string, int, int) (*mcpclient.RelatedEventsResult, error)
+}
+
 type logLineNeighborhoodClient interface {
 	GetLogLineNeighborhood(context.Context, string, int, int) (*mcpclient.LogLineNeighborhoodResult, error)
 }
@@ -1787,7 +1797,9 @@ func narrowScoreShadowVerification(request llm.ToolRequest) (llm.ToolRequest, bo
 // Every failed query is traced as an error and returned as an evidence gap, so
 // the model is told which evidence is missing instead of reading its absence
 // as a finding. When every query fails there is no neighborhood to assess and
-// the error makes the todo retry.
+// the error makes the todo retry. A neighborhood that the query's limit cut
+// short is traced and returned as an evidence gap too, after the failures, so
+// the model does not take the cut list for the complete one.
 func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclient.Event, todo *TodoItem) ([]mcpclient.Event, []string, error) {
 	if event == nil {
 		return nil, nil, nil
@@ -1811,6 +1823,16 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 			Details: err.Error(), EventID: event.EventID, TodoID: todo.ID, ToolName: tool,
 		})
 	}
+	var cuts []string
+	queryCut := func(tool string, arguments map[string]any, note string) {
+		cuts = append(cuts, note)
+		encodedArguments, _ := json.Marshal(arguments)
+		e.thinkingLog.AddStructured(ThinkingEntry{
+			Phase: PhaseQuerying, Kind: "context_query_cut",
+			Summary: "Context neighborhood cut short", Details: note,
+			EventID: event.EventID, TodoID: todo.ID, ToolName: tool, Query: string(encodedArguments),
+		})
+	}
 
 	byID := make(map[string]mcpclient.Event, maxContextCandidates)
 	merge := func(events []mcpclient.Event) {
@@ -1824,9 +1846,10 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	}
 
 	if eventHasUsableTimestamp(event) {
+		temporalCut, cutWindow := "", 0
 		for index, windowMinutes := range progressiveContextWindows {
 			e.debugLog("Calling MCP GetEventsAroundTime (event_id=%s, window=%d, limit=%d)", event.EventID, windowMinutes, maxContextCandidates)
-			temporal, err := e.getTemporalContext(ctx, event.EventID, windowMinutes, maxContextCandidates)
+			temporal, err := e.temporalNeighborhood(ctx, event.EventID, windowMinutes, maxContextCandidates)
 			e.state.IncrementStat("mcp_calls")
 			queries++
 			if err != nil {
@@ -1838,16 +1861,26 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 				queryFailed("get_events_around_time", missing, err)
 				break
 			}
-			merge(temporal)
+			merge(temporal.Events)
+			if temporal.HasMore {
+				// A window holds the narrower ones, so the widest cut window
+				// describes the neighborhood.
+				temporalCut, cutWindow = temporalCutNote(windowMinutes, temporal), windowMinutes
+			}
 			e.thinkingLog.AddWithContext(PhaseQuerying,
 				fmt.Sprintf("Expanded temporal context to ±%d minutes", windowMinutes),
 				fmt.Sprintf("%d unique candidate events", len(byID)), event.EventID, todo.ID)
-			if len(temporal) >= maxContextCandidates || len(byID) >= maxContextCandidates {
+			if len(temporal.Events) >= maxContextCandidates || len(byID) >= maxContextCandidates {
 				e.thinkingLog.AddWithContext(PhaseQuerying, "Temporal expansion cap reached",
 					fmt.Sprintf("Stopped expansion at ±%d minutes to keep the neighborhood at or below %d events", windowMinutes, maxContextCandidates),
 					event.EventID, todo.ID)
 				break
 			}
+		}
+		if temporalCut != "" {
+			queryCut("get_events_around_time", map[string]any{
+				"event_id": event.EventID, "window_minutes": cutWindow, "limit": maxContextCandidates,
+			}, temporalCut)
 		}
 	} else if strings.EqualFold(strings.TrimSpace(event.ObjectType), "log line") {
 		// Untimed source logs cannot participate in timeline queries. When the
@@ -1875,14 +1908,17 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	if relatedLimit > maxContextCandidates {
 		relatedLimit = maxContextCandidates
 	}
-	related, err := e.mcpClient.FindRelatedEvents(ctx, event.EventID, "entity", relatedLimit)
+	related, err := e.relatedNeighborhood(ctx, event.EventID, relatedLimit)
 	e.state.IncrementStat("mcp_calls")
 	queries++
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to find linked context events")
 		queryFailed("find_related_events", "linked and reference-related events", err)
 	} else {
-		merge(related)
+		merge(related.Events)
+		if note := relatedCutNote(related); note != "" {
+			queryCut("find_related_events", map[string]any{"event_id": event.EventID, "limit": relatedLimit}, note)
+		}
 	}
 
 	// Keep the exact parent and root seed in the bounded candidate set. This is
@@ -1920,7 +1956,7 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	if len(combined) > maxContextCandidates {
 		combined = combined[:maxContextCandidates]
 	}
-	return combined, gaps, nil
+	return combined, append(gaps, cuts...), nil
 }
 
 func (e *Engine) getTemporalContext(ctx context.Context, eventID string, windowMinutes, limit int) ([]mcpclient.Event, error) {
@@ -1928,6 +1964,80 @@ func (e *Engine) getTemporalContext(ctx context.Context, eventID string, windowM
 		return client.GetEventsAroundTimeWithLimit(ctx, eventID, windowMinutes, limit)
 	}
 	return e.mcpClient.GetEventsAroundTime(ctx, eventID, windowMinutes)
+}
+
+// temporalNeighborhood is getTemporalContext with the number of events in the
+// window and whether the limit left some out, when the client reports them.
+func (e *Engine) temporalNeighborhood(ctx context.Context, eventID string, windowMinutes, limit int) (*mcpclient.EventsAroundTimeResult, error) {
+	if client, ok := e.mcpClient.(temporalResultClient); ok {
+		return client.GetEventsAroundTimeResult(ctx, eventID, windowMinutes, limit)
+	}
+	events, err := e.getTemporalContext(ctx, eventID, windowMinutes, limit)
+	return &mcpclient.EventsAroundTimeResult{Events: events, Total: len(events)}, err
+}
+
+// relatedNeighborhood returns the reference, entity and temporal matches of an
+// event in the server's default time window, and which groups left matches
+// out when the client reports it.
+func (e *Engine) relatedNeighborhood(ctx context.Context, eventID string, limit int) (*mcpclient.RelatedEventsResult, error) {
+	if client, ok := e.mcpClient.(relatedResultClient); ok {
+		// A zero window keeps the server's default, as the "entity" method of
+		// FindRelatedEvents does.
+		return client.FindRelatedEventsResult(ctx, eventID, 0, limit)
+	}
+	events, err := e.mcpClient.FindRelatedEvents(ctx, eventID, "entity", limit)
+	return &mcpclient.RelatedEventsResult{Events: events}, err
+}
+
+// temporalCutNote is the evidence gap of a temporal window that the limit cut
+// short. The server returns the events nearest to the pivot.
+func temporalCutNote(windowMinutes int, result *mcpclient.EventsAroundTimeResult) string {
+	if result.Total > len(result.Events) {
+		return fmt.Sprintf("temporal context within ±%d minutes is incomplete: the window holds %d events and only the nearest %d were retrieved",
+			windowMinutes, result.Total, len(result.Events))
+	}
+	return fmt.Sprintf("temporal context within ±%d minutes is incomplete: only the nearest %d events were retrieved",
+		windowMinutes, len(result.Events))
+}
+
+// relatedCutNote is the evidence gap of a find_related_events result whose
+// groups left matches out, with the reason or warning the server gave for
+// each, or "" when every group is complete. The server does not count the
+// matches it left out.
+func relatedCutNote(result *mcpclient.RelatedEventsResult) string {
+	var groups []string
+	for _, group := range []struct {
+		name    string
+		matches mcpclient.RelatedEventMatches
+	}{
+		{"reference matches", result.ReferenceMatches},
+		{"entity matches", result.EntityMatches},
+		{"temporal matches", result.TemporalMatches},
+	} {
+		if !group.matches.HasMore {
+			continue
+		}
+		var why []string
+		for _, text := range []string{group.matches.Reason, group.matches.Warning} {
+			if text = strings.TrimSpace(text); text != "" {
+				why = append(why, text)
+			}
+		}
+		if len(why) > 0 {
+			groups = append(groups, group.name+" ("+strings.Join(why, "; ")+")")
+		} else {
+			groups = append(groups, group.name)
+		}
+	}
+	if len(groups) == 0 {
+		return ""
+	}
+	listed := groups[len(groups)-1]
+	if len(groups) > 1 {
+		listed = strings.Join(groups[:len(groups)-1], ", ") + " and " + listed
+	}
+	return truncateEvidenceText(fmt.Sprintf("linked and reference-related events are incomplete: %d were retrieved, and more may exist among the %s",
+		len(result.Events), listed))
 }
 
 func eventHasUsableTimestamp(event *mcpclient.Event) bool {
