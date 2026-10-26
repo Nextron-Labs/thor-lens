@@ -59,39 +59,13 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 	classified := 0
 
 	for familyIndex, family := range policy.Families {
-		pools := make([][]deterministicDiscoveryCandidate, len(family.Queries))
-		for queryIndex, query := range family.Queries {
-			key := deterministicDiscoverySearchKey{
-				text:       strings.TrimSpace(query.Text),
-				objectType: strings.TrimSpace(query.ObjectType),
-			}
-			walk, cached := searchCache[key]
-			if !cached {
-				walk = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
-				searchCache[key] = walk
-				stats.calls += walk.calls
-			}
-			stats.searched(key.text, len(walk.hits), walk.truncated, walk.err)
-			if walk.err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					e.incrementMCPCalls(stats.calls)
-					return ctxErr
-				}
-				e.debugLog("Deterministic discovery family %q query %q failed: %v", family.ID, query.Text, walk.err)
-				continue
-			}
-			candidates, err := e.classifyDeterministicDiscoveryHits(ctx, walk.hits, family, query, hydrated, &stats)
-			if err != nil {
-				e.incrementMCPCalls(stats.calls)
-				return err
-			}
-			classified += len(candidates)
-			pools[queryIndex] = candidates
+		pools, err := e.collectDeterministicDiscoveryPools(ctx, family, pageSize, maxPages, searchCache, hydrated, &stats)
+		if err != nil {
+			e.incrementMCPCalls(stats.calls)
+			return err
 		}
 		for _, pool := range pools {
-			sort.SliceStable(pool, func(left, right int) bool {
-				return deterministicDiscoveryEventLess(pool[left].event, pool[right].event)
-			})
+			classified += len(pool)
 		}
 		familyQueryPools[familyIndex] = pools
 	}
@@ -139,6 +113,52 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 		},
 	})
 	return stats.err("deterministic discovery", queued)
+}
+
+// collectDeterministicDiscoveryPools walks each of a family's configured
+// queries, reusing the walk of an identical earlier query, and returns per
+// query the hits that match the family, in discovery order. A failed search
+// is counted and leaves its pool empty; only a cancelled run ends it early.
+func (e *Engine) collectDeterministicDiscoveryPools(
+	ctx context.Context,
+	family scenario.DeterministicDiscoveryFamily,
+	pageSize, maxPages int,
+	searchCache map[deterministicDiscoverySearchKey]searchWalk,
+	hydrated map[string]mcpclient.Event,
+	stats *discoveryStats,
+) ([][]deterministicDiscoveryCandidate, error) {
+	pools := make([][]deterministicDiscoveryCandidate, len(family.Queries))
+	for queryIndex, query := range family.Queries {
+		key := deterministicDiscoverySearchKey{
+			text:       strings.TrimSpace(query.Text),
+			objectType: strings.TrimSpace(query.ObjectType),
+		}
+		walk, cached := searchCache[key]
+		if !cached {
+			walk = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
+			searchCache[key] = walk
+			stats.calls += walk.calls
+		}
+		stats.searched(key.text, len(walk.hits), walk.truncated, walk.err)
+		if walk.err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			e.debugLog("Deterministic discovery family %q query %q failed: %v", family.ID, query.Text, walk.err)
+			continue
+		}
+		candidates, err := e.classifyDeterministicDiscoveryHits(ctx, walk.hits, family, query, hydrated, stats)
+		if err != nil {
+			return nil, err
+		}
+		pools[queryIndex] = candidates
+	}
+	for _, pool := range pools {
+		sort.SliceStable(pool, func(left, right int) bool {
+			return deterministicDiscoveryEventLess(pool[left].event, pool[right].event)
+		})
+	}
+	return pools, nil
 }
 
 // classifyDeterministicDiscoveryHits hydrates one query's hits, reusing the
