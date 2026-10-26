@@ -30,7 +30,6 @@ func (h *caseHost) maybeActivateReceiverCase() {
 		return
 	}
 	if h.receiverBindingIsSuppressed() {
-		h.setReceiverBindingStatus(mcpStatusDeactivated)
 		return
 	}
 	if !h.ingestion.caseAvailable() {
@@ -50,7 +49,6 @@ func (h *caseHost) maybeActivateReceiverCase() {
 	}
 	defer h.importAdmission.Unlock()
 	if h.receiverBindingIsSuppressed() {
-		h.setReceiverBindingStatus(mcpStatusDeactivated)
 		return
 	}
 	if h.hasActiveImport() {
@@ -59,14 +57,9 @@ func (h *caseHost) maybeActivateReceiverCase() {
 	}
 
 	h.runtimeMu.RLock()
-	runtime := h.runtime
+	occupied := h.runtime != nil
 	h.runtimeMu.RUnlock()
-	if runtime != nil {
-		if sameCaseDirectory(runtime.caseDir, h.ingestion.caseDir) {
-			h.setReceiverBindingStatus(mcpStatusReady)
-		} else {
-			h.setReceiverBindingStatus(mcpStatusBlockedByActiveCase)
-		}
+	if occupied {
 		return
 	}
 
@@ -74,7 +67,5 @@ func (h *caseHost) maybeActivateReceiverCase() {
 		if h.setReceiverBindingStatus(mcpStatusActivationFailed) {
 			log.Warn().Err(err).Str("case", h.ingestion.caseName).Msg("Queryable receiver case could not be activated automatically")
 		}
-		return
 	}
-	h.setReceiverBindingStatus(mcpStatusReady)
 }

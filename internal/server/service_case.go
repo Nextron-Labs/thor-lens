@@ -74,7 +74,6 @@ func (h *caseHost) activateCase(caseDir string) error {
 	h.runtimeMu.Lock()
 	h.runtime = runtime
 	h.runtimeMu.Unlock()
-	h.clearServiceCaseDeactivated()
 	log.Info().Str("case", runtime.meta.CaseName).Str("case_dir", absCaseDir).Msg("Case activated")
 	return nil
 }
@@ -85,19 +84,12 @@ func (h *caseHost) suppressReceiverCaseAutoActivation() {
 	}
 	h.receiverBindingMu.Lock()
 	h.receiverBindingSuppressed = true
-	h.receiverBindingStatus = mcpStatusDeactivated
 	h.receiverBindingMu.Unlock()
 }
 
 func (h *caseHost) markServiceCaseDeactivated() {
 	h.receiverBindingMu.Lock()
 	h.serviceCaseDeactivated = true
-	h.receiverBindingMu.Unlock()
-}
-
-func (h *caseHost) clearServiceCaseDeactivated() {
-	h.receiverBindingMu.Lock()
-	h.serviceCaseDeactivated = false
 	h.receiverBindingMu.Unlock()
 }
 

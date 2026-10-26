@@ -80,9 +80,6 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 			return root.RemoveAll(name)
 		},
 	}
-	if receiverCaseAutoActivationEnabled(cfg) {
-		host.receiverBindingStatus = mcpStatusWaitingForFirstBatch
-	}
 	return host, nil
 }
 
