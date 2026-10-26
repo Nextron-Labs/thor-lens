@@ -79,7 +79,7 @@ func TestDeactivateCaseCancelsPersistentMCPRequestBeforeClosingRuntime(t *testin
 		if !changed {
 			t.Fatal("deactivateCase returned false, want active runtime deactivated")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("deactivateCase remained blocked after the persistent MCP request returned")
 	}
 
@@ -129,7 +129,7 @@ func waitForLifecycleSignal(t *testing.T, signal <-chan struct{}, description st
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatalf("timed out waiting for %s", description)
 	}
 }
