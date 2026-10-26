@@ -256,17 +256,6 @@ type PopulationAnalysis struct {
 // no lease or a lease owned by a different DuckDB engine.
 var ErrPopulationLeaseRequired = errors.New("population analysis requires an active query generation lease")
 
-// AnalyzePopulationContext pins all SQL statements and metadata-derived
-// denominators to one query generation.
-func (e *DuckDBEngine) AnalyzePopulationContext(ctx context.Context, query PopulationQuery) (*PopulationAnalysis, error) {
-	lease, err := e.AcquireQueryGeneration(query.ExpectedGeneration)
-	if err != nil {
-		return nil, err
-	}
-	defer lease.Release()
-	return e.AnalyzePopulationWithLeaseContext(ctx, lease, query)
-}
-
 // AnalyzePopulationWithLeaseContext is for API/MCP handlers that already pin
 // the whole request. The lease must belong to this engine and remain active for
 // the duration of the call.
@@ -357,17 +346,6 @@ func populationCountBases() PopulationCountBases {
 		Hosts:         "distinct non-empty hostnames after trim and case normalization",
 		Scans:         "distinct composite (normalized hostname, scan_id) identities; scan_id alone is never treated as unique",
 	}
-}
-
-// ListPopulationScansContext returns metadata-backed and event-only scans from
-// one pinned generation.
-func (e *DuckDBEngine) ListPopulationScansContext(ctx context.Context, meta *timeline.IngestionMeta, expectedGeneration uint64) (*PopulationScanList, error) {
-	lease, err := e.AcquireQueryGeneration(expectedGeneration)
-	if err != nil {
-		return nil, err
-	}
-	defer lease.Release()
-	return e.ListPopulationScansWithLeaseContext(ctx, lease, meta)
 }
 
 // ListPopulationScansWithLeaseContext is the request-pinned form used by API

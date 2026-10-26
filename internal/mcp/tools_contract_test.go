@@ -71,7 +71,7 @@ func TestGetEventIncludesAttributedAnnotationsAndHumanDisposition(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	result, err := handler.handleGetEvent(context.Background(), callArgs(map[string]any{"event_id": eventID}))
+	result, err := callTool(handler, "get_event", map[string]any{"event_id": eventID})
 	var event EventDetailResponse
 	decodeToolResult(t, mustCall(t, result, err), &event)
 
@@ -118,11 +118,11 @@ func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 		Entities []storage.EntityCount `json:"entities"`
 		Count    int                   `json:"count"`
 	}
-	topEntitiesResult, err := handler.handleGetTopEntities(context.Background(), callArgs(map[string]any{
+	topEntitiesResult, err := callTool(handler, "get_top_entities", map[string]any{
 		"object_type": "file",
 		"min_score":   50,
 		"limit":       5,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, topEntitiesResult, err), &topEntities)
 	if topEntities.Count != 1 {
 		t.Fatalf("get_top_entities count = %d, want 1", topEntities.Count)
@@ -136,10 +136,10 @@ func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 		Count    int             `json:"count"`
 		MinScore float64         `json:"min_score"`
 	}
-	highScoreResult, err := handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+	highScoreResult, err := callTool(handler, "get_high_score_events", map[string]any{
 		"min_score": 70,
 		"limit":     10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, highScoreResult, err), &highScore)
 	if highScore.Count != 1 {
 		t.Fatalf("get_high_score_events count = %d, want 1", highScore.Count)
@@ -157,11 +157,11 @@ func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 		Center        string          `json:"center"`
 		WindowMinutes int             `json:"window_minutes"`
 	}
-	aroundResult, err := handler.handleGetEventsAroundTime(context.Background(), callArgs(map[string]any{
+	aroundResult, err := callTool(handler, "get_events_around_time", map[string]any{
 		"event_id":       sourceID,
 		"window_minutes": 2,
 		"limit":          10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, aroundResult, err), &around)
 	if around.Count != 2 {
 		t.Fatalf("get_events_around_time count = %d, want 2", around.Count)
@@ -178,10 +178,10 @@ func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 		Count       int             `json:"count"`
 		ObjectTypes []string        `json:"object_types"`
 	}
-	fileActivityResult, err := handler.handleGetFileActivity(context.Background(), callArgs(map[string]any{
+	fileActivityResult, err := callTool(handler, "get_file_activity", map[string]any{
 		"min_score": 70,
 		"limit":     10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, fileActivityResult, err), &fileActivity)
 	if fileActivity.Count != 1 {
 		t.Fatalf("get_file_activity count = %d, want 1", fileActivity.Count)
@@ -194,7 +194,7 @@ func TestMCPQueryAndAnalysisToolContracts(t *testing.T) {
 func TestMCPToolErrorsSetIsError(t *testing.T) {
 	handler := newContractHandler(t)
 
-	result, err := handler.handleGetEvent(context.Background(), callArgs(nil))
+	result, err := callTool(handler, "get_event", nil)
 	result = mustCall(t, result, err)
 	if !result.IsError {
 		t.Fatal("get_event validation failure was returned as a successful MCP result")
@@ -222,10 +222,10 @@ func TestMCPHighScoreOrderingAndPagination(t *testing.T) {
 		HasMore    bool            `json:"has_more"`
 		NextOffset int             `json:"next_offset"`
 	}
-	result, err := handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "get_high_score_events", map[string]any{
 		"min_score": 50,
 		"limit":     2,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &highScore)
 	if !highScore.HasMore {
 		t.Fatal("get_high_score_events has_more = false, want true")
@@ -242,11 +242,11 @@ func TestMCPHighScoreOrderingAndPagination(t *testing.T) {
 		HasMore bool            `json:"has_more"`
 		Offset  int             `json:"offset"`
 	}
-	result, err = handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+	result, err = callTool(handler, "get_high_score_events", map[string]any{
 		"min_score": 50,
 		"limit":     2,
 		"offset":    highScore.NextOffset,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &highScoreSecondPage)
 	if len(highScoreSecondPage.Events) != 1 || highScoreSecondPage.Events[0].Score != 70 || highScoreSecondPage.HasMore || highScoreSecondPage.Offset != 2 {
 		t.Fatalf("high-score second page = %#v, want score 70 at offset 2 with no more pages", highScoreSecondPage)
@@ -257,7 +257,7 @@ func TestMCPHighScoreOrderingAndPagination(t *testing.T) {
 		HasMore    bool            `json:"has_more"`
 		NextOffset int             `json:"next_offset"`
 	}
-	result, err = handler.handleSearchEvents(context.Background(), callArgs(map[string]any{"limit": 2}))
+	result, err = callTool(handler, "search_events", map[string]any{"limit": 2})
 	decodeToolResult(t, mustCall(t, result, err), &firstPage)
 	if len(firstPage.Events) != 2 || !firstPage.HasMore || firstPage.NextOffset != 2 {
 		t.Fatalf("first page = %#v, want 2 events, has_more, next_offset 2", firstPage)
@@ -267,10 +267,10 @@ func TestMCPHighScoreOrderingAndPagination(t *testing.T) {
 		Events  []EventResponse `json:"events"`
 		HasMore bool            `json:"has_more"`
 	}
-	result, err = handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err = callTool(handler, "search_events", map[string]any{
 		"limit":  2,
 		"offset": 2,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &secondPage)
 	if len(secondPage.Events) != 1 || secondPage.HasMore {
 		t.Fatalf("second page = %#v, want 1 event and no more pages", secondPage)
@@ -301,10 +301,10 @@ func TestMCPEventsAroundTimeBalancesDenseWindow(t *testing.T) {
 	var highScore struct {
 		Events []EventResponse `json:"events"`
 	}
-	result, err := handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "get_high_score_events", map[string]any{
 		"min_score": 90,
 		"limit":     1,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &highScore)
 	if len(highScore.Events) != 1 {
 		t.Fatalf("get_high_score_events returned %d pivot candidates, want 1", len(highScore.Events))
@@ -316,11 +316,11 @@ func TestMCPEventsAroundTimeBalancesDenseWindow(t *testing.T) {
 		Total   int64           `json:"total"`
 		HasMore bool            `json:"has_more"`
 	}
-	result, err = handler.handleGetEventsAroundTime(context.Background(), callArgs(map[string]any{
+	result, err = callTool(handler, "get_events_around_time", map[string]any{
 		"event_id":       highScore.Events[0].EventID,
 		"window_minutes": 1,
 		"limit":          5,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &around)
 	if around.Count != 5 || around.Total != 17 || !around.HasMore {
 		t.Fatalf("get_events_around_time metadata = count %d, total %d, has_more %v; want 5, 17, true", around.Count, around.Total, around.HasMore)
@@ -343,19 +343,19 @@ func TestMCPEventsAroundTimeRejectsMismatchedTimestampAndEvent(t *testing.T) {
 	var highScore struct {
 		Events []EventResponse `json:"events"`
 	}
-	result, err := handler.handleGetHighScoreEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "get_high_score_events", map[string]any{
 		"min_score": 70,
 		"limit":     1,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &highScore)
 	if len(highScore.Events) != 1 {
 		t.Fatalf("get_high_score_events returned %d events, want 1", len(highScore.Events))
 	}
 
-	result, err = handler.handleGetEventsAroundTime(context.Background(), callArgs(map[string]any{
+	result, err = callTool(handler, "get_events_around_time", map[string]any{
 		"event_id":  highScore.Events[0].EventID,
 		"timestamp": "2026-01-08T15:05:07Z",
-	}))
+	})
 	result = mustCall(t, result, err)
 	if !result.IsError {
 		t.Fatal("mismatched timestamp and event_id was accepted")
@@ -375,11 +375,11 @@ func TestMCPEventsAroundTimeNormalizesOffsetTimestamp(t *testing.T) {
 	var around struct {
 		Events []EventResponse `json:"events"`
 	}
-	result, err := handler.handleGetEventsAroundTime(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "get_events_around_time", map[string]any{
 		"timestamp":      "2026-01-08T16:05:07+02:00",
 		"window_minutes": 1,
 		"limit":          1,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &around)
 	if len(around.Events) != 1 || around.Events[0].Title != "evil.exe" {
 		t.Fatalf("offset timestamp events = %#v, want exact UTC-equivalent event", around.Events)

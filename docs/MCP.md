@@ -437,8 +437,8 @@ event is not cut.
 | Tool | Parameters | Result |
 |---|---|---|
 | `get_case_info` | none | Case/population overview with the primary source file and the source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, population context including observed/tracked scans, live state, and denominator availability, and `list_bounds` for the lists below. |
-| `get_object_type_counts` | `{respect_exclusions}` | Event counts grouped by `object_type`. |
-| `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`. |
+| `get_object_type_counts` | `{respect_exclusions}` | Event counts grouped by `object_type`, the highest count first and equal counts by name. |
+| `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`, the highest count first and equal counts by name. |
 | `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname; rows without one count as `(unknown)`. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
 | `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score. Default limit: 25; maximum: 200. |
@@ -693,7 +693,7 @@ The scope is applied before counting neighbors or applying the result limit.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_tags` | none | All tag names, each with the number of events that carry it. |
+| `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |

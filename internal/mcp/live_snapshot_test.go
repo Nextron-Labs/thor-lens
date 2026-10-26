@@ -221,9 +221,9 @@ func TestMCPSearchEventsFiltersAndEnrichesScanState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"scan_states": "receiving", "include_untimed": true,
-	}))
+	})
 	var response struct {
 		Events []EventResponse `json:"events"`
 	}
@@ -237,7 +237,7 @@ func TestMCPSearchEventsFiltersAndEnrichesScanState(t *testing.T) {
 		t.Fatalf("scan-enriched event = %#v", event)
 	}
 
-	aggregateResult, aggregateErr := handler.handleGetHostnameCounts(context.Background(), callArgs(nil))
+	aggregateResult, aggregateErr := callTool(handler, "get_hostname_counts", nil)
 	var aggregate struct {
 		PopulationContext populationContext `json:"population_context"`
 	}

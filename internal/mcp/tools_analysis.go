@@ -131,7 +131,10 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 	if radius > maxLogLineRadius {
 		radius = maxLogLineRadius
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 50, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	includePivot := mcp.ParseBoolean(request, "include_pivot", false)
 	maxRaw := maxRawBytes(request)
 
@@ -152,17 +155,19 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 	}
 
 	pivot := result.Pivot
-	if err := h.enrichWithAnnotations(ctx, &pivot); err != nil {
+	pivotResponse, err := h.eventResponse(ctx, &pivot)
+	if err != nil {
 		return annotationLoadError(err), nil
 	}
 	events := make([]logLineNeighborhoodEventResponse, 0, len(result.Neighbors))
 	for _, neighbor := range result.Neighbors {
 		event := neighbor.Event
-		if err := h.enrichWithAnnotations(ctx, &event); err != nil {
+		response, err := h.eventResponse(ctx, &event)
+		if err != nil {
 			return annotationLoadError(err), nil
 		}
 		events = append(events, logLineNeighborhoodEventResponse{
-			EventResponse:   toEventResponse(&event),
+			EventResponse:   response,
 			LineIndex:       neighbor.LineIndex,
 			Line:            neighbor.Line,
 			LineOffset:      neighbor.LineOffset,
@@ -178,7 +183,7 @@ func (h *Handler) handleGetLogLineNeighborhood(ctx context.Context, request mcp.
 
 	return toolResult(map[string]interface{}{
 		"pivot": logLineNeighborhoodPivotResponse{
-			EventResponse: toEventResponse(&pivot),
+			EventResponse: pivotResponse,
 			LineIndex:     result.PivotLineIndex,
 			Line:          result.PivotLine,
 			OriginIDs:     result.OriginIDs,
@@ -240,7 +245,10 @@ func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolReque
 func (h *Handler) handleGetTopEntities(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	objectType := mcp.ParseString(request, "object_type", "")
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
-	limit := mcp.ParseInt(request, "limit", 25)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 25, maxTopEntitiesLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -273,7 +281,10 @@ func (h *Handler) handleGetRegistryActivity(ctx context.Context, request mcp.Cal
 }
 
 func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallToolRequest, objectTypes []string) (*mcp.CallToolResult, error) {
-	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
@@ -290,32 +301,17 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 		Search:            mcp.ParseString(request, "query", ""),
 		MinScore:          minScore,
 		ExclusionPatterns: patterns,
-		Limit:             limit + 1,
 	}
 
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to get activity", map[string]interface{}{"details": err.Error()}), nil
+	page, failure := h.pageEvents(ctx, filter, limit, 0, "Failed to get activity")
+	if failure != nil {
+		return failure, nil
 	}
-
-	hasMore := len(result.Events) > limit
-	if hasMore {
-		result.Events = result.Events[:limit]
-	}
-
-	events := make([]EventResponse, 0, len(result.Events))
-	for i := range result.Events {
-		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
-			return annotationLoadError(err), nil
-		}
-		events = append(events, toEventResponse(&result.Events[i]))
-	}
-
 	return toolResult(map[string]interface{}{
-		"events":             events,
-		"count":              len(events),
+		"events":             page.events,
+		"count":              len(page.events),
 		"object_types":       objectTypes,
-		"has_more":           hasMore,
+		"has_more":           page.hasMore,
 		"exclusions_applied": len(patterns) > 0,
 	}), nil
 }
@@ -416,7 +412,10 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	if timeWindowMinutes <= 0 {
 		return toolError("time_window_minutes must be greater than zero"), nil
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 50, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 
 	// Get the source event
 	sourceEvent, err := h.query.GetEventDetailContext(ctx, eventID)
@@ -491,12 +490,13 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 	referenceMatches := make([]referenceRelatedResponse, 0, len(referenceCandidates))
 	for _, candidate := range referenceCandidates {
 		event := candidate.event
-		if err := h.enrichWithAnnotations(ctx, &event); err != nil {
+		response, err := h.eventResponse(ctx, &event)
+		if err != nil {
 			return annotationLoadError(err), nil
 		}
 		matchTypes := orderedReferenceMatchTypes(candidate.matchTypes)
 		referenceMatches = append(referenceMatches, referenceRelatedResponse{
-			EventResponse: toEventResponse(&event),
+			EventResponse: response,
 			MatchTypes:    matchTypes,
 			Direct:        referenceMatchRank(candidate.matchTypes) < referenceMatchRank(map[string]struct{}{referenceSharedTarget: {}}),
 			RawReferences: event.RawReferences,
@@ -505,20 +505,18 @@ func (h *Handler) handleFindRelatedEvents(ctx context.Context, request mcp.CallT
 
 	entityMatches := make([]entityRelatedResponse, 0, len(entityRows))
 	for i := range entityRows {
-		if err := h.enrichWithAnnotations(ctx, &entityRows[i]); err != nil {
+		response, err := h.eventResponse(ctx, &entityRows[i])
+		if err != nil {
 			return annotationLoadError(err), nil
 		}
 		entityMatches = append(entityMatches, entityRelatedResponse{
-			EventResponse: toEventResponse(&entityRows[i]),
+			EventResponse: response,
 			MatchBasis:    entityCandidates.basis[entityRows[i].EventID],
 		})
 	}
-	timeMatches := make([]EventResponse, 0, len(timeRows))
-	for i := range timeRows {
-		if err := h.enrichWithAnnotations(ctx, &timeRows[i]); err != nil {
-			return annotationLoadError(err), nil
-		}
-		timeMatches = append(timeMatches, toEventResponse(&timeRows[i]))
+	timeMatches, err := h.eventResponses(ctx, timeRows)
+	if err != nil {
+		return annotationLoadError(err), nil
 	}
 
 	// has_more: the branch found, or may have found, more matching events than

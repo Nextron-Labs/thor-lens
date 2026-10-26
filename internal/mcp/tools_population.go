@@ -344,12 +344,7 @@ func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest
 	if err != nil {
 		return toolError("case metadata is unavailable"), nil
 	}
-	var scanList *storage.PopulationScanList
-	if snapshot.lease != nil {
-		scanList, err = h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
-	} else {
-		scanList, err = h.query.ListPopulationScansContext(ctx, snapshot.meta.Ingestion, snapshot.generation)
-	}
+	scanList, err := h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
 	if err != nil {
 		return toolError("Failed to list source scans", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -412,12 +407,7 @@ func (h *Handler) handleListScans(ctx context.Context, request mcp.CallToolReque
 	if err != nil {
 		return toolError("case metadata is unavailable"), nil
 	}
-	var list *storage.PopulationScanList
-	if snapshot.lease != nil {
-		list, err = h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
-	} else {
-		list, err = h.query.ListPopulationScansContext(ctx, snapshot.meta.Ingestion, snapshot.generation)
-	}
+	list, err := h.query.ListPopulationScansWithLeaseContext(ctx, snapshot.lease, snapshot.meta.Ingestion)
 	if err != nil {
 		return toolError("Failed to list source scans", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -880,10 +870,7 @@ func (h *Handler) runPopulationAnalysis(ctx context.Context, selector *populatio
 }
 
 func (h *Handler) analyzePopulationForSnapshot(ctx context.Context, snapshot *mcpQuerySnapshot, query storage.PopulationQuery) (*storage.PopulationAnalysis, error) {
-	if snapshot.lease != nil {
-		return h.query.AnalyzePopulationWithLeaseContext(ctx, snapshot.lease, query)
-	}
-	return h.query.AnalyzePopulationContext(ctx, query)
+	return h.query.AnalyzePopulationWithLeaseContext(ctx, snapshot.lease, query)
 }
 
 func populationCohortResponses(cohorts []storage.PopulationCohort) []populationCohortResponse {
@@ -916,17 +903,6 @@ func safeRatio(numerator, denominator int64) *float64 {
 	return &value
 }
 
-func parsePositiveBoundedArgument(request mcp.CallToolRequest, name string, fallback, maximum int) (int, *mcp.CallToolResult) {
-	value := mcp.ParseInt(request, name, fallback)
-	if value <= 0 {
-		return 0, toolError(name + " must be greater than zero")
-	}
-	if value > maximum {
-		value = maximum
-	}
-	return value, nil
-}
-
 func parseScanStateArray(request mcp.CallToolRequest, key string) (map[string]struct{}, *mcp.CallToolResult) {
 	values, resultErr := parseStrictStringArray(request, key)
 	if resultErr != nil {
@@ -944,31 +920,6 @@ func parseScanStateArray(request mcp.CallToolRequest, key string) (map[string]st
 		result[value] = struct{}{}
 	}
 	return result, nil
-}
-
-func parseStrictStringArray(request mcp.CallToolRequest, key string) ([]string, *mcp.CallToolResult) {
-	raw := mcp.ParseArgument(request, key, nil)
-	if raw == nil {
-		return nil, nil
-	}
-	switch values := raw.(type) {
-	case []string:
-		result := make([]string, len(values))
-		copy(result, values)
-		return result, nil
-	case []interface{}:
-		result := make([]string, 0, len(values))
-		for _, rawValue := range values {
-			value, ok := rawValue.(string)
-			if !ok {
-				return nil, toolError(key + " must be an array of strings")
-			}
-			result = append(result, value)
-		}
-		return result, nil
-	default:
-		return nil, toolError(key + " must be an array of strings")
-	}
 }
 
 func filterPopulationScanResponses(scans []storage.PopulationScanSummary, hostname, scanID string, states map[string]struct{}, eligible *bool) []populationScanResponse {

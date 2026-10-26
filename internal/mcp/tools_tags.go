@@ -70,17 +70,8 @@ func (h *Handler) handleListTags(ctx context.Context, request mcp.CallToolReques
 	}
 
 	result := make([]tagCount, 0, len(counts))
-	for tag, count := range counts {
-		result = append(result, tagCount{Tag: tag, Count: count})
-	}
-
-	// Sort by count descending
-	for i := 0; i < len(result)-1; i++ {
-		for j := i + 1; j < len(result); j++ {
-			if result[i].Count < result[j].Count {
-				result[i], result[j] = result[j], result[i]
-			}
-		}
+	for _, tag := range sortedCountNames(counts) {
+		result = append(result, tagCount{Tag: tag, Count: counts[tag]})
 	}
 
 	return toolResult(map[string]interface{}{
@@ -133,8 +124,8 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 	}
 
 	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
-	if provenanceError != "" {
-		return toolError(provenanceError), nil
+	if provenanceError != nil {
+		return provenanceError, nil
 	}
 	var err error
 	if hasProvenance {
@@ -189,7 +180,10 @@ func (h *Handler) handleRemoveTag(ctx context.Context, request mcp.CallToolReque
 
 // handleGetEventsByTags handles the get_events_by_tags tool
 func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	tags := parseStringArray(request, "tags")
+	tags, errResult := parseStrictStringArray(request, "tags")
+	if errResult != nil {
+		return errResult, nil
+	}
 	if len(tags) == 0 {
 		return toolError("tags is required"), nil
 	}
@@ -199,7 +193,10 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 		logic = "or"
 	}
 
-	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -235,12 +232,9 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	events := make([]EventResponse, 0, len(result.Events))
-	for i := range result.Events {
-		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
-			return annotationLoadError(err), nil
-		}
-		events = append(events, toEventResponse(&result.Events[i]))
+	events, err := h.eventResponses(ctx, result.Events)
+	if err != nil {
+		return annotationLoadError(err), nil
 	}
 
 	return toolResult(map[string]interface{}{
@@ -256,7 +250,10 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 
 // handleBulkAddTag handles the bulk_add_tag tool
 func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	eventIDs := parseStringArray(request, "event_ids")
+	eventIDs, errResult := parseStrictStringArray(request, "event_ids")
+	if errResult != nil {
+		return errResult, nil
+	}
 	if len(eventIDs) == 0 {
 		return toolError("event_ids is required"), nil
 	}

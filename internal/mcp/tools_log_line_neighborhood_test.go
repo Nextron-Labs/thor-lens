@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"strings"
 	"testing"
 )
@@ -37,11 +36,11 @@ func TestGetLogLineNeighborhoodReturnsUntimedLinesWithCorrelationMetadata(t *tes
 	pivotID := eventIDForObject(t, handler, "line-711")
 
 	var response logLineNeighborhoodToolResponse
-	result, err := handler.handleGetLogLineNeighborhood(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "get_log_line_neighborhood", map[string]any{
 		"event_id": pivotID,
 		"radius":   1,
 		"limit":    10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 
 	if response.Pivot.EventID != pivotID || response.Pivot.LineIndex != 711 || response.Pivot.Line != "GET /wp2shell.php?cmd=whoami" {
@@ -87,11 +86,11 @@ func TestGetLogLineNeighborhoodAcceptsTimedPivotAndReturnsMixedTimeKinds(t *test
 	pivotID := eventIDForObject(t, handler, "timed-pivot")
 
 	var response logLineNeighborhoodToolResponse
-	result, err := handler.handleGetLogLineNeighborhood(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "get_log_line_neighborhood", map[string]any{
 		"event_id": pivotID,
 		"radius":   2,
 		"limit":    10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 
 	if response.Pivot.EventID != pivotID || response.Pivot.TimeKind != "LOG_TIME" {
@@ -115,9 +114,9 @@ func TestGetLogLineNeighborhoodReportsInvalidPivotKind(t *testing.T) {
 	eventID := eventIDForObject(t, handler, "file-event")
 
 	var response map[string]any
-	result, err := handler.handleGetLogLineNeighborhood(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "get_log_line_neighborhood", map[string]any{
 		"event_id": eventID,
-	}))
+	})
 	decodeToolError(t, mustCall(t, result, err), &response)
 	if response["error"] != "Event is not a log-line pivot" {
 		t.Fatalf("error response = %#v", response)

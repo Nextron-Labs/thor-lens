@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -62,36 +63,64 @@ func toolError(message string, details ...map[string]interface{}) *mcp.CallToolR
 	return mcp.NewToolResultError(string(data))
 }
 
-// parseStringArray extracts a string array argument from the request
-func parseStringArray(request mcp.CallToolRequest, key string) []string {
-	val := mcp.ParseArgument(request, key, nil)
-	if val == nil {
-		return nil
+// sortedCountNames returns the names of counts, the highest count first and
+// equal counts in byte order of the name, so that every call lists them in
+// the same order.
+func sortedCountNames(counts map[string]int64) []string {
+	names := make([]string, 0, len(counts))
+	for name := range counts {
+		names = append(names, name)
 	}
-	switch arr := val.(type) {
-	case []interface{}:
-		result := make([]string, 0, len(arr))
-		for _, item := range arr {
-			if s, ok := item.(string); ok {
-				result = append(result, s)
-			}
+	sort.Slice(names, func(i, j int) bool {
+		if counts[names[i]] != counts[names[j]] {
+			return counts[names[i]] > counts[names[j]]
 		}
-		return result
-	case []string:
-		return arr
-	}
-	return nil
+		return names[i] < names[j]
+	})
+	return names
 }
 
-// clampLimit ensures limit is within bounds
-func clampLimit(limit, maxLimit int) int {
-	if limit <= 0 {
-		return DefaultLimit
+// parseStrictStringArray reads the string array argument key, nil when it is
+// absent. Any other value is an error; the argument gate refuses it before a
+// handler runs, because every array argument declares string items.
+func parseStrictStringArray(request mcp.CallToolRequest, key string) ([]string, *mcp.CallToolResult) {
+	raw := mcp.ParseArgument(request, key, nil)
+	if raw == nil {
+		return nil, nil
 	}
-	if limit > maxLimit {
-		return maxLimit
+	switch values := raw.(type) {
+	case []string:
+		result := make([]string, len(values))
+		copy(result, values)
+		return result, nil
+	case []interface{}:
+		result := make([]string, 0, len(values))
+		for _, rawValue := range values {
+			value, ok := rawValue.(string)
+			if !ok {
+				return nil, toolError(key + " must be an array of strings")
+			}
+			result = append(result, value)
+		}
+		return result, nil
+	default:
+		return nil, toolError(key + " must be an array of strings")
 	}
-	return limit
+}
+
+// parsePositiveBoundedArgument is the limit rule of the MCP tools: the
+// integer argument name, fallback when it is absent, at most maximum, and an
+// error below one. The tools declare the same bounds in their input schema,
+// so the argument gate already refuses a value outside them.
+func parsePositiveBoundedArgument(request mcp.CallToolRequest, name string, fallback, maximum int) (int, *mcp.CallToolResult) {
+	value := mcp.ParseInt(request, name, fallback)
+	if value <= 0 {
+		return 0, toolError(name + " must be greater than zero")
+	}
+	if value > maximum {
+		value = maximum
+	}
+	return value, nil
 }
 
 // validateEventID checks that the event_id looks valid and exists in the Parquet data.
@@ -239,6 +268,68 @@ func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.Even
 	}
 	event.CaseDisposition = disposition
 	return nil
+}
+
+// eventResponse enriches row (enrichWithAnnotations) and returns its list
+// summary.
+func (h *Handler) eventResponse(ctx context.Context, row *storage.EventRow) (EventResponse, error) {
+	if err := h.enrichWithAnnotations(ctx, row); err != nil {
+		return EventResponse{}, err
+	}
+	return toEventResponse(row), nil
+}
+
+// eventResponses returns the enriched list summaries of rows, in order, and
+// fails as soon as one row cannot be enriched.
+func (h *Handler) eventResponses(ctx context.Context, rows []storage.EventRow) ([]EventResponse, error) {
+	events := make([]EventResponse, 0, len(rows))
+	for i := range rows {
+		event, err := h.eventResponse(ctx, &rows[i])
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, nil
+}
+
+// eventPage is one page of enriched event summaries.
+type eventPage struct {
+	events  []EventResponse
+	hasMore bool
+}
+
+// pageEvents reads at most limit events of filter from offset on and enriches
+// them; GetEventsContext reports whether more events follow. A failed query is
+// reported under failure, a failed enrichment as annotationLoadError.
+func (h *Handler) pageEvents(ctx context.Context, filter storage.EventsFilter, limit, offset int, failure string) (eventPage, *mcp.CallToolResult) {
+	filter.Limit, filter.Offset = limit, offset
+	result, err := h.query.GetEventsContext(ctx, filter)
+	if err != nil {
+		return eventPage{}, toolError(failure, map[string]interface{}{"details": err.Error()})
+	}
+	events, err := h.eventResponses(ctx, result.Events)
+	if err != nil {
+		return eventPage{}, annotationLoadError(err)
+	}
+	return eventPage{events: events, hasMore: result.HasMore}, nil
+}
+
+// fields returns the paging fields of a page read from offset with limit:
+// events, count, offset, limit, has_more and, when more events follow,
+// next_offset.
+func (page eventPage) fields(offset, limit int) map[string]interface{} {
+	fields := map[string]interface{}{
+		"events":   page.events,
+		"count":    len(page.events),
+		"offset":   offset,
+		"limit":    limit,
+		"has_more": page.hasMore,
+	}
+	if page.hasMore {
+		fields["next_offset"] = offset + len(page.events)
+	}
+	return fields
 }
 
 // annotationLoadError reports that a list could not be enriched.

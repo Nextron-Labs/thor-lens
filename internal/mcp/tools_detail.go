@@ -203,17 +203,8 @@ func (h *Handler) handleGetObjectTypeCounts(ctx context.Context, request mcp.Cal
 	}
 
 	result := make([]typeCount, 0, len(counts))
-	for objType, count := range counts {
-		result = append(result, typeCount{ObjectType: objType, Count: count})
-	}
-
-	// Sort by count descending (simple bubble sort for small lists)
-	for i := 0; i < len(result)-1; i++ {
-		for j := i + 1; j < len(result); j++ {
-			if result[i].Count < result[j].Count {
-				result[i], result[j] = result[j], result[i]
-			}
-		}
+	for _, objType := range sortedCountNames(counts) {
+		result = append(result, typeCount{ObjectType: objType, Count: counts[objType]})
 	}
 
 	return toolResult(map[string]interface{}{
@@ -243,17 +234,8 @@ func (h *Handler) handleGetTimeKindCounts(ctx context.Context, request mcp.CallT
 	}
 
 	result := make([]kindCount, 0, len(counts))
-	for kind, count := range counts {
-		result = append(result, kindCount{TimeKind: kind, Count: count})
-	}
-
-	// Sort by count descending
-	for i := 0; i < len(result)-1; i++ {
-		for j := i + 1; j < len(result); j++ {
-			if result[i].Count < result[j].Count {
-				result[i], result[j] = result[j], result[i]
-			}
-		}
+	for _, kind := range sortedCountNames(counts) {
+		result = append(result, kindCount{TimeKind: kind, Count: counts[kind]})
 	}
 
 	return toolResult(map[string]interface{}{

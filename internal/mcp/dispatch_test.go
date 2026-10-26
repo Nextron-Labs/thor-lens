@@ -3,8 +3,13 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
 // rpcResult is the decoded response of one JSON-RPC request sent through
@@ -98,6 +103,35 @@ func dispatchTool(t *testing.T, h *Handler, name string, arguments map[string]an
 func dispatchToolContext(t *testing.T, ctx context.Context, h *Handler, name string, arguments map[string]any) rpcResult {
 	t.Helper()
 	return dispatchRPC(t, ctx, h, "tools/call", map[string]any{"name": name, "arguments": arguments})
+}
+
+// callTool runs a tool's registered handler without the JSON-RPC envelope. As
+// for a client's call, the arguments are decoded and the call holds a
+// query-generation lease and its snapshot.
+func callTool(h *Handler, name string, arguments map[string]any) (*mcpgo.CallToolResult, error) {
+	tool := h.server.GetTool(name)
+	if tool == nil {
+		return nil, fmt.Errorf("tool %s is not registered", name)
+	}
+	return tool.Handler(context.Background(), callArgs(arguments))
+}
+
+// leasedContext returns ctx with the query-generation lease and snapshot that
+// addTool gives every call, for a test that calls a handler directly. The
+// caller releases the lease.
+func leasedContext(t *testing.T, h *Handler, ctx context.Context) (context.Context, func()) {
+	t.Helper()
+	lease, err := h.query.AcquireQueryGeneration(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := timeline.LoadCaseMeta(h.caseDir)
+	if err != nil {
+		lease.Release()
+		t.Fatal(err)
+	}
+	snapshot := &mcpQuerySnapshot{meta: meta, scanStates: storage.NewScanStateResolver(meta.Ingestion), generation: lease.Generation(), lease: lease}
+	return context.WithValue(ctx, mcpSnapshotContextKey{}, snapshot), lease.Release
 }
 
 // dispatchToolAsync starts a tool call and returns the channel that delivers

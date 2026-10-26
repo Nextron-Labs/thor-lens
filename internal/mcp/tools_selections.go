@@ -189,7 +189,10 @@ func (h *Handler) handleBulkAddToSelection(ctx context.Context, request mcp.Call
 		return toolError("selection_id is required"), nil
 	}
 
-	eventIDs := parseStringArray(request, "event_ids")
+	eventIDs, errResult := parseStrictStringArray(request, "event_ids")
+	if errResult != nil {
+		return errResult, nil
+	}
 	if len(eventIDs) == 0 {
 		return toolError("event_ids is required"), nil
 	}

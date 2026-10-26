@@ -95,7 +95,10 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 			}), nil
 		}
 	}
-	requestedLimit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	requestedLimit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	offset := mcp.ParseInt(request, "offset", 0)
 	if offset < 0 {
 		return toolError("offset must be zero or greater"), nil
@@ -134,8 +137,6 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 		Hostname:              mcp.ParseString(request, "hostname", ""),
 		SortBy:                sortBy,
 		SortDescending:        mcp.ParseBoolean(request, "sort_descending", false),
-		Limit:                 requestedLimit + 1,
-		Offset:                offset,
 	}
 
 	// Parse time_kinds
@@ -173,39 +174,13 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 	}
 	filter.ExclusionPatterns = patterns
 
-	// Execute query
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to search events", map[string]interface{}{"details": err.Error()}), nil
+	page, failure := h.pageEvents(ctx, filter, requestedLimit, offset, "Failed to search events")
+	if failure != nil {
+		return failure, nil
 	}
-
-	hasMore := len(result.Events) > requestedLimit
-	if hasMore {
-		result.Events = result.Events[:requestedLimit]
-	}
-
-	// Enrich with annotations
-	events := make([]EventResponse, 0, len(result.Events))
-	for i := range result.Events {
-		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
-			return annotationLoadError(err), nil
-		}
-		events = append(events, toEventResponse(&result.Events[i]))
-	}
-
-	response := map[string]interface{}{
-		"events":            events,
-		"count":             len(events),
-		"offset":            offset,
-		"limit":             requestedLimit,
-		"has_more":          hasMore,
-		"data_version":      snapshot.generation,
-		"exclusion_version": exclusionVersion,
-	}
-	if hasMore {
-		response["next_offset"] = offset + len(events)
-	}
-
+	response := page.fields(offset, requestedLimit)
+	response["data_version"] = snapshot.generation
+	response["exclusion_version"] = exclusionVersion
 	return toolResult(response), nil
 }
 
@@ -240,7 +215,10 @@ func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolReques
 
 // handleGetEventsByIDs handles the get_events_by_ids tool
 func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	eventIDs := parseStringArray(request, "event_ids")
+	eventIDs, errResult := parseStrictStringArray(request, "event_ids")
+	if errResult != nil {
+		return errResult, nil
+	}
 	if len(eventIDs) == 0 {
 		return toolError("event_ids is required"), nil
 	}
@@ -330,7 +308,10 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	if windowMinutes <= 0 {
 		return toolError("window_minutes must be greater than zero"), nil
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", 50), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", 50, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -345,12 +326,9 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	events := make([]EventResponse, 0, len(result.Events))
-	for i := range result.Events {
-		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
-			return annotationLoadError(err), nil
-		}
-		events = append(events, toEventResponse(&result.Events[i]))
+	events, err := h.eventResponses(ctx, result.Events)
+	if err != nil {
+		return annotationLoadError(err), nil
 	}
 
 	return toolResult(map[string]interface{}{
@@ -372,7 +350,10 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
 	}
-	limit := clampLimit(mcp.ParseInt(request, "limit", DefaultLimit), MaxLimit)
+	limit, errResult := parsePositiveBoundedArgument(request, "limit", DefaultLimit, MaxLimit)
+	if errResult != nil {
+		return errResult, nil
+	}
 	offset := mcp.ParseInt(request, "offset", 0)
 	if offset < 0 {
 		return toolError("offset must be zero or greater"), nil
@@ -387,41 +368,15 @@ func (h *Handler) handleGetHighScoreEvents(ctx context.Context, request mcp.Call
 		ExclusionPatterns: patterns,
 		SortBy:            "score",
 		SortDescending:    true,
-		Limit:             limit + 1,
-		Offset:            offset,
 	}
 
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to get high score events", map[string]interface{}{"details": err.Error()}), nil
+	page, failure := h.pageEvents(ctx, filter, limit, offset, "Failed to get high score events")
+	if failure != nil {
+		return failure, nil
 	}
-
-	hasMore := len(result.Events) > limit
-	if hasMore {
-		result.Events = result.Events[:limit]
-	}
-
-	events := make([]EventResponse, 0, len(result.Events))
-	for i := range result.Events {
-		if err := h.enrichWithAnnotations(ctx, &result.Events[i]); err != nil {
-			return annotationLoadError(err), nil
-		}
-		events = append(events, toEventResponse(&result.Events[i]))
-	}
-
-	response := map[string]interface{}{
-		"events":             events,
-		"count":              len(events),
-		"min_score":          minScore,
-		"offset":             offset,
-		"limit":              limit,
-		"has_more":           hasMore,
-		"exclusions_applied": len(patterns) > 0,
-	}
-	if hasMore {
-		response["next_offset"] = offset + len(events)
-	}
-
+	response := page.fields(offset, limit)
+	response["min_score"] = minScore
+	response["exclusions_applied"] = len(patterns) > 0
 	return toolResult(response), nil
 }
 

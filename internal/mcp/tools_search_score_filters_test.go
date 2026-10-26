@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"strings"
 	"testing"
 )
@@ -18,14 +17,14 @@ func TestSearchEventsSupportsMaxScoreZeroAndUntimedEvidence(t *testing.T) {
 		Events []EventResponse `json:"events"`
 		Count  int             `json:"count"`
 	}
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"query":           "cmd.exe",
 		"from":            "2026-08-03T18:47:00Z",
 		"to":              "2026-08-03T18:49:00Z",
 		"max_score":       0,
 		"include_untimed": true,
 		"limit":           10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 	if response.Count != 2 || len(response.Events) != 2 {
 		t.Fatalf("events = %#v, want timed and untimed score-zero matches", response.Events)
@@ -40,10 +39,10 @@ func TestSearchEventsRejectsInvertedScoreRange(t *testing.T) {
 	handler := newContractHandlerFromContent(t, auditLine+"\n", "")
 
 	var response map[string]any
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"min_score": 50,
 		"max_score": 10,
-	}))
+	})
 	decodeToolError(t, mustCall(t, result, err), &response)
 	if response["error"] != "min_score must be less than or equal to max_score" {
 		t.Fatalf("error = %#v", response)
@@ -62,13 +61,13 @@ func TestSearchEventsMatchesOriginSourcePath(t *testing.T) {
 		Events []EventResponse `json:"events"`
 		Count  int             `json:"count"`
 	}
-	result, err := handler.handleSearchEvents(context.Background(), callArgs(map[string]any{
+	result, err := callTool(handler, "search_events", map[string]any{
 		"query":           "ad.trace",
 		"object_type":     "log line",
 		"max_score":       0,
 		"include_untimed": true,
 		"limit":           10,
-	}))
+	})
 	decodeToolResult(t, mustCall(t, result, err), &response)
 	seen := make(map[string]bool, len(response.Events))
 	for _, event := range response.Events {
