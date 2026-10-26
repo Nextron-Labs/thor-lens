@@ -219,3 +219,45 @@ func TestActionBudgetsCountTagsCommentsAndBookmarks(t *testing.T) {
 		t.Fatalf("ensureActionBudget() with 4 of 4 actions taken = %v, want the action limit", err)
 	}
 }
+
+func TestRunStartsEveryRunAfresh(t *testing.T) {
+	seed := mcpclient.Event{EventID: "seed-1", ObjectType: "file", Title: "dropper", Score: 80, TimeKind: "UNTIMED", TsPrecision: "none"}
+	engine := newLoopTestEngine(nil)
+	engine.limits.maxRuntime = time.Minute
+	engine.limits.maxLLMCalls = 1
+	engine.mcpClient = &scoreShadowForensicClient{
+		highScoreEvents: []mcpclient.Event{seed},
+		events:          map[string]mcpclient.Event{seed.EventID: seed},
+	}
+	engine.llmClient = &runModel{assessmentVerdictModel: assessmentVerdictModel{
+		analysis: &llm.Analysis{Summary: "Dropped binary", Severity: "high", Disposition: "suspicious", Confidence: 0.9},
+		plan:     &llm.ActionPlan{},
+	}}
+	first := &scenario.Scenario{
+		ID: "first", Name: "first", Mission: "Find the dropper",
+		ScoreShadow: &scenario.ScoreShadowConfig{SeedMinScore: 60, ChildMaxScore: 20},
+	}
+	if err := engine.Run(context.Background(), first, "run-first"); err != nil {
+		t.Fatalf("first Run() error = %v", err)
+	}
+	if !engine.LimitReached() || len(engine.eventCache) == 0 || engine.stepsTaken == 0 {
+		t.Fatalf("first run: limit %t, cached events %d, steps %d; want a limited run that cached its seed",
+			engine.LimitReached(), len(engine.eventCache), engine.stepsTaken)
+	}
+
+	if err := engine.Run(context.Background(), &scenario.Scenario{ID: "second", Name: "second"}, "run-second"); err != nil {
+		t.Fatalf("second Run() error = %v", err)
+	}
+	if engine.LimitReached() || engine.CompletionReason() != "" || engine.stepsTaken != 0 {
+		t.Fatalf("second run: limit %t, reason %q, steps %d; want the first run's outcome cleared",
+			engine.LimitReached(), engine.CompletionReason(), engine.stepsTaken)
+	}
+	if engine.eventCache == nil || engine.queuedFollowUps == nil || engine.shadowChildren == nil ||
+		engine.shadowFollowUps == nil || engine.discoveryAdmissions == nil {
+		t.Fatal("a run started without one of its per-run maps")
+	}
+	if n := len(engine.eventCache) + len(engine.queuedFollowUps) + len(engine.shadowChildren) +
+		len(engine.shadowFollowUps) + len(engine.discoveryAdmissions); n != 0 {
+		t.Fatalf("the second run kept %d entries of the first run's maps", n)
+	}
+}
