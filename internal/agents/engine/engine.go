@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -153,13 +152,7 @@ type Engine struct {
 	assessmentRecorder AssessmentRecorder
 
 	// Control
-	control struct {
-		state    ControlState
-		resumed  chan struct{} // closed by Resume to release a paused engine; replaced by every Pause
-		stopCh   chan struct{}
-		stopOnce sync.Once // Run resets the state, so the state alone cannot guard closing stopCh
-		mu       sync.RWMutex
-	}
+	control controller
 
 	// Limits
 	limits struct {
@@ -174,9 +167,8 @@ type Engine struct {
 	limitReached     bool
 	stepsTaken       int
 
-	// Callbacks for status updates (onStateChange is guarded by control.mu)
-	onStateChange func(state ControlState)
-	onProgress    func(progress TodoProgress)
+	// Callback for progress updates
+	onProgress func(progress TodoProgress)
 }
 
 // EngineConfig holds configuration for the engine

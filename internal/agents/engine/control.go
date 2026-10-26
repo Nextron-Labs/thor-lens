@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"sync"
 )
 
 // ControlState represents the agent execution state
@@ -17,6 +18,19 @@ const (
 	StateComplete ControlState = "complete"
 	StateFailed   ControlState = "failed"
 )
+
+// controller is the engine's control state. Pause, Resume and Stop change it
+// from any goroutine, the run reads it at its control points, and mu guards
+// it together with the state change callback.
+type controller struct {
+	state    ControlState
+	resumed  chan struct{} // closed by Resume to release a paused engine; replaced by every Pause
+	stopCh   chan struct{}
+	stopOnce sync.Once // Run resets the state, so the state alone cannot guard closing stopCh
+	mu       sync.RWMutex
+
+	onStateChange func(state ControlState)
+}
 
 // checkControlPoint checks for pause/stop signals
 func (e *Engine) checkControlPoint(ctx context.Context) error {
@@ -129,7 +143,7 @@ func (e *Engine) setControlState(state ControlState) {
 // Pause, Resume and Stop) and must not be called with the control lock held.
 func (e *Engine) notifyStateChange(state ControlState) {
 	e.control.mu.RLock()
-	onStateChange := e.onStateChange
+	onStateChange := e.control.onStateChange
 	e.control.mu.RUnlock()
 
 	if onStateChange != nil {
@@ -140,6 +154,6 @@ func (e *Engine) notifyStateChange(state ControlState) {
 // SetOnStateChange sets the state change callback
 func (e *Engine) SetOnStateChange(fn func(ControlState)) {
 	e.control.mu.Lock()
-	e.onStateChange = fn
+	e.control.onStateChange = fn
 	e.control.mu.Unlock()
 }
