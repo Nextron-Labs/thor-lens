@@ -12,6 +12,7 @@ import type {
   HistogramMode,
   BrushSelection,
 } from '../hooks/useAppState';
+import { useHistogramWidth } from '../hooks/useHistogramWidth';
 import { formatUtcDateTime } from '../utils/eventTime';
 import {
   bucketIndexAtX,
@@ -122,7 +123,6 @@ export function TimelineHistogram({
     key: 'thor-lens:histogram-height:v1',
     defaultValue: 120,
   });
-  const [containerWidth, setContainerWidth] = useState(800);
   const [focusedBucketIndex, setFocusedBucketIndex] = useState(0);
   const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
   const histogramContainerRef = useRef<HTMLDivElement>(null);
@@ -131,23 +131,7 @@ export function TimelineHistogram({
   // removes bars during the drag leaves it on the same bars.
   const [drag, setDrag] = useState<{ anchorKey: string; endKey: string } | null>(null);
   const isDragging = drag !== null;
-
-  // Track container width for responsive bar sizing
-  useEffect(() => {
-    const container = histogramContainerRef.current;
-    if (!container) return;
-
-    const resizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const width = entry.contentRect.width;
-        setContainerWidth(width);
-        onMaxBucketsChange(maxBarsForWidth(width));
-      }
-    });
-
-    resizeObserver.observe(container);
-    return () => resizeObserver.disconnect();
-  }, [onMaxBucketsChange]);
+  const containerWidth = useHistogramWidth(histogramContainerRef, onMaxBucketsChange);
 
   const countBucketsByTime = useMemo(
     () => new Map(buckets.map((bucket) => [bucket.bucket, bucket])),
