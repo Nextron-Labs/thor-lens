@@ -14,6 +14,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -217,6 +218,7 @@ export function ReceivedScansTable({
   removalDisabledReason?: string;
 }) {
   const orderedScans = useMemo(() => [...scans].sort(stableScanOrder), [scans]);
+  const headingId = useId();
   const viewportRef = useRef<HTMLDivElement>(null);
   const scrollPositionRef = useRef({ x: 0, y: 0 });
   const onRequestRemovalRef = useRef(onRequestRemoval);
@@ -245,11 +247,11 @@ export function ReceivedScansTable({
   }, [orderedScans]);
 
   return (
-    <Paper bg="dark.8" withBorder style={{ overflow: 'hidden' }}>
+    <Paper component="section" bg="dark.8" withBorder style={{ overflow: 'hidden' }} aria-labelledby={headingId}>
       <Box px="sm" py="xs">
         <Group justify="space-between" gap="sm" wrap="wrap">
           <Box>
-            <Text size="sm" fw={700}>Received scans</Text>
+            <Text id={headingId} size="sm" fw={700}>Received scans</Text>
             <Text size="xs" c="dimmed">
               Each row is one THOR scan. A host can contribute more than one scan.
             </Text>

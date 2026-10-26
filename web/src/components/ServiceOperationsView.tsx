@@ -363,7 +363,7 @@ const ScanRowsTable = memo(function ScanRowsTable({
   lastReceivedLabels: string[];
 }) {
   return (
-    <Table striped highlightOnHover verticalSpacing="sm" horizontalSpacing="md" miw={760}>
+    <Table stickyHeader striped highlightOnHover verticalSpacing="sm" horizontalSpacing="md" miw={760}>
       <Table.Thead>
         <Table.Tr>
           <Table.Th>Host</Table.Th>
@@ -409,7 +409,9 @@ function ReceivedScansTable({ scans }: { scans: IngestScanSummary[] }) {
       {orderedScans.length === 0 ? (
         <Box px="md" py="xl" ta="center" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
           <Text size="sm" fw={600}>No identified scan yet</Text>
-          <Text size="xs" c="dimmed" mt={3}>Rows appear after hostname and scan metadata arrive.</Text>
+          <Text size="xs" c="dimmed" mt={3}>
+            Scan rows appear as soon as THOR Lens can identify a hostname and scan ID.
+          </Text>
         </Box>
       ) : (
         <ScrollArea.Autosize mah={440} type="auto" offsetScrollbars aria-label="Received scans in the active case">
