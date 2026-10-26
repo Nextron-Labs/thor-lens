@@ -6018,6 +6018,41 @@
     }
   },
   {
+    "name": "bookmarked page 2",
+    "tool": "get_bookmarked_events",
+    "arguments": {
+      "limit": 1,
+      "offset": 1
+    },
+    "is_error": true,
+    "output": {
+      "allowed_arguments": [
+        "limit"
+      ],
+      "error": "unknown argument offset",
+      "unknown_arguments": [
+        "offset"
+      ]
+    }
+  },
+  {
+    "name": "bookmarked without exclusions",
+    "tool": "get_bookmarked_events",
+    "arguments": {
+      "respect_exclusions": false
+    },
+    "is_error": true,
+    "output": {
+      "allowed_arguments": [
+        "limit"
+      ],
+      "error": "unknown argument respect_exclusions",
+      "unknown_arguments": [
+        "respect_exclusions"
+      ]
+    }
+  },
+  {
     "name": "by ids",
     "tool": "get_events_by_ids",
     "arguments": {
