@@ -435,6 +435,43 @@ describe('TimelineHistogram chart states', () => {
     ]);
   });
 
+  describe('when the bars change during a drag', () => {
+    const daysWithPoints = (...days: number[]) => days.map((day) => ({
+      ...COUNT_FILTERED[0],
+      bucket: `2024-03-0${day}T00:00:00Z`,
+    }));
+
+    function dragOverTheLastTwoOfThreeDays() {
+      const onBrushSelectionChange = vi.fn();
+      const view = renderHistogram({ buckets: daysWithPoints(2, 3, 4), onBrushSelectionChange });
+      const { container, xOf } = stubContainerBox();
+      fireEvent.mouseDown(container, { button: 0, clientX: xOf(1) });
+      fireEvent.mouseMove(container, { clientX: xOf(2) });
+      expect(selectedBars()).toEqual([false, true, true]);
+      return { ...view, onBrushSelectionChange };
+    }
+
+    it('keeps the dragged days when a refresh adds a day before them', () => {
+      const { rerenderWith, onBrushSelectionChange } = dragOverTheLastTwoOfThreeDays();
+
+      rerenderWith({ buckets: daysWithPoints(1, 2, 3, 4) });
+      expect(selectedBars()).toEqual([false, false, true, true]);
+      fireEvent.mouseUp(document);
+
+      expect(onBrushSelectionChange).toHaveBeenCalledWith({ from: '2024-03-03T00:00:00', to: '2024-03-04T23:59:59.999999999' });
+    });
+
+    it('selects nothing when a refresh removes the day the drag started on', () => {
+      const { rerenderWith, onBrushSelectionChange } = dragOverTheLastTwoOfThreeDays();
+
+      rerenderWith({ buckets: daysWithPoints(4, 5) });
+      expect(selectedBars()).toEqual([false, false]);
+      fireEvent.mouseUp(document);
+
+      expect(onBrushSelectionChange).not.toHaveBeenCalled();
+    });
+  });
+
   it('marks every bar a committed selection reaches into', () => {
     renderHistogram({
       buckets: COUNT_FILTERED,
