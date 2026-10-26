@@ -48,6 +48,7 @@ import {
   ReferencesDetails,
   SubjectDetails,
 } from './StructuredEventData';
+import { CLOSE_DETAIL_KEYS } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
@@ -678,7 +679,7 @@ export function DetailPane({
     if (!onBack) return;
 
     const handleInspectorBack = (keyboardEvent: KeyboardEvent) => {
-      if (keyboardEvent.key !== 'Escape' && keyboardEvent.key !== 'ArrowLeft') return;
+      if (!CLOSE_DETAIL_KEYS.includes(keyboardEvent.key)) return;
       const target = keyboardEvent.target as HTMLElement | null;
       if (
         target?.closest(

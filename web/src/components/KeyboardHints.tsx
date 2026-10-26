@@ -1,7 +1,18 @@
-import { useEffect, useRef } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
 import { ActionIcon, Box, Group, Kbd, Text, Tooltip } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconKeyboard, IconX } from '@tabler/icons-react';
+import { SHORTCUTS, shortcutKeyLabel } from '../hooks/shortcuts';
+
+// One hint per shortcut that has one; neighbours with the same label, the
+// previous and the next event, share it.
+const HINTS = SHORTCUTS.reduce<Array<{ keys: string[]; label: string }>>((hints, { hint }) => {
+  if (!hint) return hints;
+  const previous = hints[hints.length - 1];
+  if (previous?.label === hint.label) previous.keys.push(hint.key);
+  else hints.push({ keys: [hint.key], label: hint.label });
+  return hints;
+}, []);
 
 interface KeyboardHintsProps {
   visible?: boolean;
@@ -78,40 +89,17 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
       }}
     >
       <Group gap="md" wrap="nowrap">
-        <Group gap={4}>
-          <Kbd size="xs">↑</Kbd>
-          <Text size="xs" c="dimmed">/</Text>
-          <Kbd size="xs">↓</Kbd>
-          <Text size="xs" c="dimmed">nav</Text>
-        </Group>
-        <Group gap={4}>
-          <Kbd size="xs">b</Kbd>
-          <Text size="xs" c="dimmed">bookmark</Text>
-        </Group>
-        <Group gap={4}>
-          <Kbd size="xs">t</Kbd>
-          <Text size="xs" c="dimmed">tag</Text>
-        </Group>
-        <Group gap={4}>
-          <Kbd size="xs">f</Kbd>
-          <Text size="xs" c="dimmed">exclude</Text>
-        </Group>
-        <Group gap={4}>
-          <Kbd size="xs">p</Kbd>
-          <Text size="xs" c="dimmed">excl. path</Text>
-        </Group>
-        <Group gap={4}>
-          <Kbd size="xs">d</Kbd>
-          <Text size="xs" c="dimmed">deselect</Text>
-        </Group>
-        <Group gap={4}>
-          <Kbd size="xs">c</Kbd>
-          <Text size="xs" c="dimmed">clear search</Text>
-        </Group>
-        <Group gap={4}>
-          <Kbd size="xs">/</Kbd>
-          <Text size="xs" c="dimmed">search</Text>
-        </Group>
+        {HINTS.map(({ keys, label }) => (
+          <Group key={label} gap={4}>
+            {keys.map((key, index) => (
+              <Fragment key={key}>
+                {index > 0 ? <Text size="xs" c="dimmed">/</Text> : null}
+                <Kbd size="xs">{shortcutKeyLabel(key)}</Kbd>
+              </Fragment>
+            ))}
+            <Text size="xs" c="dimmed">{label}</Text>
+          </Group>
+        ))}
         <Tooltip label="Collapse keyboard shortcuts" withArrow>
           <ActionIcon
             size="xs"

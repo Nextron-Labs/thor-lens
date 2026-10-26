@@ -1,18 +1,5 @@
 import { useEffect } from 'react';
-
-interface KeyboardHandlers {
-  onNext: () => void;
-  onPrev: () => void;
-  onToggleBookmark: () => void;
-  onFocusSearch: () => void;
-  onFocusTag: () => void;
-  onOpenDetail: () => void;
-  onCloseDetail: () => void;
-  onClearBrushSelection: () => void;
-  onAddEntityToExclusion: () => void;
-  onAddPathToExclusion: () => void;
-  onClearSearch: () => void;
-}
+import { SHORTCUTS, type KeyboardHandlers, type Shortcut } from './shortcuts';
 
 // A parent that is only a URL scheme, a run of separators or a \\?\ or \\.\
 // prefix names no directory: as an exclusion it would match every path of
@@ -73,7 +60,16 @@ const WIDGET_SELECTOR =
 // the event it shows act: the others would move the selection, search,
 // range or exclusions behind it, and the dialog closes on Escape itself.
 const EVIDENCE_DIALOG_SELECTOR = '[data-evidence-dialog]';
-const EVIDENCE_DIALOG_KEYS = new Set(['b', 't']);
+const EVIDENCE_DIALOG_KEYS = new Set(
+  SHORTCUTS.filter((shortcut) => shortcut.inEvidenceDialog).flatMap((shortcut) => shortcut.keys),
+);
+
+const SHORTCUTS_BY_KEY = new Map<string, Shortcut>(
+  SHORTCUTS.flatMap((shortcut) => shortcut.keys.map((key) => [key, shortcut] as const)),
+);
+
+// These run their shortcut and keep their default action (scrolling, closing).
+const KEYS_KEEPING_DEFAULT = new Set(['ArrowRight', 'ArrowLeft', 'Escape']);
 
 export function useKeyboard(
   handlers: KeyboardHandlers,
@@ -107,57 +103,10 @@ export function useKeyboard(
         return;
       }
 
-      switch (e.key) {
-        case 'j':
-        case 'ArrowDown':
-          e.preventDefault();
-          handlers.onNext();
-          break;
-        case 'k':
-        case 'ArrowUp':
-          e.preventDefault();
-          handlers.onPrev();
-          break;
-        case 'b':
-          e.preventDefault();
-          handlers.onToggleBookmark();
-          break;
-        case '/':
-          e.preventDefault();
-          handlers.onFocusSearch();
-          break;
-        case 't':
-          e.preventDefault();
-          handlers.onFocusTag();
-          break;
-        case 'd':
-          e.preventDefault();
-          handlers.onClearBrushSelection();
-          break;
-        case 'f':
-          e.preventDefault();
-          handlers.onAddEntityToExclusion();
-          break;
-        case 'p':
-          e.preventDefault();
-          handlers.onAddPathToExclusion();
-          break;
-        case 'c':
-          e.preventDefault();
-          handlers.onClearSearch();
-          break;
-        case 'Enter':
-          e.preventDefault();
-          handlers.onOpenDetail();
-          break;
-        case 'ArrowRight':
-          handlers.onOpenDetail();
-          break;
-        case 'ArrowLeft':
-        case 'Escape':
-          handlers.onCloseDetail();
-          break;
-      }
+      const shortcut = SHORTCUTS_BY_KEY.get(e.key);
+      if (!shortcut) return;
+      if (!KEYS_KEEPING_DEFAULT.has(e.key)) e.preventDefault();
+      handlers[shortcut.handler]();
     };
 
     document.addEventListener('keydown', handleKeyDown);
