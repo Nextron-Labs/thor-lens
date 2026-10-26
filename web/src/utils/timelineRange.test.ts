@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TimeBucket } from '../api/types';
+import { parseAsUtc } from './eventTime';
 import {
   bucketIndexesInRange,
   bucketSelectionRange,
@@ -35,8 +36,13 @@ describe('formatBucketLabel', () => {
     expect(formatBucketLabel(bucket, bucketSize)).toBe(label);
   });
 
-  it('reads a bucket time without a zone as UTC', () => {
-    expect(formatBucketLabel('2024-03-01 23:30:00', 'hour')).toBe('2024-03-01 23:30 UTC');
+  // Off UTC, JavaScript reads such a time in the local zone.
+  it.each([
+    ['hour', '2024-03-01 23:30:00', '2024-03-01 23:30 UTC'],
+    ['month', '2024-02-01 00:00:00', 'February 2024 UTC'],
+    ['year', '2024-01-01 00:00:00', '2024 UTC'],
+  ])('reads a %s bucket time without a zone as UTC', (bucketSize, bucket, label) => {
+    expect(formatBucketLabel(bucket, bucketSize)).toBe(label);
   });
 
   // The server never sends an unreadable bucket time; this is what the
@@ -64,18 +70,31 @@ describe('range strings', () => {
     ['2024-03-01T10:20:30Z', '2024-03-01T10:20:30'],
     [' 2024-03-01 10:20:30 ', '2024-03-01T10:20:30'],
     ['2024-03-01T10:20:30.999999999', '2024-03-01T10:20:30'],
-    // An offset is dropped, not applied.
-    ['2024-03-01T10:20:30+02:00', '2024-03-01T10:20:30'],
-    ['2024-03-01T10:20:30-0530', '2024-03-01T10:20:30'],
-    ['2024-03-01', '2024-03-01'],
+    // An offset is applied.
+    ['2024-03-01T10:20:30+02:00', '2024-03-01T08:20:30'],
+    ['2024-03-01T10:20:30-0530', '2024-03-01T15:50:30'],
+    ['2024-03-01', '2024-03-01T00:00:00'],
+    ['soon', 'soon'],
   ])('normalizes %j to %j', (value, normalized) => {
     expect(normalizeTimelineDateTime(value)).toBe(normalized);
   });
 
   it('parses a timeline time as UTC to the second', () => {
-    expect(parseUtcTimelineDateTime('2024-03-01T10:20:30.999+02:00').toISOString()).toBe('2024-03-01T10:20:30.000Z');
+    expect(parseUtcTimelineDateTime('2024-03-01T10:20:30.999+02:00').toISOString()).toBe('2024-03-01T08:20:30.000Z');
     expect(parseUtcTimelineDateTime('2024-03-01').toISOString()).toBe('2024-03-01T00:00:00.000Z');
     expect(Number.isNaN(parseUtcTimelineDateTime('soon').getTime())).toBe(true);
+  });
+
+  // The histogram reads times as the rest of the UI does, to the second.
+  it.each([
+    '2024-03-01T10:20:30Z',
+    '2024-03-01T10:20:30.999999999',
+    ' 2024-03-01 10:20:30.5 ',
+    '2024-03-01T10:20:30+02:00',
+    '2024-03-01T10:20:30.25-0530',
+    '2024-03-01',
+  ])('parses %j at the second parseAsUtc reads', (value) => {
+    expect(parseUtcTimelineDateTime(value).getTime()).toBe(Math.floor(parseAsUtc(value).getTime() / 1000) * 1000);
   });
 
   it.each([
@@ -84,6 +103,8 @@ describe('range strings', () => {
     [null, '2024-03-01T10:00:00', false],
     ['2024-03-01T10:00:00Z', '2024-03-01 10:00:00.5', true],
     ['2024-03-01T10:00:00', '2024-03-01T10:00:01', false],
+    ['2024-03-01T10:00:00+02:00', '2024-03-01T08:00:00', true],
+    ['2024-03-01T10:00:00+02:00', '2024-03-01T10:00:00', false],
   ])('compares %j and %j to the second: %s', (left, right, equal) => {
     expect(timelineDateTimesEqual(left, right)).toBe(equal);
   });
@@ -187,7 +208,8 @@ describe('formatRangeDuration', () => {
     ['2024-03-02T00:00:00', '2024-03-02T00:59:59', '1 hour'],
     ['2024-03-02T00:00:00', '2024-03-02T23:59:58', '23 hours'],
     ['2024-03-02T00:00:00', '2024-03-02T23:59:59.999999999', '1 day'],
-    ['2024-03-01T00:00:00Z', '2024-03-30T23:59:59+02:00', '30 days'],
+    ['2024-03-01T00:00:00Z', '2024-03-30T23:59:59Z', '30 days'],
+    ['2024-03-02T00:00:00+02:00', '2024-03-02T01:59:59Z', '4 hours'],
   ])('names %s to %s %j', (from, to, duration) => {
     expect(formatRangeDuration(from, to)).toBe(duration);
   });
@@ -202,6 +224,12 @@ describe('getPresetAnchor', () => {
 
   it('takes the latest case evidence inside the last bar', () => {
     expect(getPresetAnchor(lastBar, 'month', '2024-03-20T00:00:00Z')).toBe('2024-03-20T00:00:00.000Z');
+  });
+
+  // Off UTC, JavaScript reads such a time in the local zone.
+  it('reads the latest timestamps without a zone as UTC', () => {
+    expect(getPresetAnchor({ ...lastBar, latest_ts: '2024-03-12T00:30:00' }, 'month', null)).toBe('2024-03-12T00:30:00.000Z');
+    expect(getPresetAnchor(lastBar, 'month', '2024-03-20 00:30:00')).toBe('2024-03-20T00:30:00.000Z');
   });
 
   it('takes the end of the last bar without evidence inside it', () => {
