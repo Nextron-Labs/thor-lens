@@ -66,75 +66,17 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 		return scoreShadowAnnotationBundle{}, false, "Score-shadow child has no engine-owned relationship fact"
 	}
 
-	claim := analysis.Correlation
-	if claim == nil {
-		return scoreShadowAnnotationBundle{}, false, "Analysis has no structured correlation claim"
-	}
-	if !strings.EqualFold(strings.TrimSpace(claim.Verdict), "verified") {
-		return scoreShadowAnnotationBundle{}, false,
-			fmt.Sprintf("Analysis correlation verdict %q is not verified", claim.Verdict)
-	}
 	expectedParent := strings.TrimSpace(todo.ParentEventID)
 	if expectedParent == "" {
 		expectedParent = strings.TrimSpace(todo.SeedEventID)
 	}
-	// Fields are compared in lineage order, so a claim with several wrong
-	// fields always names the same one.
-	for _, field := range []struct{ name, got, want string }{
-		{"seed_event_id", strings.TrimSpace(claim.SeedEventID), strings.TrimSpace(todo.SeedEventID)},
-		{"parent_event_id", strings.TrimSpace(claim.ParentEventID), expectedParent},
-		{"relation_type", strings.TrimSpace(claim.RelationType), strings.TrimSpace(todo.RelationType)},
-		// Compare the exact proof shown to the model; the unredacted proof is
-		// retained below as engine-owned provenance. Never redact a model claim
-		// before comparing, which could conceal a fabricated relationship.
-		{"relationship", normalizeClaimText(claim.Relationship), normalizeClaimText(e.redactLLMText(todo.Relationship))},
-	} {
-		if field.got == "" || field.got != field.want {
-			return scoreShadowAnnotationBundle{}, false,
-				fmt.Sprintf("Structured correlation %s does not exactly match the engine proof", field.name)
-		}
-	}
 	expectedEvidence := canonicalEvidenceEventIDs(todo.SeedEventID, expectedParent, event.EventID)
-	if !sameCanonicalEventIDSet(claim.EvidenceEventIDs, expectedEvidence) || !sameCanonicalEventIDSet(todo.EvidenceEventIDs, expectedEvidence) {
-		return scoreShadowAnnotationBundle{}, false, "Structured correlation evidence_event_ids do not exactly match the engine-approved evidence set"
+	if reason := e.scoreShadowClaimMismatch(analysis.Correlation, todo, expectedParent, expectedEvidence); reason != "" {
+		return scoreShadowAnnotationBundle{}, false, reason
 	}
-
-	tags := make([]string, 0)
-	seenTags := make(map[string]struct{})
-	modelComment := ""
-	bookmark := false
-	commentCount := 0
-	bookmarkCount := 0
-	for _, action := range actionPlan.Actions {
-		normalized, err := normalizeAction(action, event.EventID)
-		if err != nil {
-			return scoreShadowAnnotationBundle{}, false, "Invalid annotation proposal: " + err.Error()
-		}
-		switch normalized.Type {
-		case "tag":
-			tag := normalized.Value.(string)
-			if _, duplicate := seenTags[tag]; !duplicate {
-				seenTags[tag] = struct{}{}
-				tags = append(tags, tag)
-			}
-		case "comment":
-			commentCount++
-			modelComment = strings.TrimSpace(strings.TrimPrefix(normalized.Value.(string), agentCommentPrefix))
-		case "bookmark":
-			bookmarkCount++
-			bookmark = true
-		}
-	}
-	if len(tags) == 0 || commentCount != 1 || modelComment == "" {
-		return scoreShadowAnnotationBundle{}, false, "A verified score-shadow annotation requires at least one tag and exactly one non-empty comment"
-	}
-	if bookmarkCount > 1 {
-		return scoreShadowAnnotationBundle{}, false, "A score-shadow annotation may contain at most one bookmark proposal"
-	}
-	sort.Strings(tags)
-	comment := agentCommentPrefix + modelComment
-	if len(comment) > maxCommentLength {
-		return scoreShadowAnnotationBundle{}, false, fmt.Sprintf("Analyst-facing comment exceeds %d characters", maxCommentLength)
+	tags, comment, bookmark, reason := collectScoreShadowBundleActions(actionPlan.Actions, event.EventID)
+	if reason != "" {
+		return scoreShadowAnnotationBundle{}, false, reason
 	}
 	if _, ok := e.mcpClient.(scoreShadowAnnotationBundleClient); !ok {
 		return scoreShadowAnnotationBundle{}, false, "Forensic client does not support atomic score-shadow annotation bundles"
@@ -159,6 +101,87 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 			Reason:           strings.TrimSpace(analysis.Summary),
 		},
 	}, true, ""
+}
+
+// scoreShadowClaimMismatch returns why the model's structured claim does not
+// repeat the engine proof of todo exactly, or "" when it does. expectedParent
+// is the child's parent, or its seed when it has none, and expectedEvidence
+// the seed, parent and child event IDs.
+func (e *Engine) scoreShadowClaimMismatch(
+	claim *llm.CorrelationAssessment,
+	todo *TodoItem,
+	expectedParent string,
+	expectedEvidence []string,
+) string {
+	if claim == nil {
+		return "Analysis has no structured correlation claim"
+	}
+	if !strings.EqualFold(strings.TrimSpace(claim.Verdict), "verified") {
+		return fmt.Sprintf("Analysis correlation verdict %q is not verified", claim.Verdict)
+	}
+	// Fields are compared in lineage order, so a claim with several wrong
+	// fields always names the same one.
+	for _, field := range []struct{ name, got, want string }{
+		{"seed_event_id", strings.TrimSpace(claim.SeedEventID), strings.TrimSpace(todo.SeedEventID)},
+		{"parent_event_id", strings.TrimSpace(claim.ParentEventID), expectedParent},
+		{"relation_type", strings.TrimSpace(claim.RelationType), strings.TrimSpace(todo.RelationType)},
+		// Compare the exact proof shown to the model; the unredacted proof is
+		// retained as engine-owned provenance. Never redact a model claim
+		// before comparing, which could conceal a fabricated relationship.
+		{"relationship", normalizeClaimText(claim.Relationship), normalizeClaimText(e.redactLLMText(todo.Relationship))},
+	} {
+		if field.got == "" || field.got != field.want {
+			return fmt.Sprintf("Structured correlation %s does not exactly match the engine proof", field.name)
+		}
+	}
+	if !sameCanonicalEventIDSet(claim.EvidenceEventIDs, expectedEvidence) || !sameCanonicalEventIDSet(todo.EvidenceEventIDs, expectedEvidence) {
+		return "Structured correlation evidence_event_ids do not exactly match the engine-approved evidence set"
+	}
+	return ""
+}
+
+// collectScoreShadowBundleActions turns the proposed actions for eventID into
+// the parts of one atomic bundle: the distinct tags in sorted order, the one
+// analyst-facing comment, and whether to bookmark. reason says why the actions
+// cannot form a bundle, or is "" when they can.
+func collectScoreShadowBundleActions(actions []llm.Action, eventID string) (tags []string, comment string, bookmark bool, reason string) {
+	tags = make([]string, 0)
+	seenTags := make(map[string]struct{})
+	modelComment := ""
+	commentCount := 0
+	bookmarkCount := 0
+	for _, action := range actions {
+		normalized, err := normalizeAction(action, eventID)
+		if err != nil {
+			return nil, "", false, "Invalid annotation proposal: " + err.Error()
+		}
+		switch normalized.Type {
+		case "tag":
+			tag := normalized.Value.(string)
+			if _, duplicate := seenTags[tag]; !duplicate {
+				seenTags[tag] = struct{}{}
+				tags = append(tags, tag)
+			}
+		case "comment":
+			commentCount++
+			modelComment = strings.TrimSpace(strings.TrimPrefix(normalized.Value.(string), agentCommentPrefix))
+		case "bookmark":
+			bookmarkCount++
+			bookmark = true
+		}
+	}
+	if len(tags) == 0 || commentCount != 1 || modelComment == "" {
+		return nil, "", false, "A verified score-shadow annotation requires at least one tag and exactly one non-empty comment"
+	}
+	if bookmarkCount > 1 {
+		return nil, "", false, "A score-shadow annotation may contain at most one bookmark proposal"
+	}
+	sort.Strings(tags)
+	comment = agentCommentPrefix + modelComment
+	if len(comment) > maxCommentLength {
+		return nil, "", false, fmt.Sprintf("Analyst-facing comment exceeds %d characters", maxCommentLength)
+	}
+	return tags, comment, bookmark, ""
 }
 
 func (e *Engine) applyScoreShadowAnnotationBundle(
