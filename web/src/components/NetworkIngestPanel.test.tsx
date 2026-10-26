@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { MCPInfo } from '../api/types';
 import { theme } from '../theme';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 
@@ -30,6 +39,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  delete (navigator as { clipboard?: unknown }).clipboard;
 });
 
 // The server's message while it retries preparing received records.
@@ -258,4 +268,1423 @@ describe('NetworkIngestPanel', () => {
     await waitFor(() => expect(server.previewsInFlight).toBe(0));
     expect(server.previews).toBe(4);
   }, 30_000);
+});
+
+// The tests below pin what the panel shows for representative answers of
+// GET /api/ingest and which requests its actions send.
+
+function json(body: unknown, status = 200, statusText = 'OK') {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+interface ReceiverRequest {
+  method: string;
+  path: string;
+  body?: Record<string, unknown>;
+  ifMatch: string | null;
+}
+
+// A fake receiver service. GET /api/ingest answers `state`; a removal
+// preview, a removal and a seal answer what the test's handler returns: a
+// body, a Response, or a promise of either. Every request is recorded.
+interface FakeReceiver {
+  state: unknown;
+  requests: ReceiverRequest[];
+  preview: (scanRef: string) => unknown;
+  remove: (scanRef: string) => unknown;
+  finalize: (body: Record<string, unknown> | undefined) => unknown;
+  sent: (method: string, path: string) => ReceiverRequest[];
+}
+
+function serveReceiver(state: unknown): FakeReceiver {
+  const server: FakeReceiver = {
+    state,
+    requests: [],
+    preview: (scanRef) => ({
+      scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: scanRef },
+      removable: true,
+      affected_events: 2,
+      confirmation_token: `token-${scanRef}`,
+    }),
+    remove: () => new Response(null, { status: 204 }),
+    finalize: () => server.state,
+    sent: (method, path) => server.requests.filter(
+      (request) => request.method === method && request.path === path,
+    ),
+  };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname } = new URL(String(input), window.location.href);
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    server.requests.push({
+      method,
+      path: pathname,
+      body,
+      ifMatch: new Headers(init?.headers).get('If-Match'),
+    });
+    const scan = /^\/api\/ingest\/scans\/([^/]+)(\/removal-preview)?$/.exec(pathname);
+    let answer: unknown;
+    if (method === 'GET' && pathname === '/api/ingest') {
+      answer = server.state;
+    } else if (method === 'POST' && scan?.[2]) {
+      answer = await server.preview(decodeURIComponent(scan[1]));
+    } else if (method === 'DELETE' && scan && !scan[2]) {
+      answer = await server.remove(decodeURIComponent(scan[1]));
+    } else if (method === 'POST' && pathname === '/api/ingest/finalize') {
+      answer = await server.finalize(body);
+    } else {
+      answer = json({ error: `no test route for ${method} ${pathname}` }, 404, 'Not Found');
+    }
+    return answer instanceof Response ? answer.clone() : json(answer);
+  }));
+  return server;
+}
+
+// GET /api/ingest of an open TLS receiver that advertises a sender address;
+// `session` is merged into the open session of ingestState.
+function tlsReceiver(
+  response: Record<string, unknown> = {},
+  session: Record<string, unknown> = {},
+) {
+  return {
+    ...ingestState(session),
+    transport: 'tls',
+    listen_address: '0.0.0.0:9443',
+    display_address: 'tls://lens.example:9443',
+    sender_address: 'lens.example:9443',
+    allowed_sender_cidrs: ['10.0.0.0/8', '192.168.0.0/16'],
+    log_timezone: 'Europe/Berlin',
+    max_connections: 64,
+    ...response,
+  };
+}
+
+function receivedScan(scanRef: string, hostname: string, fields: Record<string, unknown> = {}) {
+  return {
+    scan_ref: scanRef,
+    hostname,
+    scan_id: scanRef,
+    records: 2,
+    first_received_at: '2026-08-24T12:00:00.000Z',
+    ...fields,
+  };
+}
+
+const mcpBase: MCPInfo = {
+  enabled: true,
+  available: false,
+  endpoint: 'http://127.0.0.1:8080/mcp',
+  transport: 'streamable-http',
+  local_only: true,
+  authentication: 'none',
+  server_name: 'thor-lens',
+  version: '1',
+  tool_count: 0,
+  resource_count: 0,
+  active_case: '',
+};
+
+function renderReceiverPanel(props: Partial<ComponentProps<typeof NetworkIngestPanel>> = {}) {
+  const onCasesChanged = vi.fn();
+  const onOpenCase = vi.fn<(caseName: string) => Promise<void>>(async () => {});
+  render(
+    <MantineProvider theme={theme} defaultColorScheme="dark" env="test">
+      <NetworkIngestPanel onCasesChanged={onCasesChanged} onOpenCase={onOpenCase} {...props} />
+    </MantineProvider>,
+  );
+  return { onCasesChanged, onOpenCase };
+}
+
+// The innermost element whose whole text, across its child elements, is text.
+function textOf(text: string, container: HTMLElement = document.body): HTMLElement {
+  return within(container).getByText((_, element) => element?.textContent === text
+    && ![...(element?.children ?? [])].some((child) => child.textContent === text));
+}
+
+function hasText(text: string): boolean {
+  return within(document.body).queryAllByText((_, element) => element?.textContent === text).length > 0;
+}
+
+// The lines under a summary tile's label: its value and its detail.
+function tile(label: string, container: HTMLElement = document.body): string[] {
+  const labelElement = within(container).getByText(label);
+  return [...labelElement.parentElement!.children]
+    .slice(1)
+    .map((child) => child.textContent ?? '');
+}
+
+// The value next to a label of the collection setup and its settings.
+function setting(label: string): string {
+  return screen.getByText(label).nextElementSibling?.textContent ?? '';
+}
+
+function senderCommand(): string {
+  return screen.getByText(/ --remote-log /).textContent ?? '';
+}
+
+function button(name: string | RegExp): HTMLButtonElement {
+  return screen.getByRole('button', { name }) as HTMLButtonElement;
+}
+
+function badges(container: HTMLElement = document.body): string[] {
+  return [...container.querySelectorAll('.mantine-Badge-label')].map((badge) => badge.textContent ?? '');
+}
+
+describe('NetworkIngestPanel collection setup', () => {
+  it('shows the sender commands and settings of a TLS receiver with a sender address', async () => {
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel();
+
+    await screen.findByText('Send THOR scans to this receiver');
+    expect(textOf('Use these details on each source system. Incoming scans are added to the received case below.')).toBeTruthy();
+    expect(senderCommand()).toBe('sudo ./thor-linux-64 --remote-log lens.example:9443:JSON:TCPTLS');
+    expect(textOf('Run with administrative privileges on Linux.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Windows' }));
+    expect(senderCommand()).toBe('.\\thor64.exe --remote-log lens.example:9443:JSON:TCPTLS');
+    expect(textOf('Run from an elevated Windows terminal.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'macOS' }));
+    expect(senderCommand()).toBe('sudo ./thor-macosx --remote-log lens.example:9443:JSON:TCPTLS');
+    expect(textOf('Run with administrative privileges on macOS.')).toBeTruthy();
+    expect(button('Copy macOS THOR sender command').disabled).toBe(false);
+    expect(textOf('Keep any normal scan options; --remote-log only adds this receiver as an output target.')).toBeTruthy();
+
+    expect({
+      address: setting('Receiver address'),
+      transmission: setting('Transmission'),
+      sourceAccess: setting('Source access'),
+      destination: textOf('Destination case: live').tagName,
+    }).toEqual({
+      address: 'tls://lens.example:9443',
+      transmission: 'TCP with TLS encryption',
+      sourceAccess: '10.0.0.0/8 +1',
+      destination: 'P',
+    });
+    expect(button('Copy THOR sender target').disabled).toBe(false);
+    expect(hasText('Any reachable source can connect.')).toBe(false);
+
+    const settingsToggle = button('Show technical settings');
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(settingsToggle);
+    expect(button('Hide technical settings').getAttribute('aria-expanded')).toBe('true');
+    expect({
+      listen: setting('Listen address'),
+      target: setting('THOR sender target'),
+      networks: setting('Allowed source networks'),
+      timezone: setting('Zone-less log timestamp timezone'),
+      limit: setting('Concurrent sender limit'),
+    }).toEqual({
+      listen: '0.0.0.0:9443',
+      target: 'lens.example:9443',
+      networks: '10.0.0.0/8, 192.168.0.0/16',
+      timezone: 'Europe/Berlin',
+      limit: '64',
+    });
+    expect(textOf('The receiver listens on 0.0.0.0:9443 and advertises lens.example:9443 to source systems.')).toBeTruthy();
+    expect(textOf('These settings are read-only while the service is running. Source-network filtering restricts connection addresses; it does not authenticate senders.')).toBeTruthy();
+    expect(hasText('The receiver is bound to all interfaces, which is not a reachable THOR destination. Restart THOR Lens with --ingest-sender-address host:port to show a complete, copy-ready command.')).toBe(false);
+  });
+
+  it.each(['0.0.0.0:9514', '[::]:9514'])(
+    'shows a placeholder command for a receiver bound to every interface (%s)',
+    async (listenAddress) => {
+      serveReceiver({
+        enabled: true,
+        case_name: 'live',
+        transport: 'tcp',
+        listen_address: listenAddress,
+        allowed_sender_cidrs: ['0.0.0.0/0'],
+      });
+      renderReceiverPanel();
+
+      await screen.findByText('Send THOR scans to this receiver');
+      expect(senderCommand()).toBe('sudo ./thor-linux-64 --remote-log <THOR_LENS_HOST>:9514:JSON:TCP');
+      expect(button('Copy Linux THOR sender command').disabled).toBe(true);
+      expect(setting('Receiver address')).toBe('tcp://<THOR_LENS_HOST>:9514');
+      expect(button('Copy THOR sender target').disabled).toBe(true);
+      expect(setting('Transmission')).toBe('TCP without TLS encryption');
+      expect(setting('Source access')).toBe('Any reachable source');
+      expect(textOf('Any reachable source can connect. Sender identity is not authenticated. Restrict access with --ingest-allow-cidr <CIDR>, for example --ingest-allow-cidr 192.168.178.0/24.')).toBeTruthy();
+      expect(textOf('The receiver is bound to all interfaces, which is not a reachable THOR destination. Restart THOR Lens with --ingest-sender-address host:port to show a complete, copy-ready command.')).toBeTruthy();
+      expect(textOf('No receive session yet')).toBeTruthy();
+      expect(textOf('A session will appear here after the first THOR record arrives.')).toBeTruthy();
+
+      fireEvent.click(button('Show technical settings'));
+      expect({
+        listen: setting('Listen address'),
+        target: setting('THOR sender target'),
+        networks: setting('Allowed source networks'),
+        timezone: setting('Zone-less log timestamp timezone'),
+        limit: setting('Concurrent sender limit'),
+        advertised: hasText(`The receiver listens on ${listenAddress} and advertises ${listenAddress} to source systems.`),
+      }).toEqual({
+        listen: listenAddress,
+        target: '<THOR_LENS_HOST>:9514',
+        networks: '0.0.0.0/0',
+        timezone: 'Not reported',
+        limit: 'Not reported',
+        advertised: false,
+      });
+    },
+  );
+
+  it.each([
+    {
+      name: 'a loopback listener without source networks',
+      response: { listen_address: '127.0.0.1:9514' },
+      address: 'tcp://127.0.0.1:9514',
+      command: '127.0.0.1:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: 'Local machine only',
+    },
+    {
+      name: 'a localhost listener',
+      response: { listen_address: 'localhost:9514', display_address: undefined },
+      address: 'tcp://localhost:9514',
+      command: 'localhost:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: 'Local machine only',
+    },
+    {
+      name: 'an IPv6 loopback listener',
+      response: { listen_address: '[::1]:9514', display_address: undefined },
+      address: 'tcp://[::1]:9514',
+      command: '[::1]:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: 'Local machine only',
+    },
+    {
+      name: 'a listener on another address without source networks',
+      response: { listen_address: '192.0.2.10:9514', display_address: undefined },
+      address: 'tcp://192.0.2.10:9514',
+      command: '192.0.2.10:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: 'Not reported',
+    },
+    {
+      name: 'one source network',
+      response: { listen_address: '192.0.2.10:9514', display_address: undefined, allowed_sender_cidrs: ['10.0.0.0/8'] },
+      address: 'tcp://192.0.2.10:9514',
+      command: '192.0.2.10:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: '10.0.0.0/8',
+    },
+    {
+      name: 'an unrestricted IPv6 source network',
+      response: { listen_address: '192.0.2.10:9514', display_address: undefined, allowed_sender_cidrs: ['10.0.0.0/8', '::/0'] },
+      address: 'tcp://192.0.2.10:9514',
+      command: '192.0.2.10:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: 'Any reachable source',
+    },
+    {
+      name: 'a TLS display address without a transport',
+      response: { transport: undefined, display_address: 'tls://lens.example:9443', listen_address: '0.0.0.0:9443' },
+      address: 'tls://lens.example:9443',
+      command: 'lens.example:9443:JSON:TCPTLS',
+      transmission: 'TCP with TLS encryption',
+      sourceAccess: 'Not reported',
+    },
+    {
+      name: 'a TCP display address',
+      response: { display_address: 'tcp://lens.example:9514', listen_address: '0.0.0.0:9514' },
+      address: 'tcp://lens.example:9514',
+      command: 'lens.example:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: 'Not reported',
+    },
+    {
+      name: 'only the session listen address',
+      response: { listen_address: undefined, display_address: undefined },
+      session: { listen_address: '192.0.2.10:9514' },
+      address: 'tcp://192.0.2.10:9514',
+      command: '192.0.2.10:9514:JSON:TCP',
+      transmission: 'TCP without TLS encryption',
+      sourceAccess: 'Not reported',
+    },
+  ])('shows the sender target for $name', async ({ response, session, address, command, transmission, sourceAccess }) => {
+    serveReceiver({ ...ingestState(session ?? {}), ...response });
+    renderReceiverPanel();
+
+    await screen.findByText('Send THOR scans to this receiver');
+    expect({
+      address: setting('Receiver address'),
+      command: senderCommand(),
+      transmission: setting('Transmission'),
+      sourceAccess: setting('Source access'),
+    }).toEqual({
+      address,
+      command: `sudo ./thor-linux-64 --remote-log ${command}`,
+      transmission,
+      sourceAccess,
+    });
+  });
+
+  it('shows no sender command or address when the receiver reports none', async () => {
+    serveReceiver({ ...ingestState({}), listen_address: undefined, display_address: undefined });
+    renderReceiverPanel();
+
+    await screen.findByText('Send THOR scans to this receiver');
+    expect(screen.queryByText(/ --remote-log /)).toBeNull();
+    expect(setting('Receiver address')).toBe('Not reported');
+    expect(screen.queryByRole('button', { name: 'Copy THOR sender target' })).toBeNull();
+    fireEvent.click(button('Show technical settings'));
+    expect(setting('Listen address')).toBe('Not reported');
+    expect(setting('THOR sender target')).toBe('Not reported');
+  });
+
+  it('explains how to enable a receiver that is not configured', async () => {
+    serveReceiver({ enabled: false });
+    renderReceiverPanel();
+
+    const details = await screen.findByRole('button', { name: 'Setup details' });
+    expect(badges()).toEqual(['Off']);
+    expect(textOf('Optionally receive THOR JSON or SYSLOGJSON over TCP or TCP-TLS.')).toBeTruthy();
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(textOf('Network receiving is not configured for this THOR Lens service.')).toBeTruthy();
+    expect(textOf('Simplest setup: --ingest-listen <THOR_LENS_IP>:9443. The resolved case, timezone, transport, and source policy are shown at startup.')).toBeTruthy();
+  });
+
+  it.each([
+    { name: 'an automatic case resumed after a restart', response: { session_resumed: true }, shown: true },
+    { name: 'a resumed case the operator chose', response: { session_resumed: true, case_automatic: false }, shown: false },
+    { name: 'a resumed case that is sealed', response: { session_resumed: true }, session: { lifecycle: 'published' }, shown: false },
+    { name: 'a resumed case that is being sealed', response: { session_resumed: true }, session: { lifecycle: 'finalizing' }, shown: false },
+    { name: 'a new case', response: {}, shown: false },
+  ])('explains $name', async ({ response, session, shown }) => {
+    serveReceiver({ ...ingestState(session ?? {}), ...response });
+    renderReceiverPanel();
+
+    await screen.findByText('Send THOR scans to this receiver');
+    expect(hasText('Receive case resumed after service restart')).toBe(shown);
+    if (shown) {
+      expect(textOf('THOR Lens found the unfinished automatic receiver case live when this service started and continued receiving into it. To start a new dated receiver case, stop receiving and seal this case, then restart THOR Lens with the same service command.')).toBeTruthy();
+    }
+  });
+});
+
+describe('NetworkIngestPanel data path status', () => {
+  it.each([
+    {
+      name: 'no MCP status yet',
+      mcp: undefined,
+      badge: 'Checking',
+      message: 'Checking the receiver destination and MCP data source.',
+      source: 'Waiting for a case',
+      binding: 'Uses active service case',
+    },
+    {
+      name: 'MCP disabled',
+      mcp: { enabled: false },
+      badge: 'MCP disabled',
+      message: 'Incoming records are stored normally, but MCP access is disabled for this service.',
+      source: 'MCP disabled',
+      binding: 'Uses active service case',
+    },
+    {
+      name: 'a deactivated receiver binding',
+      mcp: { status_reason: 'deactivated', binding_mode: 'receiver' },
+      badge: 'Service case deactivated',
+      message: 'Automatic receiver activation was deliberately deactivated for this service session. MCP remains unavailable until an operator activates a case.',
+      source: 'Waiting for a case',
+      binding: 'Automatic receiver binding is paused for this service session',
+    },
+    {
+      name: 'a failed activation',
+      mcp: { status_reason: 'activation_failed', binding_mode: 'receiver' },
+      badge: 'Activation failed',
+      message: 'THOR Lens could not activate the receiver case for MCP. Review the service log before relying on AI queries.',
+      source: 'Waiting for a case',
+      binding: 'Follows receiver automatically',
+    },
+    {
+      name: 'another active case',
+      mcp: { status_reason: 'blocked_by_active_case', active_case: 'other' },
+      serviceCase: 'other',
+      badge: 'Case mismatch',
+      message: 'Incoming records are stored in live, while MCP currently queries other. Deactivate the current service case before activating the receiver case.',
+      source: 'other',
+      binding: 'Uses active service case',
+    },
+    {
+      name: 'MCP on another case',
+      mcp: { available: true, active_case: 'other', binding_mode: 'manual' },
+      badge: 'Case mismatch',
+      message: 'Incoming records are stored in live, while MCP currently queries other. Deactivate the current service case before activating the receiver case.',
+      source: 'other',
+      binding: 'Uses manually activated service case',
+    },
+    {
+      name: 'MCP ready on the receiver case',
+      mcp: { available: true, active_case: ' LIVE ', binding_mode: 'receiver', active_requests: 2, active_agent_runs: 1 },
+      serviceCase: 'live',
+      badge: 'MCP ready',
+      message: 'Incoming records and MCP queries use the same active service case.',
+      source: 'LIVE',
+      binding: 'Follows receiver automatically',
+      activity: '2 active MCP requests · 1 running AI worker',
+    },
+    {
+      name: 'the first receiver batch',
+      mcp: { status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
+      badge: 'Waiting',
+      message: 'Waiting for the first committed receiver batch. MCP will become ready automatically; no browser action is required.',
+      source: 'Waiting for a case',
+      binding: 'Follows receiver automatically',
+    },
+    {
+      name: 'an import in progress',
+      mcp: { status_reason: 'blocked_by_active_import', binding_mode: 'receiver' },
+      badge: 'Waiting',
+      message: 'Automatic receiver activation is waiting for the current import to finish.',
+      source: 'Waiting for a case',
+      binding: 'Follows receiver automatically',
+    },
+    {
+      name: 'a service operation in progress',
+      mcp: { status_reason: 'blocked_by_service_operation', binding_mode: 'receiver' },
+      badge: 'Waiting',
+      message: 'Automatic receiver activation is waiting for the current service operation to finish.',
+      source: 'Waiting for a case',
+      binding: 'Follows receiver automatically',
+    },
+    {
+      name: 'an active receiver case MCP does not serve yet',
+      mcp: { binding_mode: 'manual', active_requests: 1, active_agent_runs: 0 },
+      serviceCase: 'live',
+      badge: 'Waiting',
+      message: 'The receiver case is active, but MCP is not ready yet. Check the Connect AI tab for configuration details.',
+      source: 'live',
+      binding: 'Uses manually activated service case',
+      activity: '1 active MCP request · 0 running AI workers',
+    },
+    {
+      name: 'no active data source',
+      mcp: {},
+      badge: 'Waiting',
+      message: 'MCP has no active data source yet. Activate the receiver case when findings become available.',
+      source: 'Waiting for a case',
+      binding: 'Uses active service case',
+    },
+  ])('shows $name', async ({ mcp, serviceCase, badge, message, source, binding, activity }) => {
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel({
+      mcpInfo: mcp ? { ...mcpBase, ...mcp } as MCPInfo : undefined,
+      activeServiceCaseName: serviceCase,
+    });
+
+    const section = await screen.findByRole('region', { name: 'Receiver and AI access' });
+    const valueOf = (label: string) => within(section).getByText(label).parentElement?.nextElementSibling?.textContent;
+    expect({
+      badge: badges(section),
+      message: textOf(message, section).tagName,
+      destination: valueOf('Receiver destination'),
+      serviceCase: valueOf('Active service case'),
+      source: valueOf('MCP data source'),
+      binding: textOf(binding, section).tagName,
+      activity: activity ? textOf(activity, section).tagName : undefined,
+    }).toEqual({
+      badge: [badge],
+      message: 'P',
+      destination: 'live',
+      serviceCase: serviceCase ?? 'No active case',
+      source,
+      binding: 'P',
+      activity: activity ? 'P' : undefined,
+    });
+  });
+});
+
+describe('NetworkIngestPanel received case', () => {
+  it('summarizes an open receive session', async () => {
+    serveReceiver(tlsReceiver({}, {
+      active_connections: 2,
+      health: 'degraded',
+      coverage: 'count_mismatch',
+      records: 900,
+      materialized_records: 900,
+      bytes: 1536 * 1024,
+      rejected: 3,
+      diagnostics: 5,
+      denied_connections: 1,
+      transport_errors: 1,
+      identified_scans: 2,
+      reported_complete_scans: 1,
+      population_eligible_scans: 1,
+      last_received_at: new Date().toISOString(),
+      sources: [{ hostname: 'HOST-C' }, { hostname: 'host-a' }],
+      scans: [
+        receivedScan('scan-a', 'HOST-A', { finish_observed: true, population_eligible: true }),
+        receivedScan('scan-b', 'HOST-B', { connected: true, first_received_at: '2026-08-24T13:00:00.000Z' }),
+      ],
+    }));
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    expect({
+      badges: badges(card).slice(0, 2),
+      records: tile('Records available', card),
+      bytes: tile('Data received', card),
+      hosts: tile('Hosts', card),
+      scans: tile('Scans', card),
+      complete: tile('Scans complete', card),
+      status: badges(within(card).getByLabelText('Receiver data status')),
+    }).toEqual({
+      badges: ['2 senders connected', '1 / 2 scans complete'],
+      records: ['900', '900 received · all available'],
+      bytes: ['1.5 MiB'],
+      hosts: ['4'],
+      scans: ['2'],
+      complete: ['1 / 2'],
+      status: ['Reported totals do not match', 'Some records need attention'],
+    });
+    expect(textOf('Live status, received scans, and case controls.', card)).toBeTruthy();
+    expect(textOf('Last record received just now', card)).toBeTruthy();
+    expect(textOf('5 received records need attention.', card)).toBeTruthy();
+    expect(textOf('2 network connections were refused or ended with a transport error. Received-record coverage is reported separately.', card)).toBeTruthy();
+    expect(button('Stop receiving and seal case live').disabled).toBe(true);
+    expect(button('Inspect received case live').textContent).toBe('Inspect findings');
+    expect(button('Inspect received case live').disabled).toBe(false);
+
+    const table = within(card).getByRole('table');
+    expect(within(table).getAllByRole('row').slice(1).map((row) => (
+      [...row.querySelectorAll('td')].map((cell) => cell.textContent)
+    ))).toEqual([
+      ['HOST-Ascan-a', expect.stringContaining('First record received'), expect.any(String), '—', '2', 'Complete', ''],
+      ['HOST-Bscan-b', expect.stringContaining('First record received'), expect.any(String), '—', '2', 'Receiving', ''],
+    ]);
+    expect(textOf('2 scans', card)).toBeTruthy();
+    expect(button('Remove scan scan-a from HOST-A').disabled).toBe(false);
+    expect(button('Remove scan scan-b from HOST-B').disabled).toBe(true);
+  });
+
+  it.each([
+    {
+      name: 'one record and one refused connection',
+      session: { records: 1, materialized_records: 1, rejected: 1, diagnostics: 0, denied_connections: 1 },
+      records: ['1', '1 received · all available'],
+      notes: ['1 received record needs attention.', '1 network connection was refused or ended with a transport error. Received-record coverage is reported separately.'],
+    },
+    {
+      name: 'records still being prepared',
+      session: { records: 120, materialized_records: 80 },
+      records: ['80', '120 received · 40 processing'],
+      notes: [],
+    },
+    {
+      name: 'no record counts',
+      session: { records: undefined, materialized_records: undefined, rejected: undefined, diagnostics: undefined, bytes: undefined },
+      records: ['—', 'Received: —'],
+      notes: [],
+    },
+  ])('shows the record counts for $name', async ({ session, records, notes }) => {
+    serveReceiver(tlsReceiver({}, session));
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    expect(tile('Records available', card)).toEqual(records);
+    expect(notes.map((note) => textOf(note, card).tagName)).toEqual(notes.map(() => 'P'));
+    expect(within(card).queryAllByText(/ attention\.$|transport error\./).length).toBe(notes.length);
+  });
+
+  it.each([
+    {
+      name: 'an open receiver without a sender',
+      session: {},
+      badge: 'Receiver ready',
+      finalize: 'Stop receiving and seal case',
+      caption: 'Live status, received scans, and case controls.',
+      shown: [],
+      removable: true,
+    },
+    {
+      name: 'a case being sealed',
+      session: { lifecycle: 'finalizing' },
+      badge: 'Sealing case',
+      caption: 'Live status, received scans, and case controls.',
+      shown: ['THOR Lens is stopping this receive session and sealing the case.'],
+      removable: false,
+    },
+    {
+      name: 'a sealed complete case',
+      session: { lifecycle: 'published', completeness: 'reported_complete', coverage: 'count_consistent', health: 'healthy' },
+      badge: 'Case sealed',
+      caption: 'Final reception status and received scans.',
+      shown: [
+        'This receiver is stopped. These are the collection settings used for the sealed case.',
+        'This receiver is stopped. Restart it before using one of these commands.',
+      ],
+      hidden: ['Case sealed with the received data. Completeness is not confirmed; missing findings are not negative evidence.'],
+      removable: false,
+    },
+    {
+      name: 'a sealed partial case',
+      session: { lifecycle: 'published', completeness: 'reported_complete', coverage: 'count_consistent', health: 'degraded' },
+      badge: 'Case sealed',
+      caption: 'Final reception status and received scans.',
+      shown: ['Case sealed with the received data. Completeness is not confirmed; missing findings are not negative evidence.'],
+      removable: false,
+    },
+    {
+      name: 'a failed seal',
+      session: { lifecycle: 'finalization_failed', error: 'disk full' },
+      badge: 'Sealing failed',
+      finalize: 'Try sealing again',
+      caption: 'Live status, received scans, and case controls.',
+      shown: ['THOR Lens could not seal the case. The received data is still stored. disk full'],
+      removable: false,
+    },
+    {
+      name: 'a failed seal without a message',
+      session: { lifecycle: 'finalization_failed' },
+      badge: 'Sealing failed',
+      finalize: 'Try sealing again',
+      caption: 'Live status, received scans, and case controls.',
+      shown: ['THOR Lens could not seal the case. The received data is still stored.'],
+      removable: false,
+    },
+    {
+      name: 'a receiver that stopped receiving',
+      session: { lifecycle: 'receive_failed', error: 'disk full' },
+      badge: 'Receiving stopped',
+      caption: 'Live status, received scans, and case controls.',
+      shown: ['Receiving stopped for all senders because THOR Lens could not store or verify received data: disk full. The data stored up to the last checkpoint is kept. Fix the cause, for example free disk space, and restart THOR Lens to continue this case from that checkpoint.'],
+      removable: false,
+    },
+  ])('shows $name', async ({ session, badge, finalize, caption, shown, hidden, removable }) => {
+    serveReceiver(tlsReceiver({}, { ...session, scans: [receivedScan('scan-a', 'HOST-A')] }));
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    expect({
+      badge: badges(card)[0],
+      finalize: screen.queryByRole('button', { name: /seal/i })?.textContent,
+      caption: textOf(caption, card).tagName,
+      shown: shown.map((text) => hasText(text)),
+      hidden: (hidden ?? []).map((text) => hasText(text)),
+      removable: !button('Remove scan scan-a from HOST-A').disabled,
+    }).toEqual({
+      badge,
+      finalize,
+      caption: 'P',
+      shown: shown.map(() => true),
+      hidden: (hidden ?? []).map(() => false),
+      removable,
+    });
+    if (finalize) {
+      expect(button(`${finalize} live`).disabled).toBe(false);
+    }
+  });
+
+  it('waits for a valid record before sealing', async () => {
+    serveReceiver(tlsReceiver({}, { records: 0, materialized_records: 0 }));
+    renderReceiverPanel();
+
+    await screen.findByRole('region', { name: 'live' });
+    expect(button('Stop receiving and seal case live').disabled).toBe(true);
+    expect(button('Inspect received case live').disabled).toBe(true);
+  });
+
+  it.each([
+    {
+      name: 'the active receiver case',
+      serviceCase: ' LIVE ',
+      session: {},
+      label: 'Return to active analysis for live',
+      text: 'Return to analysis',
+      enabled: true,
+    },
+    {
+      name: 'another active service case',
+      serviceCase: 'other',
+      session: {},
+      label: 'Inspect received case live',
+      text: 'Active case differs',
+      enabled: false,
+    },
+    {
+      name: 'a case without processed records',
+      session: { materialized_records: 0 },
+      label: 'Inspect received case live',
+      text: 'Inspect findings',
+      enabled: false,
+    },
+    {
+      name: 'a sealed case',
+      session: { lifecycle: 'published', materialized_records: 0 },
+      label: 'Open received case live',
+      text: 'Open case',
+      enabled: true,
+    },
+  ])('offers to open $name', async ({ serviceCase, session, label, text, enabled }) => {
+    serveReceiver(tlsReceiver({}, session));
+    const { onOpenCase } = renderReceiverPanel({ activeServiceCaseName: serviceCase });
+
+    await screen.findByRole('region', { name: 'live' });
+    const open = button(label);
+    expect({ text: open.textContent, enabled: !open.disabled }).toEqual({ text, enabled });
+    if (enabled) {
+      fireEvent.click(open);
+      await waitFor(() => expect(onOpenCase).toHaveBeenCalledWith('live'));
+    }
+  });
+
+  it('shows why the received case could not be opened', async () => {
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel({ onOpenCase: async () => { throw new Error('case is locked'); } });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Inspect received case live' }));
+    expect((await screen.findByText('case is locked')).closest('[role="alert"]')).toBeTruthy();
+    expect(button('Inspect received case live').disabled).toBe(false);
+  });
+
+  it('keeps the last known status when a refresh fails', async () => {
+    const server = serveReceiver(tlsReceiver({}, { coverage: 'unknown', health: 'healthy' }));
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    expect(badges(within(card).getByLabelText('Receiver data status'))).toEqual([
+      'Coverage could not be verified',
+      'No receiver errors',
+    ]);
+    server.state = json({ error: 'receiver unavailable' }, 503, 'Service Unavailable');
+    fireEvent.click(button('Refresh received-case status'));
+
+    const outOfDate = await screen.findByText(/^Updates could not be refreshed\./);
+    expect(outOfDate.textContent).toMatch(
+      /^Updates could not be refreshed\. The information below is last known from .+\. API error: 503 Service Unavailable: receiver unavailable$/,
+    );
+    expect(badges(within(card).getByLabelText('Receiver data status'))).toEqual([
+      'Last known: Coverage could not be verified',
+      'Last known: No receiver errors',
+    ]);
+  });
+
+  it.each([
+    { coverage: 'count_consistent', health: 'failed', labels: ['Reported totals match received records', 'THOR Lens receiver error'] },
+    { coverage: 'count_mismatch', health: 'unknown', labels: ['Reported totals do not match', 'Receiver health unavailable'] },
+  ])('labels coverage $coverage and health $health', async ({ coverage, health, labels }) => {
+    serveReceiver(tlsReceiver({}, { coverage, health }));
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    expect(badges(within(card).getByLabelText('Receiver data status'))).toEqual(labels);
+  });
+});
+
+describe('NetworkIngestPanel copy feedback', () => {
+  function stubClipboard(writeText: (value: string) => Promise<void>) {
+    const write = vi.fn(writeText);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: write } });
+    return write;
+  }
+
+  it('copies the sender command and announces it', async () => {
+    const write = stubClipboard(async () => {});
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel();
+
+    const copy = await screen.findByRole('button', { name: 'Copy Linux THOR sender command' });
+    expect(copy.querySelector('.tabler-icon-copy')).toBeTruthy();
+    fireEvent.click(copy);
+    await screen.findByText('THOR command copied.');
+    expect(write).toHaveBeenCalledWith('sudo ./thor-linux-64 --remote-log lens.example:9443:JSON:TCPTLS');
+    expect(copy.querySelector('.tabler-icon-check')).toBeTruthy();
+    expect(button('Copy THOR sender target').querySelector('.tabler-icon-copy')).toBeTruthy();
+    expect(hasText('The command could not be copied automatically. Select and copy it manually.')).toBe(false);
+  });
+
+  it('copies the receiver address and announces it', async () => {
+    const write = stubClipboard(async () => {});
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel();
+
+    const copy = await screen.findByRole('button', { name: 'Copy THOR sender target' });
+    fireEvent.click(copy);
+    await screen.findByText('Receiver address copied.');
+    expect(write).toHaveBeenCalledWith('tls://lens.example:9443');
+    expect(copy.querySelector('.tabler-icon-check')).toBeTruthy();
+    expect(button('Copy Linux THOR sender command').querySelector('.tabler-icon-copy')).toBeTruthy();
+  });
+
+  it.each([
+    {
+      target: 'Copy Linux THOR sender command',
+      message: 'The command could not be copied automatically. Select and copy it manually.',
+      other: 'The address could not be copied automatically. Select and copy it manually.',
+    },
+    {
+      target: 'Copy THOR sender target',
+      message: 'The address could not be copied automatically. Select and copy it manually.',
+      other: 'The command could not be copied automatically. Select and copy it manually.',
+    },
+  ])('says when $target fails', async ({ target, message, other }) => {
+    stubClipboard(async () => { throw new Error('denied'); });
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel();
+
+    const copy = await screen.findByRole('button', { name: target });
+    fireEvent.click(copy);
+    expect((await screen.findByText(message)).getAttribute('role')).toBe('alert');
+    expect(hasText(other)).toBe(false);
+    expect(copy.querySelector('.tabler-icon-copy')).toBeTruthy();
+    expect(hasText('THOR command copied.') || hasText('Receiver address copied.')).toBe(false);
+  });
+});
+
+describe('NetworkIngestPanel scan removal', () => {
+  function removalSession(session: Record<string, unknown> = {}) {
+    return tlsReceiver({}, {
+      scans: [
+        receivedScan('scan-a', 'HOST-A', { records: 7 }),
+        receivedScan('scan-b', 'HOST-A', { finish_observed: true, first_received_at: '2026-08-24T13:00:00.000Z' }),
+        receivedScan('scan-c', 'HOST-B', { active_connections: 1, first_received_at: '2026-08-24T14:00:00.000Z' }),
+        receivedScan('', 'HOST-C', { scan_id: 'no-ref', first_received_at: '2026-08-24T15:00:00.000Z' }),
+      ],
+      ...session,
+    });
+  }
+
+  function removalDialog(): HTMLElement {
+    return screen.getByRole('dialog', { name: 'Remove received scan?' });
+  }
+
+  function removeButton(dialog: HTMLElement, name = 'Remove scan'): HTMLButtonElement {
+    return within(dialog).getByRole('button', { name }) as HTMLButtonElement;
+  }
+
+  it('offers removal only of a disconnected scan with a reference', async () => {
+    serveReceiver(removalSession());
+    renderReceiverPanel();
+
+    await screen.findByRole('region', { name: 'live' });
+    expect([
+      'Remove scan scan-a from HOST-A',
+      'Remove scan scan-b from HOST-A',
+      'Remove scan scan-c from HOST-B',
+      'Remove scan no-ref from HOST-C',
+    ].map((name) => !button(name).disabled)).toEqual([true, true, false, false]);
+  });
+
+  it('checks and removes an incomplete scan', async () => {
+    let releasePreview = () => {};
+    const server = serveReceiver(removalSession());
+    server.preview = (scanRef) => new Promise((resolve) => {
+      releasePreview = () => resolve({
+        scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: 'scan-a', records: 7 },
+        removable: true,
+        affected_events: 9,
+        confirmation_token: 'token-a',
+      });
+    });
+    const { onCasesChanged } = renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    const dialog = removalDialog();
+    expect(textOf('Checking whether this scan can be removed…', dialog).closest('[role]')?.getAttribute('role')).toBe('status');
+    expect(within(dialog).getByText('Events to remove').nextElementSibling?.textContent).toBe('7');
+    expect(removeButton(dialog).disabled).toBe(true);
+    await waitFor(() => expect(server.sent('POST', '/api/ingest/scans/scan-a/removal-preview')).toHaveLength(1));
+    releasePreview();
+
+    await within(dialog).findByText('This permanently removes the scan and all of its received events from this network case. This action cannot be undone.');
+    expect(textOf('Use this only for an abandoned or accidental scan. Other scans can continue receiving data while THOR Lens rebuilds the case without this scan.', dialog)).toBeTruthy();
+    expect(within(dialog).getByText('Events to remove').nextElementSibling?.textContent).toBe('9');
+    expect(textOf('HOST-A', dialog)).toBeTruthy();
+    const gets = server.sent('GET', '/api/ingest').length;
+    onCasesChanged.mockClear();
+    fireEvent.click(removeButton(dialog));
+
+    await screen.findByText('Removed scan scan-a from HOST-A.');
+    expect(server.sent('DELETE', '/api/ingest/scans/scan-a').map((request) => request.ifMatch)).toEqual(['"token-a"']);
+    expect(screen.queryByRole('dialog', { name: 'Remove received scan?' })).toBeNull();
+    expect(onCasesChanged).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(server.sent('GET', '/api/ingest').length).toBe(gets + 1));
+  });
+
+  it('warns before removing a complete scan', async () => {
+    const server = serveReceiver(removalSession());
+    server.preview = (scanRef) => ({
+      scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: 'scan-b', finish_observed: true },
+      removable: true,
+      affected_events: 2,
+      confirmation_token: 'token-b',
+    });
+    renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-b from HOST-A' }));
+    const dialog = removalDialog();
+    await within(dialog).findByText('THOR reported this scan complete. Continuing permanently removes a complete evidence source and all of its received events from this network case. This action cannot be undone.');
+    fireEvent.click(removeButton(dialog, 'Remove complete scan'));
+    await screen.findByText('Removed scan scan-b from HOST-A.');
+    expect(server.sent('DELETE', '/api/ingest/scans/scan-b').map((request) => request.ifMatch)).toEqual(['"token-b"']);
+  });
+
+  it.each([
+    {
+      name: 'a scan the server refuses to remove',
+      preview: { removable: false, blocking_reason: 'The scan is still referenced.', annotation_references: 2 },
+      shown: 'The scan is still referenced.2 analyst annotations refer to events from this scan.',
+    },
+    {
+      name: 'a refusal without a reason',
+      preview: { removable: false, annotation_references: 1 },
+      shown: 'This scan cannot be removed.1 analyst annotation refers to events from this scan.',
+    },
+    {
+      name: 'a removable scan without a confirmation token',
+      preview: { removable: true, affected_events: 2 },
+      shown: 'The server did not provide a removal confirmation token. Refresh the preview and try again.',
+    },
+  ])('does not remove $name', async ({ preview, shown }) => {
+    const server = serveReceiver(removalSession());
+    server.preview = (scanRef) => ({ scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: 'scan-a' }, ...preview });
+    renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    const dialog = removalDialog();
+    expect(await within(dialog).findByText((_, element) => element?.textContent === shown
+      && ![...(element?.children ?? [])].some((child) => child.textContent === shown))).toBeTruthy();
+    expect(removeButton(dialog).disabled).toBe(true);
+  });
+
+  it('shows why the removal check or the removal failed', async () => {
+    const server = serveReceiver(removalSession());
+    server.preview = () => json({ error: 'scan is busy' }, 409, 'Conflict');
+    renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    expect((await within(removalDialog()).findByText('API error: 409 Conflict: scan is busy')).closest('[role="alert"]')).toBeTruthy();
+    expect(removeButton(removalDialog()).disabled).toBe(true);
+    fireEvent.click(within(removalDialog()).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Remove received scan?' })).toBeNull();
+
+    server.preview = (scanRef) => ({
+      scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: 'scan-a' },
+      removable: true,
+      affected_events: 2,
+      confirmation_token: 'token-a',
+    });
+    server.remove = () => json({ error: 'confirmation expired' }, 412, 'Precondition Failed');
+    fireEvent.click(button('Remove scan scan-a from HOST-A'));
+    await waitFor(() => expect(removeButton(removalDialog()).disabled).toBe(false));
+    expect(hasText('API error: 409 Conflict: scan is busy')).toBe(false);
+    fireEvent.click(removeButton(removalDialog()));
+    expect((await within(removalDialog()).findByText('API error: 412 Precondition Failed: confirmation expired')).closest('[role="alert"]')).toBeTruthy();
+    expect(hasText('Removed scan scan-a from HOST-A.')).toBe(false);
+  });
+
+  it('ignores the check of a scan whose dialog was closed', async () => {
+    const releases = new Map<string, () => void>();
+    const server = serveReceiver(removalSession());
+    server.preview = (scanRef) => new Promise((resolve) => {
+      releases.set(scanRef, () => resolve({
+        scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: scanRef, finish_observed: scanRef === 'scan-b' },
+        removable: true,
+        affected_events: scanRef === 'scan-a' ? 7 : 3,
+        confirmation_token: `token-${scanRef}`,
+      }));
+    });
+    renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    fireEvent.click(within(removalDialog()).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(button('Remove scan scan-b from HOST-A'));
+    await waitFor(() => expect(releases.size).toBe(2));
+    releases.get('scan-a')!();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect({
+      checking: hasText('Checking whether this scan can be removed…'),
+      scan: within(removalDialog()).queryByText('scan-a') === null,
+      events: within(removalDialog()).getByText('Events to remove').nextElementSibling?.textContent,
+    }).toEqual({ checking: true, scan: true, events: '2' });
+    releases.get('scan-b')!();
+
+    await within(removalDialog()).findByText('THOR reported this scan complete. Continuing permanently removes a complete evidence source and all of its received events from this network case. This action cannot be undone.');
+    expect(within(removalDialog()).getByText('Events to remove').nextElementSibling?.textContent).toBe('3');
+    fireEvent.click(removeButton(removalDialog(), 'Remove complete scan'));
+    await screen.findByText('Removed scan scan-b from HOST-A.');
+    expect(server.requests.filter((request) => request.method === 'DELETE').map((request) => request.ifMatch)).toEqual(['"token-scan-b"']);
+  });
+});
+
+describe('NetworkIngestPanel seal review', () => {
+  // An open session on HOST-A: a failed attempt and a later successful scan.
+  function sealSession(session: Record<string, unknown> = {}, scans: unknown[] = []) {
+    return tlsReceiver({}, {
+      completeness: 'partial_unknown',
+      coverage: 'count_consistent',
+      health: 'healthy',
+      records: 9,
+      materialized_records: 9,
+      identified_scans: 2 + scans.length,
+      reported_complete_scans: 1,
+      population_eligible_scans: 1,
+      unidentified_records: 0,
+      scans: [
+        receivedScan('attempt-a', 'HOST-A', { last_error_message: 'connection reset' }),
+        receivedScan('retry-a', 'HOST-A', {
+          records: 5,
+          finish_observed: true,
+          population_eligible: true,
+          first_received_at: '2026-08-24T13:00:00.000Z',
+        }),
+        ...scans,
+      ],
+      ...session,
+    });
+  }
+
+  function sealDialog(): HTMLElement {
+    return screen.getByRole('dialog', { name: 'Review scan attempts before sealing' });
+  }
+
+  function attemptCheckbox(scanID: string, hostname = 'HOST-A'): HTMLInputElement {
+    return within(sealDialog()).getByRole('checkbox', {
+      name: `Remove scan attempt ${scanID} from ${hostname} before sealing`,
+    }) as HTMLInputElement;
+  }
+
+  function previewPaths(server: FakeReceiver): string[] {
+    return server.requests
+      .filter((request) => request.path.endsWith('/removal-preview'))
+      .map((request) => request.path);
+  }
+
+  async function openReview() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop receiving and seal case live' }));
+    const dialog = sealDialog();
+    await waitFor(() => expect(hasText('Checking removal safety…')).toBe(false));
+    return dialog;
+  }
+
+  function completenessNotes(dialog: HTMLElement): string[] {
+    const heading = within(dialog).queryByText('Additional completeness notes');
+    return heading
+      ? [...heading.parentElement!.querySelectorAll('li')].map((item) => item.textContent ?? '')
+      : [];
+  }
+
+  it('seals a complete, consistent and healthy session without a review', async () => {
+    const server = serveReceiver(tlsReceiver({}, {
+      completeness: 'reported_complete',
+      coverage: 'count_consistent',
+      health: 'healthy',
+      identified_scans: 1,
+      reported_complete_scans: 1,
+      population_eligible_scans: 1,
+      scans: [receivedScan('scan-a', 'HOST-A', { finish_observed: true, population_eligible: true })],
+    }));
+    renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop receiving and seal case live' }));
+    await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
+    expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
+      { allow_partial: false },
+    ]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(previewPaths(server)).toEqual([]);
+  });
+
+  it.each([
+    { name: 'completion is not reported', session: { completeness: 'partial_unknown' } },
+    { name: 'the totals do not match', session: { coverage: 'count_mismatch' } },
+    { name: 'records need attention', session: { health: 'degraded' } },
+    { name: 'a scan is not population eligible', session: { identified_scans: 2 } },
+  ])('reviews the scans before sealing when $name', async ({ session }) => {
+    const server = serveReceiver(tlsReceiver({}, {
+      completeness: 'reported_complete',
+      coverage: 'count_consistent',
+      health: 'healthy',
+      identified_scans: 1,
+      reported_complete_scans: 1,
+      population_eligible_scans: 1,
+      scans: [receivedScan('scan-a', 'HOST-A', { finish_observed: true, population_eligible: true })],
+      ...session,
+    }));
+    renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop receiving and seal case live' }));
+    expect(sealDialog()).toBeTruthy();
+    expect(server.sent('POST', '/api/ingest/finalize')).toEqual([]);
+  });
+
+  it('reviews a failed attempt of a covered host and removes it before sealing', async () => {
+    const server = serveReceiver(sealSession());
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    expect(textOf('Sealing stops this receive session from accepting more data. Findings already received remain valid and available. A scan attempt without a completion marker only means that more evidence might have arrived from that attempt.', dialog)).toBeTruthy();
+    expect(textOf('Every observed host has a successful completed scan.', dialog)).toBeTruthy();
+    expect(textOf('1 earlier or failed scan attempt remains. Keep them as context, or remove the safe cleanup candidates below.', dialog)).toBeTruthy();
+    expect({
+      covered: tile('Observed hosts covered', dialog),
+      successful: tile('Successful scan attempts', dialog),
+      review: tile('Attempts needing review', dialog),
+      badges: badges(dialog),
+      notes: completenessNotes(dialog),
+    }).toEqual({
+      covered: ['1 / 1'],
+      successful: ['1'],
+      review: ['1'],
+      badges: ['Host covered', 'Error'],
+      notes: [],
+    });
+    expect(textOf('Cleanup is offered only when the same host already has a successful scan.', dialog)).toBeTruthy();
+    expect(textOf('2 scan attempts observed', dialog)).toBeTruthy();
+    expect(textOf('connection reset', dialog)).toBeTruthy();
+    expect(textOf('Later successful scan: retry-a', dialog)).toBeTruthy();
+    expect(textOf('Removal check passed · 2 events affected · no analyst annotation references', dialog)).toBeTruthy();
+    expect(previewPaths(server)).toEqual(['/api/ingest/scans/attempt-a/removal-preview']);
+    const remove = within(dialog).getByRole('button', { name: 'Remove 0 and seal' }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select cleanup candidates' }));
+    expect(attemptCheckbox('attempt-a').checked).toBe(true);
+    expect(textOf('1 selected scan attempt and 2 received events will be permanently removed before the case is sealed. If any safety check has changed, THOR Lens will not perform the cleanup or seal the case.', dialog)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear cleanup selection' }));
+    expect(attemptCheckbox('attempt-a').checked).toBe(false);
+    fireEvent.click(attemptCheckbox('attempt-a'));
+    expect(attemptCheckbox('attempt-a').checked).toBe(true);
+    expect(within(dialog).getByRole('button', { name: 'Clear cleanup selection' })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 1 and seal' }));
+    await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
+    expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
+      { allow_partial: false, cleanup_scans: [{ scan_ref: 'attempt-a', confirmation_token: 'token-attempt-a' }] },
+    ]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('seals as partial when it removes only some of the attempts', async () => {
+    const server = serveReceiver(sealSession({}, [
+      receivedScan('attempt-b', 'HOST-A', { first_received_at: '2026-08-24T12:30:00.000Z' }),
+    ]));
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    fireEvent.click(attemptCheckbox('attempt-b'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 1 and seal' }));
+    await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
+    expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
+      { allow_partial: true, cleanup_scans: [{ scan_ref: 'attempt-b', confirmation_token: 'token-attempt-b' }] },
+    ]);
+  });
+
+  it('keeps the attempts and seals a partial case', async () => {
+    const server = serveReceiver(sealSession());
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    fireEvent.click(attemptCheckbox('attempt-a'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep attempts and seal' }));
+    await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
+    expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
+      { allow_partial: true },
+    ]);
+  });
+
+  it('keeps every attempt of a host without a successful scan', async () => {
+    const server = serveReceiver(sealSession({
+      coverage: 'count_mismatch',
+      health: 'degraded',
+    }, [
+      receivedScan('attempt-b', 'HOST-B', { first_received_at: '2026-08-24T14:00:00.000Z' }),
+    ]));
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    expect(textOf('Partial host coverage', dialog)).toBeTruthy();
+    expect(textOf('1 of 2 observed hosts have no successful completed scan: HOST-B.', dialog)).toBeTruthy();
+    expect({
+      covered: tile('Observed hosts covered', dialog),
+      successful: tile('Successful scan attempts', dialog),
+      review: tile('Attempts needing review', dialog),
+      badges: badges(dialog),
+      notes: completenessNotes(dialog),
+    }).toEqual({
+      covered: ['1 / 2'],
+      successful: ['1'],
+      review: ['2'],
+      badges: ['Host covered', 'Error', 'No completed scan', 'Completion not observed'],
+      notes: [
+        '1 observed host has no successfully completed scan.',
+        'THOR-reported totals do not match the records received by THOR Lens.',
+        'Some received records need attention.',
+        // Sic: the panel says "scan" for any number of scans.
+        '2 identified scan are not eligible for clean population statistics.',
+      ],
+    });
+    expect(textOf('1 scan attempt observed', dialog)).toBeTruthy();
+    expect(textOf('Removing it would leave no completed evidence source for this host.', dialog)).toBeTruthy();
+    expect(textOf('Keep this attempt: this host has no successful completed scan.', dialog)).toBeTruthy();
+    expect(within(dialog).queryByRole('checkbox', { name: /attempt-b/ })).toBeNull();
+    expect(previewPaths(server)).toEqual(['/api/ingest/scans/attempt-a/removal-preview']);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select cleanup candidates' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 1 and seal' }));
+    await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
+    expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
+      { allow_partial: true, cleanup_scans: [{ scan_ref: 'attempt-a', confirmation_token: 'token-attempt-a' }] },
+    ]);
+  });
+
+  it('says when host coverage cannot be confirmed', async () => {
+    // A scan without a hostname leaves host coverage unknown.
+    serveReceiver(sealSession({ coverage: 'unknown', health: 'failed' }, [
+      receivedScan('anonymous', '', { first_received_at: '2026-08-24T14:00:00.000Z' }),
+    ]));
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    expect(within(dialog).getAllByText('Host coverage cannot be confirmed from the received scan metadata.')).toHaveLength(2);
+    expect(textOf('Unknown host', dialog)).toBeTruthy();
+    expect(completenessNotes(dialog)).toEqual([
+      'Host coverage cannot be confirmed from the received scan metadata.',
+      'Record coverage could not be verified against THOR-reported totals.',
+      'THOR Lens recorded a receiver error.',
+      '2 identified scan are not eligible for clean population statistics.',
+    ]);
+  });
+
+  it.each([
+    {
+      name: 'an attempt started after the successful scan',
+      attempt: { first_received_at: '2026-08-24T14:00:00.000Z' },
+      more: [],
+      relation: 'Successful scan on the same host: retry-a',
+    },
+    {
+      name: 'an attempt started with the successful scan',
+      attempt: { first_received_at: '2026-08-24T13:00:00.000Z' },
+      more: [],
+      relation: 'Successful scan on the same host: retry-a',
+    },
+    {
+      name: 'an attempt followed by two successful scans',
+      attempt: {},
+      more: [receivedScan('retry-b', 'HOST-A', { finish_observed: true, population_eligible: true, first_received_at: '2026-08-24T15:00:00.000Z' })],
+      relation: 'Later successful scans: retry-a, retry-b',
+    },
+    {
+      name: 'an attempt without a start time',
+      attempt: { first_received_at: undefined },
+      more: [receivedScan('retry-b', 'HOST-A', { finish_observed: true, population_eligible: true, scan_id: undefined, first_received_at: '2026-08-24T15:00:00.000Z' })],
+      relation: 'Successful scans on the same host: retry-a, unknown scan',
+    },
+  ])('names the successful scans for $name', async ({ attempt, more, relation }) => {
+    serveReceiver(tlsReceiver({}, {
+      scans: [
+        receivedScan('attempt-a', 'HOST-A', attempt),
+        receivedScan('retry-a', 'HOST-A', { finish_observed: true, population_eligible: true, first_received_at: '2026-08-24T13:00:00.000Z' }),
+        ...more,
+      ],
+    }));
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    expect(textOf(relation, dialog)).toBeTruthy();
+  });
+
+  it.each([
+    {
+      name: 'a refused removal',
+      preview: { removable: false, blocking_reason: 'The scan is still referenced.' },
+      reason: 'The scan is still referenced.',
+      selectable: false,
+    },
+    {
+      name: 'a refusal without a reason',
+      preview: { removable: false },
+      reason: 'This attempt cannot be removed.',
+      selectable: false,
+    },
+    {
+      name: 'a removal with annotation references',
+      preview: { removable: true, affected_events: 4, annotation_references: 3, confirmation_token: 'token-a' },
+      reason: 'Removal check passed · 4 events affected · 3 annotation references',
+      selectable: true,
+    },
+  ])('shows the check of $name', async ({ preview, reason, selectable }) => {
+    const server = serveReceiver(sealSession());
+    server.preview = (scanRef) => ({ scan: { scan_ref: scanRef }, ...preview });
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    expect(textOf(reason, dialog)).toBeTruthy();
+    expect(attemptCheckbox('attempt-a').disabled).toBe(!selectable);
+    expect(within(dialog).queryByRole('button', { name: 'Select cleanup candidates' }) !== null).toBe(selectable);
+  });
+
+  it('says when no cleanup candidate could be checked', async () => {
+    const server = serveReceiver(sealSession({}, [
+      receivedScan('', 'HOST-A', { scan_id: 'no-ref', first_received_at: '2026-08-24T12:30:00.000Z' }),
+    ]));
+    server.preview = () => json({ error: 'receiver busy' }, 503, 'Service Unavailable');
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    expect(textOf('API error: 503 Service Unavailable: receiver busy', dialog)).toBeTruthy();
+    expect(textOf('This attempt has no stable scan reference and cannot be removed.', dialog)).toBeTruthy();
+    expect(textOf('THOR Lens could not check the cleanup candidates. You can keep them and seal, or try again.', dialog)).toBeTruthy();
+    expect(attemptCheckbox('attempt-a').disabled).toBe(true);
+  });
+
+  it('ignores the checks of a review that was closed and opened again', async () => {
+    const releases: Array<() => void> = [];
+    const server = serveReceiver(sealSession());
+    server.preview = (scanRef) => new Promise((resolve) => {
+      const affectedEvents = releases.length === 0 ? 7 : 2;
+      releases.push(() => resolve({
+        scan: { scan_ref: scanRef },
+        removable: true,
+        affected_events: affectedEvents,
+        confirmation_token: `token-${affectedEvents}`,
+      }));
+    });
+    renderReceiverPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop receiving and seal case live' }));
+    fireEvent.click(within(sealDialog()).getByRole('button', { name: 'Keep receiving' }));
+    fireEvent.click(button('Stop receiving and seal case live'));
+    await waitFor(() => expect(releases).toHaveLength(2));
+    releases[0]();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(textOf('Checking removal safety…', sealDialog())).toBeTruthy();
+    releases[1]();
+
+    expect(await within(sealDialog()).findByText('Removal check passed · 2 events affected · no analyst annotation references')).toBeTruthy();
+    fireEvent.click(within(sealDialog()).getByRole('button', { name: 'Select cleanup candidates' }));
+    fireEvent.click(within(sealDialog()).getByRole('button', { name: 'Remove 1 and seal' }));
+    await waitFor(() => expect(server.sent('POST', '/api/ingest/finalize')).toHaveLength(1));
+    expect(server.sent('POST', '/api/ingest/finalize')[0].body).toEqual({
+      allow_partial: false,
+      cleanup_scans: [{ scan_ref: 'attempt-a', confirmation_token: 'token-2' }],
+    });
+  });
+
+  it('keeps the review open when sealing fails, and closes it to keep receiving', async () => {
+    const server = serveReceiver(sealSession());
+    server.finalize = () => json({ error: 'sealing refused' }, 409, 'Conflict');
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    const gets = server.sent('GET', '/api/ingest').length;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep attempts and seal' }));
+    expect((await within(dialog).findByText('API error: 409 Conflict: sealing refused')).closest('[role="alert"]')).toBeTruthy();
+    expect(screen.getAllByText('API error: 409 Conflict: sealing refused')).toHaveLength(2);
+    await waitFor(() => expect(server.sent('GET', '/api/ingest').length).toBe(gets + 1));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep receiving' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(button('Stop receiving and seal case live'));
+    await waitFor(() => expect(hasText('Checking removal safety…')).toBe(false));
+    expect(previewPaths(server)).toHaveLength(2);
+    expect(hasText('API error: 409 Conflict: sealing refused')).toBe(false);
+  });
 });
