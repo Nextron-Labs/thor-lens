@@ -264,7 +264,9 @@ uses `live-thor-network-YYYY-MM-DD` and adds the first free suffix (`-2`, `-3`,
 and so on) when the daily name is already sealed or belongs to another case. If
 more than one unfinished automatic session exists, startup stops with a clear
 request for an explicit `--ingest-case` rather than merging or abandoning
-evidence by guessing. The Operations page shows the selected case, but does not
+evidence by guessing. A session whose manifest the receiver cannot read is not
+resumed but keeps its name; `--ingest-case` with that name reports why the
+receiver refuses it. The Operations page shows the selected case, but does not
 allow switching the receiver destination while records may be arriving. This
 prevents a single receive session from being split silently across cases. One
 case can still receive scans from many hosts concurrently.

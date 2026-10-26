@@ -87,8 +87,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	} else {
 		agentService.SetAssessmentStore(annotations)
 		// With MCP disabled the service gets no URL and refuses to start runs.
-		if mcpPort, enabled := configuredMCPPort(cfg); enabled {
-			mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
+		if mcpURL, enabled := MCPEndpoint(cfg); enabled {
 			agentService.SetMCPServerURL(mcpURL)
 			log.Debug().Str("mcp_url", mcpURL).Msg("Agent service configured with MCP URL")
 		}
@@ -108,16 +107,11 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	runtime.api = api
 	runtime.apiHandler = caseMux
 
-	if cfg.MCPPort != 0 {
+	if baseURL, enabled := MCPEndpoint(cfg); enabled {
 		mcpHandler, mcpErr := mcp.NewHandlerWithCaseActivationID(queryEngine, annotations, caseDir, activationID)
 		if mcpErr != nil {
 			return nil, fmt.Errorf("failed to initialize MCP handler: %w", mcpErr)
 		}
-		mcpPort := cfg.Port
-		if cfg.MCPPort > 0 {
-			mcpPort = cfg.MCPPort
-		}
-		baseURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
 		runtime.mcpHTTP = mcpHandler.ServeHTTP()
 		runtime.mcpSSE = mcpHandler.ServeSSE()
 		runtime.mcpHandler = mcpHandler

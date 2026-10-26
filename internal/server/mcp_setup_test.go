@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -138,15 +139,16 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 
 func TestMCPPortTopology(t *testing.T) {
 	tests := []struct {
-		name       string
-		cfg        Config
-		wantPort   int
-		wantEnable bool
-		wantOnWeb  bool
+		name         string
+		cfg          Config
+		wantPort     int
+		wantEnable   bool
+		wantOnWeb    bool
+		wantEndpoint string
 	}{
-		{name: "default same port", cfg: Config{Port: 8080, MCPPort: -1}, wantPort: 8080, wantEnable: true, wantOnWeb: true},
-		{name: "explicit same port", cfg: Config{Port: 8080, MCPPort: 8080}, wantPort: 8080, wantEnable: true, wantOnWeb: true},
-		{name: "separate port", cfg: Config{Port: 8080, MCPPort: 9091}, wantPort: 9091, wantEnable: true, wantOnWeb: false},
+		{name: "default same port", cfg: Config{Port: 8080, MCPPort: -1}, wantPort: 8080, wantEnable: true, wantOnWeb: true, wantEndpoint: "http://127.0.0.1:8080/mcp"},
+		{name: "explicit same port", cfg: Config{Port: 8080, MCPPort: 8080}, wantPort: 8080, wantEnable: true, wantOnWeb: true, wantEndpoint: "http://127.0.0.1:8080/mcp"},
+		{name: "separate port", cfg: Config{Port: 8080, MCPPort: 9091}, wantPort: 9091, wantEnable: true, wantOnWeb: false, wantEndpoint: "http://127.0.0.1:9091/mcp"},
 		{name: "disabled", cfg: Config{Port: 8080, MCPPort: 0}, wantPort: 0, wantEnable: false, wantOnWeb: false},
 	}
 	for _, test := range tests {
@@ -154,6 +156,59 @@ func TestMCPPortTopology(t *testing.T) {
 			port, enabled := configuredMCPPort(test.cfg)
 			if port != test.wantPort || enabled != test.wantEnable || mcpServedOnWebPort(test.cfg) != test.wantOnWeb {
 				t.Fatalf("topology = port %d enabled %v on-web %v", port, enabled, mcpServedOnWebPort(test.cfg))
+			}
+			if endpoint, enabled := MCPEndpoint(test.cfg); endpoint != test.wantEndpoint || enabled != test.wantEnable {
+				t.Fatalf("MCPEndpoint() = %q, %v; want %q, %v", endpoint, enabled, test.wantEndpoint, test.wantEnable)
+			}
+		})
+	}
+}
+
+// TestOpenCaseUsesTheConfiguredMCPEndpoint pins the endpoint that an open
+// case serves MCP at, that the setup state advertises and that agent runs
+// connect to, for each MCP port setting.
+func TestOpenCaseUsesTheConfiguredMCPEndpoint(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		mcpPort int
+		want    string
+	}{
+		{name: "disabled", mcpPort: 0, want: ""},
+		{name: "web port", mcpPort: -1, want: "http://127.0.0.1:8080/mcp"},
+		{name: "explicit web port", mcpPort: 8080, want: "http://127.0.0.1:8080/mcp"},
+		{name: "separate port", mcpPort: 9091, want: "http://127.0.0.1:9091/mcp"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			caseDir := newCaseWithRunningRun(t)
+			host, err := newCaseHost(Config{
+				CasesDir: filepath.Dir(caseDir), Port: 8080, MCPPort: test.mcpPort,
+				ScenarioDir: filepath.Join(filepath.Dir(caseDir), "scenarios"),
+			})
+			if err != nil {
+				t.Fatalf("newCaseHost() error = %v", err)
+			}
+			t.Cleanup(host.Close)
+			if state := host.appState(); state.MCP.Enabled != (test.want != "") || state.MCP.Endpoint != test.want {
+				t.Fatalf("setup MCP state enabled/endpoint = %v/%q, want endpoint %q", state.MCP.Enabled, state.MCP.Endpoint, test.want)
+			}
+			if err := host.activateCase(caseDir); err != nil {
+				t.Fatalf("activateCase() error = %v", err)
+			}
+			runtime := host.runtime
+			if (runtime.mcpHandler != nil) != (test.want != "") || (runtime.mcpHTTP != nil) != (test.want != "") {
+				t.Fatalf("MCP handler present = %v, want %v", runtime.mcpHandler != nil, test.want != "")
+			}
+			if runtime.agentService == nil {
+				t.Fatal("open case has no agent service")
+			}
+			runtime.agentService.mu.RLock()
+			agentURL := runtime.agentService.mcpServerURL
+			runtime.agentService.mu.RUnlock()
+			if agentURL != test.want {
+				t.Fatalf("agent MCP URL = %q, want %q", agentURL, test.want)
+			}
+			if state := host.appState(); state.MCP.Endpoint != test.want {
+				t.Fatalf("open case MCP endpoint = %q, want %q", state.MCP.Endpoint, test.want)
 			}
 		})
 	}

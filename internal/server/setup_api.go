@@ -290,11 +290,7 @@ func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 }
 
 func mcpSetupState(cfg Config) mcpSetupDTO {
-	port, enabled := configuredMCPPort(cfg)
-	endpoint := ""
-	if enabled {
-		endpoint = fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
-	}
+	endpoint, enabled := MCPEndpoint(cfg)
 	return mcpSetupDTO{
 		Enabled:        enabled,
 		Endpoint:       endpoint,
@@ -603,16 +599,7 @@ func (h *caseHost) listCasesWithLists(lists ingestionLists) ([]caseSummary, erro
 }
 
 func summaryFromMeta(directoryName string, meta *timeline.CaseMeta, lists ingestionLists) caseSummary {
-	sourceRecords := meta.SourceRecords
-	if sourceRecords == 0 && meta.InputLines > 0 {
-		sourceRecords = meta.InputLines
-	}
-	timelineTimedRows := meta.TimelineTimedRows
-	fullyUntimedRows := meta.FullyUntimedRows
-	if timelineTimedRows == 0 && meta.ObservationOnlyRows == 0 && fullyUntimedRows == 0 && meta.TimelineRows > 0 {
-		timelineTimedRows = meta.TimelineRows - meta.UntimedRows
-		fullyUntimedRows = meta.UntimedRows
-	}
+	normalized := meta.NormalizedSourceCounts()
 	return caseSummary{
 		// The directory name is the stable launcher identifier. Metadata can be
 		// older than a manually renamed case directory.
@@ -620,10 +607,10 @@ func summaryFromMeta(directoryName string, meta *timeline.CaseMeta, lists ingest
 		ImportTime:                    meta.ImportTime,
 		InputLines:                    meta.InputLines,
 		TimelineRows:                  meta.TimelineRows,
-		SourceRecords:                 sourceRecords,
-		TimelineTimedRows:             timelineTimedRows,
+		SourceRecords:                 normalized.SourceRecords,
+		TimelineTimedRows:             normalized.TimelineTimedRows,
 		ObservationOnlyRows:           meta.ObservationOnlyRows,
-		FullyUntimedRows:              fullyUntimedRows,
+		FullyUntimedRows:              normalized.FullyUntimedRows,
 		AssessmentSourceRecords:       meta.AssessmentSourceRecords,
 		TimedAssessmentRecords:        meta.TimedAssessmentRecords,
 		DetectionBearingSourceRecords: meta.DetectionBearingSourceRecords,

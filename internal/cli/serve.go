@@ -212,7 +212,7 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 			fmt.Fprintln(stdout, "   Open the URL to import one or more THOR logs or open an existing case.")
 		}
 	}
-	if cfg.MCPPort != 0 {
+	if endpoint, enabled := server.MCPEndpoint(cfg); enabled {
 		suffix := ""
 		if cfg.CaseDir == "" {
 			if strings.TrimSpace(cfg.IngestListen) != "" {
@@ -221,20 +221,9 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 				suffix = " (available after a case is opened)"
 			}
 		}
-		mcpPort, _ := configuredBannerMCPPort(cfg)
-		fmt.Fprintf(stdout, "   MCP:  http://127.0.0.1:%d/mcp%s\n", mcpPort, suffix)
+		fmt.Fprintf(stdout, "   MCP:  %s%s\n", endpoint, suffix)
 	}
 	fmt.Fprintln(stdout)
-}
-
-func configuredBannerMCPPort(cfg server.Config) (int, bool) {
-	if cfg.MCPPort == 0 {
-		return 0, false
-	}
-	if cfg.MCPPort > 0 {
-		return cfg.MCPPort, true
-	}
-	return cfg.Port, true
 }
 
 func receiverAcceptsAnyReachableSource(listen string, allowedCIDRs []string) bool {

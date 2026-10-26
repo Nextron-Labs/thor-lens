@@ -112,6 +112,14 @@ func (c Counters) fillMeta(meta *timeline.CaseMeta) {
 	meta.BlankLines = c.BlankLines
 }
 
+// NormalizedSourceCounts returns the source counts of the case metadata that
+// c fills, see timeline.CaseMeta.NormalizedSourceCounts.
+func (c Counters) NormalizedSourceCounts() timeline.SourceCounts {
+	var meta timeline.CaseMeta
+	c.fillMeta(&meta)
+	return meta.NormalizedSourceCounts()
+}
+
 // MarshalJSON keeps the key order Result had before its counters moved into
 // Counters: the type-count maps sit between the thirteenth and fourteenth
 // counter. Live batch IDs are SHA-256 digests of the encoded batch metadata,
