@@ -101,8 +101,8 @@ func TestGetEventAnnotationsFullBatchIncludesActiveCommentProvenance(t *testing.
 // The comment readers resolve the active provenance of every comment with a
 // correlated subquery. Without an index on the annotation row id each lookup
 // scans the whole provenance table (about 1 s for a 200-event page at 80k
-// provenance rows), so the plan is pinned here. The statements mirror
-// GetComments and GetEventAnnotationsFullBatch; keep them in sync.
+// provenance rows), so the plan is pinned here for the statement GetComments
+// and GetEventAnnotationsFullBatch run.
 func TestCommentProvenanceLookupsUseRowIndex(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {
@@ -110,31 +110,17 @@ func TestCommentProvenanceLookupsUseRowIndex(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	const commentsWithProvenance = `
-		SELECT c.id, c.event_id, c.comment, c.category, c.created_at,
-		       p.run_id, p.scenario_id, p.seed_event_id, p.relationship, p.reason, p.metadata_json
-		FROM comments c
-		LEFT JOIN annotation_provenance p ON p.id = (
-			SELECT latest.id
-			FROM annotation_provenance latest
-			WHERE latest.annotation_type = 'comment'
-			  AND latest.annotation_row_id = c.id
-			  AND latest.reverted_at IS NULL
-			ORDER BY latest.id DESC
-			LIMIT 1
-		)
-		WHERE `
 	tests := []struct {
-		name  string
-		where string
-		args  []any
+		name     string
+		eventIDs []string
 	}{
-		{"GetComments", "c.event_id = ? ORDER BY c.created_at, c.id", []any{"event-1"}},
-		{"GetEventAnnotationsFullBatch", "c.event_id IN (?, ?) ORDER BY c.created_at, c.id", []any{"event-1", "event-2"}},
+		{"GetComments", []string{"event-1"}},
+		{"GetEventAnnotationsFullBatch", []string{"event-1", "event-2"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			rows, err := store.db.Query("EXPLAIN QUERY PLAN "+commentsWithProvenance+test.where, test.args...)
+			placeholders, args := annotationIDArgs(test.eventIDs)
+			rows, err := store.db.Query("EXPLAIN QUERY PLAN "+commentsQuery(placeholders), args...)
 			if err != nil {
 				t.Fatalf("EXPLAIN QUERY PLAN error = %v", err)
 			}
