@@ -477,6 +477,73 @@ function ViewHeading({
   );
 }
 
+// The frame of a reason and a reference card: an eyebrow and its badges
+// over the card's content, an icon before them, an aside after them, and
+// the evidence details below at full width.
+function EvidenceCard({
+  className,
+  accent,
+  icon,
+  eyebrow,
+  badges,
+  aside,
+  children,
+  details,
+}: {
+  className: string;
+  // The colour of the left border.
+  accent?: string;
+  icon?: React.ReactNode;
+  eyebrow: string;
+  badges?: React.ReactNode;
+  aside?: React.ReactNode;
+  children: React.ReactNode;
+  details?: React.ReactNode;
+}) {
+  return (
+    <Box className={className} style={accent ? { borderLeftColor: accent } : undefined}>
+      <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
+        {icon}
+        <Box style={{ minWidth: 0, flex: 1 }}>
+          <Group gap="xs" mb={5}>
+            <Text className="structured-eyebrow">{eyebrow}</Text>
+            {badges}
+          </Group>
+          {children}
+        </Box>
+        {aside}
+      </Group>
+      {details !== undefined ? (
+        <Stack gap="xs" mt="xs">
+          {details}
+        </Stack>
+      ) : null}
+    </Box>
+  );
+}
+
+// A collapsed section of a card, under its label.
+function EvidenceDetails({
+  className,
+  label,
+  children,
+}: {
+  className: string;
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Box component="details" className={className}>
+      <Text component="summary" className="structured-key">
+        {label}
+      </Text>
+      <Stack gap="xs" mt={6}>
+        {children}
+      </Stack>
+    </Box>
+  );
+}
+
 export function OverviewDetails({
   score,
   objectType,
@@ -761,28 +828,23 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
               ) : null}
 
               {hasDetails ? (
-                <Box component="details" className="matched-string-details">
-                  <Text component="summary" className="structured-key">
-                    String details
-                  </Text>
-                  <Stack gap="xs" mt={5}>
-                    {context !== undefined ? (
-                      <Box className="evidence-context">
-                        <Text className="structured-key" mb={4}>
-                          Context
-                        </Text>
-                        {contextText !== undefined ? (
-                          <Text component="pre">{scalarText(contextText)}</Text>
-                        ) : (
-                          <StructuredValueView value={context} />
-                        )}
-                      </Box>
-                    ) : null}
-                    <FieldGrid
-                      entries={[...extraDataEntries, ...extraContextEntries, ...extraEntries]}
-                    />
-                  </Stack>
-                </Box>
+                <EvidenceDetails className="matched-string-details" label="String details">
+                  {context !== undefined ? (
+                    <Box className="evidence-context">
+                      <Text className="structured-key" mb={4}>
+                        Context
+                      </Text>
+                      {contextText !== undefined ? (
+                        <Text component="pre">{scalarText(contextText)}</Text>
+                      ) : (
+                        <StructuredValueView value={context} />
+                      )}
+                    </Box>
+                  ) : null}
+                  <FieldGrid
+                    entries={[...extraDataEntries, ...extraContextEntries, ...extraEntries]}
+                  />
+                </EvidenceDetails>
               ) : null}
             </Box>
           );
@@ -858,27 +920,12 @@ function ReasonCard({
     references.length > 0;
 
   return (
-    <Box
+    <EvidenceCard
       className="reason-card"
-      style={{
-        borderLeftColor: validScore
-          ? getThorScoreColor(score, 'css')
-          : 'var(--mantine-color-dark-4)',
-      }}
-    >
-      <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
-        <Box style={{ minWidth: 0, flex: 1 }}>
-          <Text className="structured-eyebrow" mb={5}>
-            Finding {index + 1}
-          </Text>
-          <Text className="reason-rule-name">{scalarText(title)}</Text>
-          {description !== undefined ? (
-            <Text className="reason-primary-description" mt={4}>
-              {scalarText(description)}
-            </Text>
-          ) : null}
-        </Box>
-        {validScore ? (
+      accent={validScore ? getThorScoreColor(score, 'css') : 'var(--mantine-color-dark-4)'}
+      eyebrow={`Finding ${index + 1}`}
+      aside={
+        validScore ? (
           <Badge
             size="lg"
             variant="filled"
@@ -888,17 +935,13 @@ function ReasonCard({
           >
             {Math.round(score)}
           </Badge>
-        ) : null}
-      </Group>
-
-      <Stack gap="xs" mt="xs">
-        {values.matched !== undefined ? <MatchedStrings matched={values.matched} /> : null}
-        {hasRuleDetails ? (
-          <Box component="details" className="reason-details">
-            <Text component="summary" className="structured-key">
-              Rule details
-            </Text>
-            <Stack gap="xs" mt={6}>
+        ) : null
+      }
+      details={
+        <>
+          {values.matched !== undefined ? <MatchedStrings matched={values.matched} /> : null}
+          {hasRuleDetails ? (
+            <EvidenceDetails className="reason-details" label="Rule details">
               <FieldGrid entries={detailEntries} />
               {tags.length > 0 ? (
                 <Box>
@@ -910,11 +953,18 @@ function ReasonCard({
               ) : null}
               <ReasonReferences values={references} />
               <FieldGrid entries={extraReasonEntries} />
-            </Stack>
-          </Box>
-        ) : null}
-      </Stack>
-    </Box>
+            </EvidenceDetails>
+          ) : null}
+        </>
+      }
+    >
+      <Text className="reason-rule-name">{scalarText(title)}</Text>
+      {description !== undefined ? (
+        <Text className="reason-primary-description" mt={4}>
+          {scalarText(description)}
+        </Text>
+      ) : null}
+    </EvidenceCard>
   );
 }
 
@@ -1064,104 +1114,105 @@ function ReferenceCard({
   );
 
   return (
-    <Box className="reference-card">
-      <Group gap="sm" wrap="nowrap" align="flex-start">
+    <EvidenceCard
+      className="reference-card"
+      icon={
         <ThemeIcon variant="light" color="forensicBlue" size="md">
           <IconArrowRight size={15} />
         </ThemeIcon>
-        <Box style={{ minWidth: 0, flex: 1 }}>
-          <Group gap="xs" mb={6}>
-            <Text className="structured-eyebrow">Reference {index + 1}</Text>
-            {relationName !== undefined ? (
-              <Badge size="xs" variant="light" color="forensicBlue" tt="none">
-                {scalarText(relationName)}
-              </Badge>
-            ) : null}
-            {relationType !== undefined ? (
-              <Badge size="xs" variant="outline" color="gray" tt="none">
-                {scalarText(relationType)}
-              </Badge>
-            ) : null}
-          </Group>
-
-          {target !== undefined ? (
-            <Box className="reference-target">
-              {onSelectEvent && targetId && !targetIsExternalLink ? (
-                <UnstyledButton
-                  onClick={() => void resolveTarget()}
-                  aria-label={`Open referenced object ${targetId}`}
-                  className="reference-target__button"
-                >
-                  <Group gap="xs" justify="space-between" wrap="nowrap" align="center">
-                    <Box style={{ minWidth: 0, flex: 1 }}>
-                      <Text className="structured-key" mb={3}>
-                        Target
-                      </Text>
-                      <ScalarValue value={target} />
-                    </Box>
-                    <Tooltip label="Open reference" position="left" withArrow>
-                      <Box component="span" className="reference-target__action" aria-hidden="true">
-                        {resolution.status === 'loading' || resolution.status === 'opening' ? (
-                          <Loader size={13} color="forensicBlue" />
-                        ) : (
-                          <IconChevronRight size={17} stroke={2} />
-                        )}
-                      </Box>
-                    </Tooltip>
-                  </Group>
-                </UnstyledButton>
-              ) : (
-                <Box style={{ minWidth: 0 }}>
+      }
+      eyebrow={`Reference ${index + 1}`}
+      badges={
+        <>
+          {relationName !== undefined ? (
+            <Badge size="xs" variant="light" color="forensicBlue" tt="none">
+              {scalarText(relationName)}
+            </Badge>
+          ) : null}
+          {relationType !== undefined ? (
+            <Badge size="xs" variant="outline" color="gray" tt="none">
+              {scalarText(relationType)}
+            </Badge>
+          ) : null}
+        </>
+      }
+    >
+      {target !== undefined ? (
+        <Box className="reference-target">
+          {onSelectEvent && targetId && !targetIsExternalLink ? (
+            <UnstyledButton
+              onClick={() => void resolveTarget()}
+              aria-label={`Open referenced object ${targetId}`}
+              className="reference-target__button"
+            >
+              <Group gap="xs" justify="space-between" wrap="nowrap" align="center">
+                <Box style={{ minWidth: 0, flex: 1 }}>
                   <Text className="structured-key" mb={3}>
                     Target
                   </Text>
                   <ScalarValue value={target} />
                 </Box>
-              )}
-
-              {resolution.status === 'resolved' && resolution.events.length === 0 ? (
-                <Text size="xs" c="dimmed" mt="xs" role="status">
-                  No imported timeline event matches this object.
-                </Text>
-              ) : null}
-
-              {resolution.events.length > 1 ? (
-                <ReferenceMatchList
-                  targetId={targetId}
-                  events={resolution.events}
-                  hasMore={resolution.hasMore}
-                  openingEventId={
-                    resolution.status === 'opening' ? resolution.openingEventId : undefined
-                  }
-                  onOpen={(event) => void openMatch(event)}
-                />
-              ) : null}
-
-              {resolution.status === 'error' ? (
-                <Text size="xs" c="forensicRed.3" mt="xs" role="alert">
-                  {resolution.error}
-                </Text>
-              ) : null}
-            </Box>
-          ) : null}
-
-          {relationNames.length > 0 ? (
-            <Box mt="xs">
-              <Text className="structured-key" mb={5}>
-                Also known as
+                <Tooltip label="Open reference" position="left" withArrow>
+                  <Box component="span" className="reference-target__action" aria-hidden="true">
+                    {resolution.status === 'loading' || resolution.status === 'opening' ? (
+                      <Loader size={13} color="forensicBlue" />
+                    ) : (
+                      <IconChevronRight size={17} stroke={2} />
+                    )}
+                  </Box>
+                </Tooltip>
+              </Group>
+            </UnstyledButton>
+          ) : (
+            <Box style={{ minWidth: 0 }}>
+              <Text className="structured-key" mb={3}>
+                Target
               </Text>
-              <ScalarList values={relationNames} />
+              <ScalarValue value={target} />
             </Box>
+          )}
+
+          {resolution.status === 'resolved' && resolution.events.length === 0 ? (
+            <Text size="xs" c="dimmed" mt="xs" role="status">
+              No imported timeline event matches this object.
+            </Text>
           ) : null}
 
-          {extraEntries.length > 0 ? (
-            <Box mt="xs">
-              <FieldGrid entries={extraEntries} />
-            </Box>
+          {resolution.events.length > 1 ? (
+            <ReferenceMatchList
+              targetId={targetId}
+              events={resolution.events}
+              hasMore={resolution.hasMore}
+              openingEventId={
+                resolution.status === 'opening' ? resolution.openingEventId : undefined
+              }
+              onOpen={(event) => void openMatch(event)}
+            />
+          ) : null}
+
+          {resolution.status === 'error' ? (
+            <Text size="xs" c="forensicRed.3" mt="xs" role="alert">
+              {resolution.error}
+            </Text>
           ) : null}
         </Box>
-      </Group>
-    </Box>
+      ) : null}
+
+      {relationNames.length > 0 ? (
+        <Box mt="xs">
+          <Text className="structured-key" mb={5}>
+            Also known as
+          </Text>
+          <ScalarList values={relationNames} />
+        </Box>
+      ) : null}
+
+      {extraEntries.length > 0 ? (
+        <Box mt="xs">
+          <FieldGrid entries={extraEntries} />
+        </Box>
+      ) : null}
+    </EvidenceCard>
   );
 }
 
