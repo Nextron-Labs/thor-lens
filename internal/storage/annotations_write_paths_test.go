@@ -300,3 +300,44 @@ func TestRefusedAnnotationWritesWriteNothing(t *testing.T) {
 		t.Fatalf("human comment on the dismissed event: %v", err)
 	}
 }
+
+// Every add path stores a tag without the blanks around it, as the bundle
+// does, and its provenance records the stored tag. The HTTP API and the MCP
+// tools trim a tag before they store it; the store must not depend on that,
+// or a second spelling of a tag appears next to the first.
+func TestTagAddPathsStoreTheTagTrimmed(t *testing.T) {
+	store := openAnnotationsStore(t)
+	run := AnnotationProvenance{RunID: "run-a", ScenarioID: "scenario-a"}
+	for _, step := range []struct {
+		name  string
+		write func() error
+	}{
+		{"human tag", func() error { return store.AddTag("event-1", " beacon\t", AnnotationCategoryHuman) }},
+		{"agent tag", reports(true, func() (bool, error) {
+			return store.AddTagIfMissing("event-1", " beacon ", AnnotationCategoryAgent)
+		})},
+		{"the agent tag in another spelling", reports(false, func() (bool, error) {
+			return store.AddTagIfMissing("event-1", "beacon", AnnotationCategoryAgent)
+		})},
+		{"attributed tag", func() error { return store.AddTagWithProvenance("event-2", " beacon ", run) }},
+		{"bundle", func() error {
+			return store.ApplyAgentAnnotationBundle("child", []string{" beacon "}, "note", false, "",
+				validScoreShadowBundleProvenance("child", "seed", "parent"))
+		}},
+	} {
+		if err := step.write(); err != nil {
+			t.Errorf("%s: %v", step.name, err)
+		}
+	}
+
+	requireRowsUnchanged(t, store, []string{
+		"tag child agent 'beacon'",
+		"tag event-1 agent 'beacon'",
+		"tag event-1 human 'beacon'",
+		"tag event-2 agent 'beacon'",
+		"comment 1 child agent 'note'",
+		"provenance 1 tag event-2 row=NULL value='beacon' run=run-a/scenario-a recorded=1 created=1 previous=0:NULL digest=0 reverted=0",
+		"provenance 2 tag child row=NULL value='beacon' run=run-score-shadow/score-shadow-correlation recorded=1 created=1 previous=0:NULL digest=0 reverted=0",
+		"provenance 3 comment child row=1 value='note' run=run-score-shadow/score-shadow-correlation recorded=1 created=1 previous=0:NULL digest=1 reverted=0",
+	})
+}
