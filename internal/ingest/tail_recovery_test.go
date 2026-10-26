@@ -268,7 +268,8 @@ func TestRecoveryReplaysTheDiagnosticSpoolTail(t *testing.T) {
 // A spool that does not match its checkpoint stops receipt, and what recovery
 // replayed from the other spools is undone: the receiver reports the last
 // checkpoint and keeps it as the recovery boundary, so that once the spool is
-// repaired, a restart counts the tail of each spool once.
+// repaired, a restart counts the tail of each spool once. The service log
+// names the spool and why it failed, as the public error does not.
 func TestRecoveryFailureKeepsTheLastCheckpoint(t *testing.T) {
 	tail := v3Record("THOR assessment", "Info", "Files", "HOST-B", "scan-b", "tail", `{}`)
 	shorten := func(t *testing.T, spool string) func() {
@@ -290,9 +291,15 @@ func TestRecoveryFailureKeepsTheLastCheckpoint(t *testing.T) {
 		diagnostic bool
 		// records and diagnostics that the repaired spool adds.
 		records, diagnostics int64
+		// cause is in the logged error after the spool's name, where it does
+		// not come from the operating system.
+		cause string
 	}{
-		{name: "shorter than its checkpoint", damage: shorten},
-		{name: "diagnostic spool shorter than its checkpoint", damage: shorten, diagnostic: true},
+		{name: "shorter than its checkpoint", damage: shorten, cause: "source spool is shorter than its checkpoint"},
+		{
+			name: "diagnostic spool shorter than its checkpoint", damage: shorten, diagnostic: true,
+			cause: "source spool is shorter than its checkpoint",
+		},
 		{
 			name: "missing",
 			damage: func(t *testing.T, spool string) func() {
@@ -307,7 +314,7 @@ func TestRecoveryFailureKeepsTheLastCheckpoint(t *testing.T) {
 			},
 		},
 		{
-			name: "replaced by a directory",
+			name: "replaced by a directory", cause: "source is not a regular file",
 			damage: func(t *testing.T, spool string) func() {
 				if err := os.Rename(spool, spool+".moved"); err != nil {
 					t.Fatal(err)
@@ -363,6 +370,7 @@ func TestRecoveryFailureKeepsTheLastCheckpoint(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			logs := captureLogs(t)
 			cfg := Config{CasesDir: t.TempDir(), CaseName: "recovery-failure", ListenAddress: "127.0.0.1:0"}
 			receiver, err := Open(cfg)
 			if err != nil {
@@ -394,6 +402,17 @@ func TestRecoveryFailureKeepsTheLastCheckpoint(t *testing.T) {
 				snapshot.Records != 2 || snapshot.Diagnostics != 1 || snapshot.Error != "one or more durable source spools failed recovery validation" {
 				t.Errorf("with a damaged spool: lifecycle=%s health=%s transport=%s records=%d diagnostics=%d error=%q, want stopped with the checkpointed 2 records and 1 diagnostic",
 					snapshot.Lifecycle, snapshot.Health, snapshot.Transport, snapshot.Records, snapshot.Diagnostics, snapshot.Error)
+			}
+			relative, err := filepath.Rel(sessionDir, damaged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry := logs.find("Network ingestion recovery failed"); entry == nil {
+				t.Errorf("no log entry for the failed recovery; logs:\n%s", logs)
+			} else if cause, _ := entry["error"].(string); entry["level"] != "error" || entry["case"] != cfg.CaseName ||
+				!strings.Contains(cause, relative) || !strings.Contains(cause, test.cause) {
+				t.Errorf("logged recovery failure = %v, want level error, the case and an error that names %s (and %q)",
+					entry, relative, test.cause)
 			}
 			if err := failed.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
