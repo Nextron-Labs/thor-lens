@@ -1666,20 +1666,15 @@ func (s *AnnotationsStore) loadAnnotations(eventIDs []string, load annotationLoa
 		readCommentsOrCount = readComments
 	}
 	err := s.readSnapshot(func(q annotationQuerier) error {
-		const chunkSize = 500
-		for start := 0; start < len(unique); start += chunkSize {
-			chunk := unique[start:min(start+chunkSize, len(unique))]
+		return forEachChunk(unique, func(chunk []string) error {
 			if err := readTags(q, chunk, load.details, result); err != nil {
 				return err
 			}
 			if err := readBookmarks(q, chunk, load.details, result); err != nil {
 				return err
 			}
-			if err := readCommentsOrCount(q, chunk, result); err != nil {
-				return err
-			}
-		}
-		return nil
+			return readCommentsOrCount(q, chunk, result)
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -1712,14 +1707,29 @@ func (s *AnnotationsStore) readSnapshot(read func(annotationQuerier) error) erro
 	return read(conn)
 }
 
-// annotationIDArgs returns the placeholders and arguments of an IN list of
-// event IDs.
-func annotationIDArgs(eventIDs []string) (string, []any) {
-	args := make([]any, len(eventIDs))
-	for i, eventID := range eventIDs {
-		args[i] = eventID
+// idChunkSize is the most IDs that one statement lists, far below the number
+// of parameters SQLite allows.
+const idChunkSize = 500
+
+// forEachChunk calls read with consecutive chunks of ids, each with at most
+// idChunkSize of them, and stops at the first error.
+func forEachChunk[T any](ids []T, read func(chunk []T) error) error {
+	for start := 0; start < len(ids); start += idChunkSize {
+		if err := read(ids[start:min(start+idChunkSize, len(ids))]); err != nil {
+			return err
+		}
 	}
-	return strings.TrimRight(strings.Repeat("?,", len(eventIDs)), ","), args
+	return nil
+}
+
+// annotationIDArgs returns the placeholders and arguments of an IN list of
+// IDs.
+func annotationIDArgs[T any](ids []T) (string, []any) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return strings.TrimRight(strings.Repeat("?,", len(ids)), ","), args
 }
 
 // queryStrings returns the text of the one column that query selects, row by
