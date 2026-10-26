@@ -851,6 +851,7 @@ export function CaseView({
     pageAbortRef.current = controller;
     loadingMoreRef.current = true;
     setLoadingMore(true);
+    setError(null);
     try {
       const data = await api.getCaseEvents({
         types: queryTypes,
