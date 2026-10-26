@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useEffect, useCallback } from 'react';
+import { useMemo, useRef, useCallback } from 'react';
 import { ActionIcon, Box, Group, Button, Loader, Tooltip, Text } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import {
@@ -14,6 +14,7 @@ import type {
 } from '../hooks/useAppState';
 import { useBrushDrag, type BucketIndexRange } from '../hooks/useBrushDrag';
 import { useHistogramWidth } from '../hooks/useHistogramWidth';
+import { usePresetAnchor } from '../hooks/usePresetAnchor';
 import { useRovingFocus } from '../hooks/useRovingFocus';
 import { formatUtcDateTime } from '../utils/eventTime';
 import {
@@ -35,7 +36,6 @@ import {
   emptyScoreBucket,
   formatBucketLabel,
   getLogScaledHeightPercent,
-  getPresetAnchor,
   timelineDateTimesEqual,
   withEmptyBuckets,
 } from '../utils/timelineRange';
@@ -124,7 +124,6 @@ export function TimelineHistogram({
     key: 'thor-lens:histogram-height:v1',
     defaultValue: 120,
   });
-  const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
   const histogramContainerRef = useRef<HTMLDivElement>(null);
   const containerWidth = useHistogramWidth(histogramContainerRef, onMaxBucketsChange);
 
@@ -220,15 +219,7 @@ export function TimelineHistogram({
   );
   const baselineVisible = histogramMode === 'count' ? hasCountBaseline : hasScoreBaseline;
 
-  useEffect(() => {
-    if (from || to || currentBuckets.length === 0) return;
-    setPresetAnchorTimestamp(getPresetAnchor(currentBuckets[currentBuckets.length - 1], bucketSize, caseMaxDate));
-  }, [bucketSize, caseMaxDate, currentBuckets, from, to]);
-
-  const presetAnchor = useMemo(
-    () => presetAnchorTimestamp ? new Date(presetAnchorTimestamp) : new Date(),
-    [presetAnchorTimestamp],
-  );
+  const presetAnchor = usePresetAnchor({ currentBuckets, bucketSize, caseMaxDate, from, to });
 
   const barWidth = histogramBarWidth(currentBuckets.length, containerWidth);
   const barsWidth = histogramBarsWidth(currentBuckets.length, barWidth);
