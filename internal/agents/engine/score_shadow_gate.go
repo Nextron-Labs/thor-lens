@@ -86,18 +86,20 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 	if expectedParent == "" {
 		expectedParent = strings.TrimSpace(todo.SeedEventID)
 	}
-	for field, gotWant := range map[string][2]string{
-		"seed_event_id":   {strings.TrimSpace(claim.SeedEventID), strings.TrimSpace(todo.SeedEventID)},
-		"parent_event_id": {strings.TrimSpace(claim.ParentEventID), expectedParent},
-		"relation_type":   {strings.TrimSpace(claim.RelationType), strings.TrimSpace(todo.RelationType)},
+	// Fields are compared in lineage order, so a claim with several wrong
+	// fields always names the same one.
+	for _, field := range []struct{ name, got, want string }{
+		{"seed_event_id", strings.TrimSpace(claim.SeedEventID), strings.TrimSpace(todo.SeedEventID)},
+		{"parent_event_id", strings.TrimSpace(claim.ParentEventID), expectedParent},
+		{"relation_type", strings.TrimSpace(claim.RelationType), strings.TrimSpace(todo.RelationType)},
 		// Compare the exact proof shown to the model; the unredacted proof is
 		// retained below as engine-owned provenance. Never redact a model claim
 		// before comparing, which could conceal a fabricated relationship.
-		"relationship": {normalizeClaimText(claim.Relationship), normalizeClaimText(e.redactLLMText(todo.Relationship))},
+		{"relationship", normalizeClaimText(claim.Relationship), normalizeClaimText(e.redactLLMText(todo.Relationship))},
 	} {
-		if gotWant[0] == "" || gotWant[0] != gotWant[1] {
+		if field.got == "" || field.got != field.want {
 			return scoreShadowAnnotationBundle{}, false,
-				fmt.Sprintf("Structured correlation %s does not exactly match the engine proof", field)
+				fmt.Sprintf("Structured correlation %s does not exactly match the engine proof", field.name)
 		}
 	}
 	expectedEvidence := canonicalEvidenceEventIDs(todo.SeedEventID, expectedParent, event.EventID)
