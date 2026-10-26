@@ -335,9 +335,6 @@ func nextDeterministicDiscoveryCandidatePass(
 		if eventID == "" {
 			continue
 		}
-		if _, duplicate := seenEvents[scopedEvidenceKey(candidate.event)]; duplicate {
-			continue
-		}
 		return candidate, true
 	}
 	return deterministicDiscoveryCandidate{}, false
