@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -156,4 +157,58 @@ func TestScoreShadowLineageVerifierRejectsWeakLinks(t *testing.T) {
 			t.Fatalf("tool-artifact proof = %#v", proof)
 		}
 	})
+}
+
+func TestInterleaveScoreShadowFamilies(t *testing.T) {
+	candidate := func(eventID, objectID, family, seedID string, alternativeSeeds ...string) scoreShadowHarvestCandidate {
+		event := mcpclient.Event{EventID: eventID, ObjectID: objectID, Hostname: "HOST", ScanID: "scan"}
+		result := scoreShadowHarvestCandidate{Event: event, Seed: mcpclient.Event{EventID: seedID}, Family: family}
+		for _, alternative := range alternativeSeeds {
+			result.seedAlternatives = append(result.seedAlternatives,
+				scoreShadowHarvestCandidate{Event: event, Seed: mcpclient.Event{EventID: alternative}, Family: family})
+		}
+		return result
+	}
+	families := []scenario.ScoreShadowCandidateFamily{{ID: "a", Quota: 2}, {ID: "b", Quota: 2}, {ID: "c", Quota: 1}}
+	pools := [][]scoreShadowHarvestCandidate{
+		{candidate("x", "object-x", "a", "s1"), candidate("y", "object-y", "a", "s1")},
+		// x2 is object-x again; w falls back to its second seed once s1 is full.
+		{candidate("x2", "object-x", "b", "s2"), candidate("w", "object-w", "b", "s1", "s1", "s2"), candidate("v", "object-v", "b", "s2")},
+		{candidate("u", "object-u", "c", "s3"), candidate("t", "object-t", "c", "s4")},
+	}
+
+	var got []string
+	for _, selected := range interleaveScoreShadowFamilies(pools, families, 1) {
+		got = append(got, selected.Event.EventID+"/"+selected.Family+"<-"+selected.Seed.EventID)
+	}
+	// Round one takes x, w (its first seed is full) and u; round two finds y
+	// and v on full seeds and family c at its quota.
+	if want := []string{"x/a<-s1", "w/b<-s2", "u/c<-s3"}; !slices.Equal(got, want) {
+		t.Fatalf("interleaveScoreShadowFamilies() = %v, want %v", got, want)
+	}
+}
+
+func TestScoreShadowHarvestProbeLess(t *testing.T) {
+	probe := func(page, rank int, score float64, query int, eventID string) scoreShadowHarvestCandidate {
+		return scoreShadowHarvestCandidate{
+			Event: mcpclient.Event{EventID: eventID, Score: score}, pageIndex: page, searchRank: rank, queryIndex: query,
+		}
+	}
+	tests := []struct {
+		name          string
+		first, second scoreShadowHarvestCandidate
+	}{
+		{name: "earlier page", first: probe(0, 9, 9, 9, "z"), second: probe(1, 0, 0, 0, "a")},
+		{name: "earlier rank", first: probe(1, 0, 9, 9, "z"), second: probe(1, 1, 0, 0, "a")},
+		{name: "lower score", first: probe(1, 1, 0, 9, "z"), second: probe(1, 1, 5, 0, "a")},
+		{name: "earlier query", first: probe(1, 1, 5, 0, "z"), second: probe(1, 1, 5, 1, "a")},
+		{name: "event ID", first: probe(1, 1, 5, 1, "a"), second: probe(1, 1, 5, 1, "z")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if !scoreShadowHarvestProbeLess(test.first, test.second) || scoreShadowHarvestProbeLess(test.second, test.first) {
+				t.Fatalf("scoreShadowHarvestProbeLess() does not order %+v before %+v", test.first, test.second)
+			}
+		})
+	}
 }

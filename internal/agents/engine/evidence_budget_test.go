@@ -150,7 +150,7 @@ func TestOversizedLineageEvidenceTellsTheModelItsDetailsWereOmitted(t *testing.T
 	seed.RawObject = largeRawObject()
 	engine.eventCache["seed"] = seed
 
-	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, nil, &TodoItem{EventID: "child", SeedEventID: "seed", Depth: 1})
+	result := engine.ensureLineageEvidence(llm.EventData{EventID: "child"}, nil, &TodoItem{EventID: "child", Lineage: Lineage{SeedEventID: "seed"}, Depth: 1})
 	if len(result) != 1 || result[0].EventID != "seed" || result[0].Details != nil {
 		t.Fatalf("lineage context = %#v, want the seed without its details", result)
 	}

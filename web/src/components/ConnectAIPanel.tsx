@@ -1,11 +1,9 @@
 import {
-  ActionIcon,
   Alert,
   Badge,
   Box,
   Button,
   Collapse,
-  CopyButton,
   Group,
   Paper,
   SegmentedControl,
@@ -15,16 +13,13 @@ import {
   TextInput,
   ThemeIcon,
   Title,
-  Tooltip,
 } from '@mantine/core';
 import {
   IconAlertTriangle,
   IconBinaryTree,
   IconBook,
   IconChartBar,
-  IconCheck,
   IconChevronDown,
-  IconCopy,
   IconDatabaseSearch,
   IconPlugConnected,
   IconRobot,
@@ -33,6 +28,7 @@ import {
 } from '@tabler/icons-react';
 import { useState } from 'react';
 import type { MCPInfo } from '../api/types';
+import { CopyField } from './CopyField';
 
 type MCPClient = 'codex' | 'claude' | 'generic';
 type RemoteGuide = 'command' | 'config';
@@ -64,9 +60,18 @@ function endpointURL(endpoint: string | undefined): string {
   }
 }
 
+// ssh takes an IPv6 address without the brackets of a URL host: it keeps
+// them in `ssh 'user@[2001:db8::1]'` and in a HostName, and then the name
+// does not resolve.
+function sshHostName(value: string): string {
+  const host = value.trim();
+  const bracketed = /^\[(.*)\]$/.exec(host);
+  return bracketed ? bracketed[1] : host;
+}
+
 function initialSSHHost(): string {
   const hostname = window.location.hostname.trim();
-  return hostname && !isLoopbackHost(hostname) ? hostname : '';
+  return hostname && !isLoopbackHost(hostname) ? sshHostName(hostname) : '';
 }
 
 function tunnelEndpointDetails(endpoint: string): {
@@ -191,12 +196,30 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   const localTunnelPortValid = /^\d+$/.test(requestedLocalPort)
     && parsedLocalPort >= 1
     && parsedLocalPort <= 65535;
-  const sshUserValue = sshUser.trim() || '<SSH_USER>';
-  const sshHostValue = sshHost.trim() || '<THOR_LENS_HOST>';
-  const sshUserValid = !sshUser.trim() || /^[A-Za-z0-9._-]+$/.test(sshUser.trim());
-  const sshHostValid = !sshHost.trim() || /^[A-Za-z0-9._:%[\]-]+$/.test(sshHost.trim());
+  const sshUserName = sshUser.trim();
+  const sshHostAddress = sshHostName(sshHost);
+  const sshUserValue = sshUserName || '<SSH_USER>';
+  const sshHostValue = sshHostAddress || '<THOR_LENS_HOST>';
+  const sshUserValid = !sshUserName || /^[A-Za-z0-9._-]+$/.test(sshUserName);
+  const sshHostValid = !sshHostAddress || /^[A-Za-z0-9._:%-]+$/.test(sshHostAddress);
   const sshValuesValid = localTunnelPortValid && sshUserValid && sshHostValid;
+  // A command with a placeholder would be pasted as a valid but wrong entry.
+  const missingSSHFields = [
+    sshUserName ? null : 'SSH user',
+    sshHostAddress ? null : 'THOR Lens host',
+  ].filter(Boolean).join(' and ');
+  const sshGuideNoun = remoteGuide === 'command' ? 'command' : 'entry';
+  const sshCopyBlocked = missingSSHFields
+    ? `Enter the ${missingSSHFields} to make this ${sshGuideNoun} copy-ready.`
+    : sshValuesValid
+      ? undefined
+      : `Correct the connection details above to make this ${sshGuideNoun} copy-ready.`;
   const tunnelLocalEndpoint = `${tunnel.protocol}//127.0.0.1:${requestedLocalPort}${tunnel.path}`;
+  const tunnelSnippet = clientSnippet(client, tunnelLocalEndpoint);
+  const tunnelCopyBlocked = localTunnelPortValid
+    ? undefined
+    : 'Enter a valid local tunnel port to make this copy-ready.';
+  const snippetLabel = client === 'generic' ? 'client configuration' : 'client setup command';
   const sshCommand = `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:${requestedLocalPort}:127.0.0.1:${tunnel.port} ${sshUserValue}@${sshHostValue}`;
   const sshConfig = `Host thor-lens
   HostName ${sshHostValue}
@@ -325,28 +348,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
 
         <Box>
           <Text size="sm" fw={700} mb={6}>MCP endpoint</Text>
-          <Paper p="sm" bg="dark.9" withBorder>
-            <Group justify="space-between" wrap="nowrap" gap="sm">
-              <Text component="code" size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-                {endpoint}
-              </Text>
-              <CopyButton value={endpoint} timeout={1800}>
-                {({ copied, copy }) => (
-                  <Tooltip label={copied ? 'Copied' : 'Copy endpoint'} withArrow>
-                    <ActionIcon
-                      type="button"
-                      variant="light"
-                      color={copied ? 'green' : 'forensicBlue'}
-                      onClick={copy}
-                      aria-label={copied ? 'MCP endpoint copied' : 'Copy MCP endpoint'}
-                    >
-                      {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-                    </ActionIcon>
-                  </Tooltip>
-                )}
-              </CopyButton>
-            </Group>
-          </Paper>
+          <CopyField value={endpoint} label="MCP endpoint" />
           {localOnly ? (
             <Text size="xs" c="dimmed" mt={6}>
               This address is intended for an AI client running on the same system as THOR Lens.
@@ -372,32 +374,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
               aria-label="AI client"
             />
           </Group>
-          <Paper p="sm" bg="dark.9" withBorder>
-            <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
-              <Text
-                component="pre"
-                size="sm"
-                ff="monospace"
-                style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', flex: 1 }}
-              >
-                {snippet}
-              </Text>
-              <CopyButton value={snippet} timeout={1800}>
-                {({ copied, copy }) => (
-                  <Button
-                    type="button"
-                    size="compact-xs"
-                    variant="light"
-                    color={copied ? 'green' : 'forensicBlue'}
-                    leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                    onClick={copy}
-                  >
-                    {copied ? 'Copied' : 'Copy'}
-                  </Button>
-                )}
-              </CopyButton>
-            </Group>
-          </Paper>
+          <CopyField value={snippet} label={snippetLabel} block />
         </Box>
 
         <Box>
@@ -478,33 +455,12 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
                   />
                 </Group>
 
-                <Paper p="sm" bg="dark.9" withBorder>
-                  <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
-                    <Text
-                      component="pre"
-                      size="sm"
-                      ff="monospace"
-                      style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', flex: 1 }}
-                    >
-                      {remoteGuide === 'command' ? sshCommand : sshConfig}
-                    </Text>
-                    <CopyButton value={remoteGuide === 'command' ? sshCommand : sshConfig} timeout={1800}>
-                      {({ copied, copy }) => (
-                        <Button
-                          type="button"
-                          size="compact-xs"
-                          variant="light"
-                          color={copied ? 'green' : 'forensicBlue'}
-                          leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                          onClick={copy}
-                          disabled={!sshValuesValid}
-                        >
-                          {copied ? 'Copied' : 'Copy'}
-                        </Button>
-                      )}
-                    </CopyButton>
-                  </Group>
-                </Paper>
+                <CopyField
+                  value={remoteGuide === 'command' ? sshCommand : sshConfig}
+                  label={remoteGuide === 'command' ? 'SSH command' : 'SSH config entry'}
+                  block
+                  disabledReason={sshCopyBlocked}
+                />
 
                 {remoteGuide === 'config' ? (
                   <Text size="xs" c="dimmed">
@@ -514,29 +470,25 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
 
                 <Box>
                   <Text size="xs" fw={700} mb={5}>MCP endpoint after the tunnel is open</Text>
-                  <Paper p="xs" bg="dark.9" withBorder>
-                    <Group justify="space-between" wrap="nowrap" gap="sm">
-                      <Text component="code" size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-                        {tunnelLocalEndpoint}
-                      </Text>
-                      <CopyButton value={tunnelLocalEndpoint} timeout={1800}>
-                        {({ copied, copy }) => (
-                          <Tooltip label={copied ? 'Copied' : 'Copy tunnel endpoint'} withArrow>
-                            <ActionIcon
-                              type="button"
-                              variant="light"
-                              color={copied ? 'green' : 'forensicBlue'}
-                              onClick={copy}
-                              disabled={!localTunnelPortValid}
-                              aria-label={copied ? 'Tunnel endpoint copied' : 'Copy tunnel endpoint'}
-                            >
-                              {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-                            </ActionIcon>
-                          </Tooltip>
-                        )}
-                      </CopyButton>
-                    </Group>
-                  </Paper>
+                  <CopyField
+                    value={tunnelLocalEndpoint}
+                    label="tunnel endpoint"
+                    p="xs"
+                    disabledReason={tunnelCopyBlocked}
+                  />
+                </Box>
+
+                <Box>
+                  <Text size="xs" fw={700}>Add the tunnel endpoint to your client</Text>
+                  <Text size="xs" c="dimmed" mt={2} mb={5}>
+                    Use this on the system where the AI client runs. It follows the client chosen above.
+                  </Text>
+                  <CopyField
+                    value={tunnelSnippet}
+                    label={`tunnel ${snippetLabel}`}
+                    block
+                    disabledReason={tunnelCopyBlocked}
+                  />
                 </Box>
               </Stack>
             </Paper>

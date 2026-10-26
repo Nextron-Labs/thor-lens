@@ -710,7 +710,8 @@ Keyboard shortcuts:
 
 | Key | Action |
 |-----|--------|
-| `j` / `k` or `Down` / `Up` | Navigate events |
+| `k` / `Up` | Previous event |
+| `j` / `Down` | Next event |
 | `Enter` / `Right` | Open or show event details |
 | `Left` / `Esc` | Go back in reference inspection or close details |
 | `b` | Toggle bookmark |
@@ -720,7 +721,6 @@ Keyboard shortcuts:
 | `p` | Add parent path to exclusion filters |
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
-| `Esc` | Close detail pane or modal |
 
 ## Agentic Workflows
 
@@ -873,7 +873,9 @@ Host thor-lens
 
 Then start the tunnel with `ssh -N thor-lens`. The **Connect AI** page generates
 both forms and lets the operator enter the SSH user, host or IP, and local
-tunnel port. It does not guess a LAN address when the browser uses loopback;
+tunnel port; it offers them for copying once the user and host are filled in,
+and shows the client setup command for the tunnel's local endpoint. It does
+not guess a LAN address when the browser uses loopback;
 Docker, VPN, NAT, and multi-interface systems make such guesses unreliable.
 The repository does not yet ship a Docker image or Compose configuration. A
 future container deployment must publish the web port on the Docker host before
@@ -982,6 +984,10 @@ and `500` when the run history cannot be read or written. `/steps` answers
 `[]` for a run without steps. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
+
+Earlier versions also routed `POST /api/agents/runs/all`, which started
+nothing and always answered `501`. The route is gone, so such a request now
+answers `405`; `POST /api/agents/runs/batch` starts several scenarios.
 
 Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/event/{id}/tags` then answers `{"status": "ok", "created": false}`, and `POST

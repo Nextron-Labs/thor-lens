@@ -996,8 +996,8 @@ func TestCaseHostCloseCaseRejectsStaleActivationWithoutChangingCurrentCase(t *te
 		activationID: "current-activation",
 	}
 	host := &caseHost{
-		cfg:     Config{Port: 8080, MCPPort: -1, IngestListen: "127.0.0.1:9443"},
-		runtime: runtime,
+		cfg:         Config{Port: 8080, MCPPort: -1, IngestListen: "127.0.0.1:9443"},
+		serviceCase: serviceCase{runtime: runtime},
 	}
 
 	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
@@ -1015,7 +1015,7 @@ func TestCaseHostCloseCaseRejectsStaleActivationWithoutChangingCurrentCase(t *te
 	if stillActive != runtime {
 		t.Fatalf("stale close changed active runtime: got %#v, want %#v", stillActive, runtime)
 	}
-	if host.receiverBindingIsSuppressed() {
+	if host.wasDeactivated() {
 		t.Fatal("stale close suppressed receiver auto-activation")
 	}
 }
@@ -1026,7 +1026,7 @@ func TestCaseHostCloseCaseRequiresCurrentActivationIdentity(t *testing.T) {
 		meta:         &timeline.CaseMeta{CaseName: "current-case"},
 		activationID: "current-activation",
 	}
-	host := &caseHost{cfg: Config{Port: 8080, MCPPort: -1}, runtime: runtime}
+	host := &caseHost{cfg: Config{Port: 8080, MCPPort: -1}, serviceCase: serviceCase{runtime: runtime}}
 
 	request := httptest.NewRequest(http.MethodPost, "/api/case/close", nil)
 	request.Header.Set(setupRequestHeader, "1")
@@ -1053,7 +1053,7 @@ func TestCaseHostEmptyCloseDoesNotSuppressFutureReceiverActivation(t *testing.T)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", response.Code, response.Body.String())
 	}
-	if host.receiverBindingIsSuppressed() {
+	if host.wasDeactivated() {
 		t.Fatal("idempotent close without an active case suppressed receiver auto-activation")
 	}
 }

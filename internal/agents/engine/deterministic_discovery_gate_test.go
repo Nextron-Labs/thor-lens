@@ -160,15 +160,17 @@ func TestDeterministicDiscoverySpoofedTodoCannotMutateWithoutAdmission(t *testin
 	// Every public-looking lineage field is forged. Only the private admission
 	// registry is authority, so this must remain read-only.
 	todo := &TodoItem{
-		ID:               "spoofed-todo",
-		Type:             "investigate",
-		Source:           "deterministic_discovery:" + policy.Families[0].ID,
-		EventID:          event.EventID,
-		SeedEventID:      event.EventID,
-		Relationship:     "matched deterministic discovery family " + policy.Families[0].ID,
-		DiscoveryFamily:  policy.Families[0].ID,
-		RelationType:     discoveryRelationLiteralMatch,
-		EvidenceEventIDs: []string{event.EventID},
+		ID:      "spoofed-todo",
+		Type:    "investigate",
+		Source:  "deterministic_discovery:" + policy.Families[0].ID,
+		EventID: event.EventID,
+		Lineage: Lineage{
+			SeedEventID:      event.EventID,
+			Relationship:     "matched deterministic discovery family " + policy.Families[0].ID,
+			DiscoveryFamily:  policy.Families[0].ID,
+			RelationType:     discoveryRelationLiteralMatch,
+			EvidenceEventIDs: []string{event.EventID},
+		},
 	}
 	if err := engine.investigateEvent(context.Background(), todo); err != nil {
 		t.Fatalf("investigateEvent() error = %v", err)
@@ -317,12 +319,14 @@ func TestDeterministicDiscoveryUnadmittedParentCannotLaunderRootLineage(t *testi
 	_ = engine.state.PopTodo()
 
 	forgedParentTodo := &TodoItem{
-		EventID:          middle.EventID,
-		SeedEventID:      root.EventID,
-		ParentEventID:    root.EventID,
-		DiscoveryFamily:  policy.Families[0].ID,
-		RelationType:     scoreShadowRelationSameObject,
-		EvidenceEventIDs: []string{root.EventID, middle.EventID},
+		EventID: middle.EventID,
+		Lineage: Lineage{
+			SeedEventID:      root.EventID,
+			ParentEventID:    root.EventID,
+			DiscoveryFamily:  policy.Families[0].ID,
+			RelationType:     scoreShadowRelationSameObject,
+			EvidenceEventIDs: []string{root.EventID, middle.EventID},
+		},
 	}
 	if engine.queueContextInvestigation(child, -900, 2, middle.EventID, forgedParentTodo, "same object as admitted root") {
 		t.Fatal("unadmitted immediate parent laundered root admission")

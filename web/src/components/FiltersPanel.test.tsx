@@ -1,0 +1,405 @@
+// @vitest-environment jsdom
+import { createRef, useState, type ComponentProps } from 'react';
+import { MantineProvider } from '@mantine/core';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_FILTERS, type Filters } from '../hooks/useAppState';
+import { theme } from '../theme';
+import { FiltersPanel } from './FiltersPanel';
+
+beforeAll(() => {
+  // Mantine needs browser APIs that jsdom does not implement.
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+afterEach(cleanup);
+
+type PanelProps = Omit<ComponentProps<typeof FiltersPanel>, 'filters' | 'onFiltersChange'>;
+
+const PROPS: PanelProps = {
+  objectTypeCounts: { file: 1234, process: 56, registry: 0 },
+  objectTypeCountsLoading: false,
+  facetCountsLoading: false,
+  facetCountsError: null,
+  timeKindCounts: { CREATED: 3, MODIFIED: 10 },
+  timeBasisCounts: { occurrence: 7, artifact: 2, none: 1, custom: 7 },
+  recordKindCounts: { assessment: 9, message: 2, other_role: 1 },
+  assessmentRoleAvailable: true,
+  tagCounts: { triage: 2, dropper: 1234 },
+  hostnames: ['host-a', 'host-b', '(unknown)'],
+  hostnameCounts: { 'host-a': 5, 'host-b': 1200, 'host-c': 0 },
+  scanStateCounts: { complete: 7, receiving: 2, partial: 2, bogus: 3 },
+  comparedHostnames: ['host-a', 'host-b', 'host-c'],
+  exclusionFilters: [
+    { id: 4, pattern: 'C:\\Windows\\System32\\drivers\\etc\\very\\long\\folder\\hosts.txt', filter_type: 'path', created_at: '' },
+    { id: 9, pattern: 'svchost.exe', filter_type: 'entity', created_at: '' },
+  ],
+  searchInputRef: createRef<HTMLInputElement>(),
+  onSearch: () => {},
+  onRefresh: () => {},
+  onRetryFacetCounts: () => {},
+  refreshing: false,
+  onRemoveExclusionFilter: () => {},
+};
+
+// What each change of the filters changed.
+let changes: Array<Partial<Filters>>;
+
+beforeEach(() => {
+  changes = [];
+});
+
+function Panel({ initial, props }: { initial: Filters; props: PanelProps }) {
+  const [filters, setFilters] = useState(initial);
+  return (
+    <FiltersPanel
+      {...props}
+      filters={filters}
+      onFiltersChange={(next) => {
+        changes.push(Object.fromEntries(Object.entries(next).filter(
+          ([key, value]) => JSON.stringify(value) !== JSON.stringify(filters[key as keyof Filters]),
+        )));
+        setFilters(next);
+      }}
+    />
+  );
+}
+
+function renderPanel(overrides: Partial<PanelProps> = {}, initial: Partial<Filters> = {}) {
+  render(
+    <MantineProvider theme={theme} env="test">
+      <Panel initial={{ ...DEFAULT_FILTERS, ...initial }} props={{ ...PROPS, ...overrides }} />
+    </MantineProvider>,
+  );
+}
+
+const SECTION_TITLES = ['Object Types', 'Timeline meaning', 'Time Kind', 'Source scan status', 'Hosts', 'Exclusions'];
+
+// The collapsible section headers: title, selection badge and whether open.
+function sectionHeaders() {
+  return screen.getAllByRole('button')
+    .filter((button) => button.hasAttribute('aria-expanded'))
+    .map((button) => [
+      [...button.querySelectorAll('p')].map((text) => text.textContent).join(''),
+      button.querySelector('.mantine-Badge-root')?.textContent ?? null,
+      button.getAttribute('aria-expanded'),
+    ]);
+}
+
+function sectionHeader(title: string) {
+  const header = screen.getAllByRole('button')
+    .find((button) => button.hasAttribute('aria-expanded') && button.querySelector('p')?.textContent === title);
+  if (!header) throw new Error(`no section ${title}`);
+  return header;
+}
+
+// Opens a section and returns its box.
+function openSection(title: string) {
+  const header = sectionHeader(title);
+  if (header.getAttribute('aria-expanded') !== 'true') fireEvent.click(header);
+  expect(header.getAttribute('aria-expanded')).toBe('true');
+  return header.parentElement!;
+}
+
+// The checkboxes in a box: their texts, then [x] when checked and
+// (disabled) when disabled.
+function entries(box: HTMLElement) {
+  return [...box.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map((input) => {
+    const label = input.closest('.mantine-Checkbox-root')!.querySelector('label')!;
+    const texts = [...label.querySelectorAll('p')].map((text) => text.textContent);
+    return [texts.join(' '), input.checked ? ' [x]' : '', input.disabled ? ' (disabled)' : ''].join('');
+  });
+}
+
+function checkbox(box: HTMLElement, text: string) {
+  const input = [...box.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((candidate) => (
+    candidate.closest('.mantine-Checkbox-root')!.querySelector('label p')?.textContent === text
+  ));
+  if (!input) throw new Error(`no checkbox ${text}`);
+  return input;
+}
+
+// The checkbox colour Mantine sets from the color prop.
+const checkboxColor = (input: HTMLInputElement) => (
+  input.closest<HTMLElement>('.mantine-Checkbox-root')!.style.getPropertyValue('--checkbox-color')
+);
+
+function segment(box: HTMLElement, label: string) {
+  return within(box).getByRole('radio', { name: label });
+}
+
+// A loaded runner takes longer than Vitest's 5 s default for these renders.
+describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
+  it('shows each section with its badge, open or closed', () => {
+    renderPanel({}, {
+      selectedTypes: ['file', 'process'],
+      selectedRecordKinds: ['assessment'],
+      selectedTimeBases: ['artifact'],
+      detectionBearing: true,
+      selectedTimeKinds: ['CREATED'],
+      selectedScanStates: ['receiving'],
+      selectedHostnames: ['host-a'],
+    });
+    expect(sectionHeaders()).toEqual([
+      ['Object Types', '2', 'false'],
+      ['Timeline meaning', '3', 'false'],
+      ['Time Kind', '1', 'false'],
+      ['Source scan status', '1', 'true'],
+      ['Hosts', '1', 'true'],
+      ['Exclusions', '2', 'false'],
+    ]);
+  });
+
+  it('shows no badge without a selection and hides the sections without values', () => {
+    renderPanel();
+    expect(sectionHeaders()).toEqual(SECTION_TITLES.map((title) => [
+      title,
+      title === 'Exclusions' ? '2' : null,
+      String(title === 'Source scan status' || title === 'Hosts'),
+    ]));
+    cleanup();
+
+    renderPanel({
+      objectTypeCounts: {},
+      timeKindCounts: {},
+      timeBasisCounts: { none: 3 },
+      recordKindCounts: { '(empty)': 4 },
+      assessmentRoleAvailable: false,
+      tagCounts: {},
+      hostnames: ['host-a', '(unknown)'],
+      hostnameCounts: {},
+      scanStateCounts: { bogus: 1 },
+      exclusionFilters: [],
+    });
+    expect(sectionHeaders()).toEqual([['Object Types', null, 'false']]);
+    expect(screen.queryByText('Tags')).toBeNull();
+  });
+
+  it('opens and closes a section from its header', () => {
+    renderPanel();
+    const header = sectionHeader('Hosts');
+    fireEvent.click(header);
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(header);
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('lists the object types by count, and sends their selection, mode and clearing', () => {
+    renderPanel({}, { selectedTypes: ['gone'] });
+    const box = openSection('Object Types');
+    expect(entries(box)).toEqual(['file 1,234', 'process 56', 'gone 0 [x]', 'registry 0']);
+    expect(within(box).getByText('Filter')).toBeTruthy();
+
+    fireEvent.click(checkbox(box, 'process'));
+    fireEvent.click(checkbox(box, 'gone'));
+    fireEvent.click(segment(box, 'Exclude'));
+    fireEvent.click(within(box).getByRole('button', { name: 'Clear' }));
+    expect(changes).toEqual([
+      { selectedTypes: ['gone', 'process'] },
+      { selectedTypes: ['process'] },
+      { objectTypeMode: 'exclude' },
+      { selectedTypes: [] },
+    ]);
+    expect(within(box).queryByRole('button', { name: 'Clear' })).toBeNull();
+  });
+
+  it('shows a loader until the object type counts arrive', () => {
+    renderPanel({ objectTypeCounts: {}, objectTypeCountsLoading: true });
+    const box = openSection('Object Types');
+    expect(within(box).getByLabelText('Loading object type counts')).toBeTruthy();
+    expect(entries(box)).toEqual([]);
+  });
+
+  it('lists the time kinds and sends their selection, mode and clearing', () => {
+    renderPanel();
+    const box = openSection('Time Kind');
+    expect(entries(box)).toEqual(['MODIFIED 10', 'CREATED 3']);
+
+    fireEvent.click(checkbox(box, 'CREATED'));
+    fireEvent.click(segment(box, 'Exclude'));
+    fireEvent.click(segment(box, 'Include'));
+    fireEvent.click(within(box).getByRole('button', { name: 'Clear' }));
+    expect(changes).toEqual([
+      { selectedTimeKinds: ['CREATED'] },
+      { timeKindMode: 'exclude' },
+      { timeKindMode: 'include' },
+      { selectedTimeKinds: [] },
+    ]);
+  });
+
+  it('lists the record roles and time bases by label and sends their selection', () => {
+    renderPanel();
+    const box = openSection('Timeline meaning');
+    expect(entries(box)).toEqual([
+      'Assessment evidence 9',
+      'Scan activity 2',
+      'other_role 1',
+      'Detection-bearing only Assessments with THOR detection reasons',
+      'custom 7',
+      'Occurred activity 7',
+      'Artifact timestamp 2',
+      'No timeline time 1',
+    ]);
+    expect(within(box).getByText('Record role')).toBeTruthy();
+    expect(within(box).getByText('Timestamp basis')).toBeTruthy();
+
+    fireEvent.click(checkbox(box, 'Scan activity'));
+    fireEvent.click(checkbox(box, 'Artifact timestamp'));
+    fireEvent.click(segment(box, 'Exclude'));
+    fireEvent.click(within(box).getByRole('button', { name: 'Clear' }));
+    expect(changes).toEqual([
+      { selectedRecordKinds: ['message'] },
+      { selectedTimeBases: ['artifact'] },
+      { timeBasisMode: 'exclude' },
+      { selectedRecordKinds: [], selectedTimeBases: [] },
+    ]);
+  });
+
+  it('narrows the record roles to assessments while detection-bearing is on', () => {
+    renderPanel({}, { selectedRecordKinds: ['message'] });
+    const box = openSection('Timeline meaning');
+
+    fireEvent.click(checkbox(box, 'Detection-bearing only'));
+    expect(entries(box).slice(0, 4)).toEqual([
+      'Assessment evidence 9 [x] (disabled)',
+      'Scan activity 2 (disabled)',
+      'other_role 1 (disabled)',
+      'Detection-bearing only Assessments with THOR detection reasons [x]',
+    ]);
+    fireEvent.click(checkbox(box, 'Detection-bearing only'));
+    fireEvent.click(checkbox(box, 'Scan activity'));
+    fireEvent.click(checkbox(box, 'Detection-bearing only'));
+    fireEvent.click(within(box).getByRole('button', { name: 'Clear' }));
+    expect(changes).toEqual([
+      { selectedRecordKinds: ['assessment'], detectionBearing: true },
+      { detectionBearing: false },
+      { selectedRecordKinds: ['assessment', 'message'] },
+      { selectedRecordKinds: ['assessment'], detectionBearing: true },
+      { selectedRecordKinds: [], detectionBearing: false },
+    ]);
+  });
+
+  it('offers detection-bearing only when the case has the assessment role', () => {
+    renderPanel({ assessmentRoleAvailable: false });
+    expect(entries(openSection('Timeline meaning'))).toEqual([
+      'Assessment evidence 9',
+      'Scan activity 2',
+      'other_role 1',
+      'custom 7',
+      'Occurred activity 7',
+      'Artifact timestamp 2',
+      'No timeline time 1',
+    ]);
+  });
+
+  it('describes a labelled value in a tooltip', async () => {
+    renderPanel();
+    const meaning = openSection('Timeline meaning');
+    fireEvent.mouseEnter(checkbox(meaning, 'Scan activity'));
+    expect((await screen.findByRole('tooltip')).textContent)
+      .toBe('A message about the scan itself, not an incident-timeline event.');
+    fireEvent.mouseLeave(checkbox(meaning, 'Scan activity'));
+
+    fireEvent.mouseEnter(checkbox(meaning, 'custom'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('custom');
+  });
+
+  it('lists the known source scan states and sends their selection and clearing', () => {
+    renderPanel();
+    const box = openSection('Source scan status');
+    expect(entries(box)).toEqual(['Complete 7', 'Partial 2', 'Receiving 2']);
+    expect(['Complete', 'Partial', 'Receiving'].map((state) => checkboxColor(checkbox(box, state)))).toEqual([
+      'var(--mantine-color-forensicBlue-filled)',
+      'var(--mantine-color-orange-filled)',
+      'var(--mantine-color-cyan-filled)',
+    ]);
+
+    fireEvent.click(checkbox(box, 'Receiving'));
+    fireEvent.click(checkbox(box, 'Complete'));
+    fireEvent.click(checkbox(box, 'Receiving'));
+    fireEvent.click(within(box).getByRole('button', { name: 'Clear' }));
+    expect(changes).toEqual([
+      { selectedScanStates: ['receiving'] },
+      { selectedScanStates: ['receiving', 'complete'] },
+      { selectedScanStates: ['complete'] },
+      { selectedScanStates: [] },
+    ]);
+  });
+
+  it('lists the counted hosts with their colours and sends their selection and clearing', () => {
+    renderPanel();
+    const box = openSection('Hosts');
+    expect(entries(box)).toEqual(['host-b 1,200', 'host-a 5', 'host-c 0']);
+    expect([...box.querySelectorAll<HTMLElement>('[aria-hidden="true"][style]')]
+      .map((swatch) => swatch.style.background)).toHaveLength(3);
+
+    fireEvent.click(checkbox(box, 'host-c'));
+    fireEvent.click(within(box).getByRole('button', { name: 'Clear' }));
+    expect(changes).toEqual([{ selectedHostnames: ['host-c'] }, { selectedHostnames: [] }]);
+  });
+
+  it('lists the tags in their order with raw counts and sends their selection and logic', () => {
+    renderPanel();
+    const tags = screen.getByText('Tags').parentElement!;
+    expect(entries(tags)).toEqual(['triage 2', 'dropper 1234']);
+
+    fireEvent.click(checkbox(tags, 'dropper'));
+    fireEvent.click(segment(tags, 'AND'));
+    fireEvent.click(checkbox(tags, 'dropper'));
+    expect(changes).toEqual([
+      { selectedTags: ['dropper'] },
+      { tagLogic: 'and' },
+      { selectedTags: [] },
+    ]);
+  });
+
+  it('sends the annotation filters by origin', () => {
+    renderPanel();
+    const showOnly = screen.getByText('Show Only').parentElement!;
+    expect([...showOnly.querySelectorAll('input')].map((input) => input.getAttribute('aria-label'))).toEqual([
+      'Bookmarked (Human)', 'Tagged (Human)', 'Commented (Human)',
+      'Bookmarked (AI)', 'Tagged (AI)', 'Commented (AI)',
+    ]);
+
+    fireEvent.click(screen.getByLabelText('Tagged (AI)'));
+    fireEvent.click(screen.getByLabelText('Tagged (Human)'));
+    fireEvent.click(screen.getByLabelText('Commented (Human)'));
+    fireEvent.click(screen.getByLabelText('Tagged (AI)'));
+    expect(changes).toEqual([
+      { taggedBy: ['agent'] },
+      { taggedBy: ['agent', 'human'] },
+      { commentedBy: ['human'] },
+      { taggedBy: ['human'] },
+    ]);
+  });
+
+  it('lists the exclusions and removes one', () => {
+    const onRemoveExclusionFilter = vi.fn();
+    renderPanel({ onRemoveExclusionFilter });
+    const box = openSection('Exclusions');
+    expect([...box.querySelectorAll('[title]')].map((pattern) => [pattern.getAttribute('title'), pattern.textContent])).toEqual([
+      ['C:\\Windows\\System32\\drivers\\etc\\very\\long\\folder\\hosts.txt', 'C:\\Windows\\Syste...folder\\hosts.txt'],
+      ['svchost.exe', 'svchost.exe'],
+    ]);
+
+    fireEvent.click(within(box).getByRole('button', { name: 'Remove exclusion svchost.exe' }));
+    expect(onRemoveExclusionFilter).toHaveBeenCalledWith(9);
+  });
+});

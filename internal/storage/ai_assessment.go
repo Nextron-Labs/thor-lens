@@ -298,24 +298,13 @@ func (s *AnnotationsStore) UpsertAIAssessmentWithOutcome(
 }
 
 func loadAIAssessmentEvidenceTx(tx *sql.Tx, assessment *AIAssessment) error {
-	assessment.EvidenceEventIDs = nil
-	rows, err := tx.Query(`
+	evidenceEventIDs, err := queryStrings(tx, `
 		SELECT event_id
 		FROM ai_assessment_evidence
 		WHERE assessment_id = ?
 		ORDER BY position`, assessment.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return err
-		}
-		assessment.EvidenceEventIDs = append(assessment.EvidenceEventIDs, eventID)
-	}
-	return rows.Err()
+	assessment.EvidenceEventIDs = evidenceEventIDs
+	return err
 }
 
 func effectiveAIAssessmentStatesTx(tx *sql.Tx, eventID string) ([]effectiveAssessmentState, error) {
@@ -444,15 +433,8 @@ func (s *AnnotationsStore) GetEffectiveAIAssessmentsBatch(eventIDs []string) (ma
 	}
 
 	assessments := make([]*AIAssessment, 0)
-	const chunkSize = 500
-	for start := 0; start < len(unique); start += chunkSize {
-		end := min(start+chunkSize, len(unique))
-		chunk := unique[start:end]
-		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, len(chunk))
-		for index := range chunk {
-			args[index] = chunk[index]
-		}
+	err := forEachChunk(unique, func(chunk []string) error {
+		placeholders, args := annotationIDArgs(chunk)
 		rows, err := s.db.Query(`
 			SELECT a.id, a.event_id, a.run_id, a.scenario_id, a.scenario_version,
 			       a.verdict, a.confidence, a.summary, a.provider, a.model,
@@ -474,23 +456,20 @@ func (s *AnnotationsStore) GetEffectiveAIAssessmentsBatch(eventIDs []string) (ma
 			  )
 			ORDER BY a.event_id, a.scenario_id`, args...)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			assessment, err := scanAIAssessment(rows)
 			if err != nil {
-				rows.Close()
-				return nil, err
+				return err
 			}
 			assessments = append(assessments, assessment)
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
 	if err := s.loadAIAssessmentEvidence(assessments); err != nil {
 		return nil, err
@@ -517,15 +496,8 @@ func (s *AnnotationsStore) loadAIAssessmentEvidence(assessments []*AIAssessment)
 		byID[assessment.ID] = assessment
 		ids = append(ids, assessment.ID)
 	}
-	const chunkSize = 500
-	for start := 0; start < len(ids); start += chunkSize {
-		end := min(start+chunkSize, len(ids))
-		chunk := ids[start:end]
-		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, len(chunk))
-		for index := range chunk {
-			args[index] = chunk[index]
-		}
+	return forEachChunk(ids, func(chunk []int64) error {
+		placeholders, args := annotationIDArgs(chunk)
 		rows, err := s.db.Query(`
 			SELECT assessment_id, event_id
 			FROM ai_assessment_evidence
@@ -534,32 +506,25 @@ func (s *AnnotationsStore) loadAIAssessmentEvidence(assessments []*AIAssessment)
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var assessmentID int64
 			var eventID string
 			if err := rows.Scan(&assessmentID, &eventID); err != nil {
-				rows.Close()
 				return err
 			}
 			if assessment := byID[assessmentID]; assessment != nil {
 				assessment.EvidenceEventIDs = append(assessment.EvidenceEventIDs, eventID)
 			}
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-	}
-	return nil
+		return rows.Err()
+	})
 }
 
 // GetAIAssessedEventIDs returns event IDs with at least one active,
 // non-dry-run assessment.
 func (s *AnnotationsStore) GetAIAssessedEventIDs() ([]string, error) {
-	rows, err := s.db.Query(`
+	eventIDs, err := queryStrings(s.db, `
 		SELECT DISTINCT event_id
 		FROM ai_assessments
 		WHERE reverted_at IS NULL AND dry_run = 0
@@ -567,14 +532,8 @@ func (s *AnnotationsStore) GetAIAssessedEventIDs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := make([]string, 0)
-	for rows.Next() {
-		var eventID string
-		if err := rows.Scan(&eventID); err != nil {
-			return nil, err
-		}
-		result = append(result, eventID)
+	if eventIDs == nil {
+		eventIDs = []string{}
 	}
-	return result, rows.Err()
+	return eventIDs, nil
 }

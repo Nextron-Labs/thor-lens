@@ -532,7 +532,6 @@ func TestAgentRoutesNeedTheServiceAndARunID(t *testing.T) {
 	agentRequests := []struct{ method, target string }{
 		{http.MethodGet, "/api/agents/runs"},
 		{http.MethodPost, "/api/agents/runs"},
-		{http.MethodPost, "/api/agents/runs/all"},
 		{http.MethodPost, "/api/agents/runs/batch"},
 		{http.MethodGet, "/api/agents/runs/run-1"},
 		{http.MethodDelete, "/api/agents/runs/run-1"},
@@ -574,8 +573,11 @@ func TestAgentRoutesNeedTheServiceAndARunID(t *testing.T) {
 		if len(runs) != 0 {
 			t.Errorf("running runs: %d, want 0", len(runs))
 		}
-		requireRouteError(t, withAgents, http.MethodPost, "/api/agents/runs/all", "", http.StatusNotImplemented,
-			"All-scenarios mode is not implemented; use batch runs")
+		// No route starts all scenarios: the path is a run ID, which only
+		// GET and DELETE take.
+		if response := requireMuxAnswer(t, withAgents, http.MethodPost, "/api/agents/runs/all"); response.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST /api/agents/runs/all: status = %d, want 405", response.Code)
+		}
 		requireRouteError(t, withAgents, http.MethodGet, "/api/agents/runs/run-unknown", "", http.StatusNotFound,
 			"run not found: run-unknown")
 	})

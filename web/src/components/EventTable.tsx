@@ -13,30 +13,264 @@ const MIN_COLUMN_WIDTH = 50;
 const MIN_SCORE_COLUMN_WIDTH = 40;
 const MULTI_HOST_SCORE_WIDTH = 44;
 
-// Available columns with default widths - adjusted for better fit
-const ALL_COLUMNS = [
-  { id: 'score', label: 'Score', defaultVisible: true, defaultWidth: MIN_COLUMN_WIDTH },
-  { id: 'level', label: 'Level', defaultVisible: false, defaultWidth: 55 },
-  { id: 'time', label: 'Timeline Time (UTC)', defaultVisible: true, defaultWidth: 125 },
-  { id: 'observed_at', label: 'Observed (UTC)', defaultVisible: false, defaultWidth: 125 },
-  { id: 'hostname', label: 'Host', defaultVisible: false, defaultWidth: 110 },
-  { id: 'type', label: 'Type', defaultVisible: true, defaultWidth: 95 },
-  { id: 'time_kind', label: 'Time Kind', defaultVisible: true, defaultWidth: 75 },
-  { id: 'time_basis', label: 'Time Basis', defaultVisible: false, defaultWidth: 90 },
-  { id: 'record_kind', label: 'Role', defaultVisible: false, defaultWidth: 100 },
-  { id: 'module', label: 'Module', defaultVisible: false, defaultWidth: 95 },
-  { id: 'title', label: 'Title', defaultVisible: true, defaultWidth: 220 },
-  { id: 'entity', label: 'Entity', defaultVisible: true, defaultWidth: 450 },
-  { id: 'source', label: 'Source', defaultVisible: false, defaultWidth: 150 },
-  { id: 'tags', label: 'Tags', defaultVisible: false, defaultWidth: 90 },
-] as const;
+// What a cell shows besides its event.
+interface ColumnContext {
+  comparedHostnames: string[];
+}
 
-type ColumnId = typeof ALL_COLUMNS[number]['id'];
-const TIME_COLUMN_DESCRIPTIONS: Partial<Record<ColumnId, string>> = {
-  time: 'Incident or artifact time used for timeline placement. Observed only means THOR recorded when it assessed the element, but no timeline time is available.',
-  observed_at: 'When THOR observed or assessed the element. This scan time does not determine incident timeline placement.',
-  time_kind: 'The kind of timeline timestamp. UNTIMED means no suitable timeline time; a THOR observation time may still be available.',
-};
+interface ColumnDescriptor<Id extends string = string> {
+  id: Id;
+  label: string;
+  defaultVisible: boolean;
+  defaultWidth: number;
+  // The header tooltip.
+  description?: string;
+  // The cell tooltip.
+  cellTitle?: (event: EventSummary) => string | undefined;
+  render: (event: EventSummary, context: ColumnContext) => React.ReactNode;
+}
+
+// Available columns with default widths - adjusted for better fit. The header
+// and every row show them in this order.
+const COLUMN_DESCRIPTORS = [
+  {
+    id: 'score',
+    label: 'Score',
+    defaultVisible: true,
+    defaultWidth: MIN_COLUMN_WIDTH,
+    render: (event) => event.score > 0 ? (
+      <Badge
+        size="xs"
+        variant="filled"
+        style={{
+          backgroundColor: getThorScoreColor(event.score, 'css'),
+          color: '#000',
+          fontWeight: 600,
+          minWidth: 30,
+          textAlign: 'center',
+        }}
+      >
+        {Math.round(event.score)}
+      </Badge>
+    ) : (
+      <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
+    ),
+  },
+  {
+    id: 'level',
+    label: 'Level',
+    defaultVisible: false,
+    defaultWidth: 55,
+    render: (event) => event.level ? (
+      <Text size="xs" style={{ fontSize: 11, color: getLevelColor(event.level) }}>
+        {event.level}
+      </Text>
+    ) : (
+      <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
+    ),
+  },
+  {
+    id: 'time',
+    label: 'Timeline Time (UTC)',
+    defaultVisible: true,
+    defaultWidth: 125,
+    description: 'Incident or artifact time used for timeline placement. Observed only means THOR recorded when it assessed the element, but no timeline time is available.',
+    render: (event) => (
+      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
+        {formatEventTime(event, true)}
+      </Text>
+    ),
+  },
+  {
+    id: 'observed_at',
+    label: 'Observed (UTC)',
+    defaultVisible: false,
+    defaultWidth: 125,
+    description: 'When THOR observed or assessed the element. This scan time does not determine incident timeline placement.',
+    render: (event) => (
+      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
+        {event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-'}
+      </Text>
+    ),
+  },
+  {
+    id: 'hostname',
+    label: 'Host',
+    defaultVisible: false,
+    defaultWidth: 110,
+    render: (event, { comparedHostnames }) => (
+      <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
+        {event.hostname ? (
+          <Box
+            aria-hidden="true"
+            style={{ width: 7, height: 7, borderRadius: 2, background: getComparisonHostnameColor(event.hostname, comparedHostnames), flexShrink: 0 }}
+          />
+        ) : null}
+        <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {event.hostname || '-'}
+        </Text>
+      </Group>
+    ),
+  },
+  {
+    id: 'type',
+    label: 'Type',
+    defaultVisible: true,
+    defaultWidth: 95,
+    render: (event) => (
+      <Badge
+        size="xs"
+        variant="filled"
+        style={{
+          backgroundColor: getObjectTypeColor(event.object_type),
+          color: '#000',
+          fontWeight: 600,
+        }}
+      >
+        {event.object_type}
+      </Badge>
+    ),
+  },
+  {
+    id: 'time_kind',
+    label: 'Time Kind',
+    defaultVisible: true,
+    defaultWidth: 75,
+    description: 'The kind of timeline timestamp. UNTIMED means no suitable timeline time; a THOR observation time may still be available.',
+    render: (event) => (
+      <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
+        {event.time_kind || '-'}
+      </Text>
+    ),
+  },
+  {
+    id: 'time_basis',
+    label: 'Time Basis',
+    defaultVisible: false,
+    defaultWidth: 90,
+    render: (event) => (
+      <Text
+        size="xs"
+        c={event.time_basis === 'none' ? 'dimmed' : undefined}
+        style={{ fontSize: 11 }}
+        title={event.time_basis || undefined}
+      >
+        {formatTimeBasis(event.time_basis)}
+      </Text>
+    ),
+  },
+  {
+    id: 'record_kind',
+    label: 'Role',
+    defaultVisible: false,
+    defaultWidth: 100,
+    render: (event) => (
+      <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
+        {formatRecordKind(event.record_kind)}
+      </Text>
+    ),
+  },
+  {
+    id: 'module',
+    label: 'Module',
+    defaultVisible: false,
+    defaultWidth: 95,
+    cellTitle: (event) => event.module,
+    render: (event) => (
+      <Text size="xs" c="dimmed" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        {event.module || '-'}
+      </Text>
+    ),
+  },
+  {
+    id: 'title',
+    label: 'Title',
+    defaultVisible: true,
+    defaultWidth: 220,
+    render: (event) => (
+      <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
+        {event.bookmarked && (
+          <IconStarFilled size={12} style={{ flexShrink: 0, color: 'var(--mantine-color-forensicYellow-4)' }} />
+        )}
+        {(event.comment_count || 0) > 0 && (
+          <Badge
+            size="xs"
+            variant="light"
+            color="forensicBlue"
+            leftSection={<IconMessageCircle size={10} />}
+            style={{ flexShrink: 0, textTransform: 'none' }}
+          >
+            {event.comment_count}
+          </Badge>
+        )}
+        {event.scan_state === 'receiving' ? (
+          <Tooltip
+            label="This event is available now, but its source scan is still receiving data. Additional findings may appear."
+            withArrow
+          >
+            <Badge
+              size="xs"
+              variant="light"
+              color="cyan"
+              tt="uppercase"
+              style={{ flexShrink: 0, fontSize: 9 }}
+            >
+              Live
+            </Badge>
+          </Tooltip>
+        ) : null}
+        <Text size="xs" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {event.title}
+        </Text>
+      </Box>
+    ),
+  },
+  {
+    id: 'entity',
+    label: 'Entity',
+    defaultVisible: true,
+    defaultWidth: 450,
+    cellTitle: (event) => event.entity,
+    render: (event) => (
+      <Text size="xs" c="dimmed" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        {event.entity}
+      </Text>
+    ),
+  },
+  {
+    id: 'source',
+    label: 'Source',
+    defaultVisible: false,
+    defaultWidth: 150,
+    cellTitle: formatSource,
+    render: (event) => (
+      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        {formatSource(event)}
+      </Text>
+    ),
+  },
+  {
+    id: 'tags',
+    label: 'Tags',
+    defaultVisible: false,
+    defaultWidth: 90,
+    render: (event) => event.tags && event.tags.length > 0 && (
+      <Group gap={2}>
+        {event.tags.slice(0, 2).map(tag => (
+          <Badge key={tag} size="xs" variant="light" color="forensicGreen">
+            {tag}
+          </Badge>
+        ))}
+        {event.tags.length > 2 && (
+          <Text size="xs" c="dimmed">+{event.tags.length - 2}</Text>
+        )}
+      </Group>
+    ),
+  },
+] as const satisfies readonly ColumnDescriptor[];
+
+type ColumnId = typeof COLUMN_DESCRIPTORS[number]['id'];
+const ALL_COLUMNS: readonly ColumnDescriptor<ColumnId>[] = COLUMN_DESCRIPTORS;
 type RecommendedColumnGroup =
   | 'multi-host'
   | 'semantic-time'
@@ -166,6 +400,7 @@ const EventRow = memo(function EventRow({
   onOpenContextMenu,
 }: EventRowProps) {
   const receiving = event.scan_state === 'receiving';
+  const context = { comparedHostnames };
   return (
     <tr
       ref={rowRef}
@@ -199,184 +434,16 @@ const EventRow = memo(function EventRow({
         containIntrinsicSize: '33px',
       }}
     >
-      {visibleColumns.has('score') && (
-        <td className={CELL_CLASS_NAME} style={SCORE_CELL_STYLE}>
-          {event.score > 0 ? (
-            <Badge
-              size="xs"
-              variant="filled"
-              style={{
-                backgroundColor: getThorScoreColor(event.score, 'css'),
-                color: '#000',
-                fontWeight: 600,
-                minWidth: 30,
-                textAlign: 'center',
-              }}
-            >
-              {Math.round(event.score)}
-            </Badge>
-          ) : (
-            <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
-          )}
+      {ALL_COLUMNS.map((column) => visibleColumns.has(column.id) && (
+        <td
+          key={column.id}
+          className={CELL_CLASS_NAME}
+          style={column.id === 'score' ? SCORE_CELL_STYLE : CELL_STYLE}
+          title={column.cellTitle?.(event)}
+        >
+          {column.render(event, context)}
         </td>
-      )}
-      {visibleColumns.has('level') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          {event.level ? (
-            <Text size="xs" style={{ fontSize: 11, color: getLevelColor(event.level) }}>
-              {event.level}
-            </Text>
-          ) : (
-            <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>-</Text>
-          )}
-        </td>
-      )}
-      {visibleColumns.has('time') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
-            {formatEventTime(event, true)}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('observed_at') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
-            {event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-'}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('hostname') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
-            {event.hostname ? (
-              <Box
-                aria-hidden="true"
-                style={{ width: 7, height: 7, borderRadius: 2, background: getComparisonHostnameColor(event.hostname, comparedHostnames), flexShrink: 0 }}
-              />
-            ) : null}
-            <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {event.hostname || '-'}
-            </Text>
-          </Group>
-        </td>
-      )}
-      {visibleColumns.has('type') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Badge
-            size="xs"
-            variant="filled"
-            style={{
-              backgroundColor: getObjectTypeColor(event.object_type),
-              color: '#000',
-              fontWeight: 600,
-            }}
-          >
-            {event.object_type}
-          </Badge>
-        </td>
-      )}
-      {visibleColumns.has('time_kind') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
-            {event.time_kind || '-'}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('time_basis') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Text
-            size="xs"
-            c={event.time_basis === 'none' ? 'dimmed' : undefined}
-            style={{ fontSize: 11 }}
-            title={event.time_basis || undefined}
-          >
-            {formatTimeBasis(event.time_basis)}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('record_kind') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
-            {formatRecordKind(event.record_kind)}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('module') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE} title={event.module}>
-          <Text size="xs" c="dimmed" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {event.module || '-'}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('title') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
-            {event.bookmarked && (
-              <IconStarFilled size={12} style={{ flexShrink: 0, color: 'var(--mantine-color-forensicYellow-4)' }} />
-            )}
-            {(event.comment_count || 0) > 0 && (
-              <Badge
-                size="xs"
-                variant="light"
-                color="forensicBlue"
-                leftSection={<IconMessageCircle size={10} />}
-                style={{ flexShrink: 0, textTransform: 'none' }}
-              >
-                {event.comment_count}
-              </Badge>
-            )}
-            {receiving ? (
-              <Tooltip
-                label="This event is available now, but its source scan is still receiving data. Additional findings may appear."
-                withArrow
-              >
-                <Badge
-                  size="xs"
-                  variant="light"
-                  color="cyan"
-                  tt="uppercase"
-                  style={{ flexShrink: 0, fontSize: 9 }}
-                >
-                  Live
-                </Badge>
-              </Tooltip>
-            ) : null}
-            <Text size="xs" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {event.title}
-            </Text>
-          </Box>
-        </td>
-      )}
-      {visibleColumns.has('entity') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE} title={event.entity}>
-          <Text size="xs" c="dimmed" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {event.entity}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('source') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE} title={formatSource(event)}>
-          <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {formatSource(event)}
-          </Text>
-        </td>
-      )}
-      {visibleColumns.has('tags') && (
-        <td className={CELL_CLASS_NAME} style={CELL_STYLE}>
-          {event.tags && event.tags.length > 0 && (
-            <Group gap={2}>
-              {event.tags.slice(0, 2).map(tag => (
-                <Badge key={tag} size="xs" variant="light" color="forensicGreen">
-                  {tag}
-                </Badge>
-              ))}
-              {event.tags.length > 2 && (
-                <Text size="xs" c="dimmed">+{event.tags.length - 2}</Text>
-              )}
-            </Group>
-          )}
-        </td>
-      )}
+      ))}
     </tr>
   );
 });
@@ -747,7 +814,7 @@ export function EventTable({
               {ALL_COLUMNS.filter(col => visibleColumns.has(col.id)).map(col => (
                 <Table.Th 
                   key={col.id}
-                  title={TIME_COLUMN_DESCRIPTIONS[col.id]}
+                  title={col.description}
                   style={{ 
                     width: col.id === flexibleColumnId ? undefined : columnWidths[col.id],
                     paddingInline: col.id === 'score' ? 4 : undefined,

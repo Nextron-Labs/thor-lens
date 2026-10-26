@@ -37,11 +37,11 @@ func TestMCPSetupStateDescribesConfiguredEndpointBeforeCaseActivation(t *testing
 func TestMCPSetupStateBecomesAvailableWithActiveCase(t *testing.T) {
 	host := &caseHost{
 		cfg: Config{Port: 8080, MCPPort: -1},
-		runtime: &caseRuntime{
+		serviceCase: serviceCase{runtime: &caseRuntime{
 			caseDir: "/cases/incident-42",
 			meta:    &timeline.CaseMeta{CaseName: "incident-42"},
 			mcpHTTP: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
-		},
+		}},
 	}
 	state := host.appState()
 	if state.Mode != "ready" || !state.MCP.Enabled || !state.MCP.Available || state.MCP.ActiveCase != "incident-42" {
@@ -67,7 +67,7 @@ func TestMCPSetupStateReportsActiveRequestsAndAgentRuns(t *testing.T) {
 			"run-2": {},
 		}},
 	}
-	host := &caseHost{cfg: Config{Port: 8080, MCPPort: -1}, runtime: runtime}
+	host := &caseHost{cfg: Config{Port: 8080, MCPPort: -1}, serviceCase: serviceCase{runtime: runtime}}
 
 	requestDone := make(chan struct{})
 	go func() {
@@ -101,11 +101,11 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 	})
 	host := &caseHost{
 		cfg: Config{Port: 8080, MCPPort: 9091},
-		runtime: &caseRuntime{
+		serviceCase: serviceCase{runtime: &caseRuntime{
 			meta:    &timeline.CaseMeta{CaseName: "incident-42"},
 			mcpHTTP: marker,
 			mcpSSE:  marker,
-		},
+		}},
 	}
 
 	separate := newSeparateMCPHTTPServer(host.cfg, host)

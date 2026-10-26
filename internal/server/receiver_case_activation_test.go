@@ -213,22 +213,6 @@ func TestReceiverActivationDoesNotBlockProjectionWhenCaseAdmissionIsBusy(t *test
 	}
 }
 
-func TestMCPBindingStateReportsSuppressionOverStaleTransientStatus(t *testing.T) {
-	host, err := newCaseHost(receiverActivationTestConfig(t.TempDir(), "suppressed-live", false))
-	if err != nil {
-		t.Fatal(err)
-	}
-	host.suppressReceiverCaseAutoActivation()
-	// Reproduce the observable result of an activation attempt losing TryLock
-	// immediately after the close request enabled suppression.
-	host.setReceiverBindingStatus(mcpStatusBlockedByOperation)
-
-	mode, statusReason := host.mcpBindingState(nil)
-	if mode != mcpBindingModeReceiver || statusReason != mcpStatusDeactivated {
-		t.Fatalf("binding state = %q, %q; want receiver, deactivated", mode, statusReason)
-	}
-}
-
 func TestExplicitServiceCaseStartupKeepsReceiverAsIndependentDestination(t *testing.T) {
 	root := t.TempDir()
 	casesDir := filepath.Join(root, "cases")

@@ -123,8 +123,8 @@ func TestNormalizeToolRequestEventIDFallback(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{name: "explicit ID is kept", args: map[string]interface{}{"event_id": "explicit"}, todo: &TodoItem{ParentEventID: "parent", EventID: "own"}, want: "explicit"},
-		{name: "parent wins over own event", todo: &TodoItem{ParentEventID: "parent", EventID: "own"}, want: "parent"},
+		{name: "explicit ID is kept", args: map[string]interface{}{"event_id": "explicit"}, todo: &TodoItem{Lineage: Lineage{ParentEventID: "parent"}, EventID: "own"}, want: "explicit"},
+		{name: "parent wins over own event", todo: &TodoItem{Lineage: Lineage{ParentEventID: "parent"}, EventID: "own"}, want: "parent"},
 		{name: "own event without parent", todo: &TodoItem{EventID: "own"}, want: "own"},
 		{name: "blank ID falls back", args: map[string]interface{}{"event_id": "   "}, todo: &TodoItem{EventID: "own"}, want: "own"},
 		{name: "no fallback on the todo", todo: &TodoItem{}, wantErr: "get_events_around_time requires event_id"},

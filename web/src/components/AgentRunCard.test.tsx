@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRun } from '../api/types';
 import { theme } from '../theme';
@@ -39,8 +39,16 @@ const run: AgentRun = {
 };
 
 let deleteAnswer: Response;
+let answers: Map<string, () => Response>;
 let requests: string[];
 let alertMessages: string[];
+
+function jsonAnswer(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
 function errorAnswer(status: number, statusText: string, error: string): Response {
   return new Response(JSON.stringify({ error }), {
@@ -50,12 +58,26 @@ function errorAnswer(status: number, statusText: string, error: string): Respons
   });
 }
 
+function progress(controlState: string) {
+  return {
+    control_state: controlState,
+    total_discovered: 0,
+    processed: 0,
+    pending: 0,
+    skipped: 0,
+    failed: 0,
+    current_todo: '',
+  };
+}
+
 beforeEach(() => {
   requests = [];
   alertMessages = [];
+  answers = new Map();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    requests.push(`${(init.method ?? 'GET').toUpperCase()} ${String(input)}`);
-    return deleteAnswer;
+    const request = `${(init.method ?? 'GET').toUpperCase()} ${String(input)}`;
+    requests.push(request);
+    return answers.get(request.split('?')[0])?.() ?? deleteAnswer;
   }));
   vi.stubGlobal('confirm', vi.fn(() => true));
   vi.stubGlobal('alert', vi.fn((message: string) => {
@@ -70,19 +92,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function deleteRun(): Promise<() => void> {
-  const onDelete = vi.fn();
+function renderCard(props: Partial<React.ComponentProps<typeof AgentRunCard>> & { run: AgentRun }) {
   render(
     <MantineProvider theme={theme} env="test">
-      <AgentRunCard run={run} onDelete={onDelete} />
+      <AgentRunCard {...props} />
     </MantineProvider>,
   );
+}
+
+// Opens the delete dialog and confirms it there.
+async function deleteRun(): Promise<() => void> {
+  const onDelete = vi.fn();
+  renderCard({ run, onDelete });
   fireEvent.click(screen.getByRole('button', { name: 'Delete run' }));
+  const dialog = screen.getByRole('dialog', { name: 'Delete this agent run?' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete run' }));
   await waitFor(() => expect(requests).toEqual(['DELETE /api/agents/runs/run-1']));
   return onDelete;
 }
 
 describe('AgentRunCard delete', () => {
+  it('asks in a dialog, not a browser prompt, before it deletes', () => {
+    const onDelete = vi.fn();
+    renderCard({ run, onDelete });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete run' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Delete this agent run?' });
+    expect(within(dialog).getByText('Triage')).toBeTruthy();
+    expect(within(dialog).getByText('run-1')).toBeTruthy();
+    expect(within(dialog).getByText('This action cannot be undone.')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(requests).toEqual([]);
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('warns that the annotations of a run that was not undone remain', () => {
+    renderCard({ run: { ...run, dry_run: false } });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete run' }));
+    expect(within(screen.getByRole('dialog')).getByText(
+      'This deletes only the run history. Its case annotations will remain. Use “Undo run changes” first if you also want to clean up the case.',
+    )).toBeTruthy();
+  });
+
   it('removes a run that was deleted elsewhere first', async () => {
     // Another tab deleted the run; the server no longer knows it.
     deleteAnswer = errorAnswer(404, 'Not Found', 'run not found: run-1');
@@ -91,10 +145,13 @@ describe('AgentRunCard delete', () => {
     expect(alertMessages).toEqual([]);
   });
 
-  it('reports a failed delete', async () => {
+  it('reports a failed delete in the dialog', async () => {
     deleteAnswer = errorAnswer(500, 'Internal Server Error', 'failed to delete run: disk I/O error');
     const onDelete = await deleteRun();
-    await waitFor(() => expect(alertMessages).toEqual(['Failed to delete agent run. Please try again.']));
+    const dialog = screen.getByRole('dialog', { name: 'Delete this agent run?' });
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent)
+      .toBe('Failed to delete agent run. Please try again.'));
+    expect(alertMessages).toEqual([]);
     expect(onDelete).not.toHaveBeenCalled();
   });
 
@@ -102,7 +159,131 @@ describe('AgentRunCard delete', () => {
     // A server without the agent routes answers 404 for every agent request.
     deleteAnswer = errorAnswer(404, 'Not Found', 'API endpoint not found');
     const onDelete = await deleteRun();
-    await waitFor(() => expect(alertMessages).toEqual(['Failed to delete agent run. Please try again.']));
+    const dialog = screen.getByRole('dialog', { name: 'Delete this agent run?' });
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent)
+      .toBe('Failed to delete agent run. Please try again.'));
+    expect(alertMessages).toEqual([]);
     expect(onDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe('AgentRunCard undo', () => {
+  const recordedRun: AgentRun = {
+    ...run,
+    dry_run: false,
+    stats: {
+      events_analyzed: 40,
+      tags_applied: 3,
+      comments_added: 1,
+      bookmarks_set: 2,
+      llm_calls: 5,
+    },
+  };
+
+  function openUndoDialog(onAnnotationsReverted = vi.fn()) {
+    renderCard({ run: recordedRun, onAnnotationsReverted });
+    fireEvent.click(screen.getByRole('button', { name: 'Undo run changes' }));
+    return screen.getByRole('dialog', { name: 'Undo this run’s changes to the case?' });
+  }
+
+  it('asks in a dialog and shows the result there', async () => {
+    answers.set('POST /api/agents/runs/run-1/revert-annotations', () => jsonAnswer({
+      status: 'partial',
+      result: {
+        run_id: 'run-1',
+        tags_removed: 2,
+        tags_preserved: 1,
+        comments_removed: 1,
+        bookmarks_removed: 1,
+        bookmarks_restored: 1,
+        bookmarks_preserved: 0,
+        skipped: 1,
+      },
+    }));
+    const onAnnotationsReverted = vi.fn();
+    const dialog = openUndoDialog(onAnnotationsReverted);
+    expect(within(dialog).getByText('Recorded by this run: 3 tags, 1 comments, 2 bookmarks.')).toBeTruthy();
+    expect(requests).toEqual([]);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Undo run changes' }));
+    await waitFor(() => expect(onAnnotationsReverted).toHaveBeenCalledTimes(1));
+
+    // A partial undo is reported with the card badge's words.
+    const result = screen.getByRole('dialog', { name: 'Undo incomplete' });
+    expect(within(result).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Removed: 4',
+      'Restored previous bookmarks: 1',
+      'Preserved shared or newer annotations: 1',
+    ]);
+    expect(within(result).getByText(
+      '1 legacy annotation change could not be matched safely and may need manual review.',
+    )).toBeTruthy();
+    fireEvent.click(within(result).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(requests).toEqual(['POST /api/agents/runs/run-1/revert-annotations']);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(alertMessages).toEqual([]);
+  });
+
+  it('names a complete undo in the result', async () => {
+    answers.set('POST /api/agents/runs/run-1/revert-annotations', () => jsonAnswer({
+      status: 'completed',
+      result: {
+        run_id: 'run-1',
+        tags_removed: 3,
+        tags_preserved: 0,
+        comments_removed: 1,
+        bookmarks_removed: 2,
+        bookmarks_restored: 0,
+        bookmarks_preserved: 0,
+        skipped: 0,
+      },
+    }));
+    const dialog = openUndoDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Undo run changes' }));
+
+    const result = await screen.findByRole('dialog', { name: 'Run changes undone' });
+    expect(within(result).getByText('Removed: 6')).toBeTruthy();
+    expect(within(result).queryByText(/legacy annotation/)).toBeNull();
+  });
+
+  it('reports a failed undo in the dialog', async () => {
+    answers.set('POST /api/agents/runs/run-1/revert-annotations',
+      () => errorAnswer(409, 'Conflict', 'run is still active'));
+    const onAnnotationsReverted = vi.fn();
+    const dialog = openUndoDialog(onAnnotationsReverted);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Undo run changes' }));
+
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent)
+      .toContain('run is still active'));
+    expect(onAnnotationsReverted).not.toHaveBeenCalled();
+    expect(alertMessages).toEqual([]);
+  });
+});
+
+describe('AgentRunCard controls', () => {
+  const activeRun: AgentRun = { ...run, status: 'running', completed_at: undefined };
+
+  it('names the pause, stop and details controls of a running run', async () => {
+    answers.set('GET /api/agents/runs/run-1/thinking', () => jsonAnswer({ entries: [], count: 0 }));
+    answers.set('GET /api/agents/runs/run-1/progress', () => jsonAnswer(progress('running')));
+    renderCard({ run: activeRun });
+
+    expect(screen.getByRole('button', { name: 'Pause agent' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stop agent' })).toBeTruthy();
+    const details = screen.getByRole('button', { name: 'Run details' });
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('names the resume control of a paused run', async () => {
+    answers.set('GET /api/agents/runs/run-1/thinking', () => jsonAnswer({ entries: [], count: 0 }));
+    answers.set('GET /api/agents/runs/run-1/progress', () => jsonAnswer(progress('paused')));
+    renderCard({ run: activeRun });
+
+    expect(await screen.findByRole('button', { name: 'Resume agent' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stop agent' })).toBeTruthy();
   });
 });

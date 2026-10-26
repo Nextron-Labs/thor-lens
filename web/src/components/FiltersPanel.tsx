@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
@@ -115,6 +115,160 @@ function facetEntries(
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
 }
 
+// The selection with the value added or removed.
+function toggleValue<Value>(selected: Value[], value: Value, checked: boolean): Value[] {
+  return checked ? [...selected, value] : selected.filter((current) => current !== value);
+}
+
+// A collapsible filter section; its header counts the selected values.
+function FacetSection({
+  title,
+  icon,
+  expanded,
+  onToggle,
+  count,
+  countColor = 'forensicBlue',
+  onClear,
+  children,
+}: {
+  title: string;
+  icon?: ReactNode;
+  expanded: boolean;
+  onToggle: () => void;
+  count: number;
+  countColor?: string;
+  // Offers a Clear button below the section while it counts a selection.
+  onClear?: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Box>
+      <UnstyledButton
+        w="100%"
+        mb="xs"
+        onClick={onToggle}
+        aria-expanded={expanded}
+      >
+        <Group gap="xs">
+          {expanded ? (
+            <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+          ) : (
+            <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
+          )}
+          {icon}
+          <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+            {title}
+          </Text>
+          {count > 0 && (
+            <Badge size="xs" variant="filled" color={countColor}>
+              {count}
+            </Badge>
+          )}
+        </Group>
+      </UnstyledButton>
+      <Collapse in={expanded}>
+        {children}
+        {onClear && count > 0 && (
+          <Button
+            variant="subtle"
+            size="xs"
+            color="gray"
+            mt="xs"
+            onClick={onClear}
+          >
+            Clear
+          </Button>
+        )}
+      </Collapse>
+    </Box>
+  );
+}
+
+type FacetMode = 'include' | 'exclude';
+
+const FACET_MODES = [
+  { label: 'Include', value: 'include' },
+  { label: 'Exclude', value: 'exclude' },
+];
+
+function IncludeExcludeToggle({
+  label,
+  value,
+  onChange,
+  mb = 'xs',
+}: {
+  label: string;
+  value: FacetMode;
+  onChange: (mode: FacetMode) => void;
+  mb?: 'xs' | number;
+}) {
+  return (
+    <Group justify="space-between" align="center" mb={mb}>
+      <Text size="xs" c="dimmed" fw={600}>
+        {label}
+      </Text>
+      <SegmentedControl
+        value={value}
+        onChange={(mode) => onChange(mode as FacetMode)}
+        data={FACET_MODES}
+        size="xs"
+        color="forensicBlue"
+      />
+    </Group>
+  );
+}
+
+// One checkbox per value, with its count. A value with labels shows its label
+// and describes itself in a tooltip; a value without, which can be long, may
+// wrap its count onto the next line.
+function FacetCheckboxList<Value extends string>({
+  entries,
+  selected,
+  labels,
+  disabled,
+  color,
+  formatCount = (count) => count.toLocaleString(),
+  onToggle,
+}: {
+  entries: ReadonlyArray<readonly [Value, number]>;
+  selected: Value[];
+  labels?: Record<string, { label: string; description: string }>;
+  disabled?: boolean;
+  color?: (value: Value) => string;
+  formatCount?: (count: number) => string;
+  onToggle: (value: Value, checked: boolean) => void;
+}) {
+  return (
+    <Stack gap={4}>
+      {entries.map(([value, count]) => {
+        const copy = labels ? labels[value] || { label: value, description: value } : null;
+        const checkbox = (
+          <Checkbox
+            key={value}
+            label={
+              <Group gap="xs" justify="space-between" w="100%" wrap={copy ? 'nowrap' : undefined}>
+                <Text size="xs" style={{ flex: 1 }}>{copy ? copy.label : value}</Text>
+                <Text size="xs" c="dimmed">{formatCount(count)}</Text>
+              </Group>
+            }
+            checked={selected.includes(value)}
+            disabled={disabled}
+            onChange={(event) => onToggle(value, event.currentTarget.checked)}
+            size="xs"
+            color={color?.(value)}
+            styles={{ label: { width: '100%' } }}
+          />
+        );
+        return copy ? (
+          <Tooltip key={value} label={copy.description} position="right" withArrow>
+            {checkbox}
+          </Tooltip>
+        ) : checkbox;
+      })}
+    </Stack>
+  );
+}
+
 export function FiltersPanel({
   filters,
   objectTypeCounts,
@@ -154,58 +308,14 @@ export function FiltersPanel({
     setMinScoreDraft(filters.minScore);
   }, [filters.minScore]);
 
-  const handleTypeChange = (type: string, checked: boolean) => {
-    const newTypes = checked
-      ? [...filters.selectedTypes, type]
-      : filters.selectedTypes.filter(t => t !== type);
-    onFiltersChange({ ...filters, selectedTypes: newTypes });
-  };
-
-  const handleTimeKindChange = (kind: string, checked: boolean) => {
-    const newKinds = checked
-      ? [...filters.selectedTimeKinds, kind]
-      : filters.selectedTimeKinds.filter(k => k !== kind);
-    onFiltersChange({ ...filters, selectedTimeKinds: newKinds });
-  };
-
-  const handleTimeBasisChange = (basis: string, checked: boolean) => {
-    const newBases = checked
-      ? [...filters.selectedTimeBases, basis]
-      : filters.selectedTimeBases.filter(value => value !== basis);
-    onFiltersChange({ ...filters, selectedTimeBases: newBases });
-  };
-
   const handleRecordKindChange = (kind: string, checked: boolean) => {
-    const newKinds = checked
-      ? [...filters.selectedRecordKinds, kind]
-      : filters.selectedRecordKinds.filter(value => value !== kind);
+    const newKinds = toggleValue(filters.selectedRecordKinds, kind, checked);
     const remainsDetectionScope = newKinds.length === 1 && newKinds[0] === 'assessment';
     onFiltersChange({
       ...filters,
       selectedRecordKinds: newKinds,
       detectionBearing: filters.detectionBearing && remainsDetectionScope,
     });
-  };
-
-  const handleHostnameChange = (hostname: string, checked: boolean) => {
-    const newHostnames = checked
-      ? [...filters.selectedHostnames, hostname]
-      : filters.selectedHostnames.filter(h => h !== hostname);
-    onFiltersChange({ ...filters, selectedHostnames: newHostnames });
-  };
-
-  const handleScanStateChange = (scanState: ScanState, checked: boolean) => {
-    const selectedScanStates = checked
-      ? [...filters.selectedScanStates, scanState]
-      : filters.selectedScanStates.filter((value) => value !== scanState);
-    onFiltersChange({ ...filters, selectedScanStates });
-  };
-
-  const handleTagChange = (tag: string, checked: boolean) => {
-    const newTags = checked
-      ? [...filters.selectedTags, tag]
-      : filters.selectedTags.filter(t => t !== tag);
-    onFiltersChange({ ...filters, selectedTags: newTags });
   };
 
   const hostnameEntries = [...new Set([...hostnames, ...Object.keys(hostnameCounts)])]
@@ -219,6 +329,9 @@ export function FiltersPanel({
   const timelineMeaningAvailable = assessmentRoleAvailable
     || hasMeaningfulFacetValue(timeBasisCounts, 'none')
     || hasMeaningfulFacetValue(recordKindCounts);
+  const timelineMeaningSelections = filters.selectedRecordKinds.length
+    + filters.selectedTimeBases.length
+    + (filters.detectionBearing ? 1 : 0);
   const scanStateEntries = facetEntries(scanStateCounts, filters.selectedScanStates)
     .filter(([state]) => ['receiving', 'complete', 'partial', 'unknown'].includes(state)) as Array<readonly [ScanState, number]>;
 
@@ -227,10 +340,7 @@ export function FiltersPanel({
     category: AnnotationCategory,
     checked: boolean
   ) => {
-    const categories = checked
-      ? [...filters[field], category]
-      : filters[field].filter((value) => value !== category);
-    onFiltersChange({ ...filters, [field]: categories });
+    onFiltersChange({ ...filters, [field]: toggleValue(filters[field], category, checked) });
   };
 
   return (
@@ -318,416 +428,198 @@ export function FiltersPanel({
       <ScrollArea style={{ flex: 1 }} scrollbarSize={6}>
         <Stack gap="md">
           {/* Object Types - Collapsed by default */}
-          <Box>
-            <UnstyledButton
-              w="100%"
-              mb="xs"
-              onClick={() => setTypesExpanded(!typesExpanded)}
-              aria-expanded={typesExpanded}
-            >
-              <Group gap="xs">
-                {typesExpanded ? (
-                  <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                ) : (
-                  <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                )}
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                  Object Types
-                </Text>
-                {filters.selectedTypes.length > 0 && (
-                  <Badge size="xs" variant="filled" color="forensicBlue">
-                    {filters.selectedTypes.length}
-                  </Badge>
-                )}
+          <FacetSection
+            title="Object Types"
+            expanded={typesExpanded}
+            onToggle={() => setTypesExpanded(!typesExpanded)}
+            count={filters.selectedTypes.length}
+            onClear={() => onFiltersChange({ ...filters, selectedTypes: [] })}
+          >
+            <IncludeExcludeToggle
+              label="Filter"
+              value={filters.objectTypeMode}
+              onChange={(objectTypeMode) => onFiltersChange({ ...filters, objectTypeMode })}
+            />
+            {objectTypeCountsLoading && objectTypeEntries.length === 0 ? (
+              <Group justify="center" py="sm">
+                <Loader size="xs" color="forensicBlue" aria-label="Loading object type counts" />
               </Group>
-            </UnstyledButton>
-            <Collapse in={typesExpanded}>
-              <Group justify="space-between" align="center" mb="xs">
-                <Text size="xs" c="dimmed" fw={600}>
-                  Filter
-                </Text>
-                <SegmentedControl
-                  value={filters.objectTypeMode}
-                  onChange={(value) => onFiltersChange({ ...filters, objectTypeMode: value as 'include' | 'exclude' })}
-                  data={[
-                    { label: 'Include', value: 'include' },
-                    { label: 'Exclude', value: 'exclude' },
-                  ]}
-                  size="xs"
-                  color="forensicBlue"
-                />
-              </Group>
-              {objectTypeCountsLoading && objectTypeEntries.length === 0 ? (
-                <Group justify="center" py="sm">
-                  <Loader size="xs" color="forensicBlue" aria-label="Loading object type counts" />
-                </Group>
-              ) : (
-                <Stack gap={4}>
-                  {objectTypeEntries.map(([type, count]) => (
-                    <Checkbox
-                      key={type}
-                      label={
-                        <Group gap="xs" justify="space-between" w="100%">
-                          <Text size="xs" style={{ flex: 1 }}>{type}</Text>
-                          <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
-                        </Group>
-                      }
-                      checked={filters.selectedTypes.includes(type)}
-                      onChange={(e) => handleTypeChange(type, e.currentTarget.checked)}
-                      size="xs"
-                      styles={{ label: { width: '100%' } }}
-                    />
-                  ))}
-                </Stack>
-              )}
-              {filters.selectedTypes.length > 0 && (
-                <Button
-                  variant="subtle"
-                  size="xs"
-                  color="gray"
-                  mt="xs"
-                  onClick={() => onFiltersChange({ ...filters, selectedTypes: [] })}
-                >
-                  Clear
-                </Button>
-              )}
-            </Collapse>
-          </Box>
+            ) : (
+              <FacetCheckboxList
+                entries={objectTypeEntries}
+                selected={filters.selectedTypes}
+                onToggle={(type, checked) => onFiltersChange({
+                  ...filters,
+                  selectedTypes: toggleValue(filters.selectedTypes, type, checked),
+                })}
+              />
+            )}
+          </FacetSection>
 
           {timelineMeaningAvailable ? (
-            <Box>
-              <UnstyledButton
-                w="100%"
-                mb="xs"
-                onClick={() => setSemanticsExpanded(!semanticsExpanded)}
-                aria-expanded={semanticsExpanded}
-              >
-                <Group gap="xs">
-                  {semanticsExpanded ? (
-                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  ) : (
-                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  )}
-                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Timeline meaning
-                  </Text>
-                  {(filters.selectedRecordKinds.length + filters.selectedTimeBases.length + (filters.detectionBearing ? 1 : 0)) > 0 && (
-                    <Badge size="xs" variant="filled" color="forensicBlue">
-                      {filters.selectedRecordKinds.length + filters.selectedTimeBases.length + (filters.detectionBearing ? 1 : 0)}
-                    </Badge>
-                  )}
-                </Group>
-              </UnstyledButton>
-              <Collapse in={semanticsExpanded}>
-                <Stack gap="sm">
-                  {recordKindEntries.length > 0 && (
-                    <Box>
-                      <Text size="xs" c="dimmed" fw={600} mb={4}>
-                        Record role
-                      </Text>
-                      <Stack gap={4}>
-                        {recordKindEntries.map(([kind, count]) => {
-                          const copy = RECORD_KIND_LABELS[kind] || { label: kind, description: kind };
-                          return (
-                            <Tooltip key={kind} label={copy.description} position="right" withArrow>
-                              <Checkbox
-                                label={
-                                  <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
-                                    <Text size="xs" style={{ flex: 1 }}>{copy.label}</Text>
-                                    <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
-                                  </Group>
-                                }
-                                checked={filters.selectedRecordKinds.includes(kind)}
-                                disabled={filters.detectionBearing}
-                                onChange={(event) => handleRecordKindChange(kind, event.currentTarget.checked)}
-                                size="xs"
-                                styles={{ label: { width: '100%' } }}
-                              />
-                            </Tooltip>
-                          );
-                        })}
-                      </Stack>
-                      {assessmentRoleAvailable ? <Checkbox
-                        mt="xs"
-                        label={
-                          <Box>
-                            <Text size="xs">Detection-bearing only</Text>
-                            <Text size="xs" c="dimmed">Assessments with THOR detection reasons</Text>
-                          </Box>
-                        }
-                        checked={filters.detectionBearing}
-                        onChange={(event) => onFiltersChange({
-                          ...filters,
-                          detectionBearing: event.currentTarget.checked,
-                          ...(event.currentTarget.checked ? { selectedRecordKinds: ['assessment'] } : {}),
-                        })}
-                        size="xs"
-                      /> : null}
-                    </Box>
-                  )}
-
-                  {timeBasisEntries.length > 0 && (
-                    <Box>
-                      <Group justify="space-between" align="center" mb={4}>
-                        <Text size="xs" c="dimmed" fw={600}>
-                          Timestamp basis
-                        </Text>
-                        <SegmentedControl
-                          value={filters.timeBasisMode}
-                          onChange={(value) => onFiltersChange({ ...filters, timeBasisMode: value as 'include' | 'exclude' })}
-                          data={[
-                            { label: 'Include', value: 'include' },
-                            { label: 'Exclude', value: 'exclude' },
-                          ]}
-                          size="xs"
-                          color="forensicBlue"
-                        />
-                      </Group>
-                      <Stack gap={4}>
-                        {timeBasisEntries.map(([basis, count]) => {
-                          const copy = TIME_BASIS_LABELS[basis] || { label: basis, description: basis };
-                          return (
-                            <Tooltip key={basis} label={copy.description} position="right" withArrow>
-                              <Checkbox
-                                label={
-                                  <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
-                                    <Text size="xs" style={{ flex: 1 }}>{copy.label}</Text>
-                                    <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
-                                  </Group>
-                                }
-                                checked={filters.selectedTimeBases.includes(basis)}
-                                onChange={(event) => handleTimeBasisChange(basis, event.currentTarget.checked)}
-                                size="xs"
-                                styles={{ label: { width: '100%' } }}
-                              />
-                            </Tooltip>
-                          );
-                        })}
-                      </Stack>
-                    </Box>
-                  )}
-
-                  {(filters.selectedRecordKinds.length > 0 || filters.selectedTimeBases.length > 0 || filters.detectionBearing) && (
-                    <Button
-                      variant="subtle"
-                      size="xs"
-                      color="gray"
-                      onClick={() => onFiltersChange({
+            <FacetSection
+              title="Timeline meaning"
+              expanded={semanticsExpanded}
+              onToggle={() => setSemanticsExpanded(!semanticsExpanded)}
+              count={timelineMeaningSelections}
+            >
+              <Stack gap="sm">
+                {recordKindEntries.length > 0 && (
+                  <Box>
+                    <Text size="xs" c="dimmed" fw={600} mb={4}>
+                      Record role
+                    </Text>
+                    <FacetCheckboxList
+                      entries={recordKindEntries}
+                      selected={filters.selectedRecordKinds}
+                      labels={RECORD_KIND_LABELS}
+                      disabled={filters.detectionBearing}
+                      onToggle={handleRecordKindChange}
+                    />
+                    {assessmentRoleAvailable ? <Checkbox
+                      mt="xs"
+                      label={
+                        <Box>
+                          <Text size="xs">Detection-bearing only</Text>
+                          <Text size="xs" c="dimmed">Assessments with THOR detection reasons</Text>
+                        </Box>
+                      }
+                      checked={filters.detectionBearing}
+                      onChange={(event) => onFiltersChange({
                         ...filters,
-                        selectedRecordKinds: [],
-                        selectedTimeBases: [],
-                        detectionBearing: false,
+                        detectionBearing: event.currentTarget.checked,
+                        ...(event.currentTarget.checked ? { selectedRecordKinds: ['assessment'] } : {}),
                       })}
-                    >
-                      Clear
-                    </Button>
-                  )}
-                </Stack>
-              </Collapse>
-            </Box>
+                      size="xs"
+                    /> : null}
+                  </Box>
+                )}
+
+                {timeBasisEntries.length > 0 && (
+                  <Box>
+                    <IncludeExcludeToggle
+                      label="Timestamp basis"
+                      mb={4}
+                      value={filters.timeBasisMode}
+                      onChange={(timeBasisMode) => onFiltersChange({ ...filters, timeBasisMode })}
+                    />
+                    <FacetCheckboxList
+                      entries={timeBasisEntries}
+                      selected={filters.selectedTimeBases}
+                      labels={TIME_BASIS_LABELS}
+                      onToggle={(basis, checked) => onFiltersChange({
+                        ...filters,
+                        selectedTimeBases: toggleValue(filters.selectedTimeBases, basis, checked),
+                      })}
+                    />
+                  </Box>
+                )}
+
+                {timelineMeaningSelections > 0 && (
+                  <Button
+                    variant="subtle"
+                    size="xs"
+                    color="gray"
+                    onClick={() => onFiltersChange({
+                      ...filters,
+                      selectedRecordKinds: [],
+                      selectedTimeBases: [],
+                      detectionBearing: false,
+                    })}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </Stack>
+            </FacetSection>
           ) : null}
 
           {/* Time Kinds - Collapsible (collapsed by default) */}
           {timeKindEntries.length > 0 && (
-            <Box>
-              <UnstyledButton
-                w="100%"
-                mb="xs"
-                onClick={() => setTimeKindsExpanded(!timeKindsExpanded)}
-                aria-expanded={timeKindsExpanded}
-              >
-                <Group gap="xs">
-                  {timeKindsExpanded ? (
-                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  ) : (
-                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  )}
-                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Time Kind
-                  </Text>
-                  {filters.selectedTimeKinds.length > 0 && (
-                    <Badge size="xs" variant="filled" color="forensicBlue">
-                      {filters.selectedTimeKinds.length}
-                    </Badge>
-                  )}
-                </Group>
-              </UnstyledButton>
-              <Collapse in={timeKindsExpanded}>
-              <Group justify="space-between" align="center" mb="xs">
-                <Text size="xs" c="dimmed" fw={600}>
-                  Filter
-                </Text>
-                <SegmentedControl
-                  value={filters.timeKindMode}
-                  onChange={(value) => onFiltersChange({ ...filters, timeKindMode: value as 'include' | 'exclude' })}
-                  data={[
-                    { label: 'Include', value: 'include' },
-                    { label: 'Exclude', value: 'exclude' },
-                  ]}
-                  size="xs"
-                  color="forensicBlue"
-                />
-              </Group>
-                <Stack gap={4}>
-                  {timeKindEntries.map(([kind, count]) => (
-                    <Checkbox
-                      key={kind}
-                      label={
-                        <Group gap="xs" justify="space-between" w="100%">
-                          <Text size="xs" style={{ flex: 1 }}>{kind}</Text>
-                          <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
-                        </Group>
-                      }
-                      checked={filters.selectedTimeKinds.includes(kind)}
-                      onChange={(e) => handleTimeKindChange(kind, e.currentTarget.checked)}
-                      size="xs"
-                      styles={{ label: { width: '100%' } }}
-                    />
-                  ))}
-                </Stack>
-                {filters.selectedTimeKinds.length > 0 && (
-                  <Button
-                    variant="subtle"
-                    size="xs"
-                    color="gray"
-                    mt="xs"
-                    onClick={() => onFiltersChange({ ...filters, selectedTimeKinds: [] })}
-                  >
-                    Clear
-                  </Button>
-                )}
-              </Collapse>
-            </Box>
+            <FacetSection
+              title="Time Kind"
+              expanded={timeKindsExpanded}
+              onToggle={() => setTimeKindsExpanded(!timeKindsExpanded)}
+              count={filters.selectedTimeKinds.length}
+              onClear={() => onFiltersChange({ ...filters, selectedTimeKinds: [] })}
+            >
+              <IncludeExcludeToggle
+                label="Filter"
+                value={filters.timeKindMode}
+                onChange={(timeKindMode) => onFiltersChange({ ...filters, timeKindMode })}
+              />
+              <FacetCheckboxList
+                entries={timeKindEntries}
+                selected={filters.selectedTimeKinds}
+                onToggle={(kind, checked) => onFiltersChange({
+                  ...filters,
+                  selectedTimeKinds: toggleValue(filters.selectedTimeKinds, kind, checked),
+                })}
+              />
+            </FacetSection>
           )}
 
           {scanStateEntries.length > 0 && (
-            <Box>
-              <UnstyledButton
-                w="100%"
-                mb="xs"
-                onClick={() => setScanStatesExpanded(!scanStatesExpanded)}
-                aria-expanded={scanStatesExpanded}
-              >
-                <Group gap="xs">
-                  {scanStatesExpanded ? (
-                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  ) : (
-                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  )}
-                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Source scan status
-                  </Text>
-                  {filters.selectedScanStates.length > 0 && (
-                    <Badge size="xs" variant="filled" color="forensicBlue">
-                      {filters.selectedScanStates.length}
-                    </Badge>
-                  )}
-                </Group>
-              </UnstyledButton>
-              <Collapse in={scanStatesExpanded}>
-                <Stack gap={4}>
-                  {scanStateEntries.map(([state, count]) => {
-                    const copy = SCAN_STATE_LABELS[state];
-                    return (
-                      <Tooltip key={state} label={copy.description} position="right" withArrow>
-                        <Checkbox
-                          label={(
-                            <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
-                              <Text size="xs" style={{ flex: 1 }}>{copy.label}</Text>
-                              <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
-                            </Group>
-                          )}
-                          checked={filters.selectedScanStates.includes(state)}
-                          onChange={(event) => handleScanStateChange(state, event.currentTarget.checked)}
-                          size="xs"
-                          color={state === 'receiving' ? 'cyan' : state === 'partial' ? 'orange' : 'forensicBlue'}
-                          styles={{ label: { width: '100%' } }}
-                        />
-                      </Tooltip>
-                    );
-                  })}
-                </Stack>
-                {filters.selectedScanStates.length > 0 && (
-                  <Button
-                    variant="subtle"
-                    size="xs"
-                    color="gray"
-                    mt="xs"
-                    onClick={() => onFiltersChange({ ...filters, selectedScanStates: [] })}
-                  >
-                    Clear
-                  </Button>
-                )}
-              </Collapse>
-            </Box>
+            <FacetSection
+              title="Source scan status"
+              expanded={scanStatesExpanded}
+              onToggle={() => setScanStatesExpanded(!scanStatesExpanded)}
+              count={filters.selectedScanStates.length}
+              onClear={() => onFiltersChange({ ...filters, selectedScanStates: [] })}
+            >
+              <FacetCheckboxList
+                entries={scanStateEntries}
+                selected={filters.selectedScanStates}
+                labels={SCAN_STATE_LABELS}
+                color={(state) => state === 'receiving' ? 'cyan' : state === 'partial' ? 'orange' : 'forensicBlue'}
+                onToggle={(state, checked) => onFiltersChange({
+                  ...filters,
+                  selectedScanStates: toggleValue(filters.selectedScanStates, state, checked),
+                })}
+              />
+            </FacetSection>
           )}
 
           {/* Hostnames - only shown for multi-host cases */}
           {hostnameEntries.length > 1 && (
-            <Box>
-              <UnstyledButton
-                w="100%"
-                mb="xs"
-                onClick={() => setHostnamesExpanded(!hostnamesExpanded)}
-                aria-expanded={hostnamesExpanded}
-              >
-                <Group gap="xs">
-                  {hostnamesExpanded ? (
-                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  ) : (
-                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  )}
-                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Hosts
-                  </Text>
-                  {filters.selectedHostnames.length > 0 && (
-                    <Badge size="xs" variant="filled" color="forensicBlue">
-                      {filters.selectedHostnames.length}
-                    </Badge>
-                  )}
-                </Group>
-              </UnstyledButton>
-              <Collapse in={hostnamesExpanded}>
-                <Stack gap={4}>
-                  {hostnameEntries.map(([hostname, count]) => (
-                    <Checkbox
-                      key={hostname}
-                      label={
-                        <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
-                          <Group gap={6} wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
-                            <Box
-                              aria-hidden="true"
-                              style={{ width: 8, height: 8, borderRadius: 2, background: getComparisonHostnameColor(hostname, comparedHostnames), flexShrink: 0 }}
-                            />
-                            <Text size="xs" ff="monospace" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {hostname}
-                            </Text>
-                          </Group>
-                          <Tooltip label="Expanded evidence rows matching all other active filters" withArrow>
-                            <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
-                          </Tooltip>
+            <FacetSection
+              title="Hosts"
+              expanded={hostnamesExpanded}
+              onToggle={() => setHostnamesExpanded(!hostnamesExpanded)}
+              count={filters.selectedHostnames.length}
+              onClear={() => onFiltersChange({ ...filters, selectedHostnames: [] })}
+            >
+              <Stack gap={4}>
+                {hostnameEntries.map(([hostname, count]) => (
+                  <Checkbox
+                    key={hostname}
+                    label={
+                      <Group gap="xs" justify="space-between" w="100%" wrap="nowrap">
+                        <Group gap={6} wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+                          <Box
+                            aria-hidden="true"
+                            style={{ width: 8, height: 8, borderRadius: 2, background: getComparisonHostnameColor(hostname, comparedHostnames), flexShrink: 0 }}
+                          />
+                          <Text size="xs" ff="monospace" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {hostname}
+                          </Text>
                         </Group>
-                      }
-                      checked={filters.selectedHostnames.includes(hostname)}
-                      onChange={(e) => handleHostnameChange(hostname, e.currentTarget.checked)}
-                      size="xs"
-                      styles={{ label: { width: '100%' } }}
-                    />
-                  ))}
-                </Stack>
-                {filters.selectedHostnames.length > 0 && (
-                  <Button
-                    variant="subtle"
+                        <Tooltip label="Expanded evidence rows matching all other active filters" withArrow>
+                          <Text size="xs" c="dimmed">{count.toLocaleString()}</Text>
+                        </Tooltip>
+                      </Group>
+                    }
+                    checked={filters.selectedHostnames.includes(hostname)}
+                    onChange={(e) => onFiltersChange({
+                      ...filters,
+                      selectedHostnames: toggleValue(filters.selectedHostnames, hostname, e.currentTarget.checked),
+                    })}
                     size="xs"
-                    color="gray"
-                    mt="xs"
-                    onClick={() => onFiltersChange({ ...filters, selectedHostnames: [] })}
-                  >
-                    Clear
-                  </Button>
-                )}
-              </Collapse>
-            </Box>
+                    styles={{ label: { width: '100%' } }}
+                  />
+                ))}
+              </Stack>
+            </FacetSection>
           )}
 
           {/* Minimum Score */}
@@ -848,82 +740,59 @@ export function FiltersPanel({
                 size="xs"
                 mb="xs"
               />
-              <Stack gap={4}>
-                {Object.entries(tagCounts).map(([tag, count]) => (
-                  <Checkbox
-                    key={tag}
-                    label={
-                      <Group gap="xs" justify="space-between" w="100%">
-                        <Text size="xs" style={{ flex: 1 }}>{tag}</Text>
-                        <Text size="xs" c="dimmed">{count}</Text>
-                      </Group>
-                    }
-                    checked={filters.selectedTags.includes(tag)}
-                    onChange={(e) => handleTagChange(tag, e.currentTarget.checked)}
-                    size="xs"
-                    styles={{ label: { width: '100%' } }}
-                  />
-                ))}
-              </Stack>
+              {/* Tags show their counts without digit grouping. */}
+              <FacetCheckboxList
+                entries={Object.entries(tagCounts)}
+                selected={filters.selectedTags}
+                formatCount={String}
+                onToggle={(tag, checked) => onFiltersChange({
+                  ...filters,
+                  selectedTags: toggleValue(filters.selectedTags, tag, checked),
+                })}
+              />
             </Box>
           )}
 
           {/* Exclusion Filters - Collapsed by default */}
           {exclusionFilters.length > 0 && (
-            <Box>
-              <UnstyledButton
-                w="100%"
-                mb="xs"
-                onClick={() => setExclusionsExpanded(!exclusionsExpanded)}
-                aria-expanded={exclusionsExpanded}
-              >
-                <Group gap="xs">
-                  {exclusionsExpanded ? (
-                    <IconChevronDown size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  ) : (
-                    <IconChevronRight size={14} style={{ color: 'var(--mantine-color-dimmed)' }} />
-                  )}
-                  <IconFilter size={14} style={{ color: 'var(--mantine-color-forensicYellow-4)' }} />
-                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Exclusions
-                  </Text>
-                  <Badge size="xs" variant="filled" color="forensicYellow">
-                    {exclusionFilters.length}
-                  </Badge>
-                </Group>
-              </UnstyledButton>
-              <Collapse in={exclusionsExpanded}>
-                <Stack gap={4}>
-                  {exclusionFilters.map((filter) => (
-                    <Group
-                      key={filter.id}
-                      gap="xs"
-                      justify="space-between"
-                      p={4}
-                      style={{
-                        background: 'var(--mantine-color-dark-6)',
-                        borderRadius: 'var(--mantine-radius-xs)',
-                      }}
-                    >
-                      <Text size="xs" ff="monospace" style={{ flex: 1 }} title={filter.pattern}>
-                        {truncateMiddle(filter.pattern, 35)}
-                      </Text>
-                      <Tooltip label="Remove">
-                        <ActionIcon
-                          variant="subtle"
-                          color="red"
-                          size="xs"
-                          onClick={() => onRemoveExclusionFilter(filter.id)}
-                          aria-label={`Remove exclusion ${filter.pattern}`}
-                        >
-                          <IconTrash size={12} />
-                        </ActionIcon>
-                      </Tooltip>
-                    </Group>
-                  ))}
-                </Stack>
-              </Collapse>
-            </Box>
+            <FacetSection
+              title="Exclusions"
+              icon={<IconFilter size={14} style={{ color: 'var(--mantine-color-forensicYellow-4)' }} />}
+              expanded={exclusionsExpanded}
+              onToggle={() => setExclusionsExpanded(!exclusionsExpanded)}
+              count={exclusionFilters.length}
+              countColor="forensicYellow"
+            >
+              <Stack gap={4}>
+                {exclusionFilters.map((filter) => (
+                  <Group
+                    key={filter.id}
+                    gap="xs"
+                    justify="space-between"
+                    p={4}
+                    style={{
+                      background: 'var(--mantine-color-dark-6)',
+                      borderRadius: 'var(--mantine-radius-xs)',
+                    }}
+                  >
+                    <Text size="xs" ff="monospace" style={{ flex: 1 }} title={filter.pattern}>
+                      {truncateMiddle(filter.pattern, 35)}
+                    </Text>
+                    <Tooltip label="Remove">
+                      <ActionIcon
+                        variant="subtle"
+                        color="red"
+                        size="xs"
+                        onClick={() => onRemoveExclusionFilter(filter.id)}
+                        aria-label={`Remove exclusion ${filter.pattern}`}
+                      >
+                        <IconTrash size={12} />
+                      </ActionIcon>
+                    </Tooltip>
+                  </Group>
+                ))}
+              </Stack>
+            </FacetSection>
           )}
         </Stack>
       </ScrollArea>

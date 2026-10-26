@@ -219,9 +219,11 @@ func TestEventAssessmentIgnoresModelSuppliedEvidenceIDs(t *testing.T) {
 		context.Background(),
 		"current-event",
 		&TodoItem{
-			SeedEventID:      "seed-event",
-			ParentEventID:    "parent-event",
-			EvidenceEventIDs: []string{"seed-event", "approved-related-event"},
+			Lineage: Lineage{
+				SeedEventID:      "seed-event",
+				ParentEventID:    "parent-event",
+				EvidenceEventIDs: []string{"seed-event", "approved-related-event"},
+			},
 		},
 		&llm.InvestigationContext{
 			SeedEventID:      "seed-event",

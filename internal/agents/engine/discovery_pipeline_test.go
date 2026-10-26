@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -895,5 +896,161 @@ func TestHarvestAndDiscoveryKeepTheSameOccurrencesApart(t *testing.T) {
 	}
 	if !slices.Equal(harvest.selected, discovery.selected) {
 		t.Fatalf("harvest kept %v, want discovery's %v", harvest.selected, discovery.selected)
+	}
+}
+
+// traceMetadata renders the metadata of the trace entries of kind, one line
+// per entry with its keys in order.
+func traceMetadata(engine *Engine, kind string, keys ...string) []string {
+	var lines []string
+	for _, entry := range traceEntries(engine, kind) {
+		fields := make([]string, 0, len(keys))
+		for _, key := range keys {
+			fields = append(fields, fmt.Sprintf("%s=%v", key, entry.Metadata[key]))
+		}
+		lines = append(lines, strings.Join(fields, " "))
+	}
+	return lines
+}
+
+func TestScoreShadowHarvestOfTwoFamiliesSharingAQuery(t *testing.T) {
+	seed := harvestSeed()
+	other := harvestFile("other-seed", "/srv/teamviewer/seed.exe", 70)
+	tooHigh := harvestFile("too-high", "/mnt/wp2shell/anydesk-high.exe", 50)
+	anydesk1 := harvestFile("anydesk-1", "/mnt/wp2shell/anydesk-1.exe", 0)
+	anydesk2 := harvestFile("anydesk-2", "/mnt/wp2shell/anydesk-2.exe", 5)
+	teamviewer := harvestFile("teamviewer-1", "/srv/teamviewer/teamviewer-1.exe", 0)
+	teamviewer.RawObject = `{"type":"file","path":"/srv/teamviewer/teamviewer-1.exe","dropped_by":"/srv/teamviewer/seed.exe"}`
+	payload := harvestFile("payload-1", "/mnt/wp2shell/payload-1.exe", 0)
+	inner := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{
+			// A full page of the only allowed page: the walk is capped.
+			"anydesk":    {compactRow(tooHigh), compactRow(anydesk1), compactRow(anydesk2)},
+			"teamviewer": {compactRow(teamviewer)},
+			"payload":    {compactRow(payload), compactRow(anydesk1)},
+		},
+		searchErrors: map[string]error{"broken": errors.New("receiver snapshot unavailable")},
+		events:       map[string]mcpclient.Event{"anydesk-1": anydesk1, "anydesk-2": anydesk2, "teamviewer-1": teamviewer, "payload-1": payload},
+	}
+	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine.scenario.ScoreShadow.CandidateHarvest = &scenario.ScoreShadowCandidateHarvestConfig{
+		PageSize: 3, MaxPagesPerQuery: 1,
+		Families: []scenario.ScoreShadowCandidateFamily{
+			{ID: "remote", Quota: 2, Queries: []string{"anydesk", "teamviewer", "broken"}, MatchTerms: []string{"anydesk", "teamviewer"}, SeedTerms: []string{"wp2shell", "teamviewer"}},
+			{ID: "payload", Quota: 2, Queries: []string{"anydesk", "payload"}, MatchTerms: []string{"payload", "anydesk"}, SeedTerms: []string{"wp2shell"}},
+		},
+	}
+
+	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{seed, other})
+
+	var got []string
+	for _, candidate := range selected {
+		got = append(got, fmt.Sprintf("%s/%s<-%s %s verified=%v", candidate.Event.EventID, candidate.Family, candidate.Seed.EventID, candidate.RelationType, candidate.Verified))
+	}
+	// Families alternate; the object both families found goes to the first.
+	if want := []string{
+		"anydesk-1/remote<-seed family_match verified=false",
+		"payload-1/payload<-seed family_match verified=false",
+		"teamviewer-1/remote<-other-seed shared_artifact_path verified=true",
+		"anydesk-2/payload<-seed family_match verified=false",
+	}; !slices.Equal(got, want) {
+		t.Errorf("selected = %q\nwant %q", got, want)
+	}
+	if want := "score-shadow candidate harvest incomplete: 1 search failure(s), 0 hydration failure(s); 4 surviving candidate(s) were queued"; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+	// The repeated query is searched once; each family probes its own rows.
+	wantDetails := map[string]int{"anydesk-1": 2, "anydesk-2": 2, "payload-1": 1, "teamviewer-1": 1}
+	if calls != 10 || len(inner.searchParams) != 4 || !maps.Equal(inner.getEventCalls, wantDetails) {
+		t.Errorf("calls = %d with %d searches and details %v; want 10 with 4 searches and details %v",
+			calls, len(inner.searchParams), inner.getEventCalls, wantDetails)
+	}
+	metadata := traceMetadata(engine, "candidate_harvest", "family", "quota", "search_candidates", "eligible_candidates",
+		"verified_candidates", "search_failures", "hydration_failures", "truncated_queries")
+	if want := []string{
+		"family=remote quota=2 search_candidates=3 eligible_candidates=3 verified_candidates=1 search_failures=1 hydration_failures=0 truncated_queries=1",
+		"family=payload quota=2 search_candidates=3 eligible_candidates=3 verified_candidates=0 search_failures=0 hydration_failures=0 truncated_queries=1",
+	}; !slices.Equal(metadata, want) {
+		t.Errorf("candidate_harvest metadata = %q\nwant %q", metadata, want)
+	}
+	if caps, want := traceMetadata(engine, "search_page_cap", "capped_queries"), []string{"capped_queries=[anydesk]"}; !slices.Equal(caps, want) {
+		t.Errorf("search_page_cap metadata = %q, want %q", caps, want)
+	}
+	if errs, want := traceMetadata(engine, "candidate_harvest_query_error", "family", "query"), []string{"family=remote query=broken"}; !slices.Equal(errs, want) {
+		t.Errorf("candidate_harvest_query_error metadata = %q, want %q", errs, want)
+	}
+}
+
+func TestDeterministicDiscoveryOfTwoFamiliesSharingAQuery(t *testing.T) {
+	// hit is a compact search row; its detail carries the title as raw object.
+	details := make(map[string]mcpclient.Event)
+	hit := func(id, host, title string, score float64) mcpclient.Event {
+		event := registryHit(id)
+		event.Hostname, event.Title, event.Score = host, title, score
+		detail := event
+		detail.RawObject = `{"key":"` + title + `"}`
+		details[id] = detail
+		return event
+	}
+	runA := hit("run-a", "HOST-A", "autorun updater", 60)
+	runA2 := hit("run-a2", "HOST-A", "autorun helper", 50)
+	runB := hit("run-b", "HOST-B", "autorun updater", 40)
+	once := hit("once-a", "HOST-A", "autorun setup once", 30)
+	unmatched := hit("unmatched", "HOST-B", "runonce elsewhere", 90)
+	evil := hit("evil-a", "HOST-A", "service evil autorun", 70)
+	spooler := hit("spooler-b", "HOST-B", "service spooler", 20)
+	client := &deterministicDiscoveryForensicClient{
+		searchResults: map[string][]mcpclient.Event{
+			"autorun": {runB, runA2, runA, evil},
+			"runonce": {unmatched, once},
+			"service": {evil, spooler},
+		},
+		searchErrors: map[string]error{"broken": errors.New("receiver snapshot unavailable")},
+		events:       details,
+	}
+	policy := &scenario.DeterministicDiscoveryConfig{
+		PageSize: 10, MaxPagesPerQuery: 1,
+		Families: []scenario.DeterministicDiscoveryFamily{
+			{ID: "run-keys", Quota: 3, MatchTerms: []string{"autorun"}, Queries: []scenario.DeterministicDiscoveryQuery{
+				{Text: "autorun"}, {Text: "runonce"},
+			}},
+			{ID: "services", Quota: 2, MatchTerms: []string{"service"}, Queries: []scenario.DeterministicDiscoveryQuery{
+				{Text: "service"}, {Text: "autorun"}, {Text: "broken"},
+			}},
+		},
+	}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, policy)
+
+	err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"})
+
+	var got []string
+	for todo := engine.state.PopTodo(); todo != nil; todo = engine.state.PopTodo() {
+		got = append(got, fmt.Sprintf("%s %d %s %s", todo.EventID, todo.Priority, todo.DiscoveryFamily, todo.Relationship))
+	}
+	// Families alternate, a family prefers a host it has not shown yet, and
+	// an event already admitted by another family is not admitted again.
+	if want := []string{
+		`evil-a -20000 run-keys matched deterministic discovery family run-keys via literal query "autorun"`,
+		`spooler-b -19999 services matched deterministic discovery family services via literal query "service"`,
+		`run-b -19998 run-keys matched deterministic discovery family run-keys via literal query "autorun"`,
+		`once-a -19997 run-keys matched deterministic discovery family run-keys via literal query "runonce"`,
+	}; !slices.Equal(got, want) {
+		t.Errorf("queued = %q\nwant %q", got, want)
+	}
+	if want := "deterministic discovery incomplete: 1 search failure(s), 0 hydration failure(s); 4 surviving candidate(s) were queued"; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+	// The repeated query is searched once and every event is hydrated once.
+	wantDetails := map[string]int{"evil-a": 1, "once-a": 1, "run-a": 1, "run-a2": 1, "run-b": 1, "spooler-b": 1, "unmatched": 1}
+	if calls := engine.state.GetStats().MCPCalls; calls != 11 || len(client.searchParams) != 4 || !maps.Equal(client.getEventCalls, wantDetails) {
+		t.Errorf("MCP calls = %d with %d searches and details %v; want 11 with 4 searches and details %v",
+			calls, len(client.searchParams), client.getEventCalls, wantDetails)
+	}
+	metadata := traceMetadata(engine, "deterministic_discovery", "families", "search_hits", "classified_candidates",
+		"selected_candidates", "mcp_calls", "search_failures", "hydration_failures", "truncated_queries")
+	if want := []string{
+		"families=2 search_hits=12 classified_candidates=8 selected_candidates=4 mcp_calls=11 search_failures=1 hydration_failures=0 truncated_queries=0",
+	}; !slices.Equal(metadata, want) {
+		t.Errorf("deterministic_discovery metadata = %q\nwant %q", metadata, want)
 	}
 }

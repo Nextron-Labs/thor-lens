@@ -56,8 +56,7 @@ interface ScopeShortcut {
 // observation time.
 function untimedShortcutRows(meta: CaseMeta | null, recordRoleSemanticsAvailable: boolean): number {
   if (!recordRoleSemanticsAvailable) {
-    return meta?.fully_untimed_rows
-      ?? Math.max(0, (meta?.untimed_rows || 0) - (meta?.observation_only_rows || 0));
+    return meta?.fully_untimed_rows ?? 0;
   }
   const assessmentRecords = meta?.assessment_source_records;
   const timedAssessmentRecords = meta?.timed_assessment_records;
@@ -86,7 +85,7 @@ export function EvidenceScopeBar({
   const resettableFilters = activeFilters.filter((filter) => filter.key !== 'exclusions');
   const visibleFilters = activeFilters.slice(0, compact ? 1 : 3);
   const hiddenFilterCount = activeFilters.length - visibleFilters.length;
-  const sourceRecords = meta?.source_records ?? meta?.input_lines ?? 0;
+  const sourceRecords = meta?.source_records ?? 0;
   const timelinePoints = timelinePointCount(meta ?? {});
   const scanActivityRows = meta?.observation_only_rows || 0;
   const untimedAssessmentRows = untimedShortcutRows(meta, recordRoleSemanticsAvailable);

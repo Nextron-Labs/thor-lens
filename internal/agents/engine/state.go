@@ -33,43 +33,29 @@ type Goal struct {
 
 // TodoItem represents an item in the investigation queue
 type TodoItem struct {
-	ID               string                 `json:"id"`
-	Type             string                 `json:"type"` // "query", "investigate", "action"
-	Description      string                 `json:"description"`
-	Priority         int                    `json:"priority"` // Lower = more important (1 = highest priority)
-	Depth            int                    `json:"depth"`    // Link-expansion depth; seed events start at zero
-	Source           string                 `json:"source"`   // What triggered this todo
-	EventID          string                 `json:"event_id,omitempty"`
-	SeedEventID      string                 `json:"seed_event_id,omitempty"`      // Root high-score pivot for this branch
-	ParentEventID    string                 `json:"parent_event_id,omitempty"`    // Exact event that discovered this item
-	Relationship     string                 `json:"relationship,omitempty"`       // Why the child may be related to its parent/seed
-	CandidateFamily  string                 `json:"candidate_family,omitempty"`   // Independent score-shadow behavior/artifact budget
-	DiscoveryFamily  string                 `json:"discovery_family,omitempty"`   // Engine-admitted deterministic discovery family
-	RelationType     string                 `json:"relation_type,omitempty"`      // Engine-verified structured relationship class
-	EvidenceEventIDs []string               `json:"evidence_event_ids,omitempty"` // Exact evidence rows supporting the relationship
-	Metadata         map[string]interface{} `json:"metadata,omitempty"`
-	CreatedAt        time.Time              `json:"created_at"`
-	Attempts         int                    `json:"attempts,omitempty"` // Failed processing attempts
-	index            int                    // Used by heap
-	seq              uint64                 // Discovery order, set on first push; breaks priority ties
+	ID          string                 `json:"id"`
+	Type        string                 `json:"type"` // "query", "investigate", "action"
+	Description string                 `json:"description"`
+	Priority    int                    `json:"priority"` // Lower = more important (1 = highest priority)
+	Depth       int                    `json:"depth"`    // Link-expansion depth; seed events start at zero
+	Source      string                 `json:"source"`   // What triggered this todo
+	EventID     string                 `json:"event_id,omitempty"`
+	Lineage                            // Seed, parent and relation proof; encoded flat in this position
+	Metadata    map[string]interface{} `json:"metadata,omitempty"`
+	CreatedAt   time.Time              `json:"created_at"`
+	Attempts    int                    `json:"attempts,omitempty"` // Failed processing attempts
+	index       int                    // Used by heap
+	seq         uint64                 // Discovery order, set on first push; breaks priority ties
 }
 
 // PromoteQueuedEvent raises an already queued investigation to a more urgent
 // priority. This lets an event first seen as a deferred duplicate become a real
 // pivot when later context or an LLM next step identifies that exact event.
-func (s *InvestigationState) PromoteQueuedEvent(eventID string, priority, depth int, source string) bool {
-	return s.PromoteQueuedEventWithProof(eventID, priority, depth, source, "", "", "", "", "", nil)
-}
-
-// PromoteQueuedEventWithProof promotes an existing event while replacing its
-// lineage with a stronger engine-owned, structured proof. Model prose is never
-// allowed to populate RelationType or EvidenceEventIDs.
-func (s *InvestigationState) PromoteQueuedEventWithProof(
-	eventID string,
-	priority, depth int,
-	source, seedEventID, parentEventID, relationship, candidateFamily, relationType string,
-	evidenceEventIDs []string,
-) bool {
+// Every non-empty lineage field replaces the queued one, which is how a
+// stronger engine-owned, structured proof takes over the event; an empty
+// Lineage keeps it. Model prose is never allowed to populate RelationType or
+// EvidenceEventIDs.
+func (s *InvestigationState) PromoteQueuedEvent(eventID string, priority, depth int, source string, lineage Lineage) bool {
 	if eventID == "" {
 		return false
 	}
@@ -93,24 +79,7 @@ func (s *InvestigationState) PromoteQueuedEventWithProof(
 		if source != "" {
 			item.Source = source
 		}
-		if seedEventID != "" {
-			item.SeedEventID = seedEventID
-		}
-		if parentEventID != "" {
-			item.ParentEventID = parentEventID
-		}
-		if relationship != "" {
-			item.Relationship = relationship
-		}
-		if candidateFamily != "" {
-			item.CandidateFamily = candidateFamily
-		}
-		if relationType != "" {
-			item.RelationType = relationType
-		}
-		if len(evidenceEventIDs) > 0 {
-			item.EvidenceEventIDs = append([]string(nil), evidenceEventIDs...)
-		}
+		item.Lineage = item.Lineage.replacedBy(lineage)
 		if changed {
 			heap.Fix(s.todoQueue, i)
 		}

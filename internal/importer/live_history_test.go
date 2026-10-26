@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -294,6 +298,211 @@ func TestLiveCaseRecoveryAfterACrashVerifiesEveryBatch(t *testing.T) {
 	}
 }
 
+// A batch records its own source ranges and counts but not the receiver's
+// inventory of every scan and source, so the metadata of a case does not grow
+// with its batches times its scans: a fleet case of 10,000 scans would add
+// megabytes per batch. A recovery after a crash before state.json was written
+// still finds the inventory of the newest batch.
+func TestLiveBatchesDoNotRepeatTheScanInventory(t *testing.T) {
+	const scans = 2000
+	const maxBatchMetadata = 16 << 10
+	root := t.TempDir()
+	caseDir := filepath.Join(root, "inventory")
+	spool := filepath.Join(root, "host.jsonl")
+	writeLiveLines(t, spool, liveUntimedAssessment)
+	const sessionID = "session-inventory"
+	config := LiveConfig{CaseName: "inventory", CaseDir: caseDir, SessionID: sessionID, LogTimezone: "UTC"}
+	live, err := OpenLive(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpointAt := func(records int64) LiveCheckpoint {
+		checkpoint := liveTestCheckpoint(t, sessionID, spool, records, false, "open")
+		checkpoint.Ingestion = liveScanInventory(sessionID, scans, records)
+		return checkpoint
+	}
+	var metadataBytes []int64
+	for records := int64(1); records <= 4; records++ {
+		if records > 1 {
+			appendLiveLines(t, spool, liveTimedAssessment)
+		}
+		if _, err := live.Apply(context.Background(), checkpointAt(records)); err != nil {
+			t.Fatalf("Apply(revision %d) error = %v", records, err)
+		}
+		metadataBytes = append(metadataBytes, liveJSONBytes(t, caseDir))
+	}
+	inventory, err := json.Marshal(checkpointAt(4).Ingestion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifests, err := filepath.Glob(filepath.Join(caseDir, "events", "batches", "*", "batch.json"))
+	if err != nil || len(manifests) != 4 {
+		t.Fatalf("batch manifests = %v, error = %v", manifests, err)
+	}
+	for _, manifest := range manifests {
+		if size := fileSize(t, manifest); size > maxBatchMetadata {
+			t.Errorf("%s is %d bytes with an inventory of %d scans (%d bytes); want at most %d",
+				filepath.Base(filepath.Dir(manifest)), size, scans, len(inventory), maxBatchMetadata)
+		}
+	}
+	if growth := (metadataBytes[3] - metadataBytes[1]) / 2; growth > maxBatchMetadata {
+		t.Errorf("the JSON metadata of the case grows by %d bytes per batch; want at most %d", growth, maxBatchMetadata)
+	}
+
+	appendLiveLines(t, spool, liveMessage)
+	crashed := checkpointAt(5)
+	publishLiveBatchWithoutCheckpoint(t, live, crashed)
+	recovered, err := OpenLive(config)
+	if err != nil {
+		t.Fatalf("OpenLive(after a crash before state.json) error = %v", err)
+	}
+	if snapshot := recovered.Snapshot(); snapshot.Revision != 5 || snapshot.Result.InputLines != 5 {
+		t.Fatalf("recovered snapshot = %#v", snapshot)
+	}
+	assertLiveIngestion(t, caseDir, crashed.Ingestion)
+}
+
+// Recovery reads .live/ingestion.json only when state.json does not hold the
+// newest batch, and accepts only the copy that batch names by SHA-256; how
+// its JSON is laid out does not matter.
+func TestLiveRecoveryReadsOnlyTheIngestionTheNewestBatchNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		crash   bool // the newest batch is committed without state.json
+		damage  func(t *testing.T, path string, earlier []byte)
+		corrupt bool
+	}{
+		{name: "state current, copy removed", damage: func(t *testing.T, path string, _ []byte) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy intact", crash: true},
+		{name: "crash, copy compacted", crash: true, damage: func(t *testing.T, path string, _ []byte) {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, readLiveFile(t, path)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, compact.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy removed", crash: true, corrupt: true, damage: func(t *testing.T, path string, _ []byte) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy of the batch before", crash: true, corrupt: true, damage: func(t *testing.T, path string, earlier []byte) {
+			if err := os.WriteFile(path, earlier, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "crash, copy is a symlink", crash: true, corrupt: true, damage: func(t *testing.T, path string, _ []byte) {
+			target := path + ".target"
+			if err := os.Rename(path, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			caseDir := filepath.Join(root, "named-ingestion")
+			spool := filepath.Join(root, "host.jsonl")
+			writeLiveLines(t, spool, liveUntimedAssessment)
+			const sessionID = "session-named-ingestion"
+			config := LiveConfig{CaseName: "named-ingestion", CaseDir: caseDir, SessionID: sessionID, LogTimezone: "UTC"}
+			live, err := OpenLive(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for records := int64(1); records <= 2; records++ {
+				if records > 1 {
+					appendLiveLines(t, spool, liveTimedAssessment)
+				}
+				if _, err := live.Apply(context.Background(), liveTestCheckpoint(t, sessionID, spool, records, false, "open")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(caseDir, ".live", liveIngestionFileName)
+			earlier := readLiveFile(t, path)
+			appendLiveLines(t, spool, liveMessage)
+			newest := liveTestCheckpoint(t, sessionID, spool, 3, false, "open")
+			if tt.crash {
+				publishLiveBatchWithoutCheckpoint(t, live, newest)
+			} else if _, err := live.Apply(context.Background(), newest); err != nil {
+				t.Fatal(err)
+			}
+			if tt.damage != nil {
+				tt.damage(t, path, earlier)
+			}
+
+			recovered, err := OpenLive(config)
+			if tt.corrupt {
+				if !errors.Is(err, ErrLiveStateCorrupt) {
+					t.Fatalf("OpenLive() error = %v, want %v", err, ErrLiveStateCorrupt)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("OpenLive() error = %v", err)
+			}
+			if snapshot := recovered.Snapshot(); snapshot.Revision != 3 || snapshot.Result.InputLines != 3 {
+				t.Fatalf("recovered snapshot = %#v", snapshot)
+			}
+			assertLiveIngestion(t, caseDir, newest.Ingestion)
+		})
+	}
+}
+
+// liveScanInventory is receiver ingestion metadata with an inventory of
+// scans scans and their sources, shaped as the receiver reports a fleet.
+func liveScanInventory(sessionID string, scans int, records int64) *timeline.IngestionMeta {
+	received := time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
+	meta := &timeline.IngestionMeta{
+		NetworkReceived: true, Transport: "tcp", SessionID: sessionID, Sessions: scans,
+		ConnectionsAccepted: int64(scans), Lifecycle: "open", Health: "healthy", Completeness: "partial",
+		Coverage: "partial", Records: records, IdentifiedScans: scans, FirstReceivedAt: &received,
+		LastReceivedAt: &received, Finalization: timeline.IngestionFinalizationMeta{Status: "open"},
+	}
+	for index := 0; index < scans; index++ {
+		host, scanID := fmt.Sprintf("HOST-%05d", index), fmt.Sprintf("scan-%05d", index)
+		last := received.Add(time.Duration(index) * time.Second)
+		meta.Sources = append(meta.Sources, timeline.IngestionSourceMeta{
+			Name: host + "_" + scanID + ".jsonl", Hostname: host, ScanID: scanID, Records: 10, Bytes: 4000,
+		})
+		meta.Scans = append(meta.Scans, timeline.IngestionScanMeta{
+			ScanRef: fmt.Sprintf("scan-%032x", index), Hostname: host, ScanID: scanID, Records: 10,
+			FirstReceivedAt: &received, LastReceivedAt: &last, StartupObservedAt: &received, StartupTimeBasis: "log_time",
+			Assessments: map[string]int64{"Alert": 1, "Notice": 3}, Messages: map[string]int64{"Info": 6},
+			FinishObserved: true, CompletionMarkerCount: 1, FinishObservedAt: &last, Coverage: "complete",
+			PopulationEligible: true,
+		})
+	}
+	return meta
+}
+
+// liveJSONBytes is the size of every JSON file of the case.
+func liveJSONBytes(t *testing.T, caseDir string) int64 {
+	t.Helper()
+	var total int64
+	err := filepath.WalkDir(caseDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Ext(path) != ".json" {
+			return err
+		}
+		info, err := entry.Info()
+		total += info.Size()
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
 // publishLiveBatchWithoutCheckpoint publishes the next batch exactly as Apply
 // does, then stops as a crash would before state.json and meta.json are
 // written. It returns the published batch directory.
@@ -309,12 +518,16 @@ func publishLiveBatchWithoutCheckpoint(t *testing.T, live *LiveCase, checkpoint 
 	if err != nil {
 		t.Fatal(err)
 	}
+	ingestion, err := encodeLiveIngestion(checkpoint.Ingestion)
+	if err != nil {
+		t.Fatal(err)
+	}
 	metadata := liveBatchMetadata{
-		Version: liveProjectionVersion, SchemaVersion: liveSchemaVersion,
+		Version: liveBatchMetadataVersion, SchemaVersion: liveSchemaVersion,
 		SessionID: live.state.SessionID, CaseName: live.state.CaseName,
 		PreviousRevision: live.state.Revision, Revision: live.state.Revision + 1,
 		ImportTime: live.state.ImportTime, LogTimezone: live.state.LogTimezone,
-		Ranges: ranges, Delta: delta, Ingestion: timeline.CloneIngestionMeta(checkpoint.Ingestion),
+		Ranges: ranges, Delta: delta, IngestionSHA256: ingestion.sha256,
 	}
 	if metadata.BatchID, err = liveBatchID(metadata); err != nil {
 		t.Fatal(err)
@@ -326,6 +539,9 @@ func publishLiveBatchWithoutCheckpoint(t *testing.T, live *LiveCase, checkpoint 
 	var artifacts map[string][]byte
 	if len(diagnostics) > 0 {
 		artifacts = map[string][]byte{"diagnostics.jsonl": diagnostics}
+	}
+	if err := ingestion.write(live.cfg.CaseDir); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := storage.WriteLiveBatch(
 		filepath.Join(live.cfg.CaseDir, "events"), filepath.Join(live.cfg.CaseDir, ".live", "staging"),

@@ -470,7 +470,7 @@ func TestSuperviseServersCancelsCaseRuntimeBeforeHTTPShutdown(t *testing.T) {
 		mcpHTTP: persistentHandler,
 		mcpSSE:  persistentHandler,
 	}
-	host := &caseHost{runtime: runtime}
+	host := &caseHost{serviceCase: serviceCase{runtime: runtime}}
 	t.Cleanup(host.Close)
 	mux := http.NewServeMux()
 	host.registerMCPRoutes(mux)
@@ -577,7 +577,7 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 	}
 
 	deactivationDone := make(chan bool, 1)
-	go func() { deactivationDone <- host.deactivateCase() }()
+	go func() { deactivationDone <- host.deactivateCase(false) }()
 	waitForLifecycleSignal(t, requestCancelled, "blocking query request cancellation")
 	select {
 	case err := <-publicationDone:

@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import {
   Alert,
   Badge,
@@ -21,8 +21,8 @@ import {
   IconListDetails,
   IconLink,
 } from '@tabler/icons-react';
-import * as api from '../api/client';
 import type { ReferenceTargetMatch } from '../api/types';
+import { useReferenceResolution } from '../hooks/useReferenceResolution';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
@@ -38,42 +38,51 @@ interface ParsedData {
 }
 
 const URL_PATTERN = /^https?:\/\//i;
-const HANDLED_REASON_FIELDS = new Set([
-  'name',
-  'summary',
-  'type',
-  'score',
-  'signature',
-  'matched',
-  'sigtype',
-  'sigclass',
-]);
-const HANDLED_SIGNATURE_FIELDS = new Set([
-  'score',
-  'reference',
-  'ref',
-  'tags',
-  'description',
-  'rule_name',
-  'rulename',
-]);
-const HANDLED_MATCH_FIELDS = new Set(['data', 'context', 'field', 'offset', 'encoding']);
-const HANDLED_MATCH_DATA_FIELDS = new Set([
-  'data',
-  'value',
-  'match',
-  'string',
-  'encoding',
-]);
-const HANDLED_REFERENCE_FIELDS = new Set([
-  'target_id',
-  'target',
-  'id',
-  'relation_name',
-  'relation_names',
-  'relation_type',
-]);
-const NO_FIELDS = new Set<string>();
+// What the cards read from a record: for each field a card shows, the keys
+// it is read from, in order of preference. pickFields leaves the record's
+// other scalars to the card's remainder grid.
+type FieldSpec = Readonly<Record<string, readonly string[]>>;
+
+const REASON_FIELDS = {
+  summary: ['summary', 'name', 'message'],
+  score: ['score'],
+  // Where a reason keeps the kind and origin its signature does not have.
+  kind: ['sigclass'],
+  origin: ['sigtype'],
+  signature: ['signature'],
+  matched: ['matched'],
+  // THOR's record type, always "reason": not shown.
+  type: ['type'],
+} as const satisfies FieldSpec;
+const SIGNATURE_FIELDS = {
+  ruleName: ['rule_name', 'rulename'],
+  description: ['description'],
+  score: ['score'],
+  kind: ['kind'],
+  origin: ['origin'],
+  tags: ['tags'],
+  references: ['reference', 'ref'],
+} as const satisfies FieldSpec;
+const MATCH_FIELDS = {
+  data: ['data'],
+  context: ['context'],
+  field: ['field'],
+  offset: ['offset'],
+  encoding: ['encoding'],
+} as const satisfies FieldSpec;
+// THOR writes a match's data and context as {data, encoding} records.
+const MATCH_VALUE_KEYS = ['data', 'value', 'match', 'string'] as const;
+const MATCH_DATA_FIELDS = {
+  value: MATCH_VALUE_KEYS,
+  encoding: ['encoding'],
+} as const satisfies FieldSpec;
+const MATCH_CONTEXT_FIELDS = { value: MATCH_VALUE_KEYS } as const satisfies FieldSpec;
+const REFERENCE_FIELDS = {
+  target: ['target_id', 'target', 'id'],
+  relationName: ['relation_name'],
+  relationNames: ['relation_names'],
+  relationType: ['relation_type'],
+} as const satisfies FieldSpec;
 
 function isRecord(value: StructuredValue | undefined): value is StructuredRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -81,19 +90,6 @@ function isRecord(value: StructuredValue | undefined): value is StructuredRecord
 
 function isScalar(value: StructuredValue): value is StructuredScalar {
   return value === null || typeof value !== 'object';
-}
-
-function scalarEntries(
-  record: StructuredRecord,
-  excludedFields: Set<string> = NO_FIELDS
-): Array<[string, StructuredScalar]> {
-  const entries: Array<[string, StructuredScalar]> = [];
-  for (const [key, value] of Object.entries(record)) {
-    if (!excludedFields.has(key) && isScalar(value)) {
-      entries.push([key, value]);
-    }
-  }
-  return entries;
 }
 
 function parseStructuredData(raw: string | undefined): ParsedData {
@@ -481,6 +477,73 @@ function ViewHeading({
   );
 }
 
+// The frame of a reason and a reference card: an eyebrow and its badges
+// over the card's content, an icon before them, an aside after them, and
+// the evidence details below at full width.
+function EvidenceCard({
+  className,
+  accent,
+  icon,
+  eyebrow,
+  badges,
+  aside,
+  children,
+  details,
+}: {
+  className: string;
+  // The colour of the left border.
+  accent?: string;
+  icon?: React.ReactNode;
+  eyebrow: string;
+  badges?: React.ReactNode;
+  aside?: React.ReactNode;
+  children: React.ReactNode;
+  details?: React.ReactNode;
+}) {
+  return (
+    <Box className={className} style={accent ? { borderLeftColor: accent } : undefined}>
+      <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
+        {icon}
+        <Box style={{ minWidth: 0, flex: 1 }}>
+          <Group gap="xs" mb={5}>
+            <Text className="structured-eyebrow">{eyebrow}</Text>
+            {badges}
+          </Group>
+          {children}
+        </Box>
+        {aside}
+      </Group>
+      {details !== undefined ? (
+        <Stack gap="xs" mt="xs">
+          {details}
+        </Stack>
+      ) : null}
+    </Box>
+  );
+}
+
+// A collapsed section of a card, under its label.
+function EvidenceDetails({
+  className,
+  label,
+  children,
+}: {
+  className: string;
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Box component="details" className={className}>
+      <Text component="summary" className="structured-key">
+        {label}
+      </Text>
+      <Stack gap="xs" mt={6}>
+        {children}
+      </Stack>
+    </Box>
+  );
+}
+
 export function OverviewDetails({
   score,
   objectType,
@@ -606,7 +669,7 @@ function optionalScalar(
 
 function firstScalar(
   record: StructuredRecord,
-  keys: string[]
+  keys: readonly string[]
 ): StructuredScalar | undefined {
   for (const key of keys) {
     const value = optionalScalar(record[key]);
@@ -615,8 +678,42 @@ function firstScalar(
   return undefined;
 }
 
-function referenceValues(signature: StructuredRecord): StructuredValue[] {
-  const value = signature.reference ?? signature.ref;
+interface PickedFields<Spec extends FieldSpec> {
+  // Each field's first scalar that is neither null nor empty, for the
+  // fields shown as text.
+  scalars: { [Field in keyof Spec]?: StructuredScalar };
+  // Each field's keys chained with ??, for the fields shown as records,
+  // lists or with their null.
+  values: { [Field in keyof Spec]?: StructuredValue };
+  // The scalars under keys the spec does not name, in record order.
+  rest: Array<[string, StructuredScalar]>;
+}
+
+function pickFields<Spec extends FieldSpec>(
+  record: StructuredRecord,
+  spec: Spec
+): PickedFields<Spec> {
+  const scalars: PickedFields<Spec>['scalars'] = {};
+  const values: PickedFields<Spec>['values'] = {};
+  const named = new Set<string>();
+  for (const field of Object.keys(spec) as Array<keyof Spec & string>) {
+    const keys = spec[field];
+    scalars[field] = firstScalar(record, keys);
+    values[field] = keys.reduce<StructuredValue | undefined>(
+      (value, key) => value ?? record[key],
+      undefined
+    );
+    for (const key of keys) named.add(key);
+  }
+
+  const rest: Array<[string, StructuredScalar]> = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (!named.has(key) && isScalar(value)) rest.push([key, value]);
+  }
+  return { scalars, values, rest };
+}
+
+function referenceValues(value: StructuredValue | undefined): StructuredValue[] {
   if (value === undefined || value === null) return [];
   return Array.isArray(value) ? value : [value];
 }
@@ -668,21 +765,27 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
             );
           }
 
-          const data = match.data;
-          const dataRecord = isRecord(data) ? data : undefined;
-          const matchedValue = dataRecord
-            ? firstScalar(dataRecord, ['data', 'value', 'match', 'string'])
-            : optionalScalar(data);
-          const encoding =
-            (dataRecord ? firstScalar(dataRecord, ['encoding']) : undefined) ??
-            firstScalar(match, ['encoding']);
-          const context = optionalScalar(match.context);
-          const field = optionalScalar(match.field);
-          const offset = optionalScalar(match.offset);
-          const extraEntries = scalarEntries(match, HANDLED_MATCH_FIELDS);
-          const extraDataEntries = dataRecord
-            ? scalarEntries(dataRecord, HANDLED_MATCH_DATA_FIELDS)
-            : [];
+          const { scalars, values, rest: extraEntries } = pickFields(match, MATCH_FIELDS);
+          const data = values.data;
+          const dataFields = isRecord(data) ? pickFields(data, MATCH_DATA_FIELDS) : undefined;
+          const matchedValue = dataFields ? dataFields.scalars.value : optionalScalar(data);
+          // A data record without a value is shown whole in its place.
+          const pickedData = matchedValue !== undefined ? dataFields : undefined;
+          const encoding = pickedData?.scalars.encoding ?? scalars.encoding;
+          const context = values.context;
+          const contextFields = isRecord(context)
+            ? pickFields(context, MATCH_CONTEXT_FIELDS)
+            : undefined;
+          const contextText = contextFields
+            ? contextFields.scalars.value
+            : optionalScalar(context);
+          const pickedContext = contextText !== undefined ? contextFields : undefined;
+          const field = optionalScalar(values.field);
+          const offset = optionalScalar(values.offset);
+          const extraDataEntries = pickedData?.rest ?? [];
+          const extraContextEntries = (pickedContext?.rest ?? []).map(
+            ([key, value]): [string, StructuredScalar] => [`context_${key}`, value]
+          );
           const hasDetails =
             context !== undefined ||
             extraEntries.length > 0 ||
@@ -725,22 +828,23 @@ function MatchedStrings({ matched }: { matched: StructuredValue }) {
               ) : null}
 
               {hasDetails ? (
-                <Box component="details" className="matched-string-details">
-                  <Text component="summary" className="structured-key">
-                    String details
-                  </Text>
-                  <Stack gap="xs" mt={5}>
-                    {context !== undefined ? (
-                      <Box className="evidence-context">
-                        <Text className="structured-key" mb={4}>
-                          Context
-                        </Text>
-                        <Text component="pre">{scalarText(context)}</Text>
-                      </Box>
-                    ) : null}
-                    <FieldGrid entries={[...extraDataEntries, ...extraEntries]} />
-                  </Stack>
-                </Box>
+                <EvidenceDetails className="matched-string-details" label="String details">
+                  {context !== undefined ? (
+                    <Box className="evidence-context">
+                      <Text className="structured-key" mb={4}>
+                        Context
+                      </Text>
+                      {contextText !== undefined ? (
+                        <Text component="pre">{scalarText(contextText)}</Text>
+                      ) : (
+                        <StructuredValueView value={context} />
+                      )}
+                    </Box>
+                  ) : null}
+                  <FieldGrid
+                    entries={[...extraDataEntries, ...extraContextEntries, ...extraEntries]}
+                  />
+                </EvidenceDetails>
               ) : null}
             </Box>
           );
@@ -781,38 +885,34 @@ function ReasonCard({
   reason: StructuredRecord;
   index: number;
 }) {
-  const signature = isRecord(reason.signature) ? reason.signature : {};
-  const summary =
-    firstScalar(reason, ['summary', 'name', 'message']) ?? `Finding ${index + 1}`;
-  const ruleName = firstScalar(signature, ['rule_name', 'rulename']);
+  const { scalars: reasonFields, values, rest: extraReasonEntries } = pickFields(
+    reason,
+    REASON_FIELDS
+  );
+  const signature = pickFields(
+    isRecord(values.signature) ? values.signature : {},
+    SIGNATURE_FIELDS
+  );
+  const rule = signature.scalars;
+  const summary = reasonFields.summary ?? `Finding ${index + 1}`;
+  const ruleName = rule.ruleName;
   const title = ruleName ?? summary;
-  const description =
-    firstScalar(signature, ['description']) ??
-    descriptionFromSummary(summary, ruleName);
-  const scoreValue = firstScalar(signature, ['score']) ?? firstScalar(reason, ['score']);
+  const description = rule.description ?? descriptionFromSummary(summary, ruleName);
+  const scoreValue = rule.score ?? reasonFields.score;
   const score = typeof scoreValue === 'number' ? scoreValue : Number(scoreValue);
   const validScore = Number.isFinite(score);
-  const kind =
-    firstScalar(signature, ['kind']) ??
-    firstScalar(reason, ['sigclass']);
-  const origin =
-    firstScalar(signature, ['origin']) ??
-    firstScalar(reason, ['sigtype']);
-  const tags = Array.isArray(signature.tags)
-    ? signature.tags.filter(isScalar)
+  const kind = rule.kind ?? reasonFields.kind;
+  const origin = rule.origin ?? reasonFields.origin;
+  const tags = Array.isArray(signature.values.tags)
+    ? signature.values.tags.filter(isScalar)
     : [];
-  const detailEntries = scalarEntries(signature, HANDLED_SIGNATURE_FIELDS);
-  if (origin !== undefined && !detailEntries.some(([key]) => key === 'origin')) {
-    detailEntries.push(['origin', origin]);
-  }
-  if (
-    kind !== undefined &&
-    !detailEntries.some(([key]) => key === 'kind' || key === 'sigclass')
-  ) {
-    detailEntries.push(['kind', kind]);
-  }
-  const extraReasonEntries = scalarEntries(reason, HANDLED_REASON_FIELDS);
-  const references = referenceValues(signature);
+  // First, where THOR writes them; a reason without them in its signature
+  // carries them as sigtype and sigclass.
+  const detailEntries: Array<[string, StructuredScalar]> = [];
+  if (origin !== undefined) detailEntries.push(['origin', origin]);
+  if (kind !== undefined) detailEntries.push(['kind', kind]);
+  detailEntries.push(...signature.rest);
+  const references = referenceValues(signature.values.references);
   const hasRuleDetails =
     detailEntries.length > 0 ||
     extraReasonEntries.length > 0 ||
@@ -820,27 +920,12 @@ function ReasonCard({
     references.length > 0;
 
   return (
-    <Box
+    <EvidenceCard
       className="reason-card"
-      style={{
-        borderLeftColor: validScore
-          ? getThorScoreColor(score, 'css')
-          : 'var(--mantine-color-dark-4)',
-      }}
-    >
-      <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
-        <Box style={{ minWidth: 0, flex: 1 }}>
-          <Text className="structured-eyebrow" mb={5}>
-            Finding {index + 1}
-          </Text>
-          <Text className="reason-rule-name">{scalarText(title)}</Text>
-          {description !== undefined ? (
-            <Text className="reason-primary-description" mt={4}>
-              {scalarText(description)}
-            </Text>
-          ) : null}
-        </Box>
-        {validScore ? (
+      accent={validScore ? getThorScoreColor(score, 'css') : 'var(--mantine-color-dark-4)'}
+      eyebrow={`Finding ${index + 1}`}
+      aside={
+        validScore ? (
           <Badge
             size="lg"
             variant="filled"
@@ -850,17 +935,13 @@ function ReasonCard({
           >
             {Math.round(score)}
           </Badge>
-        ) : null}
-      </Group>
-
-      <Stack gap="xs" mt="xs">
-        {reason.matched !== undefined ? <MatchedStrings matched={reason.matched} /> : null}
-        {hasRuleDetails ? (
-          <Box component="details" className="reason-details">
-            <Text component="summary" className="structured-key">
-              Rule details
-            </Text>
-            <Stack gap="xs" mt={6}>
+        ) : null
+      }
+      details={
+        <>
+          {values.matched !== undefined ? <MatchedStrings matched={values.matched} /> : null}
+          {hasRuleDetails ? (
+            <EvidenceDetails className="reason-details" label="Rule details">
               <FieldGrid entries={detailEntries} />
               {tags.length > 0 ? (
                 <Box>
@@ -872,11 +953,18 @@ function ReasonCard({
               ) : null}
               <ReasonReferences values={references} />
               <FieldGrid entries={extraReasonEntries} />
-            </Stack>
-          </Box>
-        ) : null}
-      </Stack>
-    </Box>
+            </EvidenceDetails>
+          ) : null}
+        </>
+      }
+    >
+      <Text className="reason-rule-name">{scalarText(title)}</Text>
+      {description !== undefined ? (
+        <Text className="reason-primary-description" mt={4}>
+          {scalarText(description)}
+        </Text>
+      ) : null}
+    </EvidenceCard>
   );
 }
 
@@ -917,6 +1005,88 @@ export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: strin
   );
 });
 
+// The events a reference's target matches, each a button that opens it.
+function ReferenceMatchList({
+  targetId,
+  events,
+  hasMore,
+  openingEventId,
+  onOpen,
+}: {
+  targetId: string;
+  events: ReferenceTargetMatch[];
+  hasMore: boolean;
+  // The event being opened, with a spinner instead of its arrow.
+  openingEventId?: string;
+  onOpen: (event: ReferenceTargetMatch) => void;
+}) {
+  return (
+    <Stack gap={5} mt="xs" aria-label={`Events matching ${targetId}`}>
+      <Text size="xs" c="dimmed">
+        {events.length} matching timeline events
+        {hasMore ? ' · more matches available' : ''}
+      </Text>
+      {events.map((event) => {
+        const opening = openingEventId === event.event_id;
+        return (
+          <UnstyledButton
+            key={event.event_id}
+            onClick={() => onOpen(event)}
+            aria-label={`Open ${event.title || event.entity || event.event_id}`}
+            p={6}
+            style={{
+              width: '100%',
+              textAlign: 'left',
+              border: '1px solid var(--mantine-color-dark-5)',
+              borderRadius: 'var(--mantine-radius-xs)',
+              background: 'rgba(0, 0, 0, 0.14)',
+            }}
+          >
+            <Group gap={6} wrap="nowrap" align="flex-start">
+              {event.score > 0 ? (
+                <Badge
+                  size="xs"
+                  variant="filled"
+                  color="gray"
+                  style={{ backgroundColor: getThorScoreColor(event.score, 'css'), color: '#000' }}
+                >
+                  {Math.round(event.score)}
+                </Badge>
+              ) : null}
+              <Box style={{ minWidth: 0, flex: 1 }}>
+                <Group gap={6} wrap="wrap">
+                  <Text size="xs" c="dimmed" ff="monospace">
+                    {formatEventTime(event, true)}
+                  </Text>
+                  <Badge
+                    size="xs"
+                    variant="light"
+                    color={getObjectTypeColor(event.object_type)}
+                    tt="none"
+                  >
+                    {event.object_type}
+                  </Badge>
+                </Group>
+                <Text size="xs" fw={600} lineClamp={1} mt={2}>
+                  {event.title || event.entity || 'Untitled event'}
+                </Text>
+                <Text size="xs" c="dimmed" lineClamp={1}>
+                  {event.time_kind}
+                </Text>
+              </Box>
+              {opening ? (
+                <Loader size={13} color="forensicBlue" />
+              ) : (
+                <IconArrowRight size={14} color="var(--mantine-color-dimmed)" />
+              )}
+            </Group>
+          </UnstyledButton>
+        );
+      })}
+    </Stack>
+  );
+}
+
 function ReferenceCard({
   reference,
   index,
@@ -929,235 +1099,120 @@ function ReferenceCard({
     targetId: string,
   ) => void | Promise<void>;
 }) {
-  const relationName = firstScalar(reference, ['relation_name']);
-  const relationNames = Array.isArray(reference.relation_names)
-    ? reference.relation_names.filter(isScalar)
+  const { scalars, values, rest: extraEntries } = pickFields(reference, REFERENCE_FIELDS);
+  const relationName = scalars.relationName;
+  const relationNames = Array.isArray(values.relationNames)
+    ? values.relationNames.filter(isScalar)
     : [];
-  const relationType = firstScalar(reference, ['relation_type']);
-  const target = firstScalar(reference, ['target_id', 'target', 'id']);
-  const extraEntries = scalarEntries(reference, HANDLED_REFERENCE_FIELDS);
+  const relationType = scalars.relationType;
+  const target = scalars.target;
   const targetId = target === undefined || target === null ? '' : String(target).trim();
   const targetIsExternalLink = typeof target === 'string' && URL_PATTERN.test(target);
-  const [resolution, setResolution] = useState<{
-    status: 'idle' | 'loading' | 'resolved' | 'opening' | 'error';
-    events: ReferenceTargetMatch[];
-    hasMore: boolean;
-    openingEventId?: string;
-    error?: string;
-  }>({ status: 'idle', events: [], hasMore: false });
-
-  const openMatch = async (event: ReferenceTargetMatch) => {
-    if (!onSelectEvent) return;
-    setResolution((current) => ({
-      ...current,
-      status: 'opening',
-      openingEventId: event.event_id,
-      error: undefined,
-    }));
-    try {
-      await onSelectEvent(event, targetId);
-      setResolution((current) => ({
-        ...current,
-        status: 'resolved',
-        openingEventId: undefined,
-      }));
-    } catch (error) {
-      setResolution((current) => ({
-        ...current,
-        status: 'error',
-        openingEventId: undefined,
-        error: error instanceof Error ? error.message : 'Failed to open the referenced event',
-      }));
-    }
-  };
-
-  const resolveTarget = async () => {
-    if (!onSelectEvent || !targetId || resolution.status === 'loading' || resolution.status === 'opening') {
-      return;
-    }
-
-    if (resolution.status === 'resolved' && resolution.events.length !== 1) {
-      setResolution({ status: 'idle', events: [], hasMore: false });
-      return;
-    }
-
-    setResolution({ status: 'loading', events: [], hasMore: false });
-    try {
-      const result = await api.resolveReferenceTarget(targetId);
-      if (result.events.length === 1) {
-        setResolution({ status: 'resolved', events: result.events, hasMore: result.has_more });
-        await openMatch(result.events[0]);
-        return;
-      }
-      setResolution({
-        status: 'resolved',
-        events: result.events,
-        hasMore: result.has_more,
-      });
-    } catch (error) {
-      setResolution({
-        status: 'error',
-        events: [],
-        hasMore: false,
-        error: error instanceof Error ? error.message : 'Failed to resolve this reference',
-      });
-    }
-  };
+  const { resolution, openMatch, resolveTarget } = useReferenceResolution(
+    targetId,
+    onSelectEvent,
+  );
 
   return (
-    <Box className="reference-card">
-      <Group gap="sm" wrap="nowrap" align="flex-start">
+    <EvidenceCard
+      className="reference-card"
+      icon={
         <ThemeIcon variant="light" color="forensicBlue" size="md">
           <IconArrowRight size={15} />
         </ThemeIcon>
-        <Box style={{ minWidth: 0, flex: 1 }}>
-          <Group gap="xs" mb={6}>
-            <Text className="structured-eyebrow">Reference {index + 1}</Text>
-            {relationName !== undefined ? (
-              <Badge size="xs" variant="light" color="forensicBlue" tt="none">
-                {scalarText(relationName)}
-              </Badge>
-            ) : null}
-            {relationType !== undefined ? (
-              <Badge size="xs" variant="outline" color="gray" tt="none">
-                {scalarText(relationType)}
-              </Badge>
-            ) : null}
-          </Group>
-
-          {target !== undefined ? (
-            <Box className="reference-target">
-              {onSelectEvent && targetId && !targetIsExternalLink ? (
-                <UnstyledButton
-                  onClick={() => void resolveTarget()}
-                  aria-label={`Open referenced object ${targetId}`}
-                  className="reference-target__button"
-                >
-                  <Group gap="xs" justify="space-between" wrap="nowrap" align="center">
-                    <Box style={{ minWidth: 0, flex: 1 }}>
-                      <Text className="structured-key" mb={3}>
-                        Target
-                      </Text>
-                      <ScalarValue value={target} />
-                    </Box>
-                    <Tooltip label="Open reference" position="left" withArrow>
-                      <Box component="span" className="reference-target__action" aria-hidden="true">
-                        {resolution.status === 'loading' || resolution.status === 'opening' ? (
-                          <Loader size={13} color="forensicBlue" />
-                        ) : (
-                          <IconChevronRight size={17} stroke={2} />
-                        )}
-                      </Box>
-                    </Tooltip>
-                  </Group>
-                </UnstyledButton>
-              ) : (
-                <Box style={{ minWidth: 0 }}>
+      }
+      eyebrow={`Reference ${index + 1}`}
+      badges={
+        <>
+          {relationName !== undefined ? (
+            <Badge size="xs" variant="light" color="forensicBlue" tt="none">
+              {scalarText(relationName)}
+            </Badge>
+          ) : null}
+          {relationType !== undefined ? (
+            <Badge size="xs" variant="outline" color="gray" tt="none">
+              {scalarText(relationType)}
+            </Badge>
+          ) : null}
+        </>
+      }
+    >
+      {target !== undefined ? (
+        <Box className="reference-target">
+          {onSelectEvent && targetId && !targetIsExternalLink ? (
+            <UnstyledButton
+              onClick={() => void resolveTarget()}
+              aria-label={`Open referenced object ${targetId}`}
+              className="reference-target__button"
+            >
+              <Group gap="xs" justify="space-between" wrap="nowrap" align="center">
+                <Box style={{ minWidth: 0, flex: 1 }}>
                   <Text className="structured-key" mb={3}>
                     Target
                   </Text>
                   <ScalarValue value={target} />
                 </Box>
-              )}
-
-              {resolution.status === 'resolved' && resolution.events.length === 0 ? (
-                <Text size="xs" c="dimmed" mt="xs" role="status">
-                  No imported timeline event matches this object.
-                </Text>
-              ) : null}
-
-              {resolution.events.length > 1 ? (
-                <Stack gap={5} mt="xs" aria-label={`Events matching ${targetId}`}>
-                  <Text size="xs" c="dimmed">
-                    {resolution.events.length} matching timeline events
-                    {resolution.hasMore ? ' · more matches available' : ''}
-                  </Text>
-                  {resolution.events.map((event) => {
-                    const opening = resolution.status === 'opening'
-                      && resolution.openingEventId === event.event_id;
-                    return (
-                      <UnstyledButton
-                        key={event.event_id}
-                        onClick={() => void openMatch(event)}
-                        aria-label={`Open ${event.title || event.entity || event.event_id}`}
-                        p={6}
-                        style={{
-                          width: '100%',
-                          textAlign: 'left',
-                          border: '1px solid var(--mantine-color-dark-5)',
-                          borderRadius: 'var(--mantine-radius-xs)',
-                          background: 'rgba(0, 0, 0, 0.14)',
-                        }}
-                      >
-                        <Group gap={6} wrap="nowrap" align="flex-start">
-                          {event.score > 0 ? (
-                            <Badge
-                              size="xs"
-                              variant="filled"
-                              color="gray"
-                              style={{ backgroundColor: getThorScoreColor(event.score, 'css'), color: '#000' }}
-                            >
-                              {Math.round(event.score)}
-                            </Badge>
-                          ) : null}
-                          <Box style={{ minWidth: 0, flex: 1 }}>
-                            <Group gap={6} wrap="wrap">
-                              <Text size="xs" c="dimmed" ff="monospace">
-                                {formatEventTime(event, true)}
-                              </Text>
-                              <Badge
-                                size="xs"
-                                variant="light"
-                                color={getObjectTypeColor(event.object_type)}
-                                tt="none"
-                              >
-                                {event.object_type}
-                              </Badge>
-                            </Group>
-                            <Text size="xs" fw={600} lineClamp={1} mt={2}>
-                              {event.title || event.entity || 'Untitled event'}
-                            </Text>
-                            <Text size="xs" c="dimmed" lineClamp={1}>
-                              {event.time_kind}
-                            </Text>
-                          </Box>
-                          {opening ? (
-                            <Loader size={13} color="forensicBlue" />
-                          ) : (
-                            <IconArrowRight size={14} color="var(--mantine-color-dimmed)" />
-                          )}
-                        </Group>
-                      </UnstyledButton>
-                    );
-                  })}
-                </Stack>
-              ) : null}
-
-              {resolution.status === 'error' ? (
-                <Text size="xs" c="forensicRed.3" mt="xs" role="alert">
-                  {resolution.error}
-                </Text>
-              ) : null}
-            </Box>
-          ) : null}
-
-          {relationNames.length > 0 ? (
-            <Box mt="xs">
-              <Text className="structured-key" mb={5}>
-                Also known as
+                <Tooltip label="Open reference" position="left" withArrow>
+                  <Box component="span" className="reference-target__action" aria-hidden="true">
+                    {resolution.status === 'loading' || resolution.status === 'opening' ? (
+                      <Loader size={13} color="forensicBlue" />
+                    ) : (
+                      <IconChevronRight size={17} stroke={2} />
+                    )}
+                  </Box>
+                </Tooltip>
+              </Group>
+            </UnstyledButton>
+          ) : (
+            <Box style={{ minWidth: 0 }}>
+              <Text className="structured-key" mb={3}>
+                Target
               </Text>
-              <ScalarList values={relationNames} />
+              <ScalarValue value={target} />
             </Box>
+          )}
+
+          {resolution.status === 'resolved' && resolution.events.length === 0 ? (
+            <Text size="xs" c="dimmed" mt="xs" role="status">
+              No imported timeline event matches this object.
+            </Text>
           ) : null}
 
-          {extraEntries.length > 0 ? (
-            <Box mt="xs">
-              <FieldGrid entries={extraEntries} />
-            </Box>
+          {resolution.events.length > 1 ? (
+            <ReferenceMatchList
+              targetId={targetId}
+              events={resolution.events}
+              hasMore={resolution.hasMore}
+              openingEventId={
+                resolution.status === 'opening' ? resolution.openingEventId : undefined
+              }
+              onOpen={(event) => void openMatch(event)}
+            />
+          ) : null}
+
+          {resolution.status === 'error' ? (
+            <Text size="xs" c="forensicRed.3" mt="xs" role="alert">
+              {resolution.error}
+            </Text>
           ) : null}
         </Box>
-      </Group>
-    </Box>
+      ) : null}
+
+      {relationNames.length > 0 ? (
+        <Box mt="xs">
+          <Text className="structured-key" mb={5}>
+            Also known as
+          </Text>
+          <ScalarList values={relationNames} />
+        </Box>
+      ) : null}
+
+      {extraEntries.length > 0 ? (
+        <Box mt="xs">
+          <FieldGrid entries={extraEntries} />
+        </Box>
+      ) : null}
+    </EvidenceCard>
   );
 }
 
@@ -1203,7 +1258,7 @@ export const ReferencesDetails = memo(function ReferencesDetails({
       {references.length > 0 ? (
         references.map((reference, index) => (
           <ReferenceCard
-            key={`${index}:${String(firstScalar(reference, ['target_id', 'target', 'id']) ?? '')}`}
+            key={`${index}:${String(firstScalar(reference, REFERENCE_FIELDS.target) ?? '')}`}
             reference={reference}
             index={index}
             onSelectEvent={onSelectEvent}

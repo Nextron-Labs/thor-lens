@@ -28,6 +28,7 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import type { ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
+import { SHORTCUTS, shortcutKeyLabel } from '../hooks/shortcuts';
 import { ConnectAIPanel } from './ConnectAIPanel';
 
 // Truncate string in the middle, showing start and end
@@ -122,22 +123,6 @@ interface SettingsModalProps {
   onRemoveExclusionFilter: (id: number) => void;
   onClearAllTags: () => void;
 }
-
-// All keyboard shortcuts for reference
-const SHORTCUTS = [
-  { key: '↑', altKey: null, description: 'Previous event' },
-  { key: '↓', altKey: null, description: 'Next event' },
-  { key: '←', altKey: null, description: 'Hide detail pane' },
-  { key: '→', altKey: null, description: 'Show detail pane' },
-  { key: 'b', altKey: null, description: 'Toggle bookmark' },
-  { key: 't', altKey: null, description: 'Focus tag input' },
-  { key: '/', altKey: null, description: 'Focus search' },
-  { key: 'd', altKey: null, description: 'Clear brush selection' },
-  { key: 'c', altKey: null, description: 'Clear search' },
-  { key: 'f', altKey: null, description: 'Add entity to exclusion filters' },
-  { key: 'p', altKey: null, description: 'Add parent path to exclusion filters' },
-  { key: 'Esc', altKey: null, description: 'Hide detail pane' },
-];
 
 export function SettingsModal({ 
   opened, 
@@ -364,13 +349,17 @@ export function SettingsModal({
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
-                  {SHORTCUTS.map((shortcut, i) => (
-                    <Table.Tr key={i}>
+                  {SHORTCUTS.map((shortcut) => (
+                    <Table.Tr key={shortcut.handler}>
                       <Table.Td>
-                        <Kbd size="sm">{shortcut.key}</Kbd>
+                        <Group gap={4}>
+                          {shortcut.keys.map((key) => (
+                            <Kbd key={key} size="sm">{shortcutKeyLabel(key)}</Kbd>
+                          ))}
+                        </Group>
                       </Table.Td>
                       <Table.Td>
-                        <Text size="sm">{shortcut.description}</Text>
+                        <Text size="sm">{shortcut.label}</Text>
                       </Table.Td>
                     </Table.Tr>
                   ))}

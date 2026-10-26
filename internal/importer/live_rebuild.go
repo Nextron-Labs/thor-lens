@@ -139,6 +139,10 @@ func (l *LiveCase) stageLiveRebuild(ctx context.Context, checkpoint LiveCheckpoi
 		}
 	}()
 
+	ingestion, err := encodeLiveIngestion(checkpoint.Ingestion)
+	if err != nil {
+		return liveProjectionState{}, liveRebuildJournal{}, err
+	}
 	builder := &LiveCase{
 		cfg: l.cfg, location: l.location,
 		state: newLiveProjectionState(l.cfg, l.state.ImportTime),
@@ -159,14 +163,14 @@ func (l *LiveCase) stageLiveRebuild(ctx context.Context, checkpoint LiveCheckpoi
 				return liveProjectionState{}, liveRebuildJournal{}, ErrLiveStateCorrupt
 			}
 			if !wroteBatch {
-				if err := builder.writeStagedRebuildBatch(ctx, stageEvents, stageBatchWork, checkpoint, nil); err != nil {
+				if err := builder.writeStagedRebuildBatch(ctx, stageEvents, stageBatchWork, ingestion, nil); err != nil {
 					return liveProjectionState{}, liveRebuildJournal{}, err
 				}
 				wroteBatch = true
 			}
 			break
 		}
-		if err := builder.writeStagedRebuildBatch(ctx, stageEvents, stageBatchWork, checkpoint, planned); err != nil {
+		if err := builder.writeStagedRebuildBatch(ctx, stageEvents, stageBatchWork, ingestion, planned); err != nil {
 			return liveProjectionState{}, liveRebuildJournal{}, err
 		}
 		wroteBatch = true
@@ -187,6 +191,12 @@ func (l *LiveCase) stageLiveRebuild(ctx context.Context, checkpoint LiveCheckpoi
 		batchIDs = append(batchIDs, batch.ID)
 	}
 	sort.Strings(batchIDs)
+	// The replacement's batches name this copy, and the journal that commits
+	// them is written after it. The current generation does not need the copy
+	// it replaces: its state.json holds the newest batch.
+	if err := ingestion.write(l.cfg.CaseDir); err != nil {
+		return liveProjectionState{}, liveRebuildJournal{}, err
+	}
 	journal := liveRebuildJournal{
 		Version: liveRebuildJournalVersion, SessionID: l.cfg.SessionID,
 		CaseName: l.cfg.CaseName, BatchIDs: batchIDs,
@@ -202,7 +212,7 @@ func (l *LiveCase) writeStagedRebuildBatch(
 	ctx context.Context,
 	eventsDir string,
 	stagingDir string,
-	checkpoint LiveCheckpoint,
+	ingestion liveIngestion,
 	planned []plannedLiveRange,
 ) error {
 	events, delta, diagnostics, ranges, err := l.normalizeRanges(ctx, planned)
@@ -210,11 +220,11 @@ func (l *LiveCase) writeStagedRebuildBatch(
 		return err
 	}
 	metadata := liveBatchMetadata{
-		Version: liveProjectionVersion, SchemaVersion: liveSchemaVersion,
+		Version: liveBatchMetadataVersion, SchemaVersion: liveSchemaVersion,
 		SessionID: l.state.SessionID, CaseName: l.state.CaseName,
 		PreviousRevision: l.state.Revision, Revision: l.state.Revision + 1,
 		ImportTime: l.state.ImportTime, LogTimezone: l.state.LogTimezone,
-		Ranges: ranges, Delta: delta, Ingestion: timeline.CloneIngestionMeta(checkpoint.Ingestion),
+		Ranges: ranges, Delta: delta, IngestionSHA256: ingestion.sha256,
 	}
 	metadata.BatchID, err = liveBatchID(metadata)
 	if err != nil {
@@ -231,7 +241,11 @@ func (l *LiveCase) writeStagedRebuildBatch(
 	if _, err := storage.WriteLiveBatch(eventsDir, stagingDir, metadata.BatchID, encoded, events, artifacts); err != nil {
 		return err
 	}
-	return applyLiveBatchMetadata(&l.state, metadata)
+	if err := applyLiveBatchMetadata(&l.state, metadata); err != nil {
+		return err
+	}
+	l.state.Ingestion = timeline.CloneIngestionMeta(ingestion.meta)
+	return nil
 }
 
 func (l *LiveCase) publishLiveRebuild(next liveProjectionState, journal liveRebuildJournal) error {

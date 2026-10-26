@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "id": "r000000000002-18e433cb5e9c51817468ab64",
+  "relative_path": "batches/r000000000002-18e433cb5e9c51817468ab64",
+  "metadata": {
+    "version": 1,
+    "schema_version": 1,
+    "session_id": "session-inline-ingestion",
+    "case_name": "inline-ingestion",
+    "batch_id": "r000000000002-18e433cb5e9c51817468ab64",
+    "previous_revision": 1,
+    "revision": 2,
+    "import_time": "2026-10-26T01:18:38.370297Z",
+    "log_timezone": "UTC",
+    "ranges": [
+      {
+        "name": "beta.jsonl",
+        "start_byte": 0,
+        "end_byte": 378,
+        "start_line": 0,
+        "end_line": 2,
+        "receiver_records_after": 2,
+        "caught_up": true
+      }
+    ],
+    "delta": {
+      "result": {
+        "InputLines": 2,
+        "InputBytes": 378,
+        "NormalizedLines": 1,
+        "FallbackLines": 1,
+        "TimelineRows": 2,
+        "UntimedRows": 1,
+        "SourceRecords": 2,
+        "TimelineTimedRows": 1,
+        "ObservationOnlyRows": 0,
+        "FullyUntimedRows": 1,
+        "AssessmentSourceRecords": 1,
+        "TimedAssessmentRecords": 1,
+        "DetectionBearingSourceRecords": 0,
+        "SourceObjectTypeCounts": {
+          "file": 1,
+          "unparsed record": 1
+        },
+        "TimeBasisCounts": {
+          "artifact": 1,
+          "none": 1
+        },
+        "RecordKindCounts": {
+          "assessment": 1,
+          "diagnostic": 1
+        },
+        "ExtractedLogTimes": 0,
+        "ParseErrors": 1,
+        "TimestampErrors": 0,
+        "Diagnostics": 1,
+        "ParseErrorReport": "import_diagnostics.jsonl",
+        "SkippedFiles": null,
+        "FileResults": null
+      },
+      "object_type_counts": {
+        "file": 1,
+        "unparsed record": 1
+      },
+      "hostnames": [
+        "BETA"
+      ],
+      "min_ts": "2026-08-21T09:00:00Z",
+      "max_ts": "2026-08-21T09:00:00Z"
+    },
+    "ingestion": {
+      "network_received": true,
+      "transport": "tcp",
+      "session_id": "session-inline-ingestion",
+      "sessions": 2,
+      "connections_accepted": 2,
+      "denied_connections": 0,
+      "transport_errors": 0,
+      "lifecycle": "open",
+      "health": "healthy",
+      "completeness": "partial",
+      "coverage": "partial",
+      "records": 4,
+      "bytes": 858,
+      "rejected": 0,
+      "diagnostics": 0,
+      "identified_scans": 2,
+      "reported_complete_scans": 0,
+      "population_eligible_scans": 0,
+      "unidentified_records": 0,
+      "first_received_at": "2026-08-22T10:41:00Z",
+      "last_received_at": "2026-08-22T10:43:00Z",
+      "finalization": {
+        "status": "open",
+        "finalized_at": "0001-01-01T00:00:00Z",
+        "allow_partial": false
+      },
+      "sources": [
+        {
+          "name": "alpha.jsonl",
+          "hostname": "ALPHA",
+          "scan_id": "scan-a",
+          "records": 2,
+          "bytes": 480
+        },
+        {
+          "name": "beta.jsonl",
+          "hostname": "BETA",
+          "scan_id": "scan-b",
+          "records": 2,
+          "bytes": 378
+        }
+      ],
+      "scans": [
+        {
+          "scan_ref": "scan-ref-scan-a",
+          "hostname": "ALPHA",
+          "scan_id": "scan-a",
+          "records": 2,
+          "first_received_at": "2026-08-22T10:41:00Z",
+          "last_received_at": "2026-08-22T10:43:00Z",
+          "messages": {
+            "Info": 2
+          },
+          "finish_observed": false,
+          "completion_marker_count": 0,
+          "coverage": "partial",
+          "population_eligible": false
+        },
+        {
+          "scan_ref": "scan-ref-scan-b",
+          "hostname": "BETA",
+          "scan_id": "scan-b",
+          "records": 2,
+          "first_received_at": "2026-08-22T10:41:00Z",
+          "last_received_at": "2026-08-22T10:43:00Z",
+          "messages": {
+            "Info": 2
+          },
+          "finish_observed": false,
+          "completion_marker_count": 0,
+          "coverage": "partial",
+          "population_eligible": false
+        }
+      ]
+    }
+  },
+  "segments": [
+    {
+      "relative_path": "batches/r000000000002-18e433cb5e9c51817468ab64/month=1970-01-01/part-0000.parquet",
+      "rows": 1,
+      "bytes": 7602,
+      "sha256": "c8d873c3e7a864e60033bf325feb65631faa8fe648a8297b319915f2fbca1f57"
+    },
+    {
+      "relative_path": "batches/r000000000002-18e433cb5e9c51817468ab64/month=2026-08-01/part-0000.parquet",
+      "rows": 1,
+      "bytes": 7887,
+      "sha256": "3c512486e7bb6c1a4043cf09c637283d9dd75d4876c35261ff5bf9a5c79e0277"
+    }
+  ],
+  "artifacts": [
+    {
+      "relative_path": "batches/r000000000002-18e433cb5e9c51817468ab64/diagnostics.jsonl",
+      "bytes": 354,
+      "sha256": "ff984bb1cd91d32dcfe4c715d2dbaeffea69be5dc2866ce7c2d8f1d6244a9c71"
+    }
+  ]
+}

@@ -242,6 +242,7 @@ export function ScenarioManager() {
                     type="button"
                     key={scenario.path}
                     onClick={() => selectScenario(scenario.path)}
+                    aria-current={selected ? 'true' : undefined}
                     p="sm"
                     style={{
                       width: '100%',

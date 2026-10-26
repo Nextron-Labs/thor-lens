@@ -2,7 +2,6 @@ package importer
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -140,41 +139,7 @@ func TestLiveCaseRecoversBatchPublishedBeforeStateCheckpoint(t *testing.T) {
 
 	appendLiveLines(t, spool, liveTimedAssessment)
 	secondCheckpoint := liveTestCheckpoint(t, sessionID, spool, 2, false, "open")
-	live.mu.Lock()
-	planned, _, err := live.planRanges(secondCheckpoint)
-	if err != nil {
-		live.mu.Unlock()
-		t.Fatal(err)
-	}
-	events, delta, diagnostics, ranges, err := live.normalizeRanges(context.Background(), planned)
-	if err != nil {
-		live.mu.Unlock()
-		t.Fatal(err)
-	}
-	metadata := liveBatchMetadata{
-		Version: liveProjectionVersion, SchemaVersion: liveSchemaVersion,
-		SessionID: sessionID, CaseName: "crash-case", PreviousRevision: 1, Revision: 2,
-		ImportTime: live.state.ImportTime, LogTimezone: live.state.LogTimezone,
-		Ranges: ranges, Delta: delta, Ingestion: timeline.CloneIngestionMeta(secondCheckpoint.Ingestion),
-	}
-	metadata.BatchID, err = liveBatchID(metadata)
-	if err != nil {
-		live.mu.Unlock()
-		t.Fatal(err)
-	}
-	encoded, _ := json.Marshal(metadata)
-	artifacts := map[string][]byte(nil)
-	if len(diagnostics) > 0 {
-		artifacts = map[string][]byte{"diagnostics.jsonl": diagnostics}
-	}
-	_, err = storage.WriteLiveBatch(
-		filepath.Join(caseDir, "events"), filepath.Join(caseDir, ".live", "staging"),
-		metadata.BatchID, encoded, events, artifacts,
-	)
-	live.mu.Unlock()
-	if err != nil {
-		t.Fatalf("publish simulated crash-window batch: %v", err)
-	}
+	publishLiveBatchWithoutCheckpoint(t, live, secondCheckpoint)
 
 	recovered, err := OpenLive(LiveConfig{CaseName: "crash-case", CaseDir: caseDir, SessionID: sessionID, LogTimezone: "UTC"})
 	if err != nil {
@@ -188,6 +153,7 @@ func TestLiveCaseRecoversBatchPublishedBeforeStateCheckpoint(t *testing.T) {
 	if err != nil || meta.InputLines != 2 {
 		t.Fatalf("repaired meta = %#v, error = %v", meta, err)
 	}
+	assertLiveIngestion(t, caseDir, secondCheckpoint.Ingestion)
 }
 
 func TestLiveCaseAggregateAccountingMatchesWholeFileImporter(t *testing.T) {

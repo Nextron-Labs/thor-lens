@@ -24,14 +24,7 @@ describe('timedAssessmentPercent', () => {
 
 describe('timelinePointCount', () => {
   it('takes the timed rows the metadata reports', () => {
-    expect(timelinePointCount({ timeline_timed_rows: 0, timeline_rows: 10, untimed_rows: 2 })).toBe(0);
-    expect(timelinePointCount({ timeline_timed_rows: 7, timeline_rows: 10, untimed_rows: 2 })).toBe(7);
-  });
-
-  it('subtracts the untimed rows in older metadata', () => {
-    expect(timelinePointCount({ timeline_rows: 10, untimed_rows: 2 })).toBe(8);
-    expect(timelinePointCount({ timeline_rows: 10 })).toBe(10);
-    expect(timelinePointCount({ timeline_rows: 2, untimed_rows: 5 })).toBe(0);
-    expect(timelinePointCount({})).toBe(0);
+    expect(timelinePointCount({ timeline_timed_rows: 0 })).toBe(0);
+    expect(timelinePointCount({ timeline_timed_rows: 7 })).toBe(7);
   });
 });

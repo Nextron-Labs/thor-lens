@@ -68,13 +68,13 @@ import type {
 } from '../api/types';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
+import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
 
-type CaseTypeFilter = 'all' | CaseAnnotationType;
 type CaseSortDirection = 'asc' | 'desc';
 
 interface CaseViewProps {
@@ -273,15 +273,6 @@ function visibleTags(
     ? event.tag_details
     : (event.tags || []).map((name) => ({ name, category: 'human' as const }));
   return details.filter((tag) => categories.includes(tag.category));
-}
-
-function visibleComments(
-  event: CaseEvent,
-  typeFilter: CaseTypeFilter,
-  categories: AnnotationCategory[],
-): Comment[] {
-  if (typeFilter !== 'all' && typeFilter !== 'comment') return [];
-  return (event.comments || []).filter((comment) => categories.includes(comment.category));
 }
 
 function visibleBookmarks(
@@ -503,29 +494,13 @@ function CaseEventCard({
   onRestore: () => void;
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
-  const comments = visibleComments(event, typeFilter, categories);
+  const {
+    visible: comments,
+    expanded: expandedComments,
+    earlierAgentNotes,
+  } = partitionCaseComments(event, typeFilter, categories);
   const assessments = visibleAssessments(event, typeFilter, categories);
-  const assessmentRunKeys = new Set((event.ai_assessments || [])
-    .filter((assessment) => Boolean(assessment.run_id))
-    .map((assessment) => `${assessment.event_id}\u0000${assessment.run_id}`));
-  const exposeAllComments = typeFilter === 'comment';
   const hasStructuredAssessments = (event.ai_assessments || []).length > 0;
-  const humanComments = comments.filter((comment) => comment.category === 'human');
-  const agentComments = comments.filter((comment) => comment.category === 'agent');
-  const assessmentBackedComments = exposeAllComments ? [] : agentComments.filter((comment) => (
-    Boolean(comment.provenance?.run_id)
-      && assessmentRunKeys.has(`${comment.event_id}\u0000${comment.provenance?.run_id}`)
-  ));
-  const assessmentBackedCommentIDs = new Set(assessmentBackedComments.map((comment) => comment.id));
-  const unmatchedAgentComments = agentComments.filter((comment) => !assessmentBackedCommentIDs.has(comment.id));
-  const expandedComments = exposeAllComments
-    ? comments
-    : hasStructuredAssessments
-      ? humanComments
-      : comments;
-  const earlierAgentNotes = !exposeAllComments && hasStructuredAssessments
-    ? unmatchedAgentComments
-    : [];
   const tags = visibleTags(event, typeFilter, categories);
   const bookmarks = visibleBookmarks(event, typeFilter, categories);
   const objectTypeColor = getObjectTypeColor(event.object_type);

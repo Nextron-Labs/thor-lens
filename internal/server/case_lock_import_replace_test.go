@@ -44,7 +44,7 @@ func TestImportReplaceRefusesCaseOpenInService(t *testing.T) {
 	}
 
 	// Closed in the service, the case can be replaced.
-	if !host.deactivateCase() {
+	if !host.deactivateCase(false) {
 		t.Fatal("deactivateCase() found no open case")
 	}
 	if _, err := importer.Run(cfg); err != nil {

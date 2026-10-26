@@ -75,7 +75,12 @@ For an AI client on another machine, expand **Connect from another system**.
 The panel generates either a one-time SSH tunnel command or a reusable
 `~/.ssh/config` entry. Enter the SSH account, the hostname or IP of the system
 running THOR Lens, and optionally a different local port if the suggested port
-is occupied. The resulting client-side MCP endpoint is shown separately.
+is occupied. The command and the entry can be copied once the account and host
+are filled in; brackets around an IPv6 address are dropped, because `ssh` would
+keep them as part of the host name. The resulting client-side MCP endpoint is
+shown separately, with the setup command or configuration of the selected
+client for that endpoint. When the browser refuses a copy, the panel says so;
+select and copy the text manually.
 
 THOR Lens uses the browser hostname as a suggestion only when the page was
 opened through a non-loopback address. It does not guess a LAN address from
@@ -121,11 +126,11 @@ The evidence table supports:
 - tag matching with `OR` or `AND` logic; and
 - saved entity/path exclusions.
 
-Object Types, Time Kind, and Exclusions start collapsed. Timeline meaning is
-expanded when semantic timestamp metadata is available, and Hosts is expanded
-for multi-host cases. Counts are loaded independently from the current evidence
-page, so a brief loading state is normal when a case opens. The refresh button
-reloads evidence and annotations.
+Object Types, Time Kind, Timeline meaning, and Exclusions start collapsed.
+Timeline meaning appears only when semantic timestamp metadata is available,
+and Hosts appears, expanded, only for multi-host cases. Counts are loaded
+independently from the current evidence page, so a brief loading state is
+normal when a case opens. The refresh button reloads evidence and annotations.
 
 An active-filter summary appears above the table. It distinguishes imported
 source records from expanded timeline points and provides direct views for
@@ -166,8 +171,12 @@ selector can override it with an available minute, hour, day, week, month, or
 year interval. Drag across the plot to select a range, click a bucket to zoom,
 or use the preset range buttons, which select whole UTC days ending on the day
 of the latest evidence in the last bar. Back and forward controls traverse recent
-selections, and **Clear selection** returns to the current case range. The
-histogram height is also resizable.
+selections. **Clear Selection**, a double-click on the plot, and `d` remove the
+selected range: the histogram returns to the configured date window or, once
+the whole case range was shown (for example with **Case range**), to the whole
+case range. With the keyboard, `Tab` reaches the bars, the arrow keys, `Home`,
+and `End` move between them, `Enter` or `Space` zooms into the focused bar, and
+`Esc` clears the selection. The histogram height is also resizable.
 
 The automatic bar size fits the range the bars can cover. Without a selected
 range, that is the case's timeline evidence inside the configured date window,
@@ -217,6 +226,8 @@ Detail tabs are:
 
 - **Overview**: normalized evidence fields, timeline time and basis, observation
   time, score, module/scan identity, and source provenance;
+- **Assessments**: the event's structured AI assessments as consensus cards
+  (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
   and new analyst comments;
 - **Subject**: structured `raw_object` data;

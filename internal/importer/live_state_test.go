@@ -3,8 +3,10 @@ package importer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,6 +209,61 @@ func TestLiveBatchMetadataEncodingMatchesPersistedBatches(t *testing.T) {
 	}
 	if string(data) != goldenLiveState {
 		t.Errorf("live state JSON changed:\n got: %s\nwant: %s", data, goldenLiveState)
+	}
+}
+
+// The ID of a version 2 batch is pinned like that of a version 1 batch. Each
+// version holds the receiver's ingestion metadata only its own way: version 1
+// inline, version 2 by SHA-256.
+func TestLiveBatchMetadataVersionsHoldIngestionTheirOwnWay(t *testing.T) {
+	const goldenNamedBatchID = "r000000000001-fc861311594a55516f3e4683"
+	const ingestionSHA256 = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
+	golden := `{"version":2,` + strings.TrimSuffix(strings.TrimPrefix(goldenLiveBatchMetadata, `{"version":1,`), "}") +
+		`,"ingestion_sha256":"` + ingestionSHA256 + `"}`
+	var metadata liveBatchMetadata
+	if err := json.Unmarshal([]byte(golden), &metadata); err != nil {
+		t.Fatalf("decode golden batch metadata: %v", err)
+	}
+	assertJSON(t, "liveBatchMetadata", metadata, golden)
+	id, err := liveBatchID(metadata)
+	if err != nil || id != goldenNamedBatchID {
+		t.Fatalf("liveBatchID() = %q, %v; want %q", id, err, goldenNamedBatchID)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*liveBatchMetadata)
+		valid  bool
+	}{
+		{name: "version 2 naming its ingestion", valid: true},
+		{name: "version 2 without ingestion", mutate: func(m *liveBatchMetadata) { m.IngestionSHA256 = "" }, valid: true},
+		{name: "version 1 with inline ingestion", mutate: func(m *liveBatchMetadata) {
+			m.Version, m.IngestionSHA256, m.Ingestion = 1, "", &timeline.IngestionMeta{SessionID: "session-golden"}
+		}, valid: true},
+		{name: "version 2 with inline ingestion", mutate: func(m *liveBatchMetadata) {
+			m.Ingestion = &timeline.IngestionMeta{SessionID: "session-golden"}
+		}},
+		{name: "version 1 naming its ingestion", mutate: func(m *liveBatchMetadata) { m.Version = 1 }},
+		{name: "version 3", mutate: func(m *liveBatchMetadata) { m.Version = 3 }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			batch := metadata
+			if tt.mutate != nil {
+				tt.mutate(&batch)
+			}
+			var err error
+			if batch.BatchID, err = liveBatchID(batch); err != nil {
+				t.Fatal(err)
+			}
+			state := newLiveProjectionState(
+				LiveConfig{CaseName: "golden", SessionID: "session-golden", LogTimezone: "UTC"}, batch.ImportTime,
+			)
+			if err := applyLiveBatchMetadata(&state, batch); (err == nil) != tt.valid ||
+				(err != nil && !errors.Is(err, ErrLiveStateCorrupt)) {
+				t.Fatalf("applyLiveBatchMetadata() error = %v, want valid = %t", err, tt.valid)
+			}
+		})
 	}
 }
 
