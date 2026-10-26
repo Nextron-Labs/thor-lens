@@ -19,7 +19,8 @@ func TestTagRemovalAndLookupMatchTagsStoredWithBlanks(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	// AddTag stores the tag as given, like the add paths of older versions.
+	// Store the tags as given, like the add paths of older versions; AddTag
+	// now trims them.
 	for _, tag := range []struct{ eventID, name, category string }{
 		{"event-1", " legacy\t", AnnotationCategoryAgent},
 		{"event-2", "legacy", AnnotationCategoryAgent},
@@ -27,8 +28,10 @@ func TestTagRemovalAndLookupMatchTagsStoredWithBlanks(t *testing.T) {
 		{"event-2", "other", AnnotationCategoryHuman},
 		{"event-3", "other", AnnotationCategoryHuman},
 	} {
-		if err := store.AddTag(tag.eventID, tag.name, tag.category); err != nil {
-			t.Fatalf("AddTag(%s, %q, %s) error = %v", tag.eventID, tag.name, tag.category, err)
+		if _, err := store.db.Exec(
+			"INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)", tag.eventID, tag.name, tag.category,
+		); err != nil {
+			t.Fatalf("store tag (%s, %q, %s): %v", tag.eventID, tag.name, tag.category, err)
 		}
 	}
 
