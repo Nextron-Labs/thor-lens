@@ -2,9 +2,7 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync/atomic"
 
@@ -34,14 +32,7 @@ var ollamaPromptReserveChars = max(len(ParseMissionSystemPrompt), len(AnalyzeEve
 
 // OllamaClient implements the LLM Client interface using Ollama's native API.
 type OllamaClient struct {
-	apiKey                  string
-	model                   string
-	baseURL                 string
-	maxTokens               int
-	requestAttempts         int
-	structuredOutputRetries int
-	httpClient              *http.Client
-	telemetry               *telemetryTracker
+	providerClient
 	// evidenceTokens is the evidence budget a local client sizes num_ctx
 	// for. Zero leaves the context window to the server (Ollama Cloud runs
 	// models at their maximum context).
@@ -62,23 +53,12 @@ func NewOllamaClient(config ProviderConfig) *OllamaClient {
 	if model == "" {
 		model = agentconfig.DefaultOllamaCloudModel
 	}
-	maxTokens := config.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 4096
-	}
 
-	return &OllamaClient{
-		apiKey:                  config.APIKey,
-		model:                   model,
-		baseURL:                 baseURL,
-		maxTokens:               maxTokens,
-		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
-		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
-		httpClient: &http.Client{
-			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
-		},
-		telemetry: newTelemetryTracker(ProviderOllama, model),
+	client := &OllamaClient{
+		providerClient: newProviderClient(config, ProviderOllama, baseURL, model),
 	}
+	client.send = client.complete
+	return client
 }
 
 // newLocalOllama is a native client for a local Ollama server. Its
@@ -136,13 +116,7 @@ type ollamaChatResponse struct {
 	EvalCount       int64  `json:"eval_count,omitempty"`
 }
 
-// Chat sends a generic chat message and returns the response.
-func (c *OllamaClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	completion, err := c.doChat(ctx, systemPrompt, userMessage, false, c.maxTokens)
-	return completion.Text, err
-}
-
-func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
+func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
 	messages := []ollamaMessage{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		messages = append(messages, ollamaMessage{Role: "system", Content: systemPrompt})
@@ -162,28 +136,9 @@ func (c *OllamaClient) doChat(ctx context.Context, systemPrompt, userMessage str
 		req.Format = "json"
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat", body, c.requestAttempts, func(req *http.Request) {
-		c.telemetry.recordHTTPRequest()
-		if c.apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.apiKey)
-		}
-	})
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
-	}
-
-	if statusCode != http.StatusOK {
-		return chatCompletion{}, responseStatusError(statusCode, respBody)
-	}
-
 	var chatResp ollamaChatResponse
-	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return chatCompletion{}, responseParseError(statusCode, respBody, err)
+	if err := c.postJSON(ctx, "/chat", req, &chatResp, c.setBearerToken); err != nil {
+		return chatCompletion{}, err
 	}
 	c.telemetry.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0)
 	if chatResp.Error != "" {
@@ -240,73 +195,4 @@ func ollamaPromptCut(promptTokens int64, numCtx, estimated int) bool {
 	default:
 		return promptTokens < int64(estimated/2)
 	}
-}
-
-// Telemetry returns cumulative transport attempts and provider-reported usage.
-func (c *OllamaClient) Telemetry() ClientTelemetry {
-	return c.telemetry.snapshot()
-}
-
-// ChatStructured sends a chat message and parses JSON response into the provided schema.
-func (c *OllamaClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
-	return chatStructuredWithRetries(
-		ctx,
-		systemPrompt,
-		userMessage,
-		schema,
-		c.structuredOutputRetries,
-		c.maxTokens,
-		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			return c.doChat(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
-		},
-	)
-}
-
-// ParseMission extracts goals and initial todos from a mission description.
-func (c *OllamaClient) ParseMission(ctx context.Context, mission string) (*MissionPlan, error) {
-	userMessage := fmt.Sprintf("Mission:\n%s", mission)
-
-	var plan MissionPlan
-	_, err := c.ChatStructured(ctx, ParseMissionSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
-}
-
-// AnalyzeEvent analyzes an event with its surrounding context.
-func (c *OllamaClient) AnalyzeEvent(ctx context.Context, event EventData, context []EventData) (*Analysis, error) {
-	// Compact JSON is the encoding the engine measures against the evidence budget.
-	eventJSON, _ := json.Marshal(event)
-	contextJSON, _ := json.Marshal(context)
-
-	userMessage := fmt.Sprintf("Event to analyze:\n%s\n\nSurrounding context (%d events):\n%s",
-		string(eventJSON), len(context), string(contextJSON))
-
-	var analysis Analysis
-	_, err := c.ChatStructured(ctx, AnalyzeEventSystemPrompt, userMessage, &analysis)
-	if err != nil {
-		return nil, err
-	}
-
-	return &analysis, nil
-}
-
-// DecideActions determines what actions to take based on analysis.
-func (c *OllamaClient) DecideActions(ctx context.Context, event EventData, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
-	eventJSON, _ := json.Marshal(event)
-	analysisJSON, _ := json.MarshalIndent(analysis, "", "  ")
-	goalsJSON, _ := json.MarshalIndent(goals, "", "  ")
-
-	userMessage := fmt.Sprintf("Analyzed event:\n%s\n\nAnalysis:\n%s\n\nInvestigation goals:\n%s",
-		string(eventJSON), string(analysisJSON), string(goalsJSON))
-
-	var plan ActionPlan
-	_, err := c.ChatStructured(ctx, DecideActionsSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
 }

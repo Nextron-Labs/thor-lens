@@ -1,0 +1,3259 @@
+[
+  {
+    "name": "openai/chat",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test assistant."
+            },
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "max_completion_tokens": 4096
+        }
+      }
+    ],
+    "result": "hello",
+    "telemetry": {
+      "provider": "openai",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openai/parse-mission",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "openai",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openai/analyze-event",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "summary": "A service binary runs from ProgramData.",
+      "severity": "high",
+      "verdict": "suspicious",
+      "confidence": 0.7,
+      "related_findings": [
+        "The service svc starts the binary."
+      ],
+      "indicators": [
+        "C:\\ProgramData\\svc.exe"
+      ],
+      "reasoning": "Service binaries rarely live in ProgramData.",
+      "suggested_tags": [
+        "persistence"
+      ]
+    },
+    "telemetry": {
+      "provider": "openai",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openai/decide-actions",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "actions": [
+        {
+          "type": "tag",
+          "event_id": "finding",
+          "value": "persistence"
+        }
+      ],
+      "explanation": "Tag the service binary.",
+      "next_steps": [
+        "Review the service account."
+      ]
+    },
+    "telemetry": {
+      "provider": "openai",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openai/parse-mission/corrected",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "openai",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "openai/parse-mission/cut-off",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+            }
+          ],
+          "max_completion_tokens": 8192,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "openai",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "openai/parse-mission/invalid-twice",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to obtain structured response after 2 attempts: invalid JSON: no JSON object or array; last response excerpt: \"Still no JSON, sorry.\"",
+    "telemetry": {
+      "provider": "openai",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "openai/analyze-event/error-status",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "API error (status 403): <html><head><title>403 Forbidden</title></head><body>Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request b…",
+    "telemetry": {
+      "provider": "openai",
+      "model": "gpt-5.6-terra",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "openai/decide-actions/unparsable",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to parse response (status 200): invalid character '<' looking for beginning of value; response excerpt: \"<html><body>Sign in to the corporate proxy to continue.</body></html>\"",
+    "telemetry": {
+      "provider": "openai",
+      "model": "gpt-5.6-terra",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "openai/parse-mission/transport-error",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gpt-5.6-terra",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to send request: failed to send request after 1 attempts: Post \"http://llm.test/v1/chat/completions\": connection refused",
+    "telemetry": {
+      "provider": "openai",
+      "model": "gpt-5.6-terra",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "openrouter/chat",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test assistant."
+            },
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "max_completion_tokens": 4096
+        }
+      }
+    ],
+    "result": "hello",
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openrouter/parse-mission",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openrouter/analyze-event",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "summary": "A service binary runs from ProgramData.",
+      "severity": "high",
+      "verdict": "suspicious",
+      "confidence": 0.7,
+      "related_findings": [
+        "The service svc starts the binary."
+      ],
+      "indicators": [
+        "C:\\ProgramData\\svc.exe"
+      ],
+      "reasoning": "Service binaries rarely live in ProgramData.",
+      "suggested_tags": [
+        "persistence"
+      ]
+    },
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openrouter/decide-actions",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "actions": [
+        {
+          "type": "tag",
+          "event_id": "finding",
+          "value": "persistence"
+        }
+      ],
+      "explanation": "Tag the service binary.",
+      "next_steps": [
+        "Review the service account."
+      ]
+    },
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "openrouter/parse-mission/corrected",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "openrouter/parse-mission/cut-off",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+            }
+          ],
+          "max_completion_tokens": 8192,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "openrouter/parse-mission/invalid-twice",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to obtain structured response after 2 attempts: invalid JSON: no JSON object or array; last response excerpt: \"Still no JSON, sorry.\"",
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "openrouter/analyze-event/error-status",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "API error (status 403): <html><head><title>403 Forbidden</title></head><body>Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request b…",
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "google/gemini-3.5-flash",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "openrouter/decide-actions/unparsable",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to parse response (status 200): invalid character '<' looking for beginning of value; response excerpt: \"<html><body>Sign in to the corporate proxy to continue.</body></html>\"",
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "google/gemini-3.5-flash",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "openrouter/parse-mission/transport-error",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/api/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_completion_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to send request: failed to send request after 1 attempts: Post \"http://llm.test/api/v1/chat/completions\": connection refused",
+    "telemetry": {
+      "provider": "openrouter",
+      "model": "google/gemini-3.5-flash",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "anthropic/chat",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "You are a test assistant.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ]
+        }
+      }
+    ],
+    "result": "hello",
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "anthropic/parse-mission",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ]
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "anthropic/analyze-event",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ]
+        }
+      }
+    ],
+    "result": {
+      "summary": "A service binary runs from ProgramData.",
+      "severity": "high",
+      "verdict": "suspicious",
+      "confidence": 0.7,
+      "related_findings": [
+        "The service svc starts the binary."
+      ],
+      "indicators": [
+        "C:\\ProgramData\\svc.exe"
+      ],
+      "reasoning": "Service binaries rarely live in ProgramData.",
+      "suggested_tags": [
+        "persistence"
+      ]
+    },
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "anthropic/decide-actions",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ]
+        }
+      }
+    ],
+    "result": {
+      "actions": [
+        {
+          "type": "tag",
+          "event_id": "finding",
+          "value": "persistence"
+        }
+      ],
+      "explanation": "Tag the service binary.",
+      "next_steps": [
+        "Review the service account."
+      ]
+    },
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "anthropic/parse-mission/corrected",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ]
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+            }
+          ]
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "anthropic/parse-mission/cut-off",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ]
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 8192,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+            }
+          ]
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "anthropic/parse-mission/invalid-twice",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ]
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+            }
+          ]
+        }
+      }
+    ],
+    "error": "failed to obtain structured response after 2 attempts: invalid JSON: no JSON object or array; last response excerpt: \"Still no JSON, sorry.\"",
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "anthropic/analyze-event/error-status",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ]
+        }
+      }
+    ],
+    "error": "API error (status 403): <html><head><title>403 Forbidden</title></head><body>Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request b…",
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "anthropic/decide-actions/unparsable",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ]
+        }
+      }
+    ],
+    "error": "failed to parse response (status 200): invalid character '<' looking for beginning of value; response excerpt: \"<html><body>Sign in to the corporate proxy to continue.</body></html>\"",
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "anthropic/parse-mission/transport-error",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://llm.test/v1/messages",
+        "header": {
+          "Anthropic-Version": "2023-06-01",
+          "Content-Type": "application/json",
+          "X-Api-Key": "test-key"
+        },
+        "body": {
+          "model": "claude-sonnet-4-6",
+          "max_tokens": 4096,
+          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ]
+        }
+      }
+    ],
+    "error": "failed to send request: failed to send request after 1 attempts: Post \"http://llm.test/v1/messages\": connection refused",
+    "telemetry": {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-native/chat",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test assistant."
+            },
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "stream": false,
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "result": "hello",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-native/parse-mission",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-native/analyze-event",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "result": {
+      "summary": "A service binary runs from ProgramData.",
+      "severity": "high",
+      "verdict": "suspicious",
+      "confidence": 0.7,
+      "related_findings": [
+        "The service svc starts the binary."
+      ],
+      "indicators": [
+        "C:\\ProgramData\\svc.exe"
+      ],
+      "reasoning": "Service binaries rarely live in ProgramData.",
+      "suggested_tags": [
+        "persistence"
+      ]
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-native/decide-actions",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "result": {
+      "actions": [
+        {
+          "type": "tag",
+          "event_id": "finding",
+          "value": "persistence"
+        }
+      ],
+      "explanation": "Tag the service binary.",
+      "next_steps": [
+        "Review the service account."
+      ]
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-native/parse-mission/corrected",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-native/parse-mission/cut-off",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 8192,
+            "num_ctx": 22528
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-native/parse-mission/invalid-twice",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "error": "failed to obtain structured response after 2 attempts: invalid JSON: no JSON object or array; last response excerpt: \"Still no JSON, sorry.\"",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-native/analyze-event/error-status",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "error": "API error (status 403): <html><head><title>403 Forbidden</title></head><body>Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request b…",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:31b",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-native/decide-actions/unparsable",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "error": "failed to parse response (status 200): invalid character '<' looking for beginning of value; response excerpt: \"<html><body>Sign in to the corporate proxy to continue.</body></html>\"",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:31b",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-native/parse-mission/transport-error",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096,
+            "num_ctx": 18432
+          }
+        }
+      }
+    ],
+    "error": "failed to send request: failed to send request after 1 attempts: Post \"http://ollama.test/api/chat\": connection refused",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:31b",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-cloud/chat",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test assistant."
+            },
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "stream": false,
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "result": "hello",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-cloud/parse-mission",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-cloud/analyze-event",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "result": {
+      "summary": "A service binary runs from ProgramData.",
+      "severity": "high",
+      "verdict": "suspicious",
+      "confidence": 0.7,
+      "related_findings": [
+        "The service svc starts the binary."
+      ],
+      "indicators": [
+        "C:\\ProgramData\\svc.exe"
+      ],
+      "reasoning": "Service binaries rarely live in ProgramData.",
+      "suggested_tags": [
+        "persistence"
+      ]
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-cloud/decide-actions",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "result": {
+      "actions": [
+        {
+          "type": "tag",
+          "event_id": "finding",
+          "value": "persistence"
+        }
+      ],
+      "explanation": "Tag the service binary.",
+      "next_steps": [
+        "Review the service account."
+      ]
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-cloud/parse-mission/corrected",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-cloud/parse-mission/cut-off",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 8192
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-cloud/parse-mission/invalid-twice",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "error": "failed to obtain structured response after 2 attempts: invalid JSON: no JSON object or array; last response excerpt: \"Still no JSON, sorry.\"",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-cloud/analyze-event/error-status",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "error": "API error (status 403): <html><head><title>403 Forbidden</title></head><body>Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request b…",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:cloud",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-cloud/decide-actions/unparsable",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "error": "failed to parse response (status 200): invalid character '<' looking for beginning of value; response excerpt: \"<html><body>Sign in to the corporate proxy to continue.</body></html>\"",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:cloud",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-cloud/parse-mission/transport-error",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "https://ollama.com/api/chat",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:cloud",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "stream": false,
+          "format": "json",
+          "options": {
+            "num_predict": 4096
+          }
+        }
+      }
+    ],
+    "error": "failed to send request: failed to send request after 1 attempts: Post \"https://ollama.com/api/chat\": connection refused",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:cloud",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/chat",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test assistant."
+            },
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "max_tokens": 4096
+        }
+      }
+    ],
+    "result": "hello",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/parse-mission",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/analyze-event",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "summary": "A service binary runs from ProgramData.",
+      "severity": "high",
+      "verdict": "suspicious",
+      "confidence": 0.7,
+      "related_findings": [
+        "The service svc starts the binary."
+      ],
+      "indicators": [
+        "C:\\ProgramData\\svc.exe"
+      ],
+      "reasoning": "Service binaries rarely live in ProgramData.",
+      "suggested_tags": [
+        "persistence"
+      ]
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/decide-actions",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "actions": [
+        {
+          "type": "tag",
+          "event_id": "finding",
+          "value": "persistence"
+        }
+      ],
+      "explanation": "Tag the service binary.",
+      "next_steps": [
+        "Review the service account."
+      ]
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 1,
+      "input_tokens": 4000,
+      "output_tokens": 120,
+      "total_tokens": 4120
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/parse-mission/corrected",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/parse-mission/cut-off",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+            }
+          ],
+          "max_tokens": 8192,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "result": {
+      "goals": [
+        {
+          "id": "goal-1",
+          "description": "Find persistence",
+          "success_criteria": "Every service is explained",
+          "priority": 1
+        }
+      ],
+      "initial_todos": [
+        {
+          "type": "query",
+          "description": "List services",
+          "priority": 2,
+          "query": "service ProgramData"
+        }
+      ],
+      "strategy": "Start from the service finding.",
+      "reasoning": "The mission names persistence."
+    },
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/parse-mission/invalid-twice",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to obtain structured response after 2 attempts: invalid JSON: no JSON object or array; last response excerpt: \"Still no JSON, sorry.\"",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "resolved-model",
+      "http_requests": 2,
+      "input_tokens": 8000,
+      "output_tokens": 240,
+      "total_tokens": 8240
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/analyze-event/error-status",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "API error (status 403): <html><head><title>403 Forbidden</title></head><body>Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request blocked by the proxy policy. Request b…",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:31b",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/decide-actions/unparsable",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to parse response (status 200): invalid character '<' looking for beginning of value; response excerpt: \"<html><body>Sign in to the corporate proxy to continue.</body></html>\"",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:31b",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  },
+  {
+    "name": "ollama-openai-compatible/parse-mission/transport-error",
+    "requests": [
+      {
+        "method": "POST",
+        "url": "http://ollama.test/v1/chat/completions",
+        "header": {
+          "Authorization": "Bearer test-key",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "gemma4:31b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+            },
+            {
+              "role": "user",
+              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+            }
+          ],
+          "max_tokens": 4096,
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    ],
+    "error": "failed to send request: failed to send request after 1 attempts: Post \"http://ollama.test/v1/chat/completions\": connection refused",
+    "telemetry": {
+      "provider": "ollama",
+      "model": "gemma4:31b",
+      "http_requests": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0
+    }
+  }
+]

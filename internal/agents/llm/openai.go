@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -13,15 +12,8 @@ import (
 
 // OpenAIClient implements the LLM Client interface using OpenAI API
 type OpenAIClient struct {
-	apiKey                  string
-	model                   string
-	baseURL                 string
-	maxTokens               int
-	useLegacyMaxTokens      bool
-	requestAttempts         int
-	structuredOutputRetries int
-	httpClient              *http.Client
-	telemetry               *telemetryTracker
+	providerClient
+	useLegacyMaxTokens bool
 }
 
 func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
@@ -30,29 +22,17 @@ func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 		baseURL = "https://api.openai.com/v1"
 	}
 
-	maxTokens := config.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 4096
-	}
-
 	model := config.Model
 	if model == "" {
 		model = agentconfig.DefaultOpenAIModel
 	}
 
-	return &OpenAIClient{
-		apiKey:                  config.APIKey,
-		model:                   model,
-		baseURL:                 baseURL,
-		maxTokens:               maxTokens,
-		useLegacyMaxTokens:      config.useLegacyMaxTokens,
-		requestAttempts:         configuredRequestAttempts(config.RetryAttempts),
-		structuredOutputRetries: configuredStructuredOutputRetries(config.StructuredOutputRetries),
-		httpClient: &http.Client{
-			Timeout: configuredHTTPTimeout(config.TimeoutSeconds),
-		},
-		telemetry: newTelemetryTracker(provider, model),
+	client := &OpenAIClient{
+		providerClient:     newProviderClient(config, provider, baseURL, model),
+		useLegacyMaxTokens: config.useLegacyMaxTokens,
 	}
+	client.send = client.complete
+	return client
 }
 
 // chatRequest represents an OpenAI chat completion request
@@ -98,21 +78,13 @@ type chatResponse struct {
 	} `json:"usage,omitempty"`
 }
 
-// Chat sends a generic chat message and returns the response
-func (c *OpenAIClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	messages := []chatMessage{
-		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: userMessage},
-	}
-
-	completion, err := c.doChat(ctx, messages, false, c.maxTokens)
-	return completion.Text, err
-}
-
-func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, structured bool, maxTokens int) (chatCompletion, error) {
+func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
 	req := chatRequest{
-		Model:    c.model,
-		Messages: messages,
+		Model: c.model,
+		Messages: []chatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userMessage},
+		},
 	}
 	if c.useLegacyMaxTokens {
 		req.MaxTokens = maxTokens
@@ -123,28 +95,9 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 		req.ResponseFormat = &chatResponseFormat{Type: "json_object"}
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+"/chat/completions", body, c.requestAttempts, func(req *http.Request) {
-		c.telemetry.recordHTTPRequest()
-		if c.apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.apiKey)
-		}
-	})
-	if err != nil {
-		return chatCompletion{}, fmt.Errorf("failed to send request: %w", err)
-	}
-
-	if statusCode != http.StatusOK {
-		return chatCompletion{}, responseStatusError(statusCode, respBody)
-	}
-
 	var chatResp chatResponse
-	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return chatCompletion{}, responseParseError(statusCode, respBody, err)
+	if err := c.postJSON(ctx, "/chat/completions", req, &chatResp, c.setBearerToken); err != nil {
+		return chatCompletion{}, err
 	}
 	if chatResp.Usage != nil {
 		inputTokens := chatResp.Usage.PromptTokens
@@ -180,11 +133,6 @@ func (c *OpenAIClient) doChat(ctx context.Context, messages []chatMessage, struc
 	return chatCompletion{Text: choice.Message.Content, Truncated: truncated}, nil
 }
 
-// Telemetry returns cumulative transport attempts and provider-reported usage.
-func (c *OpenAIClient) Telemetry() ClientTelemetry {
-	return c.telemetry.snapshot()
-}
-
 func openAIEmptyChoiceDiagnostic(finishReason string, nativeFinishReason json.RawMessage) string {
 	details := []string{"first response choice contained no message content"}
 	if finishReason != "" {
@@ -197,72 +145,4 @@ func openAIEmptyChoiceDiagnostic(finishReason string, nativeFinishReason json.Ra
 		details = append(details, fmt.Sprintf("native_finish_reason=%q", native))
 	}
 	return strings.Join(details, ", ")
-}
-
-// ChatStructured sends a chat message and parses JSON response into the provided schema
-func (c *OpenAIClient) ChatStructured(ctx context.Context, systemPrompt, userMessage string, schema interface{}) (interface{}, error) {
-	return chatStructuredWithRetries(
-		ctx,
-		systemPrompt,
-		userMessage,
-		schema,
-		c.structuredOutputRetries,
-		c.maxTokens,
-		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			messages := []chatMessage{
-				{Role: "system", Content: structuredSystemPrompt},
-				{Role: "user", Content: structuredUserMessage},
-			}
-			return c.doChat(ctx, messages, true, maxTokens)
-		},
-	)
-}
-
-// ParseMission extracts goals and initial todos from a mission description
-func (c *OpenAIClient) ParseMission(ctx context.Context, mission string) (*MissionPlan, error) {
-	userMessage := fmt.Sprintf("Mission:\n%s", mission)
-
-	var plan MissionPlan
-	_, err := c.ChatStructured(ctx, ParseMissionSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
-}
-
-// AnalyzeEvent analyzes an event with its surrounding context
-func (c *OpenAIClient) AnalyzeEvent(ctx context.Context, event EventData, context []EventData) (*Analysis, error) {
-	// Compact JSON is the encoding the engine measures against the evidence budget.
-	eventJSON, _ := json.Marshal(event)
-	contextJSON, _ := json.Marshal(context)
-
-	userMessage := fmt.Sprintf("Event to analyze:\n%s\n\nSurrounding context (%d events):\n%s",
-		string(eventJSON), len(context), string(contextJSON))
-
-	var analysis Analysis
-	_, err := c.ChatStructured(ctx, AnalyzeEventSystemPrompt, userMessage, &analysis)
-	if err != nil {
-		return nil, err
-	}
-
-	return &analysis, nil
-}
-
-// DecideActions determines what actions to take based on analysis
-func (c *OpenAIClient) DecideActions(ctx context.Context, event EventData, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
-	eventJSON, _ := json.Marshal(event)
-	analysisJSON, _ := json.MarshalIndent(analysis, "", "  ")
-	goalsJSON, _ := json.MarshalIndent(goals, "", "  ")
-
-	userMessage := fmt.Sprintf("Analyzed event:\n%s\n\nAnalysis:\n%s\n\nInvestigation goals:\n%s",
-		string(eventJSON), string(analysisJSON), string(goalsJSON))
-
-	var plan ActionPlan
-	_, err := c.ChatStructured(ctx, DecideActionsSystemPrompt, userMessage, &plan)
-	if err != nil {
-		return nil, err
-	}
-
-	return &plan, nil
 }
