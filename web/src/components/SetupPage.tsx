@@ -1190,11 +1190,13 @@ export function SetupPage({
         ? { label: 'Sealed', color: 'green' }
         : receiverLifecycle === 'finalizing'
           ? { label: 'Sealing', color: 'blue' }
-          : receiverConnections > 0
-            ? { label: `${receiverConnections} receiving`, color: 'blue' }
-            : ingestionInfo.accepting === false
-              ? { label: 'Not accepting', color: 'orange' }
-              : { label: 'Ready', color: 'green' };
+          : receiverLifecycle === 'receive_failed'
+            ? { label: 'Receiving stopped', color: 'red' }
+            : receiverConnections > 0
+              ? { label: `${receiverConnections} receiving`, color: 'blue' }
+              : ingestionInfo.accepting === false
+                ? { label: 'Not accepting', color: 'orange' }
+                : { label: 'Ready', color: 'green' };
   const mcpActiveCase = mcpInfo?.active_case?.trim() || activeServiceCase?.name || '';
   const closeTargetStillCurrent = Boolean(
     closeActiveCaseTarget

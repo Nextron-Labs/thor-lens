@@ -245,3 +245,24 @@ describe('ServiceOperationsView poll', () => {
     expect(requestsTo('GET /api/operations')).toBe(7);
   });
 });
+
+describe('ServiceOperationsView receiver status', () => {
+  it('labels a receive failure Receiving stopped instead of Not accepting', async () => {
+    route('GET /api/ingest', () => ({
+      enabled: true,
+      accepting: false,
+      case_name: 'case-a',
+      session: { case_name: 'case-a', lifecycle: 'receive_failed', active_connections: 0 },
+    } satisfies NetworkIngestResponse));
+    const view = render(
+      <MantineProvider theme={theme} env="test">
+        <ServiceOperationsView meta={meta} />
+      </MantineProvider>,
+    );
+    await settle();
+
+    const section = view.getByRole('region', { name: 'Network receiver' });
+    expect(section.textContent).toContain('Receiving stopped');
+    expect(section.textContent).not.toContain('Not accepting');
+  });
+});

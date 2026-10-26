@@ -113,7 +113,7 @@ for example:
 
 The open default reduces operational friction during incident response, but it
 is not sender authentication. Malformed or unsupported traffic is not imported
-as evidence: rejected frames within the configured size limit are retained in
+as evidence: rejected frames within the 4 MiB record limit are retained in
 diagnostic envelopes and make receiver health partial; oversized frames are
 counted and discarded. A sender that constructs valid THOR JSON Log v3 records
 can still submit them. Received records can also contain sensitive host, file,
@@ -136,7 +136,9 @@ connection; retrying` at most once a minute. Keep the hard open-file limit
 
 Frame assembly is separately bounded: at most eight frames are assembled at
 once into records, an individual record is limited to 4 MiB, and frames that
-are still arriving share 32 MiB (eight records) by default. A frame takes its
+are still arriving share 32 MiB (eight records). These limits have no option,
+except that an `--ingest-max-connections` value below eight lowers the eight
+frames and records to that value. A frame takes its
 share as its bytes arrive, so a sender that stops in the middle of a frame holds
 only what it has sent and does not delay other senders. An oversized frame is
 skipped without being buffered, up to its RFC 6587 length or the next newline,
@@ -278,12 +280,14 @@ case is available for analysis:
 <cases-dir>/.incoming/<ingest-case>/
 ```
 
-The directory and evidence files use owner-only permissions. The manifest
+On Linux and macOS, the directory and evidence files use owner-only
+permissions. On Windows they inherit the access rules of the cases directory;
+restrict that directory where other local users must not read them. The manifest
 contains relative paths and aggregate evidence state; local filesystem paths,
 raw records, certificates, and peer addresses are not returned by the API.
 Received spools remain after publication as the canonical v3 JSON payloads
 accepted from the network. Transport framing and Syslog prefixes are removed.
-Rejected frames within the configured size bound are retained byte-for-byte
+Rejected frames within the record size limit are retained byte-for-byte
 inside diagnostic envelopes. Oversized frames are counted and make the session
 partial, but are deliberately not buffered or stored because doing so would
 defeat the receiver's memory and disk safety limit. Removal is intentionally
@@ -381,7 +385,11 @@ explanation in `projection_error`, and the service log names the cause.
 Finalizing stops that session from accepting more data, projects any remaining
 committed records, and seals the existing case metadata. It does not re-import
 or replace the case, and an already open timeline does not need to be reopened.
-Once Lens accepts a seal request, the seal runs to completion even if the
+Sealing is refused with `409 Conflict` while any THOR sender is connected, and
+the setup page keeps its seal button disabled until the last connection ends.
+Lens does not close a connection because it is idle, so a sender or Syslog
+relay that keeps its connection open must be stopped before the case can be
+sealed. Once Lens accepts a seal request, the seal runs to completion even if the
 browser tab is closed or reloaded; it is bounded at 30 minutes. A seal that
 fails is shown as **Sealing failed** and can be tried again. A seal request that
 arrives once the service has begun to stop is refused with `409 Conflict` and
@@ -429,6 +437,9 @@ On confirmation, Lens rebuilds the queryable case atomically from the remaining
 receive spools. Other scans can continue to receive records during that work.
 The removed scan is tombstoned before its projection is rebuilt, so replaying
 or reconnecting with the same hostname and scan ID cannot silently restore it.
+Records that arrive for the removed scan afterwards are dropped; the receive
+session's manifest counts them for that scan, but the setup page and
+`GET /api/ingest` do not show that count.
 If Lens stops before the rebuilt case is published, or the rebuild fails after
 the removal can no longer be rolled back, the next live projection update
 finishes the rebuild.

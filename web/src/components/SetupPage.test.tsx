@@ -1189,3 +1189,23 @@ describe('SetupPage active service case', () => {
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Deactivate service case' }).disabled).toBe(true);
   });
 });
+
+describe('SetupPage receiver tab', () => {
+  it('labels a receive failure Receiving stopped instead of Not accepting', async () => {
+    route('GET /api/app-state', () => json({
+      ...setupState,
+      ingestion: {
+        enabled: true,
+        accepting: false,
+        case_name: 'live',
+        session: { case_name: 'live', lifecycle: 'receive_failed', active_connections: 0 },
+      },
+    } satisfies ServerAppState));
+    renderSetupPage();
+    await settle();
+
+    const tab = screen.getByRole('tab', { name: /Network receiver/ });
+    expect(tab.textContent).toContain('Receiving stopped');
+    expect(tab.textContent).not.toContain('Not accepting');
+  });
+});

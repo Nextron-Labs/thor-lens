@@ -119,6 +119,7 @@ function receiverPresentation(
   if (lifecycle === 'finalizing') return { color: 'blue', label: 'Finalizing' };
   if (lifecycle === 'published') return { color: 'green', label: 'Sealed' };
   if (lifecycle === 'finalization_failed') return { color: 'red', label: 'Error' };
+  if (lifecycle === 'receive_failed') return { color: 'red', label: 'Receiving stopped' };
   if ((snapshot?.active_connections ?? 0) > 0) return { color: 'blue', label: 'Receiving' };
   if (response.accepting === false) return { color: 'orange', label: 'Not accepting' };
   return { color: 'green', label: 'Listening' };
