@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+import { MantineProvider } from '@mantine/core';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import type { MCPInfo } from '../api/types';
+import { theme } from '../theme';
+import { ConnectAIPanel } from './ConnectAIPanel';
+
+beforeAll(() => {
+  // Mantine needs browser APIs that jsdom does not implement.
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+const info: MCPInfo = {
+  enabled: true,
+  available: true,
+  endpoint: 'http://127.0.0.1:8080/mcp',
+  transport: 'streamable-http',
+  local_only: true,
+  authentication: 'none',
+  server_name: 'THOR Lens MCP',
+  version: '1.0.0',
+  tool_count: 30,
+  resource_count: 2,
+  active_case: 'alpha',
+};
+
+let writeText: Mock<(text: string) => Promise<void>>;
+
+// Without a clipboard, navigator has no clipboard property at all, as in a
+// browser outside a secure context.
+function setClipboard(clipboard: { writeText: (text: string) => Promise<void> } | undefined) {
+  if (clipboard) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+  } else {
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  }
+}
+
+beforeEach(() => {
+  writeText = vi.fn(async () => {});
+  setClipboard({ writeText });
+});
+
+afterEach(() => {
+  cleanup();
+  setClipboard(undefined);
+  vi.restoreAllMocks();
+});
+
+function renderPanel() {
+  render(
+    <MantineProvider theme={theme} env="test">
+      <ConnectAIPanel info={info} />
+    </MantineProvider>,
+  );
+}
+
+function openRemoteGuide() {
+  fireEvent.click(screen.getByRole('button', { name: 'Connect from another system' }));
+}
+
+function type(label: string, value: string) {
+  fireEvent.change(screen.getByRole('textbox', { name: label }), { target: { value } });
+}
+
+// The copy control sits next to the text it copies. The first match in
+// document order is the one outside the collapsed remote guide.
+function copyControlFor(text: string | RegExp): HTMLButtonElement {
+  return within(screen.getAllByText(text)[0].parentElement!).getByRole('button') as HTMLButtonElement;
+}
+
+const SSH_COMMAND = /^ssh -N /;
+const SSH_CONFIG = /^Host thor-lens/;
+
+describe('ConnectAIPanel SSH tunnel', () => {
+  it('keeps the SSH command and config uncopyable until the user and host are entered', async () => {
+    renderPanel();
+    openRemoteGuide();
+
+    expect(screen.getByText(SSH_COMMAND).textContent).toContain('<SSH_USER>@<THOR_LENS_HOST>');
+    expect(copyControlFor(SSH_COMMAND).disabled).toBe(true);
+
+    type('SSH user', 'analyst');
+    expect(screen.getByText(SSH_COMMAND).textContent).toContain('analyst@<THOR_LENS_HOST>');
+    expect(copyControlFor(SSH_COMMAND).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'SSH config' }));
+    expect(screen.getByText(SSH_CONFIG).textContent).toContain('HostName <THOR_LENS_HOST>');
+    expect(copyControlFor(SSH_CONFIG).disabled).toBe(true);
+
+    type('THOR Lens host or IP', 'thorlens-host');
+    expect(copyControlFor(SSH_CONFIG).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: 'One-time command' }));
+    expect(copyControlFor(SSH_COMMAND).disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(copyControlFor(SSH_COMMAND));
+    });
+    expect(writeText).toHaveBeenCalledWith(
+      'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:8080 analyst@thorlens-host',
+    );
+  });
+
+  it('gives the client setup command for the tunnel endpoint', () => {
+    renderPanel();
+    openRemoteGuide();
+    type('Local tunnel port', '18080');
+
+    // The local client keeps the server endpoint; the remote client gets the tunnel.
+    expect(screen.getByText('codex mcp add thor-lens --url http://127.0.0.1:8080/mcp')).toBeTruthy();
+    expect(screen.getByText('codex mcp add thor-lens --url http://127.0.0.1:18080/mcp')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
+    expect(screen.getByText(
+      'claude mcp add --transport http --scope project thor-lens http://127.0.0.1:18080/mcp',
+    )).toBeTruthy();
+  });
+
+  it('removes the brackets of an IPv6 host, which ssh would keep', () => {
+    renderPanel();
+    openRemoteGuide();
+    type('SSH user', 'analyst');
+    type('THOR Lens host or IP', '[2001:db8::1]');
+
+    expect(screen.getByText(SSH_COMMAND).textContent).toMatch(/ analyst@2001:db8::1$/);
+    expect(copyControlFor(SSH_COMMAND).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: 'SSH config' }));
+    expect(screen.getByText(SSH_CONFIG).textContent).toContain('HostName 2001:db8::1\n');
+  });
+
+  it('refuses a bracket inside a host name', () => {
+    renderPanel();
+    openRemoteGuide();
+    type('SSH user', 'analyst');
+    type('THOR Lens host or IP', 'thor]lens');
+
+    expect(screen.getByText('Enter a hostname or IP address without spaces')).toBeTruthy();
+    expect(copyControlFor(SSH_COMMAND).disabled).toBe(true);
+  });
+});
+
+describe('ConnectAIPanel copy feedback', () => {
+  it('confirms a copied endpoint', async () => {
+    renderPanel();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy MCP endpoint' }));
+    });
+    expect(writeText).toHaveBeenCalledWith('http://127.0.0.1:8080/mcp');
+    expect(screen.getByRole('button', { name: 'MCP endpoint copied' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('reports an endpoint the browser refused to copy', async () => {
+    writeText.mockRejectedValue(new DOMException('Write permission denied.', 'NotAllowedError'));
+    renderPanel();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy MCP endpoint' }));
+    });
+    await waitFor(() => expect(screen.getByRole('alert').textContent)
+      .toBe('The MCP endpoint could not be copied automatically. Select and copy it manually.'));
+  });
+
+  it('reports a setup command that cannot be copied outside a secure context', async () => {
+    // Plain HTTP on a non-loopback host has no navigator.clipboard.
+    setClipboard(undefined);
+    renderPanel();
+    await act(async () => {
+      fireEvent.click(copyControlFor('codex mcp add thor-lens --url http://127.0.0.1:8080/mcp'));
+    });
+    await waitFor(() => expect(screen.getByRole('alert').textContent)
+      .toMatch(/could not be copied automatically\. Select and copy it manually\.$/));
+  });
+});
