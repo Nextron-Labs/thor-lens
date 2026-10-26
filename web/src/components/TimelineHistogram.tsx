@@ -23,24 +23,19 @@ import {
   histogramBarWidth,
   maxBarsForWidth,
 } from '../utils/histogramLayout';
-import {
-  comparedHostComposition,
-  hostAccessibleSummary,
-  resolveComparedHostnames,
-} from '../utils/hostBreakdown';
-import { getThorScoreColor, scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
+import { toBarModel, type HistogramBarModel } from '../utils/histogramBarModel';
+import { resolveComparedHostnames } from '../utils/hostBreakdown';
+import { scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
 import {
   bucketIndexesInRange,
   bucketSelectionRange,
   emptyCountBucket,
   emptyScoreBucket,
-  formatBucketLabel,
-  getLogScaledHeightPercent,
   timelineDateTimesEqual,
   withEmptyBuckets,
 } from '../utils/timelineRange';
 import { HistogramAxis } from './HistogramAxis';
-import { HistogramBar, HOST_BREAKDOWN_HEIGHT, type HistogramBarModel } from './HistogramBar';
+import { HistogramBar } from './HistogramBar';
 import { DateWindowStatus } from './DateWindowStatus';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
 import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
@@ -184,8 +179,6 @@ export function TimelineHistogram({
   const comparisonHasOtherHosts = availableHostnames.some(
     (hostname) => !comparedHostnameSet.has(hostname),
   );
-  const showHostBreakdown = histogramMode === 'count'
-    && effectiveComparedHostnames.length > 0;
   const {
     tabbableBucketIndex,
     setFocusedBucketIndex,
@@ -225,56 +218,27 @@ export function TimelineHistogram({
   const barsWidth = histogramBarsWidth(currentBuckets.length, barWidth);
 
   const barModels = useMemo((): HistogramBarModel[] => {
+    const options = {
+      bucketSize,
+      comparedHostnames: effectiveComparedHostnames,
+      includeOther: comparisonHasOtherHosts,
+    };
     if (histogramMode === 'count') {
-      // Count mode: bar height is event count; color is highest severity in the bucket.
-      return displayCountBuckets.map((totalBucket) => {
-        const bucket = hasCountBaseline
+      return displayCountBuckets.map((totalBucket) => toBarModel({
+        mode: 'count',
+        bucket: hasCountBaseline
           ? countBucketsByTime.get(totalBucket.bucket) || emptyCountBucket(totalBucket.bucket)
-          : totalBucket;
-        return {
-          mode: 'count',
-          bucket,
-          totalBucket,
-          key: totalBucket.bucket,
-          ariaLabel: `${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.total.toLocaleString()} selected of ${totalBucket.total.toLocaleString()} total timeline points, highest selected score ${Math.round(bucket.max_score || 0)}, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`,
-          baselineHeight: `${getLogScaledHeightPercent(totalBucket.total, maxCount)}%`,
-          baselineMinHeight: totalBucket.total > 0 ? 4 : 0,
-          baselineOpacity: hasCountBaseline ? 0.28 : 0,
-          height: `${getLogScaledHeightPercent(bucket.total, maxCount)}%`,
-          minHeight: bucket.total > 0
-            ? (showHostBreakdown ? HOST_BREAKDOWN_HEIGHT + 2 : 4)
-            : 0,
-          color: getThorScoreColor(bucket.max_score || 0, 'css'),
-          hostStrip: showHostBreakdown
-            ? comparedHostComposition(
-                bucket.hostname_counts,
-                effectiveComparedHostnames,
-                comparisonHasOtherHosts,
-              ).filter((entry) => entry.count > 0)
-            : [],
-        };
-      });
-    }
-    // Score mode: bar height is summed score; color is highest severity in the bucket.
-    return displayScoreBuckets.map((totalBucket) => {
-      const bucket = hasScoreBaseline
-        ? scoreBucketsByTime.get(totalBucket.bucket) || emptyScoreBucket(totalBucket.bucket)
-        : totalBucket;
-      return {
-        mode: 'score',
-        bucket,
+          : totalBucket,
         totalBucket,
-        key: totalBucket.bucket,
-        ariaLabel: `${formatBucketLabel(totalBucket.bucket, bucketSize)}, ${bucket.count.toLocaleString()} selected of ${totalBucket.count.toLocaleString()} total timeline points, selected score ${Math.round(bucket.sum_score).toLocaleString()}, highest selected score ${Math.round(bucket.max_score)}, host distribution is based on timeline-point counts, ${hostAccessibleSummary(bucket.hostname_counts, effectiveComparedHostnames, comparisonHasOtherHosts)}`,
-        baselineHeight: `${getLogScaledHeightPercent(totalBucket.sum_score, maxScoreSum)}%`,
-        baselineMinHeight: totalBucket.count > 0 ? 4 : 0,
-        baselineOpacity: hasScoreBaseline ? 0.28 : 0,
-        height: `${getLogScaledHeightPercent(bucket.sum_score, maxScoreSum)}%`,
-        minHeight: bucket.count > 0 ? 4 : 0,
-        color: getThorScoreColor(bucket.max_score, 'css'),
-        hostStrip: [],
-      };
-    });
+      }, { ...options, maxValue: maxCount, hasBaseline: hasCountBaseline }));
+    }
+    return displayScoreBuckets.map((totalBucket) => toBarModel({
+      mode: 'score',
+      bucket: hasScoreBaseline
+        ? scoreBucketsByTime.get(totalBucket.bucket) || emptyScoreBucket(totalBucket.bucket)
+        : totalBucket,
+      totalBucket,
+    }, { ...options, maxValue: maxScoreSum, hasBaseline: hasScoreBaseline }));
   }, [
     bucketSize,
     comparisonHasOtherHosts,
@@ -288,7 +252,6 @@ export function TimelineHistogram({
     maxCount,
     maxScoreSum,
     scoreBucketsByTime,
-    showHostBreakdown,
   ]);
 
   const getSelectionTimes = useCallback((startIdx: number, endIdx: number) => {
