@@ -915,15 +915,7 @@ func (r *Receiver) failLocked(message string, cause error) {
 	// Do not wait here: failLocked is called with r.mu held and may run on one
 	// of these handlers. Closing a snapshot wakes idle Peek/read/permit waits;
 	// handler defers remove themselves and drive active_connections to zero.
-	r.connectionsMu.Lock()
-	connections := make([]net.Conn, 0, len(r.connections))
-	for connection := range r.connections {
-		connections = append(connections, connection)
-	}
-	r.connectionsMu.Unlock()
-	for _, connection := range connections {
-		_ = connection.Close()
-	}
+	r.closeConnections()
 }
 
 func (r *Receiver) addConnectionCount() int {
@@ -949,6 +941,13 @@ func (r *Receiver) closeNetwork() {
 	if listener != nil {
 		_ = listener.Close()
 	}
+	r.closeConnections()
+	r.connectionsWG.Wait()
+}
+
+// closeConnections closes a snapshot of the sender connections and does not
+// wait for their handlers.
+func (r *Receiver) closeConnections() {
 	r.connectionsMu.Lock()
 	connections := make([]net.Conn, 0, len(r.connections))
 	for connection := range r.connections {
@@ -958,7 +957,6 @@ func (r *Receiver) closeNetwork() {
 	for _, connection := range connections {
 		_ = connection.Close()
 	}
-	r.connectionsWG.Wait()
 }
 
 // Close stops network receipt and releases the exclusive session lock. An open
