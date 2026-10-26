@@ -681,9 +681,12 @@ export function DetailPane({
     const handleInspectorBack = (keyboardEvent: KeyboardEvent) => {
       if (!CLOSE_DETAIL_KEYS.includes(keyboardEvent.key)) return;
       const target = keyboardEvent.target as HTMLElement | null;
+      // Other dialogs (Settings, the filters drawer, popovers) keep their
+      // keys; the evidence dialog of narrow screens is the one holding this
+      // pane.
       if (
         target?.closest(
-          'input, textarea, select, button, a, [role="button"], [role="tab"], [role="menu"], [role="dialog"], [role="slider"], [role="separator"], [contenteditable="true"]',
+          'input, textarea, select, button, a, [role="button"], [role="tab"], [role="menu"], [role="dialog"]:not([data-evidence-dialog]), [role="slider"], [role="separator"], [contenteditable="true"]',
         )
       ) {
         return;
