@@ -1357,12 +1357,14 @@ func (s *AnnotationsStore) AddComment(eventID, comment string) error {
 	return s.AddCommentWithCategory(eventID, comment, AnnotationCategoryHuman)
 }
 
-// AddCommentWithCategory adds a comment with explicit provenance.
+// AddCommentWithCategory adds a comment with explicit provenance. Like every
+// add path, it stores the comment without the blanks around it.
 func (s *AnnotationsStore) AddCommentWithCategory(eventID, comment, category string) error {
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
 		return err
 	}
+	comment = strings.TrimSpace(comment)
 	if category != AnnotationCategoryAgent {
 		_, err = s.db.Exec(
 			"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
@@ -1400,7 +1402,8 @@ func (s *AnnotationsStore) AddCommentWithProvenance(eventID, comment string, pro
 // an event at most once: it returns false when the run already added the same
 // comment with the same seed and parent (a repeated delivery), and
 // ErrAgentAnnotationConflict without writing anything when the run already
-// commented on the event with anything else.
+// commented on the event with anything else. The comment is stored without
+// the blanks around it.
 func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment string, provenance AnnotationProvenance) (bool, error) {
 	if err := validateAgentProvenance(provenance); err != nil {
 		return false, err
@@ -1408,6 +1411,7 @@ func (s *AnnotationsStore) AddCommentWithProvenanceIfMissing(eventID, comment st
 	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
 		return false, err
 	}
+	comment = strings.TrimSpace(comment)
 	payloadDigest := agentCommentPayloadDigest(comment, nil, false, "", provenance)
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1533,12 +1537,14 @@ func (s *AnnotationsStore) SetBookmark(eventID, label string) error {
 	return s.SetBookmarkWithCategory(eventID, label, AnnotationCategoryHuman)
 }
 
-// SetBookmarkWithCategory bookmarks an event with explicit provenance.
+// SetBookmarkWithCategory bookmarks an event with explicit provenance. Like
+// every add path, it stores the label without the blanks around it.
 func (s *AnnotationsStore) SetBookmarkWithCategory(eventID, label, category string) error {
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
 		return err
 	}
+	label = strings.TrimSpace(label)
 	if category != AnnotationCategoryAgent {
 		_, err = s.db.Exec(
 			`INSERT INTO bookmarks (event_id, label, category) VALUES (?, ?, ?)
@@ -1567,7 +1573,8 @@ func (s *AnnotationsStore) SetBookmarkWithCategory(eventID, label, category stri
 }
 
 // SetBookmarkWithProvenance sets an agent bookmark and records append-only
-// attribution for the run that selected it.
+// attribution for the run that selected it. The label is stored without the
+// blanks around it.
 func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, provenance AnnotationProvenance) error {
 	if err := validateAgentProvenance(provenance); err != nil {
 		return err
@@ -1575,6 +1582,7 @@ func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, prov
 	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
 		return err
 	}
+	label = strings.TrimSpace(label)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
