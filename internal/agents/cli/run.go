@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -129,7 +132,8 @@ func printRunHeader() {
 }
 
 // loadRunConfig loads --config, or ./config/agent_config.yaml when it is not
-// set; without that file the run uses the built-in defaults.
+// set; without that file the run uses the built-in defaults. A default file
+// that exists but does not load stops the run, as --config does.
 func loadRunConfig() (*agentconfig.Config, error) {
 	var cfg *agentconfig.Config
 	var err error
@@ -140,14 +144,15 @@ func loadRunConfig() (*agentconfig.Config, error) {
 			return nil, fmt.Errorf("failed to load config: %w", err)
 		}
 	} else {
-		// Try default locations
-		defaultConfigPath := "config/agent_config.yaml"
+		defaultConfigPath := filepath.Join("config", "agent_config.yaml")
 		debug("Trying default config path: %s", defaultConfigPath)
 		cfg, err = agentconfig.LoadConfig(defaultConfigPath)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			debug("No config found, using defaults")
 			cfg = &agentconfig.Config{}
 			agentconfig.ApplyDefaults(cfg)
+		} else if err != nil {
+			return nil, fmt.Errorf("failed to load config: %s: %w", defaultConfigPath, err)
 		}
 	}
 
@@ -160,7 +165,7 @@ func warnAboutProviders(cfg *agentconfig.Config) {
 	if !cfg.Providers.OpenAI.Enabled && !cfg.Providers.Anthropic.Enabled &&
 		!cfg.Providers.OpenRouter.Enabled && !cfg.Providers.Ollama.Enabled {
 		fmt.Println("⚠️  WARNING: No LLM provider enabled!")
-		fmt.Println("   Configure an LLM in config/agent_config.yaml or ~/.thorlens-agents/config.yaml")
+		fmt.Println("   Configure an LLM in ./config/agent_config.yaml or pass --config")
 		fmt.Println()
 	}
 

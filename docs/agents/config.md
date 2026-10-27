@@ -33,7 +33,9 @@ When the application runs from the repository root:
   existing `.bak` is never overwritten, so remove it to keep a newer backup. If
   the copy cannot be written, the save is refused.
 - `thorlens-agents run` reads `./config/agent_config.yaml` by default and accepts
-  another file with `--config`.
+  another file with `--config`. Without the default file it uses the built-in
+  defaults; a file that exists but does not load stops the run with its path
+  and the reason. The CLI does not read `~/.thorlens-agents/config.yaml`.
 - A key that is not a setting, such as a misspelled `timeout_secs`, does not
   stop a file from loading, but it is ignored: the server log (or the CLI's
   stderr) gets a warning with the file, the line, and the key. Saving from
