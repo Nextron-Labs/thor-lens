@@ -14,6 +14,7 @@ import type {
 } from '../hooks/useAppState';
 import { useBrushDrag, type BucketIndexRange } from '../hooks/useBrushDrag';
 import { useHistogramWidth } from '../hooks/useHistogramWidth';
+import { useKeyboardRange } from '../hooks/useKeyboardRange';
 import { usePresetAnchor } from '../hooks/usePresetAnchor';
 import { useRovingFocus } from '../hooks/useRovingFocus';
 import { formatUtcDateTime } from '../utils/eventTime';
@@ -277,40 +278,65 @@ export function TimelineHistogram({
     barWidth,
     onBrushEnd: selectDraggedBars,
   });
+  const { keyRange, getKeyRange, extendKeyRange, clearKeyRange } = useKeyboardRange(currentBuckets);
 
+  // Shift with a focus key marks bars; Enter or Space zooms into the marked
+  // bars, or the focused one; Escape unmarks them, or clears the selection.
   const handleBucketKeyDown = useCallback((
     event: React.KeyboardEvent<HTMLDivElement>,
     index: number,
   ) => {
-    if (moveBucketFocus(event, index)) return;
+    const nextIndex = moveBucketFocus(event, index);
+    if (nextIndex !== null) {
+      if (event.shiftKey) extendKeyRange(index, nextIndex);
+      else clearKeyRange();
+      return;
+    }
 
+    const marked = getKeyRange();
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      const selection = getSelectionTimes(index, index);
+      const { startIdx, endIdx } = marked ?? { startIdx: index, endIdx: index };
+      const selection = getSelectionTimes(startIdx, endIdx);
+      clearKeyRange();
       if (selection) onBrushSelectionChange(selection);
     }
 
     if (event.key === 'Escape') {
       event.preventDefault();
-      onBrushSelectionChange(null);
+      clearKeyRange();
+      if (!marked) onBrushSelectionChange(null);
     }
-  }, [getSelectionTimes, moveBucketFocus, onBrushSelectionChange]);
+  }, [clearKeyRange, extendKeyRange, getKeyRange, getSelectionTimes, moveBucketFocus, onBrushSelectionChange]);
+
+  // Marked bars stay marked only while the focus stays on the bars, and a
+  // drag replaces them.
+  const handleChartBlur = useCallback((event: React.FocusEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) clearKeyRange();
+  }, [clearKeyRange]);
+  const handleChartMouseDown = useCallback((event: React.MouseEvent) => {
+    clearKeyRange();
+    handleContainerMouseDown(event);
+  }, [clearKeyRange, handleContainerMouseDown]);
 
   // Clear selection on double-click
   const handleDoubleClick = useCallback(() => {
     onBrushSelectionChange(null);
   }, [onBrushSelectionChange]);
 
-  // The bars to mark: the dragged ones, or those a committed selection reaches
-  // into.
-  const selectionRange = dragRange
+  // The bars marked by a drag or from the keyboard, before they are selected.
+  const markedRange = dragRange ?? keyRange;
+  // The bars to mark: the dragged or marked ones, or those a committed
+  // selection reaches into.
+  const selectionRange = markedRange
     ?? (activeBrushSelection ? bucketIndexesInRange(currentBuckets, bucketSize, activeBrushSelection) : null);
   const hasSelection = selectionRange !== null || activeBrushSelection !== null;
 
   const histogramInteractive = !loading && !error;
-  // The range shown under the axis: the dragged one, or the committed one.
+  // The range shown under the axis: the dragged or marked one, or the
+  // committed one.
   const currentSelection = histogramInteractive
-    ? (dragRange && getSelectionTimes(dragRange.startIdx, dragRange.endIdx)) || activeBrushSelection
+    ? (markedRange && getSelectionTimes(markedRange.startIdx, markedRange.endIdx)) || activeBrushSelection
     : null;
   const caseRangeDescription = caseMinDate && caseMaxDate
     ? `${formatUtcDateTime(caseMinDate)} to ${formatUtcDateTime(caseMaxDate)}`
@@ -392,8 +418,9 @@ export function TimelineHistogram({
       {/* Histogram with brush selection */}
       <Box
         ref={histogramContainerRef}
-        onMouseDown={histogramInteractive ? handleContainerMouseDown : undefined}
+        onMouseDown={histogramInteractive ? handleChartMouseDown : undefined}
         onDoubleClick={histogramInteractive ? handleDoubleClick : undefined}
+        onBlur={handleChartBlur}
         style={{
           height: histogramHeight,
           background: 'var(--mantine-color-dark-6)',
