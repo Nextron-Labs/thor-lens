@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -478,6 +479,36 @@ func TestRunProviderSelectionErrors(t *testing.T) {
 				t.Errorf("the engine started:\n%s", stdout)
 			}
 		})
+	}
+}
+
+// --debug writes its log into the working directory. A log that cannot be
+// written is reported; the run itself still succeeds.
+func TestRunReportsADebugLogItCannotWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only directory needs POSIX permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into read-only directories")
+	}
+	lens := newFakeLens(t, completeEmptyPage)
+	workDir := t.TempDir()
+	if err := os.Chmod(workDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(workDir, 0o755) })
+
+	stdout, stderr, exitCode := runCLIIn(t, workDir, "run", "--server", lens.URL+"/mcp",
+		"--config", writeAgentConfig(t, "http://127.0.0.1:1"), "--scenario", discoveryScenario(t, ""), "--dry-run", "--debug")
+
+	if exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "Warning: debug log not written: open agent-debug-") {
+		t.Errorf("stderr does not report the missing debug log:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "Debug log written to") {
+		t.Errorf("stdout claims a debug log:\n%s", stdout)
 	}
 }
 
