@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -21,20 +20,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// ControlState represents the agent execution state
-type ControlState string
-
-const (
-	StateIdle     ControlState = "idle"
-	StateRunning  ControlState = "running"
-	StatePaused   ControlState = "paused"
-	StateStopping ControlState = "stopping"
-	StateStopped  ControlState = "stopped"
-	StateComplete ControlState = "complete"
-	StateFailed   ControlState = "failed"
-
-	maxTodoAttempts = 2
-)
+const maxTodoAttempts = 2
 
 // Common errors
 var (
@@ -144,19 +130,16 @@ type AssessmentRecorder func(context.Context, EventAssessment) (AssessmentWriteO
 // Engine orchestrates the investigation process
 type Engine struct {
 	// Core components
-	mcpClient           forensicClient
-	llmClient           llm.Client
-	state               *InvestigationState
-	patternTracker      *PatternTracker
-	thinkingLog         *ThinkingLog
-	config              *config.Config
-	scenario            *scenario.Scenario
-	dryRun              bool
-	eventCache          map[string]mcpclient.Event
-	queuedFollowUps     map[string]struct{}
-	shadowChildren      map[string]map[string]struct{}
-	shadowFollowUps     map[string]int
-	discoveryAdmissions map[string]discoveryAdmission
+	mcpClient      forensicClient
+	llmClient      llm.Client
+	state          *InvestigationState
+	patternTracker *PatternTracker
+	thinkingLog    *ThinkingLog
+	config         *config.Config
+	scenario       *scenario.Scenario
+	dryRun         bool
+
+	runState
 
 	// Debug logging
 	debugMode          bool
@@ -166,13 +149,7 @@ type Engine struct {
 	assessmentRecorder AssessmentRecorder
 
 	// Control
-	control struct {
-		state    ControlState
-		resumed  chan struct{} // closed by Resume to release a paused engine; replaced by every Pause
-		stopCh   chan struct{}
-		stopOnce sync.Once // Run resets the state, so the state alone cannot guard closing stopCh
-		mu       sync.RWMutex
-	}
+	control controller
 
 	// Limits
 	limits struct {
@@ -183,13 +160,34 @@ type Engine struct {
 		maxSteps    int
 		maxDepth    int
 	}
+
+	// Callback for progress updates
+	onProgress func(progress TodoProgress)
+}
+
+// runState is what the engine learned during the current run and how the run
+// ended. NewEngine creates one and every Run starts with a new one, so its
+// maps always exist.
+type runState struct {
+	eventCache          map[string]mcpclient.Event
+	queuedFollowUps     map[string]struct{}
+	shadowChildren      map[string]map[string]struct{}
+	shadowFollowUps     map[string]int
+	discoveryAdmissions map[string]discoveryAdmission
+
 	completionReason string
 	limitReached     bool
 	stepsTaken       int
+}
 
-	// Callbacks for status updates (onStateChange is guarded by control.mu)
-	onStateChange func(state ControlState)
-	onProgress    func(progress TodoProgress)
+func newRunState() runState {
+	return runState{
+		eventCache:          make(map[string]mcpclient.Event),
+		queuedFollowUps:     make(map[string]struct{}),
+		shadowChildren:      make(map[string]map[string]struct{}),
+		shadowFollowUps:     make(map[string]int),
+		discoveryAdmissions: make(map[string]discoveryAdmission),
+	}
 }
 
 // EngineConfig holds configuration for the engine
@@ -245,20 +243,16 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 
 	e := &Engine{
-		mcpClient:           mcpClient,
-		llmClient:           llmClient,
-		patternTracker:      NewPatternTracker(cfg.PatternThreshold),
-		thinkingLog:         NewThinkingLog(cfg.DebugMode),
-		config:              cfg.AgentConfig,
-		dryRun:              cfg.DryRun,
-		eventCache:          make(map[string]mcpclient.Event),
-		queuedFollowUps:     make(map[string]struct{}),
-		shadowChildren:      make(map[string]map[string]struct{}),
-		shadowFollowUps:     make(map[string]int),
-		discoveryAdmissions: make(map[string]discoveryAdmission),
-		debugMode:           cfg.DebugMode,
-		debugLogger:         log.Logger, // Will be replaced if debug mode enabled
-		assessmentRecorder:  cfg.AssessmentRecorder,
+		mcpClient:          mcpClient,
+		llmClient:          llmClient,
+		patternTracker:     NewPatternTracker(cfg.PatternThreshold),
+		thinkingLog:        NewThinkingLog(cfg.DebugMode),
+		config:             cfg.AgentConfig,
+		dryRun:             cfg.DryRun,
+		runState:           newRunState(),
+		debugMode:          cfg.DebugMode,
+		debugLogger:        log.Logger, // Will be replaced if debug mode enabled
+		assessmentRecorder: cfg.AssessmentRecorder,
 	}
 
 	e.control.state = StateIdle
@@ -274,19 +268,9 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	return e, nil
 }
 
-// Run executes the investigation scenario
+// Run executes the investigation scenario: it starts the run, plans the
+// mission, works through the todo queue, and finishes with the run's outcome.
 func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) error {
-	e.scenario = sc
-	e.runID = runID
-	e.completionReason = ""
-	e.limitReached = false
-	e.stepsTaken = 0
-	e.eventCache = make(map[string]mcpclient.Event)
-	e.queuedFollowUps = make(map[string]struct{})
-	e.shadowChildren = make(map[string]map[string]struct{})
-	e.shadowFollowUps = make(map[string]int)
-	e.discoveryAdmissions = make(map[string]discoveryAdmission)
-
 	// Set up debug logging to file
 	if e.debugMode {
 		if err := e.setupDebugLog(runID); err != nil {
@@ -295,6 +279,40 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 			defer e.closeDebugLog()
 		}
 	}
+
+	e.startRun(sc, runID)
+	defer func() {
+		// A context that ends while the engine is paused leaves it paused.
+		switch e.getControlState() {
+		case StateRunning, StatePaused:
+			e.setControlState(StateComplete)
+		}
+	}()
+
+	// Create deadline context
+	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
+	defer cancel()
+
+	// Phase 1: Parse mission into goals and initial todos
+	e.debugLog("--- PHASE 1: PARSE MISSION ---")
+	if err := e.parseMission(ctx); err != nil {
+		e.debugLog("ERROR: Failed to parse mission: %v", err)
+		e.setControlState(StateFailed)
+		return fmt.Errorf("failed to parse mission: %w", err)
+	}
+
+	// Phase 2: Investigation loop
+	e.debugLog("--- PHASE 2: INVESTIGATION LOOP ---")
+	e.debugLog("Initial todos in queue: %d", e.state.GetProgress().Pending)
+	return e.finishRun(ctx, e.investigationLoop(ctx))
+}
+
+// startRun resets the engine for a run of the scenario, publishes the run's
+// investigation state and sets the engine running.
+func (e *Engine) startRun(sc *scenario.Scenario, runID string) {
+	e.scenario = sc
+	e.runID = runID
+	e.runState = newRunState()
 
 	// Initialize state
 	goals := make([]Goal, 0)
@@ -314,13 +332,6 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 
 	// Set control state
 	e.setControlState(StateRunning)
-	defer func() {
-		// A context that ends while the engine is paused leaves it paused.
-		switch e.getControlState() {
-		case StateRunning, StatePaused:
-			e.setControlState(StateComplete)
-		}
-	}()
 
 	log.Info().
 		Str("run_id", runID).
@@ -339,23 +350,14 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	}
 
 	e.thinkingLog.Add(PhasePlanning, "Starting investigation", fmt.Sprintf("Scenario: %s", sc.Name))
+}
 
-	// Create deadline context
-	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
-	defer cancel()
-
-	// Phase 1: Parse mission into goals and initial todos
-	e.debugLog("--- PHASE 1: PARSE MISSION ---")
-	if err := e.parseMission(ctx); err != nil {
-		e.debugLog("ERROR: Failed to parse mission: %v", err)
-		e.setControlState(StateFailed)
-		return fmt.Errorf("failed to parse mission: %w", err)
-	}
-
-	// Phase 2: Investigation loop
-	e.debugLog("--- PHASE 2: INVESTIGATION LOOP ---")
-	e.debugLog("Initial todos in queue: %d", e.state.GetProgress().Pending)
-	if err := e.investigationLoop(ctx); err != nil {
+// finishRun ends the run whose investigation loop returned err. A run that was
+// stopped, reached a limit or its runtime, or whose context ended keeps its
+// pending work and succeeds; any other loop error fails it. A run that worked
+// through its queue is summarized.
+func (e *Engine) finishRun(ctx context.Context, err error) error {
+	if err != nil {
 		if errors.Is(err, ErrStopped) {
 			e.debugLog("Investigation stopped by user")
 			e.setControlState(StateStopped)
@@ -791,37 +793,76 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 	for _, event := range events {
 		e.cacheEvent(event)
 	}
-	deduplicatedSeeds := 0
+	seeds := seedBatch{events: events}
+	if groupSeedCandidates {
+		if seeds, err = e.prepareSeeds(ctx, events); err != nil {
+			return err
+		}
+	}
+	e.queueHarvestedCandidates(seeds.harvested)
+	e.queueSeeds(ctx, todo, seeds.events, groupSeedCandidates)
+	e.traceSeedSelection(todo, seeds)
+
+	// A failed harvest search or detail call fails this todo like a failed
+	// deterministic discovery, but only after the surviving candidates and
+	// every seed are queued.
+	return seeds.harvestErr
+}
+
+// seedBatch is what seed admission makes of the rows a seed query returned:
+// the seeds to queue, the rows clustered and capped away, and the candidates
+// harvested for the seeds with the error of a harvest that failed in part.
+type seedBatch struct {
+	events       []mcpclient.Event
+	deduplicated int
+	capped       int
+	harvested    []scoreShadowHarvestCandidate
+	harvestErr   error
+}
+
+// prepareSeeds keeps one representative row per finding. Under a score-shadow
+// scenario it also interleaves the seeds by score band and object type, caps
+// them, and hydrates and harvests candidates for them. It fails only when the
+// run ended during the harvest.
+func (e *Engine) prepareSeeds(ctx context.Context, events []mcpclient.Event) (seedBatch, error) {
 	cappedSeeds := 0
 	var harvestedCandidates []scoreShadowHarvestCandidate
 	var harvestErr error
-	if groupSeedCandidates {
-		events, deduplicatedSeeds = distinctSeedRepresentatives(events)
-		if policy := e.scoreShadowPolicy(); policy != nil {
-			events = stratifyScoreShadowSeeds(events, policy.SeedMinScore)
-			if policy.MaxSeedFindings > 0 && len(events) > policy.MaxSeedFindings {
-				cappedSeeds = len(events) - policy.MaxSeedFindings
-				events = events[:policy.MaxSeedFindings]
+	events, deduplicatedSeeds := distinctSeedRepresentatives(events)
+	if policy := e.scoreShadowPolicy(); policy != nil {
+		events = stratifyScoreShadowSeeds(events, policy.SeedMinScore)
+		if policy.MaxSeedFindings > 0 && len(events) > policy.MaxSeedFindings {
+			cappedSeeds = len(events) - policy.MaxSeedFindings
+			events = events[:policy.MaxSeedFindings]
+		}
+		if policy.CandidateHarvest != nil {
+			var hydrateCalls int
+			events, hydrateCalls = e.hydrateScoreShadowEvents(ctx, events)
+			for range hydrateCalls {
+				e.state.IncrementStat("mcp_calls")
 			}
-			if policy.CandidateHarvest != nil {
-				var hydrateCalls int
-				events, hydrateCalls = e.hydrateScoreShadowEvents(ctx, events)
-				for range hydrateCalls {
-					e.state.IncrementStat("mcp_calls")
-				}
-				var harvestCalls int
-				harvestedCandidates, harvestCalls, harvestErr = e.harvestScoreShadowCandidates(ctx, events)
-				for range harvestCalls {
-					e.state.IncrementStat("mcp_calls")
-				}
-				if harvestErr != nil && ctx.Err() != nil {
-					return fmt.Errorf("score-shadow candidate harvest failed: %w", harvestErr)
-				}
+			var harvestCalls int
+			harvestedCandidates, harvestCalls, harvestErr = e.harvestScoreShadowCandidates(ctx, events)
+			for range harvestCalls {
+				e.state.IncrementStat("mcp_calls")
+			}
+			if harvestErr != nil && ctx.Err() != nil {
+				return seedBatch{}, fmt.Errorf("score-shadow candidate harvest failed: %w", harvestErr)
 			}
 		}
 	}
-	registerRootSeeds := groupSeedCandidates && e.isInitialScoreShadowSeedHarvest(todo)
+	return seedBatch{
+		events:       events,
+		deduplicated: deduplicatedSeeds,
+		capped:       cappedSeeds,
+		harvested:    harvestedCandidates,
+		harvestErr:   harvestErr,
+	}, nil
+}
 
+// queueHarvestedCandidates queues the score-shadow candidates harvested for
+// a seed query.
+func (e *Engine) queueHarvestedCandidates(harvestedCandidates []scoreShadowHarvestCandidate) {
 	// Candidate harvesting is phase one of the scenario. Its family-interleaved
 	// children are queued ahead of every root seed, so phase two (LLM assessment)
 	// cannot spend the run budget on the global seed backlog first.
@@ -853,6 +894,13 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			},
 		})
 	}
+}
+
+// queueSeeds queues an investigate todo for every result of the query todo
+// that the scenario admits and no earlier todo processed. The results of the
+// initial score-shadow seed query are registered as root seeds.
+func (e *Engine) queueSeeds(ctx context.Context, todo *TodoItem, events []mcpclient.Event, groupSeedCandidates bool) {
+	registerRootSeeds := groupSeedCandidates && e.isInitialScoreShadowSeedHarvest(todo)
 
 	// Add events to todo queue for investigation. High-score seed rows are
 	// clustered by underlying object/finding and only one representative is
@@ -883,49 +931,7 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		if e.state.IsEventProcessed(event.EventID) {
 			continue
 		}
-		priority := priorityFromScore(event.Score)
-		if groupSeedCandidates {
-			if e.scoreShadowPolicy() != nil {
-				// The score-shadow scheduler already interleaves score bands and
-				// object types. Preserve that fair order in the priority queue;
-				// related low-score children still preempt it with negative values.
-				priority = seedIndex
-			} else {
-				priority = groupedSeedPriority(event, groupOccurrences)
-			}
-		} else if policy := e.scoreShadowPolicy(); policy != nil && event.Score <= float64(policy.ChildMaxScore) && todo.SeedEventID != "" {
-			priority = scoreShadowChildPriority(event, todo.Relationship, todo.Depth)
-		}
-
-		// A result joins the query's branch unless it starts one of its own;
-		// under a policy, the engine's proof of its relation replaces it.
-		lineage := todo.Lineage.clone()
-		if groupSeedCandidates || lineage.SeedEventID == "" {
-			lineage = Lineage{
-				SeedEventID:     event.EventID,
-				Relationship:    fmt.Sprintf("distinct seed with THOR score %g", event.Score),
-				DiscoveryFamily: lineage.DiscoveryFamily,
-			}
-		} else if e.scoreShadowPolicy() != nil {
-			var parent *mcpclient.Event
-			if cached, ok := e.eventCache[lineage.ParentEventID]; ok {
-				parentCopy := cached
-				parent = &parentCopy
-			}
-			lineage = e.scoreShadowChildLineage(todo, parent, &event, lineage)
-		} else if e.deterministicDiscoveryPolicy() != nil {
-			lineage = deterministicProof.lineage()
-		}
-
-		if e.addTodo(TodoItem{
-			Type:        "investigate",
-			Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
-			Priority:    priority,
-			Source:      "query",
-			EventID:     event.EventID,
-			Depth:       todo.Depth,
-			Lineage:     lineage,
-		}) {
+		if e.addTodo(e.seedTodo(todo, event, seedIndex, groupSeedCandidates, deterministicProof, groupOccurrences)) {
 			addedCount++
 			if e.deterministicDiscoveryPolicy() != nil {
 				e.storeDiscoveryAdmission(event.EventID, deterministicProof)
@@ -935,30 +941,86 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			}
 		}
 	}
-	if deduplicatedSeeds > 0 {
+	e.debugLog("Added %d events to investigation queue", addedCount)
+}
+
+// seedTodo is the investigate todo of one admitted query result: its place in
+// the queue and the branch it joins. groupOccurrences counts the rows of each
+// finding that a seed query already gave a priority.
+func (e *Engine) seedTodo(
+	todo *TodoItem,
+	event mcpclient.Event,
+	seedIndex int,
+	groupSeedCandidates bool,
+	deterministicProof discoveryAdmission,
+	groupOccurrences map[string]int,
+) TodoItem {
+	priority := priorityFromScore(event.Score)
+	if groupSeedCandidates {
+		if e.scoreShadowPolicy() != nil {
+			// The score-shadow scheduler already interleaves score bands and
+			// object types. Preserve that fair order in the priority queue;
+			// related low-score children still preempt it with negative values.
+			priority = seedIndex
+		} else {
+			priority = groupedSeedPriority(event, groupOccurrences)
+		}
+	} else if policy := e.scoreShadowPolicy(); policy != nil && event.Score <= float64(policy.ChildMaxScore) && todo.SeedEventID != "" {
+		priority = scoreShadowChildPriority(event, todo.Relationship, todo.Depth)
+	}
+
+	// A result joins the query's branch unless it starts one of its own;
+	// under a policy, the engine's proof of its relation replaces it.
+	lineage := todo.Lineage.clone()
+	if groupSeedCandidates || lineage.SeedEventID == "" {
+		lineage = Lineage{
+			SeedEventID:     event.EventID,
+			Relationship:    fmt.Sprintf("distinct seed with THOR score %g", event.Score),
+			DiscoveryFamily: lineage.DiscoveryFamily,
+		}
+	} else if e.scoreShadowPolicy() != nil {
+		var parent *mcpclient.Event
+		if cached, ok := e.eventCache[lineage.ParentEventID]; ok {
+			parentCopy := cached
+			parent = &parentCopy
+		}
+		lineage = e.scoreShadowChildLineage(todo, parent, &event, lineage)
+	} else if e.deterministicDiscoveryPolicy() != nil {
+		lineage = deterministicProof.lineage()
+	}
+
+	return TodoItem{
+		Type:        "investigate",
+		Description: fmt.Sprintf("Investigate: %s (score: %g)", event.Title, event.Score),
+		Priority:    priority,
+		Source:      "query",
+		EventID:     event.EventID,
+		Depth:       todo.Depth,
+		Lineage:     lineage,
+	}
+}
+
+// traceSeedSelection records the seed rows that seed admission clustered and
+// capped away.
+func (e *Engine) traceSeedSelection(todo *TodoItem, seeds seedBatch) {
+	if seeds.deduplicated > 0 {
 		e.thinkingLog.AddWithContext(PhasePlanning,
-			fmt.Sprintf("Clustered %d duplicate seed rows", deduplicatedSeeds),
+			fmt.Sprintf("Clustered %d duplicate seed rows", seeds.deduplicated),
 			"Only one representative per equivalent object/finding was queued.", "", todo.ID)
 	}
-	if cappedSeeds > 0 {
+	if seeds.capped > 0 {
 		e.thinkingLog.AddStructured(ThinkingEntry{
 			Phase:   PhasePlanning,
 			Kind:    "seed_cap",
-			Summary: fmt.Sprintf("Capped score-shadow seeds at %d findings", len(events)),
-			Details: fmt.Sprintf("Omitted %d distinct seed findings after deduplication and fair score/type stratification.", cappedSeeds),
+			Summary: fmt.Sprintf("Capped score-shadow seeds at %d findings", len(seeds.events)),
+			Details: fmt.Sprintf("Omitted %d distinct seed findings after deduplication and fair score/type stratification.", seeds.capped),
 			TodoID:  todo.ID,
 			Metadata: map[string]any{
-				"queued_seed_findings": len(events),
-				"capped_seed_findings": cappedSeeds,
+				"queued_seed_findings": len(seeds.events),
+				"capped_seed_findings": seeds.capped,
 			},
 		})
 	}
-	e.debugLog("Added %d events to investigation queue", addedCount)
-
-	// A failed harvest search or detail call fails this todo like a failed
-	// deterministic discovery, but only after the surviving candidates and
-	// every seed are queued.
-	return harvestErr
 }
 
 func distinctSeedRepresentatives(events []mcpclient.Event) ([]mcpclient.Event, int) {
@@ -1057,9 +1119,6 @@ func (e *Engine) cacheEvent(event mcpclient.Event) {
 	if event.EventID == "" {
 		return
 	}
-	if e.eventCache == nil {
-		e.eventCache = make(map[string]mcpclient.Event)
-	}
 	e.eventCache[event.EventID] = event
 }
 
@@ -1095,23 +1154,55 @@ func priorityFromScore(score float64) int {
 	return int(100 - score)
 }
 
-// investigateEvent investigates a single event
+// investigateEvent investigates a single event in phases: it loads the event,
+// lets the model analyze it and decide on actions, re-reads it and records the
+// assessment, gates and applies the actions, and expands the event's branch.
 func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
+	event, annotationRevision, err := e.loadForAnalysis(ctx, todo)
+	if err != nil {
+		return err
+	}
+	analyzed, err := e.analyze(ctx, todo, event)
+	if err != nil {
+		return err
+	}
+	event, dismissed, err := e.refreshBeforeMutation(ctx, todo, annotationRevision)
+	if err != nil || dismissed {
+		return err
+	}
+	assessmentOutcome, err := e.recordEventAssessment(ctx, todo.EventID, todo, analyzed.eventData.Investigation, analyzed.analysis)
+	if err != nil {
+		return fmt.Errorf("persist AI assessment: %w", err)
+	}
+	plan := e.planMutations(todo, event, analyzed, assessmentOutcome)
+	if err := e.applyMutations(ctx, todo, event, analyzed, plan); err != nil {
+		return err
+	}
+	e.expandBranch(todo, event, analyzed)
+
+	e.state.MarkEventProcessed(todo.EventID)
+	return nil
+}
+
+// loadForAnalysis loads the todo's event and returns it with its annotation
+// revision. It skips the event when it was processed already, an analyst
+// dismissed it, or its pattern repeats too often.
+func (e *Engine) loadForAnalysis(ctx context.Context, todo *TodoItem) (*mcpclient.Event, string, error) {
 	eventID := todo.EventID
 	if eventID == "" {
-		return fmt.Errorf("no event ID in todo")
+		return nil, "", fmt.Errorf("no event ID in todo")
 	}
 
 	// Check if already processed
 	if e.state.IsEventProcessed(eventID) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Already processed", "", eventID, todo.ID)
-		return errTodoSkipped
+		return nil, "", errTodoSkipped
 	}
 
 	// Get event details
 	event, err := e.mcpClient.GetEvent(ctx, eventID)
 	if err != nil {
-		return fmt.Errorf("failed to get event: %w", err)
+		return nil, "", fmt.Errorf("failed to get event: %w", err)
 	}
 	e.state.IncrementStat("mcp_calls")
 	e.cacheEvent(*event)
@@ -1124,7 +1215,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			todo.ID,
 		)
 		e.state.MarkEventProcessed(eventID)
-		return errTodoSkipped
+		return nil, "", errTodoSkipped
 	}
 	annotationRevision := e.annotationRevision(event)
 
@@ -1147,15 +1238,33 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			e.thinkingLog.AddWithContext(PhaseSkipping,
 				"Skipping repetitive pattern", skipReason, eventID, todo.ID)
 			e.state.MarkEventProcessed(eventID)
-			return errTodoSkipped
+			return nil, "", errTodoSkipped
 		}
 	}
+	return event, annotationRevision, nil
+}
+
+// eventAnalysis is what the model concluded about one event, with the context
+// it was given.
+type eventAnalysis struct {
+	contextEvents []mcpclient.Event // the raw context candidates
+	contextData   []llm.EventData   // the bounded context the model saw
+	eventData     llm.EventData
+	seedEventID   string
+	analysis      *llm.Analysis
+	actionPlan    *llm.ActionPlan
+}
+
+// analyze collects the event's context and lets the model analyze the event
+// and decide on actions.
+func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.Event) (*eventAnalysis, error) {
+	eventID := todo.EventID
 
 	// Gather progressively wider temporal neighborhoods plus linked/reference
 	// evidence. Only ranked, bounded evidence is sent to the LLM below.
 	contextEvents, contextGaps, err := e.collectInvestigationContext(ctx, event, todo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	goalData := make([]llm.GoalData, 0, len(e.state.Goals))
@@ -1208,17 +1317,17 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		event.Title, eventID, todo.ID)
 
 	if err := e.beginLLMCall(); err != nil {
-		return err
+		return nil, err
 	}
 	analysis, err := e.llmClient.AnalyzeEvent(ctx, eventData, contextData)
 	if err != nil {
-		return fmt.Errorf("LLM analysis failed: %w", err)
+		return nil, fmt.Errorf("LLM analysis failed: %w", err)
 	}
 	if err := normalizeAnalysisVerdict(analysis); err != nil {
-		return fmt.Errorf("LLM returned an invalid analysis: %w", err)
+		return nil, fmt.Errorf("LLM returned an invalid analysis: %w", err)
 	}
 	if err := validateAnalysis(analysis); err != nil {
-		return fmt.Errorf("LLM returned an invalid analysis: %w", err)
+		return nil, fmt.Errorf("LLM returned an invalid analysis: %w", err)
 	}
 	e.state.IncrementStat("events_analyzed")
 
@@ -1228,28 +1337,43 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 
 	// Decide on actions
 	if err := e.beginLLMCall(); err != nil {
-		return err
+		return nil, err
 	}
 	actionPlan, err := e.llmClient.DecideActions(ctx, eventData, analysis, goalData)
 	if err != nil {
-		return fmt.Errorf("LLM action decision failed: %w", err)
+		return nil, fmt.Errorf("LLM action decision failed: %w", err)
 	}
 	if actionPlan == nil {
-		return fmt.Errorf("LLM returned an empty action plan")
+		return nil, fmt.Errorf("LLM returned an empty action plan")
 	}
 	e.thinkingLog.AddWithContext(PhaseDeciding,
 		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
 		actionPlan.Explanation, eventID, todo.ID)
+	return &eventAnalysis{
+		contextEvents: contextEvents,
+		contextData:   contextData,
+		eventData:     eventData,
+		seedEventID:   seedEventID,
+		analysis:      analysis,
+		actionPlan:    actionPlan,
+	}, nil
+}
+
+// refreshBeforeMutation re-reads the todo's event after the analysis. It
+// reports an event an analyst dismissed meanwhile, which is then processed,
+// and fails when the event's annotations changed.
+func (e *Engine) refreshBeforeMutation(ctx context.Context, todo *TodoItem, annotationRevision string) (*mcpclient.Event, bool, error) {
+	eventID := todo.EventID
 
 	// Re-read immediately before applying mutations or expanding the branch.
 	// If an analyst or another visible worker annotated the event while the
 	// model was reasoning, retry so the next assessment sees that new context.
 	freshEvent, err := e.mcpClient.GetEvent(ctx, eventID)
 	if err != nil {
-		return fmt.Errorf("failed to refresh event annotations before action: %w", err)
+		return nil, false, fmt.Errorf("failed to refresh event annotations before action: %w", err)
 	}
 	if freshEvent == nil {
-		return fmt.Errorf("event disappeared while refreshing annotations")
+		return nil, false, fmt.Errorf("event disappeared while refreshing annotations")
 	}
 	e.state.IncrementStat("mcp_calls")
 	e.cacheEvent(*freshEvent)
@@ -1262,16 +1386,30 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			todo.ID,
 		)
 		e.state.MarkEventProcessed(eventID)
-		return nil
+		return nil, true, nil
 	}
 	if freshRevision := e.annotationRevision(freshEvent); freshRevision != annotationRevision {
-		return fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
+		return nil, false, fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
 	}
-	event = freshEvent
-	assessmentOutcome, err := e.recordEventAssessment(ctx, eventID, todo, eventData.Investigation, analysis)
-	if err != nil {
-		return fmt.Errorf("persist AI assessment: %w", err)
-	}
+	return freshEvent, false, nil
+}
+
+// mutationPlan is what planMutations decided besides the actions it left in
+// the action plan: whether they form a score-shadow child's atomic bundle, and
+// the deterministic discovery admission they are bound to.
+type mutationPlan struct {
+	scoreShadowChild  bool
+	admittedDiscovery discoveryAdmission
+}
+
+// planMutations gates the actions the model decided on. It drops from the
+// action plan, and traces, every action that is invalid, already on the
+// event, narrative the assessment does not need, or not allowed for this
+// event.
+func (e *Engine) planMutations(todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis, assessmentOutcome AssessmentWriteOutcome) mutationPlan {
+	eventID := todo.EventID
+	analysis, actionPlan := analyzed.analysis, analyzed.actionPlan
+
 	isScoreShadowChild := e.scoreShadowPolicy() != nil && !e.isScoreShadowRootSeed(todo, event)
 	if !isScoreShadowChild {
 		// Validate the whole plan before anything is written: an invalid action
@@ -1286,7 +1424,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		}
 	}
 	var duplicateActions int
-	actionPlan.Actions, duplicateActions = filterDuplicateAnnotationActions(actionPlan.Actions, freshEvent)
+	actionPlan.Actions, duplicateActions = filterDuplicateAnnotationActions(actionPlan.Actions, event)
 	if duplicateActions > 0 {
 		e.thinkingLog.AddWithContext(
 			PhaseSkipping,
@@ -1371,6 +1509,15 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			actionPlan.Actions = nil
 		}
 	}
+	return mutationPlan{scoreShadowChild: isScoreShadowChild, admittedDiscovery: admittedDiscovery}
+}
+
+// applyMutations binds the planned actions to the run's provenance and writes
+// them, a score-shadow child's as one atomic bundle.
+func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis, plan mutationPlan) error {
+	eventID := todo.EventID
+	analysis, actionPlan, seedEventID := analyzed.analysis, analyzed.actionPlan, analyzed.seedEventID
+	isScoreShadowChild, admittedDiscovery := plan.scoreShadowChild, plan.admittedDiscovery
 
 	// Bind every actual mutation to the exact run and engine-owned branch that
 	// produced it. Setting client provenance is intentionally delayed until the
@@ -1426,6 +1573,15 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 			}
 		}
 	}
+	return nil
+}
+
+// expandBranch queues the context events and model follow-ups that continue
+// the event's branch, unless a score-shadow analysis concluded it is routine.
+func (e *Engine) expandBranch(todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis) {
+	eventID := todo.EventID
+	contextEvents, contextData := analyzed.contextEvents, analyzed.contextData
+	analysis, actionPlan := analyzed.analysis, analyzed.actionPlan
 
 	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow branch expansion stopped",
@@ -1442,9 +1598,6 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 		// entity expansion.
 		e.queueModelFollowUps(todo, event, analysis, actionPlan)
 	}
-
-	e.state.MarkEventProcessed(eventID)
-	return nil
 }
 
 func (e *Engine) recordEventAssessment(
@@ -1535,9 +1688,6 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 		return
 	}
 	rootVerificationOnly := e.scoreShadowPolicy() != nil && lowOrInfo && rootSeed
-	if e.shadowFollowUps == nil {
-		e.shadowFollowUps = make(map[string]int)
-	}
 	requests := make([]llm.ToolRequest, 0, len(analysis.FollowUpRequests)+len(actionPlan.FollowUpRequests))
 	requests = append(requests, analysis.FollowUpRequests...)
 	requests = append(requests, actionPlan.FollowUpRequests...)
@@ -1591,9 +1741,6 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			Arguments map[string]interface{} `json:"arguments"`
 		}{Seed: seedEventID, Tool: normalized.Tool, Arguments: normalized.Arguments})
 		key := string(keyData)
-		if e.queuedFollowUps == nil {
-			e.queuedFollowUps = make(map[string]struct{})
-		}
 		if _, exists := e.queuedFollowUps[key]; exists {
 			continue
 		}
@@ -2611,85 +2758,6 @@ func (e *Engine) generateSummary() {
 			stats.EventsAnalyzed, stats.TagsApplied, stats.CommentsAdded, stats.TodosSkipped, stats.TodosFailed))
 }
 
-// checkControlPoint checks for pause/stop signals
-func (e *Engine) checkControlPoint(ctx context.Context) error {
-	for {
-		// The state and the channel that ends the current pause are read
-		// together: a Resume that lands before the select below has already
-		// closed that channel, so it cannot be missed.
-		e.control.mu.RLock()
-		state, resumed := e.control.state, e.control.resumed
-		e.control.mu.RUnlock()
-
-		switch state {
-		case StatePaused:
-			e.thinkingLog.Add(PhasePaused, "Agent paused", "Waiting for resume...")
-			select {
-			case <-resumed:
-				e.thinkingLog.Add(PhaseResumed, "Agent resumed", "Continuing investigation...")
-				continue // Resume has moved the state on; evaluate it again
-			case <-e.control.stopCh:
-				return ErrStopped
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		case StateStopping, StateStopped:
-			return ErrStopped
-		}
-
-		// Also check for stop signal without blocking
-		select {
-		case <-e.control.stopCh:
-			return ErrStopped
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-			return nil
-		}
-	}
-}
-
-// checkLimits checks if any limits have been reached
-func (e *Engine) checkLimits() error {
-	stats := e.state.GetStats()
-
-	if stats.LLMCalls >= e.limits.maxLLMCalls {
-		return fmt.Errorf("%w: max LLM calls (%d)", ErrLimitReached, e.limits.maxLLMCalls)
-	}
-
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if actions >= e.limits.maxActions {
-		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
-	}
-
-	if stats.TodosProcessed >= e.limits.maxTodos {
-		return fmt.Errorf("%w: max todos (%d)", ErrLimitReached, e.limits.maxTodos)
-	}
-
-	if e.stepsTaken >= e.limits.maxSteps {
-		return fmt.Errorf("%w: scenario max steps (%d)", ErrLimitReached, e.limits.maxSteps)
-	}
-
-	return nil
-}
-
-func (e *Engine) beginLLMCall() error {
-	if e.state.GetStats().LLMCalls >= e.limits.maxLLMCalls {
-		return fmt.Errorf("%w: max LLM calls (%d)", ErrLimitReached, e.limits.maxLLMCalls)
-	}
-	e.state.IncrementStat("llm_calls")
-	return nil
-}
-
-func (e *Engine) ensureActionBudget() error {
-	stats := e.state.GetStats()
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if actions >= e.limits.maxActions {
-		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
-	}
-	return nil
-}
-
 func (e *Engine) addTodo(todo TodoItem) bool {
 	if todo.Depth < 0 {
 		todo.Depth = 0
@@ -2752,9 +2820,6 @@ func (e *Engine) reserveScoreShadowChild(todo TodoItem) (reserved, allowed bool)
 		return false, true
 	}
 	cap := scoreShadowChildCap(policy)
-	if e.shadowChildren == nil {
-		e.shadowChildren = make(map[string]map[string]struct{})
-	}
 	children := e.shadowChildren[todo.SeedEventID]
 	if children == nil {
 		children = make(map[string]struct{})
@@ -2776,87 +2841,6 @@ func (e *Engine) releaseScoreShadowChild(seedEventID, eventID string) {
 		if len(children) == 0 {
 			delete(e.shadowChildren, seedEventID)
 		}
-	}
-}
-
-// Control methods
-
-// Pause pauses the engine after the current step
-func (e *Engine) Pause() error {
-	e.control.mu.Lock()
-	if state := e.control.state; state != StateRunning {
-		e.control.mu.Unlock()
-		return fmt.Errorf("cannot pause: engine is %s", state)
-	}
-	e.control.state = StatePaused
-	e.control.resumed = make(chan struct{})
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(StatePaused)
-	return nil
-}
-
-// Resume resumes a paused engine. The state changes immediately: an engine
-// that has not reached its control point yet never pauses, and one that is
-// parked there is released.
-func (e *Engine) Resume() error {
-	e.control.mu.Lock()
-	if state := e.control.state; state != StatePaused {
-		e.control.mu.Unlock()
-		return fmt.Errorf("cannot resume: engine is %s", state)
-	}
-	e.control.state = StateRunning
-	close(e.control.resumed)
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(StateRunning)
-	return nil
-}
-
-// Stop stops the engine gracefully
-func (e *Engine) Stop() error {
-	e.control.mu.Lock()
-	if state := e.control.state; state == StateStopping || state == StateStopped || state == StateComplete {
-		e.control.mu.Unlock()
-		return nil
-	}
-	e.control.state = StateStopping
-	e.control.stopOnce.Do(func() { close(e.control.stopCh) })
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(StateStopping)
-	return nil
-}
-
-// GetControlState returns the current control state
-func (e *Engine) GetControlState() ControlState {
-	return e.getControlState()
-}
-
-func (e *Engine) getControlState() ControlState {
-	e.control.mu.RLock()
-	defer e.control.mu.RUnlock()
-	return e.control.state
-}
-
-func (e *Engine) setControlState(state ControlState) {
-	e.control.mu.Lock()
-	e.control.state = state
-	e.control.mu.Unlock()
-
-	e.notifyStateChange(state)
-}
-
-// notifyStateChange reports a state change to the registered callback. It runs
-// on the goroutine that made the change (the engine's for Run, the caller's for
-// Pause, Resume and Stop) and must not be called with the control lock held.
-func (e *Engine) notifyStateChange(state ControlState) {
-	e.control.mu.RLock()
-	onStateChange := e.onStateChange
-	e.control.mu.RUnlock()
-
-	if onStateChange != nil {
-		onStateChange(state)
 	}
 }
 
@@ -2906,13 +2890,6 @@ func (e *Engine) LimitReached() bool {
 func (e *Engine) HasIncompleteWork() bool {
 	state := e.GetState()
 	return state != nil && state.HasIncompleteWork()
-}
-
-// SetOnStateChange sets the state change callback
-func (e *Engine) SetOnStateChange(fn func(ControlState)) {
-	e.control.mu.Lock()
-	e.onStateChange = fn
-	e.control.mu.Unlock()
 }
 
 // SetOnProgress sets the progress callback

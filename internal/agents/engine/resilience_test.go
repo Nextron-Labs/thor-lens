@@ -246,6 +246,7 @@ func newLoopTestEngine(state *InvestigationState) *Engine {
 		state:          state,
 		thinkingLog:    NewThinkingLog(false),
 		patternTracker: NewPatternTracker(5),
+		runState:       newRunState(),
 	}
 	engine.control.state = StateRunning
 	engine.control.stopCh = make(chan struct{})
