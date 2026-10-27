@@ -62,7 +62,11 @@ func sqliteDSN(dbPath, params string) string {
 // NewStatusStore creates a new status store
 func NewStatusStore(caseDir string) (*StatusStore, error) {
 	dbPath := filepath.Join(caseDir, "agent_status.sqlite")
-	db, err := sql.Open("sqlite3", sqliteDSN(dbPath, "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000"))
+	// IMMEDIATE transactions take the write lock when they begin, so one that
+	// reads before it writes (a trace append that assigns the next sequence)
+	// waits for other writers instead of failing with SQLITE_BUSY_SNAPSHOT.
+	// Every transaction of this store writes.
+	db, err := sql.Open("sqlite3", sqliteDSN(dbPath, "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_txlock=immediate"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open status database: %w", err)
 	}
