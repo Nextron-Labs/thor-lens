@@ -32,6 +32,20 @@ func splitTrimmed(s, sep string) []string {
 	return result
 }
 
+// splitVerbatim splits a string by separator and drops the empty parts. Unlike
+// splitTrimmed it keeps the blanks around a part: they belong to a value that
+// is compared with the stored one as it is.
+func splitVerbatim(s, sep string) []string {
+	parts := strings.Split(s, sep)
+	result := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			result = append(result, p)
+		}
+	}
+	return result
+}
+
 func splitQueryList(r *http.Request, names ...string) []string {
 	for _, name := range names {
 		if value := r.URL.Query().Get(name); value != "" {
