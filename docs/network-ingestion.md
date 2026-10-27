@@ -500,7 +500,9 @@ silently take the same destination.
 
 The browser uses these loopback-only control-plane endpoints:
 
-- `GET /api/ingest` returns the redacted receiver and session status.
+- `GET /api/ingest` returns the redacted receiver and session status, named
+  by an `ETag`. A request whose `If-None-Match` lists that ETag gets
+  `304 Not Modified` without a body while the status is unchanged.
 - `POST /api/ingest/finalize` finalizes normally with an `allow_partial`
   decision. It may include previously previewed cleanup confirmations:
 

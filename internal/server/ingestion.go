@@ -752,8 +752,11 @@ func (h *caseHost) reservesIngestionCase(name string) bool {
 		strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(h.ingestion.caseName))
 }
 
-func (h *caseHost) handleIngestionState(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, h.ingestionState())
+// handleIngestionState answers GET /api/ingest. With thousands of scans the
+// status is megabytes, and the Receiver panel polls it every few seconds: an
+// unchanged status answers 304 to the ETag of the previous answer.
+func (h *caseHost) handleIngestionState(w http.ResponseWriter, r *http.Request) {
+	writeJSONWithETag(w, r, h.ingestionState())
 }
 
 func (h *caseHost) handleFinalizeIngestion(w http.ResponseWriter, r *http.Request) {
