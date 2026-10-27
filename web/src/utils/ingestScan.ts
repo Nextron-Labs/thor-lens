@@ -46,6 +46,21 @@ export function scanStatus(scan: IngestScanSummary): ScanStatusPresentation {
   return scanCompletion(scan);
 }
 
+/** The health badge for a table that shows it beside the completion badge. */
+export function scanHealth(scan: IngestScanSummary): ScanStatusPresentation {
+  const coverage = scan.coverage;
+  if (scan.last_error_message) return { color: 'red', label: 'Error' };
+  if (coverage === 'count_mismatch'
+    || scan.conflicting_finish === true
+    || (scan.post_finish_records ?? 0) > 0) {
+    return { color: 'orange', label: 'Needs review' };
+  }
+  if (scanIsComplete(scan) && coverage === 'count_consistent') {
+    return { color: 'green', label: 'Healthy' };
+  }
+  return { color: 'gray', label: 'Not reported' };
+}
+
 export function scanRowKey(scan: IngestScanSummary, index: number): string {
   return scan.scan_ref
     || `${scan.hostname || 'unknown'}\u0000${scan.scan_id || 'unknown'}\u0000${scan.first_received_at || index}`;
@@ -63,4 +78,16 @@ export function stableScanOrder(left: IngestScanSummary, right: IngestScanSummar
   const rightIdentity = right.scan_ref
     || `${right.hostname || ''}\u0000${right.scan_id || ''}`;
   return leftIdentity.localeCompare(rightIdentity);
+}
+
+// Connected scans first, then the most recently received, so a status view
+// leads with current activity.
+export function recentScanOrder(left: IngestScanSummary, right: IngestScanSummary): number {
+  if (scanIsConnected(left) !== scanIsConnected(right)) return scanIsConnected(left) ? -1 : 1;
+  const leftTime = Date.parse(left.last_received_at || left.first_received_at || '');
+  const rightTime = Date.parse(right.last_received_at || right.first_received_at || '');
+  const safeLeft = Number.isFinite(leftTime) ? leftTime : 0;
+  const safeRight = Number.isFinite(rightTime) ? rightTime : 0;
+  if (safeLeft !== safeRight) return safeRight - safeLeft;
+  return scanRowKey(left, 0).localeCompare(scanRowKey(right, 0));
 }

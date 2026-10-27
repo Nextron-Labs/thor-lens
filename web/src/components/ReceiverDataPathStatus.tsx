@@ -16,7 +16,7 @@ import {
   IconRobot,
 } from '@tabler/icons-react';
 import type { MCPInfo } from '../api/types';
-import { formatCount } from '../utils/format';
+import { mcpActivity } from '../utils/mcpStatus';
 import { sameCaseName } from '../utils/ingestView';
 import { RoleAlert } from './RoleAlert';
 
@@ -115,10 +115,7 @@ export function ReceiverDataPathStatus({
       : mcpInfo?.binding_mode === 'manual'
         ? 'Uses manually activated service case'
         : 'Uses active service case';
-  const activityDetails = mcpInfo
-    && (mcpInfo.active_requests !== undefined || mcpInfo.active_agent_runs !== undefined)
-    ? `${formatCount(mcpInfo.active_requests ?? 0)} active MCP ${(mcpInfo.active_requests ?? 0) === 1 ? 'request' : 'requests'} · ${formatCount(mcpInfo.active_agent_runs ?? 0)} running AI ${(mcpInfo.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}`
-    : '';
+  const activityDetails = mcpActivity(mcpInfo);
 
   return (
     <Paper

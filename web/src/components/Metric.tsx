@@ -1,24 +1,62 @@
-import { Paper, Text } from '@mantine/core';
+import { Box, Paper, Text } from '@mantine/core';
+import { formatCount } from '../utils/format';
 
-// A summary tile of the Receiver panel and its seal review.
+// A labelled figure with an optional detail line, as the import summary, the
+// Receiver panel, its seal review and the Operations view show them.
+//
+// A tile is framed. In a dense grid its value and detail stay on one line
+// each and show their full text on hover; `wrap` lets them take more lines.
+// Without a frame, the figure sits in its section and its lines wrap.
 export function Metric({
   label,
   value,
   detail,
   detailColor = 'dimmed',
+  valueColor,
+  size = 'md',
+  bg = 'dark.8',
+  framed = true,
+  wrap = false,
 }: {
   label: string;
-  value: string;
+  // A number is shown as a count.
+  value: number | string;
   detail?: string;
   detailColor?: string;
+  valueColor?: string;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  bg?: string;
+  framed?: boolean;
+  wrap?: boolean;
 }) {
-  return (
-    <Paper p="sm" bg="dark.8" withBorder mih={82}>
+  const text = typeof value === 'number' ? formatCount(value) : value;
+  const truncate = framed && !wrap;
+  const lines = (
+    <>
       <Text size="xs" c="dimmed">{label}</Text>
-      <Text size="md" fw={700} ff="monospace" mt={2} truncate title={value}>{value}</Text>
+      <Text
+        size={size}
+        fw={700}
+        ff="monospace"
+        c={valueColor}
+        mt={2}
+        truncate={truncate}
+        title={truncate ? text : undefined}
+      >
+        {text}
+      </Text>
       {detail ? (
-        <Text size="xs" c={detailColor} mt={3} truncate title={detail}>{detail}</Text>
+        <Text size="xs" c={detailColor} mt={3} truncate={truncate} title={truncate ? detail : undefined}>
+          {detail}
+        </Text>
       ) : null}
+    </>
+  );
+  if (!framed) return <Box>{lines}</Box>;
+  // The largest figures get more room.
+  return (
+    <Paper p={size === 'xl' ? 'md' : 'sm'} bg={bg} withBorder mih={82}>
+      {lines}
     </Paper>
   );
 }

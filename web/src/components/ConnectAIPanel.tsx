@@ -28,6 +28,7 @@ import {
 } from '@tabler/icons-react';
 import { useState } from 'react';
 import type { MCPInfo } from '../api/types';
+import { mcpActivity, mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 import { CopyField } from './CopyField';
 import { RoleAlert } from './RoleAlert';
 
@@ -164,32 +165,12 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   })();
   const localOnly = info?.local_only ?? inferredLocalOnly;
   const explicitlyDisabled = info?.enabled === false;
-  const isAvailable = info?.available === true;
   const waitingForReceiverData = info?.status_reason === 'waiting_for_first_batch';
   const activationFailed = info?.status_reason === 'activation_failed';
   const deliberatelyDeactivated = info?.status_reason === 'deactivated';
-  const availability = !info
-    ? { label: 'Status unavailable', color: 'gray' }
-    : explicitlyDisabled
-      ? { label: 'Disabled', color: 'gray' }
-      : activationFailed
-        ? { label: 'Activation failed', color: 'red' }
-        : deliberatelyDeactivated
-          ? { label: 'Deactivated', color: 'orange' }
-          : isAvailable
-            ? { label: 'Available', color: 'green' }
-            : activeCase
-              ? { label: 'Check connection', color: 'orange' }
-              : waitingForReceiverData
-                ? { label: 'Waiting for receiver data', color: 'blue' }
-                : { label: 'Waiting for service case', color: 'gray' };
-  const bindingLabel = deliberatelyDeactivated && info?.binding_mode === 'receiver'
-    ? 'Receiver following paused'
-    : info?.binding_mode === 'receiver'
-      ? 'Follows receiver'
-    : info?.binding_mode === 'manual'
-      ? 'Manual service case'
-      : 'Active service case';
+  const availability = mcpStatus(info, activeCaseName);
+  const bindingLabel = mcpBindingLabel(info);
+  const activity = mcpActivity(info);
   const snippet = clientSnippet(client, endpoint);
   const tunnel = tunnelEndpointDetails(endpoint);
   const requestedLocalPort = localTunnelPort.trim() || tunnel.port;
@@ -320,14 +301,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No active case'}>
               {activeCase || 'No active case'}
             </Text>
-            {info && (info.active_requests !== undefined || info.active_agent_runs !== undefined) ? (
-              <Text size="xs" c="dimmed" mt={3}>
-                {(info.active_requests ?? 0).toLocaleString()} active MCP{' '}
-                {(info.active_requests ?? 0) === 1 ? 'request' : 'requests'} ·{' '}
-                {(info.active_agent_runs ?? 0).toLocaleString()} running AI{' '}
-                {(info.active_agent_runs ?? 0) === 1 ? 'worker' : 'workers'}
-              </Text>
-            ) : null}
+            {activity ? <Text size="xs" c="dimmed" mt={3}>{activity}</Text> : null}
           </Paper>
           <Paper p="sm" bg="dark.8" withBorder>
             <Text size="xs" c="dimmed">Case binding</Text>

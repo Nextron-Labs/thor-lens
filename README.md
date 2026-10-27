@@ -540,9 +540,9 @@ provisional.
 When the receiver is started without an explicit `--case`, Lens automatically
 activates its destination as the service case after the first non-empty batch
 has been published. MCP clients and built-in AI workers can then use the live
-case without a browser action. Until that first batch exists, the Operations UI
-reports that MCP is waiting for receiver data. The receiver never silently
-displaces another service case, whether it was selected with `--case` or opened
+case without a browser action. Until that first batch exists, the setup page's
+**Connect AI** tab reports **Waiting for receiver data**. The receiver never
+silently displaces another service case, whether it was selected with `--case` or opened
 in the UI before the first batch arrived. Operations shows both the receiver
 destination and the case MCP is actually serving.
 
