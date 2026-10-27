@@ -526,6 +526,20 @@ describe('TimelineHistogram bar re-renders', () => {
     expect(document.activeElement).toBe(bucketCells()[3]);
   });
 
+  it('re-renders only the two bars that a Shift step marks and moves the tab stop between', () => {
+    renderHourly();
+    act(() => bucketCells()[0].focus());
+    fireEvent.keyDown(bucketCells()[0], { key: 'ArrowRight', shiftKey: true });
+
+    renders.bars = 0;
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', shiftKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', shiftKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', shiftKey: true });
+
+    expect(renders.bars).toBe(6);
+    expect(selectionState().filter((state) => state.startsWith('1 '))).toHaveLength(5);
+  });
+
   it('does not re-render the bars when the chart height changes', () => {
     renderHourly();
 
