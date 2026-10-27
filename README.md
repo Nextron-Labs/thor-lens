@@ -986,7 +986,10 @@ pause or resume now. `GET /api/agents/runs/{id}`, its `/thinking`, `/steps`,
 `/stats` and `/annotations`, `POST /api/agents/runs/{id}/revert-annotations`
 and `DELETE /api/agents/runs/{id}` answer `404` for a run that does not exist,
 and `500` when the run history cannot be read or written. `/steps` answers
-`[]` for a run without steps. The scenario editor's `GET` and `PUT
+`[]` for a run without steps. `/annotations` lists the run's attribution
+records in ID order, at most `limit` (default 1000, at most 10,000); its
+`truncated` is `true` when more follow, and `after_id` set to the last `id`
+returned reads them. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 
@@ -1005,7 +1008,8 @@ event lists compare tags the same way, the stored ones included: deleting
 `%20x%20` removes the tag `x`, and a tag that an earlier version stored with
 blanks is removed and found under its trimmed spelling too. Earlier versions
 compared the stored tag exactly, so such a delete answered `ok` and removed
-nothing.
+nothing. `GET /api/tags` counts such a tag under its trimmed spelling, together
+with the trimmed copies; earlier versions listed each spelling separately.
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per

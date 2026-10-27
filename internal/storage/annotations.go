@@ -72,7 +72,8 @@ type annotationMutation struct {
 var ErrAgentAnnotationConflict = errors.New("this run already commented on the event with a different comment or bundle")
 
 // AnnotationProvenanceFilter limits attribution queries. Empty fields match
-// all values; Limit defaults to 1000 and is capped at 10,000.
+// all values; Limit defaults to 1000 and is capped at 10,000. Records come in
+// ID order, so passing the last ID returned as AfterID reads the next ones.
 type AnnotationProvenanceFilter struct {
 	RunID          string
 	ScenarioID     string
@@ -80,6 +81,7 @@ type AnnotationProvenanceFilter struct {
 	EventID        string
 	AnnotationType string
 	CurrentOnly    bool
+	AfterID        int64
 	Limit          int
 }
 
@@ -1211,9 +1213,11 @@ func (s *AnnotationsStore) DeleteTagWithCategoryIfPresent(eventID, tag, category
 
 // GetAllTagsWithCounts returns all unique tags with the number of events that
 // carry each one. A tag applied by both a human and an agent to the same event
-// counts once, matching the events GetEventIDsByTags returns for it.
+// counts once, matching the events GetEventIDsByTags returns for it. Like
+// GetEventIDsByTags, it compares tags as TrimTag leaves them, so a tag that an
+// older version stored with blanks counts under its trimmed name.
 func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
-	rows, err := s.db.Query("SELECT tag, COUNT(DISTINCT event_id) FROM tags GROUP BY tag")
+	rows, err := s.db.Query("SELECT trim(tag, ?) AS name, COUNT(DISTINCT event_id) FROM tags GROUP BY name", blanks)
 	if err != nil {
 		return nil, err
 	}
@@ -1533,18 +1537,6 @@ func bookmarkStateTx(tx *sql.Tx, eventID, category string) (*string, bool, error
 		return nil, false, err
 	}
 	return &label, true, nil
-}
-
-// GetBookmarks returns the human and agent bookmark records for an event as
-// GetEventAnnotations does. For agent bookmarks, Provenance contains the most
-// recent attribution; callers needing every contributing run should use
-// GetAnnotationProvenance.
-func (s *AnnotationsStore) GetBookmarks(eventID string) ([]Bookmark, error) {
-	annotations := map[string]*EventAnnotations{eventID: {}}
-	if err := readBookmarks(s.db, []string{eventID}, true, annotations); err != nil {
-		return nil, err
-	}
-	return annotations[eventID].Bookmarks, nil
 }
 
 // DeleteBookmark removes a bookmark
@@ -2191,6 +2183,10 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 		}
 		conditions = append(conditions, "p.annotation_type = ?")
 		args = append(args, filter.AnnotationType)
+	}
+	if filter.AfterID > 0 {
+		conditions = append(conditions, "p.id > ?")
+		args = append(args, filter.AfterID)
 	}
 	if filter.CurrentOnly {
 		conditions = append(conditions, `p.reverted_at IS NULL AND (

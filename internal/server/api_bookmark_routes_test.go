@@ -12,12 +12,12 @@ import (
 // ordered by category.
 func requireBookmarks(t *testing.T, handler *APIHandler, eventID string, want ...string) {
 	t.Helper()
-	bookmarks, err := handler.annotations.GetBookmarks(eventID)
+	annotations, err := handler.annotations.GetEventAnnotations(eventID)
 	if err != nil {
-		t.Fatalf("GetBookmarks(%s) error = %v", eventID, err)
+		t.Fatalf("GetEventAnnotations(%s) error = %v", eventID, err)
 	}
-	got := make([]string, 0, len(bookmarks))
-	for _, bookmark := range bookmarks {
+	got := make([]string, 0, len(annotations.Bookmarks))
+	for _, bookmark := range annotations.Bookmarks {
 		got = append(got, bookmark.Category+":"+bookmark.Label)
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {

@@ -1369,19 +1369,14 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 	return events, nil
 }
 
-// GetEventsAroundTime returns a balanced selection of events around center.
-// The pivot is always selected when it is present, and the remaining capacity
-// alternates between the nearest events before and after the center. Events at
-// the exact center that are not the pivot participate as a third group. The
-// final result is chronological for readability.
-func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
-	return e.GetEventsAroundTimeContext(context.Background(), center, from, to, pivotEventID, limit)
-}
-
-// GetEventsAroundTimeExcludingContext returns the same balanced temporal
-// neighborhood as GetEventsAroundTime, leaving out the events that match one
-// of exclusionPatterns, the saved exclusion filters. The pivot stays even when
-// a pattern matches it, because the caller named it.
+// GetEventsAroundTimeExcludingContext returns a balanced selection of events
+// around center. The pivot is always selected when it is present, and the
+// remaining capacity alternates between the nearest events before and after
+// the center. Events at the exact center that are not the pivot participate as
+// a third group. The final result is chronological for readability. It leaves
+// out the events that match one of exclusionPatterns, the saved exclusion
+// filters; the pivot stays even when a pattern matches it, because the caller
+// named it.
 func (e *DuckDBEngine) GetEventsAroundTimeExcludingContext(
 	ctx context.Context,
 	center, from, to time.Time,

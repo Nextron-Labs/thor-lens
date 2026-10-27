@@ -378,6 +378,56 @@ func TestRevertAgentAnnotationsRevertsAssessmentsAndFallsBack(t *testing.T) {
 	}
 }
 
+// A run that assesses an event again after its assessments were reverted
+// records a new conclusion, as a tag or comment it adds again is a new
+// annotation: the row is no longer reverted. A delayed retry older than the
+// reverted conclusion changes nothing.
+func TestAIAssessmentWriteAfterRevertRecordsANewConclusion(t *testing.T) {
+	store := openAnnotationsStore(t)
+	base := time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
+	if _, err := store.UpsertAIAssessment(validAIAssessment("event-1", "run-1", "scenario-1", base)); err != nil {
+		t.Fatalf("UpsertAIAssessment() error = %v", err)
+	}
+	if _, err := store.RevertAgentAnnotations("run-1"); err != nil {
+		t.Fatalf("RevertAgentAnnotations() error = %v", err)
+	}
+
+	older := validAIAssessment("event-1", "run-1", "scenario-1", base.Add(-time.Second))
+	older.Summary = "Delayed older retry"
+	stored, outcome, err := store.UpsertAIAssessmentWithOutcome(older)
+	if err != nil {
+		t.Fatalf("UpsertAIAssessmentWithOutcome(older) error = %v", err)
+	}
+	if outcome.Recorded || stored.RevertedAt == nil || stored.Summary == older.Summary {
+		t.Fatalf("older retry after the revert: outcome %+v, reverted_at %v, summary %q; want it ignored and the row still reverted",
+			outcome, stored.RevertedAt, stored.Summary)
+	}
+
+	newer := validAIAssessment("event-1", "run-1", "scenario-1", base.Add(time.Second))
+	newer.Verdict = AIAssessmentVerdictMalicious
+	newer.Summary = "Newer conclusion"
+	stored, outcome, err = store.UpsertAIAssessmentWithOutcome(newer)
+	if err != nil {
+		t.Fatalf("UpsertAIAssessmentWithOutcome(newer) error = %v", err)
+	}
+	if !outcome.Recorded || stored.RevertedAt != nil || stored.Summary != newer.Summary {
+		t.Fatalf("newer write after the revert: outcome %+v, reverted_at %v, summary %q; want it recorded and not reverted",
+			outcome, stored.RevertedAt, stored.Summary)
+	}
+	effective, err := store.GetEffectiveAIAssessmentsBatch([]string{"event-1"})
+	if err != nil {
+		t.Fatalf("GetEffectiveAIAssessmentsBatch() error = %v", err)
+	}
+	if got := effective["event-1"]; len(got) != 1 || got[0].Summary != newer.Summary {
+		t.Fatalf("effective assessments of event-1 = %+v, want the newer conclusion", got)
+	}
+
+	result, err := store.RevertAgentAnnotations("run-1")
+	if err != nil || result.AssessmentsReverted != 1 {
+		t.Fatalf("second RevertAgentAnnotations() = %+v, %v; want the new conclusion reverted", result, err)
+	}
+}
+
 func TestReferencedEventIDsIncludesAIAssessmentAndEvidenceHistory(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {

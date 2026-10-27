@@ -108,9 +108,9 @@ func requireAnalystWork(t *testing.T, caseDir string) {
 	if err != nil || len(comments) != 1 || comments[0].Comment != "days of analyst notes" {
 		t.Errorf("comments in %s = %#v, error %v; want the analyst comment", caseDir, comments, err)
 	}
-	bookmarks, err := annotations.GetBookmarks("event-1")
-	if err != nil || len(bookmarks) != 1 || bookmarks[0].Label != "pivot" {
-		t.Errorf("bookmarks in %s = %#v, error %v; want the bookmark \"pivot\"", caseDir, bookmarks, err)
+	event, err := annotations.GetEventAnnotations("event-1")
+	if err != nil || len(event.Bookmarks) != 1 || event.Bookmarks[0].Label != "pivot" {
+		t.Errorf("annotations in %s = %#v, error %v; want the bookmark \"pivot\"", caseDir, event, err)
 	}
 
 	runs, err := status.NewStatusStore(caseDir)

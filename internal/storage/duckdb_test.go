@@ -800,15 +800,17 @@ func TestGetEventsAroundTimeBalancesDenseWindow(t *testing.T) {
 	}
 	defer engine.Close()
 
-	result, err := engine.GetEventsAroundTime(
+	result, err := engine.GetEventsAroundTimeExcludingContext(
+		t.Context(),
 		center,
 		center.Add(-time.Minute),
 		center.Add(time.Minute),
 		"pivot",
 		5,
+		nil,
 	)
 	if err != nil {
-		t.Fatalf("GetEventsAroundTime() error = %v", err)
+		t.Fatalf("GetEventsAroundTimeExcludingContext() error = %v", err)
 	}
 	if result.Total != 17 || !result.HasMore {
 		t.Fatalf("metadata = total %d, has_more %v; want 17, true", result.Total, result.HasMore)
@@ -816,7 +818,7 @@ func TestGetEventsAroundTimeBalancesDenseWindow(t *testing.T) {
 
 	wantIDs := []string{"before-02", "before-01", "pivot", "after-01", "after-02"}
 	if len(result.Events) != len(wantIDs) {
-		t.Fatalf("GetEventsAroundTime() returned %d events, want %d", len(result.Events), len(wantIDs))
+		t.Fatalf("GetEventsAroundTimeExcludingContext() returned %d events, want %d", len(result.Events), len(wantIDs))
 	}
 	for i, wantID := range wantIDs {
 		if result.Events[i].EventID != wantID {
@@ -855,9 +857,9 @@ func TestGetEventsAroundTimeTimestampOnlyPrefersExactCenter(t *testing.T) {
 	defer engine.Close()
 
 	offsetCenter := center.In(time.FixedZone("UTC+2", 2*60*60))
-	result, err := engine.GetEventsAroundTime(offsetCenter, offsetCenter.Add(-time.Minute), offsetCenter.Add(time.Minute), "", 1)
+	result, err := engine.GetEventsAroundTimeExcludingContext(t.Context(), offsetCenter, offsetCenter.Add(-time.Minute), offsetCenter.Add(time.Minute), "", 1, nil)
 	if err != nil {
-		t.Fatalf("GetEventsAroundTime() error = %v", err)
+		t.Fatalf("GetEventsAroundTimeExcludingContext() error = %v", err)
 	}
 	if len(result.Events) != 1 || result.Events[0].EventID != "exact" {
 		t.Fatalf("events = %#v, want exact-center event", result.Events)

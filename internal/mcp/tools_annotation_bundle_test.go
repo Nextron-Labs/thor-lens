@@ -58,9 +58,9 @@ func TestApplyAgentAnnotationBundleToolPersistsAtomicStructuredAnnotations(t *te
 	if err != nil || len(comments) != 1 {
 		t.Fatalf("comments = %#v, err = %v", comments, err)
 	}
-	bookmarks, err := handler.annotations.GetBookmarks(childEventID)
-	if err != nil || len(bookmarks) != 1 {
-		t.Fatalf("bookmarks = %#v, err = %v", bookmarks, err)
+	annotations, err := handler.annotations.GetEventAnnotations(childEventID)
+	if err != nil || len(annotations.Bookmarks) != 1 {
+		t.Fatalf("annotations = %#v, err = %v; want one bookmark", annotations, err)
 	}
 	records, err := handler.annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{EventID: childEventID})
 	if err != nil || len(records) != 4 {

@@ -594,6 +594,9 @@ func (h *APIHandler) HandleGetTags(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if tags == nil {
+		tags = []storage.Tag{}
+	}
 	// Return tags with categories
 	writeJSON(w, tags)
 }
@@ -681,7 +684,7 @@ func (h *APIHandler) HandleDismissCaseEvent(w http.ResponseWriter, r *http.Reque
 	}
 	disposition, err := h.annotations.DismissCaseEvent(eventID, req.Reason, req.Note)
 	if err != nil {
-		if errors.Is(err, storage.ErrInvalidCaseDispositionReason) || strings.Contains(err.Error(), "note must not exceed") {
+		if errors.Is(err, storage.ErrInvalidCaseDispositionReason) || errors.Is(err, storage.ErrInvalidCaseDispositionNote) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

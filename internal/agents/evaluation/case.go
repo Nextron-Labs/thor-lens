@@ -18,13 +18,23 @@ func ObserveRun(caseDir, runID string) ([]Observation, error) {
 	}
 	defer annotations.Close()
 
-	records, err := annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{
+	// One read returns at most 10,000 records; a run can have more.
+	var records []storage.AnnotationProvenanceRecord
+	filter := storage.AnnotationProvenanceFilter{
 		RunID:       runID,
 		CurrentOnly: true,
 		Limit:       10000,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read annotation provenance: %w", err)
+	}
+	for {
+		page, err := annotations.GetAnnotationProvenance(filter)
+		if err != nil {
+			return nil, fmt.Errorf("read annotation provenance: %w", err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		records = append(records, page...)
+		filter.AfterID = page[len(page)-1].ID
 	}
 	if len(records) == 0 {
 		return []Observation{}, nil

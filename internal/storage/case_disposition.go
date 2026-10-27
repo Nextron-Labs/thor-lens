@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -21,10 +22,16 @@ const (
 	CaseDispositionReasonOutOfScope                = "out_of_scope"
 	CaseDispositionReasonIncorrectAIInterpretation = "incorrect_ai_interpretation"
 	CaseDispositionReasonOther                     = "other"
+
+	// maxCaseDispositionNoteCharacters limits a dismissal note, counted in
+	// characters (Unicode code points) after trimming blanks. The Case View's
+	// note field allows as many UTF-16 code units, which are never fewer.
+	maxCaseDispositionNoteCharacters = 2_000
 )
 
 var (
 	ErrInvalidCaseDispositionReason = errors.New("invalid case disposition reason")
+	ErrInvalidCaseDispositionNote   = fmt.Errorf("case disposition note must not exceed %d characters", maxCaseDispositionNoteCharacters)
 	ErrReservedCaseDispositionTag   = errors.New("case:not-relevant is managed by the case disposition action")
 	ErrHumanDispositionBlocksAgent  = errors.New("human case disposition blocks agent annotations")
 )
@@ -159,8 +166,8 @@ func (s *AnnotationsStore) DismissCaseEvent(eventID, reason, note string) (*Case
 		return nil, err
 	}
 	note = strings.TrimSpace(note)
-	if len(note) > 2_000 {
-		return nil, fmt.Errorf("case disposition note must not exceed 2000 characters")
+	if utf8.RuneCountInString(note) > maxCaseDispositionNoteCharacters {
+		return nil, ErrInvalidCaseDispositionNote
 	}
 
 	tx, err := s.db.Begin()

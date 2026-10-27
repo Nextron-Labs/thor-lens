@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestCaseDispositionDismissAndRestoreAreAtomicAndAuditable(t *testing.T) {
@@ -407,6 +409,40 @@ func TestDismissCaseEventValidatesReasons(t *testing.T) {
 	} {
 		if _, err := store.DismissCaseEvent("event-"+reason, reason, ""); err != nil {
 			t.Fatalf("DismissCaseEvent(%q) error = %v", reason, err)
+		}
+	}
+}
+
+// The note of a dismissal may have 2,000 characters after trimming blanks,
+// however many bytes they take in UTF-8. The Case View's note field allows
+// 2,000 UTF-16 code units, never more characters than that.
+func TestDismissCaseEventNoteLimitCountsCharacters(t *testing.T) {
+	store := openAnnotationsStore(t)
+	for i, note := range []string{
+		strings.Repeat("a", 2000),
+		strings.Repeat("調", 2000),
+		strings.Repeat("😀", 2000),
+		" \n" + strings.Repeat("調", 2000) + "\t ",
+	} {
+		eventID := fmt.Sprintf("accepted-%d", i)
+		dismissed, err := store.DismissCaseEvent(eventID, CaseDispositionReasonOther, note)
+		if err != nil {
+			t.Fatalf("DismissCaseEvent(%s, %d bytes) error = %v", eventID, len(note), err)
+		}
+		if dismissed.Note != strings.TrimSpace(note) {
+			t.Fatalf("DismissCaseEvent(%s) stored a note of %d bytes, want %d", eventID, len(dismissed.Note), len(strings.TrimSpace(note)))
+		}
+	}
+	for i, note := range []string{
+		strings.Repeat("a", 2001),
+		strings.Repeat("調", 2001),
+	} {
+		eventID := fmt.Sprintf("refused-%d", i)
+		if _, err := store.DismissCaseEvent(eventID, CaseDispositionReasonOther, note); !errors.Is(err, ErrInvalidCaseDispositionNote) {
+			t.Fatalf("DismissCaseEvent(%s, %d characters) error = %v, want the note limit", eventID, utf8.RuneCountInString(note), err)
+		}
+		if disposition, err := store.GetCaseDisposition(eventID); err != nil || disposition != nil {
+			t.Fatalf("GetCaseDisposition(%s) = %+v, %v; want nothing stored", eventID, disposition, err)
 		}
 	}
 }

@@ -204,3 +204,40 @@ func requestCaseEvents(t *testing.T, handler *APIHandler, target string) caseEve
 	}
 	return response
 }
+
+// A dismissal note may have 2,000 characters, as the Case View's note field
+// says, also when they take several bytes each.
+func TestCaseDispositionAPINoteLimitCountsCharacters(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 1})
+	if err != nil || len(result.Events) != 1 {
+		t.Fatalf("get fixture event: result=%#v err=%v", result, err)
+	}
+	eventID := result.Events[0].EventID
+	dismiss := func(note string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]string{"disposition": "dismissed", "reason": "other", "note": note})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "/api/event/"+eventID+"/case-disposition", bytes.NewReader(body))
+		req.SetPathValue("id", eventID)
+		res := httptest.NewRecorder()
+		handler.HandleDismissCaseEvent(res, req)
+		return res
+	}
+
+	note := strings.Repeat("調", 700)
+	res := dismiss(note)
+	if res.Code != http.StatusOK {
+		t.Fatalf("dismiss with 700 characters (%d bytes): status = %d, want 200; body=%s", len(note), res.Code, res.Body.String())
+	}
+	var disposition storage.CaseDisposition
+	if err := json.Unmarshal(res.Body.Bytes(), &disposition); err != nil || disposition.Note != note {
+		t.Fatalf("dismiss response = %s, err %v; want the note stored", res.Body.String(), err)
+	}
+
+	res = dismiss(strings.Repeat("調", 2001))
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "must not exceed 2000 characters") {
+		t.Fatalf("dismiss with 2,001 characters: status = %d body=%s; want 400 and the limit", res.Code, res.Body.String())
+	}
+}
