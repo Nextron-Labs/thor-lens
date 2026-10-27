@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CaseMeta } from '../api/types';
+import { MAX_COMPARED_HOSTS, resolveComparedHostnames } from '../utils/hostBreakdown';
 
-const MAX_COMPARED_HOSTS = 4;
 const HOST_COMPARISON_STORAGE_PREFIX = 'thor-lens:timeline-host-comparison:v1';
 
 function hostComparisonStorageKey(caseName: string, importTime: string): string {
@@ -10,17 +10,6 @@ function hostComparisonStorageKey(caseName: string, importTime: string): string 
     encodeURIComponent(caseName),
     encodeURIComponent(importTime),
   ].join(':');
-}
-
-function validateComparedHostnames(
-  hostnames: string[],
-  availableHostnames: string[],
-): string[] {
-  if (availableHostnames.length <= 1) return [];
-  const available = new Set(availableHostnames);
-  return [...new Set(hostnames)]
-    .filter((hostname) => available.has(hostname))
-    .slice(0, MAX_COMPARED_HOSTS);
 }
 
 function comparedHostnamesEqual(left: string[], right: string[]): boolean {
@@ -72,13 +61,13 @@ export function useHostComparison(meta: CaseMeta | null, availableHostnames: str
         console.warn('Could not restore the timeline host comparison:', storageError);
       }
 
-      const initialSelection = validateComparedHostnames(
+      const initialSelection = resolveComparedHostnames(
+        availableHostnames,
         storedSelection ?? (
           availableHostnames.length > 1 && availableHostnames.length <= MAX_COMPARED_HOSTS
             ? availableHostnames
             : []
         ),
-        availableHostnames,
       );
       hostComparisonCaseRef.current = {
         key: comparisonStorageKey,
@@ -104,7 +93,7 @@ export function useHostComparison(meta: CaseMeta | null, availableHostnames: str
       return;
     }
 
-    const validatedSelection = validateComparedHostnames(comparedHostnames, availableHostnames);
+    const validatedSelection = resolveComparedHostnames(availableHostnames, comparedHostnames);
     if (comparedHostnamesEqual(validatedSelection, comparedHostnames)) return;
     setComparedHostnamesState(validatedSelection);
     try {
@@ -115,7 +104,7 @@ export function useHostComparison(meta: CaseMeta | null, availableHostnames: str
   }, [availableHostnames, comparedHostnames, comparisonStorageKey]);
 
   const setComparedHostnames = useCallback((hostnames: string[]) => {
-    const validatedSelection = validateComparedHostnames(hostnames, availableHostnames);
+    const validatedSelection = resolveComparedHostnames(availableHostnames, hostnames);
     hostComparisonCaseRef.current.autoFollow = false;
     setComparedHostnamesState(validatedSelection);
     if (!comparisonStorageKey) return;
