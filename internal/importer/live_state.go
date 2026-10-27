@@ -37,7 +37,15 @@ func newLiveProjectionState(cfg LiveConfig, importTime time.Time) liveProjection
 	}
 }
 
+// cloneLiveProjectionState copies state for an update that may fail. The
+// clone shares the receiver's ingestion metadata, with its inventory of every
+// scan and source, instead of copying it as JSON, which took a third of an
+// Apply for a fleet of 10,000 scans. Sharing is safe because no update changes
+// that metadata in place: each one replaces Ingestion with a copy of its own,
+// and liveMetaFromState gives meta.json and every snapshot their own copy.
 func cloneLiveProjectionState(state liveProjectionState) (liveProjectionState, error) {
+	ingestion := state.Ingestion
+	state.Ingestion = nil
 	data, err := json.Marshal(state)
 	if err != nil {
 		return liveProjectionState{}, err
@@ -47,6 +55,7 @@ func cloneLiveProjectionState(state liveProjectionState) (liveProjectionState, e
 		return liveProjectionState{}, err
 	}
 	initializeLiveStateMaps(&clone)
+	clone.Ingestion = ingestion
 	return clone, nil
 }
 
