@@ -1,0 +1,59 @@
+import { memo, useState, type ReactNode } from 'react';
+import { Box } from '@mantine/core';
+import type { ViewMode } from '../App';
+
+// A view that stays mounted while another one is shown. Hidden, it keeps its
+// scroll positions and component state.
+function ViewPane({ shown, children }: { shown: boolean; children: ReactNode }) {
+  return (
+    <Box style={{ display: shown ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {children}
+    </Box>
+  );
+}
+
+// Renders its children again only while they are shown. Hidden, it keeps
+// what it rendered last and skips App's renders until it is shown again.
+export const WhileShown = memo(
+  function WhileShown({ children }: { shown: boolean; children: ReactNode }) {
+    return <>{children}</>;
+  },
+  (_previous, next) => !next.shown,
+);
+
+interface ViewRouterProps {
+  view: ViewMode;
+  timeline: ReactNode;
+  caseView: ReactNode;
+  agents: ReactNode;
+  operations: ReactNode;
+}
+
+// Shows the current case view. Agents and Operations mount only while shown.
+export function ViewRouter({ view, timeline, caseView, agents, operations }: ViewRouterProps) {
+  const timelineShown = view === 'timeline';
+  const caseShown = view === 'case';
+  // The Timeline and the Case view mount when they are first shown and then
+  // stay mounted, so that returning to them finds the rows, cards, scroll
+  // positions, filter sections and lane where the analyst left them.
+  const [timelineMounted, setTimelineMounted] = useState(timelineShown);
+  const [caseMounted, setCaseMounted] = useState(false);
+  if (timelineShown && !timelineMounted) setTimelineMounted(true);
+  if (caseShown && !caseMounted) setCaseMounted(true);
+
+  return (
+    <>
+      {timelineMounted ? (
+        <ViewPane shown={timelineShown}>{timeline}</ViewPane>
+      ) : null}
+
+      {caseMounted ? (
+        <ViewPane shown={caseShown}>{caseView}</ViewPane>
+      ) : null}
+
+      {view === 'agents' ? agents : null}
+
+      {view === 'operations' ? operations : null}
+    </>
+  );
+}

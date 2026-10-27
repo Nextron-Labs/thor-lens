@@ -1,5 +1,4 @@
 import {
-  memo,
   useRef,
   useCallback,
   useEffect,
@@ -7,7 +6,6 @@ import {
   useMemo,
   useState,
   type ComponentProps,
-  type ReactNode,
 } from 'react';
 import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
@@ -27,6 +25,7 @@ import { CaseWarnings } from './components/CaseWarnings';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
+import { ViewRouter, WhileShown } from './components/ViewRouter';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
@@ -137,25 +136,6 @@ function PendingDetailPane({
   );
 }
 
-// A view that stays mounted while another one is shown. Hidden, it keeps its
-// scroll positions and component state.
-function ViewPane({ shown, children }: { shown: boolean; children: ReactNode }) {
-  return (
-    <Box style={{ display: shown ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {children}
-    </Box>
-  );
-}
-
-// Renders its children again only while they are shown. Hidden, it keeps
-// what it rendered last and skips App's renders until it is shown again.
-const WhileShown = memo(
-  function WhileShown({ children }: { shown: boolean; children: ReactNode }) {
-    return <>{children}</>;
-  },
-  (_previous, next) => !next.shown,
-);
-
 interface AppProps {
   activeCaseName: string;
   caseActivationID: string;
@@ -174,13 +154,6 @@ function App({
   const [viewMode, setViewMode] = useState<ViewMode>(initialView);
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
-  // The Timeline and the Case view mount when they are first shown and then
-  // stay mounted, so that returning to them finds the rows, cards, scroll
-  // positions, filter sections and lane where the analyst left them.
-  const [timelineMounted, setTimelineMounted] = useState(timelineShown);
-  const [caseMounted, setCaseMounted] = useState(false);
-  if (timelineShown && !timelineMounted) setTimelineMounted(true);
-  if (caseShown && !caseMounted) setCaseMounted(true);
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   // `/` opens the compact layout's filter drawer with the search box focused,
@@ -1171,69 +1144,67 @@ function App({
   const detailsShown = timelineShown || caseShown;
   const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
+  const timelineView = (
+    <>
+      <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>
+
+      {/* Main content area with resizable panels. Only the shown view
+          holds the details. */}
+      {compactLayout ? (
+        <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
+        </Box>
+      ) : (
+        <ResizableLayout
+          leftPanel={<WhileShown shown={timelineShown}>{leftPanel}</WhileShown>}
+          centerPanel={<WhileShown shown={timelineShown}>{centerPanel}</WhileShown>}
+          rightPanel={timelineShown ? rightPanel : undefined}
+          defaultLeftWidth={240}
+          defaultRightWidth={390}
+          minLeftWidth={190}
+          maxLeftWidth={420}
+          minRightWidth={320}
+          maxRightWidth={720}
+        />
+      )}
+
+      {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
+      <WhileShown shown={timelineShown}>
+        <KeyboardHints visible={!showDetailPanel} />
+      </WhileShown>
+    </>
+  );
+
+  const caseView = compactLayout ? (
+    <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      <WhileShown shown={caseShown}>{casePanel}</WhileShown>
+    </Box>
+  ) : (
+    <ResizableLayout
+      centerPanel={<WhileShown shown={caseShown}>{casePanel}</WhileShown>}
+      rightPanel={caseShown ? rightPanel : undefined}
+      defaultRightWidth={430}
+      minRightWidth={340}
+      maxRightWidth={720}
+    />
+  );
+
   return (
     <PageShell currentView={viewMode} {...shellProps}>
-      {timelineMounted ? (
-        <ViewPane shown={timelineShown}>
-          <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>
-
-          {/* Main content area with resizable panels. Only the shown view
-              holds the details. */}
-          {compactLayout ? (
-            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-              <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
-            </Box>
-          ) : (
-            <ResizableLayout
-              leftPanel={<WhileShown shown={timelineShown}>{leftPanel}</WhileShown>}
-              centerPanel={<WhileShown shown={timelineShown}>{centerPanel}</WhileShown>}
-              rightPanel={timelineShown ? rightPanel : undefined}
-              defaultLeftWidth={240}
-              defaultRightWidth={390}
-              minLeftWidth={190}
-              maxLeftWidth={420}
-              minRightWidth={320}
-              maxRightWidth={720}
-            />
-          )}
-
-          {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
-          <WhileShown shown={timelineShown}>
-            <KeyboardHints visible={!showDetailPanel} />
-          </WhileShown>
-        </ViewPane>
-      ) : null}
-
-      {caseMounted ? (
-        <ViewPane shown={caseShown}>
-          {compactLayout ? (
-            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-              <WhileShown shown={caseShown}>{casePanel}</WhileShown>
-            </Box>
-          ) : (
-            <ResizableLayout
-              centerPanel={<WhileShown shown={caseShown}>{casePanel}</WhileShown>}
-              rightPanel={caseShown ? rightPanel : undefined}
-              defaultRightWidth={430}
-              minRightWidth={340}
-              maxRightWidth={720}
-            />
-          )}
-        </ViewPane>
-      ) : null}
-
-      {viewMode === 'agents' ? (
-        <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
-      ) : null}
-
-      {viewMode === 'operations' ? (
-        <ServiceOperationsView
-          meta={meta}
-          mcpInfo={mcpInfo}
-          observedHostCount={observedHostCount}
-          onRefreshServiceState={refreshMCPInfo}
-        />
-      ) : null}
+      <ViewRouter
+        view={viewMode}
+        timeline={timelineView}
+        caseView={caseView}
+        agents={<AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />}
+        operations={(
+          <ServiceOperationsView
+            meta={meta}
+            mcpInfo={mcpInfo}
+            observedHostCount={observedHostCount}
+            onRefreshServiceState={refreshMCPInfo}
+          />
+        )}
+      />
 
       <Drawer
         opened={filtersDrawerShown}
