@@ -21,14 +21,26 @@ import (
 
 // crashImage copies the session of receiver as a process crash would leave it
 // at this moment: every byte written so far survives, in the page cache if
-// not on disk. It holds r.mu, so no record is half written, and copies the
-// manifest first, so a checkpoint that publishes meanwhile lists no more than
-// the spools copied after it hold. The session lock file is left out: a crash
-// releases the lock, and opening the copy takes it again as a restart does
-// (on Windows, the live lock file cannot even be read). It returns a
-// configuration that opens the copy and the state the receiver held, which a
-// restart must recover.
+// not on disk. It holds appendsMu and r.mu, so no record is half written or
+// written and not counted, and copies the manifest first, so a checkpoint that
+// publishes meanwhile lists no more than the spools copied after it hold. The
+// session lock file is left out: a crash releases the lock, and opening the
+// copy takes it again as a restart does (on Windows, the live lock file cannot
+// even be read). It returns a configuration that opens the copy and the state
+// the receiver held, which a restart must recover.
 func crashImage(t *testing.T, receiver *Receiver) (Config, recoveredState) {
+	t.Helper()
+	receiver.appendsMu.Lock()
+	defer receiver.appendsMu.Unlock()
+	receiver.mu.Lock()
+	defer receiver.mu.Unlock()
+	return crashImageLocked(t, receiver)
+}
+
+// crashImageLocked is crashImage for a caller that holds r.mu, for reading at
+// least, and not appendsMu: the image also holds the records that are written
+// meanwhile, which the returned state does not count yet.
+func crashImageLocked(t *testing.T, receiver *Receiver) (Config, recoveredState) {
 	t.Helper()
 	cfg := receiver.cfg
 	cfg.CasesDir = t.TempDir()
@@ -36,8 +48,6 @@ func crashImage(t *testing.T, receiver *Receiver) (Config, recoveredState) {
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	receiver.mu.Lock()
-	defer receiver.mu.Unlock()
 	copyFile := func(from, to string) {
 		if err := os.WriteFile(to, readSessionFile(t, from), 0o600); err != nil {
 			t.Fatalf("copy %s into the crash image: %v", from, err)

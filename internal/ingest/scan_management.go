@@ -14,6 +14,9 @@ import (
 func (r *Receiver) PreviewScanRemoval(scanRef string) (ScanRemoval, error) {
 	r.processMu.RLock()
 	defer r.processMu.RUnlock()
+	// A record written and not counted yet would make its spool look changed.
+	r.appendsMu.Lock()
+	defer r.appendsMu.Unlock()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if err := r.scanMutationStateErrorLocked(); err != nil {

@@ -298,7 +298,8 @@ or on a 100 ms cadence). Finalization and orderly shutdown force a checkpoint.
 Records keep arriving while a checkpoint syncs the spools and writes the
 manifest; only the sender whose record completes a group waits for it. A power
 loss can therefore take the records of the checkpoint being written and of the
-next group, rather than of one group.
+next group, rather than of one group. Records of different scans are written to
+their spools at the same time; those of one scan are written one after another.
 A new scan is added to the manifest by the next checkpoint, like its records.
 After an interruption, Lens replays complete spool records beyond the last
 manifest checkpoint, including the spools of scans that started after it (the
