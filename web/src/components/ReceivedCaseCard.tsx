@@ -32,6 +32,17 @@ import { Metric } from './Metric';
 import { ReceivedScansTable } from './ReceivedScansTable';
 import { RoleAlert } from './RoleAlert';
 
+// Each received scan with its times, status and removal action.
+const RECEIVED_SCAN_COLUMNS = [
+  { kind: 'hostAndScanId', width: 155 },
+  { kind: 'scanStarted', width: 135 },
+  { kind: 'firstReceived', width: 115 },
+  { kind: 'lastReceived', width: 115 },
+  { kind: 'records', width: 70 },
+  { kind: 'status', width: 165 },
+  { kind: 'removal', width: 64 },
+] as const;
+
 // The Receiver panel's received case: its live or final status, figures,
 // received scans and case controls.
 export function ReceivedCaseCard({
@@ -312,6 +323,13 @@ export function ReceivedCaseCard({
 
         <ReceivedScansTable
           scans={scans}
+          columns={RECEIVED_SCAN_COLUMNS}
+          order="stable"
+          layout="card"
+          title="Received scans"
+          description="Each row is one THOR scan. A host can contribute more than one scan."
+          scrollLabel="Received THOR scans"
+          minWidth={820}
           onRequestRemoval={(scan) => void requestScanRemoval(scan)}
           removalDisabledReason={state === 'open'
             ? undefined

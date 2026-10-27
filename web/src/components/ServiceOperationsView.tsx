@@ -7,10 +7,8 @@ import {
   Loader,
   Paper,
   Progress,
-  ScrollArea,
   SimpleGrid,
   Stack,
-  Table,
   Text,
   ThemeIcon,
   Title,
@@ -26,18 +24,16 @@ import {
   IconRobot,
   IconServer,
 } from '@tabler/icons-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
 import { usePolling } from '../hooks/usePolling';
 import type {
   CaseMeta,
-  IngestScanSummary,
   MCPInfo,
   NetworkIngestResponse,
   NetworkIngestSnapshot,
   OperationsResponse,
 } from '../api/types';
-import { getHostnameColor } from '../theme';
 import { timelinePointCount } from '../utils/caseCoverage';
 import {
   formatAbsoluteTime,
@@ -45,16 +41,21 @@ import {
   formatCount,
   formatRelativeTime,
 } from '../utils/format';
-import {
-  scanCompletion,
-  scanIsComplete,
-  scanIsConnected,
-  scanRowKey,
-} from '../utils/ingestScan';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
+import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
+import { Metric } from './Metric';
+import { ReceivedScansTable } from './ReceivedScansTable';
 
 const POLL_INTERVAL_MS = 5_000;
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+// The case's scans with their completion and health, as an overview.
+const CASE_SCAN_COLUMNS = [
+  { kind: 'host' },
+  { kind: 'scanId' },
+  { kind: 'records' },
+  { kind: 'completionHealth' },
+  { kind: 'lastReceivedAgo' },
+] as const;
 
 export interface ServiceOperationsViewProps {
   meta: CaseMeta | null;
@@ -83,32 +84,6 @@ function snapshotCaseName(
   return snapshot?.case_name ?? response?.case_name;
 }
 
-function scanHealth(scan: IngestScanSummary): StatusPresentation {
-  const coverage = scan.coverage;
-  if (scan.last_error_message) return { color: 'red', label: 'Error' };
-  if (coverage === 'count_mismatch'
-    || scan.conflicting_finish === true
-    || (scan.post_finish_records ?? 0) > 0) {
-    return { color: 'orange', label: 'Needs review' };
-  }
-  if (scanIsComplete(scan) && coverage === 'count_consistent') {
-    return { color: 'green', label: 'Healthy' };
-  }
-  return { color: 'gray', label: 'Not reported' };
-}
-
-function sortedScans(scans: IngestScanSummary[]): IngestScanSummary[] {
-  return [...scans].sort((left, right) => {
-    if (scanIsConnected(left) !== scanIsConnected(right)) return scanIsConnected(left) ? -1 : 1;
-    const leftTime = Date.parse(left.last_received_at || left.first_received_at || '');
-    const rightTime = Date.parse(right.last_received_at || right.first_received_at || '');
-    const safeLeft = Number.isFinite(leftTime) ? leftTime : 0;
-    const safeRight = Number.isFinite(rightTime) ? rightTime : 0;
-    if (safeLeft !== safeRight) return safeRight - safeLeft;
-    return scanRowKey(left, 0).localeCompare(scanRowKey(right, 0));
-  });
-}
-
 function receiverPresentation(
   response: NetworkIngestResponse | null,
   snapshot: NetworkIngestSnapshot | undefined,
@@ -125,62 +100,9 @@ function receiverPresentation(
   return { color: 'green', label: 'Listening' };
 }
 
-function mcpPresentation(info: MCPInfo | undefined): StatusPresentation {
-  if (!info) return { color: 'gray', label: 'Unavailable' };
-  if (!info.enabled) return { color: 'gray', label: 'Disabled' };
-  if (info.available) return { color: 'green', label: 'Ready' };
-  if (info.status_reason === 'activation_failed') return { color: 'red', label: 'Activation failed' };
-  return { color: 'orange', label: 'Waiting' };
-}
-
-function bindingLabel(info: MCPInfo | undefined): string {
-  if (info?.binding_mode === 'receiver') return 'Automatic receiver case';
-  if (info?.binding_mode === 'manual') return 'Manually activated case';
-  return 'Not reported';
-}
-
 function readableError(error: unknown): string {
   if (error instanceof DOMException && error.name === 'AbortError') return '';
   return error instanceof Error ? error.message : 'Unexpected response';
-}
-
-function MetricCard({
-  label,
-  value,
-  detail,
-  valueTitle,
-}: {
-  label: string;
-  value: string;
-  detail?: string;
-  valueTitle?: string;
-}) {
-  return (
-    <Paper p="sm" bg="dark.8" withBorder mih={88}>
-      <Text size="xs" c="dimmed">{label}</Text>
-      <Text
-        size="lg"
-        fw={700}
-        ff="monospace"
-        mt={3}
-        truncate
-        title={valueTitle ?? value}
-      >
-        {value}
-      </Text>
-      {detail ? <Text size="xs" c="dimmed" mt={3} lineClamp={1} title={detail}>{detail}</Text> : null}
-    </Paper>
-  );
-}
-
-function InlineMetric({ label, value, detail }: { label: string; value: string; detail?: string }) {
-  return (
-    <Box>
-      <Text size="xs" c="dimmed">{label}</Text>
-      <Text size="sm" fw={700} ff="monospace" mt={2}>{value}</Text>
-      {detail ? <Text size="xs" c="dimmed" mt={2}>{detail}</Text> : null}
-    </Box>
-  );
 }
 
 function ServiceSectionHeader({
@@ -243,9 +165,11 @@ function StorageVolumeCard({ operations }: { operations: OperationsResponse | nu
         ) : (
           <>
             <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
-              <InlineMetric label="Available to THOR Lens" value={formatBytes(available)} />
-              <InlineMetric label="Volume size" value={formatBytes(total)} />
-              <InlineMetric
+              <Metric framed={false} size="sm" label="Available to THOR Lens" value={formatBytes(available)} />
+              <Metric framed={false} size="sm" label="Volume size" value={formatBytes(total)} />
+              <Metric
+                framed={false}
+                size="sm"
                 label="Filesystem free"
                 value={formatBytes(volume.free_bytes)}
                 detail={volume.free_bytes !== available ? 'Includes space reserved by the filesystem' : undefined}
@@ -268,154 +192,6 @@ function StorageVolumeCard({ operations }: { operations: OperationsResponse | nu
           </>
         )}
       </Stack>
-    </Paper>
-  );
-}
-
-const ScanRow = memo(function ScanRow({
-  scan,
-  lastReceivedLabel,
-}: {
-  scan: IngestScanSummary;
-  lastReceivedLabel: string;
-}) {
-  const hostname = scan.hostname?.trim() || 'Unknown host';
-  const completion = scanCompletion(scan);
-  const health = scanHealth(scan);
-  const healthDetail = scan.last_error_message;
-  return (
-    <Table.Tr>
-      <Table.Td>
-        <Group gap={7} wrap="nowrap">
-          <Box
-            aria-hidden="true"
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: 2,
-              background: getHostnameColor(hostname),
-              flexShrink: 0,
-            }}
-          />
-          <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>{hostname}</Text>
-        </Group>
-      </Table.Td>
-      <Table.Td>
-        <Text size="xs" ff="monospace" truncate title={scan.scan_id || 'Not identified'}>
-          {scan.scan_id || 'Not identified'}
-        </Text>
-      </Table.Td>
-      <Table.Td ta="right">
-        <Text size="xs" fw={700} ff="monospace">{formatCount(scan.records)}</Text>
-      </Table.Td>
-      <Table.Td>
-        <Group gap={5} wrap="wrap">
-          <Badge size="xs" variant="light" color={completion.color}>{completion.label}</Badge>
-          <Tooltip
-            label={healthDetail || health.label}
-            disabled={!healthDetail}
-            multiline
-            maw={380}
-            withArrow
-          >
-            <Badge
-              size="xs"
-              variant="outline"
-              color={health.color}
-              aria-label={healthDetail ? `${health.label}: ${healthDetail}` : health.label}
-            >
-              {health.label}
-            </Badge>
-          </Tooltip>
-        </Group>
-      </Table.Td>
-      <Table.Td>
-        {scan.last_received_at ? (
-          <Tooltip label={formatAbsoluteTime(scan.last_received_at)} withArrow>
-            <Text
-              component="time"
-              dateTime={scan.last_received_at}
-              size="xs"
-              ff="monospace"
-              style={{ whiteSpace: 'nowrap' }}
-            >
-              {lastReceivedLabel}
-            </Text>
-          </Tooltip>
-        ) : <Text size="xs" c="dimmed">—</Text>}
-      </Table.Td>
-    </Table.Tr>
-  );
-});
-
-function sameLabels(left: string[], right: string[]): boolean {
-  return left.length === right.length && left.every((label, index) => label === right[index]);
-}
-
-// Mantine hands every Table.Tr and Table.Td a new context value whenever the
-// Table renders, which re-renders all rows. Render the table only when a scan
-// or a displayed relative time changed.
-const ScanRowsTable = memo(function ScanRowsTable({
-  scans,
-  lastReceivedLabels,
-}: {
-  scans: IngestScanSummary[];
-  lastReceivedLabels: string[];
-}) {
-  return (
-    <Table striped highlightOnHover verticalSpacing="sm" horizontalSpacing="md" miw={760}>
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>Host</Table.Th>
-          <Table.Th>Scan ID</Table.Th>
-          <Table.Th ta="right">Records</Table.Th>
-          <Table.Th>Completion / health</Table.Th>
-          <Table.Th>Last received</Table.Th>
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {scans.map((scan, index) => (
-          <ScanRow
-            key={scanRowKey(scan, index)}
-            scan={scan}
-            lastReceivedLabel={lastReceivedLabels[index]}
-          />
-        ))}
-      </Table.Tbody>
-    </Table>
-  );
-}, (previous, next) => previous.scans === next.scans
-  && sameLabels(previous.lastReceivedLabels, next.lastReceivedLabels));
-
-function ReceivedScansTable({ scans }: { scans: IngestScanSummary[] }) {
-  const orderedScans = useMemo(() => sortedScans(scans), [scans]);
-  // Relative times move with the clock rather than with the data, so they are
-  // recomputed on every render and passed down as plain strings.
-  const lastReceivedLabels = orderedScans.map((scan) => (
-    formatRelativeTime(scan.last_received_at, { short: true })
-  ));
-
-  return (
-    <Paper component="section" bg="dark.7" withBorder style={{ overflow: 'hidden' }} aria-labelledby="operations-scans-heading">
-      <Group justify="space-between" gap="sm" px="md" py="sm" wrap="wrap">
-        <Box>
-          <Text id="operations-scans-heading" fw={700}>Scans in this case</Text>
-          <Text size="xs" c="dimmed">Receiver progress by source host and THOR scan.</Text>
-        </Box>
-        <Badge color="gray" variant="light">
-          {formatCount(scans.length)} {scans.length === 1 ? 'scan' : 'scans'}
-        </Badge>
-      </Group>
-      {orderedScans.length === 0 ? (
-        <Box px="md" py="xl" ta="center" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
-          <Text size="sm" fw={600}>No identified scan yet</Text>
-          <Text size="xs" c="dimmed" mt={3}>Rows appear after hostname and scan metadata arrive.</Text>
-        </Box>
-      ) : (
-        <ScrollArea.Autosize mah={440} type="auto" offsetScrollbars aria-label="Received scans in the active case">
-          <ScanRowsTable scans={orderedScans} lastReceivedLabels={lastReceivedLabels} />
-        </ScrollArea.Autosize>
-      )}
     </Paper>
   );
 }
@@ -549,7 +325,7 @@ export function ServiceOperationsView({
           ? 'No reliable host identity found in the imported data'
           : 'Host identity unavailable';
   const receiverStatus = receiverPresentation(ingestResponse, snapshot);
-  const mcpStatus = mcpPresentation(mcpInfo);
+  const mcpPresentation = mcpStatus(mcpInfo, meta?.case_name);
   const historicalReceiverMetrics = snapshot ? undefined : historicalIngestion;
   const receiverRecords = finiteNumber(snapshot?.records, historicalReceiverMetrics?.records);
   const receiverBytes = finiteNumber(snapshot?.bytes, historicalReceiverMetrics?.bytes);
@@ -643,16 +419,18 @@ export function ServiceOperationsView({
         ) : (
           <>
             <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Active case summary">
-              <MetricCard
+              <Metric
+                size="lg"
                 label="Case storage"
                 value={formatBytes(currentOperations?.case_storage_bytes)}
                 detail={currentOperations
                   ? `Source input ${formatBytes(currentOperations.input_bytes)}${storageGrowth !== undefined ? ` · ${storageGrowth.toFixed(1)}× on disk` : ''}`
                   : initialLoading ? 'Measuring case files…' : 'Capacity unavailable'}
               />
-              <MetricCard label="Source records" value={formatCount(sourceRecords)} />
-              <MetricCard label="Timeline points" value={formatCount(timelinePoints)} />
-              <MetricCard
+              <Metric size="lg" label="Source records" value={formatCount(sourceRecords)} />
+              <Metric size="lg" label="Timeline points" value={formatCount(timelinePoints)} />
+              <Metric
+                size="lg"
                 label={isNetworkCase ? 'Hosts / scans' : 'Hosts'}
                 value={isNetworkCase
                   ? `${formatCount(displayedHostCount)} / ${formatCount(scanCount)}`
@@ -670,17 +448,29 @@ export function ServiceOperationsView({
                     icon={<IconRobot size={18} />}
                     title="MCP & AI workers"
                     description="Access to the active service case from connected AI clients."
-                    status={mcpStatus}
+                    status={mcpPresentation}
                     headingId="mcp-operations-heading"
                   />
                   <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
-                    <InlineMetric
-                      label="Binding"
-                      value={bindingLabel(mcpInfo)}
+                    <Metric
+                      framed={false}
+                      size="sm"
+                      label="Case binding"
+                      value={mcpBindingLabel(mcpInfo)}
                       detail={mcpInfo?.active_case || 'No MCP data source'}
                     />
-                    <InlineMetric label="Active MCP requests" value={formatCount(mcpInfo?.active_requests)} />
-                    <InlineMetric label="Running AI workers" value={formatCount(mcpInfo?.active_agent_runs)} />
+                    <Metric
+                      framed={false}
+                      size="sm"
+                      label="Active MCP requests"
+                      value={formatCount(mcpInfo?.active_requests)}
+                    />
+                    <Metric
+                      framed={false}
+                      size="sm"
+                      label="Running AI workers"
+                      value={formatCount(mcpInfo?.active_agent_runs)}
+                    />
                   </SimpleGrid>
                 </Stack>
               </Paper>
@@ -702,15 +492,19 @@ export function ServiceOperationsView({
                   headingId="receiver-operations-heading"
                 />
                 <SimpleGrid cols={{ base: 2, sm: 3, lg: 5 }} spacing="sm">
-                  <InlineMetric label="Active connections" value={formatCount(activeConnections)} />
-                  <InlineMetric label="Records received" value={formatCount(receiverRecords)} />
-                  <InlineMetric label="Data received" value={formatBytes(receiverBytes)} />
-                  <InlineMetric
+                  <Metric framed={false} size="sm" label="Active connections" value={formatCount(activeConnections)} />
+                  <Metric framed={false} size="sm" label="Records received" value={formatCount(receiverRecords)} />
+                  <Metric framed={false} size="sm" label="Data received" value={formatBytes(receiverBytes)} />
+                  <Metric
+                    framed={false}
+                    size="sm"
                     label="Last input"
                     value={formatRelativeTime(lastReceivedAt, { short: true })}
                     detail={lastReceivedAt ? formatAbsoluteTime(lastReceivedAt) : undefined}
                   />
-                  <InlineMetric
+                  <Metric
+                    framed={false}
+                    size="sm"
                     label="Errors"
                     value={ingestResponse || historicalReceiverMetrics ? formatCount(receiverErrors) : '—'}
                     detail={receiverErrorDetail || snapshot?.error}
@@ -719,7 +513,18 @@ export function ServiceOperationsView({
               </Stack>
             </Paper>
 
-            {receiverHasCaseData ? <ReceivedScansTable scans={caseScans} /> : null}
+            {receiverHasCaseData ? (
+              <ReceivedScansTable
+                scans={caseScans}
+                columns={CASE_SCAN_COLUMNS}
+                order="recent"
+                layout="section"
+                title="Scans in this case"
+                description="Receiver progress by source host and THOR scan."
+                scrollLabel="Received scans in the active case"
+                minWidth={760}
+              />
+            ) : null}
           </>
         )}
       </Stack>

@@ -7,6 +7,7 @@ import type {
   EventSummary,
   EventsResponse,
   ExclusionFilter,
+  IngestTransportState,
   TimeBucket,
 } from '../api/types';
 import {
@@ -1585,6 +1586,541 @@ describe('useAppState requests', () => {
 
       unmount();
       expect(pending.map((request) => request.signal?.aborted)).toEqual([true, true, true, true, true]);
+    });
+  });
+
+  describe('members', () => {
+    it('returns the members App reads', async () => {
+      const { result } = await mount();
+
+      expect(Object.keys(result.current).sort()).toEqual([
+        'addExclusionFilter',
+        'addTagToEvent',
+        'allRecordKinds',
+        'allTags',
+        'allTimeBases',
+        'allTimeKinds',
+        'applySearch',
+        'baselineBuckets',
+        'baselineScoreBuckets',
+        'bootstrapError',
+        'brushSelection',
+        'bucketSize',
+        'bucketSizeAvailability',
+        'bucketSizeOverride',
+        'buckets',
+        'caseRangeMaxDate',
+        'caseRangeMinDate',
+        'clearAllTags',
+        'eventDetail',
+        'eventDetailLoadError',
+        'eventLoadError',
+        'events',
+        'exclusionFilters',
+        'facetCountsLoadError',
+        'filters',
+        'forceIncludeOutliers',
+        'hasMore',
+        'hiddenEventsCount',
+        'histogramLoadError',
+        'histogramLoading',
+        'histogramMode',
+        'histogramRangeReady',
+        'hostnameCounts',
+        'loadEventDetail',
+        'loadMoreEvents',
+        'loading',
+        'loadingMore',
+        'meta',
+        'noteAnnotationsChanged',
+        'objectTypeCounts',
+        'objectTypeCountsReady',
+        'observationTimeAvailable',
+        'refreshData',
+        'refreshTags',
+        'removeExclusionFilter',
+        'removeTagFromEvent',
+        'resetFilters',
+        'retryBootstrap',
+        'retryFacetCounts',
+        'retryHistogram',
+        'saveSettings',
+        'scanStateCounts',
+        'scoreBuckets',
+        'selectEvent',
+        'selectNext',
+        'selectPrev',
+        'selectedEvent',
+        'setBrushSelection',
+        'setBucketSizeOverride',
+        'setFilters',
+        'setForceIncludeOutliers',
+        'setHistogramMaxBuckets',
+        'setHistogramMode',
+        'setHumanBookmark',
+        'setShowDetailPanel',
+        'setShowSettings',
+        'setSortMode',
+        'showDetailPanel',
+        'showSettings',
+        'sortMode',
+        'submitSearch',
+        'toggleBookmark',
+        'totalEvents',
+        'uiConfig',
+      ]);
+    });
+
+    it('keeps every member while nothing changes', async () => {
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result, rerender } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      const before = result.current;
+
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+
+      const changed = (Object.keys(before) as (keyof typeof before)[])
+        .filter((key) => !Object.is(before[key], result.current[key]));
+      expect(changed).toEqual([]);
+    });
+
+    it('shows the total and the rows the time range hides', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      server.route('GET /api/events', () => page([event('e1')], { total: 7, hidden_by_time_range: 3 }));
+      const { result } = await mount();
+      expect(result.current.totalEvents).toBe(7);
+      expect(result.current.hiddenEventsCount).toBe(3);
+
+      server.route('GET /api/events', () => new Reply(500, { error: 'busy' }));
+      await run(() => result.current.resetFilters({ minScore: 40 }));
+      expect(result.current.totalEvents).toBeNull();
+      expect(result.current.hiddenEventsCount).toBe(0);
+    });
+
+    it.each<[string, Partial<CaseMeta>, boolean]>([
+      ['a standard log', {}, false],
+      ['a THOR log', { source_format: 'thor_log' }, true],
+      ['a mixed case', { source_format: 'mixed' }, true],
+      ['observation-only rows', { observation_only_rows: 2 }, true],
+    ])('offers the observation sort for %s: %s', async (_, extra, available) => {
+      server.route('GET /api/meta', () => ({ ...META, ...extra }));
+      const { result } = await mount();
+      expect(result.current.observationTimeAvailable).toBe(available);
+
+      await run(() => result.current.setSortMode('observed-asc'));
+      expect(result.current.sortMode).toBe(available ? 'observed-asc' : 'time-desc');
+    });
+
+    it('offers the bar sizes the histogram has room for', async () => {
+      const { result } = await mount();
+      // The evidence spans 30 days: 720 hours do not fit 400 bars.
+      expect(result.current.bucketSizeAvailability).toEqual({
+        minute: false,
+        hour: false,
+        day: true,
+        week: true,
+        month: true,
+        year: true,
+      });
+
+      await run(() => result.current.setHistogramMaxBuckets(1_000));
+      expect(result.current.bucketSizeAvailability).toMatchObject({ minute: false, hour: true });
+    });
+  });
+
+  describe('annotation actions', () => {
+    it('adds and removes a tag, and reloads the tag counts and the detail of the selected event', async () => {
+      let created = true;
+      server.route('GET /api/events', () => page([event('e1'), event('e2')]));
+      server.route('POST /api/event/*', () => ({ created }));
+      server.route('DELETE /api/event/*', () => ({}));
+      const { result } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+
+      // A shown Timeline does not reload its rows for it.
+      let added: Promise<boolean> | undefined;
+      await run(() => {
+        added = result.current.addTagToEvent('e1', ' seen ');
+      });
+      expect(await added).toBe(true);
+      expect(server.take()).toEqual([
+        { method: 'POST', path: '/api/event/e1/tags', params: {}, body: { tag: 'seen' } },
+        detail('e1'),
+        get('/api/tags'),
+      ]);
+
+      created = false;
+      await run(() => {
+        added = result.current.addTagToEvent('e2', 'seen');
+      });
+      expect(await added).toBe(false);
+      expect(server.take()).toEqual([
+        { method: 'POST', path: '/api/event/e2/tags', params: {}, body: { tag: 'seen' } },
+        get('/api/tags'),
+      ]);
+
+      await run(() => {
+        added = result.current.addTagToEvent('e1', '  ');
+      });
+      expect(await added).toBe(false);
+      expect(server.take()).toEqual([]);
+
+      await run(() => result.current.removeTagFromEvent('e1', 'a b'));
+      expect(server.take()).toEqual([
+        { method: 'DELETE', path: '/api/event/e1/tags/a%20b', params: {} },
+        detail('e1'),
+        get('/api/tags'),
+      ]);
+    });
+
+    it('sets and clears the human bookmark of a row in place', async () => {
+      server.route('GET /api/events', () => page([
+        event('e1', { bookmarked: true, bookmark_categories: ['agent'] }),
+        event('e2'),
+      ]));
+      server.route('PUT /api/event/*', () => ({}));
+      server.route('DELETE /api/event/*', () => ({}));
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.setHumanBookmark('e1', true));
+      expect(result.current.events[0]).toMatchObject({ bookmarked: true, bookmark_categories: ['agent', 'human'] });
+      await run(() => result.current.setHumanBookmark('e1', false));
+      expect(result.current.events[0]).toMatchObject({ bookmarked: true, bookmark_categories: ['agent'] });
+      await run(() => result.current.setHumanBookmark('e2', true));
+      expect(result.current.events[1]).toMatchObject({ bookmarked: true, bookmark_categories: ['human'] });
+      await run(() => result.current.setHumanBookmark('e2', false));
+      expect(result.current.events[1]).toMatchObject({ bookmarked: false, bookmark_categories: [] });
+
+      // Nothing is selected, so no detail reloads, and no row reloads.
+      expect(server.take()).toEqual([
+        { method: 'PUT', path: '/api/event/e1/bookmark', params: {}, body: {} },
+        { method: 'DELETE', path: '/api/event/e1/bookmark', params: {} },
+        { method: 'PUT', path: '/api/event/e2/bookmark', params: {}, body: {} },
+        { method: 'DELETE', path: '/api/event/e2/bookmark', params: {} },
+      ]);
+    });
+
+    it('toggles the bookmark the detail of the selected event shows', async () => {
+      server.route('GET /api/events', () => page([event('e1')]));
+      server.route('GET /api/event/*', () => ({ ...eventDetail('e1'), bookmarked: true, bookmark_categories: ['human'] }));
+      server.route('DELETE /api/event/*', () => ({}));
+      const { result } = await mount();
+      server.take();
+
+      let toggled: Promise<unknown> | undefined;
+      await run(() => {
+        toggled = result.current.toggleBookmark();
+      });
+      expect(await toggled).toBeUndefined();
+      expect(server.take()).toEqual([]);
+
+      // The loaded detail knows the bookmark; the row does not.
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+      await run(() => {
+        toggled = result.current.toggleBookmark();
+      });
+      expect(await toggled).toEqual({ eventId: 'e1', previousState: true, nextState: false });
+      expect(server.take()).toEqual([
+        { method: 'DELETE', path: '/api/event/e1/bookmark', params: {} },
+        detail('e1'),
+      ]);
+    });
+
+    it('toggles the bookmark of the selected row while its detail loads', async () => {
+      server.route('GET /api/events', () => page([event('e1', { bookmarked: true, bookmark_categories: ['human'] })]));
+      server.route('DELETE /api/event/*', () => ({}));
+      const { result } = await mount();
+      server.hold('GET /api/event/*');
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      server.take();
+
+      let toggled: Promise<unknown> | undefined;
+      await run(() => {
+        toggled = result.current.toggleBookmark();
+      });
+      expect(server.take()).toEqual([
+        { method: 'DELETE', path: '/api/event/e1/bookmark', params: {} },
+        detail('e1'),
+      ]);
+      // The reload aborted the detail that was loading.
+      const pending = server.pending('GET /api/event/*');
+      expect(pending).toHaveLength(1);
+      await answer(pending[0], eventDetail('e1'));
+      expect(await toggled).toEqual({ eventId: 'e1', previousState: true, nextState: false });
+    });
+
+    it('returns only the exclusion filter a call created, and the one it removed', async () => {
+      const saved: ExclusionFilter[] = [
+        { id: 3, pattern: 'noise.exe', filter_type: 'path', created_at: '2026-06-01T00:00:00Z' },
+      ];
+      server.route('GET /api/exclusion-filters', () => saved);
+      server.route('POST /api/exclusion-filters', () => ({ id: 3, created: false }));
+      server.route('DELETE /api/exclusion-filters/3', () => ({}));
+      const { result } = await mount();
+      server.take();
+
+      // The pattern was saved already: there is nothing to undo, and the
+      // unchanged list reloads nothing.
+      let added: Promise<ExclusionFilter | undefined> | undefined;
+      await run(() => {
+        added = result.current.addExclusionFilter('noise.exe', 'path');
+      });
+      expect(await added).toBeUndefined();
+      expect(server.take()).toEqual([
+        { method: 'POST', path: '/api/exclusion-filters', params: {}, body: { pattern: 'noise.exe', filter_type: 'path' } },
+        get('/api/exclusion-filters'),
+      ]);
+
+      await run(() => {
+        added = result.current.addExclusionFilter('   ');
+      });
+      expect(await added).toBeUndefined();
+      expect(server.take()).toEqual([]);
+
+      let removed: Promise<ExclusionFilter | undefined> | undefined;
+      await run(() => {
+        removed = result.current.removeExclusionFilter(3);
+      });
+      expect(await removed).toEqual(saved[0]);
+    });
+
+    it('saves the Timeline settings and closes them, and keeps them open when saving fails', async () => {
+      const { result } = await mount();
+      act(() => result.current.setShowSettings(true));
+      expect(result.current.showSettings).toBe(true);
+
+      const config = { ...CONFIG, timeline_future_days: 3 };
+      server.route('POST /api/config', () => new Reply(500, { error: 'read-only' }));
+      let saved: Promise<unknown> | undefined;
+      await run(() => {
+        saved = result.current.saveSettings(config).catch((error: unknown) => error);
+      });
+      expect(await saved).toEqual(new Error('API error: 500 Internal Server Error: read-only'));
+      expect(result.current.showSettings).toBe(true);
+      expect(result.current.uiConfig).toEqual(CONFIG);
+
+      server.route('POST /api/config', () => ({}));
+      await run(() => result.current.saveSettings(config));
+      expect(result.current.showSettings).toBe(false);
+      expect(result.current.uiConfig).toEqual(config);
+    });
+
+    it('reloads the rows once a hidden Timeline is shown after an annotation change elsewhere', async () => {
+      const { result, rerender } = await mount();
+      server.take();
+
+      // A shown Timeline already shows its own changes.
+      await run(() => result.current.noteAnnotationsChanged());
+      expect(server.take()).toEqual([]);
+
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      await run(() => result.current.noteAnnotationsChanged());
+      await run(() => result.current.noteAnnotationsChanged());
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT }), get('/api/tags')]);
+    });
+  });
+
+  describe('event detail', () => {
+    it('reports a failed detail and clears the error with the next one', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      server.route('GET /api/events', () => page([event('e1'), event('e2')]));
+      server.route('GET /api/event/*', (request) => (request.path.endsWith('/e1')
+        ? new Reply(500, { error: 'gone' })
+        : eventDetail('e2')));
+      const { result } = await mount();
+
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      expect(result.current.selectedEvent?.event_id).toBe('e1');
+      expect(result.current.eventDetail).toBeNull();
+      expect(result.current.eventDetailLoadError).toBe('API error: 500 Internal Server Error: gone');
+      expect(result.current.showDetailPanel).toBe(true);
+
+      await run(() => result.current.selectEvent(result.current.events[1]));
+      expect(result.current.eventDetail?.event_id).toBe('e2');
+      expect(result.current.eventDetailLoadError).toBeNull();
+
+      // Hiding the pane keeps the selection.
+      act(() => result.current.setShowDetailPanel(false));
+      expect(result.current.showDetailPanel).toBe(false);
+      expect(result.current.selectedEvent?.event_id).toBe('e2');
+    });
+
+    it('loads the detail of another event without selecting it', async () => {
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result } = await mount();
+      server.take();
+
+      await run(() => result.current.loadEventDetail('e7'));
+      expect(server.take()).toEqual([detail('e7')]);
+      expect(result.current.eventDetail?.event_id).toBe('e7');
+      expect(result.current.selectedEvent).toBeNull();
+      expect(result.current.showDetailPanel).toBe(false);
+    });
+
+    it('reloads the detail of the selected event when a hidden Timeline is shown again', async () => {
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result, rerender } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      server.take();
+
+      rerender({ caseName: 'case-a', timelineActive: true });
+      await settle();
+      expect(server.take()).toEqual([get('/api/tags'), detail('e1')]);
+    });
+  });
+
+  describe('live case polling', () => {
+    const live = (lifecycle: IngestTransportState, revision = 1) => ({
+      ...META,
+      ingestion: { network_received: true, lifecycle, data_revision: revision },
+    });
+
+    it('does not poll a case that receives no scans', async () => {
+      await mount();
+      server.take();
+
+      await advance(20_000);
+      expect(server.take()).toEqual([]);
+    });
+
+    it('polls an open and a finalizing case every 5 s, and stops once it is published', async () => {
+      let lifecycle: IngestTransportState = 'open';
+      server.route('GET /api/meta', () => live(lifecycle));
+      const { result } = await mount();
+      server.take();
+
+      await advance(4_999);
+      expect(server.take()).toEqual([]);
+      lifecycle = 'finalizing';
+      await advance(1);
+      expect(server.take()).toEqual([get('/api/meta')]);
+      expect(result.current.meta?.ingestion?.lifecycle).toBe('finalizing');
+
+      lifecycle = 'published';
+      await advance(5_000);
+      expect(server.take()).toEqual([get('/api/meta')]);
+      expect(result.current.meta?.ingestion?.lifecycle).toBe('published');
+
+      await advance(20_000);
+      expect(server.take()).toEqual([]);
+    });
+
+    it('polls again 5 s after a failed poll', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      server.route('GET /api/meta', () => live('open'));
+      await mount();
+      server.take();
+
+      server.route('GET /api/meta', () => new Reply(500, { error: 'busy' }));
+      await advance(5_000);
+      expect(server.take()).toEqual([get('/api/meta')]);
+
+      server.route('GET /api/meta', () => live('open'));
+      await advance(4_999);
+      expect(server.take()).toEqual([]);
+      await advance(1);
+      expect(server.take()).toEqual([get('/api/meta')]);
+    });
+
+    it('pauses while the page is hidden and polls at once when it is shown', async () => {
+      let hidden = false;
+      vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+      server.route('GET /api/meta', () => live('open'));
+      await mount();
+      server.take();
+      server.hold('GET /api/meta');
+      await advance(5_000);
+      const [poll] = server.pending('GET /api/meta');
+      expect(server.take()).toEqual([get('/api/meta')]);
+
+      hidden = true;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(poll.signal?.aborted).toBe(true);
+      await advance(20_000);
+      expect(server.take()).toEqual([]);
+
+      hidden = false;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await settle();
+      expect(server.take()).toEqual([get('/api/meta')]);
+    });
+
+    it('reloads only the selected event of a hidden Timeline when new data arrives', async () => {
+      let revision = 1;
+      server.route('GET /api/meta', () => live('open', revision));
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result, rerender } = await mount();
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      rerender({ caseName: 'case-a', timelineActive: false });
+      await settle();
+      server.take();
+
+      revision = 2;
+      await advance(5_000);
+      expect(server.take()).toEqual([get('/api/meta'), detail('e1')]);
+    });
+  });
+
+  describe('mounting and unmounting', () => {
+    it('sends the aborted queries again when StrictMode mounts it a second time', async () => {
+      const { result } = renderHook((props: AppStateOptions) => useAppState(props), {
+        initialProps: { caseName: 'case-a', timelineActive: true },
+        reactStrictMode: true,
+      });
+      await settle();
+
+      expect(server.take()).toEqual([
+        ...BOOTSTRAP,
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
+        ...BOOTSTRAP,
+        list({ ...LIST_SCOPE, ...SORT }),
+        counts(LIST_SCOPE),
+        histogram(HISTOGRAM_SCOPE),
+      ]);
+      expect(result.current.meta).toEqual(META);
+      expect(result.current.loading).toBe(false);
+      expect(result.current.objectTypeCountsReady).toBe(true);
+      expect(result.current.histogramRangeReady).toBe(true);
+    });
+
+    it('aborts every running Timeline request when it unmounts', async () => {
+      server.route('GET /api/meta', () => ({
+        ...META,
+        ingestion: { network_received: true, lifecycle: 'open', data_revision: 1 },
+      }));
+      server.route('GET /api/events', () => page([event('e1')]));
+      const { result, unmount } = await mount();
+      const held = [
+        'GET /api/buckets-by-type',
+        'GET /api/events',
+        'GET /api/filtered-counts',
+        'GET /api/tags',
+        'GET /api/event/*',
+        'GET /api/meta',
+      ];
+      for (const pattern of held) server.hold(pattern);
+      await run(() => result.current.refreshData());
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      await advance(5_000);
+      const pending = held.map((pattern) => server.pending(pattern));
+      expect(pending.map((requests) => requests.length)).toEqual([1, 1, 1, 1, 1, 1]);
+
+      unmount();
+      expect(pending.map(([request]) => request.signal?.aborted)).toEqual([true, true, true, true, true, true]);
     });
   });
 });

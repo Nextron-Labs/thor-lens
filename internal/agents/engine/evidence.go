@@ -416,7 +416,7 @@ func contextLinkStrength(primary, candidate *mcpclient.Event) int {
 
 func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRefs, candidateRefs map[string]struct{}) int {
 	sameScope := sameCompositeEvidenceScope(primary, candidate)
-	if candidate.Direct && (sameScope || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
+	if isDirectContextLink(candidate, sameScope) {
 		return 7
 	}
 	if len(candidate.MatchTypes) > 0 {
@@ -424,10 +424,7 @@ func contextLinkStrengthWithRefs(primary, candidate *mcpclient.Event, primaryRef
 		// connect tens of thousands of unrelated records. Keep that metadata
 		// visible to the model, but never rank it as a factual relationship by
 		// itself or fall through to the generic shared-reference bonus below.
-		if hasOnlySharedContainerMatch(candidate.MatchTypes) {
-			return 0
-		}
-		if !sameScope && !hasExplicitReferenceMatch(candidate.MatchTypes) {
+		if !isMatchedReferenceLink(candidate, sameScope) {
 			return 0
 		}
 		return 6
@@ -502,6 +499,22 @@ func compositeEvidenceScope(event *mcpclient.Event) (string, string, bool) {
 		return "", "", false
 	}
 	return hostname, scanID, true
+}
+
+// isDirectContextLink reports whether the related-events search marked
+// candidate as directly linked in a way that relates it to the primary
+// event: within one source scan (sameScope), without match details, or
+// through an explicit reference.
+func isDirectContextLink(candidate *mcpclient.Event, sameScope bool) bool {
+	return candidate.Direct && (sameScope || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes))
+}
+
+// isMatchedReferenceLink reports whether the reference matches of candidate
+// relate it to the primary event: they are more than a shared evidence
+// container, and within one source scan (sameScope) or explicit references.
+func isMatchedReferenceLink(candidate *mcpclient.Event, sameScope bool) bool {
+	return len(candidate.MatchTypes) > 0 && !hasOnlySharedContainerMatch(candidate.MatchTypes) &&
+		(sameScope || hasExplicitReferenceMatch(candidate.MatchTypes))
 }
 
 func hasExplicitReferenceMatch(matchTypes []string) bool {

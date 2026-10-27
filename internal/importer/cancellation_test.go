@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,4 +195,34 @@ func TestRunCancelledReplacementLeavesPreviousCaseUntouched(t *testing.T) {
 		t.Fatalf("the cancelled replacement still holds the case lock: %v", err)
 	}
 	_ = lock.Close()
+}
+
+// An import cancelled after it has read a file stops before it detects the
+// next one.
+func TestRunCancelledBetweenFilesStopsBeforeTheNextFile(t *testing.T) {
+	dir := t.TempDir()
+	fixture := writeAccountingFixture(t, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	caseDir := filepath.Join(dir, "case")
+	var phases []string
+	_, err := runWithWriterFactory(Config{
+		LogPaths: fixture.paths, CaseName: "case", CaseDir: caseDir,
+		EventsDir: filepath.Join(caseDir, "events"), Workers: 1, Context: ctx,
+		Progress: func(snapshot Progress) {
+			phases = append(phases, fmt.Sprintf("%s %d", snapshot.Phase, snapshot.FileIndex))
+			if snapshot.Phase == ProgressPhaseProcessing && snapshot.InputLines > 0 {
+				cancel()
+			}
+		},
+	}, func(string) (eventWriter, error) {
+		return &stubEventWriter{}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runWithWriterFactory() error = %v, want the import cancelled", err)
+	}
+	if want := []string{"starting 0", "detecting 1", "processing 1", "processing 1"}; !slices.Equal(phases, want) {
+		t.Errorf("progress phases = %q, want %q", phases, want)
+	}
+	requireNothingStaged(t, dir, "case")
 }

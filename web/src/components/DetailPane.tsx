@@ -54,6 +54,7 @@ import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
 import { RawRecordView } from './RawRecordView';
+import { RoleAlert } from './RoleAlert';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -1069,7 +1070,7 @@ export function DetailPane({
           <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
             <ScrollArea style={{ flex: 1 }} p="sm" scrollbarSize={6}>
               {assessmentsAvailable ? (
-                <Alert
+                <RoleAlert
                   color="forensicBlue"
                   variant="light"
                   icon={<IconRobot size={16} />}
@@ -1091,7 +1092,7 @@ export function DetailPane({
                       View Assessments
                     </Button>
                   </Group>
-                </Alert>
+                </RoleAlert>
               ) : null}
               {event.comments && event.comments.length > 0 ? (
                 <Stack gap="md">
@@ -1136,15 +1137,18 @@ export function DetailPane({
           </Box>
         </GuardedTabPanel>
 
+        {/* Keyed by event: the open sections and reference lookups are the
+            views' own state, so another event shown on the same tab starts
+            without them. A reload of the shown event keeps them. */}
         <GuardedTabPanel value="subject" resetKey={eventKey} plainText={() => getDetailContent(event, 'subject')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
-            <SubjectDetails raw={event.raw_object} />
+            <SubjectDetails key={eventKey} raw={event.raw_object} />
           </ScrollArea>
         </GuardedTabPanel>
 
         <GuardedTabPanel value="reasons" resetKey={eventKey} plainText={() => getDetailContent(event, 'reasons')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
-            <ReasonsDetails raw={event.raw_reasons} />
+            <ReasonsDetails key={eventKey} raw={event.raw_reasons} />
           </ScrollArea>
         </GuardedTabPanel>
 
@@ -1152,6 +1156,7 @@ export function DetailPane({
           <GuardedTabPanel value="refs" resetKey={eventKey} plainText={() => getDetailContent(event, 'refs')}>
             <ScrollArea h="100%" p="xs" scrollbarSize={6}>
               <ReferencesDetails
+                key={eventKey}
                 raw={event.raw_references}
                 onSelectEvent={onSelectRelatedEvent}
               />

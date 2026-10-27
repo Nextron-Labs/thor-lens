@@ -26,6 +26,7 @@ import type {
 import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
 import { formatCount } from '../utils/format';
 import { formatDuration } from '../utils/setupImport';
+import { Metric } from './Metric';
 
 interface SummaryMetricProps {
   label: string;
@@ -33,15 +34,10 @@ interface SummaryMetricProps {
   color?: string;
 }
 
+// An import figure: a large tile whose value wraps rather than ending in an
+// ellipsis.
 export function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricProps) {
-  return (
-    <Paper p="md" bg="dark.7" withBorder>
-      <Text size="xs" c="dimmed" mb={4}>{label}</Text>
-      <Text size="xl" fw={700} c={color} ff="monospace">
-        {typeof value === 'number' ? formatCount(value) : value}
-      </Text>
-    </Paper>
-  );
+  return <Metric label={label} value={value} valueColor={color} size="xl" bg="dark.7" wrap />;
 }
 
 function DiagnosticEntry({ diagnostic, index }: { diagnostic: ImportDiagnostic; index: number }) {

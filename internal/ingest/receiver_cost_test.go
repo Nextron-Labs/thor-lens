@@ -7,6 +7,8 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -228,6 +230,62 @@ func BenchmarkReceiverAppendLatency(b *testing.B) {
 			b.ReportMetric(quantile(0.99), "p99-us")
 			b.ReportMetric(float64(latencies[len(latencies)-1].Microseconds()), "max-us")
 			b.ReportMetric(float64(receivedRecords(receiver)-base)/b.Elapsed().Seconds(), "records/s")
+		})
+	}
+}
+
+// BenchmarkReceiverConcurrentSources measures one sender per source, each
+// sending records of its own scan as fast as the receiver takes them, with the
+// given number of sources. Like receiveFrame, a sender takes a frame permit
+// for each record, so at most MaxInFlightFrames records are received at once.
+// The percentiles show how long a record takes once it holds its permit,
+// waiting for the other senders' records and for the group checkpoints of the
+// senders and the flush loop; records/s counts the records of all senders.
+func BenchmarkReceiverConcurrentSources(b *testing.B) {
+	for _, sources := range []int{1, 10, 100, 10000} {
+		b.Run(fmt.Sprintf("sources=%d", sources), func(b *testing.B) {
+			receiver := openReceiverWithScans(b, sources, true)
+			frames := make([][]byte, sources)
+			for index := range sources {
+				// The scan of openReceiverWithScans with this index.
+				frames[index] = []byte(v3Record("THOR assessment", "Info", "Files",
+					fmt.Sprintf("HOST%05d", index), fmt.Sprintf("scan%05d", index), "record", costRecordFields))
+			}
+			base := receivedRecords(receiver)
+			latencies := make([]time.Duration, b.N)
+			var next atomic.Int64
+			var senders sync.WaitGroup
+			b.ResetTimer()
+			for index := range sources {
+				senders.Add(1)
+				go func() {
+					defer senders.Done()
+					for {
+						record := next.Add(1) - 1
+						if record >= int64(b.N) {
+							return
+						}
+						receiver.framePermits <- struct{}{}
+						start := time.Now()
+						receiver.processFrame(frames[index])
+						latencies[record] = time.Since(start)
+						<-receiver.framePermits
+					}
+				}()
+			}
+			senders.Wait()
+			b.StopTimer()
+			if snapshot := receiver.Snapshot(); snapshot.Lifecycle != LifecycleOpen || snapshot.Records != base+int64(b.N) {
+				b.Fatalf("received %d of %d records: lifecycle=%s error=%q", snapshot.Records-base, b.N, snapshot.Lifecycle, snapshot.Error)
+			}
+			slices.Sort(latencies)
+			quantile := func(q float64) float64 {
+				return float64(latencies[int(q*float64(len(latencies)-1))].Microseconds())
+			}
+			b.ReportMetric(quantile(0.5), "p50-us")
+			b.ReportMetric(quantile(0.99), "p99-us")
+			b.ReportMetric(float64(latencies[len(latencies)-1].Microseconds()), "max-us")
+			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "records/s")
 		})
 	}
 }

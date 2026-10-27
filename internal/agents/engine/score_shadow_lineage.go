@@ -30,6 +30,25 @@ const (
 	maxScoreShadowToolArtifactDistance        = temporalProximityWindow
 )
 
+// scoreShadowRelations is the one ladder of lineage relations, strongest
+// first: the strength a proof of each relation type carries and whether it
+// verifies the relation. A harvest adds the strength to a candidate's
+// assignment score, a discovery admission keeps the stronger of two proofs,
+// and a queued child's lineage gives way to a stronger one. Every other
+// relation type, a family match among them, is unverified with strength 0.
+var scoreShadowRelations = map[string]struct {
+	strength int
+	verified bool
+}{
+	scoreShadowRelationDirectReference: {strength: 700, verified: true},
+	scoreShadowRelationSameObject:      {strength: 650, verified: true},
+	scoreShadowRelationSameSourceLog:   {strength: 600, verified: true},
+	scoreShadowRelationSharedArtifact:  {strength: 550, verified: true},
+	scoreShadowRelationSameEntity:      {strength: 450, verified: true},
+	scoreShadowRelationToolArtifact:    {strength: 400, verified: true},
+	scoreShadowRelationTemporal:        {strength: 50},
+}
+
 var (
 	// The word boundary keeps the last letter of an object ID scheme such as
 	// "File:" or "Registry:" from being read as a drive letter of the path after it.
@@ -49,6 +68,17 @@ type scoreShadowLineageProof struct {
 	Verified         bool
 	TemporalOnly     bool
 	Strength         int
+}
+
+// relate returns the proof as one of relationType, described by
+// relationship, and as verified and strong as the relation ladder says.
+func (p scoreShadowLineageProof) relate(relationType, relationship string) scoreShadowLineageProof {
+	p.RelationType = relationType
+	p.Relationship = relationship
+	p.Verified = isVerifiedScoreShadowRelation(relationType)
+	p.TemporalOnly = relationType == scoreShadowRelationTemporal
+	p.Strength = scoreShadowProofStrength(relationType)
+	return p
 }
 
 func (e *Engine) scoreShadowCandidateFamily(id string) scenario.ScoreShadowCandidateFamily {
@@ -152,61 +182,40 @@ func buildScoreShadowLineageProofWithFeatures(
 	proof.EvidenceEventIDs = canonicalEvidenceEventIDs(seed.EventID, proof.ParentEventID, candidate.EventID)
 
 	if hasDirectForensicReference(seed, candidate) || hasDirectForensicReference(candidate, seed) {
-		proof.RelationType = scoreShadowRelationDirectReference
-		proof.Relationship = fmt.Sprintf("direct event/object reference between candidate %s and seed %s", candidate.EventID, seed.EventID)
-		proof.Verified = true
-		proof.Strength = 700
-		return proof
+		return proof.relate(scoreShadowRelationDirectReference,
+			fmt.Sprintf("direct event/object reference between candidate %s and seed %s", candidate.EventID, seed.EventID))
 	}
 	if !sameCompositeEvidenceScope(seed, candidate) {
-		proof.RelationType = scoreShadowRelationFamilyMatch
-		proof.Relationship = "candidate shares a characteristic across different source scans; population commonness is not sufficient to establish a forensic relationship"
-		return proof
+		return proof.relate(scoreShadowRelationFamilyMatch,
+			"candidate shares a characteristic across different source scans; population commonness is not sufficient to establish a forensic relationship")
 	}
 	if seed.ObjectID != "" && strings.EqualFold(strings.TrimSpace(seed.ObjectID), strings.TrimSpace(candidate.ObjectID)) {
-		proof.RelationType = scoreShadowRelationSameObject
-		proof.Relationship = fmt.Sprintf("same underlying object %s as seed %s", seed.ObjectID, seed.EventID)
-		proof.Verified = true
-		proof.Strength = 650
-		return proof
+		return proof.relate(scoreShadowRelationSameObject,
+			fmt.Sprintf("same underlying object %s as seed %s", seed.ObjectID, seed.EventID))
 	}
 	if origin, distance, ok := sameSourceLogProof(seed, candidate); ok {
-		proof.RelationType = scoreShadowRelationSameSourceLog
-		proof.Relationship = fmt.Sprintf("same source log %s as seed %s; line distance %d", origin, seed.EventID, distance)
-		proof.Verified = true
-		proof.Strength = 600
-		return proof
+		return proof.relate(scoreShadowRelationSameSourceLog,
+			fmt.Sprintf("same source log %s as seed %s; line distance %d", origin, seed.EventID, distance))
 	}
 	if path, ok := sharedSpecificArtifactPath(seedFeatures.paths, candidateFeatures.paths); ok {
-		proof.RelationType = scoreShadowRelationSharedArtifact
-		proof.Relationship = fmt.Sprintf("shared specific artifact path %s with seed %s", path, seed.EventID)
-		proof.Verified = true
-		proof.Strength = 550
-		return proof
+		return proof.relate(scoreShadowRelationSharedArtifact,
+			fmt.Sprintf("shared specific artifact path %s with seed %s", path, seed.EventID))
 	}
 	if entitiesMatchSpecifically(seed, candidate) {
-		proof.RelationType = scoreShadowRelationSameEntity
-		proof.Relationship = fmt.Sprintf("same specific entity %s as seed %s", candidate.Entity, seed.EventID)
-		proof.Verified = true
-		proof.Strength = 450
-		return proof
+		return proof.relate(scoreShadowRelationSameEntity,
+			fmt.Sprintf("same specific entity %s as seed %s", candidate.Entity, seed.EventID))
 	}
 	if !strings.EqualFold(seed.ObjectType, candidate.ObjectType) {
 		distance := contextTimeDistance(seed, candidate)
 		if artifact, ok := sharedStructuredToolArtifact(seedFeatures, candidateFeatures); ok && distance <= maxScoreShadowToolArtifactDistance {
-			proof.RelationType = scoreShadowRelationToolArtifact
-			proof.Relationship = fmt.Sprintf("shared structured tool artifact %s with seed %s across distinct evidence types within %s", artifact, seed.EventID, distance.Round(time.Second))
-			proof.Verified = true
-			proof.Strength = 400
-			return proof
+			return proof.relate(scoreShadowRelationToolArtifact,
+				fmt.Sprintf("shared structured tool artifact %s with seed %s across distinct evidence types within %s", artifact, seed.EventID, distance.Round(time.Second)))
 		}
 	}
 
 	if distance := contextTimeDistance(seed, candidate); distance <= temporalProximityWindow {
-		proof.RelationType = scoreShadowRelationTemporal
-		proof.Relationship = fmt.Sprintf("candidate occurred within %s of seed %s; temporal proximity alone is not verified", distance.Round(time.Second), seed.EventID)
-		proof.TemporalOnly = true
-		proof.Strength = 50
+		proof = proof.relate(scoreShadowRelationTemporal,
+			fmt.Sprintf("candidate occurred within %s of seed %s; temporal proximity alone is not verified", distance.Round(time.Second), seed.EventID))
 	}
 	return proof
 }
@@ -230,17 +239,12 @@ func canonicalEvidenceEventIDs(values ...string) []string {
 }
 
 func isVerifiedScoreShadowRelation(relationType string) bool {
-	switch strings.ToLower(strings.TrimSpace(relationType)) {
-	case scoreShadowRelationDirectReference,
-		scoreShadowRelationSameObject,
-		scoreShadowRelationSameSourceLog,
-		scoreShadowRelationSharedArtifact,
-		scoreShadowRelationSameEntity,
-		scoreShadowRelationToolArtifact:
-		return true
-	default:
-		return false
-	}
+	return scoreShadowRelations[strings.ToLower(strings.TrimSpace(relationType))].verified
+}
+
+// scoreShadowProofStrength is the strength a proof of relationType carries.
+func scoreShadowProofStrength(relationType string) int {
+	return scoreShadowRelations[strings.ToLower(strings.TrimSpace(relationType))].strength
 }
 
 func hasDirectForensicReference(from, to *mcpclient.Event) bool {

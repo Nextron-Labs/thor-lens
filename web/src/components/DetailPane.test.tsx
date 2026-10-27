@@ -662,6 +662,24 @@ describe('DetailPane tabs', () => {
     expect(within(shownPanel()).getByText('Loader drops an implant')).toBeTruthy();
   });
 
+  it('gives the comments note the role of a note, which is not read out at once', () => {
+    renderInspector({ root: RICH });
+    showTab(/Comments/);
+    const panel = shownPanel();
+
+    const note = within(panel).getByRole('note');
+    expect({
+      text: note.textContent,
+      // Still Mantine's Alert.
+      alert: note.className.includes('mantine-Alert-root'),
+      alerts: within(panel).queryAllByRole('alert').length,
+    }).toEqual({
+      text: 'Comments are free-form notes. This event also has 1 structured AI assessment.View Assessments',
+      alert: true,
+      alerts: 0,
+    });
+  });
+
   it('says when there are no comments', () => {
     renderInspector();
     showTab(/Comments/);
@@ -749,6 +767,97 @@ describe('DetailPane tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: `Open referenced object ${PAYLOAD_TARGET}` }));
     await screen.findByRole('button', { name: 'Back to loader' });
     expect(shownTab()).toBe('Reasons');
+  });
+});
+
+// A finding's collapsed sections are the DOM's own state: each event's
+// findings start closed, and a reload of the shown event keeps them as they are.
+describe('DetailPane collapsed sections', () => {
+  // A Sigma finding as THOR writes it, with rule details.
+  const sigmaReasons = (ruleName: string) => JSON.stringify([{
+    type: 'reason',
+    summary: `Sigma rule ${ruleName}`,
+    signature: { score: 70, origin: 'internal', kind: 'Sigma Rule', rule_name: ruleName, author: 'Analyst' },
+    matched: [{ data: '1116', field: '/EventID' }],
+  }]);
+  const IMPLANT_TARGET = 'implant-object';
+  const DROPPER = detail('00000000000000e1', 'dropper', {
+    raw_reasons: sigmaReasons('Dropper_Rule'),
+    raw_references: JSON.stringify([{ target_id: IMPLANT_TARGET, relation_name: 'drops' }]),
+  });
+  const IMPLANT = detail('00000000000000f2', 'implant', { raw_reasons: sigmaReasons('Implant_Rule') });
+  const ruleDetails = () => within(shownPanel()).getByText('Rule details').closest('details')!;
+  const shownFinding = () => ({
+    rule: shownPanel().querySelector('.reason-rule-name')?.textContent,
+    open: ruleDetails().open,
+  });
+
+  beforeEach(() => {
+    DETAILS[IMPLANT.event_id] = IMPLANT;
+  });
+  afterEach(() => {
+    delete DETAILS[IMPLANT.event_id];
+  });
+
+  it('starts each event with its findings closed', async () => {
+    // The lookup of the dropper's reference waits until the test answers it.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      await answered;
+      const body: ReferenceTargetResponse = { target_id: IMPLANT_TARGET, events: [IMPLANT], has_more: false };
+      return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+    }));
+    renderInspector({ root: DROPPER });
+
+    // The analyst follows the reference and reads the dropper's findings
+    // while it is looked up, so the dropper stays on Reasons.
+    showTab('Refs');
+    fireEvent.click(screen.getByRole('button', { name: `Open referenced object ${IMPLANT_TARGET}` }));
+    showTab('Reasons');
+    expect(shownFinding()).toEqual({ rule: 'Dropper_Rule', open: false });
+    await act(async () => answer());
+    await screen.findByRole('button', { name: 'Back to dropper' });
+
+    // The implant's rule details are opened, and Back returns to the dropper.
+    showTab('Reasons');
+    ruleDetails().open = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to dropper' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Back to dropper' })).toBeNull());
+
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Reasons');
+    expect(shownFinding()).toEqual({ rule: 'Dropper_Rule', open: false });
+  });
+
+  it('keeps them open when the shown event reloads', () => {
+    // App reloads the shown event after a tag, comment or bookmark.
+    const pane = (event: EventDetail) => (
+      <MantineProvider theme={theme} defaultColorScheme="dark">
+        <DetailPane
+          event={event}
+          comparedHostnames={[]}
+          tagInputRef={createRef<HTMLInputElement>() as React.RefObject<HTMLInputElement>}
+          onClose={() => {}}
+          onAddTag={() => {}}
+          onRemoveTag={() => {}}
+          onAddComment={() => {}}
+          onToggleBookmark={() => {}}
+          onShowRelatedLocation={() => {}}
+          onShowRelatedTime={() => {}}
+          onShowRelatedElement={() => {}}
+          onSelectRelatedEvent={() => {}}
+        />
+      </MantineProvider>
+    );
+    const { rerender } = render(pane(DROPPER));
+    showTab('Reasons');
+    ruleDetails().open = true;
+
+    rerender(pane({ ...DROPPER, tags: ['dropper'] }));
+
+    expect(shownFinding()).toEqual({ rule: 'Dropper_Rule', open: true });
   });
 });
 

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -80,6 +81,43 @@ func TestTagRemovalAndLookupMatchTagsStoredWithBlanks(t *testing.T) {
 		}
 		if !slices.Equal(remaining, test.remaining) {
 			t.Errorf("tags of %s after removing %q = %q, want %q", test.eventID, test.tag, remaining, test.remaining)
+		}
+	}
+}
+
+// The tag list of list_tags and GET /api/tags names a tag as TrimTag leaves
+// it and counts the events that carry it in any spelling, the events that the
+// filter for it returns.
+func TestTagCountsCountEverySpellingOfATagOnce(t *testing.T) {
+	store := openAnnotationsStore(t)
+	// Store the tags as given, like the add paths of older versions.
+	for _, tag := range []struct{ eventID, name, category string }{
+		{"event-1", " legacy\t", AnnotationCategoryAgent},
+		{"event-2", "legacy", AnnotationCategoryAgent},
+		{"event-2", "legacy ", AnnotationCategoryAgent},
+		{"event-2", "legacy", AnnotationCategoryHuman},
+		{"event-3", "other", AnnotationCategoryHuman},
+		{"event-3", "Other", AnnotationCategoryHuman},
+	} {
+		if _, err := store.db.Exec(
+			"INSERT INTO tags (event_id, tag, category) VALUES (?, ?, ?)", tag.eventID, tag.name, tag.category,
+		); err != nil {
+			t.Fatalf("store tag (%s, %q, %s): %v", tag.eventID, tag.name, tag.category, err)
+		}
+	}
+
+	counts, err := store.GetAllTagsWithCounts()
+	if err != nil {
+		t.Fatalf("GetAllTagsWithCounts() error = %v", err)
+	}
+	// Tags still differ in case, as the filter compares them.
+	if want := map[string]int64{"legacy": 2, "other": 1, "Other": 1}; !maps.Equal(counts, want) {
+		t.Fatalf("GetAllTagsWithCounts() = %#v, want %#v", counts, want)
+	}
+	for tag, count := range counts {
+		eventIDs, err := store.GetEventIDsByTags([]string{tag}, "or")
+		if err != nil || int64(len(eventIDs)) != count {
+			t.Errorf("GetEventIDsByTags(%q) = %q, %v; want the %d events counted", tag, eventIDs, err, count)
 		}
 	}
 }

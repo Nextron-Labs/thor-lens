@@ -179,7 +179,7 @@ func redactionConfigs() []agentconfig.RedactionConfig {
 }
 
 func redactionTestEngine(cfg agentconfig.RedactionConfig, hostnames []string) *Engine {
-	engine := &Engine{config: &agentconfig.Config{}, eventCache: make(map[string]mcpclient.Event, len(hostnames))}
+	engine := &Engine{config: &agentconfig.Config{}, runState: newRunState()}
 	engine.config.Safety.Redaction = cfg
 	for index, hostname := range hostnames {
 		id := fmt.Sprintf("event-%d", index)

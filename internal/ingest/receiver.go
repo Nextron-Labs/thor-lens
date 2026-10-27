@@ -51,10 +51,20 @@ type Receiver struct {
 	// flushMu keeps one group checkpoint in flight outside r.mu, and writeMu
 	// keeps the spool syncs and manifest writes of two checkpoints apart (see
 	// checkpoint). writeFailed is guarded by writeMu. Lock order: finalizeMu,
-	// processMu, flushMu, mu, writeMu.
+	// processMu, appendsMu, a source's append lock, flushMu, mu, writeMu.
 	flushMu     sync.Mutex
 	writeMu     sync.Mutex
 	writeFailed bool
+	// Records are written to their spools outside mu, each under its source's
+	// append lock in appendLocks, so that the records of different sources are
+	// written at the same time (see processFrameFrom). They hold appendsMu for
+	// reading; PreviewScanRemoval and CheckFinalize, which compare the spools
+	// with the bytes the state counts, hold it for writing. appendLocks and
+	// newSources, the sources whose first record is being written, are
+	// guarded by mu.
+	appendsMu   sync.RWMutex
+	appendLocks map[string]*sync.Mutex
+	newSources  map[string]*manifestSource
 
 	deniedConnections atomic.Int64
 	transportErrors   atomic.Int64
@@ -140,7 +150,7 @@ func Open(cfg Config) (*Receiver, error) {
 		// overdraft, see frameBudget.
 		frameBudget:  newFrameBudget((normalized.MaxInFlightFrames - 1) * normalized.MaxRecordBytes),
 		dirtySources: make(map[string]struct{}), flushStop: make(chan struct{}), flushDone: make(chan struct{}),
-		shutdown: make(chan struct{}),
+		shutdown: make(chan struct{}), appendLocks: make(map[string]*sync.Mutex), newSources: make(map[string]*manifestSource),
 	}
 	receiver.deniedConnections.Store(state.DeniedConnections)
 	receiver.transportErrors.Store(state.TransportErrors)
@@ -664,71 +674,52 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 }
 
 // processFrameFrom receives one frame. The caller holds processMu for reading,
-// which a checkpoint that the frame asks for needs.
+// which a checkpoint that the frame asks for needs. A record is written to its
+// source's spool outside r.mu and counted under r.mu afterwards, so that the
+// records of other sources are received meanwhile. The source's append lock,
+// held from the write to the count, keeps the records of one source in the
+// order of its spool.
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	payload, envelope, err := parseRecord(frame)
+	if err != nil {
+		r.recordDiagnosticFrame(frame, err.Error())
+		return
+	}
 	var checkpoint checkpointRequest
 	defer r.checkpointIfRequested(&checkpoint)
+	r.appendsMu.RLock()
+	defer r.appendsMu.RUnlock()
+	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
+	source, appendLock := r.recordSource(connection, key, hostname, scanID, ambiguous)
+	if source == nil {
+		return
+	}
+	appendLock.Lock()
+	defer appendLock.Unlock()
+	written, appendErr := r.appendSpool(source.RelativePath, source.Bytes, payload)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state.Lifecycle != LifecycleOpen {
-		return
-	}
-	if err != nil {
-		oldBytes := int64(0)
-		if r.state.Diagnostic != nil {
-			oldBytes = r.state.Diagnostic.Bytes
-		}
-		if appendErr := r.appendDiagnostic(frame, err.Error()); appendErr != nil {
-			r.failLocked("could not persist receiver diagnostic", appendErr)
-			return
-		}
-		r.state.Rejected++
-		r.state.Diagnostics++
-		r.state.Bytes += r.state.Diagnostic.Bytes - oldBytes
-		now := time.Now().UTC()
-		if r.state.FirstReceivedAt == nil {
-			r.state.FirstReceivedAt = timePointer(now)
-		}
-		r.state.LastReceivedAt = timePointer(now)
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
-		if r.markDirtyLocked(r.state.Diagnostic) {
-			checkpoint = r.checkpointRequestLocked("could not checkpoint receiver diagnostic")
-		}
-		return
-	}
-	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
-	if !ambiguous {
-		r.bindConnectionIdentityLocked(connection, key)
-		if removed := r.state.RemovedScans[key]; removed != nil {
-			now := time.Now().UTC()
-			removed.IgnoredRecords++
-			removed.LastIgnoredAt = timePointer(now)
-			r.markDirtyLocked(nil)
-			return
-		}
-	}
-	source := r.state.Sources[key]
-	if source == nil {
-		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
-			r.failLocked("could not create protected source spool directory", err)
-			return
-		}
-		// The next group checkpoint lists the new source, like any other
-		// change. A crash before it leaves the spool unlisted, and recovery
-		// adopts it (see unlistedSpools).
-		source = sourceForIdentity(key, hostname, scanID, ambiguous)
-		r.state.Sources[key] = source
-	}
-	oldBytes := source.Bytes
-	if appendErr := r.appendSource(source, payload); appendErr != nil {
+	if appendErr != nil {
 		r.failLocked("could not persist received THOR record", appendErr)
 		return
 	}
+	if r.state.Lifecycle != LifecycleOpen {
+		// Receipt failed while the record was written. Like each record that
+		// no checkpoint lists, it stays in its spool and a restart replays it.
+		return
+	}
+	if r.state.Sources[key] == nil {
+		// The next group checkpoint lists the new source, like any other
+		// change. A crash before it leaves the spool unlisted, and recovery
+		// adopts it (see unlistedSpools).
+		r.state.Sources[key] = source
+		delete(r.newSources, key)
+	}
 	now := time.Now().UTC()
 	source.Records++
+	source.Bytes += written
 	r.state.Records++
-	r.state.Bytes += source.Bytes - oldBytes
+	r.state.Bytes += written
 	if r.state.FirstReceivedAt == nil {
 		r.state.FirstReceivedAt = timePointer(now)
 	}
@@ -747,6 +738,61 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		// (including all records before the footer) across the durable boundary.
 		checkpoint = r.checkpointRequestLocked("could not checkpoint THOR completion evidence")
 	}
+}
+
+// recordSource returns the source that a record of the scan with this
+// identity is written to, and the source's append lock, or nil when receipt
+// has stopped or the scan was removed. A record of a listed source needs r.mu
+// for reading only; the first record of a source and a record of a removed
+// scan take it for writing. A new source stays in newSources, which no
+// checkpoint lists, until its first record is counted.
+func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID string, ambiguous bool) (*manifestSource, *sync.Mutex) {
+	r.mu.RLock()
+	source, appendLock := r.state.Sources[key], r.appendLocks[key]
+	if r.state.Lifecycle == LifecycleOpen && source != nil && appendLock != nil {
+		// A listed scan is not a removed one: removal moves it from Sources to
+		// RemovedScans.
+		if !ambiguous {
+			r.bindConnectionIdentityLocked(connection, key)
+		}
+		r.mu.RUnlock()
+		return source, appendLock
+	}
+	r.mu.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state.Lifecycle != LifecycleOpen {
+		return nil, nil
+	}
+	if !ambiguous {
+		r.bindConnectionIdentityLocked(connection, key)
+		if removed := r.state.RemovedScans[key]; removed != nil {
+			now := time.Now().UTC()
+			removed.IgnoredRecords++
+			removed.LastIgnoredAt = timePointer(now)
+			r.markDirtyLocked(nil)
+			return nil, nil
+		}
+	}
+	source = r.state.Sources[key]
+	if source == nil {
+		source = r.newSources[key]
+	}
+	if source == nil {
+		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
+			r.failLocked("could not create protected source spool directory", err)
+			return nil, nil
+		}
+		source = sourceForIdentity(key, hostname, scanID, ambiguous)
+		r.newSources[key] = source
+	}
+	appendLock = r.appendLocks[key]
+	if appendLock == nil {
+		appendLock = new(sync.Mutex)
+		r.appendLocks[key] = appendLock
+	}
+	return source, appendLock
 }
 
 func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recordEnvelope, receivedAt time.Time) {

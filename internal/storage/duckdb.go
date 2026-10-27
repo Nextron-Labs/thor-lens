@@ -439,14 +439,11 @@ func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType str
 
 // GetObjectTypeCountsContext returns counts by object type, leaving out the
 // rows that match one of exclusionPatterns, and stops when its request context
-// is cancelled.
+// is cancelled. It groups the types as the object type filter compares them
+// (see objectTypeCountsSQL).
 func (e *DuckDBEngine) GetObjectTypeCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
-	query, args, _ := appendExclusionFilter(`
-		SELECT object_type, COUNT(*) as count
-		FROM events
-		WHERE TRUE`, nil, 1, exclusionPatterns)
-	rows, err := e.db.QueryContext(ctx, query+`
-		GROUP BY object_type
+	where, args, _ := appendExclusionFilter("WHERE TRUE", nil, 1, exclusionPatterns)
+	rows, err := e.db.QueryContext(ctx, objectTypeCountsSQL("events", where)+`
 		ORDER BY count DESC
 	`, args...)
 	if err != nil {
@@ -656,8 +653,8 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 			FROM events
 			%s
 		), facet_counts AS (
-			SELECT 'object_types' AS facet, object_type AS value, '' AS identity_scan_id, COUNT(*) AS count
-			FROM scoped_events %s GROUP BY object_type
+			SELECT 'object_types' AS facet, value, '' AS identity_scan_id, count
+			FROM (%s)
 			UNION ALL
 			SELECT 'time_kinds' AS facet, time_kind AS value, '' AS identity_scan_id, COUNT(*) AS count
 			FROM scoped_events %s GROUP BY time_kind
@@ -677,7 +674,7 @@ func (e *DuckDBEngine) GetFilteredCountsWithFilterContext(ctx context.Context, f
 		SELECT facet, value, identity_scan_id, count
 		FROM facet_counts
 		ORDER BY facet, count DESC, value
-	`, whereClause, objectTypeWhere, timeKindWhere, timeBasisWhere, recordKindWhere, hostnameWhere,
+	`, whereClause, objectTypeCountsSQL("scoped_events", objectTypeWhere), timeKindWhere, timeBasisWhere, recordKindWhere, hostnameWhere,
 		scanIdentityHostnameSQL, scanIdentityScanIDSQL, scanStateWhere, scanIdentityHostnameSQL, scanIdentityScanIDSQL)
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
@@ -1005,7 +1002,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	}
 
 	if f.ObjectType != "" {
-		query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) = $%d", argNum)
+		query += fmt.Sprintf(" AND %s = $%d", objectTypeKeySQL, argNum)
 		args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
 		argNum++
 	} else if len(f.ObjectTypes) > 0 {
@@ -1020,9 +1017,9 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		}
 		mode := strings.ToLower(f.ObjectTypeMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders.String())
+			query += fmt.Sprintf(" AND %s NOT IN (%s)", objectTypeKeySQL, placeholders.String())
 		} else {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders.String())
+			query += fmt.Sprintf(" AND %s IN (%s)", objectTypeKeySQL, placeholders.String())
 		}
 	}
 
@@ -1372,19 +1369,14 @@ func (e *DuckDBEngine) loadEventSummaries(ctx context.Context, pageKeys []eventP
 	return events, nil
 }
 
-// GetEventsAroundTime returns a balanced selection of events around center.
-// The pivot is always selected when it is present, and the remaining capacity
-// alternates between the nearest events before and after the center. Events at
-// the exact center that are not the pivot participate as a third group. The
-// final result is chronological for readability.
-func (e *DuckDBEngine) GetEventsAroundTime(center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
-	return e.GetEventsAroundTimeContext(context.Background(), center, from, to, pivotEventID, limit)
-}
-
-// GetEventsAroundTimeExcludingContext returns the same balanced temporal
-// neighborhood as GetEventsAroundTime, leaving out the events that match one
-// of exclusionPatterns, the saved exclusion filters. The pivot stays even when
-// a pattern matches it, because the caller named it.
+// GetEventsAroundTimeExcludingContext returns a balanced selection of events
+// around center. The pivot is always selected when it is present, and the
+// remaining capacity alternates between the nearest events before and after
+// the center. Events at the exact center that are not the pivot participate as
+// a third group. The final result is chronological for readability. It leaves
+// out the events that match one of exclusionPatterns, the saved exclusion
+// filters; the pivot stays even when a pattern matches it, because the caller
+// named it.
 func (e *DuckDBEngine) GetEventsAroundTimeExcludingContext(
 	ctx context.Context,
 	center, from, to time.Time,
@@ -1559,7 +1551,7 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 
 	// Apply other filters (object type, time kinds, search)
 	if f.ObjectType != "" {
-		query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) = $%d", argNum)
+		query += fmt.Sprintf(" AND %s = $%d", objectTypeKeySQL, argNum)
 		args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
 		argNum++
 	} else if len(f.ObjectTypes) > 0 {
@@ -1574,9 +1566,9 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		}
 		mode := strings.ToLower(f.ObjectTypeMode)
 		if mode == "exclude" {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) NOT IN (%s)", placeholders.String())
+			query += fmt.Sprintf(" AND %s NOT IN (%s)", objectTypeKeySQL, placeholders.String())
 		} else {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) IN (%s)", placeholders.String())
+			query += fmt.Sprintf(" AND %s IN (%s)", objectTypeKeySQL, placeholders.String())
 		}
 	}
 
@@ -1651,6 +1643,29 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 	return count, err
 }
 
+// objectTypeKeySQL is what an object type filter compares with the requested
+// type, which Go trims with strings.TrimSpace and lowers: the stored type
+// trimmed the same way, in lower case.
+var objectTypeKeySQL = "LOWER(" + trimSpaceSQL("object_type") + ")"
+
+// objectTypeCountsSQL counts the rows of relation that match where per object
+// type as objectTypeKeySQL groups them, so that every counted value filters
+// to its count. It names a type by its most common spelling, the first in
+// byte order among equally common ones: a type stored in one spelling keeps
+// it. Only the first step reads every row, and it groups by the stored type
+// as the counts did before; the steps that trim and lower see one row per
+// stored spelling.
+func objectTypeCountsSQL(relation, where string) string {
+	return fmt.Sprintf(`SELECT FIRST(spelling ORDER BY spelling_count DESC, spelling) AS value,
+			CAST(SUM(spelling_count) AS BIGINT) AS count
+		FROM (
+			SELECT %s AS spelling, SUM(stored_count) AS spelling_count
+			FROM (SELECT object_type AS stored, COUNT(*) AS stored_count FROM %s %s GROUP BY object_type)
+			GROUP BY spelling
+		)
+		GROUP BY LOWER(spelling)`, trimSpaceSQL("stored"), relation, where)
+}
+
 type eventFacetDimension uint8
 
 const (
@@ -1669,7 +1684,7 @@ const (
 func appendFacetEventFilters(query string, args []interface{}, argNum int, f EventsFilter, omit eventFacetDimension) (string, []interface{}, int) {
 	if omit != eventFacetObjectType {
 		if f.ObjectType != "" {
-			query += fmt.Sprintf(" AND LOWER(TRIM(object_type)) = $%d", argNum)
+			query += fmt.Sprintf(" AND %s = $%d", objectTypeKeySQL, argNum)
 			args = append(args, strings.ToLower(strings.TrimSpace(f.ObjectType)))
 			argNum++
 		} else {
@@ -1677,7 +1692,7 @@ func appendFacetEventFilters(query string, args []interface{}, argNum int, f Eve
 			for _, value := range f.ObjectTypes {
 				values = append(values, strings.ToLower(strings.TrimSpace(value)))
 			}
-			query, args, argNum = appendListFilter(query, args, argNum, "LOWER(TRIM(object_type))", values, f.ObjectTypeMode, false)
+			query, args, argNum = appendListFilter(query, args, argNum, objectTypeKeySQL, values, f.ObjectTypeMode, false)
 		}
 	}
 	if omit != eventFacetTimeKind {
@@ -1910,7 +1925,9 @@ func storedHostnameFilterValue(hostname string) string {
 
 // GetHostnameCountsContext returns counts by hostname, leaving out the rows
 // that match one of exclusionPatterns, and stops when its request context is
-// cancelled.
+// cancelled. Like the hostname facet of GetFilteredCountsWithFilterContext it
+// keys a count by the stored hostname, which the hostname filter compares
+// exactly, and an empty one by "(unknown)".
 func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
 	query, args, _ := appendExclusionFilter(`
 		SELECT hostname, COUNT(*) as count
@@ -1932,7 +1949,10 @@ func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context, exclusionPa
 		if err := rows.Scan(&hostname, &count); err != nil {
 			return nil, err
 		}
-		counts[displayHostname(hostname)] = count
+		if hostname == "" {
+			hostname = "(unknown)"
+		}
+		counts[hostname] = count
 	}
 
 	return counts, rows.Err()

@@ -1135,28 +1135,31 @@ func sourceForIdentity(key, hostname, scanID string, ambiguous bool) *manifestSo
 	}
 }
 
-func (r *Receiver) appendSource(source *manifestSource, line []byte) error {
-	path, err := r.sourcePath(source.RelativePath)
+// appendSpool appends line and a newline to the spool at relative, which
+// holds committed bytes, and returns the number of bytes it wrote; a failed
+// write is truncated back to committed. It changes no receiver state, so a
+// record is written outside r.mu (see processFrameFrom).
+func (r *Receiver) appendSpool(relative string, committed int64, line []byte) (int64, error) {
+	path, err := r.sourcePath(relative)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	existed := true
 	if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
 		existed = false
 	} else if statErr != nil {
-		return fmt.Errorf("inspect source spool: %w", statErr)
+		return 0, fmt.Errorf("inspect source spool: %w", statErr)
 	}
 	file, err := openAppendNoFollow(path, 0o600)
 	if err != nil {
-		return fmt.Errorf("open source spool: %w", err)
+		return 0, fmt.Errorf("open source spool: %w", err)
 	}
 	if !existed {
 		if err := file.Chmod(0o600); err != nil {
 			_ = file.Close()
-			return fmt.Errorf("protect source spool: %w", err)
+			return 0, fmt.Errorf("protect source spool: %w", err)
 		}
 	}
-	committed := source.Bytes
 	written, writeErr := file.Write(append(append([]byte(nil), line...), '\n'))
 	closeErr := file.Close()
 	if writeErr != nil || closeErr != nil || written != len(line)+1 {
@@ -1169,23 +1172,22 @@ func (r *Receiver) appendSource(source *manifestSource, line []byte) error {
 			_ = rollback.Close()
 		}
 		if rollbackErr != nil {
-			return fmt.Errorf("source spool write and rollback failed: %w", errors.Join(writeErr, closeErr, rollbackErr))
+			return 0, fmt.Errorf("source spool write and rollback failed: %w", errors.Join(writeErr, closeErr, rollbackErr))
 		}
 		if writeErr != nil {
-			return fmt.Errorf("write source spool: %w", writeErr)
+			return 0, fmt.Errorf("write source spool: %w", writeErr)
 		}
 		if closeErr != nil {
-			return fmt.Errorf("close source spool: %w", closeErr)
+			return 0, fmt.Errorf("close source spool: %w", closeErr)
 		}
-		return fmt.Errorf("short write to source spool")
+		return 0, fmt.Errorf("short write to source spool")
 	}
 	if !existed {
 		if err := syncDirectory(filepath.Dir(path)); err != nil {
-			return fmt.Errorf("sync source spool directory: %w", err)
+			return 0, fmt.Errorf("sync source spool directory: %w", err)
 		}
 	}
-	source.Bytes += int64(written)
-	return nil
+	return int64(written), nil
 }
 
 func (r *Receiver) appendDiagnostic(frame []byte, reason string) error {
@@ -1221,9 +1223,11 @@ func (r *Receiver) appendDiagnostic(frame []byte, reason string) error {
 	if bytes.Contains(encoded, []byte{'\n'}) {
 		return fmt.Errorf("receiver diagnostic is not newline safe")
 	}
-	if err := r.appendSource(r.state.Diagnostic, encoded); err != nil {
+	written, err := r.appendSpool(r.state.Diagnostic.RelativePath, r.state.Diagnostic.Bytes, encoded)
+	if err != nil {
 		return err
 	}
+	r.state.Diagnostic.Bytes += written
 	r.state.Diagnostic.Records++
 	r.state.Diagnostic.Diagnostics++
 	return nil

@@ -32,6 +32,7 @@ import { useImportJob } from '../hooks/useImportJob';
 import { useImportSelection } from '../hooks/useImportSelection';
 import { useLauncherState } from '../hooks/useLauncherState';
 import { formatCount } from '../utils/format';
+import { mcpStatus } from '../utils/mcpStatus';
 import {
   ACTIVE_IMPORT_STATUSES,
   isActiveCaseConflict,
@@ -434,27 +435,12 @@ export function SetupPage({
               : ingestionInfo.accepting === false
                 ? { label: 'Not accepting', color: 'orange' }
                 : { label: 'Ready', color: 'green' };
-  const mcpActiveCase = mcpInfo?.active_case?.trim() || activeServiceCase?.name || '';
   const closeTargetStillCurrent = Boolean(
     closeActiveCaseTarget
       && activeServiceCase?.name === closeActiveCaseTarget.name
       && mcpInfo?.case_activation_id === closeActiveCaseTarget.activationID,
   );
-  const mcpTabStatus = !mcpInfo
-    ? { label: 'Status unknown', color: 'gray' }
-    : mcpInfo.enabled === false
-      ? { label: 'Disabled', color: 'gray' }
-      : mcpInfo.status_reason === 'activation_failed'
-        ? { label: 'Activation failed', color: 'red' }
-        : mcpInfo.status_reason === 'deactivated'
-          ? { label: 'Deactivated', color: 'orange' }
-          : mcpInfo.available
-            ? { label: 'Ready', color: 'green' }
-            : mcpActiveCase
-              ? { label: 'Check', color: 'orange' }
-              : mcpInfo.status_reason === 'waiting_for_first_batch'
-                ? { label: 'Waiting for data', color: 'blue' }
-                : { label: 'Waiting for service case', color: 'gray' };
+  const mcpTabStatus = mcpStatus(mcpInfo, activeServiceCase?.name);
 
   return (
     <Box ref={pageRef} className="setup-page">

@@ -108,8 +108,8 @@ func TestBuiltInMCPClientCallsAreAccepted(t *testing.T) {
 	check("AddComment", client.AddComment(ctx, fixture.evil, "client comment"))
 	check("SetBookmark true", client.SetBookmark(ctx, fixture.evil, true))
 	check("SetBookmark false", client.SetBookmark(ctx, fixture.evil, false))
-	if bookmarks, err := fixture.handler.annotations.GetBookmarks(fixture.evil); err != nil || len(bookmarks) != 0 {
-		t.Errorf("after SetBookmark(false) bookmarks = %#v, err = %v; want the agent bookmark removed", bookmarks, err)
+	if annotations, err := fixture.handler.annotations.GetEventAnnotations(fixture.evil); err != nil || len(annotations.Bookmarks) != 0 {
+		t.Errorf("after SetBookmark(false) annotations = %#v, err = %v; want the agent bookmark removed", annotations, err)
 	}
 	check("ApplyAgentAnnotationBundle", client.ApplyAgentAnnotationBundle(ctx, fixture.evil, []string{"bundle-tag"},
 		"same directory as the seed", true, "score shadow", mcpclient.AnnotationProvenance{

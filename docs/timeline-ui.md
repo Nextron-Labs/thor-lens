@@ -56,10 +56,11 @@ Removing a saved case deletes its case directory and cannot be undone; see
 [`../README.md`](../README.md#managing-cases) for the complete distinction.
 
 To identify an incomplete network scan, open **Operations** and review the
-**Network receiver** section. The coverage banner inside a case is an aggregate
-summary; the **Receiver scans** table is the authoritative place to
-find the **Completion not observed** row (or a reported error state), including
-its hostname, scan ID, last receipt time, record count, and latest THOR error.
+**Scans in this case** table below the **Network receiver** section. The
+coverage banner inside a case is an aggregate summary; that table is the
+authoritative place to find the **Completion not observed** row (or a reported
+error state), including its hostname, scan ID, last receipt time, record count,
+and latest THOR error.
 See
 [Network ingestion](network-ingestion.md#identify-an-incomplete-attempt).
 
@@ -131,6 +132,11 @@ Timeline meaning appears only when semantic timestamp metadata is available,
 and Hosts appears, expanded, only for multi-host cases. Counts are loaded
 independently from the current evidence page, so a brief loading state is
 normal when a case opens. The refresh button reloads evidence and annotations.
+
+Selecting a counted value lists the events counted for it, and excluding it
+lists the rest. Object Types ignores case and the blanks around a type, so it
+lists each type once, under its most common spelling. Hosts lists every
+hostname as stored, blanks around it included, and filters by that spelling.
 
 An active-filter summary appears above the table. It distinguishes imported
 source records from expanded timeline points and provides direct views for

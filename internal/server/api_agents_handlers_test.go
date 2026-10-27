@@ -151,7 +151,7 @@ func TestAgentRunAnnotationsAnswers(t *testing.T) {
 		t.Errorf("bookmarks = %d, want 0", got)
 	}
 	requireAgentAnswer(t, "run without annotations", get(handler, "run-clean", ""), http.StatusOK,
-		`{"annotations":[],"count":0,"run_id":"run-clean"}`)
+		`{"annotations":[],"count":0,"run_id":"run-clean","truncated":false}`)
 	for _, query := range []string{"?limit=many", "?limit=0", "?limit=-3"} {
 		requireAgentAnswer(t, "limit "+query, get(handler, "run-annotated", query), http.StatusBadRequest,
 			`{"error":"limit must be a positive integer"}`)
