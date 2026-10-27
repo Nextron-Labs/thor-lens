@@ -317,6 +317,30 @@ func TestRunDoesNotPublishCaseAfterEventWriteFailure(t *testing.T) {
 	}
 }
 
+func TestRunReturnsTheErrorOfTheEventWriterFactory(t *testing.T) {
+	dir := t.TempDir()
+	caseDir := filepath.Join(dir, "case")
+	logPath := filepath.Join(dir, "input.jsonl")
+	if err := os.WriteFile(logPath, []byte(auditTrailLine+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	factoryErr := errors.New("injected writer failure")
+	_, err := runWithWriterFactory(Config{
+		LogPaths:  []string{logPath},
+		CaseName:  "case",
+		CaseDir:   caseDir,
+		EventsDir: filepath.Join(caseDir, "events"),
+		Workers:   1,
+	}, func(string) (eventWriter, error) {
+		return nil, factoryErr
+	})
+	if err != factoryErr {
+		t.Fatalf("runWithWriterFactory() error = %v, want %v", err, factoryErr)
+	}
+	requireNothingStaged(t, dir, "case")
+}
+
 func TestRunDoesNotPublishCaseAfterWriterCloseFailure(t *testing.T) {
 	dir := t.TempDir()
 	caseDir := filepath.Join(dir, "case")
