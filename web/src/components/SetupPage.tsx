@@ -1,81 +1,50 @@
 import {
-  Accordion,
-  ActionIcon,
-  Alert,
   Badge,
   Box,
   Button,
-  Collapse,
   Container,
-  Divider,
   Group,
-  Loader,
-  Paper,
-  Progress,
   ScrollArea,
-  SimpleGrid,
   Stack,
-  Table,
   Tabs,
   Text,
-  TextInput,
-  ThemeIcon,
   Title,
-  UnstyledButton,
 } from '@mantine/core';
 import {
-  IconAlertCircle,
   IconAlertTriangle,
-  IconArrowRight,
-  IconBriefcase,
-  IconCheck,
-  IconChevronDown,
-  IconClock,
   IconDatabase,
-  IconFile,
   IconFileImport,
   IconFolderOff,
   IconFolderOpen,
   IconNetwork,
   IconRefresh,
   IconRobot,
-  IconTrash,
-  IconUpload,
-  IconX,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api/client';
 import type {
   CaseSummary,
-  ImportDiagnostic,
-  ImportDiagnosticsResponse,
   ImportJob,
-  ImportResult,
   MCPInfo,
   NetworkIngestResponse,
 } from '../api/types';
 import { useImportJob } from '../hooks/useImportJob';
+import { useImportSelection } from '../hooks/useImportSelection';
 import { useLauncherState } from '../hooks/useLauncherState';
-import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
-import { formatBytes, formatCount } from '../utils/format';
+import { formatCount } from '../utils/format';
 import { mcpStatus } from '../utils/mcpStatus';
 import {
   ACTIVE_IMPORT_STATUSES,
-  MAX_IMPORT_FILES,
-  deriveCaseName,
-  displayPhase,
-  displaySourceFileName,
-  duplicateLogicalSources,
-  formatDuration,
-  importProgress,
   isActiveCaseConflict,
   readableError,
 } from '../utils/setupImport';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
+import { ImportForm } from './ImportForm';
+import { ImportFailedView, ImportLostView, ImportProgressView } from './ImportProgressViews';
+import { ImportSummary } from './ImportSummary';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
-import { Metric } from './Metric';
 import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
@@ -93,250 +62,6 @@ interface SetupPageProps {
   onReady: (caseName: string, initialView?: 'timeline' | 'operations') => void;
 }
 
-interface SummaryMetricProps {
-  label: string;
-  value: number | string;
-  color?: string;
-}
-
-// An import figure: a large tile whose value wraps rather than ending in an
-// ellipsis.
-function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricProps) {
-  return <Metric label={label} value={value} valueColor={color} size="xl" bg="dark.7" wrap />;
-}
-
-function DiagnosticEntry({ diagnostic, index }: { diagnostic: ImportDiagnostic; index: number }) {
-  const location = diagnostic.line > 0
-    ? `${diagnostic.source_file || 'source file'} · line ${formatCount(diagnostic.line)}`
-    : diagnostic.source_file || 'Source record';
-
-  return (
-    <Accordion.Item value={`${diagnostic.line}-${diagnostic.kind}-${index}`}>
-      <Accordion.Control>
-        <Group justify="space-between" wrap="nowrap" gap="sm">
-          <Box style={{ minWidth: 0 }}>
-            <Text size="sm" fw={600} truncate>{location}</Text>
-            <Text size="xs" c="dimmed" lineClamp={1}>{diagnostic.error}</Text>
-          </Box>
-          <Group gap={6} wrap="nowrap">
-            <Badge size="xs" variant="light" color="orange">
-              {diagnostic.kind.replace(/_/g, ' ')}
-            </Badge>
-            <Badge size="xs" variant="outline" color={diagnostic.preserved ? 'green' : 'red'}>
-              {diagnostic.preserved ? 'Preserved' : 'Not preserved'}
-            </Badge>
-          </Group>
-        </Group>
-      </Accordion.Control>
-      <Accordion.Panel>
-        <Stack gap="xs">
-          <Text size="sm">{diagnostic.error}</Text>
-          {diagnostic.raw_line ? (
-            <>
-              <Box
-                component="pre"
-                aria-label={`Raw input for line ${diagnostic.line}`}
-                p="sm"
-                bg="dark.9"
-                style={{
-                  border: '1px solid var(--mantine-color-dark-5)',
-                  borderRadius: 'var(--mantine-radius-xs)',
-                  fontFamily: 'var(--mantine-font-family-monospace)',
-                  fontSize: 11,
-                  lineHeight: 1.5,
-                  overflowX: 'auto',
-                  whiteSpace: 'pre-wrap',
-                  overflowWrap: 'anywhere',
-                }}
-              >
-                {diagnostic.raw_line}
-              </Box>
-              {diagnostic.raw_truncated ? (
-                <Text size="xs" c="dimmed">Raw input shortened for this preview.</Text>
-              ) : null}
-            </>
-          ) : null}
-        </Stack>
-      </Accordion.Panel>
-    </Accordion.Item>
-  );
-}
-
-function ImportSummary({
-  job,
-  diagnostics,
-  diagnosticsError,
-  diagnosticsLoading,
-  onOpenTimeline,
-}: {
-  job: ImportJob;
-  diagnostics: ImportDiagnosticsResponse | null;
-  diagnosticsError: string | null;
-  diagnosticsLoading: boolean;
-  onOpenTimeline: () => void;
-}) {
-  const result: ImportResult | undefined = job.result;
-  const needsReview = (result?.diagnostics ?? job.diagnostics) > 0
-    || (result?.unparsed ?? 0) > 0
-    || (result?.lost ?? 0) > 0;
-  const observationOnlyRows = result?.observation_only_rows ?? job.observation_only_rows ?? 0;
-  const fullyUntimedRows = result?.fully_untimed_rows ?? job.fully_untimed_rows ?? 0;
-  const timelinePoints = timelinePointCount({
-    timeline_timed_rows: result?.timeline_timed_rows ?? job.timeline_timed_rows,
-  });
-  const assessmentRecords = result?.assessment_source_records ?? job.assessment_source_records;
-  const timedAssessmentRecords = result?.timed_assessment_records ?? job.timed_assessment_records;
-  const detectionBearingRecords = result?.detection_bearing_source_records
-    ?? job.detection_bearing_source_records;
-  const assessmentCoverage = assessmentRecords !== undefined && assessmentRecords > 0 && timedAssessmentRecords !== undefined
-    ? `${formatCount(timedAssessmentRecords)} / ${formatCount(assessmentRecords)} (${timedAssessmentPercent(timedAssessmentRecords, assessmentRecords)}%)`
-    : '—';
-
-  return (
-    <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-      <Stack gap="lg">
-        <Group justify="space-between" align="flex-start">
-          <Group gap="md" wrap="nowrap">
-            <ThemeIcon
-              size={48}
-              radius="xl"
-              color={needsReview ? 'orange' : 'forensicGreen'}
-              variant="light"
-            >
-              {needsReview ? <IconAlertTriangle size={25} /> : <IconCheck size={26} />}
-            </ThemeIcon>
-            <Box>
-              <Title order={2} size="h3">
-                {needsReview ? 'Import completed with warnings' : 'Import completed'}
-              </Title>
-              <Text c="dimmed" mt={3}>
-                Case <Text component="span" c="dark.0" fw={600}>{job.case_name}</Text> is ready.
-              </Text>
-            </Box>
-          </Group>
-          <Badge color={needsReview ? 'orange' : 'green'} variant="light" size="lg">
-            {needsReview ? 'Review suggested' : 'Ready'}
-          </Badge>
-        </Group>
-
-        <SimpleGrid cols={{ base: 2, sm: 3, md: 4 }} spacing="sm">
-          <SummaryMetric label="Source records" value={result?.source_records ?? job.source_records ?? 0} />
-          <SummaryMetric label="Imported normally" value={result?.imported_normally ?? '—'} color="forensicGreen.3" />
-          <SummaryMetric label="Imported with warnings" value={result?.imported_with_warnings ?? '—'} color="orange.4" />
-          <SummaryMetric label="Unparsed but preserved" value={result?.unparsed ?? '—'} color="orange.3" />
-          <SummaryMetric label="Records lost" value={result?.lost ?? '—'} color={(result?.lost ?? 0) > 0 ? 'red.4' : 'forensicGreen.3'} />
-          <SummaryMetric label="Timeline time coverage" value={assessmentCoverage} color="forensicBlue.3" />
-          <SummaryMetric label="Detection-bearing assessments" value={assessmentRecords ? detectionBearingRecords ?? 0 : '—'} color="forensicYellow.3" />
-          <SummaryMetric label="Timeline points" value={timelinePoints} />
-          <SummaryMetric label="No timeline time" value={fullyUntimedRows} color="gray.4" />
-          <SummaryMetric label="Scan activity" value={observationOnlyRows} color="gray.4" />
-          <SummaryMetric label="Expanded evidence rows" value={result?.timeline_rows ?? job.timeline_rows} />
-          <SummaryMetric label="Duration" value={formatDuration(result?.duration_ms)} color="gray.3" />
-        </SimpleGrid>
-
-        {result?.file_results?.length ? (
-          <Box>
-            <Text fw={600} mb="xs">Imported files</Text>
-            <ScrollArea type="auto">
-              <Table miw={1180} striped>
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>File</Table.Th>
-                    <Table.Th>Format</Table.Th>
-                    <Table.Th ta="right">Source records</Table.Th>
-                    <Table.Th ta="right">Assessments</Table.Th>
-                    <Table.Th ta="right">Timed assessments</Table.Th>
-                    <Table.Th ta="right">Detection-bearing</Table.Th>
-                    <Table.Th ta="right">Timeline points</Table.Th>
-                    <Table.Th ta="right">No timeline time</Table.Th>
-                    <Table.Th ta="right">Scan activity</Table.Th>
-                    <Table.Th ta="right">Expanded rows</Table.Th>
-                    <Table.Th ta="right">Unparsed</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {result.file_results.map((fileResult, index) => (
-                    <Table.Tr key={`${fileResult.file_name}-${fileResult.format}-${index}`}>
-                      <Table.Td>{fileResult.file_name}</Table.Td>
-                      <Table.Td><Badge variant="outline" color="gray">{fileResult.format}</Badge></Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.source_records)}</Table.Td>
-                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.assessment_source_records) : '—'}</Table.Td>
-                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.timed_assessment_records) : '—'}</Table.Td>
-                      <Table.Td ta="right">{fileResult.assessment_source_records ? formatCount(fileResult.detection_bearing_source_records) : '—'}</Table.Td>
-                      <Table.Td ta="right">{formatCount(timelinePointCount(fileResult))}</Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.fully_untimed_rows)}</Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.observation_only_rows ?? 0)}</Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.timeline_rows)}</Table.Td>
-                      <Table.Td ta="right">{formatCount(fileResult.unparsed)}</Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </ScrollArea>
-          </Box>
-        ) : null}
-
-        {(result?.diagnostics ?? job.diagnostics) > 0 ? (
-          <Box>
-            <Group justify="space-between" mb="xs">
-              <Box>
-                <Text fw={600}>Records that need attention</Text>
-                <Text size="xs" c="dimmed">
-                  These records were imported with a warning or preserved in raw form where possible.
-                </Text>
-              </Box>
-              <Badge color="orange" variant="light">
-                {formatCount(diagnostics?.total ?? result?.diagnostics ?? job.diagnostics)}
-              </Badge>
-            </Group>
-
-            {diagnosticsLoading ? (
-              <Group gap="xs" py="md" role="status">
-                <Loader size="xs" />
-                <Text size="sm" c="dimmed">Loading diagnostic preview…</Text>
-              </Group>
-            ) : diagnosticsError ? (
-              <Alert color="orange" icon={<IconAlertTriangle size={16} />}>
-                {diagnosticsError}
-              </Alert>
-            ) : diagnostics?.items.length ? (
-              <>
-                <Accordion variant="separated">
-                  {diagnostics.items.map((diagnostic, index) => (
-                    <DiagnosticEntry
-                      key={`${diagnostic.source_file}-${diagnostic.line}-${index}`}
-                      diagnostic={diagnostic}
-                      index={index}
-                    />
-                  ))}
-                </Accordion>
-                {diagnostics.total > diagnostics.items.length ? (
-                  <Text size="xs" c="dimmed" mt="xs">
-                    Showing the first {formatCount(diagnostics.items.length)} of {formatCount(diagnostics.total)} diagnostics.
-                  </Text>
-                ) : null}
-              </>
-            ) : (
-              <Text size="sm" c="dimmed">No diagnostic details are available.</Text>
-            )}
-          </Box>
-        ) : null}
-
-        <Divider />
-        <Group justify="flex-end">
-          <Button
-            size="sm"
-            rightSection={<IconArrowRight size={16} />}
-            onClick={onOpenTimeline}
-          >
-            Open Timeline
-          </Button>
-        </Group>
-      </Stack>
-    </Paper>
-  );
-}
-
 export function SetupPage({
   initialImport,
   initialIngestion,
@@ -346,15 +71,7 @@ export function SetupPage({
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const caseNameInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
-  const [files, setFiles] = useState<File[]>([]);
-  const [caseName, setCaseName] = useState('');
-  const [caseNameEdited, setCaseNameEdited] = useState(false);
-  const [logTimezone, setLogTimezone] = useState('Local');
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [casesLoading, setCasesLoading] = useState(true);
   const [casesError, setCasesError] = useState<string | null>(null);
@@ -374,7 +91,7 @@ export function SetupPage({
   const {
     state: importState,
     job,
-    formErrors: { submitError, caseNameError, logTimezoneError },
+    formErrors,
     submit: submitImport,
     uploadCancellable,
     cancelUpload,
@@ -402,18 +119,16 @@ export function SetupPage({
     importStatus: job?.status,
     onReady,
   });
+  const importBlocked = activeServiceCase !== null;
+  const selection = useImportSelection({ blocked: importBlocked, clearFormError });
+  const { files, caseName } = selection;
   const currentJobStatus = job?.status;
   const contentMode = uploading ? 'uploading' : currentJobStatus || 'setup';
-  const selectedBytes = files.reduce((total, file) => total + file.size, 0);
   const receiverBoundCaseName = (
     ingestionInfo?.session?.case_name
     ?? ingestionInfo?.case_name
     ?? ''
   ).trim().toLowerCase();
-  const duplicateSourceGroups = duplicateLogicalSources(files);
-  const emptyFiles = files.filter((file) => file.size === 0);
-  const tooManyFiles = files.length > MAX_IMPORT_FILES;
-  const importBlocked = activeServiceCase !== null;
 
   useEffect(() => {
     pageRef.current?.scrollTo({ top: 0 });
@@ -442,75 +157,6 @@ export function SetupPage({
     void loadCases(controller.signal);
     return () => controller.abort();
   }, [loadCases]);
-
-  const addFiles = useCallback((nextFiles: FileList | File[]) => {
-    if (activeServiceCase) return;
-    const addedFiles = Array.from(nextFiles);
-    if (addedFiles.length === 0) return;
-    if (files.length === 0 && !caseNameEdited) {
-      setCaseName(deriveCaseName(addedFiles[0].name));
-      clearFormError('caseNameError');
-    }
-    setFiles((selectedFiles) => [...selectedFiles, ...addedFiles]);
-    clearFormError('submitError');
-  }, [activeServiceCase, caseNameEdited, clearFormError, files.length]);
-
-  const removeFile = (indexToRemove: number) => {
-    if (importBlocked) return;
-    setFiles((selectedFiles) => (
-      selectedFiles.filter((_, index) => index !== indexToRemove)
-    ));
-    clearFormError('submitError');
-  };
-
-  const clearFiles = () => {
-    if (importBlocked) return;
-    setFiles([]);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    clearFormError('submitError');
-  };
-
-  const startImport = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const trimmedCaseName = caseName.trim();
-    if (files.length === 0) {
-      rejectSubmission('Choose at least one THOR log file first.');
-      return;
-    }
-    if (emptyFiles.length > 0) {
-      rejectSubmission('Remove empty files before starting the import.');
-      return;
-    }
-    if (duplicateSourceGroups.length > 0) {
-      rejectSubmission('Remove duplicate logical sources before starting the import.');
-      return;
-    }
-    if (tooManyFiles) {
-      rejectSubmission(`Select no more than ${MAX_IMPORT_FILES} files for one browser import.`);
-      return;
-    }
-    if (!trimmedCaseName) {
-      rejectSubmission('Enter a name for the case.');
-      return;
-    }
-
-    const refusal = await submitImport(
-      {
-        files: [...files],
-        caseName: trimmedCaseName,
-        logTimezone: logTimezone.trim() || 'Local',
-      },
-      { refreshLauncherState, setLauncherStateError },
-    );
-    // A refused timezone is in the advanced settings: show them.
-    if (refusal?.logTimezoneError) setAdvancedOpen(true);
-  };
-
-  // A refused name is fixed in its field: return the focus there once the
-  // form is back.
-  useEffect(() => {
-    if (caseNameError && !uploading) caseNameInputRef.current?.focus();
-  }, [caseNameError, uploading]);
 
   const activateCaseByName = useCallback(async (existingCaseName: string) => {
     setActivatingCase(existingCaseName);
@@ -707,9 +353,6 @@ export function SetupPage({
   };
 
   const activeJob = job && ACTIVE_IMPORT_STATUSES.has(job.status) ? job : null;
-  const uploadPercent = uploadProgress.total > 0
-    ? Math.max(0, Math.min(100, (uploadProgress.loaded / uploadProgress.total) * 100))
-    : 0;
   // A reload keeps the listed cases on screen, with their focus and open
   // details; only an empty list waits behind the spinner.
   const casesPending = casesLoading && cases.length === 0;
@@ -729,429 +372,32 @@ export function SetupPage({
       />
     );
   } else if (importState.phase === 'failed') {
-    pageContent = (
-      <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-        <Stack gap="lg">
-          <Group gap="md" wrap="nowrap" align="flex-start">
-            <ThemeIcon size={46} radius="xl" color="red" variant="light">
-              <IconAlertCircle size={24} />
-            </ThemeIcon>
-            <Box>
-              <Title order={2} size="h3">Import failed</Title>
-              <Text c="dimmed" mt={3}>
-                No incomplete case was activated. You can correct the problem and try again.
-              </Text>
-            </Box>
-          </Group>
-          <Alert color="red" icon={<IconAlertCircle size={17} />} role="alert">
-            {importState.job.error || 'The import stopped before it could be completed.'}
-          </Alert>
-          <Group justify="flex-end">
-            <Button
-              variant="light"
-              leftSection={<IconRefresh size={15} />}
-              onClick={resetFailedImport}
-            >
-              Back to import
-            </Button>
-          </Group>
-        </Stack>
-      </Paper>
-    );
+    pageContent = <ImportFailedView job={importState.job} onBack={resetFailedImport} />;
   } else if (importState.phase === 'lost') {
-    const lostCaseName = importState.job.case_name;
-    pageContent = (
-      <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-        <Stack gap="lg">
-          <Group gap="md" wrap="nowrap" align="flex-start">
-            <ThemeIcon size={46} radius="xl" color="orange" variant="light">
-              <IconAlertTriangle size={24} />
-            </ThemeIcon>
-            <Box>
-              <Title order={2} size="h3">Import status unknown</Title>
-              <Text c="dimmed" mt={3}>
-                The service no longer knows the import of case “{lostCaseName}”, most likely because it restarted.
-              </Text>
-            </Box>
-          </Group>
-          <Alert color="orange" icon={<IconAlertTriangle size={17} />}>
-            A restart stops an import that is still running, without creating its case.
-            {' '}If “{lostCaseName}” is listed under Open case, the import finished before the restart;
-            {' '}otherwise, import the files again.
-          </Alert>
-          <Group justify="flex-end">
-            <Button
-              variant="light"
-              leftSection={<IconRefresh size={15} />}
-              onClick={resetFailedImport}
-            >
-              Back to import
-            </Button>
-          </Group>
-        </Stack>
-      </Paper>
-    );
+    pageContent = <ImportLostView job={importState.job} onBack={resetFailedImport} />;
   } else if (uploading || activeJob) {
-    const progress = uploading ? uploadPercent : importProgress(activeJob!);
-    const phase = uploading ? 'Uploading evidence' : displayPhase(activeJob!);
-    const processedBytes = uploading ? uploadProgress.loaded : activeJob!.processed_bytes;
-    const totalBytes = uploading ? uploadProgress.total : activeJob!.total_bytes;
-    const currentFile = activeJob?.current_file
-      ? displaySourceFileName(activeJob.current_file)
-      : activeJob?.file_count && activeJob.file_count > 1
-        ? null
-        : activeJob?.file_names?.[0] || activeJob?.file_name;
-    const fileCount = activeJob?.file_count ?? files.length;
-    const currentFileIndex = activeJob?.current_file_index;
-    const activeFileCount = activeJob?.file_count;
-    const currentFilePosition = currentFileIndex
-      && activeFileCount
-      && currentFileIndex <= activeFileCount
-      ? `File ${currentFileIndex} of ${activeFileCount}`
-      : null;
-    const progressTitle = uploading
-      ? files.length === 1
-        ? `Uploading ${files[0].name}`
-        : `Uploading ${files.length} files`
-      : currentFile
-        ? `Importing ${currentFile}`
-        : `Importing ${fileCount || 'THOR'} ${fileCount === 1 ? 'file' : 'files'}`;
-
     pageContent = (
-      <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-        <Stack gap="xl" aria-live="polite">
-          <Group gap="md" wrap="nowrap">
-            <ThemeIcon size={48} radius="xl" color="forensicBlue" variant="light">
-              <IconFileImport size={25} />
-            </ThemeIcon>
-            <Box>
-              <Title order={2} size="h3">{progressTitle}</Title>
-              <Text c="dimmed" mt={3}>
-                {currentFilePosition ? `${currentFilePosition} · ` : ''}
-                Creating case {activeJob?.case_name || caseName}
-              </Text>
-            </Box>
-          </Group>
-
-          <Box>
-            <Group justify="space-between" mb={7}>
-              <Text size="sm" fw={600} tt="capitalize">{phase}</Text>
-              <Text size="xs" c="dimmed" ff="monospace">
-                {formatBytes(processedBytes)} / {formatBytes(totalBytes)}
-              </Text>
-            </Group>
-            <Progress
-              value={progress}
-              size="lg"
-              striped
-              animated
-              aria-label={`${phase}: ${Math.round(progress)} percent`}
-            />
-          </Box>
-
-          <SimpleGrid cols={{ base: 1, sm: 3, lg: 5 }} spacing="sm">
-            <SummaryMetric label="Records read" value={activeJob?.input_lines ?? 0} />
-            <SummaryMetric
-              label="Assessments with timeline time"
-              value={activeJob?.assessment_source_records
-                ? `${formatCount(activeJob.timed_assessment_records)} / ${formatCount(activeJob.assessment_source_records)}`
-                : '—'}
-            />
-            <SummaryMetric
-              label="Detection-bearing assessments"
-              value={activeJob?.assessment_source_records
-                ? activeJob.detection_bearing_source_records ?? 0
-                : '—'}
-              color="forensicYellow.3"
-            />
-            <SummaryMetric
-              label="Timeline points generated"
-              value={activeJob?.timeline_timed_rows ?? 0}
-            />
-            <SummaryMetric label="Diagnostics" value={activeJob?.diagnostics ?? 0} color="orange.3" />
-          </SimpleGrid>
-
-          <Text size="xs" c="dimmed">
-            Keep this window open while THOR Lens processes the selected {fileCount === 1 ? 'file' : 'files'} as one case.
-            {' '}Large or compressed logs can take a while.
-          </Text>
-
-          {uploading ? (
-            <Group justify="flex-end">
-              <Button
-                variant="default"
-                leftSection={<IconX size={15} />}
-                disabled={!uploadCancellable}
-                onClick={cancelUpload}
-              >
-                Cancel upload
-              </Button>
-            </Group>
-          ) : null}
-
-          {pollError ? (
-            <Alert color="orange" icon={<IconAlertTriangle size={16} />}>
-              Progress could not be refreshed: {pollError}. THOR Lens will keep trying.
-            </Alert>
-          ) : null}
-        </Stack>
-      </Paper>
+      <ImportProgressView
+        uploading={uploading}
+        uploadProgress={uploadProgress}
+        activeJob={activeJob}
+        files={files}
+        caseName={caseName}
+        uploadCancellable={uploadCancellable}
+        onCancelUpload={cancelUpload}
+        pollError={pollError}
+      />
     );
   } else {
     pageContent = (
-      <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-          <form onSubmit={(event) => void startImport(event)}>
-            <Stack gap="lg">
-              <Box>
-                <Group gap="sm" mb={5}>
-                  <ThemeIcon variant="light" color="forensicBlue" size="lg">
-                    <IconFileImport size={18} />
-                  </ThemeIcon>
-                  <Title order={2} size="h3">Import THOR evidence</Title>
-                </Group>
-                <Text size="sm" c="dimmed">
-                  Choose a THOR Audit Trail or standard THOR log. Optionally add more files
-                  to compare hosts in one case.
-                </Text>
-              </Box>
-
-              {activeServiceCase ? (
-                <RoleAlert color="orange" icon={<IconFolderOff size={16} />} role="status">
-                  Import is paused while case{' '}
-                  <Text component="span" inherit fw={700}>{activeServiceCase.name}</Text>{' '}
-                  is the active service case. Use the controls above to return to its analysis or
-                  deactivate it for the entire service.
-                </RoleAlert>
-              ) : null}
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                disabled={importBlocked}
-                accept=".jsonl,.json,.log,.gz,.zst,.zstd,application/json,application/x-ndjson,application/gzip,application/zstd"
-                onChange={(event) => {
-                  if (event.currentTarget.files) addFiles(event.currentTarget.files);
-                  event.currentTarget.value = '';
-                }}
-                style={{ display: 'none' }}
-                aria-hidden="true"
-                tabIndex={-1}
-              />
-              <UnstyledButton
-                type="button"
-                className="setup-dropzone"
-                disabled={importBlocked}
-                data-active={dragActive || undefined}
-                onClick={() => {
-                  if (!importBlocked) fileInputRef.current?.click();
-                }}
-                onDragEnter={(event) => {
-                  event.preventDefault();
-                  if (importBlocked) return;
-                  setDragActive(true);
-                }}
-                onDragOver={(event) => {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = importBlocked ? 'none' : 'copy';
-                }}
-                onDragLeave={(event) => {
-                  const nextTarget = event.relatedTarget;
-                  if (!(nextTarget instanceof Node) || !event.currentTarget.contains(nextTarget)) {
-                    setDragActive(false);
-                  }
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  setDragActive(false);
-                  if (importBlocked) return;
-                  addFiles(event.dataTransfer.files);
-                }}
-                aria-describedby="audit-file-help"
-              >
-                <Stack align="center" gap="xs">
-                  <ThemeIcon size={48} radius="xl" variant="light" color={files.length ? 'forensicGreen' : 'forensicBlue'}>
-                    {files.length ? <IconFile size={24} /> : <IconUpload size={24} />}
-                  </ThemeIcon>
-                  <Text fw={600}>{files.length ? 'Add more files or drop them here' : 'Choose a log or drop it here'}</Text>
-                  <Text id="audit-file-help" size="xs" c="dimmed">
-                    JSONL, JSON or LOG, including GZ and Zstandard (.zst/.zstd) · add more files to compare hosts in one case
-                  </Text>
-                </Stack>
-              </UnstyledButton>
-
-              {files.length ? (
-                <Paper p="sm" bg="dark.8" withBorder>
-                  <Group justify="space-between" align="flex-start" mb="sm">
-                    <Box>
-                      <Text size="sm" fw={600}>
-                        {files.length} {files.length === 1 ? 'file' : 'files'} selected
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {formatBytes(selectedBytes)} total
-                        {files.length === 1
-                          ? ' · imported into this case'
-                          : ' · imported together into this case'}
-                      </Text>
-                    </Box>
-                    <Button
-                      type="button"
-                      variant="subtle"
-                      color="gray"
-                      size="compact-xs"
-                      onClick={clearFiles}
-                      disabled={importBlocked}
-                    >
-                      Clear all
-                    </Button>
-                  </Group>
-                  <ScrollArea.Autosize mah={220} type="auto" offsetScrollbars scrollbars="y">
-                    <Stack gap={6} role="list" aria-label="Files selected for this case">
-                      {files.map((selectedFile, index) => (
-                        <Paper
-                          key={`${selectedFile.name}-${selectedFile.size}-${selectedFile.lastModified}-${index}`}
-                          p="xs"
-                          bg="dark.7"
-                          withBorder
-                          role="listitem"
-                        >
-                          <Group justify="space-between" wrap="nowrap" gap="sm">
-                            <Group wrap="nowrap" gap="xs" style={{ minWidth: 0 }}>
-                              <IconFile size={16} style={{ flexShrink: 0 }} />
-                              <Box style={{ minWidth: 0 }}>
-                                <Text size="sm" truncate title={selectedFile.name}>{selectedFile.name}</Text>
-                                <Text size="xs" c="dimmed">{formatBytes(selectedFile.size)}</Text>
-                              </Box>
-                            </Group>
-                            <ActionIcon
-                              type="button"
-                              variant="subtle"
-                              color="red"
-                              onClick={() => removeFile(index)}
-                              disabled={importBlocked}
-                              aria-label={`Remove ${selectedFile.name}`}
-                            >
-                              <IconTrash size={15} />
-                            </ActionIcon>
-                          </Group>
-                        </Paper>
-                      ))}
-                    </Stack>
-                  </ScrollArea.Autosize>
-                </Paper>
-              ) : null}
-
-              {duplicateSourceGroups.length ? (
-                <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="alert">
-                  <Text size="sm" fw={600}>Remove duplicate source files before importing.</Text>
-                  <Text size="xs" mt={3}>
-                    A plain log and its compressed copies (.gz, .zst or .zstd) count as the same source; importing more than one would duplicate evidence.
-                  </Text>
-                  <Box component="ul" pl="lg" mt="xs" style={{ fontSize: 'var(--mantine-font-size-xs)' }}>
-                    {duplicateSourceGroups.map((group) => (
-                      <li key={group.logicalName.toLowerCase()}>
-                        <Text component="span" size="xs" fw={600}>{group.logicalName}</Text>
-                        {`: ${group.fileNames.join(', ')}`}
-                      </li>
-                    ))}
-                  </Box>
-                </Alert>
-              ) : null}
-
-              {tooManyFiles ? (
-                <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="alert">
-                  A browser import can contain at most {MAX_IMPORT_FILES} files. Remove{' '}
-                  {files.length - MAX_IMPORT_FILES} before importing this case.
-                </Alert>
-              ) : null}
-
-              {emptyFiles.length ? (
-                <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="alert">
-                  Empty files cannot be imported. Remove: {emptyFiles.map((file) => file.name).join(', ')}.
-                </Alert>
-              ) : null}
-
-              <TextInput
-                label="Case name"
-                description={files.length > 1
-                  ? 'THOR Lens combines the selected files in one case folder with this name.'
-                  : 'THOR Lens creates a case folder with this name.'}
-                ref={caseNameInputRef}
-                value={caseName}
-                onChange={(event) => {
-                  setCaseName(event.currentTarget.value);
-                  setCaseNameEdited(true);
-                  clearFormError('caseNameError');
-                }}
-                error={caseNameError}
-                placeholder="investigation-name"
-                required
-                disabled={importBlocked}
-                autoComplete="off"
-                leftSection={<IconBriefcase size={15} />}
-              />
-
-              <Box>
-                <Button
-                  type="button"
-                  variant="subtle"
-                  color="gray"
-                  disabled={importBlocked}
-                  rightSection={(
-                    <IconChevronDown
-                      size={14}
-                      style={{ transform: advancedOpen ? 'rotate(180deg)' : undefined }}
-                    />
-                  )}
-                  onClick={() => setAdvancedOpen((open) => !open)}
-                  aria-expanded={advancedOpen}
-                  aria-controls="advanced-import-settings"
-                >
-                  Advanced settings
-                </Button>
-                <Collapse in={advancedOpen}>
-                  <Box id="advanced-import-settings" pt="xs">
-                    <TextInput
-                      label="Log timezone"
-                      description="Used only for timestamps without an explicit offset. Enter Local, UTC or an IANA timezone such as Europe/Berlin."
-                      value={logTimezone}
-                      onChange={(event) => {
-                        setLogTimezone(event.currentTarget.value);
-                        clearFormError('logTimezoneError');
-                      }}
-                      error={logTimezoneError}
-                      required
-                      disabled={importBlocked}
-                      leftSection={<IconClock size={15} />}
-                    />
-                  </Box>
-                </Collapse>
-              </Box>
-
-              {submitError ? (
-                <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-                  {submitError}
-                </Alert>
-              ) : null}
-
-              <Button
-                type="submit"
-                size="sm"
-                loading={checkingImportAvailability}
-                disabled={importBlocked
-                  || checkingImportAvailability
-                  || files.length === 0
-                  || duplicateSourceGroups.length > 0
-                  || emptyFiles.length > 0
-                  || tooManyFiles
-                  || !caseName.trim()}
-                leftSection={<IconFileImport size={16} />}
-              >
-                Import and create case
-              </Button>
-            </Stack>
-          </form>
-      </Paper>
+      <ImportForm
+        selection={selection}
+        activeServiceCase={activeServiceCase}
+        formErrors={formErrors}
+        checkingImportAvailability={checkingImportAvailability}
+        rejectSubmission={rejectSubmission}
+        onSubmit={(request) => submitImport(request, { refreshLauncherState, setLauncherStateError })}
+      />
     );
     casesContent = (
       <CaseList

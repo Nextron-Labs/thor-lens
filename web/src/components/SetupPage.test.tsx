@@ -1296,3 +1296,438 @@ describe('SetupPage Connect AI tab', () => {
     ]).toEqual(status);
   });
 });
+
+// Two tests render hundreds of selected files, which takes seconds on a busy
+// machine.
+describe('SetupPage import form', { timeout: 15_000 }, () => {
+  function selectedFileNames(): string[] {
+    const list = screen.queryByRole('list', { name: 'Files selected for this case' });
+    if (!list) return [];
+    return within(list).getAllByRole('listitem').map((item) => item.querySelector('p[title]')?.getAttribute('title') ?? '');
+  }
+
+  function dropzone(): HTMLButtonElement {
+    return screen.getByRole<HTMLButtonElement>('button', { name: /drop (?:it|them) here/ });
+  }
+
+  function fileInput(): HTMLInputElement {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) throw new Error('the file input is not rendered');
+    return input;
+  }
+
+  it('lists the selection and names the case after its first file unless the analyst named it', async () => {
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    expect(within(dropzone()).getByText('Choose a log or drop it here')).toBeTruthy();
+    expect(screen.getByText('THOR Lens creates a case folder with this name.')).toBeTruthy();
+    expect(selectedFileNames()).toEqual([]);
+
+    chooseFiles(evidence('host-a.jsonl', 1000));
+    expect(selectedFileNames()).toEqual(['host-a.jsonl']);
+    expect(screen.getByText('1 file selected')).toBeTruthy();
+    expect(screen.getByText(`${formatBytes(1000)} total · imported into this case`)).toBeTruthy();
+    expect(within(dropzone()).getByText('Add more files or drop them here')).toBeTruthy();
+    expect(caseNameInput().value).toBe('host-a');
+    expect(screen.getByRole('tab', { name: /Import logs/ }).textContent).toBe('Import logs1');
+
+    // More files join the selection; the name stays.
+    chooseFiles(evidence('host-b.jsonl.gz', 500));
+    expect(selectedFileNames()).toEqual(['host-a.jsonl', 'host-b.jsonl.gz']);
+    expect(screen.getByText('2 files selected')).toBeTruthy();
+    expect(screen.getByText(`${formatBytes(1500)} total · imported together into this case`)).toBeTruthy();
+    expect(screen.getByText('THOR Lens combines the selected files in one case folder with this name.')).toBeTruthy();
+    expect(caseNameInput().value).toBe('host-a');
+    expect(screen.getByRole('tab', { name: /Import logs/ }).textContent).toBe('Import logs2');
+
+    // "Clear all" keeps the name; the next first file names the case again.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(selectedFileNames()).toEqual([]);
+    expect(screen.getByRole('tab', { name: /Import logs/ }).textContent).toBe('Import logs');
+    expect(caseNameInput().value).toBe('host-a');
+    expect(importButton().disabled).toBe(true);
+    chooseFiles(evidence('host-c.log.zst'));
+    expect(caseNameInput().value).toBe('host-c');
+
+    // A name the analyst typed is kept.
+    fireEvent.change(caseNameInput(), { target: { value: 'incident-42' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    chooseFiles(evidence('host-d.jsonl'));
+    expect(caseNameInput().value).toBe('incident-42');
+  });
+
+  it('sends the trimmed case name, the log timezone and every selected file', async () => {
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    chooseFiles(evidence('host-a.jsonl'), evidence('host-b.jsonl'));
+    fireEvent.change(caseNameInput(), { target: { value: '  incident-42  ' } });
+
+    const advanced = screen.getByRole('button', { name: 'Advanced settings' });
+    expect(advanced.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('textbox', { name: 'Log timezone' })).toBeNull();
+    fireEvent.click(advanced);
+    expect(advanced.getAttribute('aria-expanded')).toBe('true');
+    const timezone = screen.getByRole<HTMLInputElement>('textbox', { name: 'Log timezone' });
+    expect(timezone.value).toBe('Local');
+    fireEvent.change(timezone, { target: { value: ' Europe/Berlin ' } });
+
+    fireEvent.click(importButton());
+    await screen.findByRole('heading', { name: 'Uploading 2 files' });
+    expect(lastUpload().body?.get('case_name')).toBe('incident-42');
+    expect(lastUpload().body?.get('log_timezone')).toBe('Europe/Berlin');
+    expect(lastUpload().body?.getAll('file').map((file) => (file as File).name)).toEqual(['host-a.jsonl', 'host-b.jsonl']);
+
+    // The settings survive the upload; a blank timezone is sent as Local.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+    await screen.findByRole('heading', { name: 'Import THOR evidence' });
+    expect(screen.getByRole('button', { name: 'Advanced settings' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Log timezone' }).value).toBe(' Europe/Berlin ');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Log timezone' }), { target: { value: '   ' } });
+    fireEvent.click(importButton());
+    await screen.findByRole('heading', { name: 'Uploading 2 files' });
+    expect(FakeXMLHttpRequest.sent).toHaveLength(2);
+    expect(lastUpload().body?.get('log_timezone')).toBe('Local');
+  });
+
+  it('clears the errors that a change of the selection answers', async () => {
+    renderSetupPage();
+    const upload = await startUpload('host-a.jsonl');
+    await act(async () => upload.respond(409, 'Conflict', { error: 'a case with this name already exists' }));
+    await screen.findByRole('heading', { name: 'Import THOR evidence' });
+    expect(caseNameInput().getAttribute('aria-invalid')).toBe('true');
+
+    // A new first file names the case again, which answers the refusal.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(caseNameInput().getAttribute('aria-invalid')).toBe('true');
+    chooseFiles(evidence('host-b.jsonl'));
+    expect(caseNameInput().value).toBe('host-b');
+    expect(caseNameInput().getAttribute('aria-invalid')).toBe('false');
+
+    // Adding, removing or clearing files answers a refused submission.
+    const form = importButton().closest('form')!;
+    fireEvent.change(caseNameInput(), { target: { value: ' ' } });
+    fireEvent.submit(form);
+    expect(alertTexts()).toEqual(['Enter a name for the case.']);
+    chooseFiles(evidence('host-c.jsonl'));
+    expect(alertTexts()).toEqual([]);
+    fireEvent.submit(form);
+    expect(alertTexts()).toEqual(['Enter a name for the case.']);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove host-c.jsonl' }));
+    expect(alertTexts()).toEqual([]);
+    fireEvent.submit(form);
+    expect(alertTexts()).toEqual(['Enter a name for the case.']);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(alertTexts()).toEqual([]);
+  });
+
+  it.each([
+    { name: 'no file', files: () => [], message: 'Choose at least one THOR log file first.' },
+    { name: 'an empty file', files: () => [evidence('empty.jsonl', 0)], message: 'Remove empty files before starting the import.' },
+    {
+      name: 'a duplicate source',
+      files: () => [evidence('host-a.jsonl'), evidence('host-a.jsonl.zstd')],
+      message: 'Remove duplicate logical sources before starting the import.',
+    },
+    {
+      name: 'too many files',
+      files: () => Array.from({ length: 257 }, (_, index) => evidence(`host-${index}.jsonl`, 1)),
+      message: 'Select no more than 256 files for one browser import.',
+    },
+  ])('refuses a submission with $name before checking the service', async ({ files, message }) => {
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    // Found before the selection: role queries over hundreds of rows are slow.
+    const submit = importButton();
+    const nameInput = caseNameInput();
+    const selection = files();
+    if (selection.length) chooseFiles(...selection);
+    fireEvent.change(nameInput, { target: { value: 'incident-42' } });
+    expect(submit.disabled).toBe(true);
+    const appStateReads = requestsTo('GET /api/app-state').length;
+
+    fireEvent.submit(submit.closest('form')!);
+    expect(alertWith(message)).toBeTruthy();
+    await settle();
+    expect(requestsTo('GET /api/app-state')).toHaveLength(appStateReads);
+    expect(FakeXMLHttpRequest.sent).toHaveLength(0);
+  });
+
+  // With hundreds of rows, Testing Library's role and label queries are slow:
+  // this test finds elements by selector and text instead.
+  it('refuses more than 256 files until enough are removed', async () => {
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    const submit = importButton();
+    const removeButton = (fileName: string) => {
+      const button = document.querySelector<HTMLButtonElement>(`button[aria-label="Remove ${fileName}"]`);
+      if (!button) throw new Error(`no remove button for ${fileName}`);
+      return button;
+    };
+    const limitAlert = (excess: number) => alertWith(
+      `A browser import can contain at most 256 files. Remove ${excess} before importing this case.`,
+    );
+    const alertCount = () => submit.closest('form')!.querySelectorAll('[role="alert"]').length;
+    const firstSelectedFile = () => document
+      .querySelector('[aria-label="Files selected for this case"] [role="listitem"] p[title]')
+      ?.getAttribute('title');
+
+    chooseFiles(...Array.from({ length: 258 }, (_, index) => evidence(`host-${index}.jsonl`, 1)));
+    expect(screen.getByText('258 files selected')).toBeTruthy();
+    expect(limitAlert(2)).toBeTruthy();
+    expect(alertCount()).toBe(1);
+    expect(submit.disabled).toBe(true);
+
+    fireEvent.click(removeButton('host-0.jsonl'));
+    expect(limitAlert(1)).toBeTruthy();
+    expect(alertCount()).toBe(1);
+    fireEvent.click(removeButton('host-1.jsonl'));
+    expect(alertCount()).toBe(0);
+    expect(screen.getByText('256 files selected')).toBeTruthy();
+    expect(firstSelectedFile()).toBe('host-2.jsonl');
+    expect(submit.disabled).toBe(false);
+  });
+
+  it('opens the file chooser and takes dropped files', async () => {
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    const chooserOpened = vi.fn();
+    fileInput().addEventListener('click', chooserOpened);
+    fireEvent.click(dropzone());
+    expect(chooserOpened).toHaveBeenCalledTimes(1);
+
+    const zone = dropzone();
+    fireEvent.dragEnter(zone, { dataTransfer: { files: [] } });
+    expect(zone.getAttribute('data-active')).toBe('true');
+    const dragOver = { dropEffect: 'none', files: [] };
+    fireEvent.dragOver(zone, { dataTransfer: dragOver });
+    expect(dragOver.dropEffect).toBe('copy');
+
+    // Moving onto the zone's own text keeps it active; leaving it does not.
+    fireEvent(zone, new MouseEvent('dragleave', {
+      bubbles: true,
+      relatedTarget: within(zone).getByText('Choose a log or drop it here'),
+    }));
+    expect(zone.getAttribute('data-active')).toBe('true');
+    fireEvent(zone, new MouseEvent('dragleave', { bubbles: true, relatedTarget: document.body }));
+    expect(zone.getAttribute('data-active')).toBeNull();
+
+    fireEvent.dragEnter(zone, { dataTransfer: { files: [] } });
+    fireEvent.drop(zone, { dataTransfer: { files: [evidence('host-a.jsonl'), evidence('host-b.jsonl')] } });
+    expect(zone.getAttribute('data-active')).toBeNull();
+    expect(selectedFileNames()).toEqual(['host-a.jsonl', 'host-b.jsonl']);
+    expect(caseNameInput().value).toBe('host-a');
+  });
+
+  it('keeps the selection but takes no files and no edits while a case is active', async () => {
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    chooseFiles(evidence('host-a.jsonl'));
+    route('GET /api/app-state', () => json(readyState('other')));
+    fireEvent.click(importButton());
+    await screen.findByText(/Import is paused while case/);
+
+    expect(screen.getByText(
+      'Your 1 selected file is still here. Deactivating the service case will not start the import automatically.',
+    )).toBeTruthy();
+    expect(fileInput().disabled).toBe(true);
+    expect(dropzone().disabled).toBe(true);
+    expect(caseNameInput().disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Advanced settings' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Clear all' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Remove host-a.jsonl' }).disabled).toBe(true);
+    expect(importButton().disabled).toBe(true);
+
+    const zone = dropzone();
+    fireEvent.dragEnter(zone, { dataTransfer: { files: [] } });
+    expect(zone.getAttribute('data-active')).toBeNull();
+    const dragOver = { dropEffect: 'copy', files: [] };
+    fireEvent.dragOver(zone, { dataTransfer: dragOver });
+    expect(dragOver.dropEffect).toBe('none');
+    fireEvent.drop(zone, { dataTransfer: { files: [evidence('host-b.jsonl')] } });
+    chooseFiles(evidence('host-c.jsonl'));
+    expect(selectedFileNames()).toEqual(['host-a.jsonl']);
+    expect(caseNameInput().value).toBe('host-a');
+  });
+});
+
+describe('SetupPage import progress', () => {
+  // The value of a summary metric, below its label.
+  const metric = (label: string) => screen.getAllByText(label)
+    .find((element) => element.tagName === 'P')?.nextElementSibling?.textContent;
+  const progressMetrics = [
+    'Records read',
+    'Assessments with timeline time',
+    'Detection-bearing assessments',
+    'Timeline points generated',
+    'Diagnostics',
+  ];
+
+  it('shows the upload and the import of several files with their counters', async () => {
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    chooseFiles(evidence('host-a.jsonl', 600), evidence('host-b.jsonl', 400));
+    fireEvent.click(importButton());
+
+    await screen.findByRole('heading', { name: 'Uploading 2 files' });
+    expect(screen.getByText('Creating case host-a')).toBeTruthy();
+    expect(screen.getByText(`${formatBytes(0)} / ${formatBytes(1000)}`)).toBeTruthy();
+    expect(screen.getByText(
+      'Keep this window open while THOR Lens processes the selected files as one case. Large or compressed logs can take a while.',
+    )).toBeTruthy();
+    expect(progressMetrics.map(metric)).toEqual(['0', '—', '—', '0', '0']);
+
+    // Accepted: the job names no current file yet.
+    const job = importJob({
+      file_name: '',
+      file_names: ['host-a.jsonl', 'host-b.jsonl'],
+      file_count: 2,
+    });
+    const firstPoll = heldReply();
+    route('GET /api/imports/job-1', () => firstPoll.promise);
+    await act(async () => lastUpload().respond(201, 'Created', job));
+    await screen.findByRole('heading', { name: 'Importing 2 files' });
+    expect(screen.getByText('Creating case host-a')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel upload' })).toBeNull();
+
+    const secondPoll = heldReply();
+    route('GET /api/imports/job-1', () => secondPoll.promise);
+    await act(async () => firstPoll.resolve(json({
+      ...job,
+      status: 'importing',
+      phase: 'reading_records',
+      processed_bytes: 750,
+      current_file: '/evidence/host-b.jsonl',
+      current_file_index: 2,
+      input_lines: 1234,
+      assessment_source_records: 100,
+      timed_assessment_records: 90,
+      detection_bearing_source_records: 7,
+      timeline_timed_rows: 80,
+      diagnostics: 3,
+    })));
+    await screen.findByRole('heading', { name: 'Importing host-b.jsonl' });
+    expect(screen.getByText('File 2 of 2 · Creating case host-a')).toBeTruthy();
+    expect(screen.getByRole('progressbar', { name: 'reading records: 75 percent' })).toBeTruthy();
+    expect(screen.getByText(`${formatBytes(750)} / ${formatBytes(1000)}`)).toBeTruthy();
+    expect(progressMetrics.map(metric)).toEqual([formatCount(1234), '90 / 100', '7', '80', '3']);
+
+    // A file position the job cannot have is left out.
+    await act(async () => secondPoll.resolve(json({
+      ...job,
+      status: 'activating',
+      processed_bytes: 1000,
+      current_file: 'host-b.jsonl',
+      current_file_index: 3,
+    })));
+    await screen.findByRole('progressbar', { name: 'Preparing the Timeline: 100 percent' });
+    expect(screen.getByText('Creating case host-a')).toBeTruthy();
+  });
+
+  it('shows a failed import without a reason from the service', async () => {
+    renderSetupPage({ initialImport: importJob({ status: 'failed' }) });
+    await screen.findByRole('heading', { name: 'Import failed' });
+    expect(screen.getByText('No incomplete case was activated. You can correct the problem and try again.')).toBeTruthy();
+    expect(alertTexts()).toEqual(['The import stopped before it could be completed.']);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(requestsTo('GET /api/imports/job-1')).toHaveLength(0);
+  });
+
+  it('shows a clean import as ready', async () => {
+    route('GET /api/app-state', () => json(readyState('host-a')));
+    renderSetupPage({
+      initialImport: importJob({
+        status: 'completed',
+        result: {
+          input_lines: 10,
+          source_records: 10,
+          imported_normally: 10,
+          imported_with_warnings: 0,
+          unparsed: 0,
+          lost: 0,
+          timeline_rows: 10,
+          untimed_rows: 0,
+          diagnostics: 0,
+          duration_ms: 65_000,
+          file_results: [],
+        },
+      }),
+    });
+    const heading = await screen.findByRole('heading', { name: 'Import completed' });
+    const summary = heading.closest<HTMLElement>('.mantine-Paper-root')!;
+    expect(within(summary).getByText('Ready')).toBeTruthy();
+    expect(summary.textContent).toContain('Case host-a is ready.');
+    expect(metric('Records lost')).toBe('0');
+    expect(metric('Duration')).toBe('1m 5s');
+    expect(screen.queryByText('Records that need attention')).toBeNull();
+    expect(screen.queryByText('Imported files')).toBeNull();
+    expect(requestsTo('GET /api/imports/job-1/diagnostics')).toHaveLength(0);
+  });
+
+  it('explains a diagnostic preview that could not be loaded', async () => {
+    const preview = heldReply();
+    route('GET /api/imports/job-1/diagnostics', () => preview.promise);
+    route('GET /api/app-state', () => json(readyState('host-a')));
+    renderSetupPage({ initialImport: importJob({ status: 'completed', diagnostics: 3 }) });
+
+    await screen.findByRole('heading', { name: 'Import completed with warnings' });
+    expect(screen.getByText('Review suggested')).toBeTruthy();
+    expect(screen.getByText('Records that need attention')).toBeTruthy();
+    expect(screen.getByText('Loading diagnostic preview…')).toBeTruthy();
+
+    await act(async () => preview.resolve(apiFailure(500, 'Internal Server Error', 'diagnostics unavailable')));
+    await screen.findByText('API error: 500 Internal Server Error: diagnostics unavailable');
+    expect(screen.queryByText('Loading diagnostic preview…')).toBeNull();
+    expect(alertTexts()).toEqual(['API error: 500 Internal Server Error: diagnostics unavailable']);
+  });
+
+  it('shows the first diagnostics of a long preview with their raw input', async () => {
+    route('GET /api/imports/job-1/diagnostics', () => json({
+      total: 250,
+      items: [
+        {
+          source_file: 'host-a.jsonl.gz',
+          format: 'jsonl',
+          line: 7,
+          kind: 'parse_error',
+          error: 'unexpected end of JSON input',
+          preserved: false,
+          fallback: false,
+          raw_sha256: 'sha',
+          raw_line: '{"broken":',
+          raw_truncated: true,
+        },
+        {
+          source_file: '',
+          format: 'jsonl',
+          line: 0,
+          kind: 'missing_time',
+          error: 'no timestamp',
+          preserved: true,
+          fallback: true,
+          raw_sha256: 'sha2',
+        },
+      ],
+    }));
+    route('GET /api/app-state', () => json(readyState('host-a')));
+    renderSetupPage({ initialImport: importJob({ status: 'completed', diagnostics: 250 }) });
+
+    await screen.findByText('host-a.jsonl.gz · line 7');
+    expect(screen.getByText('Source record')).toBeTruthy();
+    expect(screen.getByText('parse error')).toBeTruthy();
+    expect(screen.getByText('Not preserved')).toBeTruthy();
+    expect(screen.getByText('missing time')).toBeTruthy();
+    expect(screen.getByText('Preserved')).toBeTruthy();
+    expect(screen.getByLabelText('Raw input for line 7').textContent).toBe('{"broken":');
+    expect(screen.getByText('Raw input shortened for this preview.')).toBeTruthy();
+    expect(screen.getByText('Showing the first 2 of 250 diagnostics.')).toBeTruthy();
+  });
+
+  it('says so when a preview lists no diagnostics', async () => {
+    route('GET /api/imports/job-1/diagnostics', () => json({ total: 0, items: [] }));
+    route('GET /api/app-state', () => json(readyState('host-a')));
+    renderSetupPage({ initialImport: importJob({ status: 'completed', diagnostics: 1 }) });
+
+    await screen.findByText('No diagnostic details are available.');
+    expect(screen.getByRole('heading', { name: 'Import completed with warnings' })).toBeTruthy();
+  });
+});
