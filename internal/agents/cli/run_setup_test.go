@@ -482,6 +482,37 @@ func TestRunProviderSelectionErrors(t *testing.T) {
 	}
 }
 
+// A run whose configuration or scenario does not load reports only the error:
+// no banner, provider warning or scenario header comes before it.
+func TestRunPrintsNothingBeforeItsInputsLoad(t *testing.T) {
+	config := writeAgentConfig(t, "http://127.0.0.1:1")
+	scenarioPath := writeMissionScenario(t)
+	tests := []struct {
+		name       string
+		args       []string
+		wantStderr string
+	}{
+		{name: "missing scenario", args: []string{"--config", config, "--scenario", filepath.Join(t.TempDir(), "missing.yaml")},
+			wantStderr: "Error: failed to load scenario: "},
+		{name: "invalid scenario", args: []string{"--config", config, "--scenario", writeTestFile(t, "invalid.yaml", "version: 1\nid: invalid\nname: Invalid\n")},
+			wantStderr: "Error: scenario validation failed: "},
+		{name: "missing config", args: []string{"--config", filepath.Join(t.TempDir(), "missing.yaml"), "--scenario", scenarioPath},
+			wantStderr: "Error: failed to load config: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, stderr, exitCode := runCLI(t, append([]string{"run", "--server", "http://127.0.0.1:1/mcp"}, tt.args...)...)
+
+			if exitCode != 1 || !strings.HasPrefix(stderr, tt.wantStderr) {
+				t.Fatalf("exit code %d, stderr %q; want 1 and an error starting with %q", exitCode, stderr, tt.wantStderr)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want nothing before the error", stdout)
+			}
+		})
+	}
+}
+
 // --debug writes its log into the working directory. A log that cannot be
 // written is reported; the run itself still succeeds.
 func TestRunReportsADebugLogItCannotWrite(t *testing.T) {
