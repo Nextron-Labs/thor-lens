@@ -13,14 +13,14 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// parseTimeString tries multiple time formats to parse a time string
+// parseTimeString parses a stored timestamp. The writers store RFC 3339 in UTC
+// (rows written before they all did may carry a local offset); RFC 3339 parsing
+// accepts fractional seconds too. A time without a zone is UTC.
 func parseTimeString(s string) time.Time {
 	formats := []string{
 		time.RFC3339,
-		time.RFC3339Nano,
-		"2006-01-02 15:04:05",       // SQLite CURRENT_TIMESTAMP format
-		"2006-01-02T15:04:05",       // ISO without timezone
-		"2006-01-02T15:04:05Z07:00", // ISO with timezone
+		"2006-01-02 15:04:05", // SQLite CURRENT_TIMESTAMP
+		"2006-01-02T15:04:05",
 	}
 	for _, format := range formats {
 		if t, err := time.Parse(format, s); err == nil {
@@ -320,7 +320,7 @@ func (s *StatusStore) UpdateRunLLM(runID, provider, model string) error {
 
 // UpdateRunStatus updates the status of a run
 func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
-	now := time.Now().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339)
 
 	var err error
 	if status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
@@ -487,7 +487,7 @@ func (s *StatusStore) AddStep(runID string, stepIndex int, stepName, stepType st
 
 // UpdateStepStatus updates the status of a step
 func (s *StatusStore) UpdateStepStatus(runID string, stepIndex int, status, errorMsg string) error {
-	now := time.Now().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339)
 
 	var err error
 	if status == "running" {
@@ -521,7 +521,7 @@ func (s *StatusStore) UpdateStepStatus(runID string, stepIndex int, status, erro
 
 // UpdateStats updates execution statistics
 func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
-	now := time.Now().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.db.Exec(
 		`UPDATE agent_stats SET 
 			events_analyzed = ?,
