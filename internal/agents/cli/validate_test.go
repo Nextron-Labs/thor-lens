@@ -11,8 +11,8 @@ import (
 )
 
 // validateHelperDirEnv switches TestValidateCommandHelperProcess from a no-op
-// into the child process of runValidateCommand: runValidate ends the process
-// with os.Exit, so its exit status can only be observed from outside.
+// into the child process of runValidateCommand, which exits as
+// cmd/thorlens-agents does, so the test sees the real exit status.
 const validateHelperDirEnv = "THORLENS_AGENTS_TEST_VALIDATE_DIR"
 
 func TestValidateCommandHelperProcess(t *testing.T) {
@@ -21,10 +21,7 @@ func TestValidateCommandHelperProcess(t *testing.T) {
 		t.Skip("child process of TestValidateScenarioDirExitStatus")
 	}
 	rootCmd.SetArgs([]string{"validate", "--scenario-dir", dir})
-	if err := Execute(); err != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
+	os.Exit(ExitCode(Execute()))
 }
 
 // runValidateCommand runs "thorlens-agents validate --scenario-dir dir" in a

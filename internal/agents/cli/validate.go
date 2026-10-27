@@ -30,11 +30,13 @@ func init() {
 	validateCmd.MarkFlagsOneRequired("scenario", "scenario-dir")
 }
 
+// runValidate ends with exit status 2 for scenarios that do not validate, after
+// printing why.
 func runValidate(cmd *cobra.Command, args []string) error {
 	if validateScenarioFile != "" {
 		if err := scenario.ValidateScenarioFile(validateScenarioFile); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ Validation failed: %v\n", err)
-			os.Exit(2)
+			return exitWith(cmd, 2, err)
 		}
 		fmt.Printf("✅ Scenario '%s' is valid\n", validateScenarioFile)
 		return nil
@@ -54,7 +56,7 @@ func runValidate(cmd *cobra.Command, args []string) error {
 		// notice a renamed or emptied scenario directory.
 		if len(validFiles) == 0 && len(errors) == 0 {
 			fmt.Fprintf(os.Stderr, "no scenario files found in %s\n", validateScenarioDir)
-			os.Exit(2)
+			return exitWith(cmd, 2, fmt.Errorf("no scenario files found in %s", validateScenarioDir))
 		}
 
 		if len(validFiles) > 0 {
@@ -65,7 +67,7 @@ func runValidate(cmd *cobra.Command, args []string) error {
 		}
 
 		if len(errors) > 0 {
-			os.Exit(2)
+			return exitWith(cmd, 2, fmt.Errorf("%d scenario file(s) do not validate", len(errors)))
 		}
 
 		return nil
