@@ -34,6 +34,10 @@ When the application runs from the repository root:
   the copy cannot be written, the save is refused.
 - `thorlens-agents run` reads `./config/agent_config.yaml` by default and accepts
   another file with `--config`.
+- A key that is not a setting, such as a misspelled `timeout_secs`, does not
+  stop a file from loading, but it is ignored: the server log (or the CLI's
+  stderr) gets a warning with the file, the line, and the key. Saving from
+  Agent Management drops such keys.
 
 The `config/` directory is ignored by Git because it may contain API keys. Do
 not commit, paste, or log a populated configuration. The configuration API

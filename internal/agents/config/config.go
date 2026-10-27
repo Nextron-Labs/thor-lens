@@ -1,13 +1,17 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
 
+	"github.com/rs/zerolog/log"
 	"gopkg.in/yaml.v3"
 )
 
@@ -120,6 +124,7 @@ func loadConfig(path string, expandEnv bool) (*Config, error) {
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return nil, fmt.Errorf("failed to parse config YAML: %w", err)
 	}
+	warnUnknownKeys(path, data)
 
 	// Expand environment references in the parsed values, so that neither a
 	// literal $ nor the content of a variable can change how the file parses.
@@ -140,6 +145,18 @@ func loadConfig(path string, expandEnv bool) (*Config, error) {
 	applyDefaults(&config)
 	applyLegacyDefaultProvider(&config)
 	return &config, nil
+}
+
+// warnUnknownKeys logs the keys of data that are not settings. The lenient
+// decode in loadConfig ignores them, so a misspelled key would otherwise leave
+// its setting at the default without a word; files stay loadable.
+func warnUnknownKeys(path string, data []byte) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	var strict Config
+	if err := decoder.Decode(&strict); err != nil && !errors.Is(err, io.EOF) {
+		log.Warn().Err(err).Str("path", path).Msg("Agent configuration has keys that are not settings; they are ignored")
+	}
 }
 
 // LoadDefaultConfig loads configuration from default location
