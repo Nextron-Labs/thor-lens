@@ -462,7 +462,9 @@ const EventRow = memo(function EventRow({
         }
       }}
       tabIndex={tabbable ? 0 : -1}
-      aria-selected={selected}
+      // aria-selected is for the rows of a grid, and the arrow keys move
+      // between events here, not between cells as in a grid.
+      aria-current={selected ? 'true' : undefined}
       onContextMenu={(e) => {
         if (!onOpenContextMenu) return;
         e.preventDefault();
@@ -845,6 +847,7 @@ export function EventTable({
       />
       <ScrollArea viewportRef={viewportRef} style={{ flex: 1 }} scrollbarSize={8}>
         <Table
+          aria-label="Evidence"
           highlightOnHover
           verticalSpacing={4}
           horizontalSpacing="sm"
