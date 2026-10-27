@@ -481,6 +481,41 @@ func TestRunProviderSelectionErrors(t *testing.T) {
 	}
 }
 
+// A file at the default path that exists but does not load stops the run with
+// its path and the reason, as --config does. Only a missing file means the
+// built-in defaults.
+func TestRunStopsOnADefaultConfigThatDoesNotLoad(t *testing.T) {
+	workDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(workDir, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "config", "agent_config.yaml"), []byte("llm:\n  timeout_seconds: 99999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, exitCode := runCLIIn(t, workDir, "run", "--server", "http://127.0.0.1:1/mcp", "--scenario", writeMissionScenario(t))
+
+	want := "Error: failed to load config: " + filepath.Join("config", "agent_config.yaml") +
+		": invalid agent config: llm.timeout_seconds must be between 1 and 3600\n"
+	if exitCode != 1 || stderr != want {
+		t.Fatalf("exit code %d, stderr %q; want 1 and %q\nstdout:\n%s", exitCode, stderr, want, stdout)
+	}
+	if strings.Contains(stdout, "No LLM provider enabled") || strings.Contains(stdout, "Starting investigation engine") {
+		t.Errorf("the run went on with the defaults:\n%s", stdout)
+	}
+}
+
+// Without a provider the warning names the files the CLI reads; the
+// home-directory file is the server's fallback, not the CLI's.
+func TestRunWarningNamesTheConfigFilesTheCLIReads(t *testing.T) {
+	stdout, _, _ := runCLI(t, "run", "--server", "http://127.0.0.1:1/mcp", "--scenario", writeMissionScenario(t))
+
+	assertInOrder(t, stdout, "WARNING: No LLM provider enabled!", "Configure an LLM in ./config/agent_config.yaml or pass --config")
+	if strings.Contains(stdout, ".thorlens-agents") {
+		t.Errorf("the warning names a file the CLI does not read:\n%s", stdout)
+	}
+}
+
 // A CLI run reaches the case only over MCP, which deliberately offers no way to
 // store structured assessments. A run that may change annotations says so
 // before it starts; a dry run stores none from anywhere and does not.
