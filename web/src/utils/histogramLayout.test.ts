@@ -56,4 +56,24 @@ describe('bucketIndexAtX', () => {
     expect(bucketIndexAtX(4 + 10 * (barWidth + 1), 800, 48, barWidth)).toBe(10);
     expect(bucketIndexAtX(796, 800, 48, barWidth)).toBe(47);
   });
+
+  // One bar of 24 px, centred in 800 px, starts at 4 + (792 - 24) / 2 = 388 px.
+  it.each([
+    [388, 0],
+    [400, 0],
+    [0, 0],
+    [800, 0],
+  ])('finds the single bar from %d px', (x, index) => {
+    expect(bucketIndexAtX(x, 800, 1, 24)).toBe(index);
+  });
+
+  it('reads as many bars as fit the chart', () => {
+    const count = maxBarsForWidth(800);
+    const barWidth = histogramBarWidth(count, 800);
+
+    expect(histogramBarsWidth(count, barWidth)).toBeCloseTo(792);
+    expect(bucketIndexAtX(4, 800, count, barWidth)).toBe(0);
+    expect(bucketIndexAtX(4 + 100 * (barWidth + 1) + 1, 800, count, barWidth)).toBe(100);
+    expect(bucketIndexAtX(795.9, 800, count, barWidth)).toBe(count - 1);
+  });
 });
