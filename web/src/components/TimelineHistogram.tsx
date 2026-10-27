@@ -373,6 +373,7 @@ export function TimelineHistogram({
             {SCORE_COLOR_LEGEND.map(({ color, label }) => (
               <Tooltip key={label} label={`Highest score ${label}`} withArrow>
                 <Box
+                  role="img"
                   aria-label={`Highest score ${label}`}
                   style={{ width: 9, height: 9, borderRadius: 2, background: color }}
                 />
