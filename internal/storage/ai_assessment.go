@@ -180,8 +180,9 @@ func normalizeAIAssessment(assessment AIAssessment) (AIAssessment, error) {
 // UpsertAIAssessmentWithOutcome persists one structured conclusion and
 // transactionally compares it with the pre-write effective assessments for
 // the event. Repeated writes for the same event and run update that row and its
-// evidence atomically. A human dismissal blocks the write just like every
-// other agent-authored mutation.
+// evidence atomically; a write after the run was reverted makes the row
+// current again, but one older than the row changes nothing. A human dismissal
+// blocks the write just like every other agent-authored mutation.
 func (s *AnnotationsStore) UpsertAIAssessmentWithOutcome(
 	assessment AIAssessment,
 ) (*AIAssessment, AIAssessmentWriteOutcome, error) {
@@ -232,7 +233,8 @@ func (s *AnnotationsStore) UpsertAIAssessmentWithOutcome(
 			worker_version = excluded.worker_version,
 			schema_version = excluded.schema_version,
 			dry_run = excluded.dry_run,
-			updated_at = excluded.updated_at
+			updated_at = excluded.updated_at,
+			reverted_at = NULL
 		WHERE excluded.updated_at >= ai_assessments.updated_at`,
 		normalized.EventID,
 		normalized.RunID,

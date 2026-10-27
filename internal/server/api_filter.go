@@ -62,7 +62,9 @@ func (h *APIHandler) parseEventFilter(r *http.Request) (storage.EventsFilter, bo
 }
 
 // parseEventFilterQuery validates the filter parameters and leaves every
-// lookup to parseEventFilter: it touches no storage.
+// lookup to parseEventFilter: it touches no storage. A hostname is compared
+// with the stored spelling the hostname facet shows, so hostname and
+// hostnames keep the blanks around a value.
 func parseEventFilterQuery(r *http.Request) (storage.EventsFilter, annotationScope, error) {
 	queryValues := r.URL.Query()
 	filter := storage.EventsFilter{
@@ -81,7 +83,7 @@ func parseEventFilterQuery(r *http.Request) (storage.EventsFilter, annotationSco
 		RecordKindMode: queryValues.Get("record_kind_mode"),
 		Search:         queryValues.Get("q"),
 		Hostname:       queryValues.Get("hostname"),
-		Hostnames:      splitTrimmed(queryValues.Get("hostnames"), ","),
+		Hostnames:      splitVerbatim(queryValues.Get("hostnames"), ","),
 	}
 	if filter.ObjectType != "" && len(filter.ObjectTypes) > 0 {
 		return filter, annotationScope{}, errors.New("object_type and object_types cannot be combined")

@@ -1456,6 +1456,30 @@ describe('App keyboard shortcuts', () => {
   });
 });
 
+describe('App search box', { timeout: 15_000 }, () => {
+  const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
+  const searchedTexts = (path: string) => requestsTo('GET', path)
+    .map(({ url }) => url.searchParams.get('q'))
+    .filter((text) => text !== null);
+
+  it('queries the typed text once, after a pause', async () => {
+    await renderTimeline();
+    await settle();
+    const searchBox = screen.getByLabelText<HTMLInputElement>('Search evidence');
+
+    for (const text of ['f', 'fi', 'fil', 'file1']) {
+      fireEvent.change(searchBox, { target: { value: text } });
+    }
+    expect(searchedTexts('/api/events')).toEqual([]);
+
+    await waitFor(() => expect(searchedTexts('/api/events')).toEqual(['file1']));
+    await settle();
+    expect(searchedTexts('/api/events')).toEqual(['file1']);
+    expect(searchedTexts('/api/filtered-counts')).toEqual(['file1']);
+    expect(searchBox.value).toBe('file1');
+  });
+});
+
 // These tests mount every view and walk between them; on a CI runner one took
 // 5.3 s, past Vitest's 5 s default.
 describe('App view switches', { timeout: 15_000 }, () => {

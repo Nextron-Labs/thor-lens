@@ -19,14 +19,12 @@ const (
 
 // scoreShadowHarvestCandidate is a deterministic lineage proof produced before
 // any per-event LLM call. The model may confirm it, but cannot strengthen or
-// replace it when annotations are considered later.
+// replace it when annotations are considered later. Its Lineage, with the
+// harvest family as candidate family, becomes the lineage of its todo.
 type scoreShadowHarvestCandidate struct {
-	Event            mcpclient.Event
-	Seed             mcpclient.Event
-	Family           string
-	RelationType     string
-	Relationship     string
-	EvidenceEventIDs []string
+	Event mcpclient.Event
+	Seed  mcpclient.Event
+	Lineage
 	Verified         bool
 	matchTermIndex   int
 	queryIndex       int
@@ -155,7 +153,7 @@ func (e *Engine) collectScoreShadowFamilyPool(
 				matchIndex = queryIndex % len(family.MatchTerms)
 			}
 			candidateHit := scoreShadowHarvestCandidate{
-				Event: candidate, Family: family.ID, matchTermIndex: matchIndex,
+				Event: candidate, Lineage: Lineage{CandidateFamily: family.ID}, matchTermIndex: matchIndex,
 				queryIndex: queryIndex, pageIndex: hit.page, searchRank: hit.rank,
 				timeDistance: time.Duration(1<<63 - 1),
 			}
@@ -607,16 +605,13 @@ func scoreShadowSeedAssignment(
 	}
 
 	return scoreShadowHarvestCandidate{
-		Event:            candidate,
-		Seed:             seed,
-		Family:           family.ID,
-		RelationType:     proof.RelationType,
-		Relationship:     proof.Relationship,
-		EvidenceEventIDs: proof.EvidenceEventIDs,
-		Verified:         proof.Verified,
-		matchTermIndex:   matchTermIndex,
-		assignmentScore:  score,
-		timeDistance:     distance,
+		Event:           candidate,
+		Seed:            seed,
+		Lineage:         proof.harvestLineage(family.ID),
+		Verified:        proof.Verified,
+		matchTermIndex:  matchTermIndex,
+		assignmentScore: score,
+		timeDistance:    distance,
 	}, true
 }
 

@@ -80,7 +80,6 @@ func newContextGapEngine(client forensicClient, recorder AssessmentRecorder) (*E
 	engine.mcpClient = client
 	engine.llmClient = model
 	engine.assessmentRecorder = recorder
-	engine.queuedFollowUps = make(map[string]struct{})
 	engine.scenario = &scenario.Scenario{ID: "gap-scenario", Version: "1.0", Mission: "Review findings"}
 	return engine, model
 }

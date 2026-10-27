@@ -261,8 +261,10 @@ func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Reque
 }
 
 // HandleGetAgentRunAnnotations returns the annotations attributed to one
-// durable run. The optional type query parameter accepts tag, comment, or
-// bookmark; limit defaults to 1000 and is capped by the storage layer.
+// durable run in ID order. The optional type query parameter accepts tag,
+// comment, or bookmark; limit defaults to 1000 and is capped by the storage
+// layer. truncated reports that more records follow; after_id, the last ID
+// returned, reads them.
 func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http.Request) {
 	if h.annotations == nil {
 		writeError(w, http.StatusServiceUnavailable, "Annotations store not available")
@@ -284,24 +286,46 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 		}
 		limit = parsed
 	}
+	var afterID int64
+	if value := r.URL.Query().Get("after_id"); value != "" {
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || parsed < 0 {
+			writeError(w, http.StatusBadRequest, "after_id must be a non-negative integer")
+			return
+		}
+		afterID = parsed
+	}
 	annotationType := r.URL.Query().Get("type")
 	if annotationType != "" && annotationType != "tag" && annotationType != "comment" && annotationType != "bookmark" {
 		writeError(w, http.StatusBadRequest, "type must be tag, comment, or bookmark")
 		return
 	}
-	records, err := h.annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{
+	filter := storage.AnnotationProvenanceFilter{
 		RunID:          runID,
 		AnnotationType: annotationType,
+		AfterID:        afterID,
 		Limit:          limit,
-	})
+	}
+	records, err := h.annotations.GetAnnotationProvenance(filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	truncated := false
+	if len(records) > 0 {
+		filter.AfterID, filter.Limit = records[len(records)-1].ID, 1
+		more, err := h.annotations.GetAnnotationProvenance(filter)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		truncated = len(more) > 0
 	}
 	writeJSON(w, map[string]interface{}{
 		"run_id":      runID,
 		"annotations": records,
 		"count":       len(records),
+		"truncated":   truncated,
 	})
 }
 

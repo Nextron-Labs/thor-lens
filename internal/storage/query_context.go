@@ -1,9 +1,6 @@
 package storage
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 // Context-free signatures of queries whose implementation takes a request
 // context. Each one runs the context-aware method with context.Background(),
@@ -62,10 +59,4 @@ func (e *DuckDBEngine) GetEventsMatchingReferenceIDsForCorrelation(referenceIDs 
 // list contains one of the supplied target IDs.
 func (e *DuckDBEngine) GetEventsReferencingIDsForCorrelation(targetIDs []string, limit int) ([]EventRow, error) {
 	return e.GetEventsReferencingIDsForCorrelationContext(context.Background(), targetIDs, limit)
-}
-
-// GetEventsAroundTimeContext returns the same balanced temporal neighborhood as
-// GetEventsAroundTime and stops when its request context is cancelled.
-func (e *DuckDBEngine) GetEventsAroundTimeContext(ctx context.Context, center, from, to time.Time, pivotEventID string, limit int) (*EventsAroundTimeResult, error) {
-	return e.getEventsAroundTime(ctx, center, from, to, pivotEventID, limit, nil)
 }

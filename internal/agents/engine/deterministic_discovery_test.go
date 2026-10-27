@@ -275,16 +275,12 @@ func newDeterministicDiscoveryTestEngine(
 	policy *scenario.DeterministicDiscoveryConfig,
 ) *Engine {
 	engine := &Engine{
-		mcpClient:           client,
-		llmClient:           model,
-		state:               NewInvestigationState("run", "persistence", "Find persistence", nil),
-		patternTracker:      NewPatternTracker(5),
-		thinkingLog:         NewThinkingLog(false),
-		eventCache:          make(map[string]mcpclient.Event),
-		queuedFollowUps:     make(map[string]struct{}),
-		shadowChildren:      make(map[string]map[string]struct{}),
-		shadowFollowUps:     make(map[string]int),
-		discoveryAdmissions: make(map[string]discoveryAdmission),
+		mcpClient:      client,
+		llmClient:      model,
+		state:          NewInvestigationState("run", "persistence", "Find persistence", nil),
+		patternTracker: NewPatternTracker(5),
+		thinkingLog:    NewThinkingLog(false),
+		runState:       newRunState(),
 		scenario: &scenario.Scenario{
 			ID: "persistence", Mission: "Find persistence",
 			DeterministicDiscovery: policy,

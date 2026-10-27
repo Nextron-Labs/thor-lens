@@ -584,6 +584,29 @@ describe('SetupPage import flow', () => {
       expect(timelinePointsCell('host-a.jsonl')).toBe(formatCount(8_000));
       expect(timelinePointsCell('host-b.jsonl')).toBe(formatCount(7_500));
     });
+
+    it('shows every figure of the import in its color', async () => {
+      await renderSummary();
+      const sourceRecords = screen.getAllByText('Source records').find((element) => element.tagName === 'P')!;
+      const figures = [...sourceRecords.parentElement!.parentElement!.children];
+      expect(figures.map((tile) => {
+        const [label, value] = [...tile.children] as HTMLElement[];
+        return [label.textContent, value.textContent, value.style.color, value.getAttribute('title')];
+      })).toEqual([
+        ['Source records', formatCount(12_000), 'var(--mantine-color-forensicBlue-text)', null],
+        ['Imported normally', formatCount(12_000), 'var(--mantine-color-forensicGreen-3)', null],
+        ['Imported with warnings', '0', 'var(--mantine-color-orange-4)', null],
+        ['Unparsed but preserved', '0', 'var(--mantine-color-orange-3)', null],
+        ['Records lost', '0', 'var(--mantine-color-forensicGreen-3)', null],
+        ['Timeline time coverage', `${formatCount(9_999)} / ${formatCount(10_000)} (99.9%)`, 'var(--mantine-color-forensicBlue-3)', null],
+        ['Detection-bearing assessments', '0', 'var(--mantine-color-forensicYellow-3)', null],
+        ['Timeline points', formatCount(13_000), 'var(--mantine-color-forensicBlue-text)', null],
+        ['No timeline time', '0', 'var(--mantine-color-gray-4)', null],
+        ['Scan activity', '0', 'var(--mantine-color-gray-4)', null],
+        ['Expanded evidence rows', formatCount(15_000), 'var(--mantine-color-forensicBlue-text)', null],
+        ['Duration', '1.5 s', 'var(--mantine-color-gray-3)', null],
+      ]);
+    });
   });
 
   it.each([
@@ -1228,5 +1251,48 @@ describe('SetupPage receiver tab', () => {
     const tab = screen.getByRole('tab', { name: /Network receiver/ });
     expect(tab.textContent).toContain('Receiving stopped');
     expect(tab.textContent).not.toContain('Not accepting');
+  });
+});
+
+describe('SetupPage Connect AI tab', () => {
+  it.each([
+    { name: 'no MCP status', mcp: undefined, status: ['Status unknown', 'gray'] },
+    { name: 'MCP disabled', mcp: { enabled: false }, status: ['Disabled', 'gray'] },
+    {
+      name: 'a failed activation',
+      mcp: { status_reason: 'activation_failed', binding_mode: 'receiver' },
+      status: ['Activation failed', 'red'],
+    },
+    {
+      name: 'a deactivated receiver binding',
+      mcp: { status_reason: 'deactivated', binding_mode: 'receiver' },
+      status: ['Deactivated', 'orange'],
+    },
+    {
+      name: 'MCP ready',
+      mcp: { available: true, active_case: 'alpha', binding_mode: 'manual' },
+      status: ['Ready', 'green'],
+    },
+    { name: 'an active case MCP does not serve', mcp: { active_case: 'alpha' }, status: ['Check connection', 'orange'] },
+    {
+      name: 'the first receiver batch',
+      mcp: { status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
+      status: ['Waiting for receiver data', 'blue'],
+    },
+    {
+      name: 'no service case',
+      mcp: { status_reason: 'waiting_for_service_case', binding_mode: 'manual' },
+      status: ['Waiting for service case', 'gray'],
+    },
+  ] as Array<{ name: string; mcp?: Partial<MCPInfo>; status: string[] }>)('labels $name', async ({ mcp, status }) => {
+    route('GET /api/app-state', () => json({ ...setupState, mcp: mcp && mcpInfo(mcp) }));
+    renderSetupPage({ initialMCP: mcp && mcpInfo(mcp) });
+    await settle();
+
+    const badge = screen.getByRole('tab', { name: /Connect AI/ }).querySelector('.mantine-Badge-root')!;
+    expect([
+      badge.textContent,
+      /--badge-color:\s*var\(--mantine-color-([a-zA-Z]+)/.exec(badge.getAttribute('style') ?? '')?.[1],
+    ]).toEqual(status);
   });
 });

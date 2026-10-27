@@ -1,11 +1,23 @@
 // @vitest-environment jsdom
 import { createRef, useState, type ComponentProps } from 'react';
 import { MantineProvider } from '@mantine/core';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FILTERS, type Filters } from '../hooks/useAppState';
 import { theme } from '../theme';
 import { FiltersPanel } from './FiltersPanel';
+
+// Every facet section sits in one Collapse, so counting the Collapse renders
+// counts facet section renders. The real Collapse still renders.
+const renders = vi.hoisted(() => ({ page: 0, sections: 0 }));
+vi.mock('@mantine/core', async (importOriginal) => {
+  const mantine = await importOriginal<typeof import('@mantine/core')>();
+  function CountingCollapse(props: ComponentProps<typeof mantine.Collapse>) {
+    renders.sections += 1;
+    return <mantine.Collapse {...props} />;
+  }
+  return { ...mantine, Collapse: Object.assign(CountingCollapse, mantine.Collapse) };
+});
 
 beforeAll(() => {
   // Mantine needs browser APIs that jsdom does not implement.
@@ -31,7 +43,7 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
-type PanelProps = Omit<ComponentProps<typeof FiltersPanel>, 'filters' | 'onFiltersChange'>;
+type PanelProps = Omit<ComponentProps<typeof FiltersPanel>, 'filters' | 'onFiltersChange' | 'onSearchChange'>;
 
 const PROPS: PanelProps = {
   objectTypeCounts: { file: 1234, process: 56, registry: 0 },
@@ -64,20 +76,29 @@ let changes: Array<Partial<Filters>>;
 
 beforeEach(() => {
   changes = [];
+  renders.page = 0;
+  renders.sections = 0;
 });
 
+// Holds the filters as App does, and counts its own renders: they stand for
+// the renders of the rest of the page.
 function Panel({ initial, props }: { initial: Filters; props: PanelProps }) {
   const [filters, setFilters] = useState(initial);
+  renders.page += 1;
+  const change = (next: Filters) => {
+    changes.push(Object.fromEntries(Object.entries(next).filter(
+      ([key, value]) => JSON.stringify(value) !== JSON.stringify(filters[key as keyof Filters]),
+    )));
+    setFilters(next);
+  };
+  // App applies a search text at once, keeping the other filters.
+  const searchProps = { onSearchChange: (search: string) => change({ ...filters, search }) };
   return (
     <FiltersPanel
       {...props}
+      {...searchProps}
       filters={filters}
-      onFiltersChange={(next) => {
-        changes.push(Object.fromEntries(Object.entries(next).filter(
-          ([key, value]) => JSON.stringify(value) !== JSON.stringify(filters[key as keyof Filters]),
-        )));
-        setFilters(next);
-      }}
+      onFiltersChange={change}
     />
   );
 }
@@ -401,5 +422,105 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
 
     fireEvent.click(within(box).getByRole('button', { name: 'Remove exclusion svchost.exe' }));
     expect(onRemoveExclusionFilter).toHaveBeenCalledWith(9);
+  });
+});
+
+describe('FiltersPanel search box', { timeout: 15_000 }, () => {
+  const searchBox = () => screen.getByLabelText<HTMLInputElement>('Search evidence');
+  const type = (text: string) => fireEvent.change(searchBox(), { target: { value: text } });
+
+  it('renders neither the page nor the facet sections while typing, and applies the text once after a pause', async () => {
+    renderPanel();
+    const before = { ...renders };
+
+    type('c');
+    type('cm');
+    type('cmd');
+    expect(searchBox().value).toBe('cmd');
+    expect(renders).toEqual(before);
+    expect(changes).toEqual([]);
+
+    await waitFor(() => expect(changes).toEqual([{ search: 'cmd' }]));
+    expect(renders.page).toBe(before.page + 1);
+  });
+
+  it('applies the typed text on Enter at once, and searches again on Enter with nothing typed', () => {
+    const onSearch = vi.fn();
+    renderPanel({ onSearch });
+
+    type('cmd');
+    fireEvent.keyDown(searchBox(), { key: 'Enter' });
+    expect(changes).toEqual([{ search: 'cmd' }]);
+    expect(onSearch).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(searchBox(), { key: 'Enter' });
+    expect(changes).toEqual([{ search: 'cmd' }]);
+    expect(onSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the typed text when it loses the focus', () => {
+    renderPanel();
+    type('cmd');
+    expect(changes).toEqual([]);
+    fireEvent.blur(searchBox());
+    expect(changes).toEqual([{ search: 'cmd' }]);
+  });
+
+  it('clears the box and the search at once', () => {
+    renderPanel({}, { search: 'cmd' });
+    expect(searchBox().value).toBe('cmd');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(searchBox().value).toBe('');
+    expect(changes).toEqual([{ search: '' }]);
+    expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull();
+  });
+
+  // Resets and pivots set the search text from outside the panel.
+  it('shows a search text set elsewhere', () => {
+    let setFilters: (filters: Filters) => void = () => {};
+    function Pivoting() {
+      const [filters, set] = useState(DEFAULT_FILTERS);
+      setFilters = set;
+      const searchProps = { onSearchChange: (search: string) => set({ ...filters, search }) };
+      return <FiltersPanel {...PROPS} {...searchProps} filters={filters} onFiltersChange={set} />;
+    }
+    render(<MantineProvider theme={theme} env="test"><Pivoting /></MantineProvider>);
+
+    act(() => setFilters({ ...DEFAULT_FILTERS, search: 'evil.exe' }));
+    expect(searchBox().value).toBe('evil.exe');
+    act(() => setFilters(DEFAULT_FILTERS));
+    expect(searchBox().value).toBe('');
+  });
+
+  it('keeps what is typed while the text it applied comes back', async () => {
+    // Applies each search text only when the test lets it.
+    const pending: Array<() => void> = [];
+    function Delayed() {
+      const [filters, set] = useState(DEFAULT_FILTERS);
+      const searchProps = {
+        onSearchChange: (search: string) => pending.push(() => set((current) => ({ ...current, search }))),
+      };
+      return (
+        <>
+          <FiltersPanel {...PROPS} {...searchProps} filters={filters} onFiltersChange={set} />
+          <output aria-label="Applied search">{filters.search}</output>
+        </>
+      );
+    }
+    render(<MantineProvider theme={theme} env="test"><Delayed /></MantineProvider>);
+    const applied = () => screen.getByLabelText('Applied search').textContent;
+
+    type('cmd');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    type('cmd.exe');
+    act(() => pending.shift()!());
+    expect(applied()).toBe('cmd');
+    expect(searchBox().value).toBe('cmd.exe');
+
+    await waitFor(() => expect(pending).toHaveLength(1));
+    act(() => pending.shift()!());
+    expect(applied()).toBe('cmd.exe');
+    expect(searchBox().value).toBe('cmd.exe');
   });
 });

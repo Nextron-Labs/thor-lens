@@ -58,6 +58,7 @@ import { useImportJob } from '../hooks/useImportJob';
 import { useLauncherState } from '../hooks/useLauncherState';
 import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
 import { formatBytes, formatCount } from '../utils/format';
+import { mcpStatus } from '../utils/mcpStatus';
 import {
   ACTIVE_IMPORT_STATUSES,
   MAX_IMPORT_FILES,
@@ -74,6 +75,7 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
+import { Metric } from './Metric';
 import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
@@ -97,15 +99,10 @@ interface SummaryMetricProps {
   color?: string;
 }
 
+// An import figure: a large tile whose value wraps rather than ending in an
+// ellipsis.
 function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricProps) {
-  return (
-    <Paper p="md" bg="dark.7" withBorder>
-      <Text size="xs" c="dimmed" mb={4}>{label}</Text>
-      <Text size="xl" fw={700} c={color} ff="monospace">
-        {typeof value === 'number' ? formatCount(value) : value}
-      </Text>
-    </Paper>
-  );
+  return <Metric label={label} value={value} valueColor={color} size="xl" bg="dark.7" wrap />;
 }
 
 function DiagnosticEntry({ diagnostic, index }: { diagnostic: ImportDiagnostic; index: number }) {
@@ -1192,27 +1189,12 @@ export function SetupPage({
               : ingestionInfo.accepting === false
                 ? { label: 'Not accepting', color: 'orange' }
                 : { label: 'Ready', color: 'green' };
-  const mcpActiveCase = mcpInfo?.active_case?.trim() || activeServiceCase?.name || '';
   const closeTargetStillCurrent = Boolean(
     closeActiveCaseTarget
       && activeServiceCase?.name === closeActiveCaseTarget.name
       && mcpInfo?.case_activation_id === closeActiveCaseTarget.activationID,
   );
-  const mcpTabStatus = !mcpInfo
-    ? { label: 'Status unknown', color: 'gray' }
-    : mcpInfo.enabled === false
-      ? { label: 'Disabled', color: 'gray' }
-      : mcpInfo.status_reason === 'activation_failed'
-        ? { label: 'Activation failed', color: 'red' }
-        : mcpInfo.status_reason === 'deactivated'
-          ? { label: 'Deactivated', color: 'orange' }
-          : mcpInfo.available
-            ? { label: 'Ready', color: 'green' }
-            : mcpActiveCase
-              ? { label: 'Check', color: 'orange' }
-              : mcpInfo.status_reason === 'waiting_for_first_batch'
-                ? { label: 'Waiting for data', color: 'blue' }
-                : { label: 'Waiting for service case', color: 'gray' };
+  const mcpTabStatus = mcpStatus(mcpInfo, activeServiceCase?.name);
 
   return (
     <Box ref={pageRef} className="setup-page">

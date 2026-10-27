@@ -12,6 +12,7 @@ import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { MCPInfo } from '../api/types';
 import { theme } from '../theme';
+import { formatAbsoluteTime } from '../utils/format';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 
 beforeAll(() => {
@@ -1696,5 +1697,144 @@ describe('NetworkIngestPanel seal review', () => {
     await waitFor(() => expect(hasText('Checking removal safety…')).toBe(false));
     expect(previewPaths(server)).toHaveLength(2);
     expect(hasText('API error: 409 Conflict: sealing refused')).toBe(false);
+  });
+});
+
+describe('NetworkIngestPanel received scans', () => {
+  const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+  const TIME = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+  // A scan time as a cell shows it: the date above the time.
+  const shown = (value: string) => `${DATE.format(new Date(value))}${TIME.format(new Date(value))}`;
+
+  // A badge's text and the color it is drawn in.
+  function coloredBadge(element: Element): [string, string | undefined] {
+    const color = /--badge-color:\s*var\(--mantine-color-([a-zA-Z]+)/.exec(element.getAttribute('style') ?? '');
+    return [element.textContent ?? '', color?.[1]];
+  }
+
+  it('lists each scan oldest first with its times, records, status and removal', async () => {
+    serveReceiver(tlsReceiver({}, {
+      scans: [
+        receivedScan('scan-b', 'HOST-B', {
+          first_received_at: '2026-08-24T13:00:00.000Z',
+          last_received_at: '2026-08-24T13:30:00.000Z',
+          startup_observed_at: '2026-08-24T12:59:00.000Z',
+          startup_time_basis: 'thor_startup_record_meta_time',
+          records: 1200,
+          finish_observed: true,
+        }),
+        receivedScan('scan-c', ' HOST-C ', {
+          first_received_at: '2026-08-24T14:00:00.000Z',
+          last_received_at: 'not a time',
+          last_error_message: 'disk full',
+          last_error_at: '2026-08-24T14:05:00.000Z',
+        }),
+        receivedScan('scan-a', 'HOST-A', {
+          connected: true,
+          startup_observed_at: '2026-08-24T11:59:00.000Z',
+          startup_time_basis: 'log_line_time',
+        }),
+        receivedScan('', '', { scan_id: '', first_received_at: undefined }),
+      ],
+    }));
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    // Like the Operations table, the scans are a section named by its title.
+    const frame = within(card).getByRole('region', { name: 'Received scans' });
+    const table = within(frame).getByRole('table');
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect({
+      title: within(frame).getByText('Received scans').tagName,
+      description: within(frame).getByText('Each row is one THOR scan. A host can contribute more than one scan.').tagName,
+      count: coloredBadge(within(frame).getByText('4 scans').closest('.mantine-Badge-root')!),
+      scrollLabel: frame.querySelectorAll('[aria-label="Received THOR scans"]').length,
+      sticky: table.querySelector('thead')?.hasAttribute('data-sticky'),
+      headers: within(table).getAllByRole('columnheader').map((header) => header.textContent),
+      cells: rows.map((row) => [...row.querySelectorAll('td')].map((cell) => cell.textContent)),
+      status: rows.map((row) => coloredBadge(row.querySelector('.mantine-Badge-root')!)),
+      times: rows.map((row) => [...row.querySelectorAll('time')].map((time) => [
+        time.getAttribute('datetime'),
+        time.getAttribute('title'),
+      ])),
+      removal: rows.map((row) => {
+        const action = within(row).getByRole('button') as HTMLButtonElement;
+        return [action.getAttribute('aria-label'), action.disabled];
+      }),
+    }).toEqual({
+      title: 'P',
+      description: 'P',
+      count: ['4 scans', 'gray'],
+      scrollLabel: 1,
+      sticky: true,
+      headers: ['Source host / scan ID', 'Scan started', 'First received', 'Last received', 'Records', 'Status', 'Action'],
+      cells: [
+        [
+          'HOST-Ascan-a',
+          `${shown('2026-08-24T11:59:00.000Z')}THOR startup · log line time`,
+          shown('2026-08-24T12:00:00.000Z'),
+          '—',
+          '2',
+          'Receiving',
+          '',
+        ],
+        [
+          'HOST-Bscan-b',
+          `${shown('2026-08-24T12:59:00.000Z')}THOR startup record`,
+          shown('2026-08-24T13:00:00.000Z'),
+          shown('2026-08-24T13:30:00.000Z'),
+          '1,200',
+          'Complete',
+          '',
+        ],
+        [
+          'HOST-Cscan-c',
+          `${shown('2026-08-24T14:00:00.000Z')}First record received`,
+          shown('2026-08-24T14:00:00.000Z'),
+          'not a time',
+          '2',
+          'Errordisk full',
+          '',
+        ],
+        ['Unknown hostScan ID not identified', '—First record received', '—', '—', '2', 'Completion not observed', ''],
+      ],
+      status: [['Receiving', 'blue'], ['Complete', 'green'], ['Error', 'red'], ['Completion not observed', 'gray']],
+      times: [
+        [
+          ['2026-08-24T11:59:00.000Z', formatAbsoluteTime('2026-08-24T11:59:00.000Z')],
+          ['2026-08-24T12:00:00.000Z', formatAbsoluteTime('2026-08-24T12:00:00.000Z')],
+        ],
+        [
+          ['2026-08-24T12:59:00.000Z', formatAbsoluteTime('2026-08-24T12:59:00.000Z')],
+          ['2026-08-24T13:00:00.000Z', formatAbsoluteTime('2026-08-24T13:00:00.000Z')],
+          ['2026-08-24T13:30:00.000Z', formatAbsoluteTime('2026-08-24T13:30:00.000Z')],
+        ],
+        [
+          ['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')],
+          ['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')],
+        ],
+        [],
+      ],
+      removal: [
+        ['Remove scan scan-a from HOST-A', true],
+        ['Remove scan scan-b from HOST-B', false],
+        ['Remove scan scan-c from HOST-C', false],
+        ['Remove scan with unknown ID from Unknown host', true],
+      ],
+    });
+  });
+
+  it('says when no scan is identified yet', async () => {
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    const frame = within(card).getByRole('region', { name: 'Received scans' });
+    expect({
+      table: within(frame).queryByRole('table'),
+      count: within(frame).getByText('0 scans').tagName,
+      title: within(frame).getByText('No identified scan yet').tagName,
+      caption: within(frame).getByText('Scan rows appear as soon as THOR Lens can identify a hostname and scan ID.').tagName,
+    }).toEqual({ table: null, count: 'SPAN', title: 'P', caption: 'P' });
   });
 });

@@ -257,6 +257,37 @@ func TestGetAnnotationProvenanceLimit(t *testing.T) {
 	if got, want := provenanceKeys(records), []string{"run-other tag other-1 other", "run-other tag other-2 other"}; !slices.Equal(got, want) {
 		t.Fatalf("GetAnnotationProvenance(run-other, limit 2) = %q, want %q", got, want)
 	}
+
+	// AfterID reads the matching records after it, so passing the last ID
+	// returned reads every record once, in ID order.
+	records, err = store.GetAnnotationProvenance(AnnotationProvenanceFilter{RunID: "run-other", AfterID: records[0].ID})
+	if err != nil {
+		t.Fatalf("GetAnnotationProvenance(run-other, after the first) error = %v", err)
+	}
+	if got, want := provenanceKeys(records), []string{"run-other tag other-2 other", "run-other tag other-3 other"}; !slices.Equal(got, want) {
+		t.Fatalf("GetAnnotationProvenance(run-other, after the first) = %q, want %q", got, want)
+	}
+	filter := AnnotationProvenanceFilter{RunID: "run-bulk", Limit: 10000}
+	read := 0
+	for {
+		page, err := store.GetAnnotationProvenance(filter)
+		if err != nil {
+			t.Fatalf("GetAnnotationProvenance(run-bulk, after %d) error = %v", filter.AfterID, err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for i, record := range page {
+			if record.ID != firstID+int64(read+i) {
+				t.Fatalf("record %d has ID %d, want %d", read+i, record.ID, firstID+int64(read+i))
+			}
+		}
+		read += len(page)
+		filter.AfterID = page[len(page)-1].ID
+	}
+	if read != bulkRecords {
+		t.Fatalf("paging by AfterID read %d records, want %d", read, bulkRecords)
+	}
 }
 
 func TestGetAnnotationProvenanceCurrentOnly(t *testing.T) {

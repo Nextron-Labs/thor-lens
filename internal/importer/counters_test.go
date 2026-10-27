@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
+	"github.com/NextronSystems/thor-lens/internal/types"
 )
 
 // distinctCounters returns Counters whose fields hold the distinct values
@@ -189,5 +192,69 @@ func fillWithDistinctValues(t *testing.T, value reflect.Value, next *int64) {
 		}
 	default:
 		t.Fatalf("unsupported kind %s", value.Kind())
+	}
+}
+
+// TestRecordAccountingMatchesTheLiveProjection counts every line of the
+// accounting, golden and benchmark fixtures as a whole-file import does
+// (Counters.addRecord, importAggregates.addRecord) and as the live projection
+// does (accumulateLiveParsedLine), and expects the same counters, counts by
+// type, basis and kind, host names and time range. The lines include
+// fallback and diagnostic lines of both formats.
+func TestRecordAccountingMatchesTheLiveProjection(t *testing.T) {
+	inputs := []struct {
+		format LogFormat
+		lines  []string
+	}{
+		{FormatThorLog, append(accountingThorLogLines(), benchmarkThorLogLines(300)...)},
+		{FormatAuditTrail, append(append(accountingAuditTrailLines(), importGoldenAuditLines()...), benchmarkAuditTrailLines(300)...)},
+	}
+	run := &importRun{cfg: Config{CaseName: "accounting"}, registry: types.NewRegistryWithLogLocation(time.UTC)}
+	var counts Counters
+	aggregates := newImportAggregates()
+	delta := newLiveDelta()
+	hostnames := make(map[string]struct{})
+	for _, input := range inputs {
+		for index, line := range input.lines {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			parsed := run.parseLine(inputFile{format: input.format}, lineWork{lineNum: int64(index + 1), line: line, sourceFile: "accounting.jsonl"})
+			counts.InputLines++
+			counts.addRecord(parsed)
+			aggregates.addRecord(parsed)
+			accumulateLiveParsedLine(&delta, hostnames, parsed)
+		}
+	}
+
+	if counts != delta.Result.Counters {
+		t.Errorf("counters differ:\nimport %+v\nlive   %+v", counts, delta.Result.Counters)
+	}
+	for _, field := range []struct {
+		name      string
+		got, want any
+	}{
+		{"object type counts", aggregates.objectTypeCounts, delta.ObjectTypeCounts},
+		{"source object type counts", aggregates.sourceObjectTypeCounts, delta.Result.SourceObjectTypeCounts},
+		{"time basis counts", aggregates.timeBasisCounts, delta.Result.TimeBasisCounts},
+		{"record kind counts", aggregates.recordKindCounts, delta.Result.RecordKindCounts},
+		{"host names", aggregates.hostnameSet, hostnames},
+		{"first time", aggregates.minTs, delta.MinTs.UTC()},
+		{"last time", aggregates.maxTs, delta.MaxTs.UTC()},
+	} {
+		if !reflect.DeepEqual(field.got, field.want) {
+			t.Errorf("%s differ:\nimport %v\nlive   %v", field.name, field.got, field.want)
+		}
+	}
+	// Every counter that addRecord adds to is exercised.
+	value := reflect.ValueOf(counts)
+	for index := 0; index < value.NumField(); index++ {
+		name := value.Type().Field(index).Name
+		if name != "InputBytes" && name != "BlankLines" && value.Field(index).Int() == 0 {
+			t.Errorf("no line adds to %s", name)
+		}
+	}
+	if len(aggregates.hostnameSet) < 2 || len(aggregates.timeBasisCounts) < 3 {
+		t.Errorf("host names %v, time bases %v: want several of each", aggregates.hostnameSet, aggregates.timeBasisCounts)
 	}
 }

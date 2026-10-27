@@ -86,8 +86,8 @@ func TestApplyAgentAnnotationBundleToolReportsSameRunRetryAndConflict(t *testing
 	if err != nil || len(comments) != 1 || comments[0].Comment != "Reached from seed A." {
 		t.Fatalf("comments = %#v, err = %v; want only the first comment", comments, err)
 	}
-	if bookmarks, err := f.handler.annotations.GetBookmarks(f.child); err != nil || len(bookmarks) != 0 {
-		t.Fatalf("bookmarks = %#v, err = %v; want none", bookmarks, err)
+	if annotations, err := f.handler.annotations.GetEventAnnotations(f.child); err != nil || len(annotations.Bookmarks) != 0 {
+		t.Fatalf("annotations = %#v, err = %v; want no bookmark", annotations, err)
 	}
 }
 

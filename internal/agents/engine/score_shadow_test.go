@@ -120,12 +120,11 @@ func newScoreShadowTestEngine(client forensicClient) *Engine {
 	}})
 	state.RegisterScoreShadowRootSeed("seed")
 	engine := &Engine{
-		mcpClient:       client,
-		state:           state,
-		patternTracker:  NewPatternTracker(5),
-		thinkingLog:     NewThinkingLog(false),
-		eventCache:      make(map[string]mcpclient.Event),
-		queuedFollowUps: make(map[string]struct{}),
+		mcpClient:      client,
+		state:          state,
+		patternTracker: NewPatternTracker(5),
+		thinkingLog:    NewThinkingLog(false),
+		runState:       newRunState(),
 		scenario: &scenario.Scenario{Mission: "Correlate low-score evidence", ScoreShadow: &scenario.ScoreShadowConfig{
 			SeedMinScore: 60, ChildMaxScore: 20, MaxChildrenPerSeed: 5,
 		}},
