@@ -357,6 +357,25 @@ changing the result:
 - Request `_meta` (the case activation identity and data version) is not an
   argument; a `_meta` member inside `arguments` is ignored.
 
+### Names kept for compatibility
+
+Some tools name the same idea differently. These names stay, as do the tool
+names: the built-in agents' prompts, request checks and MCP client use them,
+and so do other MCP clients. They get no aliases either: the argument gate
+refuses any name a tool does not publish, so an alias would be one more
+published argument for the same value in every `tools/list`, and a model could
+send either or both. A name that has to change gets such an alias only for a
+transition: the new name is published beside the old one, the old one is
+marked deprecated here, and a later release removes it.
+
+| Names | Meaning |
+|---|---|
+| `window_minutes` of `get_events_around_time` (default 30) and `time_window_minutes` of `find_related_events` (default 60) | The same: minutes in each direction of the pivot. Both tools report the window they used as `window_minutes`, `find_related_events` inside `temporal_matches`. |
+| `time_kinds` and `scan_states` of `search_events`; `states[]` of `list_scans` | `search_events` takes a comma-separated string, such as `CREATED,MODIFIED`; `list_scans` takes an array. |
+| `selection_id`, and `id` of an exclusion filter; `event_id` | Selections and exclusion filters have integer IDs; events have 16-character hexadecimal string IDs. |
+| `total_types`, `total_kinds`, `total_hostnames`, `total_tags`, `total_buckets` | The number of entries in the reply's list, which holds all of them; not a number of events. A `total`, `total_matches`, or `total_bookmarks` beside a paged or cut list counts every matching item, the ones not returned included. The `total` of `bulk_add_tag` and `bulk_add_to_selection` counts the distinct IDs of the request. |
+| `data_version` | Results report a number; the `search_events` argument is declared as a string and accepts the number too. |
+
 ### Text limits
 
 The write tools apply the web API's rules to the text they store. Blanks
