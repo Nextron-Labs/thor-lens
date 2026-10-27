@@ -320,6 +320,11 @@ The former `safety.require_cloud_explicit` setting and the CLI flag
 `--allow-cloud` are deprecated and ignored. Files and scripts that still contain
 them keep working, and saving the configuration drops the key.
 
+Saves from earlier versions also wrote an `mcp` block (`server_url`,
+`timeout_seconds`, `retry_attempts`) that nothing read: the CLI takes
+`--server`, and the server gives its workers its own endpoint. The block is
+ignored, and saving drops it.
+
 Local Ollama avoids a cloud transfer only when its configured base URL actually
 points to a local service.
 

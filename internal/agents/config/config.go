@@ -40,7 +40,12 @@ type Config struct {
 	LLM             LLMConfig           `yaml:"llm" json:"llm"`
 	DefaultLimits   DefaultLimitsConfig `yaml:"default_limits" json:"default_limits"`
 	Safety          SafetyConfig        `yaml:"safety" json:"safety"`
-	MCP             MCPConfig           `yaml:"mcp" json:"mcp"`
+	// MCP is retired and ignored: nothing ever read it. The agents CLI takes
+	// --server and the server hands workers its own endpoint. The key stays so
+	// that existing configuration files and older clients still load and save;
+	// applyDefaults clears it, so neither a saved file nor the settings API
+	// carries it any more.
+	MCP MCPConfig `yaml:"mcp,omitempty" json:"mcp,omitzero"`
 }
 
 // LLMConfig controls request reliability for every configured provider.
@@ -93,7 +98,7 @@ type RedactionConfig struct {
 	StripIPs       bool `yaml:"strip_ips" json:"strip_ips"`
 }
 
-// MCPConfig holds MCP server connection settings
+// MCPConfig is the retired mcp block; see Config.MCP.
 type MCPConfig struct {
 	ServerURL      string `yaml:"server_url" json:"server_url"`
 	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
@@ -309,16 +314,6 @@ func applyDefaults(config *Config) {
 		config.DefaultLimits.MaxContextTokens = 8000
 	}
 
-	if config.MCP.ServerURL == "" {
-		config.MCP.ServerURL = "http://127.0.0.1:8080/sse"
-	}
-	if config.MCP.TimeoutSeconds == 0 {
-		config.MCP.TimeoutSeconds = 30
-	}
-	if config.MCP.RetryAttempts == 0 {
-		config.MCP.RetryAttempts = 3
-	}
-
 	ollamaBaseURL := strings.TrimRight(strings.TrimSpace(config.Providers.Ollama.BaseURL), "/")
 	if strings.EqualFold(ollamaBaseURL, "https://ollama.com") || strings.EqualFold(ollamaBaseURL, DefaultOllamaCloudURL) {
 		config.Providers.Ollama.Cloud = true
@@ -349,10 +344,11 @@ func applyDefaults(config *Config) {
 		config.Providers.Ollama.Model = DefaultOllamaModel
 	}
 
-	// The cloud-approval setting no longer exists. Drop a value read from an
-	// existing file so that saving the configuration does not keep a stale
-	// "true" that looks like a safeguard but does nothing.
+	// The cloud-approval setting and the mcp block no longer exist. Drop what
+	// an existing file holds so that saving the configuration does not keep a
+	// stale "true" that looks like a safeguard, or an MCP URL that is not used.
 	config.Safety.RequireCloudExplicit = false
+	config.MCP = MCPConfig{}
 }
 
 // envRefPattern matches a ${NAME} environment reference. Only this braced form
