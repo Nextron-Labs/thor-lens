@@ -386,15 +386,3 @@ func expandStructEnv(v reflect.Value) {
 		}
 	}
 }
-
-// IsCloudProvider checks if a provider name is a cloud provider
-func IsCloudProvider(name string) bool {
-	cloudProviders := []string{"openai", "anthropic", "openrouter", "ollama_cloud", "gemini"}
-	name = strings.ToLower(name)
-	for _, p := range cloudProviders {
-		if name == p {
-			return true
-		}
-	}
-	return false
-}
