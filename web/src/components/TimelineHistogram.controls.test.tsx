@@ -179,6 +179,19 @@ describe('TimelineHistogram header', () => {
     expect(screen.getAllByLabelText(/^Highest score /).map((swatch) => swatch.getAttribute('aria-label'))).toHaveLength(5);
   });
 
+  // A name on an element without a role is not read out.
+  it('reads out the five score colours as images', () => {
+    renderHistogram({ buckets: COUNT_FILTERED });
+
+    expect(screen.getAllByRole('img', { name: /^Highest score / }).map((swatch) => swatch.getAttribute('aria-label'))).toEqual([
+      'Highest score No score / 0–20',
+      'Highest score 21–39',
+      'Highest score 40–59',
+      'Highest score 60–80',
+      'Highest score 81–100',
+    ]);
+  });
+
   it('counts the highlighted hosts when the case has more than four', () => {
     const many = ['h1', 'h2', 'h3', 'h4', 'h5'];
     const { rerenderWith } = renderHistogram({ buckets: COUNT_FILTERED, availableHostnames: many });
@@ -268,6 +281,13 @@ describe('TimelineHistogram host breakdown legend', () => {
 
     const legend = screen.getByLabelText('Host breakdown legend');
     expect(legend.textContent).toBe('Host breakdown:gammaalphaOther hosts· strip shows share within each bar');
+  });
+
+  it('reads out the legend as a named group', () => {
+    renderHistogram({ buckets: COUNT_FILTERED, comparedHostnames: ['gamma', 'alpha'] });
+
+    expect(screen.getByRole('group', { name: 'Host breakdown legend' }).textContent)
+      .toBe('Host breakdown:gammaalphaOther hosts· strip shows share within each bar');
   });
 
   it('points to event volume in score mode', () => {
