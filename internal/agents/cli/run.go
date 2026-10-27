@@ -73,8 +73,9 @@ func normalizeRunServer(cmd *cobra.Command, args []string) error {
 
 func runExecute(cmd *cobra.Command, args []string) error {
 	startTime := time.Now()
-	printRunHeader()
 
+	// Load and check what the run needs before printing anything, so that a
+	// mistake is reported on its own.
 	cfg, err := loadRunConfig()
 	if err != nil {
 		return err
@@ -83,6 +84,9 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	printRunHeader()
+	warnAboutProviders(cfg)
+	printRunScenario(sc)
 	printRunTarget()
 
 	eng, err := newRunEngine(cfg, sc)
@@ -163,7 +167,6 @@ func loadRunConfig() (*agentconfig.Config, error) {
 	}
 
 	debug("Config loaded - OpenAI enabled: %v, Model: %s", cfg.Providers.OpenAI.Enabled, cfg.Providers.OpenAI.Model)
-	warnAboutProviders(cfg)
 	return cfg, nil
 }
 
@@ -181,10 +184,9 @@ func warnAboutProviders(cfg *agentconfig.Config) {
 	}
 }
 
-// loadRunScenario loads and validates --scenario and prints what it is about.
-// Only mission-based scenarios run.
+// loadRunScenario loads and validates --scenario. Only mission-based scenarios
+// run.
 func loadRunScenario() (*scenario.Scenario, error) {
-	fmt.Printf("📋 Loading scenario: %s\n", runScenario)
 	sc, err := scenario.LoadScenario(runScenario)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load scenario: %w", err)
@@ -195,25 +197,29 @@ func loadRunScenario() (*scenario.Scenario, error) {
 		return nil, fmt.Errorf("scenario validation failed: %w", err)
 	}
 
-	fmt.Printf("   ├─ ID: %s\n", sc.ID)
-	fmt.Printf("   ├─ Name: %s\n", sc.Name)
-	fmt.Printf("   ├─ Version: %s\n", sc.Version)
-
 	// Check scenario type
 	hasMission := sc.Mission != ""
 	hasSteps := len(sc.Steps) > 0
 
 	debug("Scenario loaded - has_mission: %v, has_steps: %v", hasMission, hasSteps)
 
-	if hasMission {
-		printMission(sc)
-	} else if hasSteps {
+	if !hasMission && hasSteps {
 		return nil, fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
+	return sc, nil
+}
 
+// printRunScenario prints what the scenario is about.
+func printRunScenario(sc *scenario.Scenario) {
+	fmt.Printf("📋 Loading scenario: %s\n", runScenario)
+	fmt.Printf("   ├─ ID: %s\n", sc.ID)
+	fmt.Printf("   ├─ Name: %s\n", sc.Name)
+	fmt.Printf("   ├─ Version: %s\n", sc.Version)
+	if sc.Mission != "" {
+		printMission(sc)
+	}
 	fmt.Printf("   └─ Description: %s\n", sc.Description)
 	fmt.Println()
-	return sc, nil
 }
 
 func printMission(sc *scenario.Scenario) {
