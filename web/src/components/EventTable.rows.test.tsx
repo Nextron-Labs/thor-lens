@@ -202,3 +202,26 @@ describe('EventTable row copy', { timeout: 15_000 }, () => {
       .toBe('The row could not be copied. Select its text and copy it manually.');
   });
 });
+
+describe('EventTable for assistive technology', { timeout: 15_000 }, () => {
+  it('names the evidence table', () => {
+    renderTable([PLAIN, RICH]);
+
+    expect(screen.getByRole('table', { name: 'Evidence' })).toBe(screen.getAllByRole('row')[0].closest('table'));
+  });
+
+  // aria-selected belongs to the rows of a grid, and this table is no grid:
+  // the arrow keys move between events, not cells. The selected row is the
+  // event the details show.
+  it('marks the selected row as the current event', () => {
+    renderTable([PLAIN, RICH], 'rich');
+
+    expect(bodyRows().map((row) => ({
+      current: row.getAttribute('aria-current'),
+      selected: row.getAttribute('aria-selected'),
+    }))).toEqual([
+      { current: null, selected: null },
+      { current: 'true', selected: null },
+    ]);
+  });
+});
