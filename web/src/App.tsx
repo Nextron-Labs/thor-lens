@@ -31,6 +31,7 @@ import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
 import { useHostComparison } from './hooks/useHostComparison';
+import { useInspectorStack } from './hooks/useInspectorStack';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
@@ -43,11 +44,6 @@ type TimelineSelectionSnapshot = {
   from: string | null;
   to: string | null;
   includeOutliers: boolean;
-};
-
-type InspectorEntry = {
-  event: EventDetail;
-  referenceTarget?: string;
 };
 
 type FilterPreset = {
@@ -67,7 +63,6 @@ const FULL_CASE_TIMELINE_SELECTION: TimelineSelectionSnapshot = {
   includeOutliers: true,
 };
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
-const MAX_INSPECTOR_DEPTH = 25;
 const TAG_FACET_REFRESH_INTERVAL_MS = 5000;
 
 function PendingDetailPane({
@@ -198,7 +193,6 @@ function App({
   const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
   const serviceStateRequestIDRef = useRef(0);
-  const inspectorRequestIDRef = useRef(0);
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineSelectionSnapshot[];
     index: number;
@@ -294,9 +288,16 @@ function App({
     if (timelineShownRef.current) setHistogramMaxBuckets(maxBuckets);
   }, [setHistogramMaxBuckets]);
 
-  const invalidateInspection = useCallback(() => {
-    inspectorRequestIDRef.current += 1;
-  }, []);
+  const {
+    inspectorMatchesSelection,
+    inspectedEntry,
+    inspectedEvent,
+    inspectorParent,
+    invalidateInspection,
+    refreshInspectedEvent,
+    inspectRelatedEvent,
+    inspectPreviousEvent,
+  } = useInspectorStack(selectedEvent, eventDetail, setDetailPanelVisible);
 
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
@@ -387,59 +388,6 @@ function App({
     x: number;
     y: number;
   } | null>(null);
-  const [inspectorStack, setInspectorStack] = useState<InspectorEntry[]>([]);
-  const inspectorMatchesSelection = Boolean(
-    selectedEvent && inspectorStack[0]?.event.event_id === selectedEvent.event_id,
-  );
-  const inspectedEntry = inspectorMatchesSelection
-    ? inspectorStack[inspectorStack.length - 1]
-    : undefined;
-  const inspectedEvent = inspectedEntry?.event;
-  const inspectorParent = inspectorStack.length > 1
-    ? inspectorStack[inspectorStack.length - 2].event
-    : undefined;
-
-  // A table selection starts a new inspection. Refreshes of the root event
-  // update it in place without discarding any reference drill-down above it.
-  useEffect(() => {
-    if (!selectedEvent || !eventDetail || selectedEvent.event_id !== eventDetail.event_id) return;
-    setInspectorStack((current) => {
-      if (current[0]?.event.event_id !== eventDetail.event_id) {
-        return [{ event: eventDetail }];
-      }
-      return current.map((entry, index) => index === 0 ? { ...entry, event: eventDetail } : entry);
-    });
-  }, [eventDetail, selectedEvent]);
-
-  const refreshInspectedEvent = useCallback(async (eventId: string) => {
-    const detail = await api.getEventDetail(eventId);
-    setInspectorStack((current) => current.map((entry) => (
-      entry.event.event_id === eventId ? { ...entry, event: detail } : entry
-    )));
-    return detail;
-  }, []);
-
-  const inspectRelatedEvent = useCallback(async (
-    event: EventSummary,
-    referenceTarget?: string,
-  ) => {
-    const requestID = ++inspectorRequestIDRef.current;
-    const detail = await api.getEventDetail(event.event_id);
-    if (requestID !== inspectorRequestIDRef.current) return;
-    setInspectorStack((current) => {
-      if (requestID !== inspectorRequestIDRef.current) return current;
-      if (current[current.length - 1]?.event.event_id === detail.event_id) return current;
-      const next = [...current, { event: detail, referenceTarget }];
-      if (next.length <= MAX_INSPECTOR_DEPTH) return next;
-      return [next[0], ...next.slice(-(MAX_INSPECTOR_DEPTH - 1))];
-    });
-    setShowDetailPanel(true);
-  }, [setShowDetailPanel]);
-
-  const inspectPreviousEvent = useCallback(() => {
-    inspectorRequestIDRef.current += 1;
-    setInspectorStack((current) => current.length > 1 ? current.slice(0, -1) : current);
-  }, []);
 
   const openContextMenu = useCallback((event: EventSummary, x: number, y: number) => {
     setContextMenuState({ event, x, y });
