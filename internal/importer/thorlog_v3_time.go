@@ -388,6 +388,10 @@ var thorUnsetTimes = []time.Time{
 	// A zero OLE Automation date, which Task Scheduler reports as the next
 	// run time of a task that has none.
 	time.Date(1899, time.December, 30, 0, 0, 0, 0, time.UTC),
+	// A zero DOS date and time of an archive member: month 0 and day 0 of
+	// 1980 normalize to this instant. 1980-01-01, the earliest DOS date, is
+	// a real value that archivers write on purpose.
+	time.Date(1979, time.November, 30, 0, 0, 0, 0, time.UTC),
 }
 
 // isThorUnsetTime reports one of THOR's unset times. Unlike the other
