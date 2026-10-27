@@ -190,13 +190,19 @@ func (r *caseRuntime) acquireOperation() (func(), bool) {
 	}, true
 }
 
-// beginClose rejects new case-bound work and cancels active HTTP and detached
-// MCP operations. It deliberately does not wait or dispose resources, so the
-// server supervisor can release persistent HTTP handlers before graceful HTTP
-// shutdown while the normal case-host close path retains disposal ownership.
+// beginClose stops the case's agent runs, rejects new case-bound work and
+// cancels active HTTP and detached MCP operations. It deliberately does not
+// wait or dispose resources, so the server supervisor can release persistent
+// HTTP handlers before graceful HTTP shutdown while the normal case-host close
+// path retains disposal ownership.
 func (r *caseRuntime) beginClose() {
 	if r == nil {
 		return
+	}
+	// The runs go first, before MCP refuses their tool calls. Stopping a run
+	// records it in the status store, so this is not done under lifecycleMu.
+	if r.agentService != nil {
+		r.agentService.BeginClose()
 	}
 	r.lifecycleMu.Lock()
 	if r.lifecycleCtx == nil {

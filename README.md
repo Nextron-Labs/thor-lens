@@ -976,8 +976,10 @@ broken pipe or a reset instead of an early refusal.
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
 unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`
 for an invalid request, configuration, or scenario (including a step-based
-one), `404` for a scenario file that does not exist, and `503` when the server
-runs without MCP (`--mcp-port 0`) or is closing the case. A batch where some
+one), `404` for a scenario file that does not exist, `503` when the server
+runs without MCP (`--mcp-port 0`) or is closing the case, and `500` when the
+request has no `config` and the stored configuration file exists but cannot be
+loaded (see [Agent configuration](docs/agents/config.md)). A batch where some
 scenarios start answers `200` and lists the others in `failed`; a batch where
 none starts answers the status that all its failures share, `400` when they
 differ but are all the request's, and `500` otherwise. Pause, resume, and stop
@@ -989,7 +991,10 @@ and `500` when the run history cannot be read or written. `/steps` answers
 `[]` for a run without steps. `/annotations` lists the run's attribution
 records in ID order, at most `limit` (default 1000, at most 10,000); its
 `truncated` is `true` when more follow, and `after_id` set to the last `id`
-returned reads them. The scenario editor's `GET` and `PUT
+returned reads them. `POST /api/agents/runs/{id}/revert-annotations`
+answers `409` for a run that is pending or running, for a stopped run whose
+worker has not returned yet (a stop records the run as cancelled at once),
+and for a run whose annotations were undone already. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 

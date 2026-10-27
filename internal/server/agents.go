@@ -29,7 +29,8 @@ type AgentService struct {
 	annotations  *storage.AnnotationsStore
 	workers      map[string]*AgentWorker
 	workerWG     sync.WaitGroup
-	closing      bool
+	closing      bool // set by BeginClose and Close: no run starts any more
+	closed       bool // set by Close
 	mu           sync.RWMutex
 }
 
@@ -147,13 +148,12 @@ func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 	}, nil
 }
 
-// Close closes the agent service and cleans up resources
-func (s *AgentService) Close() error {
+// BeginClose stops every active run and records it as interrupted by the
+// closed service case, without waiting for its worker; no run starts
+// afterwards. Closing the service case calls it first: once MCP refuses a
+// run's tool calls, every failed call would still cost the run a model call.
+func (s *AgentService) BeginClose() {
 	s.mu.Lock()
-	if s.closing {
-		s.mu.Unlock()
-		return nil
-	}
 	s.closing = true
 	workers := make(map[string]*AgentWorker, len(s.workers))
 	for runID, worker := range s.workers {
@@ -161,15 +161,35 @@ func (s *AgentService) Close() error {
 	}
 	s.mu.Unlock()
 
-	// Cancel every worker's run context as well as its engine stop signal. LLM
-	// and MCP calls observe the context; waiting below keeps the case stores
-	// alive until each background goroutine has actually returned.
 	for runID, worker := range workers {
-		worker.StopWithReason(shutdownInterruptionMessage)
-		if _, err := s.statusStore.CancelActiveRun(runID, shutdownInterruptionMessage); err != nil {
-			log.Warn().Err(err).Str("run_id", runID).Msg("Failed to persist interrupted agent run during shutdown")
-		}
+		s.interruptRun(runID, worker)
 	}
+}
+
+// interruptRun stops a run because the service case closes and records it as
+// interrupted. It cancels the worker's run context as well as its engine stop
+// signal; LLM and MCP calls observe the context.
+func (s *AgentService) interruptRun(runID string, worker *AgentWorker) {
+	worker.StopWithReason(shutdownInterruptionMessage)
+	if _, err := s.statusStore.CancelActiveRun(runID, shutdownInterruptionMessage); err != nil {
+		log.Warn().Err(err).Str("run_id", runID).Msg("Failed to persist interrupted agent run during shutdown")
+	}
+}
+
+// Close stops the active runs as BeginClose does, waits for their workers and
+// closes the status store.
+func (s *AgentService) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	// A run that BeginClose has stopped stays as it is. Waiting keeps the case
+	// stores alive until each worker goroutine has actually returned.
+	s.BeginClose()
 	s.workerWG.Wait()
 
 	return s.statusStore.Close()
@@ -181,6 +201,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	// disabled has no URL to give them.
 	s.mu.RLock()
 	mcpServerURL := s.mcpServerURL
+	annotations := s.annotations
 	s.mu.RUnlock()
 	if mcpServerURL == "" {
 		return "", agentErrorf(errAgentUnavailable, "agent runs need MCP, which is disabled on this server (--mcp-port 0)")
@@ -227,25 +248,37 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	// Create and start worker
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(mcpServerURL)
-	worker.SetAssessmentStore(s.annotations)
+	worker.SetAssessmentStore(annotations)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	worker.SetRunCancel(cancelRun)
 
-	// Create the run record with the exact effective budget the worker will use.
+	// From here on Close waits for this start as for a worker, so the status
+	// store stays open while the run record is written. The record is written
+	// without s.mu, which every reader of the service takes.
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
 		cancelRun()
 		return "", agentErrorf(errAgentUnavailable, "agent service is closing")
 	}
+	s.workerWG.Add(1)
+	s.mu.Unlock()
+
+	// Create the run record with the exact effective budget the worker will use.
 	if err := s.statusStore.CreateRunWithLimits(runID, sc.ID, sc.Name, scenarioPath, dryRun, worker.limits); err != nil {
-		s.mu.Unlock()
+		s.workerWG.Done()
 		cancelRun()
 		return "", fmt.Errorf("failed to create run record: %w", err)
 	}
+	s.mu.Lock()
 	s.workers[runID] = worker
-	s.workerWG.Add(1)
+	closing := s.closing
 	s.mu.Unlock()
+	if closing {
+		// The service began to close while the record was written, so
+		// BeginClose did not see this run.
+		s.interruptRun(runID, worker)
+	}
 
 	// Start execution in goroutine
 	go s.runWorker(runCtx, cancelRun, worker, worker.Run)
@@ -601,6 +634,14 @@ func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.Agent
 	if run.Status == "pending" || run.Status == "running" {
 		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "stop the agent run before undoing its annotations")
 	}
+	// A stop records the run as cancelled at once, but its worker can still
+	// write annotations until it has returned and left the registry.
+	s.mu.RLock()
+	_, stopping := s.workers[runID]
+	s.mu.RUnlock()
+	if stopping {
+		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "the agent run is still stopping; undo its annotations once it has ended")
+	}
 	if run.DryRun {
 		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentInvalidRequest, "dry runs do not change case annotations")
 	}
@@ -656,28 +697,34 @@ func getConfigPath() string {
 	return filepath.Join("config", "agent_config.yaml")
 }
 
-// GetConfig returns the current agent configuration as workers use it:
-// ${NAME} references in string values are replaced by the environment's values.
+// GetConfig returns the agent configuration a run started without one uses, as
+// workers use it: ${NAME} references in string values are replaced by the
+// environment's values. A file that exists but cannot be loaded is an error:
+// the run would otherwise start with other settings than the stored ones.
 func (s *AgentService) GetConfig() (*config.Config, error) {
-	return loadAgentConfig(config.LoadConfig, config.LoadDefaultConfig)
+	return loadAgentConfig(config.LoadConfig, config.LoadDefaultConfig, false)
 }
 
 // GetConfigRaw returns the current agent configuration with ${NAME} references
 // as written. The settings API reads and rewrites this form, so saving never
 // replaces a reference with the secret it stands for.
 func (s *AgentService) GetConfigRaw() (*config.Config, error) {
-	return loadAgentConfig(config.LoadConfigRaw, config.LoadDefaultConfigRaw)
+	return loadAgentConfig(config.LoadConfigRaw, config.LoadDefaultConfigRaw, true)
 }
 
 // loadAgentConfig loads the global configuration with one pair of loaders
-// (expanding or raw). It falls back to the home-directory file and then to the
-// defaults, and never fails.
-func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func() (*config.Config, error)) (*config.Config, error) {
+// (expanding or raw). A missing file falls back to the home-directory file and
+// then to the defaults. A file that exists but cannot be loaded falls back the
+// same way, with a warning, when fallBack is set, and is an error otherwise.
+func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func() (*config.Config, error), fallBack bool) (*config.Config, error) {
 	// Load from global config location
 	configPath := getConfigPath()
 	cfg, err := load(configPath)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
+			if !fallBack {
+				return nil, fmt.Errorf("%s: %w", configPath, err)
+			}
 			// A missing file is the normal first-run state. A file that exists
 			// but cannot be loaded is not: the settings shown, and the next
 			// save, are built from the fallback below.
@@ -687,6 +734,9 @@ func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func
 		// Fall back to default config
 		cfg, err = loadDefault()
 		if err != nil {
+			if !fallBack {
+				return nil, err
+			}
 			log.Warn().Err(err).Msg("Home-directory agent configuration could not be loaded; using defaults")
 			// If even default fails, return a minimal config with defaults applied
 			cfg = &config.Config{}
