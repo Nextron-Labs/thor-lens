@@ -294,34 +294,38 @@ function App({
     if (timelineShownRef.current) setHistogramMaxBuckets(maxBuckets);
   }, [setHistogramMaxBuckets]);
 
+  const invalidateInspection = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
+  }, []);
+
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
   const selectEvent = useCallback((event: EventSummary) => {
-    inspectorRequestIDRef.current += 1;
+    invalidateInspection();
     selectTimelineEvent(event);
-  }, [selectTimelineEvent]);
+  }, [invalidateInspection, selectTimelineEvent]);
 
   const selectNext = useCallback(() => {
-    inspectorRequestIDRef.current += 1;
+    invalidateInspection();
     selectNextTimelineEvent();
-  }, [selectNextTimelineEvent]);
+  }, [invalidateInspection, selectNextTimelineEvent]);
 
   const selectPrev = useCallback(() => {
-    inspectorRequestIDRef.current += 1;
+    invalidateInspection();
     selectPrevTimelineEvent();
-  }, [selectPrevTimelineEvent]);
+  }, [invalidateInspection, selectPrevTimelineEvent]);
 
   const setShowDetailPanel = useCallback((visible: boolean) => {
-    if (!visible) inspectorRequestIDRef.current += 1;
+    if (!visible) invalidateInspection();
     setDetailPanelVisible(visible);
-  }, [setDetailPanelVisible]);
+  }, [invalidateInspection, setDetailPanelVisible]);
 
   // Selection can also be cleared by a data refresh. Invalidate those changes
   // before asynchronous work can attach to the newly committed inspector.
   useLayoutEffect(() => {
-    inspectorRequestIDRef.current += 1;
-    return () => { inspectorRequestIDRef.current += 1; };
-  }, [selectedEvent?.event_id, showDetailPanel, viewMode]);
+    invalidateInspection();
+    return invalidateInspection;
+  }, [invalidateInspection, selectedEvent?.event_id, showDetailPanel, viewMode]);
 
   const refreshMCPInfo = useCallback(async (signal?: AbortSignal) => {
     const requestID = serviceStateRequestIDRef.current + 1;
