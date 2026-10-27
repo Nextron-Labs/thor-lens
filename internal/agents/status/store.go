@@ -396,41 +396,7 @@ func (s *StatusStore) FinishActiveRun(runID, terminalStatus, errorMsg string) (b
 // cancelled. It returns false when the run does not exist or is already
 // terminal, allowing callers to distinguish a stale worker record safely.
 func (s *StatusStore) CancelActiveRun(runID, message string) (bool, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return false, fmt.Errorf("begin active run cancellation: %w", err)
-	}
-	defer tx.Rollback()
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := tx.Exec(
-		`UPDATE agent_runs
-		 SET status = 'cancelled', completed_at = ?, error_message = ?
-		 WHERE run_id = ? AND status IN ('pending', 'running')`,
-		now, message, runID,
-	)
-	if err != nil {
-		return false, fmt.Errorf("cancel active run: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("count cancelled runs: %w", err)
-	}
-	if affected == 0 {
-		return false, nil
-	}
-	if _, err := tx.Exec(
-		`UPDATE agent_steps
-		 SET status = 'cancelled', completed_at = ?, error_message = ?
-		 WHERE run_id = ? AND status IN ('pending', 'running')`,
-		now, message, runID,
-	); err != nil {
-		return false, fmt.Errorf("cancel active run steps: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit active run cancellation: %w", err)
-	}
-	return true, nil
+	return s.FinishActiveRun(runID, "cancelled", message)
 }
 
 // CancelAllActiveRuns reconciles durable pending/running records left behind
