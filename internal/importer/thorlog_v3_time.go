@@ -379,20 +379,31 @@ func normalizeStandardV3Candidates(candidates []standardV3TimestampCandidate) []
 	return filtered
 }
 
-// thorUnsetFiletime is how THOR writes an unset (zero) Windows FILETIME, for
-// example the target times of LNK link information: (0 - 116444736000000000)
-// x 100 nanoseconds wraps around int64 and lands on this instant.
-var thorUnsetFiletime = time.Date(2185, time.July, 21, 23, 34, 33, 709551616, time.UTC)
+// thorUnsetTimes are the instants THOR writes for an unset (zero) time field.
+var thorUnsetTimes = []time.Time{
+	// A zero Windows FILETIME, for example the target times of LNK link
+	// information: (0 - 116444736000000000) x 100 nanoseconds wraps around
+	// int64 and lands on this instant.
+	time.Date(2185, time.July, 21, 23, 34, 33, 709551616, time.UTC),
+	// A zero OLE Automation date, which Task Scheduler reports as the next
+	// run time of a task that has none.
+	time.Date(1899, time.December, 30, 0, 0, 0, 0, time.UTC),
+}
 
-// isThorUnsetFiletime reports THOR's unset FILETIME. Unlike the other
-// sentinels it is never a plausible time, so every log format drops it.
-func isThorUnsetFiletime(value time.Time) bool {
-	return value.Equal(thorUnsetFiletime)
+// isThorUnsetTime reports one of THOR's unset times. Unlike the other
+// sentinels they are never a plausible time, so every log format drops them.
+func isThorUnsetTime(value time.Time) bool {
+	for _, unset := range thorUnsetTimes {
+		if value.Equal(unset) {
+			return true
+		}
+	}
+	return false
 }
 
 func isStandardV3SentinelTimestamp(value time.Time) bool {
 	value = value.UTC()
-	if value.IsZero() || isThorUnsetFiletime(value) {
+	if value.IsZero() || isThorUnsetTime(value) {
 		return true
 	}
 	if value.Hour() != 0 || value.Minute() != 0 || value.Second() != 0 || value.Nanosecond() != 0 {
@@ -402,8 +413,6 @@ func isStandardV3SentinelTimestamp(value time.Time) bool {
 	case value.Year() == 1 && value.Month() == time.January && value.Day() == 1:
 		return true
 	case value.Year() == 1601 && value.Month() == time.January && value.Day() == 1:
-		return true
-	case value.Year() == 1899 && value.Month() == time.December && value.Day() == 30:
 		return true
 	case value.Year() == 1970 && value.Month() == time.January && value.Day() == 1:
 		return true
