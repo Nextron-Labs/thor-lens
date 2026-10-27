@@ -831,19 +831,12 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 		e.cacheEvent(candidate.Seed)
 		if e.addTodo(TodoItem{
 			Type:        "investigate",
-			Description: fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.Family, candidate.Event.Title, candidate.Event.Score),
+			Description: fmt.Sprintf("Assess harvested %s candidate: %s (score: %g)", candidate.CandidateFamily, candidate.Event.Title, candidate.Event.Score),
 			Priority:    scoreShadowHarvestPriorityBase + index,
-			Source:      "candidate_harvest:" + candidate.Family,
+			Source:      "candidate_harvest:" + candidate.CandidateFamily,
 			EventID:     candidate.Event.EventID,
 			Depth:       1,
-			Lineage: Lineage{
-				SeedEventID:      candidate.Seed.EventID,
-				ParentEventID:    candidate.Seed.EventID,
-				Relationship:     candidate.Relationship,
-				CandidateFamily:  candidate.Family,
-				RelationType:     candidate.RelationType,
-				EvidenceEventIDs: append([]string(nil), candidate.EvidenceEventIDs...),
-			},
+			Lineage:     candidate.Lineage.clone(),
 		}) {
 			harvestedAdded++
 		}
@@ -2305,11 +2298,7 @@ func describeContextRelationship(primary, candidate *mcpclient.Event) string {
 	if sameScope && (candidate.LineDistance != 0 || len(candidate.SharedOriginIDs) > 0) {
 		return fmt.Sprintf("same source log, line distance %d from parent event %s", candidate.LineDistance, primary.EventID)
 	}
-	if candidate.Direct && (sameScope || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
-		return "direct/reference relationship to parent event " + primary.EventID
-	}
-	if len(candidate.MatchTypes) > 0 && !hasOnlySharedContainerMatch(candidate.MatchTypes) &&
-		(sameScope || hasExplicitReferenceMatch(candidate.MatchTypes)) {
+	if isDirectContextLink(candidate, sameScope) || isMatchedReferenceLink(candidate, sameScope) {
 		return "direct/reference relationship to parent event " + primary.EventID
 	}
 	if !sameScope {
@@ -2446,8 +2435,8 @@ func scoreShadowLineagePromotionIsStronger(queued *TodoItem, candidate TodoItem)
 	if candidateVerified != queuedVerified {
 		return candidateVerified
 	}
-	if scoreShadowRelationStrength(candidate.RelationType) != scoreShadowRelationStrength(queued.RelationType) {
-		return scoreShadowRelationStrength(candidate.RelationType) > scoreShadowRelationStrength(queued.RelationType)
+	if candidateRank, queuedRank := scoreShadowPromotionRank(candidate.RelationType), scoreShadowPromotionRank(queued.RelationType); candidateRank != queuedRank {
+		return candidateRank > queuedRank
 	}
 	queuedRelation := strings.ToLower(strings.TrimSpace(queued.RelationType))
 	candidateRelation := strings.ToLower(strings.TrimSpace(candidate.RelationType))
@@ -2483,25 +2472,15 @@ func scoreShadowEvidenceStrictlyMoreComplete(candidate, queued []string) bool {
 	return true
 }
 
-func scoreShadowRelationStrength(relationType string) int {
-	switch strings.ToLower(strings.TrimSpace(relationType)) {
-	case scoreShadowRelationDirectReference:
-		return 7
-	case scoreShadowRelationSameObject:
-		return 6
-	case scoreShadowRelationSameSourceLog:
-		return 5
-	case scoreShadowRelationSharedArtifact:
-		return 4
-	case scoreShadowRelationSameEntity:
-		return 3
-	case scoreShadowRelationToolArtifact:
-		return 2
-	case scoreShadowRelationTemporal:
+// scoreShadowPromotionRank orders two lineages of one queued child by their
+// relation types: by proof strength, except that temporal proximity alone
+// ranks below every other unverified relation here, where a proof ranks it
+// above a family match.
+func scoreShadowPromotionRank(relationType string) int {
+	if strings.EqualFold(strings.TrimSpace(relationType), scoreShadowRelationTemporal) {
 		return -1
-	default:
-		return 0
 	}
+	return scoreShadowProofStrength(relationType)
 }
 
 func deterministicallyRelevantContext(primary, candidate *mcpclient.Event) bool {

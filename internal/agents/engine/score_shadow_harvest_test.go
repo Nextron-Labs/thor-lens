@@ -74,8 +74,8 @@ func TestScoreShadowHarvestPaginatesHydratesAndInterleavesFamilies(t *testing.T)
 	}
 	wantFamilies := []string{"discovery", "payload", "discovery", "payload"}
 	for index, candidate := range selected {
-		if candidate.Family != wantFamilies[index] {
-			t.Fatalf("candidate %d family = %q, want %q", index, candidate.Family, wantFamilies[index])
+		if candidate.CandidateFamily != wantFamilies[index] {
+			t.Fatalf("candidate %d family = %q, want %q", index, candidate.CandidateFamily, wantFamilies[index])
 		}
 		if !candidate.Verified || !isVerifiedScoreShadowRelation(candidate.RelationType) {
 			t.Fatalf("candidate %s proof = %#v, want verified", candidate.Event.EventID, candidate)
@@ -162,10 +162,10 @@ func TestScoreShadowLineageVerifierRejectsWeakLinks(t *testing.T) {
 func TestInterleaveScoreShadowFamilies(t *testing.T) {
 	candidate := func(eventID, objectID, family, seedID string, alternativeSeeds ...string) scoreShadowHarvestCandidate {
 		event := mcpclient.Event{EventID: eventID, ObjectID: objectID, Hostname: "HOST", ScanID: "scan"}
-		result := scoreShadowHarvestCandidate{Event: event, Seed: mcpclient.Event{EventID: seedID}, Family: family}
+		result := scoreShadowHarvestCandidate{Event: event, Seed: mcpclient.Event{EventID: seedID}, Lineage: Lineage{CandidateFamily: family}}
 		for _, alternative := range alternativeSeeds {
 			result.seedAlternatives = append(result.seedAlternatives,
-				scoreShadowHarvestCandidate{Event: event, Seed: mcpclient.Event{EventID: alternative}, Family: family})
+				scoreShadowHarvestCandidate{Event: event, Seed: mcpclient.Event{EventID: alternative}, Lineage: Lineage{CandidateFamily: family}})
 		}
 		return result
 	}
@@ -179,7 +179,7 @@ func TestInterleaveScoreShadowFamilies(t *testing.T) {
 
 	var got []string
 	for _, selected := range interleaveScoreShadowFamilies(pools, families, 1) {
-		got = append(got, selected.Event.EventID+"/"+selected.Family+"<-"+selected.Seed.EventID)
+		got = append(got, selected.Event.EventID+"/"+selected.CandidateFamily+"<-"+selected.Seed.EventID)
 	}
 	// Round one takes x, w (its first seed is full) and u; round two finds y
 	// and v on full seeds and family c at its quota.

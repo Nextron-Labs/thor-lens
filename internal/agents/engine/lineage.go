@@ -107,6 +107,20 @@ func (p scoreShadowLineageProof) lineage() Lineage {
 	}
 }
 
+// harvestLineage is the branch a candidate harvest gives a candidate of
+// family. The proof relates the candidate to its seed directly, so the seed
+// is both its seed and its parent.
+func (p scoreShadowLineageProof) harvestLineage(family string) Lineage {
+	return Lineage{
+		SeedEventID:      p.SeedEventID,
+		ParentEventID:    p.ParentEventID,
+		Relationship:     p.Relationship,
+		CandidateFamily:  family,
+		RelationType:     p.RelationType,
+		EvidenceEventIDs: append([]string(nil), p.EvidenceEventIDs...),
+	}
+}
+
 // scoreShadowChildLineage is the lineage of a query result or context event
 // found from parentTodo while score-shadow is active: the engine's structured
 // proof of its relation to the branch, or the inherited lineage when no proof

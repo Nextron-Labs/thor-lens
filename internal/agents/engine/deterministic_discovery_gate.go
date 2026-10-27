@@ -131,16 +131,13 @@ func (e *Engine) buildDeterministicDiscoveryDescendantAdmission(
 		return discoveryAdmission{}, false
 	}
 	proof := scoreShadowLineageProof{}
-	if candidate.Direct && (sameCompositeEvidenceScope(parent, candidate) || len(candidate.MatchTypes) == 0 || hasExplicitReferenceMatch(candidate.MatchTypes)) {
+	if isDirectContextLink(candidate, sameCompositeEvidenceScope(parent, candidate)) {
 		proof = scoreShadowLineageProof{
 			SeedEventID:      parent.EventID,
 			ParentEventID:    parent.EventID,
-			RelationType:     scoreShadowRelationDirectReference,
 			EvidenceEventIDs: canonicalEvidenceEventIDs(parent.EventID, candidate.EventID),
-			Relationship:     fmt.Sprintf("direct/reference relationship to admitted parent event %s", parent.EventID),
-			Verified:         true,
-			Strength:         700,
-		}
+		}.relate(scoreShadowRelationDirectReference,
+			fmt.Sprintf("direct/reference relationship to admitted parent event %s", parent.EventID))
 	} else {
 		proof = buildScoreShadowLineageProof(
 			parent,
