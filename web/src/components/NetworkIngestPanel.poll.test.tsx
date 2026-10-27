@@ -74,7 +74,7 @@ function session(fields: Record<string, unknown> = {}) {
 let answer: () => unknown = () => session();
 let holdAnswers = false;
 let start = 0;
-let requests: Array<{ at: number; signal?: AbortSignal | null }> = [];
+let requests: Array<{ at: number; signal?: AbortSignal | null; ifNoneMatch: string | null }> = [];
 let pageHidden = false;
 
 const fakeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -84,7 +84,11 @@ const fakeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   }
   // Like a real fetch, an aborted request is not sent.
   if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  requests.push({ at: Date.now() - start, signal: init?.signal });
+  requests.push({
+    at: Date.now() - start,
+    signal: init?.signal,
+    ifNoneMatch: new Headers(init?.headers).get('If-None-Match'),
+  });
   if (holdAnswers) {
     return new Promise<Response>((_, reject) => {
       init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
@@ -93,6 +97,19 @@ const fakeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   const body = answer();
   return body instanceof Response ? body : json(body);
 });
+
+// A receiver status named with an ETag, and the answer to a poll that sent
+// the ETag of the status that is still current.
+function tagged(body: unknown, etag: string): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json', ETag: etag },
+  });
+}
+
+function notModified(etag: string): Response {
+  return new Response(null, { status: 304, statusText: 'Not Modified', headers: { ETag: etag } });
+}
 
 function requestTimes(): number[] {
   return requests.map((request) => request.at);
@@ -180,6 +197,39 @@ describe('NetworkIngestPanel poll', () => {
     await advance(1);
     await advance(interval);
     expect(requestTimes()).toEqual([0, interval, 2 * interval]);
+  });
+
+  it('sends the ETag of the shown status and keeps showing it while the receiver answers 304', async () => {
+    // The status changes after the third poll. Like the server, the fake
+    // answers 304 to the ETag of the current status.
+    const statuses = [
+      { etag: '"a"', body: session({ active_connections: 1 }) },
+      { etag: '"b"', body: session({ active_connections: 1, records: 200, materialized_records: 160 }) },
+    ];
+    answer = () => {
+      const current = statuses[requests.length <= 3 ? 0 : 1];
+      return requests[requests.length - 1].ifNoneMatch === current.etag
+        ? notModified(current.etag)
+        : tagged(current.body, current.etag);
+    };
+    render(panel());
+    await settle();
+    await advance(2_000);
+    await advance(2_000);
+    expect(screen.getByText('120 received · 40 processing')).toBeTruthy();
+    expect(screen.queryByText(/Updates could not be refreshed/)).toBeNull();
+
+    await advance(2_000);
+    await advance(2_000);
+    expect(screen.getByText('200 received · 40 processing')).toBeTruthy();
+    // A connected sender keeps the 2 s interval through every 304.
+    expect(requests.map(({ at, ifNoneMatch }) => [at, ifNoneMatch])).toEqual([
+      [0, null],
+      [2_000, '"a"'],
+      [4_000, '"a"'],
+      [6_000, '"a"'],
+      [8_000, '"b"'],
+    ]);
   });
 
   it('backs off while polls fail and polls at the interval again after one works', async () => {
