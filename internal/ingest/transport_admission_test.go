@@ -270,3 +270,23 @@ func TestRemoteAllowedDeniesAPeerWithoutAnIPAddress(t *testing.T) {
 		t.Error("remoteAllowed denied an IPv4 peer that 0.0.0.0/0 allows")
 	}
 }
+
+// A link-local IPv6 sender arrives with the zone of the interface it came in
+// on, such as fe80::1%eth0. An allowed CIDR names no interface, so the zone
+// does not keep out a sender that the CIDR allows.
+func TestRemoteAllowedAllowsALinkLocalSenderWhosePrefixIsAllowed(t *testing.T) {
+	receiver := &Receiver{allowedCIDRs: []netip.Prefix{netip.MustParsePrefix("fe80::/10")}}
+	for _, test := range []struct {
+		remote  *net.TCPAddr
+		allowed bool
+	}{
+		{remote: &net.TCPAddr{IP: net.ParseIP("fe80::1"), Zone: "eth0", Port: 9443}, allowed: true},
+		{remote: &net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 9443}, allowed: true},
+		{remote: &net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 9443}},
+		{remote: &net.TCPAddr{IP: net.ParseIP("ff02::1"), Zone: "eth0", Port: 9443}},
+	} {
+		if got := receiver.remoteAllowed(test.remote); got != test.allowed {
+			t.Errorf("remoteAllowed(%s) with fe80::/10 allowed = %t, want %t", test.remote, got, test.allowed)
+		}
+	}
+}
