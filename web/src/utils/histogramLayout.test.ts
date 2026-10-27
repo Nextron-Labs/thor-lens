@@ -76,4 +76,17 @@ describe('bucketIndexAtX', () => {
     expect(bucketIndexAtX(4 + 100 * (barWidth + 1) + 1, 800, count, barWidth)).toBe(100);
     expect(bucketIndexAtX(795.9, 800, count, barWidth)).toBe(count - 1);
   });
+
+  // More bars than fit keep their 2 px and overflow both edges of the chart
+  // alike, because the chart centres them: 400 bars span 1,199 px, so the
+  // first starts at 4 + (792 - 1199) / 2 = -199.5 px.
+  it.each([
+    [4, 67],
+    [400, 199],
+    [796, 331],
+    [-1000, 0],
+    [2000, 399],
+  ])('finds the bar at %d px when the bars overflow the chart: %d', (x, index) => {
+    expect(bucketIndexAtX(x, 800, 400, histogramBarWidth(400, 800))).toBe(index);
+  });
 });
