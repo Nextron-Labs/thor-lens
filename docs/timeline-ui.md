@@ -209,7 +209,9 @@ THOR logs. Time basis, record role, observation time, and source file/line are
 available explicitly. The scope bar reports assessment timestamp coverage and
 offers one-click views for all assessments, detection-bearing assessments,
 assessments without timeline time, and scan messages. Selecting a row opens its detail view; a right
-click opens actions for filtering, annotations, exclusions, and selections.
+click on a row, on the details, or on a Case card opens actions to show related
+events and to copy the event ID or entity. `Command/Ctrl+C` on a focused row
+copies its visible cells, separated by tabs, unless text is selected.
 Selecting useful text also offers quick search/filter actions.
 
 The inspector can follow resolvable references into another event while keeping
