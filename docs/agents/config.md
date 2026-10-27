@@ -352,7 +352,7 @@ Useful run flags:
 | `--scenario` | Mission YAML to run; required. |
 | `--dry-run` | Perform retrieval and model analysis without changing annotations. |
 | `--max-actions` | Override the scenario annotation-action limit. |
-| `--debug` | Print verbose operational details and enable debug-level logging on stderr. Without it only warnings and errors are logged. |
+| `--debug` | Print verbose operational details and enable debug-level logging on stderr. Without it only warnings and errors are logged. After the run, the statistics and the thinking log go to `agent-debug-<time>.log` in the working directory; a file that cannot be written is reported on stderr. |
 
 Build this binary on the operating system where it will run. A binary compiled
 for another platform is not portable.

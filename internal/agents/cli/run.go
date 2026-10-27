@@ -47,7 +47,7 @@ func init() {
 	runCmd.Flags().StringVar(&runConfig, "config", "", "Path to agent config YAML (default: ./config/agent_config.yaml)")
 	runCmd.Flags().StringVar(&runScenario, "scenario", "", "Path to scenario YAML file (required)")
 	runCmd.Flags().BoolVar(&runDryRun, "dry-run", false, "Run the investigation without applying annotations")
-	runCmd.Flags().BoolVar(&runDebug, "debug", false, "Enable verbose debug output")
+	runCmd.Flags().BoolVar(&runDebug, "debug", false, "Enable verbose debug output and write agent-debug-<time>.log to the working directory")
 	runCmd.Flags().IntVar(&runMaxActions, "max-actions", 0, "Override max total actions limit (0 = use scenario default)")
 
 	// --allow-cloud used to approve a transfer of evidence to a cloud provider.
@@ -101,7 +101,13 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	report := reportRun(eng, runID, sc.ID, time.Since(startTime))
 	printRunSummary(report)
 	if runDebug {
-		writeDebugLog(report, eng.GetThinkingLog().GetAll())
+		// The run itself succeeded, so a log that cannot be written is only
+		// reported.
+		if logFile, err := writeDebugLog(report, eng.GetThinkingLog().GetAll()); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: debug log not written: %v\n", err)
+		} else {
+			fmt.Printf("📄 Debug log written to: %s\n", logFile)
+		}
 	}
 
 	if report.partial {
@@ -395,42 +401,42 @@ func printRunSummary(report runReport) {
 }
 
 // writeDebugLog writes the run's statistics and thinking log to
-// agent-debug-<time>.log in the working directory. A file that cannot be
-// created is skipped silently.
-func writeDebugLog(report runReport, thinking []engine.ThinkingEntry) {
+// agent-debug-<time>.log in the working directory and returns the file name.
+func writeDebugLog(report runReport, thinking []engine.ThinkingEntry) (string, error) {
 	stats := report.stats
 	logFile := fmt.Sprintf("agent-debug-%s.log", time.Now().Format("20060102-150405"))
-	f, err := os.Create(logFile)
-	if err == nil {
-		defer f.Close()
-		fmt.Fprintf(f, "THOR Lens Agent Debug Log\n")
-		fmt.Fprintf(f, "========================\n")
-		fmt.Fprintf(f, "Time: %s\n", time.Now().Format(time.RFC3339))
-		fmt.Fprintf(f, "Run ID: %s\n", report.runID)
-		fmt.Fprintf(f, "Server: %s\n", runServer)
-		fmt.Fprintf(f, "Scenario: %s\n", runScenario)
-		fmt.Fprintf(f, "Scenario ID: %s\n", report.scenarioID)
-		fmt.Fprintf(f, "Duration: %v\n", report.elapsed)
-		fmt.Fprintf(f, "\nStatistics:\n")
-		fmt.Fprintf(f, "  Events analyzed: %d\n", stats.EventsAnalyzed)
-		fmt.Fprintf(f, "  Tags applied: %d\n", stats.TagsApplied)
-		fmt.Fprintf(f, "  Comments added: %d\n", stats.CommentsAdded)
-		fmt.Fprintf(f, "  Bookmarks set: %d\n", stats.BookmarksSet)
-		fmt.Fprintf(f, "  LLM calls: %d\n", stats.LLMCalls)
-		fmt.Fprintf(f, "  MCP calls: %d\n", stats.MCPCalls)
-		fmt.Fprintf(f, "  Todos processed: %d\n", stats.TodosProcessed)
-		fmt.Fprintf(f, "  Todos skipped: %d\n", stats.TodosSkipped)
-		fmt.Fprintf(f, "  Todos failed: %d\n", stats.TodosFailed)
-		fmt.Fprintf(f, "  Todos pending: %d\n", report.pending)
-		fmt.Fprintf(f, "\nThinking Log:\n")
-		for _, entry := range thinking {
-			fmt.Fprintf(f, "[%s] %s: %s\n", entry.Timestamp.Format("15:04:05"), entry.Phase, entry.Summary)
-			if entry.Details != "" {
-				fmt.Fprintf(f, "  Details: %s\n", entry.Details)
-			}
+	f := &strings.Builder{}
+	fmt.Fprintf(f, "THOR Lens Agent Debug Log\n")
+	fmt.Fprintf(f, "========================\n")
+	fmt.Fprintf(f, "Time: %s\n", time.Now().Format(time.RFC3339))
+	fmt.Fprintf(f, "Run ID: %s\n", report.runID)
+	fmt.Fprintf(f, "Server: %s\n", runServer)
+	fmt.Fprintf(f, "Scenario: %s\n", runScenario)
+	fmt.Fprintf(f, "Scenario ID: %s\n", report.scenarioID)
+	fmt.Fprintf(f, "Duration: %v\n", report.elapsed)
+	fmt.Fprintf(f, "\nStatistics:\n")
+	fmt.Fprintf(f, "  Events analyzed: %d\n", stats.EventsAnalyzed)
+	fmt.Fprintf(f, "  Tags applied: %d\n", stats.TagsApplied)
+	fmt.Fprintf(f, "  Comments added: %d\n", stats.CommentsAdded)
+	fmt.Fprintf(f, "  Bookmarks set: %d\n", stats.BookmarksSet)
+	fmt.Fprintf(f, "  LLM calls: %d\n", stats.LLMCalls)
+	fmt.Fprintf(f, "  MCP calls: %d\n", stats.MCPCalls)
+	fmt.Fprintf(f, "  Todos processed: %d\n", stats.TodosProcessed)
+	fmt.Fprintf(f, "  Todos skipped: %d\n", stats.TodosSkipped)
+	fmt.Fprintf(f, "  Todos failed: %d\n", stats.TodosFailed)
+	fmt.Fprintf(f, "  Todos pending: %d\n", report.pending)
+	fmt.Fprintf(f, "\nThinking Log:\n")
+	for _, entry := range thinking {
+		fmt.Fprintf(f, "[%s] %s: %s\n", entry.Timestamp.Format("15:04:05"), entry.Phase, entry.Summary)
+		if entry.Details != "" {
+			fmt.Fprintf(f, "  Details: %s\n", entry.Details)
 		}
-		fmt.Printf("📄 Debug log written to: %s\n", logFile)
 	}
+	// One write reports every failure, a full disk included.
+	if err := os.WriteFile(logFile, []byte(f.String()), 0o666); err != nil {
+		return "", err
+	}
+	return logFile, nil
 }
 
 func partialOutcomeMessage(todosFailed, todosPending int, limitReached bool, completionReason string) string {
