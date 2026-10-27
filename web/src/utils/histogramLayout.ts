@@ -41,13 +41,14 @@ export function histogramBarsWidth(count: number, barWidth: number): number {
     + Math.max(0, count - 1) * HISTOGRAM_BAR_GAP;
 }
 
-// The bar at `x` px from the left edge of a chart this wide, accounting for
-// centered bars when a short range does not need the full histogram width.
+// The bar at `x` px from the left edge of a chart this wide. The chart
+// centres its bars: a short range leaves room on both sides, and more bars
+// than fit overflow both edges alike.
 export function bucketIndexAtX(x: number, chartWidth: number, count: number, barWidth: number): number {
   const padding = HISTOGRAM_HORIZONTAL_PADDING / 2;
   const gap = HISTOGRAM_BAR_GAP;
   const availableWidth = chartWidth - HISTOGRAM_HORIZONTAL_PADDING;
-  const contentLeft = padding + Math.max(0, (availableWidth - histogramBarsWidth(count, barWidth)) / 2);
+  const contentLeft = padding + (availableWidth - histogramBarsWidth(count, barWidth)) / 2;
   const index = Math.floor((x - contentLeft) / (barWidth + gap));
 
   // Clamp to valid range
