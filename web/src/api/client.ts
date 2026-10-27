@@ -105,11 +105,12 @@ export async function fetchOK(input: RequestInfo | URL, options?: RequestInit): 
   return response;
 }
 
-export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+// Sends a request with the case binding and repeats a GET once after a
+// network error.
+async function fetchRepeatingGET(url: string, options?: RequestInit): Promise<Response> {
   const method = (options?.method || 'GET').toUpperCase();
-  let res: Response;
   try {
-    res = await fetchWithCaseBinding(url, options);
+    return await fetchWithCaseBinding(url, options);
   } catch (error) {
     const canRetry = method === 'GET'
       && error instanceof TypeError
@@ -119,8 +120,12 @@ export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<
     // A filter change can briefly race a closing keep-alive connection. GETs
     // are safe to repeat, so absorb that one transport-level interruption.
     await waitBeforeRetry(options?.signal);
-    res = await fetchWithCaseBinding(url, options);
+    return fetchWithCaseBinding(url, options);
   }
+}
+
+export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetchRepeatingGET(url, options);
   if (!res.ok) {
     throw await apiResponseError(res);
   }
