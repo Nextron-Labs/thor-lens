@@ -161,6 +161,29 @@ export async function getNetworkIngest(signal?: AbortSignal): Promise<NetworkIng
   });
 }
 
+// The receiver status unless it is still the one etag names: the status and
+// its ETag, or null when the server answers 304 Not Modified.
+export async function getNetworkIngestIfChanged(
+  etag: string | null,
+  signal?: AbortSignal,
+): Promise<{ response: NetworkIngestResponse; etag: string | null } | null> {
+  const res = await fetchRepeatingGET(`${API_BASE}/ingest`, {
+    cache: 'no-store',
+    headers: etag ? { 'If-None-Match': etag } : undefined,
+    signal,
+  });
+  if (etag && res.status === 304) {
+    // Read the empty body: a browser cancels a request whose body is left
+    // unread, and a cancelled request can close its connection.
+    await res.text();
+    return null;
+  }
+  if (!res.ok) {
+    throw await apiResponseError(res);
+  }
+  return { response: await res.json(), etag: res.headers.get('ETag') };
+}
+
 export async function finalizeNetworkIngest(
   allowPartial: boolean,
   cleanupScans: IngestFinalizeCleanupScan[] = [],
