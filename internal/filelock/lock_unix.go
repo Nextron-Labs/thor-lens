@@ -17,7 +17,8 @@ type Lock struct {
 }
 
 // Acquire takes the lock on the file at path without waiting. It creates the
-// file if needed and returns ErrLocked if another owner holds the lock.
+// file if needed and returns a *LockedError, which matches ErrLocked, if
+// another owner holds the lock.
 func Acquire(path string) (*Lock, error) {
 	file, err := openLockNoFollow(path, 0o600)
 	if err != nil {
@@ -28,10 +29,13 @@ func Acquire(path string) (*Lock, error) {
 		return nil, err
 	}
 	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = file.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
-			return nil, ErrLocked
+			// flock is advisory: the holder's owner text can be read.
+			owner := readOwner(file, 0)
+			_ = file.Close()
+			return nil, &LockedError{Owner: owner}
 		}
+		_ = file.Close()
 		return nil, err
 	}
 	if err := file.Truncate(0); err != nil {

@@ -282,6 +282,12 @@ case is available for analysis:
 <cases-dir>/.incoming/<ingest-case>/
 ```
 
+One process at a time receives into a session: it holds an advisory lock on
+`.receiver.lock` in that directory, which the operating system releases when the
+process ends. A second `serve` for the same session fails with `ingestion session
+is already open in another process (held by pid=<pid> started=<time>)`, naming
+the process that holds it.
+
 On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
 restrict that directory where other local users must not read them. The manifest
