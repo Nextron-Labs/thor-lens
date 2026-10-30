@@ -8,7 +8,8 @@ import { ACTIVE_IMPORT_STATUSES } from './setupImport';
 //   uploading --uploadSucceeded--> processing | completed | failed
 //   uploading --uploadFailed--> idle (with the refusal)
 //   uploading --uploadCancelled--> idle
-//   processing --jobUpdated--> processing | completed | failed
+//   processing --jobUpdated--> processing | completed | failed | idle (cancelled)
+//   processing --cancelRequested | cancelFailed--> processing
 //   processing --jobLost--> lost
 //   failed | lost --reset--> idle
 //
@@ -39,7 +40,9 @@ export type ImportFlowState =
   | ({ phase: 'idle' } & ImportFormErrors)
   | ({ phase: 'checking' } & ImportFormErrors)
   | { phase: 'uploading'; progress: UploadProgress }
-  | { phase: 'processing'; job: ImportJob; pollError: string | null }
+  // cancelling: the page asked the service to cancel the import, and the
+  // service did not refuse.
+  | { phase: 'processing'; job: ImportJob; pollError: string | null; cancelling: boolean; cancelError: string | null }
   | { phase: 'completed'; job: ImportJob; diagnostics: DiagnosticsPreview }
   | { phase: 'failed'; job: ImportJob }
   // The service no longer knows the job; it keeps the last state polled.
@@ -64,6 +67,9 @@ export type ImportFlowAction =
   | { type: 'uploadCancelled' }
   | { type: 'jobUpdated'; job: ImportJob }
   | { type: 'pollFailed'; message: string }
+  // processing: the analyst cancels the import; the service refused.
+  | { type: 'cancelRequested' }
+  | { type: 'cancelFailed'; message: string }
   // processing: the service no longer knows the job, as after a restart.
   | { type: 'jobLost' }
   | { type: 'diagnosticsRequested' }
@@ -79,11 +85,15 @@ const NO_FORM_ERRORS: ImportFormErrors = {
 
 const IDLE: ImportFlowState = { phase: 'idle', ...NO_FORM_ERRORS };
 
-// The phase an import job puts the page in. The server sends only the five
-// statuses of ImportStatus; anything else ends like a failed import.
+// The phase an import job puts the page in. The server sends only the six
+// statuses of ImportStatus; anything else ends like a failed import. A
+// cancelled import created nothing, so the form shows the selection again.
 function stateForJob(job: ImportJob): ImportFlowState {
-  if (ACTIVE_IMPORT_STATUSES.has(job.status)) return { phase: 'processing', job, pollError: null };
+  if (ACTIVE_IMPORT_STATUSES.has(job.status)) {
+    return { phase: 'processing', job, pollError: null, cancelling: false, cancelError: null };
+  }
   if (job.status === 'completed') return { phase: 'completed', job, diagnostics: { status: 'idle' } };
+  if (job.status === 'cancelled') return IDLE;
   return { phase: 'failed', job };
 }
 
@@ -133,10 +143,19 @@ export function importFlowReducer(state: ImportFlowState, action: ImportFlowActi
       }
     case 'processing':
       switch (action.type) {
-        case 'jobUpdated':
-          return stateForJob(action.job);
+        case 'jobUpdated': {
+          const next = stateForJob(action.job);
+          // A cancel that was sent stays underway until the job ends.
+          return next.phase === 'processing'
+            ? { ...next, cancelling: state.cancelling, cancelError: state.cancelError }
+            : next;
+        }
         case 'pollFailed':
           return { ...state, pollError: action.message };
+        case 'cancelRequested':
+          return { ...state, cancelling: true, cancelError: null };
+        case 'cancelFailed':
+          return { ...state, cancelling: false, cancelError: action.message };
         case 'jobLost':
           return { phase: 'lost', job: state.job };
         default:
@@ -177,6 +196,27 @@ export function importFlowJob(state: ImportFlowState): ImportJob | null {
  */
 export function uploadCancellable(state: ImportFlowState): boolean {
   return state.phase === 'uploading' && state.progress.loaded < state.progress.total;
+}
+
+// Whether the service may still cancel the job: until it starts to open the
+// case it created.
+function jobCancellable(job: ImportJob): boolean {
+  return job.status === 'queued' || job.status === 'importing';
+}
+
+/**
+ * Whether the page shows that the running import is being cancelled. A cancel
+ * that came too late shows the case being opened instead.
+ */
+export function importCancelling(state: ImportFlowState): boolean {
+  return state.phase === 'processing'
+    && jobCancellable(state.job)
+    && (state.cancelling || state.job.cancel_requested === true);
+}
+
+/** Whether the running import can be cancelled, unless a cancel is underway. */
+export function importCancellable(state: ImportFlowState): boolean {
+  return state.phase === 'processing' && jobCancellable(state.job) && !importCancelling(state);
 }
 
 /** The errors the import form shows; none while an import runs. */

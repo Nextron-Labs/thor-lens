@@ -442,11 +442,16 @@ directory to store the upload`.
 During the import, the page shows aggregate upload and processing progress as
 well as the current file position. **Cancel upload** ends a transfer that is
 still running: the service deletes what it received, and the selected files
-and settings stay for another attempt. Once the last byte is sent, the service
-may already be importing, so the button is disabled; a running import cannot be
-cancelled. When the service no longer knows the import, for example after a
-restart, the page says so and offers **Back to import**; the case exists only if
-the import finished before the restart. The completion report separates records
+and settings stay for another attempt. Once the last byte is sent, the
+button is disabled until the service reports the import. **Cancel import**
+then stops the import until the service starts to open the new case: no
+case is created, the service deletes the upload and what it imported so
+far, and the form returns with the selected files and settings. A cancel
+that arrives as the case is being created does not undo it: the import
+completes, and the case can be removed under **Open case**. When the
+service no longer knows the import, for example after a restart, the page
+says so and offers **Back to import**; the case exists only if the import
+finished before the restart. The completion report separates records
 imported normally, records imported with warnings, unparsed records, records
 lost, and the total requiring review, with an additional per-file breakdown.
 When diagnostics exist, their source file, line, error, and preserved raw preview
@@ -954,7 +959,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 |-------|--------|
 | Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
-| Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `GET /api/imports/{id}/diagnostics` |
+| Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
@@ -986,6 +991,16 @@ with curl's default `Expect: 100-continue`, an early refusal can end in
 `Send failure: Broken pipe` instead of the answer. A client that sends the
 whole upload before it reads the answer, such as Python's `urllib`, reports a
 broken pipe or a reset instead of an early refusal.
+
+`POST /api/imports/{id}/cancel` cancels a queued or running import, sent with
+the header `X-THOR-Lens-Request: 1` like the other setup requests. It answers
+`202` with the job, which then has `"cancel_requested": true`; poll
+`GET /api/imports/{id}` for the outcome. The job ends with status `cancelled`
+once the import has stopped and deleted its staging; no case is created, and
+the upload is deleted right after. It ends with `completed` instead when the
+import created its case before it saw the cancel. A job that is already cancelled is answered
+with `200`, one that has created its case or failed with `409`, and an unknown
+job with `404`.
 
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
 unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`

@@ -725,6 +725,111 @@ describe('SetupPage import flow', () => {
     expect(screen.queryByRole('button', { name: 'Cancel upload' })).toBeNull();
   });
 
+  it('cancels an import the service is running and keeps the selection for the next attempt', async () => {
+    const cancelReply = heldReply();
+    route('POST /api/imports/job-1/cancel', () => cancelReply.promise);
+    route('GET /api/imports/job-1', () => json(importJob({ status: 'importing', processed_bytes: 400 })));
+    renderSetupPage();
+    const upload = await startUpload();
+    act(() => upload.progress(1000, 1000));
+    await act(async () => upload.respond(202, 'Accepted', importJob({ status: 'importing' })));
+    await screen.findByRole('progressbar', { name: 'Importing records: 40 percent' });
+
+    const cancel = screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel import' });
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(cancel.disabled).toBe(true);
+    expect(screen.getByRole('progressbar', { name: 'Cancelling: 40 percent' })).toBeTruthy();
+    const [cancelRequest] = requestsTo('POST /api/imports/job-1/cancel');
+    expect(cancelRequest.headers.get('X-THOR-Lens-Request')).toBe('1');
+
+    // The service accepts the cancel and stops the import a little later; a
+    // poll in between does not offer the cancel again.
+    await act(async () => cancelReply.resolve(json(
+      importJob({ status: 'importing', processed_bytes: 400, cancel_requested: true }),
+      202,
+      'Accepted',
+    )));
+    act(() => {
+      vi.advanceTimersByTime(750);
+    });
+    await settle();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel import' }).disabled).toBe(true);
+    expect(screen.getByRole('progressbar', { name: 'Cancelling: 40 percent' })).toBeTruthy();
+
+    route('GET /api/imports/job-1', () => json(importJob({
+      status: 'cancelled',
+      phase: 'cancelled',
+      processed_bytes: 400,
+      cancel_requested: true,
+    })));
+    act(() => {
+      vi.advanceTimersByTime(750);
+    });
+    await screen.findByRole('heading', { name: 'Import THOR evidence' });
+    expect(alertTexts()).toEqual([]);
+    expect(screen.getByText('1 file selected')).toBeTruthy();
+    expect(caseNameInput().value).toBe('host-a');
+    expect(importButton().disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('tab', { name: /Open case/ }).disabled).toBe(false);
+    expect(requestsTo('POST /api/imports/job-1/cancel')).toHaveLength(1);
+
+    // The cancelled job is not polled again.
+    const polls = requestsTo('GET /api/imports/job-1').length;
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    await settle();
+    expect(requestsTo('GET /api/imports/job-1')).toHaveLength(polls);
+  });
+
+  it('shows a cancel that is underway after a reload, and the form once it ends', async () => {
+    routeSequence(
+      'GET /api/imports/job-1',
+      () => json(importJob({ status: 'importing', processed_bytes: 250, cancel_requested: true })),
+      () => json(importJob({ status: 'cancelled', phase: 'cancelled', processed_bytes: 250, cancel_requested: true })),
+    );
+    renderSetupPage({ initialImport: importJob({ status: 'importing', processed_bytes: 250, cancel_requested: true }) });
+
+    await screen.findByRole('progressbar', { name: 'Cancelling: 25 percent' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel import' }).disabled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(750);
+    });
+    await screen.findByRole('heading', { name: 'Import THOR evidence' });
+    expect(alertTexts()).toEqual([]);
+  });
+
+  it('opens the form for an import that was cancelled before a reload', async () => {
+    renderSetupPage({ initialImport: importJob({ status: 'cancelled', phase: 'cancelled', cancel_requested: true }) });
+    await screen.findByRole('heading', { name: 'Import THOR evidence' });
+    await settle();
+    expect(requestsTo('GET /api/imports/job-1')).toHaveLength(0);
+  });
+
+  it('explains a cancel the service refused, and offers none once it opens the case', async () => {
+    route('POST /api/imports/job-1/cancel', () => apiFailure(409, 'Conflict', 'the import has already created its case'));
+    route('GET /api/imports/job-1', () => json(importJob({ status: 'importing', processed_bytes: 1000 })));
+    renderSetupPage({ initialImport: importJob({ status: 'importing', processed_bytes: 1000 }) });
+    await screen.findByRole('progressbar', { name: 'Importing records: 100 percent' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel import' }));
+    await screen.findByText(
+      'The import could not be cancelled: API error: 409 Conflict: the import has already created its case.',
+    );
+    expect(alertTexts()).toEqual([
+      'The import could not be cancelled: API error: 409 Conflict: the import has already created its case.',
+    ]);
+
+    route('GET /api/imports/job-1', () => json(importJob({ status: 'activating', phase: 'activating', processed_bytes: 1000 })));
+    act(() => {
+      vi.advanceTimersByTime(750);
+    });
+    await screen.findByRole('progressbar', { name: 'activating: 100 percent' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel import' }).disabled).toBe(true);
+    expect(requestsTo('POST /api/imports/job-1/cancel')).toHaveLength(1);
+  });
+
   it.each([
     {
       name: 'the service is still free',

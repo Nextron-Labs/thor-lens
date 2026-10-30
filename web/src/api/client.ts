@@ -302,6 +302,16 @@ export async function getImportJob(jobId: string, signal?: AbortSignal): Promise
   });
 }
 
+// Asks the service to cancel a running import. The answer is the job, still
+// running until the importer stops; it completes instead if it created its
+// case before the cancel arrived.
+export async function cancelImport(jobId: string): Promise<ImportJob> {
+  return fetchJSON<ImportJob>(`${API_BASE}/imports/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    headers: { [SETUP_REQUEST_HEADER]: '1' },
+  });
+}
+
 export async function getImportDiagnostics(
   jobId: string,
   limit = 100,

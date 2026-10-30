@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ImportDiagnosticsResponse, ImportJob, ImportStatus } from '../api/types';
 import {
+  importCancellable,
+  importCancelling,
   importFlowJob,
   importFlowReducer,
   importFormErrors,
@@ -36,7 +38,13 @@ const states: Record<ImportFlowPhase, ImportFlowState> = {
   idle: { phase: 'idle', ...formErrors },
   checking: { phase: 'checking', ...formErrors },
   uploading: { phase: 'uploading', progress: { loaded: 10, total: 100 } },
-  processing: { phase: 'processing', job: job('importing'), pollError: 'poll failed' },
+  processing: {
+    phase: 'processing',
+    job: job('importing'),
+    pollError: 'poll failed',
+    cancelling: false,
+    cancelError: 'cancel refused',
+  },
   completed: { phase: 'completed', job: job('completed', { diagnostics: 3 }), diagnostics: { status: 'loading' } },
   failed: { phase: 'failed', job: job('failed', { error: 'bad input' }) },
   lost: { phase: 'lost', job: job('importing', { processed_bytes: 400 }) },
@@ -56,6 +64,8 @@ const actions: ImportFlowAction[] = [
   { type: 'uploadCancelled' },
   { type: 'jobUpdated', job: job('activating') },
   { type: 'pollFailed', message: 'poll failed again' },
+  { type: 'cancelRequested' },
+  { type: 'cancelFailed', message: 'cancel refused again' },
   { type: 'jobLost' },
   { type: 'diagnosticsRequested' },
   { type: 'diagnosticsLoaded', diagnostics },
@@ -68,7 +78,7 @@ const accepted: Record<ImportFlowPhase, ImportFlowAction['type'][]> = {
   idle: ['submitRejected', 'formErrorCleared', 'checkStarted'],
   checking: ['formErrorCleared', 'checkBlocked', 'checkFailed', 'uploadStarted'],
   uploading: ['uploadProgressed', 'uploadSucceeded', 'uploadFailed', 'uploadCancelled'],
-  processing: ['jobUpdated', 'pollFailed', 'jobLost'],
+  processing: ['jobUpdated', 'pollFailed', 'cancelRequested', 'cancelFailed', 'jobLost'],
   completed: ['diagnosticsRequested', 'diagnosticsLoaded', 'diagnosticsFailed'],
   failed: ['reset'],
   lost: ['reset'],
@@ -79,7 +89,7 @@ const fieldsOf: Record<ImportFlowPhase, string[]> = {
   idle: ['caseNameError', 'logTimezoneError', 'phase', 'submitError'],
   checking: ['caseNameError', 'logTimezoneError', 'phase', 'submitError'],
   uploading: ['phase', 'progress'],
-  processing: ['job', 'phase', 'pollError'],
+  processing: ['cancelError', 'cancelling', 'job', 'phase', 'pollError'],
   completed: ['diagnostics', 'job', 'phase'],
   failed: ['job', 'phase'],
   lost: ['job', 'phase'],
@@ -187,7 +197,30 @@ describe('importFlowReducer', () => {
   describe('processing', () => {
     it('follows the job and clears a poll error', () => {
       const next = importFlowReducer(states.processing, { type: 'jobUpdated', job: job('activating') });
-      expect(next).toEqual({ phase: 'processing', job: job('activating'), pollError: null });
+      expect(next).toEqual({ ...states.processing, job: job('activating'), pollError: null });
+    });
+
+    it('sends a cancel and keeps it underway until the job ends', () => {
+      const cancelling = importFlowReducer(states.processing, { type: 'cancelRequested' });
+      expect(cancelling).toEqual({ ...states.processing, cancelling: true, cancelError: null });
+      const answered = job('importing', { cancel_requested: true });
+      expect(importFlowReducer(cancelling, { type: 'jobUpdated', job: answered }))
+        .toEqual({ ...cancelling, job: answered, pollError: null });
+      // A poll answered before the service saw the cancel does not end it.
+      expect(importFlowReducer(cancelling, { type: 'jobUpdated', job: job('importing') }))
+        .toEqual({ ...cancelling, job: job('importing'), pollError: null });
+    });
+
+    it('shows why the service refused a cancel', () => {
+      const cancelling = importFlowReducer(states.processing, { type: 'cancelRequested' });
+      expect(importFlowReducer(cancelling, { type: 'cancelFailed', message: 'already created its case' }))
+        .toEqual({ ...states.processing, cancelling: false, cancelError: 'already created its case' });
+    });
+
+    it('returns to an empty form once the job is cancelled', () => {
+      const cancelling = importFlowReducer(states.processing, { type: 'cancelRequested' });
+      expect(importFlowReducer(cancelling, { type: 'jobUpdated', job: job('cancelled', { cancel_requested: true }) }))
+        .toEqual(initialImportFlow());
     });
 
     it('keeps the job when a poll fails', () => {
@@ -209,7 +242,14 @@ describe('importFlowReducer', () => {
 
     it('ends with the job last seen when the service no longer knows it', () => {
       const lastSeen = job('importing', { processed_bytes: 400 });
-      expect(importFlowReducer({ phase: 'processing', job: lastSeen, pollError: 'offline' }, { type: 'jobLost' }))
+      const processing: ImportFlowState = {
+        phase: 'processing',
+        job: lastSeen,
+        pollError: 'offline',
+        cancelling: true,
+        cancelError: null,
+      };
+      expect(importFlowReducer(processing, { type: 'jobLost' }))
         .toEqual({ phase: 'lost', job: lastSeen });
     });
   });
@@ -245,6 +285,10 @@ describe('initialImportFlow', () => {
     expect(importFlowJob(resumed)).toEqual(job(status));
   });
 
+  it('opens the form for a cancelled import', () => {
+    expect(initialImportFlow(job('cancelled', { cancel_requested: true }))).toEqual(initialImportFlow());
+  });
+
   it('ends an import with a status the server does not send like a failed one', () => {
     const unknown = job('paused' as ImportStatus);
     expect(initialImportFlow(unknown)).toEqual({ phase: 'failed', job: unknown });
@@ -262,6 +306,29 @@ describe('selectors', () => {
     expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 0, total: 100 } })).toBe(true);
     expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 99, total: 100 } })).toBe(true);
     expect(uploadCancellable({ phase: 'uploading', progress: { loaded: 100, total: 100 } })).toBe(false);
+  });
+
+  it('let a running import be cancelled until the service opens its case', () => {
+    expect(phases.filter((phase) => importCancellable(states[phase]))).toEqual(['processing']);
+    const processing = (status: ImportStatus, overrides: Partial<ImportJob> = {}, cancelling = false): ImportFlowState => ({
+      phase: 'processing',
+      job: job(status, overrides),
+      pollError: null,
+      cancelling,
+      cancelError: null,
+    });
+    expect(importCancellable(processing('queued'))).toBe(true);
+    expect(importCancellable(processing('importing'))).toBe(true);
+    expect(importCancellable(processing('activating'))).toBe(false);
+    expect(importCancellable(processing('importing', {}, true))).toBe(false);
+    expect(importCancellable(processing('importing', { cancel_requested: true }))).toBe(false);
+
+    expect(phases.filter((phase) => importCancelling(states[phase]))).toEqual([]);
+    expect(importCancelling(processing('importing', {}, true))).toBe(true);
+    // After a reload the job says that a cancel is underway.
+    expect(importCancelling(processing('importing', { cancel_requested: true }))).toBe(true);
+    // A cancel that came too late: the service opens the case it created.
+    expect(importCancelling(processing('activating', { cancel_requested: true }, true))).toBe(false);
   });
 
   it('give the form errors only in the form phases', () => {

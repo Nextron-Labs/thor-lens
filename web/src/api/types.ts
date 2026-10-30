@@ -260,7 +260,7 @@ export interface CaseSystemInfo {
   };
 }
 
-export type ImportStatus = 'queued' | 'importing' | 'activating' | 'completed' | 'failed';
+export type ImportStatus = 'queued' | 'importing' | 'activating' | 'completed' | 'failed' | 'cancelled';
 
 export interface ImportFileResult {
   file_name: string;
@@ -323,6 +323,9 @@ export interface ImportJob {
   diagnostics: number;
   error?: string;
   result?: ImportResult;
+  // Set once the import was asked to cancel. It may still complete: a cancel
+  // that arrives after its case was created changes nothing.
+  cancel_requested?: boolean;
 }
 
 export interface ImportDiagnostic {
