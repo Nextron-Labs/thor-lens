@@ -13,18 +13,6 @@ import (
 
 const scoreShadowGateVersion = "score-shadow-v1"
 
-type scoreShadowAnnotationBundleClient interface {
-	ApplyAgentAnnotationBundle(
-		context.Context,
-		string,
-		[]string,
-		string,
-		bool,
-		string,
-		mcpclient.AnnotationProvenance,
-	) error
-}
-
 type scoreShadowAnnotationBundle struct {
 	tags       []string
 	comment    string
@@ -77,9 +65,6 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 	tags, comment, bookmark, reason := collectScoreShadowBundleActions(actionPlan.Actions, event.EventID)
 	if reason != "" {
 		return scoreShadowAnnotationBundle{}, false, reason
-	}
-	if _, ok := e.mcpClient.(scoreShadowAnnotationBundleClient); !ok {
-		return scoreShadowAnnotationBundle{}, false, "Forensic client does not support atomic score-shadow annotation bundles"
 	}
 
 	// The bundle binds the lineage the claim was checked against.
@@ -189,11 +174,7 @@ func (e *Engine) applyScoreShadowAnnotationBundle(
 		e.debugLog("Dry run: skipping atomic score-shadow annotation bundle for event %s", eventID)
 		return nil
 	}
-	client, ok := e.mcpClient.(scoreShadowAnnotationBundleClient)
-	if !ok {
-		return fmt.Errorf("atomic score-shadow annotation bundle is unavailable")
-	}
-	err := client.ApplyAgentAnnotationBundle(ctx, eventID, bundle.tags, bundle.comment, bundle.bookmark, "", bundle.provenance)
+	err := e.mcpClient.ApplyAgentAnnotationBundle(ctx, eventID, bundle.tags, bundle.comment, bundle.bookmark, "", bundle.provenance)
 	if errors.Is(err, mcpclient.ErrAnnotationNotApplied) {
 		// An earlier attempt of this run already annotated the child. Its
 		// bundle stands; this one is neither applied nor a failure.
@@ -212,15 +193,6 @@ func (e *Engine) applyScoreShadowAnnotationBundle(
 		e.state.IncrementStat("bookmarks_set")
 	}
 	e.state.IncrementStat("mcp_calls")
-	return nil
-}
-
-func (e *Engine) ensureActionBundleBudget(count int) error {
-	stats := e.state.GetStats()
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if count < 0 || actions+count > e.limits.maxActions {
-		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
-	}
 	return nil
 }
 

@@ -14,6 +14,7 @@ import (
 )
 
 type scoreShadowForensicClient struct {
+	emptyCaseClient
 	searchParams         []mcpclient.SearchParams
 	searchResults        []mcpclient.Event
 	searchResultsByQuery map[string][]mcpclient.Event
@@ -32,12 +33,15 @@ type scoreShadowForensicClient struct {
 	bundleProvenance     []mcpclient.AnnotationProvenance
 }
 
+func (c *scoreShadowForensicClient) searchResultsFor(query string) []mcpclient.Event {
+	if c.searchResultsByQuery != nil {
+		return c.searchResultsByQuery[query]
+	}
+	return c.searchResults
+}
 func (c *scoreShadowForensicClient) SearchEvents(_ context.Context, params mcpclient.SearchParams) ([]mcpclient.Event, error) {
 	c.searchParams = append(c.searchParams, params)
-	results := c.searchResults
-	if c.searchResultsByQuery != nil {
-		results = c.searchResultsByQuery[params.Query]
-	}
+	results := c.searchResultsFor(params.Query)
 	if params.Offset >= len(results) {
 		return nil, nil
 	}
@@ -47,8 +51,16 @@ func (c *scoreShadowForensicClient) SearchEvents(_ context.Context, params mcpcl
 	}
 	return append([]mcpclient.Event(nil), results[params.Offset:end]...), nil
 }
-func (c *scoreShadowForensicClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	return append([]mcpclient.Event(nil), c.highScoreEvents...), nil
+func (c *scoreShadowForensicClient) SearchEventsPage(ctx context.Context, params mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error) {
+	events, _ := c.SearchEvents(ctx, params)
+	nextOffset := params.Offset + len(events)
+	return &mcpclient.SearchEventsPage{
+		Events: events, HasMore: nextOffset < len(c.searchResultsFor(params.Query)),
+		NextOffset: nextOffset, DataVersion: 1, ExclusionVersion: "filters-1",
+	}, nil
+}
+func (c *scoreShadowForensicClient) GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error) {
+	return &mcpclient.HighScoreEventsResult{Events: append([]mcpclient.Event(nil), c.highScoreEvents...), Pages: 1}, nil
 }
 func (c *scoreShadowForensicClient) GetEvent(_ context.Context, eventID string) (*mcpclient.Event, error) {
 	if versions := c.eventVersions[eventID]; len(versions) > 0 {
@@ -69,11 +81,14 @@ func (c *scoreShadowForensicClient) GetEvent(_ context.Context, eventID string) 
 	}
 	return &event, nil
 }
-func (c *scoreShadowForensicClient) GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error) {
+func (c *scoreShadowForensicClient) GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error) {
 	return append([]mcpclient.Event(nil), c.temporalResults...), nil
 }
-func (c *scoreShadowForensicClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
-	return append([]mcpclient.Event(nil), c.relatedResults...), nil
+func (c *scoreShadowForensicClient) GetEventsAroundTimeResult(context.Context, string, int, int) (*mcpclient.EventsAroundTimeResult, error) {
+	return &mcpclient.EventsAroundTimeResult{Events: append([]mcpclient.Event(nil), c.temporalResults...), Total: len(c.temporalResults)}, nil
+}
+func (c *scoreShadowForensicClient) FindRelatedEventsResult(context.Context, string, int, int, int) (*mcpclient.RelatedEventsResult, error) {
+	return &mcpclient.RelatedEventsResult{Events: append([]mcpclient.Event(nil), c.relatedResults...)}, nil
 }
 func (c *scoreShadowForensicClient) FindRelatedEventsWithWindow(_ context.Context, _ string, windowMinutes, _ int) ([]mcpclient.Event, error) {
 	c.relatedWindows = append(c.relatedWindows, windowMinutes)

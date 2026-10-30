@@ -12,37 +12,24 @@ import (
 )
 
 type workflowForensicClient struct {
+	emptyCaseClient
 	windows []int
 }
 
-func (c *workflowForensicClient) SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-func (c *workflowForensicClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-func (c *workflowForensicClient) GetEvent(context.Context, string) (*mcpclient.Event, error) {
-	return nil, nil
-}
-func (c *workflowForensicClient) GetEventsAroundTime(ctx context.Context, eventID string, window int) ([]mcpclient.Event, error) {
-	return c.GetEventsAroundTimeWithLimit(ctx, eventID, window, 50)
-}
-func (c *workflowForensicClient) GetEventsAroundTimeWithLimit(_ context.Context, _ string, window, _ int) ([]mcpclient.Event, error) {
+func (c *workflowForensicClient) GetEventsAroundTimeResult(_ context.Context, _ string, window, _ int) (*mcpclient.EventsAroundTimeResult, error) {
 	c.windows = append(c.windows, window)
-	return []mcpclient.Event{{
+	events := []mcpclient.Event{{
 		EventID: "temporal-" + string(rune('0'+window)), Timestamp: timeForWindow(window),
 		TsPrecision: "second", TimeKind: "CREATED", ObjectID: "temporal-object-" + string(rune('0'+window)),
-	}}, nil
+	}}
+	return &mcpclient.EventsAroundTimeResult{Events: events, Total: len(events)}, nil
 }
-func (c *workflowForensicClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
-	return []mcpclient.Event{{
+func (c *workflowForensicClient) FindRelatedEventsResult(context.Context, string, int, int, int) (*mcpclient.RelatedEventsResult, error) {
+	return &mcpclient.RelatedEventsResult{Events: []mcpclient.Event{{
 		EventID: "untimed-reference", TimeKind: "UNTIMED", TsPrecision: "none", Direct: true,
 		MatchTypes: []string{"reverse_reference"}, ObjectID: "untimed-object", Title: "Referenced command",
-	}}, nil
+	}}}, nil
 }
-func (c *workflowForensicClient) AddTag(context.Context, string, string, string) error { return nil }
-func (c *workflowForensicClient) AddComment(context.Context, string, string) error     { return nil }
-func (c *workflowForensicClient) SetBookmark(context.Context, string, bool) error      { return nil }
 
 func timeForWindow(window int) time.Time {
 	return time.Date(2026, 1, 13, 9, window, 0, 0, time.UTC)

@@ -259,17 +259,13 @@ func newLoopTestEngine(state *InvestigationState) *Engine {
 }
 
 type recordingForensicClient struct {
+	emptyCaseClient
 	event *mcpclient.Event
 	calls []string
 }
 
 func (c *recordingForensicClient) SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error) {
 	c.calls = append(c.calls, "search_events")
-	return nil, nil
-}
-
-func (c *recordingForensicClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	c.calls = append(c.calls, "get_high_score_events")
 	return nil, nil
 }
 
@@ -283,14 +279,14 @@ func (c *recordingForensicClient) GetEvent(context.Context, string) (*mcpclient.
 	return c.event, nil
 }
 
-func (c *recordingForensicClient) GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error) {
+func (c *recordingForensicClient) GetEventsAroundTimeResult(context.Context, string, int, int) (*mcpclient.EventsAroundTimeResult, error) {
 	c.calls = append(c.calls, "get_events_around_time")
-	return nil, nil
+	return &mcpclient.EventsAroundTimeResult{}, nil
 }
 
-func (c *recordingForensicClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
+func (c *recordingForensicClient) FindRelatedEventsResult(context.Context, string, int, int, int) (*mcpclient.RelatedEventsResult, error) {
 	c.calls = append(c.calls, "find_related_events")
-	return nil, nil
+	return &mcpclient.RelatedEventsResult{}, nil
 }
 
 func (c *recordingForensicClient) AddTag(context.Context, string, string, string) error {

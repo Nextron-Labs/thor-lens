@@ -12,19 +12,12 @@ import (
 )
 
 type assessmentVerdictClient struct {
+	emptyCaseClient
 	event         mcpclient.Event
 	getEventCalls int
 	tagsAdded     []string
 	commentsAdded []string
 	sequence      *[]string
-}
-
-func (c *assessmentVerdictClient) SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (c *assessmentVerdictClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	return nil, nil
 }
 
 func (c *assessmentVerdictClient) GetEvent(_ context.Context, eventID string) (*mcpclient.Event, error) {
@@ -34,14 +27,6 @@ func (c *assessmentVerdictClient) GetEvent(_ context.Context, eventID string) (*
 		return nil, nil
 	}
 	return &event, nil
-}
-
-func (c *assessmentVerdictClient) GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (c *assessmentVerdictClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
-	return nil, nil
 }
 
 func (c *assessmentVerdictClient) AddTag(_ context.Context, eventID, tag, _ string) error {
@@ -57,10 +42,6 @@ func (c *assessmentVerdictClient) AddComment(_ context.Context, eventID, comment
 	if c.sequence != nil {
 		*c.sequence = append(*c.sequence, "mutation")
 	}
-	return nil
-}
-
-func (c *assessmentVerdictClient) SetBookmark(context.Context, string, bool) error {
 	return nil
 }
 

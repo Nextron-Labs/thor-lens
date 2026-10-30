@@ -46,7 +46,12 @@ func TestScoreShadowHarvestPaginatesHydratesAndInterleavesFamilies(t *testing.T)
 	client := &scoreShadowForensicClient{
 		events: details,
 		searchResultsByQuery: map[string][]mcpclient.Event{
-			"whoami":    {{EventID: "whoami-child", ObjectID: "whoami-object", ObjectType: "log line", Title: "whoami", Score: 0}},
+			// The second whoami row is on a later page; the ipconfig search
+			// finds it too.
+			"whoami": {
+				{EventID: "whoami-child", ObjectID: "whoami-object", ObjectType: "log line", Title: "whoami", Score: 0},
+				{EventID: "ipconfig-child", ObjectID: "ipconfig-object", ObjectType: "log line", Title: "ipconfig", Score: 0},
+			},
 			"ipconfig":  {{EventID: "ipconfig-child", ObjectID: "ipconfig-object", ObjectType: "log line", Title: "ipconfig", Score: 0}},
 			"test2.exe": {{EventID: "test2-file", ObjectID: details["test2-file"].ObjectID, ObjectType: "file", Title: "test2.exe", Score: 0}},
 			"test.exe":  {{EventID: "payload-fetch", ObjectID: "payload-fetch-object", ObjectType: "log line", Title: "test.exe fetch", Score: 0}},
@@ -66,8 +71,8 @@ func TestScoreShadowHarvestPaginatesHydratesAndInterleavesFamilies(t *testing.T)
 	if err != nil {
 		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
 	}
-	if calls != 12 {
-		t.Fatalf("MCP calls = %d, want 8 paginated searches + 4 detail hydrations", calls)
+	if calls != 9 {
+		t.Fatalf("MCP calls = %d, want 5 paginated searches + 4 detail hydrations", calls)
 	}
 	if len(selected) != 4 {
 		t.Fatalf("selected candidates = %#v, want four", selected)

@@ -45,55 +45,36 @@ const (
 var progressiveContextWindows = []int{1, 2, 5, 10}
 
 // forensicClient is the subset of the THOR Lens MCP client used by the
-// investigation engine. Keeping the dependency behind an interface makes the
-// engine's retry and routing behavior independently testable.
+// investigation engine; *mcpclient.Client implements it. Keeping the
+// dependency behind an interface makes the engine's retry and routing
+// behavior independently testable.
 type forensicClient interface {
 	SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error)
-	GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error)
+	SearchEventsPage(context.Context, mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error)
+	GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error)
 	GetEvent(context.Context, string) (*mcpclient.Event, error)
-	GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error)
+	GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error)
 	FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error)
+	FindRelatedEventsWithWindow(context.Context, string, int, int) ([]mcpclient.Event, error)
+	// GetEventsAroundTimeResult and FindRelatedEventsResult also report
+	// whether the limit cut a neighborhood short.
+	GetEventsAroundTimeResult(context.Context, string, int, int) (*mcpclient.EventsAroundTimeResult, error)
+	FindRelatedEventsResult(context.Context, string, int, int, int) (*mcpclient.RelatedEventsResult, error)
+	GetLogLineNeighborhood(context.Context, string, int, int) (*mcpclient.LogLineNeighborhoodResult, error)
+	GetCaseInfo(context.Context) (*mcpclient.CaseInfo, error)
 	AddTag(context.Context, string, string, string) error
 	AddComment(context.Context, string, string) error
 	SetBookmark(context.Context, string, bool) error
-}
-
-type paginatedHighScoreClient interface {
-	GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error)
-}
-
-type versionedSearchClient interface {
-	SearchEventsPage(context.Context, mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error)
-}
-
-type boundedTemporalClient interface {
-	GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error)
-}
-
-type windowedRelatedClient interface {
-	FindRelatedEventsWithWindow(context.Context, string, int, int) ([]mcpclient.Event, error)
-}
-
-// temporalResultClient and relatedResultClient also report whether the
-// limit cut a neighborhood short.
-type temporalResultClient interface {
-	GetEventsAroundTimeResult(context.Context, string, int, int) (*mcpclient.EventsAroundTimeResult, error)
-}
-
-type relatedResultClient interface {
-	FindRelatedEventsResult(context.Context, string, int, int, int) (*mcpclient.RelatedEventsResult, error)
-}
-
-type logLineNeighborhoodClient interface {
-	GetLogLineNeighborhood(context.Context, string, int, int) (*mcpclient.LogLineNeighborhoodResult, error)
-}
-
-type caseInfoClient interface {
-	GetCaseInfo(context.Context) (*mcpclient.CaseInfo, error)
-}
-
-type annotationProvenanceClient interface {
 	SetAnnotationProvenance(mcpclient.AnnotationProvenance)
+	ApplyAgentAnnotationBundle(
+		context.Context,
+		string,
+		[]string,
+		string,
+		bool,
+		string,
+		mcpclient.AnnotationProvenance,
+	) error
 }
 
 // EventAssessment is the trusted, durable conclusion emitted for every event
@@ -1529,7 +1510,7 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 	// produced it. Setting client provenance is intentionally delayed until the
 	// mutation gate above has succeeded.
 	if len(actionPlan.Actions) > 0 {
-		if client, ok := e.mcpClient.(annotationProvenanceClient); ok && e.state != nil && e.state.RunID != "" && e.state.ScenarioID != "" {
+		if e.state != nil && e.state.RunID != "" && e.state.ScenarioID != "" {
 			var provenance mcpclient.AnnotationProvenance
 			if e.deterministicDiscoveryPolicy() != nil {
 				provenance = admittedDiscovery.lineage().provenance(e.state.RunID, e.state.ScenarioID)
@@ -1543,7 +1524,7 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship}.provenance(e.state.RunID, e.state.ScenarioID)
 			}
 			provenance.Reason = strings.TrimSpace(analysis.Summary)
-			client.SetAnnotationProvenance(provenance)
+			e.mcpClient.SetAnnotationProvenance(provenance)
 		}
 	}
 
@@ -1956,7 +1937,7 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 		temporalCut, cutWindow := "", 0
 		for index, windowMinutes := range progressiveContextWindows {
 			e.debugLog("Calling MCP GetEventsAroundTime (event_id=%s, window=%d, limit=%d)", event.EventID, windowMinutes, maxContextCandidates)
-			temporal, err := e.temporalNeighborhood(ctx, event.EventID, windowMinutes, maxContextCandidates)
+			temporal, err := e.mcpClient.GetEventsAroundTimeResult(ctx, event.EventID, windowMinutes, maxContextCandidates)
 			e.state.IncrementStat("mcp_calls")
 			queries++
 			if err != nil {
@@ -1990,27 +1971,24 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 			}, temporalCut)
 		}
 	} else if strings.EqualFold(strings.TrimSpace(event.ObjectType), "log line") {
-		// Untimed source logs cannot participate in timeline queries. When the
-		// MCP server supports it, retrieve a bounded neighborhood by shared
-		// origin and line index instead.
-		if client, ok := e.mcpClient.(logLineNeighborhoodClient); ok {
-			const radius, limit = 20, 50
-			result, err := client.GetLogLineNeighborhood(ctx, event.EventID, radius, limit)
-			e.state.IncrementStat("mcp_calls")
-			queries++
-			if err != nil {
-				log.Warn().Err(err).Msg("Failed to retrieve log-line neighborhood")
-				queryFailed("get_log_line_neighborhood", "neighboring source log lines", err)
-			} else if result != nil {
-				merge(result.Events)
-				e.thinkingLog.AddWithContext(PhaseQuerying,
-					fmt.Sprintf("Retrieved %d neighboring source log lines", len(result.Events)),
-					"Untimed evidence was correlated by shared origin and line distance.", event.EventID, todo.ID)
-				if result.HasMore {
-					queryCut("get_log_line_neighborhood", map[string]any{
-						"event_id": event.EventID, "radius": radius, "limit": limit,
-					}, logLineCutNote(radius, result))
-				}
+		// Untimed source logs cannot participate in timeline queries. Retrieve
+		// a bounded neighborhood by shared origin and line index instead.
+		const radius, limit = 20, 50
+		result, err := e.mcpClient.GetLogLineNeighborhood(ctx, event.EventID, radius, limit)
+		e.state.IncrementStat("mcp_calls")
+		queries++
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to retrieve log-line neighborhood")
+			queryFailed("get_log_line_neighborhood", "neighboring source log lines", err)
+		} else if result != nil {
+			merge(result.Events)
+			e.thinkingLog.AddWithContext(PhaseQuerying,
+				fmt.Sprintf("Retrieved %d neighboring source log lines", len(result.Events)),
+				"Untimed evidence was correlated by shared origin and line distance.", event.EventID, todo.ID)
+			if result.HasMore {
+				queryCut("get_log_line_neighborhood", map[string]any{
+					"event_id": event.EventID, "radius": radius, "limit": limit,
+				}, logLineCutNote(radius, result))
 			}
 		}
 	}
@@ -2021,9 +1999,10 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 	// event whose reference target many events share, such as an event log
 	// file, or a process with many children has more reference matches than
 	// any limit and would otherwise leave no room to search the other groups.
+	// A zero time window keeps the server's default.
 	referenceLimit := min(max(defaultContextEvents*5, 50), maxContextCandidates)
 	relatedLimit := min(2*referenceLimit, maxContextCandidates)
-	related, err := e.relatedNeighborhood(ctx, event.EventID, relatedLimit, referenceLimit)
+	related, err := e.mcpClient.FindRelatedEventsResult(ctx, event.EventID, 0, relatedLimit, referenceLimit)
 	e.state.IncrementStat("mcp_calls")
 	queries++
 	if err != nil {
@@ -2074,37 +2053,6 @@ func (e *Engine) collectInvestigationContext(ctx context.Context, event *mcpclie
 		combined = combined[:maxContextCandidates]
 	}
 	return combined, append(gaps, cuts...), nil
-}
-
-func (e *Engine) getTemporalContext(ctx context.Context, eventID string, windowMinutes, limit int) ([]mcpclient.Event, error) {
-	if client, ok := e.mcpClient.(boundedTemporalClient); ok {
-		return client.GetEventsAroundTimeWithLimit(ctx, eventID, windowMinutes, limit)
-	}
-	return e.mcpClient.GetEventsAroundTime(ctx, eventID, windowMinutes)
-}
-
-// temporalNeighborhood is getTemporalContext with the number of events in the
-// window and whether the limit left some out, when the client reports them.
-func (e *Engine) temporalNeighborhood(ctx context.Context, eventID string, windowMinutes, limit int) (*mcpclient.EventsAroundTimeResult, error) {
-	if client, ok := e.mcpClient.(temporalResultClient); ok {
-		return client.GetEventsAroundTimeResult(ctx, eventID, windowMinutes, limit)
-	}
-	events, err := e.getTemporalContext(ctx, eventID, windowMinutes, limit)
-	return &mcpclient.EventsAroundTimeResult{Events: events, Total: len(events)}, err
-}
-
-// relatedNeighborhood returns the reference, entity and temporal matches of an
-// event in the server's default time window, at most referenceLimit of them
-// reference matches, and which groups left matches out when the client
-// reports it. Older clients cannot cap the reference matches.
-func (e *Engine) relatedNeighborhood(ctx context.Context, eventID string, limit, referenceLimit int) (*mcpclient.RelatedEventsResult, error) {
-	if client, ok := e.mcpClient.(relatedResultClient); ok {
-		// A zero window keeps the server's default, as the "entity" method of
-		// FindRelatedEvents does.
-		return client.FindRelatedEventsResult(ctx, eventID, 0, limit, referenceLimit)
-	}
-	events, err := e.mcpClient.FindRelatedEvents(ctx, eventID, "entity", limit)
-	return &mcpclient.RelatedEventsResult{Events: events}, err
 }
 
 // temporalCutNote is the evidence gap of a temporal window that the limit cut

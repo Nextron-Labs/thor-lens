@@ -222,13 +222,6 @@ func TestScoreShadowGateRejectionReasons(t *testing.T) {
 			},
 			want: "A score-shadow annotation may contain at most one bookmark proposal",
 		},
-		{
-			name: "client without atomic bundles",
-			change: func(engine *Engine, _ *scoreShadowGateInput) {
-				engine.mcpClient = &deterministicDiscoveryForensicClient{}
-			},
-			want: "Forensic client does not support atomic score-shadow annotation bundles",
-		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

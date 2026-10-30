@@ -41,12 +41,14 @@ func TestBuiltInPersistenceDiscoveryMatchesAuditTrailEventsWithoutModule(t *test
 }
 
 type deterministicDiscoveryForensicClient struct {
+	emptyCaseClient
 	searchResults     map[string][]mcpclient.Event
 	searchErrors      map[string]error
 	events            map[string]mcpclient.Event
 	getEventErrors    map[string]error
 	searchParams      []mcpclient.SearchParams
 	getEventCalls     map[string]int
+	highScoreEvents   []mcpclient.Event
 	highScoreCalls    int
 	pageVersions      []uint64
 	exclusionVersions []string
@@ -197,9 +199,9 @@ func deterministicDiscoveryTestFamily() scenario.DeterministicDiscoveryFamily {
 	}
 }
 
-func (c *deterministicDiscoveryForensicClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
+func (c *deterministicDiscoveryForensicClient) GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error) {
 	c.highScoreCalls++
-	return nil, nil
+	return &mcpclient.HighScoreEventsResult{Events: append([]mcpclient.Event(nil), c.highScoreEvents...), Pages: 1}, nil
 }
 
 func (c *deterministicDiscoveryForensicClient) GetEvent(_ context.Context, eventID string) (*mcpclient.Event, error) {
@@ -247,26 +249,6 @@ func TestDeterministicDiscoveryFailsWhenEveryHydrationFails(t *testing.T) {
 	if engine.state.HasPendingTodos() {
 		t.Fatalf("failed hydration queued unexpected work: %#v", engine.state.PopTodo())
 	}
-}
-
-func (c *deterministicDiscoveryForensicClient) GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (c *deterministicDiscoveryForensicClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (c *deterministicDiscoveryForensicClient) AddTag(context.Context, string, string, string) error {
-	return nil
-}
-
-func (c *deterministicDiscoveryForensicClient) AddComment(context.Context, string, string) error {
-	return nil
-}
-
-func (c *deterministicDiscoveryForensicClient) SetBookmark(context.Context, string, bool) error {
-	return nil
 }
 
 func newDeterministicDiscoveryTestEngine(
