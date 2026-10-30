@@ -1129,7 +1129,7 @@ describe('App right-click menus', () => {
     fireEvent.click(screen.getByText('Event 0 title'));
     await screen.findByRole('tab', { name: 'Overview' });
     // The title in the details header; the other one is in the table row.
-    const title = screen.getAllByText('Event 0 title').find((node) => !node.closest('[aria-selected]'))!;
+    const title = screen.getAllByText('Event 0 title').find((node) => !node.closest('tr'))!;
     select(title);
 
     fireEvent.contextMenu(title);
@@ -1222,7 +1222,7 @@ describe('App keyboard shortcuts', () => {
   // selects that row, which opens the details too.
   const places = ['event table', 'page'] as const;
   const selectedRows = () => screen.getAllByRole('row')
-    .filter((row) => row.getAttribute('aria-selected') === 'true');
+    .filter((row) => row.getAttribute('aria-current') === 'true');
   const selectedTitles = () => selectedRows()
     .map((row) => within(row).getByText(/^Event \d+ title$/).textContent);
   const detailsOpen = () => Boolean(screen.queryByRole('button', { name: 'Close evidence details' }));

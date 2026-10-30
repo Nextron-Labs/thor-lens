@@ -703,7 +703,7 @@ The web UI is organized around analyst review workflows:
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
 - Detail inspector with timeline and observation-time semantics, source file/line provenance, normalized fields, structured AI assessments, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, reference drill-down, and annotation controls.
-- Context menu and text selection helpers for quick tagging, filtering, and selections.
+- Context menu and text selection helpers for quick tagging, filtering, selections, and copying an event's ID or entity; `Command/Ctrl+C` copies a focused table row.
 - Explicit, separately counted handling for source records, expanded timeline points, untimed assessments, scan activity, and extreme timestamp outliers.
 - Case view with **Actionable**, **Needs review**, **AI-cleared**, and
   **Dismissed** lanes; grouped AI-assessment consensus and provenance; human/AI
