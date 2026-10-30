@@ -1456,7 +1456,8 @@ describe('App keyboard shortcuts', () => {
   });
 });
 
-// An annotation write reloads the event's details once.
+// An annotation write reloads the event's details once, and a write the
+// server rejects says so instead of failing silently.
 describe('App annotation writes', { timeout: 15_000 }, () => {
   const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
   const eventId = () => server.events[0].event_id;
@@ -1502,6 +1503,16 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
   function openCommentBox() {
     fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
     return screen.getByPlaceholderText<HTMLTextAreaElement>('Add a comment (markdown supported)...');
+  }
+
+  // The notice for a write that failed: an alert, without an Undo.
+  async function failureNotice(message: string) {
+    const notice = await screen.findByText(message);
+    expect({
+      alert: Boolean(notice.closest('[role="alert"]')),
+      undo: Boolean(screen.queryByRole('button', { name: 'Undo' })),
+    }).toEqual({ alert: true, undo: false });
+    return notice;
   }
 
   it('reloads the details once after adding a tag', async () => {
@@ -1634,6 +1645,79 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
       draft: comment.value,
       error: screen.queryByText(REJECTION),
     }).toEqual({ draft: '', error: null });
+  });
+
+  it.each(['details', 'b key'] as const)('reports a bookmark the server rejected, from the %s', async (from) => {
+    route('PUT', /\/bookmark$/, rejected);
+    await openDetails();
+
+    if (from === 'details') {
+      fireEvent.click(screen.getByRole('button', { name: 'Add human bookmark' }));
+    } else {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Close evidence details' })).toBeNull());
+      fireEvent.keyDown(document.body, { key: 'b' });
+    }
+
+    await failureNotice(`Analyst bookmark could not be changed: ${REJECTION}`);
+  });
+
+  it('reports an exclusion the server rejected', async () => {
+    route('POST', /^\/api\/exclusion-filters$/, rejected);
+    await openDetails();
+
+    fireEvent.keyDown(document.body, { key: 'f' });
+
+    await failureNotice(`Entity exclusion could not be added: ${REJECTION}`);
+  });
+
+  it('reports an exclusion that could not be removed, and keeps showing it', async () => {
+    server.exclusionFilters = [
+      { id: 7, pattern: 'C:\\Temp\\', filter_type: 'path', created_at: '2026-01-01T00:00:00Z' },
+    ];
+    route('DELETE', /^\/api\/exclusion-filters\/7$/, rejected);
+    await renderTimeline();
+    await openSettings();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Exclusions/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove exclusion C:\\Temp\\' }));
+
+    await failureNotice(`Exclusion could not be removed: ${REJECTION}`);
+    expect(screen.getByRole('button', { name: 'Remove exclusion C:\\Temp\\' })).toBeTruthy();
+  });
+
+  it('reports tags that could not be cleared', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    route('DELETE', /^\/api\/tags$/, rejected);
+    await renderTimeline();
+    await openSettings();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear human tags' }));
+
+    await failureNotice(`Tags could not be cleared: ${REJECTION}`);
+  });
+
+  it('reports an undo the server rejected', async () => {
+    await openDetails();
+    await addTag('dropper');
+    route('DELETE', /\/tags\/dropper$/, rejected);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    await failureNotice(`Undo failed: ${REJECTION}`);
+    expect(screen.getByRole('button', { name: 'Remove tag dropper' })).toBeTruthy();
+  });
+
+  it('closes a failure notice on Dismiss', async () => {
+    route('PUT', /\/bookmark$/, rejected);
+    await openDetails();
+    fireEvent.click(screen.getByRole('button', { name: 'Add human bookmark' }));
+    const message = `Analyst bookmark could not be changed: ${REJECTION}`;
+    await failureNotice(message);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }));
+
+    expect(screen.queryByText(message)).toBeNull();
   });
 });
 
