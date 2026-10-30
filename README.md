@@ -1018,10 +1018,16 @@ with the trimmed copies; earlier versions listed each spelling separately.
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per
-THOR scan. `GET /api/app-state` leaves both out of `active_case.ingestion`, and
-`GET /api/meta` and `GET /api/cases` leave out `ingestion.sources`. The counters,
-such as `identified_scans`, stay. Add `include=scans`, `include=sources`, or
-`include=scans,sources` to get the lists.
+THOR scan, and so do `ingestion.session.scans` and `ingestion.session.sources`
+in the status of a receiver. `GET /api/app-state` leaves both out of
+`active_case.ingestion` and of `ingestion.session`, and `GET /api/meta` and
+`GET /api/cases` leave out `ingestion.sources`. The counters, such as
+`identified_scans`, stay. Add `include=scans`, `include=sources`, or
+`include=scans,sources` to get the lists. `POST /api/cases/{name}/activate`
+and `POST /api/case/close` answer with the app state without the lists.
+`GET /api/ingest` always sends the receiver's lists, `[]` while they are
+empty. Earlier versions of `GET /api/app-state` always sent
+`ingestion.session.scans` and `ingestion.session.sources`.
 
 Deactivating a service case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the

@@ -119,8 +119,9 @@ export function useNetworkIngest({
   }, [announce]);
 
   // A hidden panel does not poll. The launcher keeps refreshing initialState
-  // from /api/app-state, which carries the same receiver state: follow it only
-  // to keep the case list current. The panel fetches again once it is shown.
+  // from /api/app-state, which carries the same receiver state without the
+  // scan and source lists: follow it only to keep the case list current. The
+  // panel fetches again once it is shown.
   useEffect(() => {
     if (!initialState || initialState === followedStateRef.current) return;
     followedStateRef.current = initialState;

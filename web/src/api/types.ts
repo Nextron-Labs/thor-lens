@@ -168,6 +168,8 @@ export interface NetworkIngestSnapshot {
   allow_partial?: boolean;
   error?: string;
   listen_address?: string;
+  // GET /api/ingest always sends both lists. GET /api/app-state leaves them
+  // out unless include=scans or include=sources asks for them.
   sources?: IngestSourceSummary[];
   scans?: IngestScanSummary[];
   case_available?: boolean;

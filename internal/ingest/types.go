@@ -194,8 +194,11 @@ type Summary struct {
 	LastReceivedAt          *time.Time        `json:"last_received_at,omitempty"`
 	FinalizedAt             *time.Time        `json:"finalized_at,omitempty"`
 	AllowPartial            bool              `json:"allow_partial"`
-	Sources                 []SourceSummary   `json:"sources"`
-	Scans                   []ScanSummary     `json:"scans"`
+	// The receiver always lists its sources and scans, [] while there are
+	// none. A status that leaves the lists out, such as the one of
+	// GET /api/app-state, sets them to nil, which omits the keys.
+	Sources []SourceSummary `json:"sources,omitzero"`
+	Scans   []ScanSummary   `json:"scans,omitzero"`
 }
 
 type Snapshot struct {
