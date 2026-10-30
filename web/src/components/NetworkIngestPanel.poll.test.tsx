@@ -416,6 +416,49 @@ describe('NetworkIngestPanel receiver notifications', () => {
   });
 });
 
+describe('NetworkIngestPanel launcher summary', () => {
+  // The receiver status of /api/app-state, which the setup page passes as
+  // initialState: its session leaves out the scan and source lists.
+  function summary() {
+    const state = session({ identified_scans: 1 });
+    delete (state.session as { scans?: unknown }).scans;
+    return state;
+  }
+
+  const scan = {
+    scan_ref: 'scan-a',
+    hostname: 'HOST-A',
+    scan_id: 'scan-a',
+    records: 2,
+    first_received_at: '2026-08-24T12:00:00.000Z',
+  };
+
+  it('shows the received case only from its own poll, which lists the scans', async () => {
+    let polls = 0;
+    answer = () => {
+      polls += 1;
+      return polls === 1
+        ? json({ error: 'receiver unavailable' }, 503, 'Service Unavailable')
+        : session({ identified_scans: 1, scans: [scan] });
+    };
+    render(panel({ initialState: summary() as never }));
+    expect(screen.queryByText('Loading the received case…')?.closest('[role="status"]')).toBeTruthy();
+    expect(screen.queryByText('Received case')).toBeNull();
+
+    // The first poll fails: the panel says so instead of an empty scan list.
+    await settle();
+    expect(screen.getByText(/Updates could not be refreshed/)).toBeTruthy();
+    expect(screen.getByText('The received case appears once THOR Lens can load its scans.')).toBeTruthy();
+    expect(screen.queryByText('Received case')).toBeNull();
+
+    await advance(5_000);
+    expect(requestTimes()).toEqual([0, 5_000]);
+    expect(screen.getByText('Received case')).toBeTruthy();
+    expect(screen.getByText('1 scan')).toBeTruthy();
+    expect(screen.queryByText(/Loading the received case|appears once THOR Lens can load/)).toBeNull();
+  });
+});
+
 describe('NetworkIngestPanel copy feedback timing', () => {
   it('shows the copy result for 3 s', async () => {
     Object.defineProperty(navigator, 'clipboard', {
