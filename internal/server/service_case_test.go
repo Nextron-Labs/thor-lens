@@ -34,6 +34,9 @@ func TestManualServiceCaseTransitions(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(casesDir, "unreadable-case"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(casesDir, "unreadable-case", "meta.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	host, err := newCaseHost(Config{CasesDir: casesDir, Port: 8080, MCPPort: -1, ScenarioDir: filepath.Join(root, "scenarios")})
 	if err != nil {
 		t.Fatalf("newCaseHost() error = %v", err)
