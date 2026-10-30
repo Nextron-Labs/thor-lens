@@ -2,6 +2,8 @@ import { useCallback, useEffect, useReducer, useRef } from 'react';
 import * as api from '../api/client';
 import type { ImportJob, ServerAppState } from '../api/types';
 import {
+  importCancellable,
+  importCancelling,
   importFlowJob,
   importFlowReducer,
   importFormErrors,
@@ -57,14 +59,16 @@ async function uploadRefusal(error: unknown, launcher: ImportLauncher): Promise<
  * The browser import of the setup page in the phases of importFlowReducer:
  * the availability check and the upload of a submission, which the analyst
  * can cancel until its last byte is sent, the poll of the accepted job every
- * 750 ms until it ends or the service no longer knows it, and the diagnostic
- * preview of a completed one.
+ * 750 ms until it ends or the service no longer knows it, the cancel of that
+ * job until the service opens its case, and the diagnostic preview of a
+ * completed one.
  */
 export function useImportJob(initialImport?: ImportJob) {
   const [state, dispatch] = useReducer(importFlowReducer, initialImport, initialImportFlow);
   const uploadRef = useRef<AbortController | null>(null);
   const job = importFlowJob(state);
   const cancellable = uploadCancellable(state);
+  const jobCancellable = importCancellable(state);
   const currentJobId = job?.id;
   const currentJobStatus = job?.status;
   const currentDiagnosticCount = job?.diagnostics;
@@ -171,6 +175,18 @@ export function useImportJob(initialImport?: ImportJob) {
     if (cancellable) uploadRef.current?.abort();
   }, [cancellable]);
 
+  // The poll follows the cancel: the job ends as cancelled once the service
+  // has stopped the import.
+  const cancelImport = useCallback(async () => {
+    if (!jobCancellable || !currentJobId) return;
+    dispatch({ type: 'cancelRequested' });
+    try {
+      dispatch({ type: 'jobUpdated', job: await api.cancelImport(currentJobId) });
+    } catch (error: unknown) {
+      dispatch({ type: 'cancelFailed', message: readableError(error) });
+    }
+  }, [currentJobId, jobCancellable]);
+
   const rejectSubmission = useCallback((message: string) => {
     dispatch({ type: 'submitRejected', message });
   }, []);
@@ -190,6 +206,10 @@ export function useImportJob(initialImport?: ImportJob) {
     submit,
     uploadCancellable: cancellable,
     cancelUpload,
+    importCancellable: jobCancellable,
+    cancellingImport: importCancelling(state),
+    cancelImportError: state.phase === 'processing' ? state.cancelError : null,
+    cancelImport,
     rejectSubmission,
     clearFormError,
     reset,

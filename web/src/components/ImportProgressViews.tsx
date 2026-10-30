@@ -38,6 +38,12 @@ interface ImportProgressViewProps {
   caseName: string;
   uploadCancellable: boolean;
   onCancelUpload: () => void;
+  // The running import: whether it can be cancelled now, whether a cancel is
+  // underway, and why the service refused one.
+  importCancellable: boolean;
+  cancellingImport: boolean;
+  cancelImportError: string | null;
+  onCancelImport: () => void;
   pollError: string | null;
 }
 
@@ -49,13 +55,19 @@ export function ImportProgressView({
   caseName,
   uploadCancellable,
   onCancelUpload,
+  importCancellable,
+  cancellingImport,
+  cancelImportError,
+  onCancelImport,
   pollError,
 }: ImportProgressViewProps) {
   const uploadPercent = uploadProgress.total > 0
     ? Math.max(0, Math.min(100, (uploadProgress.loaded / uploadProgress.total) * 100))
     : 0;
   const progress = uploading ? uploadPercent : importProgress(activeJob!);
-  const phase = uploading ? 'Uploading evidence' : displayPhase(activeJob!);
+  const phase = uploading
+    ? 'Uploading evidence'
+    : cancellingImport ? 'Cancelling' : displayPhase(activeJob!);
   const processedBytes = uploading ? uploadProgress.loaded : activeJob!.processed_bytes;
   const totalBytes = uploading ? uploadProgress.total : activeJob!.total_bytes;
   const currentFile = activeJob?.current_file
@@ -149,6 +161,24 @@ export function ImportProgressView({
               Cancel upload
             </Button>
           </Group>
+        ) : (
+          <Group justify="flex-end">
+            <Button
+              variant="default"
+              leftSection={<IconX size={15} />}
+              disabled={!importCancellable}
+              loading={cancellingImport}
+              onClick={onCancelImport}
+            >
+              Cancel import
+            </Button>
+          </Group>
+        )}
+
+        {cancelImportError ? (
+          <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
+            The import could not be cancelled: {cancelImportError}.
+          </Alert>
         ) : null}
 
         {pollError ? (

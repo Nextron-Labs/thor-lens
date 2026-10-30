@@ -95,6 +95,10 @@ export function SetupPage({
     submit: submitImport,
     uploadCancellable,
     cancelUpload,
+    importCancellable,
+    cancellingImport,
+    cancelImportError,
+    cancelImport,
     rejectSubmission,
     clearFormError,
     reset: resetImport,
@@ -385,6 +389,10 @@ export function SetupPage({
         caseName={caseName}
         uploadCancellable={uploadCancellable}
         onCancelUpload={cancelUpload}
+        importCancellable={importCancellable}
+        cancellingImport={cancellingImport}
+        cancelImportError={cancelImportError}
+        onCancelImport={() => void cancelImport()}
         pollError={pollError}
       />
     );
