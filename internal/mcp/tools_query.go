@@ -54,7 +54,7 @@ func (h *Handler) registerQueryTools() {
 
 	// get_events_around_time - Get events within a time window
 	h.addTool(mcp.NewTool("get_events_around_time",
-		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation. Saved exclusion filters hide neighbors, never the event_id pivot."),
+		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation. Saved exclusion filters hide neighbors, never the event_id pivot. The reply lists the events nearest the center, taken in turn before and after it; total counts the events in the window, and has_more says that some were left out. The window has no pages: narrow window_minutes or raise limit to see the rest, or list the window with search_events (from, to, offset)."),
 		mcp.WithString("timestamp", mcp.Description("Center timestamp (ISO 8601 format)")),
 		mcp.WithString("event_id", mcp.Description("Event ID to use as the center timestamp")),
 		mcp.WithNumber("window_minutes", mcp.Description("Time window in minutes in each direction (default 30, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),

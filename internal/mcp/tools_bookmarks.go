@@ -86,17 +86,8 @@ func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.Cal
 		// only the bookmarked events that remain.
 		filter := storage.EventsFilter{EventIDs: eventIDs, ExclusionPatterns: patterns}
 		var failure *mcp.CallToolResult
-		if page, failure = h.pageEvents(ctx, filter, limit, offset, "Failed to get events"); failure != nil {
+		if page, failure = h.pageEventsCounted(ctx, filter, limit, offset, "Failed to get events"); failure != nil {
 			return failure, nil
-		}
-		if len(page.events) == 0 && offset > 0 {
-			// A page past the end has no row to carry the total.
-			filter.Limit = 1
-			first, err := h.query.GetEventsContext(ctx, filter)
-			if err != nil {
-				return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
-			}
-			page.total = first.Total
 		}
 	}
 

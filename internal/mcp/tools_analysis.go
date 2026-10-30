@@ -65,6 +65,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 		respectExclusionsArgument(),
 	), h.handleGetFileActivity)
 
@@ -75,6 +76,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 		respectExclusionsArgument(),
 	), h.handleGetProcessActivity)
 
@@ -85,6 +87,7 @@ func (h *Handler) registerAnalysisTools() {
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 		respectExclusionsArgument(),
 	), h.handleGetRegistryActivity)
 }
@@ -286,6 +289,10 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 	if errResult != nil {
 		return errResult, nil
 	}
+	offset := mcp.ParseInt(request, "offset", 0)
+	if offset < 0 {
+		return toolError("offset must be zero or greater"), nil
+	}
 	minScore := mcp.ParseFloat64(request, "min_score", 0)
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
@@ -304,17 +311,14 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 		ExclusionPatterns: patterns,
 	}
 
-	page, failure := h.pageEvents(ctx, filter, limit, 0, "Failed to get activity")
+	page, failure := h.pageEvents(ctx, filter, limit, offset, "Failed to get activity")
 	if failure != nil {
 		return failure, nil
 	}
-	return toolResult(map[string]interface{}{
-		"events":             page.events,
-		"count":              len(page.events),
-		"object_types":       objectTypes,
-		"has_more":           page.hasMore,
-		"exclusions_applied": len(patterns) > 0,
-	}), nil
+	response := page.fields(offset, limit)
+	response["object_types"] = objectTypes
+	response["exclusions_applied"] = len(patterns) > 0
+	return toolResult(response), nil
 }
 
 const (

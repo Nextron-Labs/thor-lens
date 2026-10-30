@@ -3737,9 +3737,11 @@
       ],
       "exclusions_applied": true,
       "has_more": false,
+      "limit": 100,
       "object_types": [
         "file"
-      ]
+      ],
+      "offset": 0
     }
   },
   {
@@ -3819,9 +3821,12 @@
       ],
       "exclusions_applied": true,
       "has_more": true,
+      "limit": 2,
+      "next_offset": 2,
       "object_types": [
         "file"
-      ]
+      ],
+      "offset": 0
     }
   },
   {
@@ -3960,10 +3965,12 @@
       ],
       "exclusions_applied": true,
       "has_more": false,
+      "limit": 100,
       "object_types": [
         "process",
         "process start"
-      ]
+      ],
+      "offset": 0
     }
   },
   {
@@ -4069,10 +4076,13 @@
       ],
       "exclusions_applied": true,
       "has_more": true,
+      "limit": 3,
+      "next_offset": 3,
       "object_types": [
         "registry key",
         "registry value"
-      ]
+      ],
+      "offset": 0
     }
   },
   {
@@ -5695,7 +5705,9 @@
       ],
       "exclusions_applied": true,
       "has_more": false,
+      "limit": 100,
       "logic": "or",
+      "offset": 0,
       "tags": [
         "ioc",
         "reviewed"
@@ -5759,7 +5771,9 @@
       ],
       "exclusions_applied": true,
       "has_more": false,
+      "limit": 100,
       "logic": "and",
+      "offset": 0,
       "tags": [
         "ioc",
         "reviewed"
@@ -5822,7 +5836,10 @@
       ],
       "exclusions_applied": true,
       "has_more": true,
+      "limit": 1,
       "logic": "or",
+      "next_offset": 1,
+      "offset": 0,
       "tags": [
         "ioc"
       ],
@@ -5841,7 +5858,10 @@
       "count": 0,
       "events": [],
       "exclusions_applied": true,
+      "has_more": false,
+      "limit": 100,
       "logic": "or",
+      "offset": 0,
       "tags": [
         "no-such-tag"
       ],
