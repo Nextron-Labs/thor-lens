@@ -207,7 +207,7 @@ func TestPromoteContextEventCreatesExactPrimaryTodo(t *testing.T) {
 func TestCollectInvestigationContextUsesProgressiveWindowsAndReferenceMatches(t *testing.T) {
 	client := &workflowForensicClient{}
 	state := NewInvestigationState("run", "scenario", "mission", nil)
-	engine := &Engine{mcpClient: client, state: state, thinkingLog: NewThinkingLog(false)}
+	engine := &Engine{mcpClient: client, state: state, thinkingLog: NewThinkingLog(false), runState: newRunState()}
 	primary := &mcpclient.Event{
 		EventID: "pivot", Timestamp: time.Date(2026, 1, 13, 9, 17, 0, 0, time.UTC),
 		TsPrecision: "second", TimeKind: "CREATED", ObjectID: "pivot-object",

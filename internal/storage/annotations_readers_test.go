@@ -119,9 +119,9 @@ func annotationSummary(annotations *EventAnnotations) *EventAnnotations {
 
 // The event detail (GetEventAnnotations and GetComments), the Case View and its
 // exports (GetEventAnnotationsFullBatch), the event list
-// (GetEventAnnotationsBatch) and the MCP tools (GetTags, GetBookmarks,
-// GetComments) must report the same annotations of an event: the same
-// provenance and the same order.
+// (GetEventAnnotationsBatch) and the MCP tools (GetTags, GetComments) must
+// report the same annotations of an event: the same provenance and the same
+// order.
 func TestAnnotationReadersAgree(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {
@@ -148,19 +148,12 @@ func TestAnnotationReadersAgree(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetTags() error = %v", err)
 			}
-			bookmarks, err := store.GetBookmarks(eventID)
-			if err != nil {
-				t.Fatalf("GetBookmarks() error = %v", err)
-			}
 			comments, err := store.GetComments(eventID)
 			if err != nil {
 				t.Fatalf("GetComments() error = %v", err)
 			}
 			if got, want := annotationsJSON(t, &EventAnnotations{Tags: tags}), annotationsJSON(t, &EventAnnotations{Tags: single.Tags}); got != want {
 				t.Errorf("GetTags() = %s\nGetEventAnnotations().Tags = %s", got, want)
-			}
-			if got, want := annotationsJSON(t, &EventAnnotations{Bookmarks: bookmarks}), annotationsJSON(t, &EventAnnotations{Bookmarks: single.Bookmarks}); got != want {
-				t.Errorf("GetBookmarks() = %s\nGetEventAnnotations().Bookmarks = %s", got, want)
 			}
 
 			detail := *single

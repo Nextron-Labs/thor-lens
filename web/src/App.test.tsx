@@ -1163,7 +1163,7 @@ describe('App right-click menus', () => {
     fireEvent.click(screen.getByText('Event 0 title'));
     await screen.findByRole('tab', { name: 'Overview' });
     // The title in the details header; the other one is in the table row.
-    const title = screen.getAllByText('Event 0 title').find((node) => !node.closest('[aria-selected]'))!;
+    const title = screen.getAllByText('Event 0 title').find((node) => !node.closest('tr'))!;
     select(title);
 
     fireEvent.contextMenu(title);
@@ -1256,7 +1256,7 @@ describe('App keyboard shortcuts', () => {
   // selects that row, which opens the details too.
   const places = ['event table', 'page'] as const;
   const selectedRows = () => screen.getAllByRole('row')
-    .filter((row) => row.getAttribute('aria-selected') === 'true');
+    .filter((row) => row.getAttribute('aria-current') === 'true');
   const selectedTitles = () => selectedRows()
     .map((row) => within(row).getByText(/^Event \d+ title$/).textContent);
   const detailsOpen = () => Boolean(screen.queryByRole('button', { name: 'Close evidence details' }));
@@ -1487,6 +1487,30 @@ describe('App keyboard shortcuts', () => {
     press('d');
     await waitFor(() => expect(latestEventQuery().from).toBeUndefined());
     expect(screen.queryByRole('button', { name: 'Clear Selection' })).toBeNull();
+  });
+});
+
+describe('App search box', { timeout: 15_000 }, () => {
+  const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
+  const searchedTexts = (path: string) => requestsTo('GET', path)
+    .map(({ url }) => url.searchParams.get('q'))
+    .filter((text) => text !== null);
+
+  it('queries the typed text once, after a pause', async () => {
+    await renderTimeline();
+    await settle();
+    const searchBox = screen.getByLabelText<HTMLInputElement>('Search evidence');
+
+    for (const text of ['f', 'fi', 'fil', 'file1']) {
+      fireEvent.change(searchBox, { target: { value: text } });
+    }
+    expect(searchedTexts('/api/events')).toEqual([]);
+
+    await waitFor(() => expect(searchedTexts('/api/events')).toEqual(['file1']));
+    await settle();
+    expect(searchedTexts('/api/events')).toEqual(['file1']);
+    expect(searchedTexts('/api/filtered-counts')).toEqual(['file1']);
+    expect(searchBox.value).toBe('file1');
   });
 });
 

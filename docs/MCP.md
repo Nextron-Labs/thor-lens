@@ -27,9 +27,9 @@ For a receiver-only service, no browser activation is required:
 
 When no explicit `--case` is supplied, the receiver destination becomes the
 active service case as soon as its first non-empty batch is queryable. Before
-then, the Operations view reports that it is waiting for receiver data and the
-MCP route has no active case. Supplying an explicit `--case` keeps that case
-active instead. The receiver also never replaces a case opened in the UI before
+then, the setup page's **Connect AI** tab reports **Waiting for receiver data**
+and the MCP route has no active case. Supplying an explicit `--case` keeps that
+case active instead. The receiver also never replaces a case opened in the UI before
 its first batch arrives.
 
 MCP routes return a no-active-case error while no service case is active.
@@ -357,6 +357,25 @@ changing the result:
 - Request `_meta` (the case activation identity and data version) is not an
   argument; a `_meta` member inside `arguments` is ignored.
 
+### Names kept for compatibility
+
+Some tools name the same idea differently. These names stay, as do the tool
+names: the built-in agents' prompts, request checks and MCP client use them,
+and so do other MCP clients. They get no aliases either: the argument gate
+refuses any name a tool does not publish, so an alias would be one more
+published argument for the same value in every `tools/list`, and a model could
+send either or both. A name that has to change gets such an alias only for a
+transition: the new name is published beside the old one, the old one is
+marked deprecated here, and a later release removes it.
+
+| Names | Meaning |
+|---|---|
+| `window_minutes` of `get_events_around_time` (default 30) and `time_window_minutes` of `find_related_events` (default 60) | The same: minutes in each direction of the pivot. Both tools report the window they used as `window_minutes`, `find_related_events` inside `temporal_matches`. |
+| `time_kinds` and `scan_states` of `search_events`; `states[]` of `list_scans` | `search_events` takes a comma-separated string, such as `CREATED,MODIFIED`; `list_scans` takes an array. |
+| `selection_id`, and `id` of an exclusion filter; `event_id` | Selections and exclusion filters have integer IDs; events have 16-character hexadecimal string IDs. |
+| `total_types`, `total_kinds`, `total_hostnames`, `total_tags`, `total_buckets` | The number of entries in the reply's list, which holds all of them; not a number of events. A `total`, `total_matches`, or `total_bookmarks` beside a paged or cut list counts every matching item, the ones not returned included. The `total` of `bulk_add_tag` and `bulk_add_to_selection` counts the distinct IDs of the request. |
+| `data_version` | Results report a number; the `search_events` argument is declared as a string and accepts the number too. |
+
 ### Text limits
 
 The write tools apply the web API's rules to the text they store. Blanks
@@ -437,9 +456,9 @@ event is not cut.
 | Tool | Parameters | Result |
 |---|---|---|
 | `get_case_info` | none | Case/population overview with the primary source file and the source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, population context including observed/tracked scans, live state, and denominator availability, and `list_bounds` for the lists below. |
-| `get_object_type_counts` | `{respect_exclusions}` | Event counts grouped by `object_type`, the highest count first and equal counts by name. |
+| `get_object_type_counts` | `{respect_exclusions}` | Event counts grouped by `object_type` as the `object_type` filter of `search_events` matches it, ignoring case and the blanks around it; each type is named by its most common spelling. The highest count first and equal counts by name. |
 | `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`, the highest count first and equal counts by name. |
-| `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname; rows without one count as `(unknown)`. |
+| `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname as stored, the spelling the `hostname` filter of `search_events` matches; rows with an empty hostname count as `(unknown)`. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
 | `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score: the highest count first, then the highest score, and equal ones by entity and object type. Default limit: 25; maximum: 200. |
 
@@ -702,7 +721,7 @@ The scope is applied before counting neighbors or applying the result limit.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. |
+| `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |

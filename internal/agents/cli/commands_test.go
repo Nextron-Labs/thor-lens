@@ -29,6 +29,8 @@ func writeScenarioTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// Every scenario that validates is mission-based, so list shows no step count:
+// it was 0 for each of them.
 func TestListPrintsTheScenariosOfADirectory(t *testing.T) {
 	dir := writeScenarioTree(t, map[string]string{
 		"built-in/alpha.yaml":     "version: \"2\"\nid: alpha\nname: Alpha\ndescription: First scenario\nmission: m\n",
@@ -50,17 +52,14 @@ func TestListPrintsTheScenariosOfADirectory(t *testing.T) {
 		"\n" +
 		"Found 3 scenario(s) in " + dir + ":\n\n" +
 		"📄 " + filepath.Join(dir, "beta.yml") + "\n" +
-		"   Name: Beta\n" +
-		"   Steps: 0\n\n" +
+		"   Name: Beta\n\n" +
 		"📄 " + filepath.Join(dir, "built-in", "alpha.yaml") + "\n" +
 		"   Name: Alpha\n" +
 		"   Description: First scenario\n" +
-		"   Version: 2\n" +
-		"   Steps: 0\n\n" +
+		"   Version: 2\n\n" +
 		"📄 " + filepath.Join(dir, "custom", "nested", "gam.yaml") + "\n" +
 		"   Name: Gamma\n" +
-		"   Version: 1\n" +
-		"   Steps: 0\n\n"
+		"   Version: 1\n\n"
 	if stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
 	}
@@ -69,8 +68,8 @@ func TestListPrintsTheScenariosOfADirectory(t *testing.T) {
 	}
 }
 
-// list reports a directory without valid scenarios, empty, missing or with
-// invalid files only, and still succeeds: it is not a check (validate is).
+// list reports a directory without valid scenarios, empty or with invalid
+// files only, and still succeeds: it is not a check (validate is).
 func TestListWithoutValidScenarios(t *testing.T) {
 	empty := t.TempDir()
 	invalidOnly := writeScenarioTree(t, map[string]string{"broken.yaml": "name: Missing id\nmission: m\n"})
@@ -78,7 +77,6 @@ func TestListWithoutValidScenarios(t *testing.T) {
 		name, dir, wantStdout string
 	}{
 		{"empty directory", empty, "No valid scenarios found in " + empty + "\n"},
-		{"missing directory", filepath.Join(empty, "missing"), "No valid scenarios found in " + filepath.Join(empty, "missing") + "\n"},
 		{"invalid files only", invalidOnly, "⚠️  Validation errors:\n" +
 			"   " + filepath.Join(invalidOnly, "broken.yaml") + ": scenario validation failed: scenario id is required\n\n" +
 			"No valid scenarios found in " + invalidOnly + "\n"},
@@ -90,6 +88,19 @@ func TestListWithoutValidScenarios(t *testing.T) {
 				t.Errorf("exit code %d, stdout %q, stderr %q; want 0, %q and no stderr", exitCode, stdout, stderr, test.wantStdout)
 			}
 		})
+	}
+}
+
+// A --scenario-dir that does not exist is an error, as it is for validate,
+// not a directory without scenarios: a mistyped path in a script must not
+// pass.
+func TestListRefusesAMissingScenarioDirectory(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	stdout, stderr, exitCode := runCLI(t, "list", "--scenario-dir", missing)
+
+	if want := "Error: scenario directory does not exist: " + missing + "\n"; exitCode != 1 || stdout != "" || stderr != want {
+		t.Errorf("exit code %d, stdout %q, stderr %q; want 1, nothing and %q", exitCode, stdout, stderr, want)
 	}
 }
 

@@ -20,6 +20,10 @@ When the application runs from the repository root:
   falls back silently; a file that exists but fails to load (invalid YAML, a
   value out of range, a disabled default provider, no read permission) is
   reported as a warning in the server log with its path and the reason.
+- A run started from Agent Management reads the same files, but a file that
+  exists and fails to load is not skipped: the start is refused (HTTP `500`)
+  with the file's path and the reason, so a run never starts with other
+  settings than the stored ones. Fix the file, or save the settings again.
 - Saving from Agent Management writes `./config/agent_config.yaml` atomically
   (a temporary file in the same directory is flushed and renamed over it), with
   mode `0600` when the file is created. An existing file keeps its permissions.
@@ -29,7 +33,13 @@ When the application runs from the repository root:
   existing `.bak` is never overwritten, so remove it to keep a newer backup. If
   the copy cannot be written, the save is refused.
 - `thorlens-agents run` reads `./config/agent_config.yaml` by default and accepts
-  another file with `--config`.
+  another file with `--config`. Without the default file it uses the built-in
+  defaults; a file that exists but does not load stops the run with its path
+  and the reason. The CLI does not read `~/.thorlens-agents/config.yaml`.
+- A key that is not a setting, such as a misspelled `timeout_secs`, does not
+  stop a file from loading, but it is ignored: the server log (or the CLI's
+  stderr) gets a warning with the file, the line, and the key. Saving from
+  Agent Management drops such keys.
 
 The `config/` directory is ignored by Git because it may contain API keys. Do
 not commit, paste, or log a populated configuration. The configuration API
@@ -310,6 +320,11 @@ The former `safety.require_cloud_explicit` setting and the CLI flag
 `--allow-cloud` are deprecated and ignored. Files and scripts that still contain
 them keep working, and saving the configuration drops the key.
 
+Saves from earlier versions also wrote an `mcp` block (`server_url`,
+`timeout_seconds`, `retry_attempts`) that nothing read: the CLI takes
+`--server`, and the server gives its workers its own endpoint. The block is
+ignored, and saving drops it.
+
 Local Ollama avoids a cloud transfer only when its configured base URL actually
 points to a local service.
 
@@ -337,7 +352,7 @@ Useful run flags:
 | `--scenario` | Mission YAML to run; required. |
 | `--dry-run` | Perform retrieval and model analysis without changing annotations. |
 | `--max-actions` | Override the scenario annotation-action limit. |
-| `--debug` | Print verbose operational details and enable debug-level logging on stderr. Without it only warnings and errors are logged. |
+| `--debug` | Print verbose operational details and enable debug-level logging on stderr. Without it only warnings and errors are logged. After the run, the statistics and the thinking log go to `agent-debug-<time>.log` in the working directory; a file that cannot be written is reported on stderr. |
 
 Build this binary on the operating system where it will run. A binary compiled
 for another platform is not portable.

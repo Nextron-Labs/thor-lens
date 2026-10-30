@@ -109,8 +109,7 @@ func newAssessmentVerdictEngine(
 		state:              state,
 		patternTracker:     NewPatternTracker(5),
 		thinkingLog:        NewThinkingLog(false),
-		eventCache:         make(map[string]mcpclient.Event),
-		queuedFollowUps:    make(map[string]struct{}),
+		runState:           newRunState(),
 		assessmentRecorder: recorder,
 		scenario: &scenario.Scenario{
 			ID:      "ordinary-scenario",

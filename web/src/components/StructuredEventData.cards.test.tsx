@@ -269,6 +269,8 @@ describe('ReasonsDetails with THOR findings', () => {
       '57b649ef-ff42-4fb0-8bf6-62da243a1708',
       'References',
       'https:/<REDACTED_PATH>/troubleshoot-microsoft-defender-antivirus',
+      'False Positives',
+      'Unlikely',
     ]);
     expect(fields(details(card, 'Rule details'))).toEqual([
       ['Origin', 'internal'],
@@ -404,6 +406,8 @@ describe('ReasonsDetails with THOR findings', () => {
       '3',
       'References',
       'https://example.org/rules/ps-encoded',
+      'False Positives',
+      'Admin scripts',
       'Host',
       'WS-0042',
     ]);
@@ -547,6 +551,135 @@ describe('ReasonsDetails shows each field once', () => {
   });
 });
 
+// The records and lists under keys a card does not read itself: a list of
+// values as chips and a record as its fields, under the key; anything else
+// in a section, as the Subject tab shows it.
+describe('records and lists a card does not read itself', () => {
+  it('shows the import diagnostic of an unparsed input record', () => {
+    // What the importer stores as the reasons of a record cut off mid-line.
+    const view = renderView(
+      <ReasonsDetails
+        raw={JSON.stringify({
+          import_diagnostic: {
+            kind: 'malformed_json',
+            line: 3,
+            message: 'unexpected end of JSON input',
+            preserved: true,
+            raw_sha256: 'f6e9a0d2214daf75bcd44f509d3ab6bc28181a93246134ef3509d4d7e268ff88',
+            source_file: 'audit.jsonl',
+          },
+        })}
+      />,
+    );
+    // Without a summary, the finding is titled by its place.
+    expect(lines(view)).toEqual([
+      'Detection reasons',
+      '1',
+      'Finding 1',
+      'Finding 1',
+      'Rule details',
+      'Import Diagnostic',
+      'Kind',
+      'malformed_json',
+      'Line',
+      '3',
+      'Message',
+      'unexpected end of JSON input',
+      'Preserved',
+      'True',
+      'Raw Sha256',
+      'f6e9a0d2214daf75bcd44f509d3ab6bc28181a93246134ef3509d4d7e268ff88',
+      'Source File',
+      'audit.jsonl',
+    ]);
+  });
+
+  it('puts an empty value and a list of records in sections', () => {
+    renderView(
+      <ReasonsDetails
+        raw={JSON.stringify([{
+          ...SIGMA_REASON,
+          signature: {
+            rule_name: 'Windows Defender Threat Detected',
+            false_positives: [],
+            related: [{ id: 'cf0c254b-22f1-4b2b-8221-e137b3c0af94', type: 'derived' }],
+          },
+          matched: undefined,
+        }])}
+      />,
+    );
+    expect(lines(details(cards('.reason-card')[0], 'Rule details'))).toEqual([
+      'Rule details',
+      'False Positives',
+      '0 items',
+      'Related',
+      '1 item',
+      'Id',
+      'Type',
+      'cf0c254b-22f1-4b2b-8221-e137b3c0af94',
+      'derived',
+    ]);
+  });
+
+  it('shows the records and lists of a match, its data and its context', () => {
+    renderView(
+      <ReasonsDetails
+        raw={JSON.stringify([{
+          ...YARA_REASON,
+          matched: [{
+            data: { data: 'UPX0', encoding: 'plain', sections: ['.text', 'UPX0'] },
+            context: { data: '00555058300000', encoding: 'hex', window: { before: 4, after: 4 } },
+            offset: 512,
+            field: '/content',
+            rule_strings: ['$upx0', '$upx1'],
+          }],
+        }])}
+      />,
+    );
+    expect(lines(details(cards('.reason-card')[0], 'String details'))).toEqual([
+      'String details',
+      'Context',
+      '00555058300000',
+      'Context Encoding',
+      'hex',
+      'Sections',
+      '.text',
+      'UPX0',
+      'Context Window',
+      'Before',
+      '4',
+      'After',
+      '4',
+      'Rule Strings',
+      '$upx0',
+      '$upx1',
+    ]);
+  });
+
+  it('shows the records and lists of a reference', () => {
+    renderView(
+      <ReferencesDetails
+        raw={JSON.stringify([{
+          target_id: 'Process:4242',
+          relation_name: 'parent',
+          image: { path: 'C:\\Windows\\explorer.exe', signed: true },
+        }])}
+      />,
+    );
+    expect(lines(cards('.reference-card')[0])).toEqual([
+      'Reference 1',
+      'parent',
+      'Target',
+      'Process:4242',
+      'Image',
+      'Path',
+      'C:\\Windows\\explorer.exe',
+      'Signed',
+      'True',
+    ]);
+  });
+});
+
 describe('ReferencesDetails with THOR references', () => {
   it('shows each relation and its target, and offers to open the target', () => {
     const view = renderView(
@@ -607,6 +740,58 @@ describe('ReferencesDetails with THOR references', () => {
     { raw: '["Process:7","Process:8"]', shown: ['Related objects', '2', 'Items', '2 items', 'Process:7', 'Process:8'] },
   ])('shows $raw as $shown.0', ({ raw, shown }) => {
     expect(lines(renderView(<ReferencesDetails raw={raw} />))).toEqual(shown);
+  });
+});
+
+// THOR writes its reasons and references as lists of records. A list that
+// also holds other values shows each entry under its number, as many as the
+// heading counts.
+describe('lists that mix records with other values', () => {
+  const heading = () => lines(document.querySelector('.structured-view-heading')!);
+
+  it('shows every entry of a reason list', () => {
+    renderView(
+      <ReasonsDetails raw={JSON.stringify([HEURISTIC_REASON, 'Registry key larger than 1 MB', ['T1112', 'T1547']])} />,
+    );
+    expect({ heading: heading(), cards: cards('.reason-card').map((card) => lines(card)) }).toEqual({
+      heading: ['Detection reasons', '3'],
+      cards: [
+        [
+          'Finding 1',
+          'Uncommon size of registry key',
+          '50',
+          'Matched strings',
+          '1',
+          'String 1',
+          '1096142',
+          'field <REDACTED_PATH>/size',
+          'offset 0',
+          'Rule details',
+          'Origin',
+          'internal',
+          'Kind',
+          'Internal Heuristic',
+        ],
+        ['Finding 2', 'Registry key larger than 1 MB'],
+        ['Finding 3', 'Items', '2 items', 'T1112', 'T1547'],
+      ],
+    });
+  });
+
+  it('shows every entry of a reference list, numbered by its place', () => {
+    renderView(
+      <ReferencesDetails raw={JSON.stringify(['Process:4242', THOR_REFERENCES[2]])} onSelectEvent={() => {}} />,
+    );
+    expect({ heading: heading(), cards: cards('.reference-card').map((card) => lines(card)) }).toEqual({
+      heading: ['Related objects', '2'],
+      cards: [
+        ['Reference 1', 'Process:4242'],
+        ['Reference 2', 'file', 'relates to', 'Target', 'File:<REDACTED_PATH>\\64bitmailagent.exe'],
+      ],
+    });
+    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Open referenced object File:<REDACTED_PATH>\\64bitmailagent.exe',
+    ]);
   });
 });
 

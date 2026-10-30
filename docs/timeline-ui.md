@@ -56,10 +56,11 @@ Removing a saved case deletes its case directory and cannot be undone; see
 [`../README.md`](../README.md#managing-cases) for the complete distinction.
 
 To identify an incomplete network scan, open **Operations** and review the
-**Network receiver** section. The coverage banner inside a case is an aggregate
-summary; the **Receiver scans** table is the authoritative place to
-find the **Completion not observed** row (or a reported error state), including
-its hostname, scan ID, last receipt time, record count, and latest THOR error.
+**Scans in this case** table below the **Network receiver** section. The
+coverage banner inside a case is an aggregate summary; that table is the
+authoritative place to find the **Completion not observed** row (or a reported
+error state), including its hostname, scan ID, last receipt time, record count,
+and latest THOR error.
 See
 [Network ingestion](network-ingestion.md#identify-an-incomplete-attempt).
 
@@ -132,6 +133,11 @@ and Hosts appears, expanded, only for multi-host cases. Counts are loaded
 independently from the current evidence page, so a brief loading state is
 normal when a case opens. The refresh button reloads evidence and annotations.
 
+Selecting a counted value lists the events counted for it, and excluding it
+lists the rest. Object Types ignores case and the blanks around a type, so it
+lists each type once, under its most common spelling. Hosts lists every
+hostname as stored, blanks around it included, and filters by that spelling.
+
 An active-filter summary appears above the table. It distinguishes imported
 source records from expanded timeline points and provides direct views for
 assessments without timeline time and observation-only scan messages. Extreme timestamp
@@ -174,9 +180,13 @@ of the latest evidence in the last bar. Back and forward controls traverse recen
 selections. **Clear Selection**, a double-click on the plot, and `d` remove the
 selected range: the histogram returns to the configured date window or, once
 the whole case range was shown (for example with **Case range**), to the whole
-case range. With the keyboard, `Tab` reaches the bars, the arrow keys, `Home`,
-and `End` move between them, `Enter` or `Space` zooms into the focused bar, and
-`Esc` clears the selection. The histogram height is also resizable.
+case range. With the keyboard, `Tab` reaches the bars, and the arrow keys,
+`Home`, and `End` move between them. With `Shift`, they mark the bars from the
+one where the marking started to the focused one, and the marked range shows
+under the axis. `Enter` or `Space` zooms into the marked bars or, when none are
+marked, the focused bar. `Esc` unmarks the bars or, when none are marked,
+clears the selection. A move without `Shift`, leaving the bars, or a drag
+unmarks them. The histogram height is also resizable.
 
 The automatic bar size fits the range the bars can cover. Without a selected
 range, that is the case's timeline evidence inside the configured date window,
@@ -209,7 +219,9 @@ THOR logs. Time basis, record role, observation time, and source file/line are
 available explicitly. The scope bar reports assessment timestamp coverage and
 offers one-click views for all assessments, detection-bearing assessments,
 assessments without timeline time, and scan messages. Selecting a row opens its detail view; a right
-click opens actions for filtering, annotations, exclusions, and selections.
+click on a row, on the details, or on a Case card opens actions to show related
+events and to copy the event ID or entity. `Command/Ctrl+C` on a focused row
+copies its visible cells, separated by tabs, unless text is selected.
 Selecting useful text also offers quick search/filter actions.
 
 The inspector can follow resolvable references into another event while keeping

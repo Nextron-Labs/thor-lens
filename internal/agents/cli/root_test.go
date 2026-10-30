@@ -24,10 +24,7 @@ const cliChildEnv = "THORLENS_AGENTS_TEST_CHILD"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(cliChildEnv) != "" {
-		if err := Execute(); err != nil {
-			os.Exit(1)
-		}
-		os.Exit(0)
+		os.Exit(ExitCode(Execute()))
 	}
 	os.Exit(m.Run())
 }

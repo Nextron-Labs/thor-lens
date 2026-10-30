@@ -303,6 +303,9 @@ func (r *Receiver) CheckFinalize(allowPartial bool, removing []ScanRemoval) erro
 	}
 	r.processMu.RLock()
 	defer r.processMu.RUnlock()
+	// A record written and not counted yet would make its spool look changed.
+	r.appendsMu.Lock()
+	defer r.appendsMu.Unlock()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	keys, _, err := r.unchangedScanRemovalsLocked(removing)

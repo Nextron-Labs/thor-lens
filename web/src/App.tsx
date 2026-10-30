@@ -952,6 +952,7 @@ function App({
       searchInputRef={searchInputRef}
       autoFocusSearch={searchFocusRequested}
       onFiltersChange={setFilters}
+      onSearchChange={applySearch}
       onSearch={submitSearch}
       onRefresh={refreshData}
       onRetryFacetCounts={() => void retryFacetCounts()}

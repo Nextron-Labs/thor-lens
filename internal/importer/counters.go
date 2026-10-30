@@ -2,6 +2,8 @@ package importer
 
 import (
 	"encoding/json"
+	"strings"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
@@ -59,6 +61,111 @@ func (c *Counters) Add(other Counters) {
 	c.TimestampErrors += other.TimestampErrors
 	c.Diagnostics += other.Diagnostics
 	c.BlankLines += other.BlankLines
+}
+
+// addRecord counts an imported record, as parsed, and the timeline rows it
+// became. The input lines and bytes are counted by the reader.
+func (c *Counters) addRecord(parsed parsedLine) {
+	for _, evt := range parsed.events {
+		if timeline.IsUntimedEvent(evt) {
+			c.UntimedRows++
+			if strings.EqualFold(evt.RecordKind, "message") && evt.ObservedAt != nil {
+				c.ObservationOnlyRows++
+			} else {
+				c.FullyUntimedRows++
+			}
+		} else {
+			c.TimelineTimedRows++
+			if evt.TimeKind == timeline.ExtractedLogTimeKind {
+				c.ExtractedLogTimes++
+			}
+		}
+		c.TimelineRows++
+	}
+	c.SourceRecords++
+	assessmentRecord := false
+	timedAssessmentRecord := false
+	for _, evt := range parsed.events {
+		if !strings.EqualFold(evt.RecordKind, "assessment") {
+			continue
+		}
+		assessmentRecord = true
+		if !timeline.IsUntimedEvent(evt) {
+			timedAssessmentRecord = true
+		}
+	}
+	if assessmentRecord {
+		c.AssessmentSourceRecords++
+		if timedAssessmentRecord {
+			c.TimedAssessmentRecords++
+		}
+		if parsed.detectionBearing {
+			c.DetectionBearingSourceRecords++
+		}
+	}
+	if parsed.fallback {
+		c.FallbackLines++
+		c.ParseErrors++
+	} else {
+		c.NormalizedLines++
+	}
+	if parsed.diagnostic != nil {
+		c.Diagnostics++
+		if parsed.diagnostic.kind == diagnosticInvalidTimestamp {
+			c.TimestampErrors++
+		}
+	}
+}
+
+// importAggregates is what the records of an import add up to besides their
+// counters: the timeline rows by object type, time basis and record kind,
+// the records by object type, the host names and the time range of the timed
+// rows.
+type importAggregates struct {
+	objectTypeCounts       map[string]int64
+	sourceObjectTypeCounts map[string]int64
+	timeBasisCounts        map[string]int64
+	recordKindCounts       map[string]int64
+	hostnameSet            map[string]struct{}
+	minTs, maxTs           time.Time
+}
+
+func newImportAggregates() importAggregates {
+	return importAggregates{
+		objectTypeCounts:       make(map[string]int64),
+		sourceObjectTypeCounts: make(map[string]int64),
+		timeBasisCounts:        make(map[string]int64),
+		recordKindCounts:       make(map[string]int64),
+		hostnameSet:            make(map[string]struct{}),
+	}
+}
+
+// addRecord adds an imported record, as parsed, and its timeline rows.
+func (a *importAggregates) addRecord(parsed parsedLine) {
+	for _, evt := range parsed.events {
+		a.objectTypeCounts[evt.ObjectType]++
+		if evt.TimeBasis != "" {
+			a.timeBasisCounts[evt.TimeBasis]++
+		}
+		if evt.RecordKind != "" {
+			a.recordKindCounts[evt.RecordKind]++
+		}
+		if evt.Hostname != "" {
+			a.hostnameSet[evt.Hostname] = struct{}{}
+		}
+		if timeline.IsUntimedEvent(evt) {
+			continue
+		}
+		if a.minTs.IsZero() || evt.Ts.Before(a.minTs) {
+			a.minTs = evt.Ts
+		}
+		if a.maxTs.IsZero() || evt.Ts.After(a.maxTs) {
+			a.maxTs = evt.Ts
+		}
+	}
+	if len(parsed.events) > 0 {
+		a.sourceObjectTypeCounts[parsed.events[0].ObjectType]++
+	}
 }
 
 // progress returns the case-wide snapshot of c for phase. InputBytes is

@@ -27,6 +27,9 @@ interface ColumnDescriptor<Id extends string = string> {
   description?: string;
   // The cell tooltip.
   cellTitle?: (event: EventSummary) => string | undefined;
+  // The cell as Command/Ctrl+C on its row copies it: its value, without the
+  // badges beside it, and every tag.
+  text: (event: EventSummary) => string;
   render: (event: EventSummary, context: ColumnContext) => React.ReactNode;
 }
 
@@ -38,6 +41,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Score',
     defaultVisible: true,
     defaultWidth: MIN_COLUMN_WIDTH,
+    text: (event) => event.score > 0 ? String(Math.round(event.score)) : '-',
     render: (event) => event.score > 0 ? (
       <Badge
         size="xs"
@@ -61,6 +65,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Level',
     defaultVisible: false,
     defaultWidth: 55,
+    text: (event) => event.level || '-',
     render: (event) => event.level ? (
       <Text size="xs" style={{ fontSize: 11, color: getLevelColor(event.level) }}>
         {event.level}
@@ -75,6 +80,7 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: true,
     defaultWidth: 125,
     description: 'Incident or artifact time used for timeline placement. Observed only means THOR recorded when it assessed the element, but no timeline time is available.',
+    text: (event) => formatEventTime(event, true),
     render: (event) => (
       <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
         {formatEventTime(event, true)}
@@ -87,6 +93,7 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: false,
     defaultWidth: 125,
     description: 'When THOR observed or assessed the element. This scan time does not determine incident timeline placement.',
+    text: (event) => event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-',
     render: (event) => (
       <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
         {event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-'}
@@ -98,6 +105,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Host',
     defaultVisible: false,
     defaultWidth: 110,
+    text: (event) => event.hostname || '-',
     render: (event, { comparedHostnames }) => (
       <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
         {event.hostname ? (
@@ -117,6 +125,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Type',
     defaultVisible: true,
     defaultWidth: 95,
+    text: (event) => event.object_type,
     render: (event) => (
       <Badge
         size="xs"
@@ -137,6 +146,7 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: true,
     defaultWidth: 75,
     description: 'The kind of timeline timestamp. UNTIMED means no suitable timeline time; a THOR observation time may still be available.',
+    text: (event) => event.time_kind || '-',
     render: (event) => (
       <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
         {event.time_kind || '-'}
@@ -148,6 +158,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Time Basis',
     defaultVisible: false,
     defaultWidth: 90,
+    text: (event) => formatTimeBasis(event.time_basis),
     render: (event) => (
       <Text
         size="xs"
@@ -164,6 +175,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Role',
     defaultVisible: false,
     defaultWidth: 100,
+    text: (event) => formatRecordKind(event.record_kind),
     render: (event) => (
       <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
         {formatRecordKind(event.record_kind)}
@@ -176,6 +188,7 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: false,
     defaultWidth: 95,
     cellTitle: (event) => event.module,
+    text: (event) => event.module || '-',
     render: (event) => (
       <Text size="xs" c="dimmed" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {event.module || '-'}
@@ -187,6 +200,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Title',
     defaultVisible: true,
     defaultWidth: 220,
+    text: (event) => event.title,
     render: (event) => (
       <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
         {event.bookmarked && (
@@ -231,6 +245,7 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: true,
     defaultWidth: 450,
     cellTitle: (event) => event.entity,
+    text: (event) => event.entity,
     render: (event) => (
       <Text size="xs" c="dimmed" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {event.entity}
@@ -243,6 +258,7 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: false,
     defaultWidth: 150,
     cellTitle: formatSource,
+    text: formatSource,
     render: (event) => (
       <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {formatSource(event)}
@@ -254,6 +270,7 @@ const COLUMN_DESCRIPTORS = [
     label: 'Tags',
     defaultVisible: false,
     defaultWidth: 90,
+    text: (event) => (event.tags || []).join(', '),
     render: (event) => event.tags && event.tags.length > 0 && (
       <Group gap={2}>
         {event.tags.slice(0, 2).map(tag => (
@@ -376,6 +393,28 @@ const CELL_STYLE: React.CSSProperties = {
 };
 const SCORE_CELL_STYLE: React.CSSProperties = { ...CELL_STYLE, paddingInline: 4 };
 
+// The visible cells of a row, separated by tabs. A row shows tabs and line
+// breaks as spaces, and the copy stays one line of cells.
+function rowText(event: EventSummary, visibleColumns: Set<ColumnId>): string {
+  return ALL_COLUMNS
+    .filter((column) => visibleColumns.has(column.id))
+    .map((column) => column.text(event).replace(/[\t\r\n]+/g, ' '))
+    .join('\t');
+}
+
+// Command/Ctrl+C on a row copies the row, unless text is selected: the
+// browser copies that.
+function isRowCopyKey(keyboardEvent: React.KeyboardEvent): boolean {
+  if (!(keyboardEvent.ctrlKey || keyboardEvent.metaKey) || keyboardEvent.altKey || keyboardEvent.shiftKey) {
+    return false;
+  }
+  if (keyboardEvent.key.toLowerCase() !== 'c') return false;
+  const selection = window.getSelection();
+  return !selection || selection.isCollapsed || !selection.toString();
+}
+
+type RowCopyStatus = 'copied' | 'failed' | null;
+
 interface EventRowProps {
   event: EventSummary;
   selected: boolean;
@@ -384,6 +423,7 @@ interface EventRowProps {
   visibleColumns: Set<ColumnId>;
   comparedHostnames: string[];
   onSelectEvent: (event: EventSummary) => void;
+  onCopyRow: (text: string) => void;
   onOpenContextMenu?: (event: EventSummary, position: { x: number; y: number }) => void;
 }
 
@@ -397,6 +437,7 @@ const EventRow = memo(function EventRow({
   visibleColumns,
   comparedHostnames,
   onSelectEvent,
+  onCopyRow,
   onOpenContextMenu,
 }: EventRowProps) {
   const receiving = event.scan_state === 'receiving';
@@ -415,10 +456,15 @@ const EventRow = memo(function EventRow({
         if (keyboardEvent.key === 'Enter' || keyboardEvent.key === ' ') {
           keyboardEvent.preventDefault();
           onSelectEvent(event);
+        } else if (isRowCopyKey(keyboardEvent)) {
+          keyboardEvent.preventDefault();
+          onCopyRow(rowText(event, visibleColumns));
         }
       }}
       tabIndex={tabbable ? 0 : -1}
-      aria-selected={selected}
+      // aria-selected is for the rows of a grid, and the arrow keys move
+      // between events here, not between cells as in a grid.
+      aria-current={selected ? 'true' : undefined}
       onContextMenu={(e) => {
         if (!onOpenContextMenu) return;
         e.preventDefault();
@@ -556,6 +602,27 @@ export function EventTable({
     getInitialValueInEffect: false,
   });
   const [resizingColumn, setResizingColumn] = useState<ColumnId | null>(null);
+  const [rowCopyStatus, setRowCopyStatus] = useState<RowCopyStatus>(null);
+  const rowCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (rowCopyTimerRef.current !== null) window.clearTimeout(rowCopyTimerRef.current);
+  }, []);
+
+  // Stable, so the memoized rows do not re-render. navigator.clipboard is
+  // undefined outside a secure context (plain HTTP on a non-loopback host);
+  // reading writeText from it then throws inside the try block.
+  const copyRow = useCallback(async (text: string) => {
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      copied = false;
+    }
+    if (rowCopyTimerRef.current !== null) window.clearTimeout(rowCopyTimerRef.current);
+    setRowCopyStatus(copied ? 'copied' : 'failed');
+    rowCopyTimerRef.current = window.setTimeout(() => setRowCopyStatus(null), copied ? 1_800 : 5_000);
+  }, []);
 
   // The case name is only known after the first render, and useLocalStorage
   // keeps serving the previous key's values for one render after its key
@@ -774,11 +841,13 @@ export function EventTable({
         sortMode={sortMode}
         observationSortAvailable={observationTimeAvailable}
         updating={loading}
+        rowCopyStatus={rowCopyStatus}
         onToggleColumn={toggleColumn}
         onSortModeChange={onSortModeChange}
       />
       <ScrollArea viewportRef={viewportRef} style={{ flex: 1 }} scrollbarSize={8}>
         <Table
+          aria-label="Evidence"
           highlightOnHover
           verticalSpacing={4}
           horizontalSpacing="sm"
@@ -878,6 +947,7 @@ export function EventTable({
                   visibleColumns={visibleColumns}
                   comparedHostnames={comparedHostnames}
                   onSelectEvent={onSelectEvent}
+                  onCopyRow={copyRow}
                   onOpenContextMenu={onOpenContextMenu}
                 />
               );
@@ -905,6 +975,7 @@ function TableHeader({
   sortMode,
   observationSortAvailable,
   updating,
+  rowCopyStatus = null,
   onToggleColumn,
   onSortModeChange,
 }: { 
@@ -913,6 +984,7 @@ function TableHeader({
   sortMode: EventSortMode;
   observationSortAvailable: boolean;
   updating: boolean;
+  rowCopyStatus?: RowCopyStatus;
   onToggleColumn: (id: ColumnId) => void;
   onSortModeChange: (mode: EventSortMode) => void;
 }) {
@@ -944,6 +1016,14 @@ function TableHeader({
               <Loader size={12} color="forensicBlue" />
               <Text size="xs" c="dimmed">Updating…</Text>
             </Group>
+          ) : null}
+          {rowCopyStatus === 'copied' ? (
+            <Text size="xs" c="forensicGreen.4" role="status">Row copied</Text>
+          ) : null}
+          {rowCopyStatus === 'failed' ? (
+            <Text size="xs" c="red.4" role="alert">
+              The row could not be copied. Select its text and copy it manually.
+            </Text>
           ) : null}
         </Group>
         <Menu shadow="md" width={180} position="bottom-end">

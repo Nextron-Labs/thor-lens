@@ -71,6 +71,22 @@ describe('toBarModel', () => {
     expect(model.hostStrip.map(({ key }) => key)).toEqual(['alpha']);
   });
 
+  it('names the first of tied hosts by name and rounds the shares', () => {
+    const tied: TimeBucket = { ...TOTAL, total: 3, hostname_counts: { gamma: 1, beta: 1, alpha: 1 } };
+
+    expect(toBarModel({ mode: 'count', bucket: tied, totalBucket: TOTAL }, OPTIONS).ariaLabel)
+      .toBe('2024-03-01 UTC, 3 selected of 40 total timeline points, highest selected score 85, 3 hosts; largest contributor alpha with 1 timeline point, 33%');
+    expect(toBarModel({ mode: 'count', bucket: tied, totalBucket: TOTAL }, { ...OPTIONS, comparedHostnames: ['beta'] }).ariaLabel)
+      .toBe('2024-03-01 UTC, 3 selected of 40 total timeline points, highest selected score 85, host breakdown: beta 1 timeline point, 33%; Other hosts 2 timeline points, 67%');
+  });
+
+  it('says that an empty bucket has no host breakdown', () => {
+    const empty = emptyCountBucket(TOTAL.bucket);
+
+    expect(toBarModel({ mode: 'count', bucket: empty, totalBucket: TOTAL }, { ...OPTIONS, comparedHostnames: ['alpha'] }).ariaLabel)
+      .toBe('2024-03-01 UTC, 0 selected of 40 total timeline points, highest selected score 0, no host breakdown available');
+  });
+
   it('draws an empty bucket without a minimum height', () => {
     const empty = emptyCountBucket('2024-03-02T00:00:00Z');
     const model = toBarModel({ mode: 'count', bucket: empty, totalBucket: empty }, { ...OPTIONS, comparedHostnames: ['alpha'] });

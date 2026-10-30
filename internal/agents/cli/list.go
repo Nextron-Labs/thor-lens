@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"os"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/spf13/cobra"
@@ -27,6 +29,10 @@ func init() {
 func runList(cmd *cobra.Command, args []string) error {
 	if listScenarioDir == "" {
 		return fmt.Errorf("--scenario-dir is required")
+	}
+	// The scenario package treats a missing directory as an empty one.
+	if _, err := os.Stat(listScenarioDir); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("scenario directory does not exist: %s", listScenarioDir)
 	}
 
 	// Use ValidateScenarioDir for recursive search (includes subdirectories)
@@ -55,7 +61,6 @@ func runList(cmd *cobra.Command, args []string) error {
 			Name:        sc.Name,
 			Description: sc.Description,
 			Version:     sc.Version,
-			Steps:       len(sc.Steps),
 		})
 	}
 
@@ -74,7 +79,6 @@ func runList(cmd *cobra.Command, args []string) error {
 		if sc.Version != "" {
 			fmt.Printf("   Version: %s\n", sc.Version)
 		}
-		fmt.Printf("   Steps: %d\n", sc.Steps)
 		fmt.Println()
 	}
 
@@ -86,5 +90,4 @@ type scenarioInfo struct {
 	Name        string
 	Description string
 	Version     string
-	Steps       int
 }

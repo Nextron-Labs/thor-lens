@@ -154,9 +154,14 @@ object field.
 Epoch and other zero/sentinel values in the new audit envelope are excluded
 from timeline placement while the original record is preserved. An epoch date
 can be stored deliberately in archive metadata; it does not by itself prove
-that a timestamp was missing. THOR's unset Windows time,
-`2185-07-21T23:34:33.709551616Z`, is excluded in every format, including
-legacy audit records.
+that a timestamp was missing. THOR's unset times are excluded in every format,
+including legacy audit records: the unset Windows time
+`2185-07-21T23:34:33.709551616Z`, the unset OLE date `1899-12-30T00:00:00Z`,
+which a scheduled task without a next run reports, and the unset DOS date
+`1979-11-30T00:00:00Z` of an archive member whose date fields are zero. The
+earliest DOS date, `1980-01-01T00:00:00Z`, stays on the timeline: archivers
+write it on purpose, and files extracted from such archives keep it as their
+modification time.
 An observation time (`meta.time`, an audit message `time` or
 `timestamps.OBSERVED`) outside 1677-09-22 to 2262-04-11 UTC cannot be stored.
 Lens leaves it out of `observed_at` and reports an `invalid_timestamp` import
@@ -540,9 +545,9 @@ provisional.
 When the receiver is started without an explicit `--case`, Lens automatically
 activates its destination as the service case after the first non-empty batch
 has been published. MCP clients and built-in AI workers can then use the live
-case without a browser action. Until that first batch exists, the Operations UI
-reports that MCP is waiting for receiver data. The receiver never silently
-displaces another service case, whether it was selected with `--case` or opened
+case without a browser action. Until that first batch exists, the setup page's
+**Connect AI** tab reports **Waiting for receiver data**. The receiver never
+silently displaces another service case, whether it was selected with `--case` or opened
 in the UI before the first batch arrived. Operations shows both the receiver
 destination and the case MCP is actually serving.
 
@@ -698,7 +703,7 @@ The web UI is organized around analyst review workflows:
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
 - Detail inspector with timeline and observation-time semantics, source file/line provenance, normalized fields, structured AI assessments, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, reference drill-down, and annotation controls.
-- Context menu and text selection helpers for quick tagging, filtering, and selections.
+- Context menu and text selection helpers for quick tagging, filtering, selections, and copying an event's ID or entity; `Command/Ctrl+C` copies a focused table row.
 - Explicit, separately counted handling for source records, expanded timeline points, untimed assessments, scan activity, and extreme timestamp outliers.
 - Case view with **Actionable**, **Needs review**, **AI-cleared**, and
   **Dismissed** lanes; grouped AI-assessment consensus and provenance; human/AI
@@ -976,8 +981,10 @@ broken pipe or a reset instead of an early refusal.
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
 unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`
 for an invalid request, configuration, or scenario (including a step-based
-one), `404` for a scenario file that does not exist, and `503` when the server
-runs without MCP (`--mcp-port 0`) or is closing the case. A batch where some
+one), `404` for a scenario file that does not exist, `503` when the server
+runs without MCP (`--mcp-port 0`) or is closing the case, and `500` when the
+request has no `config` and the stored configuration file exists but cannot be
+loaded (see [Agent configuration](docs/agents/config.md)). A batch where some
 scenarios start answers `200` and lists the others in `failed`; a batch where
 none starts answers the status that all its failures share, `400` when they
 differ but are all the request's, and `500` otherwise. Pause, resume, and stop
@@ -986,7 +993,13 @@ pause or resume now. `GET /api/agents/runs/{id}`, its `/thinking`, `/steps`,
 `/stats` and `/annotations`, `POST /api/agents/runs/{id}/revert-annotations`
 and `DELETE /api/agents/runs/{id}` answer `404` for a run that does not exist,
 and `500` when the run history cannot be read or written. `/steps` answers
-`[]` for a run without steps. The scenario editor's `GET` and `PUT
+`[]` for a run without steps. `/annotations` lists the run's attribution
+records in ID order, at most `limit` (default 1000, at most 10,000); its
+`truncated` is `true` when more follow, and `after_id` set to the last `id`
+returned reads them. `POST /api/agents/runs/{id}/revert-annotations`
+answers `409` for a run that is pending or running, for a stopped run whose
+worker has not returned yet (a stop records the run as cancelled at once),
+and for a run whose annotations were undone already. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 
@@ -1005,7 +1018,8 @@ event lists compare tags the same way, the stored ones included: deleting
 `%20x%20` removes the tag `x`, and a tag that an earlier version stored with
 blanks is removed and found under its trimmed spelling too. Earlier versions
 compared the stored tag exactly, so such a delete answered `ok` and removed
-nothing.
+nothing. `GET /api/tags` counts such a tag under its trimmed spelling, together
+with the trimmed copies; earlier versions listed each spelling separately.
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per

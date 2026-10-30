@@ -13,8 +13,8 @@ import (
 
 // These tests cover the agent handlers' answers that the other agent API
 // tests leave out: the run list's paging and filter, the request errors of the
-// run annotations, a failing steps query, malformed configuration saves and a
-// scenario request without a path.
+// run annotations, failing steps and stats queries, malformed configuration
+// saves and a scenario request without a path.
 
 // The run list is newest first. limit caps it and falls back to 500 when it is
 // not a positive number; status filters it, and a filter that matches nothing
@@ -151,7 +151,7 @@ func TestAgentRunAnnotationsAnswers(t *testing.T) {
 		t.Errorf("bookmarks = %d, want 0", got)
 	}
 	requireAgentAnswer(t, "run without annotations", get(handler, "run-clean", ""), http.StatusOK,
-		`{"annotations":[],"count":0,"run_id":"run-clean"}`)
+		`{"annotations":[],"count":0,"run_id":"run-clean","truncated":false}`)
 	for _, query := range []string{"?limit=many", "?limit=0", "?limit=-3"} {
 		requireAgentAnswer(t, "limit "+query, get(handler, "run-annotated", query), http.StatusBadRequest,
 			`{"error":"limit must be a positive integer"}`)
@@ -185,6 +185,32 @@ func TestAgentRunStepsReportAFailingQuery(t *testing.T) {
 
 	requireAgentError(t, "steps", serveAgentRequest(handler.HandleGetAgentRunSteps, http.MethodGet,
 		"/api/agents/runs/run-1/steps", "run-1", ""), http.StatusInternalServerError)
+}
+
+// A run whose steps or statistics cannot be read answers 500, as /steps and
+// /stats do, instead of a run without steps or statistics.
+func TestAgentRunReportsFailingStepsAndStatsQueries(t *testing.T) {
+	for _, test := range []struct{ name, breakQuery string }{
+		{"steps", `DROP TABLE agent_steps`},
+		{"stats", `ALTER TABLE agent_stats RENAME COLUMN updated_at TO touched_at`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			caseDir := t.TempDir()
+			store, err := status.NewStatusStore(caseDir)
+			if err != nil {
+				t.Fatalf("NewStatusStore() error = %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			if err := store.CreateRun("run-1", "Scenario", "scenario.yaml", false); err != nil {
+				t.Fatal(err)
+			}
+			execStatusSQL(t, caseDir, test.breakQuery)
+			handler := &APIHandler{agentService: &AgentService{statusStore: store, workers: make(map[string]*AgentWorker)}}
+
+			requireAgentError(t, "run", serveAgentRequest(handler.HandleGetAgentRun, http.MethodGet,
+				"/api/agents/runs/run-1", "run-1", ""), http.StatusInternalServerError)
+		})
+	}
 }
 
 // A configuration save whose body is not one known JSON object is refused and

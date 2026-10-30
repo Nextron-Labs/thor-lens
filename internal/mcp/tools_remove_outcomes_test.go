@@ -67,8 +67,8 @@ func TestRemoveToolsReportNoOp(t *testing.T) {
 	removeTool(t, handler, "remove_bookmark", map[string]any{"event_id": otherID}, unchangedReply)
 	removeTool(t, handler, "remove_bookmark", map[string]any{"event_id": fileID}, removedReply)
 	removeTool(t, handler, "remove_bookmark", map[string]any{"event_id": fileID}, unchangedReply)
-	if bookmarks, err := handler.annotations.GetBookmarks(otherID); err != nil || len(bookmarks) != 1 {
-		t.Fatalf("analyst bookmark of %s = %#v, err = %v; want it kept", otherID, bookmarks, err)
+	if annotations, err := handler.annotations.GetEventAnnotations(otherID); err != nil || len(annotations.Bookmarks) != 1 {
+		t.Fatalf("annotations of %s = %#v, err = %v; want the analyst bookmark kept", otherID, annotations, err)
 	}
 
 	// Selections. Older versions stored any string as a member; removing such

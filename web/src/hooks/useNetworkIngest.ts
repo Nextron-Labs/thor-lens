@@ -22,9 +22,11 @@ function pollInterval(response: NetworkIngestResponse): number {
  * The receiver state of GET /api/ingest for the Receiver panel. While active,
  * it polls every 2 s while a sender is connected or the case is being sealed,
  * every 5 s otherwise and every 30 s while receiving is off; after failures it
- * waits 5, 10, 20 and then 30 s. It pauses while the page is hidden, and
- * triggerRefresh polls at once. While inactive it does not poll and follows
- * initialState, which the launcher keeps current, without showing it.
+ * waits 5, 10, 20 and then 30 s. Each poll sends the ETag of the state it
+ * shows, so an unchanged state answers 304 without a body. It pauses while
+ * the page is hidden, and triggerRefresh polls at once. While inactive it
+ * does not poll and follows initialState, which the launcher keeps current,
+ * without showing it.
  * It tells onCasesChanged about new receiver data and a sealed case, announces
  * session changes, and moves the focus to terminalStatusRef when sealing ends.
  */
@@ -50,6 +52,8 @@ export function useNetworkIngest({
   const [refreshing, setRefreshing] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const responseRef = useRef<NetworkIngestResponse | null>(initialState ?? null);
+  // The ETag of the polled state that responseRef shows, if the server sent one.
+  const etagRef = useRef<string | null>(null);
   const followedStateRef = useRef(initialState);
   const onCasesChangedRef = useRef(onCasesChanged);
   const previousSessionStateRef = useRef('');
@@ -160,11 +164,18 @@ export function useNetworkIngest({
       controller = new AbortController();
       if (responseRef.current === null) setRefreshing(true);
       try {
-        const nextResponse = await api.getNetworkIngest(controller.signal);
+        const fetched = await api.getNetworkIngestIfChanged(etagRef.current, controller.signal);
         if (stopped) return;
         failureCount = 0;
-        applyResponse(nextResponse);
-        schedule(pollInterval(nextResponse));
+        if (fetched) {
+          etagRef.current = fetched.etag;
+          applyResponse(fetched.response);
+        } else {
+          // 304 Not Modified: the state shown is current.
+          setLastUpdatedAt(new Date());
+          setRefreshError(null);
+        }
+        schedule(responseRef.current ? pollInterval(responseRef.current) : IDLE_POLL_INTERVAL_MS);
       } catch (error: unknown) {
         if (stopped || (error instanceof DOMException && error.name === 'AbortError')) return;
         failureCount += 1;

@@ -3,13 +3,23 @@ package storage
 import "fmt"
 
 // Test-only readers and shorthands for AnnotationsStore. Production code uses
-// UpsertAIAssessmentWithOutcome and never reads the case disposition audit log.
+// UpsertAIAssessmentWithOutcome and GetEventAnnotations and never reads the
+// case disposition audit log.
 
 // UpsertAIAssessment persists one structured conclusion and drops the write
 // outcome that most tests do not need.
 func (s *AnnotationsStore) UpsertAIAssessment(assessment AIAssessment) (*AIAssessment, error) {
 	stored, _, err := s.UpsertAIAssessmentWithOutcome(assessment)
 	return stored, err
+}
+
+// GetBookmarks returns the bookmarks of an event as GetEventAnnotations does.
+func (s *AnnotationsStore) GetBookmarks(eventID string) ([]Bookmark, error) {
+	annotations, err := s.GetEventAnnotations(eventID)
+	if err != nil {
+		return nil, err
+	}
+	return annotations.Bookmarks, nil
 }
 
 // GetCaseDispositionHistory returns the immutable decision log for an event.

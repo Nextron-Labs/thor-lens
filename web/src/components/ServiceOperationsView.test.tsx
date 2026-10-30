@@ -1,10 +1,25 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CaseMeta, NetworkIngestResponse, OperationsResponse } from '../api/types';
-import { theme } from '../theme';
+import type {
+  CaseMeta,
+  IngestScanSummary,
+  MCPInfo,
+  NetworkIngestResponse,
+  NetworkIngestSnapshot,
+  OperationsResponse,
+} from '../api/types';
+import { getHostnameColor, theme } from '../theme';
+import { formatAbsoluteTime } from '../utils/format';
 import { ServiceOperationsView } from './ServiceOperationsView';
+
+// Each scan row paints the color swatch of its host once per render, so the
+// calls count the rows that rendered.
+vi.mock('../theme', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../theme')>();
+  return { ...actual, getHostnameColor: vi.fn(actual.getHostnameColor) };
+});
 
 // The view polls a fake server: every fetch goes to a route the test defines.
 // Timers are faked, so a poll runs only when a test advances the clock.
@@ -108,12 +123,54 @@ function serverError(): Response {
   return json({ error: 'service unavailable' }, 503, 'Service Unavailable');
 }
 
-function renderView() {
+function renderView(mcpInfo?: MCPInfo) {
   render(
     <MantineProvider theme={theme} env="test">
-      <ServiceOperationsView meta={meta} />
+      <ServiceOperationsView meta={meta} mcpInfo={mcpInfo} />
     </MantineProvider>,
   );
+}
+
+const NOW = Date.parse('2026-08-24T12:00:00.000Z');
+
+function ago(seconds: number): string {
+  return new Date(NOW - seconds * 1_000).toISOString();
+}
+
+// GET /api/ingest of an open receive session that writes to the active case.
+function receiving(
+  scans: IngestScanSummary[],
+  session: Partial<NetworkIngestSnapshot> = {},
+): NetworkIngestResponse {
+  return {
+    enabled: true,
+    accepting: true,
+    case_name: 'case-a',
+    session: { case_name: 'case-a', lifecycle: 'open', active_connections: 0, scans, ...session },
+  };
+}
+
+// The value and detail lines below a figure's label.
+function figure(label: string, container: HTMLElement = document.body): string[] {
+  return [...within(container).getByText(label).parentElement!.children]
+    .slice(1)
+    .map((line) => line.textContent ?? '');
+}
+
+// A badge's text and the color it is drawn in.
+function badge(element: Element): [string, string | undefined] {
+  const root = element.closest('.mantine-Badge-root') ?? element;
+  const color = /--badge-color:\s*var\(--mantine-color-([a-zA-Z]+)/.exec(root.getAttribute('style') ?? '');
+  return [root.textContent ?? '', color?.[1]];
+}
+
+function cells(table: HTMLElement): string[][] {
+  return within(table).getAllByRole('row').slice(1)
+    .map((row) => [...row.querySelectorAll('td')].map((cell) => cell.textContent ?? ''));
+}
+
+function renderedHosts(): string[] {
+  return vi.mocked(getHostnameColor).mock.calls.map(([hostname]) => hostname).sort();
 }
 
 // Lets pending fetches, their JSON bodies and the state updates they cause
@@ -156,6 +213,7 @@ beforeEach(() => {
   });
   route('GET /api/operations', () => operations);
   route('GET /api/ingest', () => receiver);
+  vi.mocked(getHostnameColor).mockClear();
 });
 
 afterEach(() => {
@@ -258,5 +316,278 @@ describe('ServiceOperationsView receiver status', () => {
     const section = view.getByRole('region', { name: 'Network receiver' });
     expect(section.textContent).toContain('Receiving stopped');
     expect(section.textContent).not.toContain('Not accepting');
+  });
+});
+
+describe('ServiceOperationsView scans table', () => {
+  const scans: IngestScanSummary[] = [
+    {
+      scan_ref: 'scan-b',
+      hostname: 'HOST-B',
+      scan_id: 'scan-b',
+      records: 1200,
+      finish_observed: true,
+      coverage: 'count_consistent',
+      last_received_at: ago(3 * 3600),
+    },
+    {
+      scan_ref: 'scan-c',
+      hostname: 'HOST-C',
+      scan_id: 'scan-c',
+      records: 5,
+      last_error_message: 'disk full',
+      last_received_at: ago(90),
+    },
+    {
+      scan_ref: 'scan-a',
+      hostname: ' host-a ',
+      scan_id: 'scan-a',
+      records: 30,
+      connected: true,
+      last_received_at: ago(2 * 3600),
+    },
+    { scan_ref: 'scan-x', finish_observed: true, conflicting_finish: true, coverage: 'count_consistent' },
+  ];
+
+  it('lists connected scans first, then the most recently received', async () => {
+    vi.setSystemTime(NOW);
+    route('GET /api/ingest', () => receiving(scans));
+    renderView();
+    await settle();
+
+    const section = screen.getByRole('region', { name: 'Scans in this case' });
+    const table = within(section).getByRole('table');
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect({
+      description: within(section).getByText('Receiver progress by source host and THOR scan.').tagName,
+      count: badge(within(section).getByText('4 scans')),
+      scrollLabel: section.querySelectorAll('[aria-label="Received scans in the active case"]').length,
+      // The column headers stay in view while the rows scroll, as in the Receiver.
+      sticky: table.querySelector('thead')?.hasAttribute('data-sticky'),
+      headers: within(table).getAllByRole('columnheader').map((header) => header.textContent),
+      cells: cells(table),
+      badges: rows.map((row) => [...row.querySelectorAll('.mantine-Badge-root')].map(badge)),
+      healthNames: rows.map((row) => row.querySelectorAll('.mantine-Badge-root')[1].getAttribute('aria-label')),
+      times: rows.map((row) => row.querySelector('time')?.getAttribute('datetime') ?? null),
+    }).toEqual({
+      description: 'P',
+      count: ['4 scans', 'gray'],
+      scrollLabel: 1,
+      sticky: true,
+      headers: ['Host', 'Scan ID', 'Records', 'Completion / health', 'Last received'],
+      cells: [
+        ['host-a', 'scan-a', '30', 'ReceivingNot reported', '2h ago'],
+        ['HOST-C', 'scan-c', '5', 'Completion not observedError', '1m ago'],
+        ['HOST-B', 'scan-b', '1,200', 'CompleteHealthy', '3h ago'],
+        ['Unknown host', 'Not identified', '—', 'CompleteNeeds review', '—'],
+      ],
+      badges: [
+        [['Receiving', 'blue'], ['Not reported', 'gray']],
+        [['Completion not observed', 'gray'], ['Error', 'red']],
+        [['Complete', 'green'], ['Healthy', 'green']],
+        [['Complete', 'green'], ['Needs review', 'orange']],
+      ],
+      healthNames: ['Not reported', 'Error: disk full', 'Healthy', 'Needs review'],
+      times: [ago(2 * 3600), ago(90), ago(3 * 3600), null],
+    });
+  });
+
+  it('says when no scan is identified yet', async () => {
+    route('GET /api/ingest', () => receiving([]));
+    renderView();
+    await settle();
+
+    const section = screen.getByRole('region', { name: 'Scans in this case' });
+    expect({
+      table: within(section).queryByRole('table'),
+      count: within(section).getByText('0 scans').tagName,
+      title: within(section).getByText('No identified scan yet').tagName,
+      // The Receiver's words for when a row appears.
+      caption: within(section).getByText('Scan rows appear as soon as THOR Lens can identify a hostname and scan ID.').tagName,
+    }).toEqual({ table: null, count: 'SPAN', title: 'P', caption: 'P' });
+  });
+
+  it('renders only the rows whose scan or relative time changed', async () => {
+    vi.setSystemTime(NOW);
+    const steady: IngestScanSummary[] = [
+      { scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 10, last_received_at: ago(2 * 3600) },
+      { scan_ref: 'scan-b', hostname: 'HOST-B', scan_id: 'scan-b', records: 20, last_received_at: ago(3 * 3600) },
+      { scan_ref: 'scan-c', hostname: 'HOST-C', scan_id: 'scan-c', records: 30, last_received_at: ago(50) },
+    ];
+    let current = steady;
+    route('GET /api/ingest', () => receiving(current));
+    renderView();
+    await settle();
+    expect(renderedHosts()).toEqual(['HOST-A', 'HOST-B', 'HOST-C']);
+
+    // Five seconds later only the time of HOST-C reads differently.
+    vi.mocked(getHostnameColor).mockClear();
+    await advance(5_000);
+    expect(renderedHosts()).toEqual(['HOST-C']);
+    expect(cells(screen.getByRole('table'))[0]).toEqual(['HOST-C', 'scan-c', '30', 'Completion not observedNot reported', '55s ago']);
+
+    // The record count of HOST-B changes, and HOST-C now reads "1m ago".
+    vi.mocked(getHostnameColor).mockClear();
+    current = steady.map((scan) => (scan.scan_ref === 'scan-b' ? { ...scan, records: 21 } : scan));
+    await advance(5_000);
+    expect(renderedHosts()).toEqual(['HOST-B', 'HOST-C']);
+
+    // Nothing that is shown changes.
+    vi.mocked(getHostnameColor).mockClear();
+    await advance(5_000);
+    expect(renderedHosts()).toEqual([]);
+  });
+});
+
+describe('ServiceOperationsView figures', () => {
+  it('shows the case, volume and receiver figures', async () => {
+    vi.setSystemTime(NOW);
+    route('GET /api/operations', () => ({
+      ...operations,
+      case_storage_bytes: 3 * 1024 * 1024,
+      input_bytes: 1024 * 1024,
+      observed_host_count: 2,
+      storage_volume: { total_bytes: 100 * 1024 ** 3, free_bytes: 30 * 1024 ** 3, available_bytes: 25 * 1024 ** 3 },
+    } satisfies OperationsResponse));
+    route('GET /api/ingest', () => receiving(
+      [{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4 }],
+      {
+        identified_scans: 1,
+        active_connections: 1,
+        records: 1234,
+        bytes: 1536,
+        transport_errors: 1,
+        rejected: 2,
+        last_received_at: ago(120),
+      },
+    ));
+    render(
+      <MantineProvider theme={theme} env="test">
+        <ServiceOperationsView meta={{ ...meta, source_records: 12_000, timeline_timed_rows: 7 }} />
+      </MantineProvider>,
+    );
+    await settle();
+
+    const summary = screen.getByLabelText('Active case summary');
+    const volume = screen.getByRole('region', { name: 'Storage volume' });
+    const receiverSection = screen.getByRole('region', { name: 'Network receiver' });
+    expect({
+      storage: figure('Case storage', summary),
+      storageTitles: [...within(summary).getByText('Case storage').parentElement!.children]
+        .map((line) => line.getAttribute('title')),
+      sourceRecords: figure('Source records', summary),
+      timelinePoints: figure('Timeline points', summary),
+      hosts: figure('Hosts / scans', summary),
+      available: figure('Available to THOR Lens', volume),
+      size: figure('Volume size', volume),
+      free: figure('Filesystem free', volume),
+      connections: figure('Active connections', receiverSection),
+      records: figure('Records received', receiverSection),
+      bytes: figure('Data received', receiverSection),
+      lastInput: figure('Last input', receiverSection),
+      errors: figure('Errors', receiverSection),
+    }).toEqual({
+      storage: ['3.0 MiB', 'Source input 1.0 MiB · 3.0× on disk'],
+      storageTitles: [null, '3.0 MiB', 'Source input 1.0 MiB · 3.0× on disk'],
+      sourceRecords: ['12,000'],
+      timelinePoints: ['7'],
+      hosts: ['2 / 1', 'Observed hosts / receiver scans'],
+      available: ['25 GiB'],
+      size: ['100 GiB'],
+      free: ['30 GiB', 'Includes space reserved by the filesystem'],
+      connections: ['1'],
+      records: ['1,234'],
+      bytes: ['1.5 KiB'],
+      lastInput: ['2m ago', formatAbsoluteTime(ago(120))],
+      errors: ['3', '1 transport · 2 rejected records'],
+    });
+  });
+});
+
+describe('ServiceOperationsView MCP status', () => {
+  const mcpBase: MCPInfo = {
+    enabled: true,
+    available: false,
+    endpoint: 'http://127.0.0.1:8080/mcp',
+    transport: 'streamable-http',
+    local_only: true,
+    authentication: 'none',
+    server_name: 'thor-lens',
+    version: '1',
+    tool_count: 0,
+    resource_count: 0,
+    active_case: '',
+  };
+
+  // The status and binding read as on the Setup page's Connect AI tab and
+  // panel. This view always has an active case, so MCP that serves none
+  // needs its connection checked.
+  it.each([
+    {
+      name: 'no MCP status',
+      mcp: undefined,
+      status: ['Status unknown', 'gray'],
+      binding: ['Active service case', 'No MCP data source'],
+    },
+    {
+      name: 'MCP disabled',
+      mcp: { enabled: false },
+      status: ['Disabled', 'gray'],
+      binding: ['Active service case', 'No MCP data source'],
+    },
+    {
+      name: 'a failed activation',
+      mcp: { status_reason: 'activation_failed', binding_mode: 'receiver' },
+      status: ['Activation failed', 'red'],
+      binding: ['Follows receiver', 'No MCP data source'],
+    },
+    {
+      name: 'a deactivated receiver binding',
+      mcp: { status_reason: 'deactivated', binding_mode: 'receiver' },
+      status: ['Deactivated', 'orange'],
+      binding: ['Receiver following paused', 'No MCP data source'],
+    },
+    {
+      name: 'MCP ready on the active case',
+      mcp: { available: true, active_case: 'case-a', binding_mode: 'manual', active_requests: 2, active_agent_runs: 1 },
+      status: ['Ready', 'green'],
+      binding: ['Manual service case', 'case-a'],
+      requests: '2',
+      workers: '1',
+    },
+    {
+      name: 'an active case MCP does not serve',
+      mcp: { active_case: 'case-a' },
+      status: ['Check connection', 'orange'],
+      binding: ['Active service case', 'case-a'],
+    },
+    {
+      name: 'the first receiver batch',
+      mcp: { status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
+      status: ['Check connection', 'orange'],
+      binding: ['Follows receiver', 'No MCP data source'],
+    },
+    {
+      name: 'no service case',
+      mcp: { status_reason: 'waiting_for_service_case', binding_mode: 'manual' },
+      status: ['Check connection', 'orange'],
+      binding: ['Manual service case', 'No MCP data source'],
+    },
+  ])('shows $name', async ({ mcp, status, binding, requests, workers }) => {
+    renderView(mcp ? { ...mcpBase, ...mcp } as MCPInfo : undefined);
+    await settle();
+
+    const section = screen.getByRole('region', { name: 'MCP & AI workers' });
+    expect({
+      status: [...section.querySelectorAll('.mantine-Badge-root')].map(badge),
+      binding: figure('Case binding', section),
+      requests: figure('Active MCP requests', section),
+      workers: figure('Running AI workers', section),
+    }).toEqual({
+      status: [status],
+      binding,
+      requests: [requests ?? '—'],
+      workers: [workers ?? '—'],
+    });
   });
 });
