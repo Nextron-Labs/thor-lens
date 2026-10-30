@@ -4,9 +4,11 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
@@ -55,6 +57,23 @@ func parquetRowGroups(t *testing.T, eventsDir, month string) (rowGroups []int64,
 		t.Fatal(err)
 	}
 	return rowGroups, eventIDs
+}
+
+// bufferedEventBytes counts every string of an event, so that a string field
+// added to timeline.Event cannot escape the byte budgets.
+func TestBufferedEventBytesCountsEveryString(t *testing.T) {
+	var evt timeline.Event
+	value := reflect.ValueOf(&evt).Elem()
+	fields := 0
+	for i := range value.NumField() {
+		if field := value.Field(i); field.Kind() == reflect.String {
+			field.SetString("12345")
+			fields++
+		}
+	}
+	if got, want := bufferedEventBytes(&evt), int64(unsafe.Sizeof(evt))+int64(5*fields); got != want {
+		t.Fatalf("bufferedEventBytes() = %d for %d strings of 5 bytes, want %d", got, fields, want)
+	}
 }
 
 // A month of wide rows is written in row groups of at most 64 MiB of text,

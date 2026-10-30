@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/apache/arrow/go/v15/arrow"
@@ -21,6 +22,15 @@ import (
 
 const (
 	batchSize = 10000
+	// partitionByteBudget writes a month partition out before batchSize rows
+	// once its buffered events hold this many bytes (bufferedEventBytes).
+	// Building a row group copies every row it holds, so 10,000 rows of a few
+	// megabytes each would need gigabytes.
+	partitionByteBudget = 64 << 20
+	// bufferedByteBudget bounds the bytes the partitions buffer together.
+	// Dates spread over hundreds of months would otherwise buffer up to
+	// batchSize rows in each; above it the largest partition is written out.
+	bufferedByteBudget = 256 << 20
 	// InvalidOutOfRangeTimeKind marks timestamps that cannot be represented by
 	// the signed 64-bit nanosecond storage type.
 	InvalidOutOfRangeTimeKind = "INVALID_OUT_OF_RANGE"
@@ -39,9 +49,12 @@ type ParquetWriter struct {
 	eventsDir string
 	mu        sync.Mutex
 
-	// Buffered events per month partition.
-	partitions map[string][]timeline.Event
-	outputs    map[string]*parquetPartitionOutput
+	// Buffered events per month partition, and their bytes per partition and
+	// in all.
+	partitions     map[string][]timeline.Event
+	partitionBytes map[string]int64
+	bufferedBytes  int64
+	outputs        map[string]*parquetPartitionOutput
 
 	// Arrow schema
 	schema *arrow.Schema
@@ -88,11 +101,12 @@ func NewParquetWriter(eventsDir string) (*ParquetWriter, error) {
 	}, nil)
 
 	return &ParquetWriter{
-		eventsDir:  eventsDir,
-		partitions: make(map[string][]timeline.Event),
-		outputs:    make(map[string]*parquetPartitionOutput),
-		schema:     schema,
-		alloc:      memory.NewGoAllocator(),
+		eventsDir:      eventsDir,
+		partitions:     make(map[string][]timeline.Event),
+		partitionBytes: make(map[string]int64),
+		outputs:        make(map[string]*parquetPartitionOutput),
+		schema:         schema,
+		alloc:          memory.NewGoAllocator(),
 	}, nil
 }
 
@@ -106,13 +120,45 @@ func (w *ParquetWriter) Write(evt timeline.Event) error {
 	// filesystem timestamps while retaining useful time-range pruning.
 	month := evt.Ts.UTC().Format("2006-01") + "-01"
 	w.partitions[month] = append(w.partitions[month], evt)
+	size := bufferedEventBytes(&evt)
+	w.partitionBytes[month] += size
+	w.bufferedBytes += size
 
-	// Flush partition if it reaches batch size
-	if len(w.partitions[month]) >= batchSize {
+	// Flush partition if it reaches batch size or its byte budget
+	if len(w.partitions[month]) >= batchSize || w.partitionBytes[month] >= partitionByteBudget {
 		return w.flushPartition(month)
+	}
+	// Flush the largest partitions while all of them together exceed theirs
+	for w.bufferedBytes > bufferedByteBudget && len(w.partitionBytes) > 0 {
+		if err := w.flushPartition(w.largestPartition()); err != nil {
+			return err
+		}
 	}
 
 	return nil
+}
+
+// bufferedEventBytes is what evt adds to a partition buffer and to the row
+// group flushPartition builds from it: its fixed size and its strings, which
+// buildRecord copies into the columns for each event, also where the events
+// of one record share them.
+func bufferedEventBytes(evt *timeline.Event) int64 {
+	return int64(unsafe.Sizeof(*evt)) + int64(len(evt.EventID)+len(evt.ObjectID)+len(evt.TsPrecision)+
+		len(evt.TimeKind)+len(evt.TimeBasis)+len(evt.ObjectType)+len(evt.Title)+len(evt.Entity)+
+		len(evt.RawObject)+len(evt.RawReasons)+len(evt.RawReferences)+len(evt.RawRecord)+
+		len(evt.Hostname)+len(evt.Level)+len(evt.Module)+len(evt.ScanID)+len(evt.RecordKind)+len(evt.SourceFile))
+}
+
+// largestPartition returns the month whose buffered events hold the most
+// bytes, the earliest month of those that hold equally many.
+func (w *ParquetWriter) largestPartition() string {
+	largest, largestBytes := "", int64(-1)
+	for month, bytes := range w.partitionBytes {
+		if bytes > largestBytes || (bytes == largestBytes && month < largest) {
+			largest, largestBytes = month, bytes
+		}
+	}
+	return largest
 }
 
 func normalizeParquetTimestamp(value time.Time) (time.Time, bool) {
@@ -240,6 +286,8 @@ func (w *ParquetWriter) flushPartition(month string) error {
 
 	// Clear the partition buffer
 	delete(w.partitions, month)
+	w.bufferedBytes -= w.partitionBytes[month]
+	delete(w.partitionBytes, month)
 
 	return nil
 }
