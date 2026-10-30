@@ -40,6 +40,15 @@ func (e *Engine) ensureActionBudget() error {
 	return nil
 }
 
+func (e *Engine) ensureActionBundleBudget(count int) error {
+	stats := e.state.GetStats()
+	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
+	if count < 0 || actions+count > e.limits.maxActions {
+		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
+	}
+	return nil
+}
+
 // actionsTaken is the number of annotation actions a run has written: its
 // tags, comments and bookmarks, which share the run's action budget.
 func actionsTaken(stats ExecutionStats) int {

@@ -215,15 +215,6 @@ func (e *Engine) applyScoreShadowAnnotationBundle(
 	return nil
 }
 
-func (e *Engine) ensureActionBundleBudget(count int) error {
-	stats := e.state.GetStats()
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if count < 0 || actions+count > e.limits.maxActions {
-		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
-	}
-	return nil
-}
-
 func normalizeClaimText(value string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
 }
