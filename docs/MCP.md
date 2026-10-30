@@ -273,8 +273,14 @@ Example client configuration:
 - Write tools trim the blanks around a tag, comment, bookmark label, selection
   name, or exclusion pattern and refuse one over its limit, as the web API
   does; see [Text limits](#text-limits).
-- `search_events`, `get_high_score_events`, and `get_bookmarked_events`
-  expose `has_more` and `next_offset` for pagination.
+- `search_events`, `get_high_score_events`, `get_bookmarked_events`,
+  `get_events_by_tags`, `get_file_activity`, `get_process_activity`, and
+  `get_registry_activity` take `offset` and report `offset`, `limit`,
+  `has_more`, and, while `has_more` is true, `next_offset` for pagination.
+  `get_events_around_time`, `find_related_events`, and
+  `get_log_line_neighborhood` return a neighborhood of a pivot, which has no
+  pages: their `has_more` says that events were left out; narrow the window or
+  raise `limit`.
 - Untimed evidence uses `time_kind: UNTIMED` and `ts_precision: none`. Use
   `include_untimed: true` when a range-filtered search must retain it.
 - Standard JSON log v3 keeps the THOR logging timestamp in `observed_at`; it is
@@ -474,12 +480,12 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
+| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. `hostname` matches the stored hostname exactly, case and blanks included, as `get_hostname_counts` lists it and as the web API's hostname filter matches; `(unknown)` matches events without a hostname. |
 | `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmark state (`bookmarked` and `bookmark_categories`), and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]`, `{max_raw_bytes}` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. Raw fields are cut as for `get_event`. |
-| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. |
+| `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. The events nearest the center are taken in turn before and after it; `total` counts the events in the window and `has_more` says that some were left out. There is no `offset`: narrow the window, raise `limit`, or page through the window with `search_events`. |
 | `get_high_score_events` | `{min_score, limit, offset, respect_exclusions}` | Paginated events at or above the threshold. Default threshold: 50. |
-| `get_events_by_tags` | `tags[]`, `{logic, limit, respect_exclusions}` | Events matching any (`or`, default) or all (`and`) supplied tags, in timeline order. `total_matches` counts the tagged events that the saved exclusion filters leave visible. |
+| `get_events_by_tags` | `tags[]`, `{logic, limit, offset, respect_exclusions}` | Paginated events matching any (`or`, default) or all (`and`) supplied tags, in timeline order. `total_matches` counts the tagged events that the saved exclusion filters leave visible, on every page. Earlier versions took no `offset`, so no more than the first 500 tagged events could be read, and left `has_more` out of an empty result. |
 | `get_bookmarked_events` | `{limit, offset, respect_exclusions}` | Paginated bookmarked events in timeline order. `total_bookmarks` counts the bookmarked events that the saved exclusion filters leave visible; a bookmark whose event is not in the case is not counted. |
 
 Every event row these tools return carries the event's tags, bookmark state,
@@ -503,6 +509,13 @@ alter this fixed order.
 `max_score: 0` is useful for explicitly retrieving unscored evidence. When
 both `min_score` and `max_score` are supplied, the minimum must not exceed the
 maximum.
+
+For `search_events` and `get_hostname_counts`, as for the web UI's hostname
+filter, `WS1` and `ws1` are two hostnames, and `search_events` with
+`hostname: "ws1"` finds no event stored under `WS1`. `get_host`, `list_scans`,
+and the population analysis compare hostnames case-insensitively and without
+the blanks around them. Take the spelling for `search_events` from
+`get_hostname_counts`.
 
 ### Aggregation
 
@@ -664,9 +677,9 @@ disabled, and the warning explains that absence conclusions are unavailable.
 | `find_related_events` | `event_id`, `{time_window_minutes, limit, reference_limit, respect_exclusions}` | Separate reference, entity, and temporal matches, each with `has_more`. Reference matches include their match types and whether the relationship is direct; entity matches include their `match_basis`. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50; default `reference_limit`: the limit. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot, max_raw_bytes}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. Raw fields are cut as for `get_event`. |
 | `summarize_time_range` | `from, to`, `{respect_exclusions}` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
-| `get_file_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | File-event search. |
-| `get_process_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | Process and process-start search. |
-| `get_registry_activity` | `{query, from, to, min_score, limit, respect_exclusions}` | Registry-key and registry-value search. |
+| `get_file_activity` | `{query, from, to, min_score, limit, offset, respect_exclusions}` | Paginated file-event search. |
+| `get_process_activity` | `{query, from, to, min_score, limit, offset, respect_exclusions}` | Paginated process and process-start search. |
+| `get_registry_activity` | `{query, from, to, min_score, limit, offset, respect_exclusions}` | Paginated registry-key and registry-value search. |
 
 `summarize_time_range` counts the timed rows in the range by object type and
 time kind. `high_score_count` is the number of those rows with a score of 50 or
@@ -674,6 +687,13 @@ more; `high_score_events` lists the ten highest of them. `peak_activity` is the
 hour with the most rows, with its row `count` and its maximum and summed score;
 ties go to the higher maximum score, then to the earlier hour. Like the time
 buckets, `peak_activity` considers only rows dated from `2000-01-01` on.
+
+The three activity tools page like `search_events`, in timeline order, but
+report no total and no data or exclusion version. Earlier versions took no
+`offset`, so no more than the first 500 matching events could be read. Their
+`query` is the text search of `search_events`: it covers object IDs and
+references too, not only titles, entities, and raw objects as their
+descriptions said before.
 
 `find_related_events` can correlate references for untimed evidence. It
 searches at most 64 of the pivot's distinct reference target IDs, the first 64
@@ -723,7 +743,7 @@ The scope is applied before counting neighbors or applying the result limit.
 |---|---|---|
 | `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
-| `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
+| `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the tag in that category. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
@@ -733,6 +753,12 @@ The scope is applied before counting neighbors or applying the result limit.
 ordinary MCP and worker mutations should remain `agent` so the UI can preserve
 attribution. `bulk_add_tag` does not accept structured provenance and is not the
 right mutation path for score-shadow findings.
+
+A repeated `add_tag` is not an error: it answers `success: true`,
+`added: false`, `status: "unchanged"`, and a message saying that the tag was
+not added again. With run provenance the call still records the run's
+attribution for the tag. Earlier versions answered every call with
+"Tag ... added".
 
 ### Bulk write results
 
@@ -785,12 +811,24 @@ stayed.
 | `set_bookmark` | `event_id`, `{label}` | Adds the agent bookmark, or replaces its label. The label is stored, but no MCP tool returns it. |
 | `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 
+`set_bookmark` answers `success: true` with `added` and `status`, which say
+what the call changed on the agent's bookmark; an analyst's bookmark on the
+event is never changed:
+
+| `status` | `added` | Meaning |
+|---|---|---|
+| `applied` | `true` | The event had no agent bookmark; this call added it. |
+| `relabeled` | `false` | The agent bookmark had another label; this call replaced it. |
+| `unchanged` | `false` | The agent bookmark already had this label. With run provenance, the run's attribution is still recorded. |
+
+Earlier versions answered every call with "Event ... bookmarked".
+
 ### Selections
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_selections` | none | Named selections and their IDs. |
-| `create_selection` | `name` | Creates a uniquely named selection. |
+| `create_selection` | `name` | Creates a uniquely named selection. A name that is taken (compared after trimming, case-sensitively) is a tool error that carries the existing selection's `selection_id` and `name`; nothing is created. Earlier versions returned the database's `UNIQUE constraint failed` message instead. |
 | `get_selection_events` | `selection_id` | Event IDs in a selection. |
 | `add_to_selection` | `selection_id, event_id` | Adds one event. The reply's `added` and `status` (`applied` or `unchanged`) say whether it was already a member. |
 | `remove_from_selection` | `selection_id, event_id` | Removes one event; see [Remove results](#remove-results). |
@@ -964,6 +1002,12 @@ cause in `details`; it says nothing about whether the event exists.
 Tools that return event rows fail with `Failed to load event annotations` when
 the annotation store cannot be read, instead of returning rows without their
 tags, bookmarks and comment counts.
+
+A write that the store failed names the cause in `details` and carries no
+`hint`. Earlier versions added "Selection names must be unique" to every
+failed `create_selection` and "Pattern may already exist" to every failed
+`add_exclusion_filter`, although a taken name and a saved pattern have their
+own answers.
 
 A rejected argument adds `argument` and, where they apply, `minimum`,
 `maximum`, `allowed_values`, or `unknown_arguments` with `allowed_arguments`:

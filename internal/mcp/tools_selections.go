@@ -17,7 +17,7 @@ func (h *Handler) registerSelectionTools() {
 
 	// create_selection - Create a new selection
 	h.addAnnotationTool(mcp.NewTool("create_selection",
-		mcp.WithDescription("Create a new named selection for grouping events."),
+		mcp.WithDescription("Create a new named selection for grouping events. A name that is already taken is refused, and the error gives the selection_id of the selection that has it."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Name for the selection (must be unique)")),
 	), h.handleCreateSelection)
 
@@ -76,11 +76,16 @@ func (h *Handler) handleCreateSelection(ctx context.Context, request mcp.CallToo
 		return errResult, nil
 	}
 
-	id, err := h.annotations.CreateSelection(name)
+	id, created, err := h.annotations.CreateSelectionIfMissing(name)
 	if err != nil {
+		return toolError("Failed to create selection", map[string]interface{}{"details": err.Error()}), nil
+	}
+	if !created {
 		return toolError("Failed to create selection", map[string]interface{}{
-			"details": err.Error(),
-			"hint":    "Selection names must be unique",
+			"details":      fmt.Sprintf("A selection named '%s' already exists with ID %d; add events to it with that selection_id, or choose another name.", name, id),
+			"selection_id": id,
+			"name":         name,
+			"hint":         "Selection names must be unique",
 		}), nil
 	}
 

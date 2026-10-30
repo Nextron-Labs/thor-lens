@@ -23,7 +23,7 @@ func (h *Handler) registerTagTools() {
 
 	// add_tag - Add a tag to an event
 	addTagOptions := []mcp.ToolOption{
-		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events."),
+		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events. The reply's added and status (applied or unchanged) say whether this call added the tag."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add (e.g., 'suspicious', 'ioc', 'reviewed')")),
 		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
@@ -40,10 +40,11 @@ func (h *Handler) registerTagTools() {
 
 	// get_events_by_tags - Get events with specified tags
 	h.addTool(mcp.NewTool("get_events_by_tags",
-		mcp.WithDescription("Get events that have specified tags. Supports AND/OR logic for multiple tags."),
+		mcp.WithDescription("Get events that have specified tags, in timeline order, a page at a time. Supports AND/OR logic for multiple tags."),
 		mcp.WithArray("tags", mcp.Required(), mcp.Description("Array of tags to search for"), mcp.WithStringItems()),
 		mcp.WithString("logic", mcp.Description("Tag matching logic: 'or' (any tag) or 'and' (all tags). Default: 'or'"), mcp.Enum("or", "and")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
+		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
 		respectExclusionsArgument(),
 	), h.handleGetEventsByTags)
 
@@ -127,15 +128,23 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 	if provenanceError != nil {
 		return provenanceError, nil
 	}
+	var added bool
 	var err error
 	if hasProvenance {
-		err = h.annotations.AddTagWithProvenance(eventID, tag, provenance)
+		added, err = h.annotations.AddTagWithProvenanceIfMissing(eventID, tag, provenance)
 		category = storage.AnnotationCategoryAgent
 	} else {
-		err = h.annotations.AddTag(eventID, tag, category)
+		added, err = h.annotations.AddTagIfMissing(eventID, tag, category)
 	}
 	if err != nil {
 		return toolError("Failed to add tag", map[string]interface{}{"details": err.Error()}), nil
+	}
+	status, message := itemApplied, fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID)
+	if !added {
+		status, message = itemUnchanged, fmt.Sprintf("Event %s already carries tag '%s' (category: %s); it was not added again", eventID, tag, category)
+		if hasProvenance {
+			message += fmt.Sprintf(", and its attribution to run %s was recorded", provenance.RunID)
+		}
 	}
 
 	return toolResult(map[string]interface{}{
@@ -143,13 +152,15 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		"event_id": eventID,
 		"tag":      tag,
 		"category": category,
+		"added":    added,
+		"status":   status,
 		"provenance": func() interface{} {
 			if hasProvenance {
 				return provenance
 			}
 			return nil
 		}(),
-		"message": fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID),
+		"message": message,
 	}), nil
 }
 
@@ -197,6 +208,10 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 	if errResult != nil {
 		return errResult, nil
 	}
+	offset := mcp.ParseInt(request, "offset", 0)
+	if offset < 0 {
+		return toolError("offset must be zero or greater"), nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -208,44 +223,26 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 		return toolError("Failed to get events by tags", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	if len(eventIDs) == 0 {
-		return toolResult(map[string]interface{}{
-			"events":             []interface{}{},
-			"count":              0,
-			"tags":               tags,
-			"logic":              logic,
-			"total_matches":      0,
-			"exclusions_applied": len(patterns) > 0,
-		}), nil
+	// Without tagged events there is nothing to query: an empty ID list would
+	// select every event.
+	page := eventPage{events: []EventResponse{}}
+	if len(eventIDs) > 0 {
+		// Query every tagged event, so the page follows the timeline, the
+		// saved exclusion filters apply before it is cut, and the total counts
+		// only the events that remain.
+		filter := storage.EventsFilter{EventIDs: eventIDs, ExclusionPatterns: patterns}
+		var failure *mcp.CallToolResult
+		if page, failure = h.pageEventsCounted(ctx, filter, limit, offset, "Failed to get events"); failure != nil {
+			return failure, nil
+		}
 	}
 
-	// Query every tagged event, so the saved exclusion filters apply before
-	// the limit and the total counts only the events that remain.
-	filter := storage.EventsFilter{
-		EventIDs:          eventIDs,
-		ExclusionPatterns: patterns,
-		Limit:             limit,
-	}
-
-	result, err := h.query.GetEventsContext(ctx, filter)
-	if err != nil {
-		return toolError("Failed to get events", map[string]interface{}{"details": err.Error()}), nil
-	}
-
-	events, err := h.eventResponses(ctx, result.Events)
-	if err != nil {
-		return annotationLoadError(err), nil
-	}
-
-	return toolResult(map[string]interface{}{
-		"events":             events,
-		"count":              len(events),
-		"tags":               tags,
-		"logic":              logic,
-		"total_matches":      result.Total,
-		"has_more":           result.HasMore,
-		"exclusions_applied": len(patterns) > 0,
-	}), nil
+	response := page.fields(offset, limit)
+	response["tags"] = tags
+	response["logic"] = logic
+	response["total_matches"] = page.total
+	response["exclusions_applied"] = len(patterns) > 0
+	return toolResult(response), nil
 }
 
 // handleBulkAddTag handles the bulk_add_tag tool

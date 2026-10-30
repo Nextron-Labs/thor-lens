@@ -318,6 +318,23 @@ func (h *Handler) pageEvents(ctx context.Context, filter storage.EventsFilter, l
 	return eventPage{events: events, hasMore: result.HasMore, total: result.Total}, nil
 }
 
+// pageEventsCounted is pageEvents for a reply that reports the total. A page
+// past the end has no row to carry the total, so it counts the events of
+// filter with a second query.
+func (h *Handler) pageEventsCounted(ctx context.Context, filter storage.EventsFilter, limit, offset int, failure string) (eventPage, *mcp.CallToolResult) {
+	page, errResult := h.pageEvents(ctx, filter, limit, offset, failure)
+	if errResult != nil || len(page.events) > 0 || offset == 0 {
+		return page, errResult
+	}
+	filter.Limit, filter.Offset = 1, 0
+	first, err := h.query.GetEventsContext(ctx, filter)
+	if err != nil {
+		return eventPage{}, toolError(failure, map[string]interface{}{"details": err.Error()})
+	}
+	page.total = first.Total
+	return page, nil
+}
+
 // fields returns the paging fields of a page read from offset with limit:
 // events, count, offset, limit, has_more and, when more events follow,
 // next_offset.
