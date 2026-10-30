@@ -461,7 +461,7 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. |
+| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. `hostname` matches the stored hostname exactly, case and blanks included, as `get_hostname_counts` lists it and as the web API's hostname filter matches; `(unknown)` matches events without a hostname. |
 | `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmark state (`bookmarked` and `bookmark_categories`), and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]`, `{max_raw_bytes}` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. Raw fields are cut as for `get_event`. |
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. The events nearest the center are taken in turn before and after it; `total` counts the events in the window and `has_more` says that some were left out. There is no `offset`: narrow the window, raise `limit`, or page through the window with `search_events`. |
@@ -490,6 +490,13 @@ alter this fixed order.
 `max_score: 0` is useful for explicitly retrieving unscored evidence. When
 both `min_score` and `max_score` are supplied, the minimum must not exceed the
 maximum.
+
+For `search_events` and `get_hostname_counts`, as for the web UI's hostname
+filter, `WS1` and `ws1` are two hostnames, and `search_events` with
+`hostname: "ws1"` finds no event stored under `WS1`. `get_host`, `list_scans`,
+and the population analysis compare hostnames case-insensitively and without
+the blanks around them. Take the spelling for `search_events` from
+`get_hostname_counts`.
 
 ### Aggregation
 
