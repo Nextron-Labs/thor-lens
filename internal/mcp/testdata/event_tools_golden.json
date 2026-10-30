@@ -7369,6 +7369,7 @@
       "tag": "linked"
     },
     "output": {
+      "added": true,
       "category": "agent",
       "event_id": "0000000000002009",
       "message": "Tag 'linked' (category: agent) added to event 0000000000002009",
@@ -7380,6 +7381,7 @@
           "0000000000002008"
         ]
       },
+      "status": "applied",
       "success": true,
       "tag": "linked"
     }

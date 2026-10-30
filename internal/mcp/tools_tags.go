@@ -23,7 +23,7 @@ func (h *Handler) registerTagTools() {
 
 	// add_tag - Add a tag to an event
 	addTagOptions := []mcp.ToolOption{
-		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events."),
+		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events. The reply's added and status (applied or unchanged) say whether this call added the tag."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add (e.g., 'suspicious', 'ioc', 'reviewed')")),
 		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
@@ -127,15 +127,23 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 	if provenanceError != nil {
 		return provenanceError, nil
 	}
+	var added bool
 	var err error
 	if hasProvenance {
-		err = h.annotations.AddTagWithProvenance(eventID, tag, provenance)
+		added, err = h.annotations.AddTagWithProvenanceIfMissing(eventID, tag, provenance)
 		category = storage.AnnotationCategoryAgent
 	} else {
-		err = h.annotations.AddTag(eventID, tag, category)
+		added, err = h.annotations.AddTagIfMissing(eventID, tag, category)
 	}
 	if err != nil {
 		return toolError("Failed to add tag", map[string]interface{}{"details": err.Error()}), nil
+	}
+	status, message := itemApplied, fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID)
+	if !added {
+		status, message = itemUnchanged, fmt.Sprintf("Event %s already carries tag '%s' (category: %s); it was not added again", eventID, tag, category)
+		if hasProvenance {
+			message += fmt.Sprintf(", and its attribution to run %s was recorded", provenance.RunID)
+		}
 	}
 
 	return toolResult(map[string]interface{}{
@@ -143,13 +151,15 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		"event_id": eventID,
 		"tag":      tag,
 		"category": category,
+		"added":    added,
+		"status":   status,
 		"provenance": func() interface{} {
 			if hasProvenance {
 				return provenance
 			}
 			return nil
 		}(),
-		"message": fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID),
+		"message": message,
 	}), nil
 }
 

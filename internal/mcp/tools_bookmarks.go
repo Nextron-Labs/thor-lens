@@ -25,7 +25,7 @@ func (h *Handler) registerBookmarkTools() {
 
 	// set_bookmark - Bookmark an event
 	setBookmarkOptions := []mcp.ToolOption{
-		mcp.WithDescription("Bookmark an event for quick reference. Optionally add a label."),
+		mcp.WithDescription("Bookmark an event for quick reference. Optionally add a label. The reply's status says whether this call added the bookmark (applied, with added true), replaced its label (relabeled), or changed nothing (unchanged)."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to bookmark")),
 		mcp.WithString("label", mcp.Description("Optional label for the bookmark")),
 	}
@@ -106,6 +106,10 @@ func (h *Handler) handleGetBookmarkedEvents(ctx context.Context, request mcp.Cal
 	return toolResult(response), nil
 }
 
+// bookmarkRelabeled is the status of a set_bookmark call that replaced the
+// label of the agent's bookmark.
+const bookmarkRelabeled = "relabeled"
+
 // handleSetBookmark handles the set_bookmark tool
 func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	eventID := mcp.ParseString(request, "event_id", "")
@@ -126,26 +130,39 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 	if provenanceError != nil {
 		return provenanceError, nil
 	}
+	var change storage.BookmarkChange
 	var err error
 	if hasProvenance {
-		err = h.annotations.SetBookmarkWithProvenance(eventID, label, provenance)
+		change, err = h.annotations.SetBookmarkWithProvenanceChange(eventID, label, provenance)
 	} else {
-		err = h.annotations.SetBookmarkWithCategory(eventID, label, storage.AnnotationCategoryAgent)
+		change, err = h.annotations.SetBookmarkWithCategoryChange(eventID, label, storage.AnnotationCategoryAgent)
 	}
 	if err != nil {
 		return toolError("Failed to set bookmark", map[string]interface{}{"details": err.Error()}), nil
+	}
+	status, message := itemApplied, fmt.Sprintf("Event %s bookmarked", eventID)
+	switch change {
+	case storage.BookmarkRelabeled:
+		status, message = bookmarkRelabeled, fmt.Sprintf("The label of the agent bookmark on event %s was replaced", eventID)
+	case storage.BookmarkUnchanged:
+		status, message = itemUnchanged, fmt.Sprintf("Event %s already has the agent bookmark with this label; the bookmark is unchanged", eventID)
+		if hasProvenance {
+			message += fmt.Sprintf(", and its attribution to run %s was recorded", provenance.RunID)
+		}
 	}
 
 	return toolResult(map[string]interface{}{
 		"success":  true,
 		"event_id": eventID,
+		"added":    change == storage.BookmarkAdded,
+		"status":   status,
 		"provenance": func() interface{} {
 			if hasProvenance {
 				return provenance
 			}
 			return nil
 		}(),
-		"message": fmt.Sprintf("Event %s bookmarked", eventID),
+		"message": message,
 	}), nil
 }
 

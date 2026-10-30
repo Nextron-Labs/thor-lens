@@ -704,7 +704,7 @@ The scope is applied before counting neighbors or applying the result limit.
 |---|---|---|
 | `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
-| `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. |
+| `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the tag in that category. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
@@ -714,6 +714,12 @@ The scope is applied before counting neighbors or applying the result limit.
 ordinary MCP and worker mutations should remain `agent` so the UI can preserve
 attribution. `bulk_add_tag` does not accept structured provenance and is not the
 right mutation path for score-shadow findings.
+
+A repeated `add_tag` is not an error: it answers `success: true`,
+`added: false`, `status: "unchanged"`, and a message saying that the tag was
+not added again. With run provenance the call still records the run's
+attribution for the tag. Earlier versions answered every call with
+"Tag ... added".
 
 ### Bulk write results
 
@@ -765,6 +771,18 @@ stayed.
 | `list_bookmarks` | none | Bookmarked event IDs. |
 | `set_bookmark` | `event_id`, `{label}` | Adds the agent bookmark, or replaces its label. The label is stored, but no MCP tool returns it. |
 | `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
+
+`set_bookmark` answers `success: true` with `added` and `status`, which say
+what the call changed on the agent's bookmark; an analyst's bookmark on the
+event is never changed:
+
+| `status` | `added` | Meaning |
+|---|---|---|
+| `applied` | `true` | The event had no agent bookmark; this call added it. |
+| `relabeled` | `false` | The agent bookmark had another label; this call replaced it. |
+| `unchanged` | `false` | The agent bookmark already had this label. With run provenance, the run's attribution is still recorded. |
+
+Earlier versions answered every call with "Event ... bookmarked".
 
 ### Selections
 
