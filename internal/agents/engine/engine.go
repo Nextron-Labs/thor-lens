@@ -769,6 +769,12 @@ func (e *Engine) executeQuery(ctx context.Context, todo *TodoItem) error {
 			ResultCount: &resultCount,
 		})
 		e.debugLog("MCP query failed: %v", err)
+		if errors.Is(err, mcpclient.ErrEventNotFound) {
+			// The case has no such event, so running the request again
+			// cannot succeed.
+			e.thinkingLog.AddWithContext(PhaseSkipping, "Follow-up event not found", err.Error(), "", todo.ID)
+			return errTodoSkipped
+		}
 		return fmt.Errorf("query failed: %w", err)
 	}
 	for range max(mcpCalls, 1) {
