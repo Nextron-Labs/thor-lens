@@ -2,10 +2,14 @@ package importer
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
@@ -23,6 +27,94 @@ func TestFileScanEvidenceTrackerOnlyParsesStandardThorLogs(t *testing.T) {
 	tracker.Record(0, 3, tracker.Envelope(FormatThorLog, record))
 	if len(tracker.records) != 1 {
 		t.Fatalf("standard v3 format produced %d scan evidence records, want 1", len(tracker.records))
+	}
+}
+
+// scanEvidenceOrderInputs are two inputs whose scan evidence depends on the
+// order of their records: records after a finish marker, Report totals given
+// twice, a second finish marker, a message after the Report footer, records
+// without a scan identity, and audit records whose host and scan come from
+// the Init messages before them.
+func scanEvidenceOrderInputs() []struct {
+	format LogFormat
+	lines  []string
+} {
+	thorLog := slices.Concat(completeFileScanLines("HOST-A", "scan-a"), []string{
+		fileScanLine("THOR message", "Info", "After", "HOST-A", "scan-a", "later", `{}`),
+		fileScanLine("THOR message", "Info", "Report", "HOST-A", "scan-a", "Assessments", `{"assessments":{"alerts":2}}`),
+		fileScanFinishLine("HOST-A", "scan-a", "2026-08-22T12:00:01Z"),
+		fileScanLine("THOR message", "Info", "Files", "HOST-B", "scan-b", "progress", `{}`),
+		fileScanLine("THOR message", "Info", "Report", "HOST-B", "scan-b", "Assessments", `{"assessments":{"alerts":0}}`),
+		fileScanLine("THOR message", "Info", "Files", "HOST-B", "scan-b", "after the footer", `{}`),
+		fileScanLine("THOR assessment", "Info", "Module", "", "", "no identity", `{}`),
+		fileScanLine("THOR message", "Info", "Report", "HOST-B", "scan-b", "Messages", `{"messages":"unreadable"}`),
+	})
+	hostC := strings.NewReplacer("HOST-A", "HOST-C", "scan-a", "scan-c")
+	var auditTrail []string
+	for _, line := range []string{auditV3Startup, auditV3Observed, auditV3System, auditV3Invocation, auditV3Observed, auditV3File} {
+		auditTrail = append(auditTrail, hostC.Replace(line))
+	}
+	return []struct {
+		format LogFormat
+		lines  []string
+	}{{FormatThorLog, thorLog}, {FormatAuditTrail, auditTrail}}
+}
+
+// The parse workers finish lines in no fixed order, so the tracker receives
+// the records of an input in any order, each with its position in the input.
+// It counts them in the order of their positions all the same. Inputs follow
+// each other in their order.
+func TestFileScanEvidenceTrackerCountsRecordsInLineOrder(t *testing.T) {
+	inputs := scanEvidenceOrderInputs()
+	build := func(order func(int) []int) *timeline.IngestionMeta {
+		tracker := &fileScanEvidenceTracker{}
+		for fileOrder, input := range inputs {
+			for _, position := range order(len(input.lines)) {
+				tracker.Record(fileOrder, int64(position), tracker.Envelope(input.format, input.lines[position]))
+			}
+		}
+		return tracker.Build(&Result{}, time.Date(2026, 8, 22, 13, 0, 0, 0, time.UTC))
+	}
+
+	want := build(func(n int) []int {
+		order := make([]int, n)
+		for i := range order {
+			order[i] = i
+		}
+		return order
+	})
+	if want == nil || len(want.Scans) != 3 {
+		t.Fatalf("scan evidence in line order = %#v, want three scans", want)
+	}
+	scanA, scanB, scanC := want.Scans[0], want.Scans[1], want.Scans[2]
+	if scanA.PostFinishRecords != 2 || !scanA.ConflictingFinish || scanA.CompletionMarkerCount != 2 ||
+		scanA.ReportedAssessments["alerts"] != 2 || scanA.Messages["infos"] != 1 {
+		t.Errorf("scan-a = %#v, want 2 records after the finish, conflicting finish markers, the later Report totals", scanA)
+	}
+	if scanB.Messages["infos"] != 1 || scanB.ReportedMessages != nil {
+		t.Errorf("scan-b = %#v, want one message before the footer and no readable Messages totals", scanB)
+	}
+	if scanC.Hostname != "HOST-C" || scanC.Records != 3 {
+		t.Errorf("scan-c = %#v, want the 3 audit records from the Scan Information message on", scanC)
+	}
+	if want.UnidentifiedRecords != 2 || want.Diagnostics != 2 {
+		t.Errorf("unidentified records %d and diagnostics %d, want 2 and 2", want.UnidentifiedRecords, want.Diagnostics)
+	}
+
+	random := rand.New(rand.NewSource(1))
+	for name, order := range map[string]func(int) []int{
+		"reversed": func(n int) []int {
+			order := make([]int, n)
+			for i := range order {
+				order[i] = n - 1 - i
+			}
+			return order
+		},
+		"shuffled": random.Perm,
+	} {
+		if got := build(order); !reflect.DeepEqual(got, want) {
+			t.Errorf("scan evidence of %s records differs from line order:\ngot  %#v\nwant %#v", name, got, want)
+		}
 	}
 }
 
