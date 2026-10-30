@@ -33,7 +33,7 @@ func (r *Receiver) Snapshot() Snapshot {
 	autoManaged := r.state.AutoManaged
 	resumed := r.resumed
 	r.mu.RUnlock()
-	active := r.addConnectionCount()
+	active := r.activeConnections()
 	transport := TransportIdle
 	if closed || !listenerOpen || lifecycle != LifecycleOpen {
 		transport = TransportClosed
@@ -216,7 +216,7 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 		r.processMu.Unlock()
 		return ErrReceiveFailed
 	}
-	if r.activeConnectionsLocked() > 0 {
+	if r.activeConnections() > 0 {
 		r.mu.Unlock()
 		r.processMu.Unlock()
 		return ErrActiveConnections
@@ -312,7 +312,7 @@ func (r *Receiver) CheckFinalize(allowPartial bool, removing []ScanRemoval) erro
 	if err != nil {
 		return err
 	}
-	if r.activeConnectionsLocked() > 0 {
+	if r.activeConnections() > 0 {
 		return ErrActiveConnections
 	}
 	remaining := manifestWithoutScans(r.state, keys)

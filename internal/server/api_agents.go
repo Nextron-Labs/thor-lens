@@ -117,7 +117,7 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
 
@@ -163,7 +163,7 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 	}
 
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
 
@@ -425,7 +425,7 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg agentconfig.Config
 	if err := decodeJSONBody(w, r, &cfg); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
 	agentconfig.ApplyDefaults(&cfg)
@@ -516,7 +516,7 @@ func (h *APIHandler) HandleSaveScenario(w http.ResponseWriter, r *http.Request) 
 		Content string `json:"content"`
 	}
 	if err := decodeJSONBody(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
 	parsed, err := h.agentService.SaveScenario(scenarioPath, request.Content)

@@ -234,7 +234,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 	// Keep warning-bearing summaries on stderr with the import log so stream
 	// buffering cannot hide or reorder them. Clean summaries remain on stdout.
 	summaryWriter := cmd.OutOrStdout()
-	counts := calculateImportOutcomeCounts(result)
+	counts := importer.CalculateOutcomeCounts(result)
 	if counts.NeedsReview > 0 || counts.Unparsed > 0 || counts.Lost > 0 {
 		summaryWriter = cmd.ErrOrStderr()
 	}
@@ -274,12 +274,6 @@ func interruptContext(parent context.Context) (context.Context, func()) {
 	}
 }
 
-type importOutcomeCounts = importer.OutcomeSummary
-
-func calculateImportOutcomeCounts(result *importer.Result) importOutcomeCounts {
-	return importer.CalculateOutcomeCounts(result)
-}
-
 func printImportSummary(
 	w io.Writer,
 	caseName string,
@@ -289,7 +283,7 @@ func printImportSummary(
 	duration time.Duration,
 	result *importer.Result,
 ) {
-	counts := calculateImportOutcomeCounts(result)
+	counts := importer.CalculateOutcomeCounts(result)
 	normalized := result.NormalizedSourceCounts()
 	heading := "IMPORT COMPLETED SUCCESSFULLY"
 	if counts.NeedsReview > 0 || counts.Unparsed > 0 || counts.Lost > 0 {

@@ -1036,16 +1036,11 @@ func (r *Receiver) failLocked(message string, cause error) {
 	r.closeConnections()
 }
 
-func (r *Receiver) addConnectionCount() int {
-	r.connectionsMu.Lock()
-	defer r.connectionsMu.Unlock()
-	return len(r.connections)
-}
-
-// activeConnectionsLocked is called while r.mu is held. addConnection acquires
-// r.mu before registering a connection, so this forms one atomic admission and
-// finalization boundary without exposing peer identities.
-func (r *Receiver) activeConnectionsLocked() int {
+// activeConnections counts the registered sender connections. addConnection
+// acquires r.mu before registering a connection, so a caller that holds r.mu
+// gets one atomic admission and finalization boundary without exposing peer
+// identities.
+func (r *Receiver) activeConnections() int {
 	r.connectionsMu.Lock()
 	defer r.connectionsMu.Unlock()
 	return len(r.connections)

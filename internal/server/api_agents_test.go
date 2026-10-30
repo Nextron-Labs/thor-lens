@@ -96,24 +96,25 @@ func TestAgentRunStartRejectsUnknownFieldsAndTrailingData(t *testing.T) {
 		handle http.HandlerFunc
 		target string
 		body   string
+		status int
 	}{
 		{"single, misspelled dry_run", handler.HandleStartAgentRun, "/api/agents/runs",
-			`{"scenario_path":"mission.yaml","dryrun":true,"config":{}}`},
+			`{"scenario_path":"mission.yaml","dryrun":true,"config":{}}`, http.StatusBadRequest},
 		{"single, second JSON value", handler.HandleStartAgentRun, "/api/agents/runs",
-			`{"scenario_path":"mission.yaml","dry_run":true,"config":{}} {}`},
+			`{"scenario_path":"mission.yaml","dry_run":true,"config":{}} {}`, http.StatusBadRequest},
 		{"single, body over the size limit", handler.HandleStartAgentRun, "/api/agents/runs",
-			`{"scenario_path":"` + oversizedPath + `","dry_run":true,"config":{}}`},
+			`{"scenario_path":"` + oversizedPath + `","dry_run":true,"config":{}}`, http.StatusRequestEntityTooLarge},
 		{"batch, misspelled dry_run", handler.HandleStartBatchAgentRuns, "/api/agents/runs/batch",
-			`{"scenario_paths":["mission.yaml"],"dryrun":true,"config":{}}`},
+			`{"scenario_paths":["mission.yaml"],"dryrun":true,"config":{}}`, http.StatusBadRequest},
 		{"batch, second JSON value", handler.HandleStartBatchAgentRuns, "/api/agents/runs/batch",
-			`{"scenario_paths":["mission.yaml"],"dry_run":true,"config":{}} {}`},
+			`{"scenario_paths":["mission.yaml"],"dry_run":true,"config":{}} {}`, http.StatusBadRequest},
 		{"batch, body over the size limit", handler.HandleStartBatchAgentRuns, "/api/agents/runs/batch",
-			`{"scenario_paths":["` + oversizedPath + `"],"dry_run":true,"config":{}}`},
+			`{"scenario_paths":["` + oversizedPath + `"],"dry_run":true,"config":{}}`, http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := serveAgentRequest(test.handle, http.MethodPost, test.target, "", test.body)
-			if response.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400; body=%.200s", response.Code, response.Body.String())
+			if response.Code != test.status {
+				t.Fatalf("status = %d, want %d; body=%.200s", response.Code, test.status, response.Body.String())
 			}
 		})
 	}
