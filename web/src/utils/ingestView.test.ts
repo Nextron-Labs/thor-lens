@@ -61,6 +61,15 @@ describe('thorSenderInstructions', () => {
     ['[::]', { listen_address: '[::]:9514' }, '.\\thor64.exe --remote-log <THOR_LENS_HOST>:9514:JSON:TCP'],
     ['tcp://0.0.0.0', { display_address: 'tcp://0.0.0.0:9514' }, '.\\thor64.exe --remote-log <THOR_LENS_HOST>:9514:JSON:TCP'],
     ['tls://[::]', { display_address: 'tls://[::]:9443' }, '.\\thor64.exe --remote-log <THOR_LENS_HOST>:9443:JSON:TCPTLS'],
+    // Go's shorthand for every interface. A server restarted on a sealed
+    // receiver case has no bound socket and reports the configured
+    // --ingest-listen value (":9514") as the listen and sender address.
+    ['an empty host', {
+      transport: 'tcp',
+      listen_address: ':9514',
+      sender_address: ':9514',
+      display_address: 'tcp://:9514',
+    }, '.\\thor64.exe --remote-log <THOR_LENS_HOST>:9514:JSON:TCP'],
   ])('replaces the wildcard bind host %s with a placeholder', (_name, fields, command) => {
     const instructions = thorSenderInstructions(response(fields), undefined);
     expect(instructions?.endpoint).toMatch(/^<THOR_LENS_HOST>:\d+$/);
