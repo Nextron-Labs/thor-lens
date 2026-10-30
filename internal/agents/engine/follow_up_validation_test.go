@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -160,6 +161,55 @@ func TestFollowUpForUnknownEventIsSkippedWithoutRetry(t *testing.T) {
 				t.Fatalf("trace entry for the unknown event = %t, want %t: %+v", got, tt.wantSkipped == 1, engine.thinkingLog.GetAll())
 			}
 		})
+	}
+}
+
+// The model's numbers reach the engine as encoding/json decodes them, so an
+// integer argument may be a float64 or a string, and a structured request
+// and a legacy request string may both carry them. The MCP search must get
+// the integers and booleans they stand for.
+func TestModelNumbersSentAsStringsOrFloatsReachTheSearchAsIntegers(t *testing.T) {
+	var analysis llm.Analysis
+	if err := json.Unmarshal([]byte(`{"summary":"Suspicious artifact","severity":"high","verdict":"suspicious","confidence":0.9,
+		"follow_up_requests":[{"tool":"search_events","arguments":{
+			"query":"agent.exe","min_score":"5","max_score":20.0,"limit":"30","sort_by":"score","sort_descending":"true"}}]}`), &analysis); err != nil {
+		t.Fatal(err)
+	}
+	var plan llm.ActionPlan
+	if err := json.Unmarshal([]byte(`{"actions":[],"next_steps":["search_events(query='svc.exe', min_score=10, limit=40.0)",
+		"search_events(query='loader.dll', limit=40, include_untimed=true)"]}`), &plan); err != nil {
+		t.Fatal(err)
+	}
+	client := newPlanValidationClient()
+	engine := newPlanValidationEngine(client, &plan, nil)
+	engine.llmClient.(*assessmentVerdictModel).analysis = &analysis
+	engine.state.AddTodo(TodoItem{Type: "investigate", EventID: "event", Description: "Review event"})
+
+	if err := engine.investigationLoop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	maxScore := 20
+	want := []mcpclient.SearchParams{
+		{Query: "agent.exe", MinScore: 5, MaxScore: &maxScore, SortBy: "score", SortDescending: true, Limit: 30},
+		{Query: "loader.dll", IncludeUntimed: true, SortBy: "timestamp", Limit: 40},
+	}
+	if len(client.searches) != len(want) {
+		t.Fatalf("searches sent = %+v, want %d", client.searches, len(want))
+	}
+	for index, got := range client.searches {
+		// DeepEqual compares the max_score values, not the pointers.
+		if !reflect.DeepEqual(got, want[index]) {
+			t.Errorf("search %d = %+v, want %+v", index, got, want[index])
+		}
+	}
+	// A fractional number is not an integer: the request is rejected, not
+	// rounded.
+	if !hasThinkingEntry(engine, PhaseSkipping, "Invalid follow-up requests rejected") {
+		t.Fatalf("no trace entry for the request with limit=40.0: %+v", engine.thinkingLog.GetAll())
+	}
+	if progress := engine.state.GetProgress(); progress.Processed != 3 || progress.Failed != 0 {
+		t.Fatalf("progress = %+v, want the event and both searches processed", progress)
 	}
 }
 
