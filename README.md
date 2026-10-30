@@ -286,6 +286,13 @@ its first and last 1 KiB, with an `oversize_line` import diagnostic that gives t
 line's length. Format detection skips such a line. The other lines keep their
 line numbers and event IDs.
 
+The importer writes events to Parquet one month at a time, in row groups of at
+most 10,000 rows or about 64 MiB of text, whichever comes first. When the months
+it has not written yet hold about 256 MiB together, it writes the largest of
+them out, so logs with wide records or dates spread over many months do not
+need more memory than that for their events. The scan evidence in `meta.json`
+is counted while the lines are read, not kept per record.
+
 Each input must be a regular file or a symbolic link to one. Named pipes,
 `/dev/stdin`, process substitution such as `<(...)`, and devices are rejected,
 because the importer opens every input twice: once to detect its format and once
