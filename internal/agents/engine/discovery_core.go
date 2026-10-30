@@ -53,10 +53,10 @@ type searchWalk struct {
 }
 
 // walkSearchPages walks up to maxPages pages of pageSize rows for params,
-// which carries the query and its filters. When the client returns versioned
-// pages, the first page's data and exclusion versions are pinned, so a later
-// page cannot come from another case snapshot. Rows without an event ID or
-// already seen on an earlier page are skipped, and every kept row is cached.
+// which carries the query and its filters. The first page's data and
+// exclusion versions are pinned, so a later page cannot come from another
+// case snapshot. Rows without an event ID or already seen on an earlier page
+// are skipped, and every kept row is cached.
 func (e *Engine) walkSearchPages(ctx context.Context, params mcpclient.SearchParams, pageSize, maxPages int) searchWalk {
 	walk := searchWalk{hits: make([]searchHit, 0, pageSize)}
 	seen := make(map[string]struct{})
@@ -98,19 +98,13 @@ func (e *Engine) walkSearchPages(ctx context.Context, params mcpclient.SearchPar
 	return walk
 }
 
-// searchPage requests the page params points at. A versioned client pins
-// params to the first page's versions; any other client is paged by offset
-// alone, where a full page is the only sign of more rows.
+// searchPage requests the page params points at and pins params to the
+// first page's versions.
 func (e *Engine) searchPage(
 	ctx context.Context,
 	params *mcpclient.SearchParams,
 ) (events []mcpclient.Event, hasMore bool, nextOffset int, err error) {
-	client, ok := e.mcpClient.(versionedSearchClient)
-	if !ok {
-		events, err = e.mcpClient.SearchEvents(ctx, *params)
-		return events, len(events) >= params.Limit, params.Offset + params.Limit, err
-	}
-	page, err := client.SearchEventsPage(ctx, *params)
+	page, err := e.mcpClient.SearchEventsPage(ctx, *params)
 	if err == nil {
 		err = pinSearchVersions(params, page)
 	}

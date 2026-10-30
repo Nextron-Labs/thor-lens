@@ -214,9 +214,6 @@ func (e *Engine) searchDeterministicDiscoveryPages(
 	query scenario.DeterministicDiscoveryQuery,
 	pageSize, maxPages int,
 ) searchWalk {
-	if _, ok := e.mcpClient.(versionedSearchClient); !ok {
-		return searchWalk{err: fmt.Errorf("deterministic discovery requires versioned search pagination")}
-	}
 	return e.walkSearchPages(ctx, mcpclient.SearchParams{
 		Query:          strings.TrimSpace(query.Text),
 		IncludeUntimed: true,

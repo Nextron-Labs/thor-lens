@@ -20,19 +20,11 @@ func (emptyCaseClient) SearchEventsPage(_ context.Context, params mcpclient.Sear
 	return &mcpclient.SearchEventsPage{NextOffset: params.Offset, DataVersion: 1, ExclusionVersion: "filters-1"}, nil
 }
 
-func (emptyCaseClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
 func (emptyCaseClient) GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error) {
 	return &mcpclient.HighScoreEventsResult{Pages: 1}, nil
 }
 
 func (emptyCaseClient) GetEvent(context.Context, string) (*mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (emptyCaseClient) GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error) {
 	return nil, nil
 }
 

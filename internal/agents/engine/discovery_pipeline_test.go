@@ -17,10 +17,6 @@ import (
 // through their entry points, so they hold whichever helpers the two features
 // use to page, hydrate, de-duplicate and interleave.
 
-// offsetOnlyClient hides SearchEventsPage, so the engine pages search_events
-// by offset alone, as it does for any client without versioned pages.
-type offsetOnlyClient struct{ forensicClient }
-
 // scriptedPagesClient returns pages[i] for the i-th SearchEventsPage call
 // (the last one repeats), including pages a well-behaved server never sends.
 type scriptedPagesClient struct {
@@ -162,11 +158,6 @@ func TestDeterministicDiscoveryReportsUnusablePagination(t *testing.T) {
 		wantErr   string
 		wantCalls int
 	}{
-		{
-			name:    "client without versioned pages",
-			client:  offsetOnlyClient{&deterministicDiscoveryForensicClient{}},
-			wantErr: "deterministic discovery requires versioned search pagination",
-		},
 		{
 			name:      "page without versions",
 			client:    &scriptedPagesClient{pages: []mcpclient.SearchEventsPage{page(0, "", false, 0, "a")}},
