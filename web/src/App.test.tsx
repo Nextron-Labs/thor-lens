@@ -1901,7 +1901,7 @@ describe('App reference inspection', { timeout: 15_000 }, () => {
   // The histogram's "Back to previous selection" is not one of them.
   const backButton = () => screen.queryByRole('button', { name: /^Back to Event / });
   const selectedTitles = () => screen.getAllByRole('row')
-    .filter((row) => row.getAttribute('aria-selected') === 'true')
+    .filter((row) => row.getAttribute('aria-current') === 'true')
     .map((row) => within(row).getByText(/^Event \d+ title$/).textContent);
   const pressOnPage = (key: string) => {
     act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
