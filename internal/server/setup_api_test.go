@@ -1316,7 +1316,7 @@ func waitForSetupImport(t *testing.T, handler http.Handler, jobID string) import
 		var job importJobDTO
 		decodeSetupResponse(t, response, &job)
 		switch job.Status {
-		case "completed", "failed":
+		case "completed", "failed", "cancelled":
 			return job
 		}
 		time.Sleep(10 * time.Millisecond)
