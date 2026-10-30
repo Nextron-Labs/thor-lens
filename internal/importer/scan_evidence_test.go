@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +116,29 @@ func TestFileScanEvidenceTrackerCountsRecordsInLineOrder(t *testing.T) {
 		if got := build(order); !reflect.DeepEqual(got, want) {
 			t.Errorf("scan evidence of %s records differs from line order:\ngot  %#v\nwant %#v", name, got, want)
 		}
+	}
+}
+
+// The tracker counts each record as it arrives and keeps none, so the memory
+// it needs grows with the number of scans, not with the input.
+func TestFileScanEvidenceTrackerKeepsNoRecord(t *testing.T) {
+	const records = 50000
+	line := fileScanLine("THOR assessment", "Alert", "Files", "HOST-A", "scan-a", "finding", `{}`)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	tracker := &fileScanEvidenceTracker{}
+	for position := range records {
+		tracker.Record(0, int64(position), tracker.Envelope(FormatThorLog, line))
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if retained, limit := int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(1<<20); retained > limit {
+		t.Errorf("the tracker holds %d bytes after %d records, want at most %d", retained, records, limit)
+	}
+	meta := tracker.Build(&Result{}, time.Date(2026, 8, 22, 13, 0, 0, 0, time.UTC))
+	if meta == nil || len(meta.Scans) != 1 || meta.Scans[0].Records != records {
+		t.Fatalf("scan evidence = %#v, want one scan of %d records", meta, records)
 	}
 }
 
