@@ -420,7 +420,11 @@ fields as JSON, so they ask `get_event` and `get_log_line_neighborhood` for
 complete raw fields (`max_raw_bytes: 0`). They read at most 256 MiB of one
 response, more than `get_event` returns for a record at the import's 64 MiB
 line limit; a larger response fails the call with an error that quotes its
-first 256 bytes.
+first 256 bytes. Score-shadow candidate harvest and deterministic discovery
+also read search hits 25 at a time with `get_events_by_ids` and complete raw
+fields. That tool keeps the 256 KiB bound, so the events of a batch that
+exceeds it, or that the batch does not return, are read again one at a time
+with `get_event`.
 
 `get_event`, `get_events_by_ids`, and `get_log_line_neighborhood` cut each
 `raw_*` field (`raw_object`, `raw_reasons`, `raw_references`, `raw_record`) to
