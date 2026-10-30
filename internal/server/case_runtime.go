@@ -95,17 +95,8 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	}
 
 	api := NewAPIHandler(queryEngine, annotations, caseDir, agentService)
-	apiMux := http.NewServeMux()
-	registerCaseAPIRoutes(apiMux, api, agentService != nil)
-	querySnapshotAPI := api.WithQuerySnapshot(apiMux)
-	caseMux := http.NewServeMux()
-	// Keep Operations outside the request-wide query-generation lease so its
-	// filesystem walk cannot delay a live publication. The optional audit host
-	// inference acquires its own short lease around only that DuckDB query.
-	caseMux.HandleFunc("GET /api/operations", api.HandleOperations)
-	caseMux.Handle("/", querySnapshotAPI)
 	runtime.api = api
-	runtime.apiHandler = caseMux
+	runtime.apiHandler = newCaseAPIHandler(api, agentService != nil)
 
 	if baseURL, enabled := MCPEndpoint(cfg); enabled {
 		mcpHandler, mcpErr := mcp.NewHandlerWithCaseActivationID(queryEngine, annotations, caseDir, activationID)
@@ -250,6 +241,22 @@ func (r *caseRuntime) Close() {
 			log.Warn().Err(err).Msg("Failed to release case lock")
 		}
 	})
+}
+
+// newCaseAPIHandler routes the API of an open case: every route of
+// registerCaseAPIRoutes under the request-wide query-generation lease, and
+// GET /api/operations outside it.
+func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
+	apiMux := http.NewServeMux()
+	registerCaseAPIRoutes(apiMux, api, agentsAvailable)
+	querySnapshotAPI := api.WithQuerySnapshot(apiMux)
+	caseMux := http.NewServeMux()
+	// Keep Operations outside the request-wide query-generation lease so its
+	// filesystem walk cannot delay a live publication. The optional audit host
+	// inference acquires its own short lease around only that DuckDB query.
+	caseMux.HandleFunc("GET /api/operations", api.HandleOperations)
+	caseMux.Handle("/", querySnapshotAPI)
+	return caseMux
 }
 
 func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable bool) {

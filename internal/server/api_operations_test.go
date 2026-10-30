@@ -74,8 +74,7 @@ func TestHandleOperationsReturnsCaseMetricsAndCachesFilesystemMeasurement(t *tes
 	}
 
 	handler := NewAPIHandler(nil, nil, caseDir, nil)
-	mux := http.NewServeMux()
-	registerCaseAPIRoutes(mux, handler, false)
+	mux := newCaseAPIHandler(handler, false)
 
 	first := requestOperations(t, mux)
 	wantSize, err := caseDirectorySize(context.Background(), caseDir)
@@ -170,8 +169,7 @@ func TestHandleOperationsInfersAuditHostsWithoutChangingHostnameFacets(t *testin
 	}
 	defer engine.Close()
 	handler := NewAPIHandler(engine, nil, caseDir, nil)
-	mux := http.NewServeMux()
-	registerCaseAPIRoutes(mux, handler, false)
+	mux := newCaseAPIHandler(handler, false)
 
 	operations := requestOperations(t, mux)
 	if operations.ObservedHostCount == nil || *operations.ObservedHostCount != 2 {
@@ -340,8 +338,7 @@ func TestHandleOperationsResponsesArePinned(t *testing.T) {
 // each poll costs more than the rest of the request.
 func TestHandleOperationsReusesDecodedMetadataWithinAGeneration(t *testing.T) {
 	handler := newAPIContractHandler(t)
-	mux := http.NewServeMux()
-	registerCaseAPIRoutes(mux, handler, false)
+	mux := newCaseAPIHandler(handler, false)
 	first := requestOperations(t, mux)
 	handler.metaCache.mu.Lock()
 	entry := handler.metaCache.entry
@@ -413,8 +410,7 @@ func TestHandleOperationsSeesEveryMetadataChange(t *testing.T) {
 			if err := writeMeta(111, writeInPlace, modTime); err != nil {
 				t.Fatal(err)
 			}
-			mux := http.NewServeMux()
-			registerCaseAPIRoutes(mux, handler, false)
+			mux := newCaseAPIHandler(handler, false)
 			if got := requestOperations(t, mux).InputBytes; got != 111 {
 				t.Fatalf("first input_bytes = %d, want 111", got)
 			}
