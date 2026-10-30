@@ -41,7 +41,7 @@ type GoalData struct {
 
 // TodoData represents a todo item from LLM parsing
 type TodoData struct {
-	Type        string `json:"type"` // "query", "investigate", "expand"
+	Type        string `json:"type"` // "query" or "initial_query"; the engine drops any other type
 	Description string `json:"description"`
 	Priority    int    `json:"priority"`
 	Query       string `json:"query,omitempty"` // MCP query if applicable
