@@ -711,6 +711,13 @@ export interface AgentConfig {
   safety: SafetyConfig;
 }
 
+// GET /api/agents/config. load_error is set when the stored file exists but
+// does not load: the settings are then the fallback, and saving replaces the
+// file. Saves reject it, because it is not a setting.
+export interface AgentConfigResponse extends AgentConfig {
+  load_error?: string;
+}
+
 export type LLMProviderName = 'openai' | 'anthropic' | 'openrouter' | 'ollama';
 
 export interface LLMConfig {

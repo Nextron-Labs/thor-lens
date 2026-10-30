@@ -1,6 +1,7 @@
 import type {
   AgentRun,
   AgentConfig,
+  AgentConfigResponse,
   ScenarioDocument,
   ScenariosResponse,
 } from './types';
@@ -156,8 +157,8 @@ export interface AgentProgress {
 }
 
 // Get agent configuration
-export async function getAgentConfig(): Promise<AgentConfig> {
-  return fetchJSON<AgentConfig>(`${API_BASE}/agents/config`);
+export async function getAgentConfig(): Promise<AgentConfigResponse> {
+  return fetchJSON<AgentConfigResponse>(`${API_BASE}/agents/config`);
 }
 
 // Save agent configuration

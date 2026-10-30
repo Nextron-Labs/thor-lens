@@ -56,13 +56,25 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// storedConfigLoadError reports why the configuration file at path, which
+// exists, cannot be loaded. It is nil for a file that loads and for a missing
+// file. The settings API shows the fallback for such a file, and saving
+// replaces it.
+func storedConfigLoadError(path string) error {
+	_, err := config.LoadConfigRaw(path)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // backupUnreadableConfig copies an existing configuration file that fails to
 // load to path+".bak" before a save replaces it, because the settings shown for
 // such a file are built from defaults. The first backup is kept: an existing
 // .bak is never overwritten.
 func backupUnreadableConfig(path string) error {
-	_, loadErr := config.LoadConfigRaw(path)
-	if loadErr == nil || errors.Is(loadErr, fs.ErrNotExist) {
+	loadErr := storedConfigLoadError(path)
+	if loadErr == nil {
 		return nil
 	}
 

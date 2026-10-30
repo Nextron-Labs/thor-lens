@@ -404,6 +404,15 @@ func (h *APIHandler) HandleGetAgentRunStats(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, stats)
 }
 
+// agentConfigResponse is the body of GET /api/agents/config: the configuration
+// with blank API keys and, when the stored file exists but does not load, the
+// file and the reason. The settings are then the fallback, and saving them
+// replaces that file. Saves reject load_error: it is not a setting.
+type agentConfigResponse struct {
+	agentconfig.Config
+	LoadError string `json:"load_error,omitempty"`
+}
+
 // HandleGetAgentConfig gets agent configuration
 func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := h.agentService.GetConfigRaw()
@@ -412,12 +421,15 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	redacted := *cfg
+	redacted := agentConfigResponse{Config: *cfg}
 	redacted.Providers.OpenAI.APIKey = ""
 	redacted.Providers.Anthropic.APIKey = ""
 	redacted.Providers.OpenRouter.APIKey = ""
 	redacted.Providers.Gemini.APIKey = ""
 	redacted.Providers.Ollama.APIKey = ""
+	if loadErr := storedConfigLoadError(getConfigPath()); loadErr != nil {
+		redacted.LoadError = fmt.Sprintf("%s: %v", getConfigPath(), loadErr)
+	}
 	writeJSON(w, &redacted)
 }
 

@@ -13,6 +13,7 @@ import {
   Box,
   Alert,
   Badge,
+  Checkbox,
   Paper,
   SimpleGrid,
 } from '@mantine/core';
@@ -191,6 +192,10 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
   // Why the configuration could not be loaded. The dialog then offers no form:
   // saving one built from defaults would replace the stored settings.
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Why the stored file did not load, when the server shows its fallback
+  // settings instead. Saving replaces that file, so it waits for a confirmation.
+  const [storedFileError, setStoredFileError] = useState<string | null>(null);
+  const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -205,9 +210,12 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     setLoading(true);
     setLoadError(null);
     setError(null);
+    setReplaceConfirmed(false);
     try {
-      const data = await getAgentConfig();
+      // load_error is not a setting, and the server rejects it in a save.
+      const { load_error: fileError, ...data } = await getAgentConfig();
       const normalized = normalizeAgentConfig(data);
+      setStoredFileError(fileError || null);
       setConfig(normalized);
       setLoadedConfig(normalized);
     } catch (err) {
@@ -325,6 +333,31 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       {error && (
         <Alert icon={<IconAlertCircle size={16} />} title="Error" color="red" variant="light" mb="md">
           {error}
+        </Alert>
+      )}
+      {storedFileError && (
+        <Alert
+          icon={<IconAlertCircle size={16} />}
+          title="The stored configuration file could not be loaded"
+          color="orange"
+          variant="light"
+          mb="md"
+        >
+          <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+            {storedFileError}
+          </Text>
+          <Text size="sm" mt="xs">
+            These are fallback settings: ~/.thorlens-agents/config.yaml if it loads, otherwise
+            the built-in defaults. Saving replaces config/agent_config.yaml; the unreadable file
+            is first copied to config/agent_config.yaml.bak unless that backup already exists.
+            To keep its settings, fix the file and open this dialog again.
+          </Text>
+          <Checkbox
+            mt="sm"
+            label="Replace the unreadable configuration file"
+            checked={replaceConfirmed}
+            onChange={(event) => setReplaceConfirmed(event.currentTarget.checked)}
+          />
         </Alert>
       )}
       <Tabs value={activeTab} onChange={setActiveTab}>
@@ -765,7 +798,12 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
         <Button variant="subtle" color="gray" onClick={requestClose}>
           Cancel
         </Button>
-        <Button color="forensicBlue" onClick={handleSave} loading={saving}>
+        <Button
+          color="forensicBlue"
+          onClick={handleSave}
+          loading={saving}
+          disabled={Boolean(storedFileError) && !replaceConfirmed}
+        >
           Save
         </Button>
       </Group>
