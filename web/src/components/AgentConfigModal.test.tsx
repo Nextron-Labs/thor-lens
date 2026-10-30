@@ -63,18 +63,26 @@ function storedConfig() {
 }
 
 let savedBodies: Array<ReturnType<typeof storedConfig>>;
+// The answers to the next GET requests; the stored configuration once they
+// are used up.
+let getResponses: Array<() => Response>;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
 beforeEach(() => {
   savedBodies = [];
+  getResponses = [];
   vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) => {
     if ((init.method ?? 'GET').toUpperCase() === 'POST') {
       savedBodies.push(JSON.parse(String(init.body)));
       return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
     }
-    return new Response(JSON.stringify(storedConfig()), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return getResponses.shift()?.() ?? jsonResponse(storedConfig());
   }));
 });
 
@@ -186,5 +194,49 @@ describe('AgentConfigModal API keys', () => {
     for (const field of keyFields) {
       expect(field.placeholder).toBe('Leave blank to keep any saved key');
     }
+  });
+});
+
+function renderModal(onClose = vi.fn()) {
+  render(
+    <MantineProvider theme={theme} env="test">
+      <AgentConfigModal opened onClose={onClose} />
+    </MantineProvider>,
+  );
+  return onClose;
+}
+
+describe('AgentConfigModal load failures', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  // Saving settings built from defaults would replace every stored setting
+  // but the API keys.
+  it('offers nothing to save when the configuration does not load', async () => {
+    getResponses.push(() => jsonResponse({ error: 'no active case' }, 503));
+    const onClose = renderModal();
+
+    expect(await screen.findByText(/no active case/)).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'LLM Providers' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(savedBodies).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the configuration again on Retry', async () => {
+    getResponses.push(() => jsonResponse({ error: 'no active case' }, 503));
+    renderModal();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByRole('tab', { name: 'LLM Providers' });
+    expect(screen.queryByText(/no active case/)).toBeNull();
+    expect((screen.getAllByRole('textbox', { name: 'Model' })[0] as HTMLInputElement).value).toBe('gpt-test');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0].llm.timeout_seconds).toBe(300);
   });
 });
