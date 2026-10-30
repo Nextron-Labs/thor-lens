@@ -59,6 +59,18 @@ separate tabs. A number field can be cleared while a new value is typed; left
 empty, it shows its previous value again. Closing the modal with unsaved
 changes asks whether to discard them.
 
+If the configuration cannot be loaded at all (for example while no case is
+active), the modal shows the error and **Retry** instead of a form, so that
+settings built from defaults are never saved over the stored ones.
+
+If `./config/agent_config.yaml` exists but does not load, the modal shows the
+fallback settings (see [Configuration files](#configuration-files)) under a
+warning with the file and the reason, and **Save** stays disabled until **Replace
+the unreadable configuration file** is checked. To keep that file's settings,
+fix it and open the modal again. `GET /api/agents/config` reports this case in
+an additional `load_error` field; it is not a setting, and a save that sends it
+back is rejected like any other unknown field.
+
 API key fields are always empty, because the server never returns a key or
 whether one is saved. Leave a field blank to keep any saved key. The web UI
 cannot remove a saved key; edit the configuration file to do that.
