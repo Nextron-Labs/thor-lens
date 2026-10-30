@@ -21,16 +21,6 @@ import (
 // by offset alone, as it does for any client without versioned pages.
 type offsetOnlyClient struct{ forensicClient }
 
-// seedingClient answers get_high_score_events with fixed seeds.
-type seedingClient struct {
-	forensicClient
-	seeds []mcpclient.Event
-}
-
-func (c seedingClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	return append([]mcpclient.Event(nil), c.seeds...), nil
-}
-
 // scriptedPagesClient returns pages[i] for the i-th SearchEventsPage call
 // (the last one repeats), including pages a well-behaved server never sends.
 type scriptedPagesClient struct {
@@ -373,7 +363,7 @@ func TestScoreShadowHarvestPagingDefaults(t *testing.T) {
 		hits = append(hits, harvestFile(fmt.Sprintf("child%03d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%03d.exe", index), 0))
 	}
 	inner := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"anydesk": hits}}
-	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine := newScoreShadowTestEngine(inner)
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(0, 0, 3, "anydesk")
 
 	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
@@ -384,9 +374,14 @@ func TestScoreShadowHarvestPagingDefaults(t *testing.T) {
 		t.Fatalf("search calls = %d (reported %d), want the default 5 pages", len(inner.searchParams), calls)
 	}
 	for index, params := range inner.searchParams {
+		wantVersion := uint64(0)
+		wantExclusion := ""
+		if index > 0 {
+			wantVersion, wantExclusion = 1, "filters-1"
+		}
 		if params.Limit != 100 || params.Offset != index*100 || params.MaxScore == nil || *params.MaxScore != 20 ||
-			!params.IncludeUntimed || params.SortBy != "" || params.DataVersion != 0 || params.ExclusionVersion != "" {
-			t.Fatalf("page %d params = %#v, want default size 100 bounded by child_max_score", index, params)
+			!params.IncludeUntimed || params.SortBy != "" || params.DataVersion != wantVersion || params.ExclusionVersion != wantExclusion {
+			t.Fatalf("page %d params = %#v, want default size 100 bounded by child_max_score and pinned versions after page 1", index, params)
 		}
 	}
 	if got := totalGetEventCalls(inner.getEventCalls); got != 0 {
@@ -406,7 +401,7 @@ func TestScoreShadowHarvestStopsAtShortPageAndSkipsRepeatedRows(t *testing.T) {
 		searchResults: map[string][]mcpclient.Event{"anydesk": {compactRow(a), compactRow(b), compactRow(a), empty, compactRow(c)}},
 		events:        map[string]mcpclient.Event{"a": a, "b": b, "c": c},
 	}
-	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine := newScoreShadowTestEngine(inner)
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(2, 5, 5, "anydesk")
 
 	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
@@ -439,7 +434,7 @@ func TestScoreShadowHarvestProbesTheEarliestRowOfAnObject(t *testing.T) {
 		},
 		events: map[string]mcpclient.Event{"filler": filler, "late": late, "early": early},
 	}
-	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine := newScoreShadowTestEngine(inner)
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(1, 3, 5, "anydesk", "anydesk.exe")
 
 	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
@@ -459,9 +454,9 @@ func TestScoreShadowHarvestSeedCapDefaultsToFiveChildren(t *testing.T) {
 	for index := range 7 {
 		hits = append(hits, harvestFile(fmt.Sprintf("child%d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%d.exe", index), 0))
 	}
-	engine := newScoreShadowTestEngine(offsetOnlyClient{&deterministicDiscoveryForensicClient{
+	engine := newScoreShadowTestEngine(&deterministicDiscoveryForensicClient{
 		searchResults: map[string][]mcpclient.Event{"anydesk": hits},
-	}})
+	})
 	engine.scenario.ScoreShadow.MaxChildrenPerSeed = 0
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 10, "anydesk")
 
@@ -477,9 +472,9 @@ func TestScoreShadowHarvestSeedCapDefaultsToFiveChildren(t *testing.T) {
 func TestScoreShadowHarvestSkipsCandidatesNoSeedCanTake(t *testing.T) {
 	first := harvestFile("first", "/mnt/wp2shell/anydesk-1.exe", 0)
 	second := harvestFile("second", "/mnt/wp2shell/anydesk-2.exe", 0)
-	engine := newScoreShadowTestEngine(offsetOnlyClient{&deterministicDiscoveryForensicClient{
+	engine := newScoreShadowTestEngine(&deterministicDiscoveryForensicClient{
 		searchResults: map[string][]mcpclient.Event{"anydesk": {first, second}},
-	}})
+	})
 	engine.scenario.ScoreShadow.MaxChildrenPerSeed = 1
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 2, "anydesk")
 
@@ -513,7 +508,7 @@ func TestScoreShadowHarvestClassifiesHydratedRows(t *testing.T) {
 			"seed": {EventID: "seed", ObjectID: seed.ObjectID, ObjectType: "file", Title: "anydesk", Hostname: "HOST", ScanID: "scan", RawObject: seed.RawObject},
 		},
 	}
-	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine := newScoreShadowTestEngine(inner)
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 5, "anydesk")
 
 	selected, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{seed})
@@ -570,10 +565,11 @@ func TestScoreShadowSeedsAreHydratedBeforeTheHarvest(t *testing.T) {
 	good := harvestFile("seed-good", "/mnt/wp2shell/seed.exe", 80)
 	broken := harvestFile("seed-broken", "/mnt/wp2shell/seed2.exe", 90)
 	inner := &deterministicDiscoveryForensicClient{
-		events:         map[string]mcpclient.Event{"seed-good": good},
-		getEventErrors: map[string]error{"seed-broken": errors.New("detail unavailable")},
+		events:          map[string]mcpclient.Event{"seed-good": good},
+		getEventErrors:  map[string]error{"seed-broken": errors.New("detail unavailable")},
+		highScoreEvents: []mcpclient.Event{compactRow(good), compactRow(broken)},
 	}
-	engine := newScoreShadowTestEngine(seedingClient{forensicClient: inner, seeds: []mcpclient.Event{compactRow(good), compactRow(broken)}})
+	engine := newScoreShadowTestEngine(inner)
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk")
 
 	if err := engine.executeQuery(context.Background(), &TodoItem{
@@ -663,11 +659,12 @@ func TestScoreShadowHarvestFailureLeavesTheRunPartial(t *testing.T) {
 	seed := harvestSeed()
 	child := harvestFile("child", "/mnt/wp2shell/anydesk.exe", 0)
 	inner := &deterministicDiscoveryForensicClient{
-		searchResults: map[string][]mcpclient.Event{"anydesk": {compactRow(child)}},
-		searchErrors:  map[string]error{"anydesk-broken": errors.New("receiver snapshot unavailable")},
-		events:        map[string]mcpclient.Event{"seed": seed, "child": child},
+		searchResults:   map[string][]mcpclient.Event{"anydesk": {compactRow(child)}},
+		searchErrors:    map[string]error{"anydesk-broken": errors.New("receiver snapshot unavailable")},
+		events:          map[string]mcpclient.Event{"seed": seed, "child": child},
+		highScoreEvents: []mcpclient.Event{compactRow(seed)},
 	}
-	engine := newScoreShadowTestEngine(seedingClient{forensicClient: inner, seeds: []mcpclient.Event{compactRow(seed)}})
+	engine := newScoreShadowTestEngine(inner)
 	engine.llmClient = &lineageRecordingLLM{}
 	engine.limits.maxSteps = 100
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk", "anydesk-broken")
@@ -720,9 +717,9 @@ func TestScoreShadowHarvestReportsQueriesCutAtThePageCap(t *testing.T) {
 	for index := range 20 {
 		hits = append(hits, harvestFile(fmt.Sprintf("child%02d", index), fmt.Sprintf("/mnt/wp2shell/anydesk-%02d.exe", index), 0))
 	}
-	engine := newScoreShadowTestEngine(offsetOnlyClient{&deterministicDiscoveryForensicClient{
+	engine := newScoreShadowTestEngine(&deterministicDiscoveryForensicClient{
 		searchResults: map[string][]mcpclient.Event{"anydesk": hits},
-	}})
+	})
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(5, 2, 3, "anydesk")
 
 	if _, _, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()}); err != nil {
@@ -924,15 +921,15 @@ func TestScoreShadowHarvestOfTwoFamiliesSharingAQuery(t *testing.T) {
 	payload := harvestFile("payload-1", "/mnt/wp2shell/payload-1.exe", 0)
 	inner := &deterministicDiscoveryForensicClient{
 		searchResults: map[string][]mcpclient.Event{
-			// A full page of the only allowed page: the walk is capped.
-			"anydesk":    {compactRow(tooHigh), compactRow(anydesk1), compactRow(anydesk2)},
+			// More rows than the only allowed page: the walk is capped.
+			"anydesk":    {compactRow(tooHigh), compactRow(anydesk1), compactRow(anydesk2), compactRow(harvestFile("anydesk-3", "/mnt/wp2shell/anydesk-3.exe", 0))},
 			"teamviewer": {compactRow(teamviewer)},
 			"payload":    {compactRow(payload), compactRow(anydesk1)},
 		},
 		searchErrors: map[string]error{"broken": errors.New("receiver snapshot unavailable")},
 		events:       map[string]mcpclient.Event{"anydesk-1": anydesk1, "anydesk-2": anydesk2, "teamviewer-1": teamviewer, "payload-1": payload},
 	}
-	engine := newScoreShadowTestEngine(offsetOnlyClient{inner})
+	engine := newScoreShadowTestEngine(inner)
 	engine.scenario.ScoreShadow.CandidateHarvest = &scenario.ScoreShadowCandidateHarvestConfig{
 		PageSize: 3, MaxPagesPerQuery: 1,
 		Families: []scenario.ScoreShadowCandidateFamily{

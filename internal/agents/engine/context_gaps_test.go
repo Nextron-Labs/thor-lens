@@ -19,19 +19,12 @@ import (
 // context queries, as an MCP endpoint does when the case is deactivated or a
 // request times out under load.
 type contextFailureClient struct {
+	emptyCaseClient
 	event       mcpclient.Event
 	related     []mcpclient.Event
 	temporalErr error
 	relatedErr  error
 	logLineErr  error
-}
-
-func (c *contextFailureClient) SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (c *contextFailureClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	return nil, nil
 }
 
 func (c *contextFailureClient) GetEvent(_ context.Context, eventID string) (*mcpclient.Event, error) {
@@ -42,18 +35,18 @@ func (c *contextFailureClient) GetEvent(_ context.Context, eventID string) (*mcp
 	return &event, nil
 }
 
-func (c *contextFailureClient) GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error) {
+func (c *contextFailureClient) GetEventsAroundTimeResult(context.Context, string, int, int) (*mcpclient.EventsAroundTimeResult, error) {
 	if c.temporalErr != nil {
 		return nil, c.temporalErr
 	}
-	return nil, nil
+	return &mcpclient.EventsAroundTimeResult{}, nil
 }
 
-func (c *contextFailureClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
+func (c *contextFailureClient) FindRelatedEventsResult(context.Context, string, int, int, int) (*mcpclient.RelatedEventsResult, error) {
 	if c.relatedErr != nil {
 		return nil, c.relatedErr
 	}
-	return c.related, nil
+	return &mcpclient.RelatedEventsResult{Events: c.related}, nil
 }
 
 func (c *contextFailureClient) GetLogLineNeighborhood(context.Context, string, int, int) (*mcpclient.LogLineNeighborhoodResult, error) {
@@ -62,10 +55,6 @@ func (c *contextFailureClient) GetLogLineNeighborhood(context.Context, string, i
 	}
 	return &mcpclient.LogLineNeighborhoodResult{}, nil
 }
-
-func (c *contextFailureClient) AddTag(context.Context, string, string, string) error { return nil }
-func (c *contextFailureClient) AddComment(context.Context, string, string) error     { return nil }
-func (c *contextFailureClient) SetBookmark(context.Context, string, bool) error      { return nil }
 
 func timedContextGapFinding() mcpclient.Event {
 	return mcpclient.Event{

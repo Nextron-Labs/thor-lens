@@ -149,11 +149,12 @@ func TestExecuteQueryHarvestInterruptedByTheRunQueuesNothing(t *testing.T) {
 	seed := harvestFile("cancelled-seed", "/mnt/wp2shell/seed.exe", 80)
 	inner := &cancellingClient{
 		deterministicDiscoveryForensicClient: &deterministicDiscoveryForensicClient{
-			searchResults: map[string][]mcpclient.Event{"anydesk": {compactRow(harvestFile("child", "/mnt/wp2shell/anydesk.exe", 0))}},
+			searchResults:   map[string][]mcpclient.Event{"anydesk": {compactRow(harvestFile("child", "/mnt/wp2shell/anydesk.exe", 0))}},
+			highScoreEvents: []mcpclient.Event{seed},
 		},
 		cancel: cancel, at: "search",
 	}
-	engine := newScoreShadowTestEngine(seedingClient{forensicClient: inner, seeds: []mcpclient.Event{seed}})
+	engine := newScoreShadowTestEngine(inner)
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk")
 
 	err := engine.executeQuery(ctx, &TodoItem{

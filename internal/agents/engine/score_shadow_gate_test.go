@@ -225,7 +225,7 @@ func TestScoreShadowGateRejectionReasons(t *testing.T) {
 		{
 			name: "client without atomic bundles",
 			change: func(engine *Engine, _ *scoreShadowGateInput) {
-				engine.mcpClient = &deterministicDiscoveryForensicClient{}
+				engine.mcpClient = struct{ forensicClient }{&deterministicDiscoveryForensicClient{}}
 			},
 			want: "Forensic client does not support atomic score-shadow annotation bundles",
 		},

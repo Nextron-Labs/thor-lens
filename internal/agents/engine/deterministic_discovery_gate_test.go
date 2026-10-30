@@ -11,19 +11,12 @@ import (
 )
 
 type discoveryGateMutationClient struct {
+	emptyCaseClient
 	events        map[string]mcpclient.Event
 	tagsAdded     []string
 	commentsAdded []string
 	bookmarksSet  int
 	provenance    []mcpclient.AnnotationProvenance
-}
-
-func (c *discoveryGateMutationClient) SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (c *discoveryGateMutationClient) GetHighScoreEvents(context.Context, int, int) ([]mcpclient.Event, error) {
-	return nil, nil
 }
 
 func (c *discoveryGateMutationClient) GetEvent(_ context.Context, eventID string) (*mcpclient.Event, error) {
@@ -33,14 +26,6 @@ func (c *discoveryGateMutationClient) GetEvent(_ context.Context, eventID string
 	}
 	copy := event
 	return &copy, nil
-}
-
-func (c *discoveryGateMutationClient) GetEventsAroundTime(context.Context, string, int) ([]mcpclient.Event, error) {
-	return nil, nil
-}
-
-func (c *discoveryGateMutationClient) FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error) {
-	return nil, nil
 }
 
 func (c *discoveryGateMutationClient) AddTag(_ context.Context, eventID, tag, _ string) error {

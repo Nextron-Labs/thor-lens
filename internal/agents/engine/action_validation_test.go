@@ -29,7 +29,7 @@ func (c *planValidationClient) GetEvent(ctx context.Context, eventID string) (*m
 	return c.assessmentVerdictClient.GetEvent(ctx, eventID)
 }
 
-func (c *planValidationClient) GetEventsAroundTime(_ context.Context, eventID string, _ int) ([]mcpclient.Event, error) {
+func (c *planValidationClient) GetEventsAroundTimeWithLimit(_ context.Context, eventID string, _, _ int) ([]mcpclient.Event, error) {
 	c.requestedEvents = append(c.requestedEvents, eventID)
 	return nil, nil
 }
