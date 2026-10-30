@@ -23,6 +23,7 @@ type contextFailureClient struct {
 	related     []mcpclient.Event
 	temporalErr error
 	relatedErr  error
+	logLineErr  error
 }
 
 func (c *contextFailureClient) SearchEvents(context.Context, mcpclient.SearchParams) ([]mcpclient.Event, error) {
@@ -53,6 +54,13 @@ func (c *contextFailureClient) FindRelatedEvents(context.Context, string, string
 		return nil, c.relatedErr
 	}
 	return c.related, nil
+}
+
+func (c *contextFailureClient) GetLogLineNeighborhood(context.Context, string, int, int) (*mcpclient.LogLineNeighborhoodResult, error) {
+	if c.logLineErr != nil {
+		return nil, c.logLineErr
+	}
+	return &mcpclient.LogLineNeighborhoodResult{}, nil
 }
 
 func (c *contextFailureClient) AddTag(context.Context, string, string, string) error { return nil }
@@ -187,5 +195,42 @@ func TestPartialContextFailureIsTracedAndShownToTheModel(t *testing.T) {
 				t.Fatalf("context error trace = %#v, want one entry for the failed temporal query", entries)
 			}
 		})
+	}
+}
+
+// An untimed log line has no temporal window: when its source-log
+// neighborhood cannot be retrieved, the linked context is still analyzed and
+// the model is told which evidence is missing.
+func TestFailedLogLineNeighborhoodIsTracedAndShownToTheModel(t *testing.T) {
+	queryErr := errors.New("MCP error (status 504): gateway timeout")
+	client := &contextFailureClient{
+		event: mcpclient.Event{
+			EventID: "finding", ObjectType: "log line", Title: "Suspicious request",
+			Entity: "/var/log/apache2/access.log", Score: 80, TimeKind: "UNTIMED", TsPrecision: "none", LineIndex: 500,
+		},
+		logLineErr: queryErr,
+		related: []mcpclient.Event{{
+			EventID: "linked", ObjectType: "file", Title: "Linked artifact", TimeKind: "UNTIMED", TsPrecision: "none",
+		}},
+	}
+	engine, model := newContextGapEngine(client, nil)
+
+	if err := engine.investigateEvent(context.Background(), &TodoItem{ID: "todo", Type: "investigate", EventID: "finding"}); err != nil {
+		t.Fatalf("investigateEvent() error = %v, want the linked context analyzed", err)
+	}
+	if len(model.context) != 1 || model.context[0].EventID != "linked" {
+		t.Fatalf("model context = %#v, want the linked event", model.context)
+	}
+	for name, sent := range map[string]llm.EventData{"analyze": model.analyzed, "decide": model.decided} {
+		gaps := modelVisibleGaps(t, sent)
+		if len(gaps) != 1 || !strings.HasPrefix(gaps[0], "neighboring source log lines could not be retrieved: ") ||
+			!strings.Contains(gaps[0], "504") {
+			t.Fatalf("%s request evidence_gaps = %#v, want the failed log-line neighborhood", name, gaps)
+		}
+	}
+	entries := contextErrorEntries(engine, "finding")
+	if len(entries) != 1 || entries[0].ToolName != "get_log_line_neighborhood" || entries[0].TodoID != "todo" ||
+		entries[0].Details != queryErr.Error() {
+		t.Fatalf("context error trace = %#v, want one entry for the failed log-line neighborhood", entries)
 	}
 }
