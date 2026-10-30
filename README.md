@@ -268,6 +268,13 @@ A line that is not a THOR record is kept as an unparsed record, but an import in
 which no line is a THOR record fails with `no THOR records found` and the files
 it read, and publishes nothing: such input is not a THOR log. Next to an input
 with THOR records, a file without any is imported as unparsed records.
+Binary input is rejected, alone or next to other files: a file whose first
+8 KiB, after Gzip or Zstandard decoding, hold a NUL byte between two other bytes
+of a line, such as a ZIP, TAR, 7-Zip, XZ, or Bzip2 archive, an executable, or
+UTF-16 or UTF-32 text without a byte order mark, fails the import with `binary
+input is not supported` and the file. Zero bytes at the start or the end of a
+line, as block padding and torn writes leave them, are not binary data, and a
+NUL byte further on only makes its line an unparsed record.
 Other bytes that are not valid UTF-8 are stored as the Unicode replacement
 character (U+FFFD) in every text column, including `raw_record`, so a stray byte
 cannot make a case unreadable. `source_file` and `source_line` still identify the
@@ -1131,6 +1138,16 @@ THOR Lens reads UTF-8 only. A file that starts with a UTF-16 byte order mark is
 rejected with `UTF-16 input is not supported; convert to UTF-8`. Windows
 PowerShell writes such files when it redirects output with `>`. Convert the file
 first, for example with `iconv -f UTF-16 -t UTF-8 in.jsonl > out.jsonl`.
+
+### Import rejects binary input
+
+`detect format for <file>: binary input is not supported: ...` means that the
+first 8 KiB of the file, after Gzip or Zstandard decoding, hold NUL bytes inside
+a line, which a THOR log never does. When the message names an archive or compression
+format, such as `the content is a ZIP archive`, unpack the THOR log and import
+the log itself; `.tar.gz` collections are archives too. Otherwise the file is
+not text, or it is UTF-16 or UTF-32 text without a byte order mark: convert it,
+for example with `iconv -f UTF-16LE -t UTF-8 in.jsonl > out.jsonl`.
 
 ### Import rejects a pipe or device
 

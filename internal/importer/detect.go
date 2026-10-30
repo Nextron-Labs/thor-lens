@@ -2,8 +2,10 @@ package importer
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -17,6 +19,33 @@ var ErrUnsupportedJSONDocument = errors.New("unsupported JSON document format: e
 // order mark. Without the check every line of such a file would import as a
 // NUL-filled "unparsed record".
 var ErrUnsupportedUTF16 = errors.New("UTF-16 input is not supported; convert to UTF-8")
+
+// ErrBinaryInput is returned when the start of the content, after Gzip or
+// Zstandard decoding, holds a NUL byte between two other bytes of a line. A
+// THOR log is UTF-8 text, which holds none; read line by line, binary content
+// would only become unparsed records of replacement characters.
+var ErrBinaryInput = errors.New("binary input is not supported")
+
+// binarySniffBytes is how much of the start of the content decides whether it
+// is binary, as much as Git reads to decide it for diffs. A NUL byte further
+// on only makes its line an unparsed record.
+const binarySniffBytes = 8 * 1024
+
+// binaryContainers are the archive and compression formats that the importer
+// does not unpack, by the signature their content holds at offset. They only
+// name content that is binary already.
+var binaryContainers = []struct {
+	name      string
+	offset    int
+	signature string
+}{
+	{"a ZIP archive", 0, "PK\x03\x04"},
+	{"a ZIP archive", 0, "PK\x05\x06"},
+	{"a 7-Zip archive", 0, "7z\xbc\xaf\x27\x1c"},
+	{"a TAR archive", 257, "ustar"},
+	{"XZ data", 0, "\xfd7zXZ\x00"},
+	{"Bzip2 data", 0, "BZh"},
+}
 
 // utf8ByteOrderMark is the UTF-8 encoding of U+FEFF, which Windows Notepad and
 // PowerShell's Out-File write at the start of a UTF-8 file. Format detection
@@ -63,8 +92,8 @@ type formatProbe struct {
 }
 
 // DetectFormat reads the first valid JSON line of a file and determines the format.
-// Input that starts with a UTF-16 byte order mark fails with ErrUnsupportedUTF16;
-// a UTF-8 byte order mark is skipped.
+// Input that starts with a UTF-16 byte order mark fails with ErrUnsupportedUTF16,
+// binary input with ErrBinaryInput; a UTF-8 byte order mark is skipped.
 func DetectFormat(path string) (LogFormat, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -85,6 +114,12 @@ func DetectFormat(path string) (LogFormat, error) {
 	}
 	if hasUTF16ByteOrderMark(head) {
 		return FormatUnknown, ErrUnsupportedUTF16
+	}
+	// A read error is left to the line reader below, which reports it as it
+	// did before this check.
+	window, _ := lineReader.Peek(binarySniffBytes)
+	if err := binaryContentError(window); err != nil {
+		return FormatUnknown, err
 	}
 	// The import's line reader removes the UTF-8 byte order mark and does not
 	// load a line over the import line limit.
@@ -177,6 +212,46 @@ func opensJSONDocument(line string) bool {
 // endian mark begins with FF FE too and is rejected along with it.
 func hasUTF16ByteOrderMark(head []byte) bool {
 	return len(head) >= 2 && (head[0] == 0xFF && head[1] == 0xFE || head[0] == 0xFE && head[1] == 0xFF)
+}
+
+// binaryContentError returns an ErrBinaryInput error when window, the start
+// of the content, holds binary data (see holdsBinaryNUL), and nil for text.
+func binaryContentError(window []byte) error {
+	if !holdsBinaryNUL(window) {
+		return nil
+	}
+	for _, container := range binaryContainers {
+		end := container.offset + len(container.signature)
+		if len(window) >= end && string(window[container.offset:end]) == container.signature {
+			return fmt.Errorf("%w: the content is %s; unpack the log first, the importer reads plain, Gzip and Zstandard files",
+				ErrBinaryInput, container.name)
+		}
+	}
+	return fmt.Errorf("%w: the content holds NUL bytes, which a UTF-8 text log does not; convert UTF-16 or UTF-32 text to UTF-8",
+		ErrBinaryInput)
+}
+
+// holdsBinaryNUL reports whether window holds a run of NUL bytes between two
+// other bytes of the same line. Zero bytes at the start or the end of a line,
+// or of window, are what a padded or a torn write leaves: tape and
+// block-device copies pad a log with them, and the receiver keeps a torn tail
+// of its spool, ends it with a line feed and appends the next records.
+func holdsBinaryNUL(window []byte) bool {
+	for start := bytes.IndexByte(window, 0); start >= 0; {
+		end := start + 1
+		for end < len(window) && window[end] == 0 {
+			end++
+		}
+		if start > 0 && window[start-1] != '\n' && end < len(window) && window[end] != '\n' && window[end] != '\r' {
+			return true
+		}
+		next := bytes.IndexByte(window[end:], 0)
+		if next < 0 {
+			return false
+		}
+		start = end + next
+	}
+	return false
 }
 
 func isV3ThorLog(probe formatProbe) bool {
