@@ -154,9 +154,14 @@ object field.
 Epoch and other zero/sentinel values in the new audit envelope are excluded
 from timeline placement while the original record is preserved. An epoch date
 can be stored deliberately in archive metadata; it does not by itself prove
-that a timestamp was missing. THOR's unset Windows time,
-`2185-07-21T23:34:33.709551616Z`, is excluded in every format, including
-legacy audit records.
+that a timestamp was missing. THOR's unset times are excluded in every format,
+including legacy audit records: the unset Windows time
+`2185-07-21T23:34:33.709551616Z`, the unset OLE date `1899-12-30T00:00:00Z`,
+which a scheduled task without a next run reports, and the unset DOS date
+`1979-11-30T00:00:00Z` of an archive member whose date fields are zero. The
+earliest DOS date, `1980-01-01T00:00:00Z`, stays on the timeline: archivers
+write it on purpose, and files extracted from such archives keep it as their
+modification time.
 An observation time (`meta.time`, an audit message `time` or
 `timestamps.OBSERVED`) outside 1677-09-22 to 2262-04-11 UTC cannot be stored.
 Lens leaves it out of `observed_at` and reports an `invalid_timestamp` import
