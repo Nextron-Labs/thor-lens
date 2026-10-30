@@ -71,6 +71,52 @@ func TestOversizedFrameIsSkippedAndTheConnectionStaysOpen(t *testing.T) {
 	}
 }
 
+// An oversized frame that its sender never finishes, because it disconnects
+// or stalls past the frame timeout, is one rejected frame. The connection
+// ends there, but not with a transport error: the frame is what was wrong.
+func TestOversizedFrameThatItsSenderCutsOffIsOneRejection(t *testing.T) {
+	big := v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "big", `{"x":"`+strings.Repeat("a", 8000)+`"}`)
+	for _, test := range []struct {
+		name string
+		// sent is the part of the frame that the sender sends. Both are more
+		// than the 4096-byte limit plus a CRLF, so the receiver is skipping
+		// the frame when the sender stops.
+		sent  string
+		stall bool
+	}{
+		{name: "octet/disconnects", sent: fmt.Sprintf("%d %s", len(big), big[:5000])},
+		{name: "newline/disconnects", sent: big[:5000]},
+		{name: "octet/stalls", sent: fmt.Sprintf("%d %s", len(big), big[:5000]), stall: true},
+		{name: "newline/stalls", sent: big[:5000], stall: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			receiver, cancel, serveDone := startTestReceiver(t, Config{
+				CasesDir: t.TempDir(), CaseName: "oversize-cut-off", ListenAddress: "127.0.0.1:0",
+				MaxRecordBytes: 4096, FrameTimeout: 200 * time.Millisecond,
+			})
+			defer func() { cancel(); receiver.Close(); <-serveDone }()
+			connection := dialReceiver(t, receiver)
+			defer connection.Close()
+			if _, err := io.WriteString(connection, test.sent); err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			if test.stall {
+				requireClosedByReceiver(t, connection)
+			} else {
+				_ = connection.Close()
+			}
+			snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
+				return snapshot.Rejected == 1 && snapshot.ActiveConnections == 0
+			})
+			if snapshot.TransportErrors != 0 || snapshot.Records != 0 || snapshot.Diagnostics != 1 ||
+				snapshot.Health != HealthDegraded {
+				t.Fatalf("after a cut-off oversized frame: transport errors=%d records=%d diagnostics=%d health=%s, want 0, 0, 1 and %s",
+					snapshot.TransportErrors, snapshot.Records, snapshot.Diagnostics, snapshot.Health, HealthDegraded)
+			}
+		})
+	}
+}
+
 // Many senders each send most of a maximum-size record and stop. The receiver
 // holds MaxInFlightFrames x MaxRecordBytes of frame data at most, not one
 // record per connection.
