@@ -1106,10 +1106,10 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	// Explicit v3 audit records share the standard log's unknown-date
 	// sentinels. Keep them in raw_record without placing them on the
 	// timeline. Legacy audit records retain their original event identities,
-	// except for THOR's unset FILETIME, which is never a real time.
+	// except for THOR's unset times, which are never a real time.
 	usable := timestamps[:0]
 	for _, candidate := range timestamps {
-		if isThorUnsetFiletime(candidate.Value) ||
+		if isThorUnsetTime(candidate.Value) ||
 			(record.Type == auditRecordType && isStandardV3SentinelTimestamp(candidate.Value)) {
 			continue
 		}

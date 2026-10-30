@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
-import { Menu, Text } from '@mantine/core';
-import { IconClock, IconFile, IconFolder, IconKey, IconSearch, IconUser } from '@tabler/icons-react';
+import { useState, type ReactNode } from 'react';
+import { Box, Menu, Text, TextInput } from '@mantine/core';
+import { IconClock, IconCopy, IconFile, IconFolder, IconKey, IconSearch, IconUser } from '@tabler/icons-react';
 import type { EventSummary } from '../api/types';
 import { extractParentPath } from '../hooks/useKeyboard';
 import { AnchoredMenu } from './AnchoredMenu';
@@ -126,17 +126,49 @@ function buildRelatedElements(event: EventSummary): RelatedElementOption[] {
   return elements;
 }
 
-export function EventContextMenu({
+// What a copy item copies, named as its manual-copy field is.
+interface CopyTarget {
+  label: string;
+  value: string;
+}
+
+export function EventContextMenu({ event, position, ...props }: EventContextMenuProps) {
+  if (!event || !position) {
+    return null;
+  }
+  // A new menu starts without the copy failure of the previous one.
+  return (
+    <OpenEventContextMenu
+      key={`${event.event_id}:${position.x}:${position.y}`}
+      event={event}
+      position={position}
+      {...props}
+    />
+  );
+}
+
+function OpenEventContextMenu({
   event,
   position,
   onClose,
   onShowRelatedLocation,
   onShowRelatedTime,
   onShowRelatedElement,
-}: EventContextMenuProps) {
-  if (!event || !position) {
-    return null;
-  }
+}: EventContextMenuProps & { event: EventSummary; position: { x: number; y: number } }) {
+  const [copyFailure, setCopyFailure] = useState<CopyTarget | null>(null);
+
+  // The write can be refused, and navigator.clipboard is undefined outside a
+  // secure context (plain HTTP on a non-loopback host). On failure the menu
+  // stays open with the value selected in a field, to copy it by hand.
+  const copy = async (target: CopyTarget) => {
+    try {
+      await navigator.clipboard.writeText(target.value);
+    } catch {
+      setCopyFailure(target);
+      return;
+    }
+    onClose();
+  };
 
   const isPath = looksLikePath(event.entity);
   const parentPath = isPath ? extractParentPath(event.entity) : '';
@@ -193,6 +225,38 @@ export function EventContextMenu({
           Based on element (no data)
         </Menu.Item>
       )}
+      <Menu.Divider />
+      <Menu.Item
+        leftSection={<IconCopy size={14} />}
+        closeMenuOnClick={false}
+        onClick={() => void copy({ label: 'event ID', value: event.event_id })}
+      >
+        Copy event ID
+      </Menu.Item>
+      <Menu.Item
+        leftSection={<IconCopy size={14} />}
+        closeMenuOnClick={false}
+        disabled={!event.entity}
+        onClick={() => void copy({ label: 'entity', value: event.entity })}
+      >
+        Copy entity
+      </Menu.Item>
+      {copyFailure ? (
+        <Box px="sm" py={4} maw={240}>
+          <Text size="xs" c="red" role="alert">
+            Could not copy automatically. Press Ctrl+C (Cmd+C on macOS) to copy the selected {copyFailure.label}.
+          </Text>
+          <TextInput
+            size="xs"
+            mt={4}
+            readOnly
+            autoFocus
+            aria-label={copyFailure.label.charAt(0).toUpperCase() + copyFailure.label.slice(1)}
+            value={copyFailure.value}
+            onFocus={(focusEvent) => focusEvent.currentTarget.select()}
+          />
+        </Box>
+      ) : null}
     </AnchoredMenu>
   );
 }

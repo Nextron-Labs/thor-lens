@@ -45,7 +45,7 @@ export function HostBreakdownLegend({
 }) {
   if (comparedHostnames.length === 0) return null;
   return (
-    <Group gap="xs" mb={5} wrap="wrap" aria-label="Host breakdown legend">
+    <Group gap="xs" mb={5} wrap="wrap" role="group" aria-label="Host breakdown legend">
       <Text size="xs" c="dimmed">Host breakdown:</Text>
       {comparedHostnames.map((hostname) => (
         <Group key={hostname} gap={5} wrap="nowrap">

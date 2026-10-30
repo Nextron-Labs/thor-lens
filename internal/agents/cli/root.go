@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"io"
 
 	"github.com/NextronSystems/thor-lens/internal/version"
@@ -32,6 +33,37 @@ Workflow:
 
 func Execute() error {
 	return rootCmd.Execute()
+}
+
+// exitError is a command error with its own exit status. The command has
+// already reported it, so cobra does not print it again.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+
+// exitWith ends cmd with exit status code for err, which the command has
+// already reported in its own words.
+func exitWith(cmd *cobra.Command, code int, err error) error {
+	cmd.SilenceErrors = true
+	return &exitError{code: code, err: err}
+}
+
+// ExitCode returns the process exit status for an error Execute returned: 0
+// for none, the command's own status (validate: 2 for scenarios that do not
+// validate), and 1 for any other error.
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exit *exitError
+	if errors.As(err, &exit) {
+		return exit.code
+	}
+	return 1
 }
 
 // silenceUsageOnceFlagsAreValid keeps cobra's usage text for command-line

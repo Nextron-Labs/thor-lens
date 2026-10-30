@@ -109,6 +109,28 @@ func TestLockIsHeldAcrossProcesses(t *testing.T) {
 	_ = lock.Close()
 }
 
+// A process that finds the lock held learns which process holds it. On
+// Windows this reads the owner text past the byte the holder has locked.
+func TestLockedErrorNamesTheHoldingProcess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	holder, _ := startLockHolder(t, path)
+
+	lock, err := Acquire(path)
+	if lock != nil {
+		_ = lock.Close()
+	}
+	var locked *LockedError
+	if !errors.As(err, &locked) || !errors.Is(err, ErrLocked) {
+		t.Fatalf("Acquire() while another process holds the lock: error = %v, want a *LockedError", err)
+	}
+	if want := fmt.Sprintf("pid=%d started=", holder.Process.Pid); !strings.HasPrefix(locked.Owner, want) {
+		t.Fatalf("owner = %q, want the holding process (%q...)", locked.Owner, want)
+	}
+	if want := "(held by " + locked.Owner + ")"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to contain %q", err, want)
+	}
+}
+
 // TestLockIsReleasedWhenTheOwnerDies pins the property the callers rely on: a
 // process that is killed leaves no stale lock behind.
 func TestLockIsReleasedWhenTheOwnerDies(t *testing.T) {

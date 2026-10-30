@@ -180,9 +180,13 @@ of the latest evidence in the last bar. Back and forward controls traverse recen
 selections. **Clear Selection**, a double-click on the plot, and `d` remove the
 selected range: the histogram returns to the configured date window or, once
 the whole case range was shown (for example with **Case range**), to the whole
-case range. With the keyboard, `Tab` reaches the bars, the arrow keys, `Home`,
-and `End` move between them, `Enter` or `Space` zooms into the focused bar, and
-`Esc` clears the selection. The histogram height is also resizable.
+case range. With the keyboard, `Tab` reaches the bars, and the arrow keys,
+`Home`, and `End` move between them. With `Shift`, they mark the bars from the
+one where the marking started to the focused one, and the marked range shows
+under the axis. `Enter` or `Space` zooms into the marked bars or, when none are
+marked, the focused bar. `Esc` unmarks the bars or, when none are marked,
+clears the selection. A move without `Shift`, leaving the bars, or a drag
+unmarks them. The histogram height is also resizable.
 
 The automatic bar size fits the range the bars can cover. Without a selected
 range, that is the case's timeline evidence inside the configured date window,
@@ -215,7 +219,9 @@ THOR logs. Time basis, record role, observation time, and source file/line are
 available explicitly. The scope bar reports assessment timestamp coverage and
 offers one-click views for all assessments, detection-bearing assessments,
 assessments without timeline time, and scan messages. Selecting a row opens its detail view; a right
-click opens actions for filtering, annotations, exclusions, and selections.
+click on a row, on the details, or on a Case card opens actions to show related
+events and to copy the event ID or entity. `Command/Ctrl+C` on a focused row
+copies its visible cells, separated by tabs, unless text is selected.
 Selecting useful text also offers quick search/filter actions.
 
 The inspector can follow resolvable references into another event while keeping

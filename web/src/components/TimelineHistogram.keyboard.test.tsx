@@ -12,8 +12,8 @@ import { TimelineHistogram } from './TimelineHistogram';
 
 // These tests mount the histogram next to the Timeline's global shortcuts the
 // way App does, and check that a key a focused histogram control uses does
-// not also run a shortcut, and that the bucket details show for keyboard and
-// touch users.
+// not also run a shortcut, that Shift and the arrow keys select a range, and
+// that the bucket details show for keyboard and touch users.
 
 const BUCKETS: TimeBucket[] = ['2024-01-10', '2024-01-11', '2024-01-12'].map((day, index) => ({
   bucket: `${day}T00:00:00Z`,
@@ -283,6 +283,121 @@ describe('TimelineHistogram keys', () => {
     expect(document.activeElement).toBe(bars[0]);
     expect(histogram.onBrushSelectionChange).toHaveBeenLastCalledWith(null);
     expect(shortcutCalls()).toEqual({});
+  });
+});
+
+// The bars a range marks: a marked bar is fully opaque, the others are dimmed.
+const markedBars = () => bucketBars().map((bar) => bar.style.opacity === '1');
+const shiftKeyDown = (element: Element, key: string) => fireEvent.keyDown(element, { key, shiftKey: true });
+
+describe('TimelineHistogram keyboard ranges', () => {
+  it('marks bars with Shift and the arrow keys and zooms into them on Enter', () => {
+    renderTimelinePage();
+    const bars = bucketBars();
+    focus(bars[0]);
+
+    expect(shiftKeyDown(bars[0], 'ArrowRight')).toBe(false);
+    expect(document.activeElement).toBe(bars[1]);
+    expect(markedBars()).toEqual([true, true, false]);
+    shiftKeyDown(bars[1], 'ArrowRight');
+    expect(document.activeElement).toBe(bars[2]);
+    expect(markedBars()).toEqual([true, true, true]);
+    // The marked range shows under the axis; nothing is selected yet.
+    expect(screen.getByText('3 days')).toBeTruthy();
+    expect(histogram.onBrushSelectionChange).not.toHaveBeenCalled();
+
+    keyDown(bars[2], 'Enter');
+    expect(histogram.onBrushSelectionChange).toHaveBeenCalledTimes(1);
+    expect(histogram.onBrushSelectionChange).toHaveBeenLastCalledWith({
+      from: '2024-01-10T00:00:00',
+      to: '2024-01-12T23:59:59.999999999',
+    });
+    expect(markedBars()).toEqual([false, false, false]);
+
+    expect(shortcutCalls()).toEqual({});
+  });
+
+  it('keeps the bar where the range started while it moves past it', () => {
+    renderTimelinePage();
+    const bars = bucketBars();
+    focus(bars[1]);
+
+    shiftKeyDown(bars[1], 'ArrowLeft');
+    expect(markedBars()).toEqual([true, true, false]);
+    shiftKeyDown(bars[0], 'End');
+    expect(document.activeElement).toBe(bars[2]);
+    expect(markedBars()).toEqual([false, true, true]);
+    shiftKeyDown(bars[2], 'Home');
+    expect(markedBars()).toEqual([true, true, false]);
+
+    keyDown(bars[0], ' ');
+    expect(histogram.onBrushSelectionChange).toHaveBeenLastCalledWith({
+      from: '2024-01-10T00:00:00',
+      to: '2024-01-11T23:59:59.999999999',
+    });
+    expect(shortcutCalls()).toEqual({});
+  });
+
+  it('unmarks the bars on Escape and clears the selection on a second Escape', () => {
+    renderTimelinePage();
+    const bars = bucketBars();
+    focus(bars[0]);
+
+    shiftKeyDown(bars[0], 'ArrowRight');
+    keyDown(bars[1], 'Escape');
+    expect(markedBars()).toEqual([false, false, false]);
+    expect(histogram.onBrushSelectionChange).not.toHaveBeenCalled();
+
+    keyDown(bars[1], 'Escape');
+    expect(histogram.onBrushSelectionChange).toHaveBeenLastCalledWith(null);
+    expect(shortcutCalls()).toEqual({});
+  });
+
+  it('unmarks the bars when a key without Shift moves the focus', () => {
+    renderTimelinePage();
+    const bars = bucketBars();
+    focus(bars[0]);
+
+    shiftKeyDown(bars[0], 'ArrowRight');
+    keyDown(bars[1], 'ArrowRight');
+    expect(document.activeElement).toBe(bars[2]);
+    expect(markedBars()).toEqual([false, false, false]);
+
+    // The next Shift key starts a new range at the focused bar.
+    shiftKeyDown(bars[2], 'ArrowLeft');
+    expect(markedBars()).toEqual([false, true, true]);
+    keyDown(bars[1], 'ArrowLeft');
+
+    keyDown(bars[0], 'Enter');
+    expect(histogram.onBrushSelectionChange).toHaveBeenLastCalledWith({
+      from: '2024-01-10T00:00:00',
+      to: '2024-01-10T23:59:59.999999999',
+    });
+  });
+
+  it('unmarks the bars when the focus leaves them or a drag starts', () => {
+    renderTimelinePage();
+    const bars = bucketBars();
+    focus(bars[0]);
+
+    shiftKeyDown(bars[0], 'ArrowRight');
+    expect(markedBars()).toEqual([true, true, false]);
+    focus(screen.getByRole('button', { name: 'Last 30 days' }));
+    expect(markedBars()).toEqual([false, false, false]);
+
+    focus(bars[1]);
+    shiftKeyDown(bars[1], 'ArrowRight');
+    expect(markedBars()).toEqual([false, true, true]);
+    // Three bars of 24 px with 1 px gaps, centred in an 800 px chart: the
+    // first one's centre is at 4 + (792 - 74) / 2 + 12 = 375 px.
+    const chart = bars[0].parentElement!;
+    chart.getBoundingClientRect = () => ({
+      x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 120, width: 800, height: 120, toJSON: () => ({}),
+    });
+    fireEvent.mouseDown(chart, { button: 0, clientX: 375 });
+    expect(markedBars()).toEqual([true, false, false]);
+    fireEvent.mouseUp(document);
+    expect(markedBars()).toEqual([false, false, false]);
   });
 });
 

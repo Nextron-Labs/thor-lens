@@ -551,6 +551,10 @@ func (r *Receiver) remoteAllowed(remote net.Addr) bool {
 	if err != nil {
 		return false
 	}
+	// A link-local sender's address names the interface it came in on
+	// (fe80::1%eth0). A CIDR names none, and Contains never matches a zoned
+	// address, so compare the address alone.
+	address = address.WithZone("")
 	for _, prefix := range r.allowedCIDRs {
 		if prefix.Contains(address) {
 			return true

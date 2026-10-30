@@ -138,6 +138,26 @@ describe('getBucketRangeEnd', () => {
   it('writes the end as an inclusive range string', () => {
     expect(getBucketEndTime('2024-03-01T00:00:00Z', 'day')).toBe('2024-03-01T23:59:59.999999999');
   });
+
+  // The end reaches the last nanosecond before the next bucket, across a leap
+  // day and the turn of a year.
+  it.each([
+    ['minute', '2025-12-31T23:59:00Z', '2025-12-31T23:59:59.999999999'],
+    ['hour', '2025-12-31T23:00:00Z', '2025-12-31T23:59:59.999999999'],
+    ['day', '2026-03-14T00:00:00Z', '2026-03-14T23:59:59.999999999'],
+    ['day', '2024-02-28T00:00:00Z', '2024-02-28T23:59:59.999999999'],
+    ['day', '2024-02-29T00:00:00Z', '2024-02-29T23:59:59.999999999'],
+    ['day', '2025-12-31T00:00:00Z', '2025-12-31T23:59:59.999999999'],
+    ['week', '2024-02-26T00:00:00Z', '2024-03-03T23:59:59.999999999'],
+    ['week', '2025-12-29T00:00:00Z', '2026-01-04T23:59:59.999999999'],
+    ['month', '2023-02-01T00:00:00Z', '2023-02-28T23:59:59.999999999'],
+    ['month', '2024-02-01T00:00:00Z', '2024-02-29T23:59:59.999999999'],
+    ['month', '2025-12-01T00:00:00Z', '2025-12-31T23:59:59.999999999'],
+    ['year', '2024-01-01T00:00:00Z', '2024-12-31T23:59:59.999999999'],
+    ['year', '2025-01-01T00:00:00Z', '2025-12-31T23:59:59.999999999'],
+  ])('ends the %s bucket of %s at %s', (bucketSize, bucket, end) => {
+    expect(getBucketEndTime(bucket, bucketSize)).toBe(end);
+  });
 });
 
 describe('bucketSelectionRange', () => {
@@ -159,6 +179,22 @@ describe('bucketSelectionRange', () => {
 
   it('lets the range bounds win a tie at second precision', () => {
     expect(select('2024-03-01T00:00:00.5', '2024-03-03T23:59:59.25')).toEqual({ from: '2024-03-01T00:00:00.5', to: '2024-03-03T23:59:59.25' });
+  });
+
+  it('keeps to the one bound of a visible range that has one', () => {
+    expect(select('2024-03-01T06:00:00', null)).toEqual({ from: '2024-03-01T06:00:00', to: '2024-03-03T23:59:59.999999999' });
+    expect(select(null, '2024-03-03T18:00:00')).toEqual({ from: '2024-03-01T00:00:00', to: '2024-03-03T18:00:00' });
+  });
+
+  // A range that starts and ends inside a week or a month draws the whole
+  // bucket, which counts only the timeline points inside the range.
+  it.each([
+    ['week', '2024-02-26T00:00:00Z', '2024-03-04T00:00:00Z', '2024-03-01T00:00:00', '2024-03-06T23:59:59.999999999'],
+    ['month', '2024-02-01T00:00:00Z', '2024-03-01T00:00:00Z', '2024-02-15T00:00:00', '2024-03-10T23:59:59.999999999'],
+  ])('keeps a partial first and last %s to the visible range', (bucketSize, first, last, from, to) => {
+    expect(bucketSelectionRange(first, last, bucketSize, from, to)).toEqual({ from, to });
+    expect(bucketSelectionRange(first, first, bucketSize, from, to)).toEqual({ from, to: getBucketEndTime(first, bucketSize) });
+    expect(bucketSelectionRange(last, last, bucketSize, from, to)).toEqual({ from: normalizeTimelineDateTime(last), to });
   });
 });
 
@@ -213,6 +249,24 @@ describe('formatRangeDuration', () => {
   ])('names %s to %s %j', (from, to, duration) => {
     expect(formatRangeDuration(from, to)).toBe(duration);
   });
+
+  // One bar, as a click or Enter selects it. Weeks, months and years read in
+  // days, which also name a selection of several bars exactly.
+  it.each([
+    ['minute', '2026-03-14T10:05:00Z', '1 minute'],
+    ['hour', '2026-03-14T10:00:00Z', '1 hour'],
+    ['day', '2026-03-14T00:00:00Z', '1 day'],
+    ['week', '2026-03-09T00:00:00Z', '7 days'],
+    ['month', '2026-02-01T00:00:00Z', '28 days'],
+    ['month', '2024-02-01T00:00:00Z', '29 days'],
+    ['month', '2026-03-01T00:00:00Z', '31 days'],
+    ['year', '2025-01-01T00:00:00Z', '365 days'],
+    ['year', '2024-01-01T00:00:00Z', '366 days'],
+  ])('names one %s bar from %s %j', (bucketSize, bucket, duration) => {
+    const { from, to } = bucketSelectionRange(bucket, bucket, bucketSize, null, null);
+
+    expect(formatRangeDuration(from, to)).toBe(duration);
+  });
 });
 
 describe('getPresetAnchor', () => {
@@ -255,6 +309,37 @@ describe('preset ranges', () => {
   it('rolls a missing day over into the next month', () => {
     expect(lastMonthsRange(new Date('2024-05-31T05:00:00Z'), 3).from).toBe('2024-03-02T00:00:00');
   });
+
+  // The latest evidence is 2026-10-15 12:34:56 UTC, inside the last bar. A
+  // week, month or year bar ends days to months later, and an hour or minute
+  // bar earlier the same day: every preset ends on the day of the evidence.
+  it.each([
+    ['minute', '2026-10-15T12:34:00Z'],
+    ['hour', '2026-10-15T12:00:00Z'],
+    ['day', '2026-10-15T00:00:00Z'],
+    ['week', '2026-10-12T00:00:00Z'],
+    ['month', '2026-10-01T00:00:00Z'],
+    ['year', '2026-01-01T00:00:00Z'],
+  ])('end on the day of the latest evidence with %s bars', (bucketSize, lastBucket) => {
+    const dayEnd = '2026-10-15T23:59:59.999999999';
+    for (const lastBar of [{ bucket: lastBucket }, { bucket: lastBucket, latest_ts: '2026-10-15T12:34:56.123456789Z' }]) {
+      const anchor = new Date(getPresetAnchor(lastBar, bucketSize, '2026-10-15T12:34:56Z'));
+
+      expect(anchor.toISOString().slice(0, 19)).toBe('2026-10-15T12:34:56');
+      expect(lastDaysRange(anchor, 2)).toEqual({ from: '2026-10-14T00:00:00', to: dayEnd });
+      expect(lastDaysRange(anchor, 7)).toEqual({ from: '2026-10-09T00:00:00', to: dayEnd });
+      expect(lastDaysRange(anchor, 30)).toEqual({ from: '2026-09-16T00:00:00', to: dayEnd });
+      expect(lastMonthsRange(anchor, 3)).toEqual({ from: '2026-07-15T00:00:00', to: dayEnd });
+    }
+  });
+
+  // A latest case timestamp past the last bar (a far-future outlier) gives
+  // way to the end of the last bar.
+  it('end on the day the last bar ends before an outlier', () => {
+    const anchor = new Date(getPresetAnchor({ bucket: '2026-10-15T09:00:00Z' }, 'hour', '2099-01-01T00:00:00Z'));
+
+    expect(lastDaysRange(anchor, 2)).toEqual({ from: '2026-10-14T00:00:00', to: '2026-10-15T23:59:59.999999999' });
+  });
 });
 
 describe('withEmptyBuckets', () => {
@@ -291,6 +376,25 @@ describe('withEmptyBuckets', () => {
       '2024-02-26T00:00:00Z 0',
       '2024-03-04T00:00:00Z 1',
       '2024-03-11T00:00:00Z 0',
+    ]);
+  });
+
+  it('draws the empty buckets across a leap day and the turn of a year', () => {
+    expect(times(fill(at('2024-02-28T00:00:00Z', '2024-03-01T00:00:00Z'), 'day'))).toEqual([
+      '2024-02-28T00:00:00Z 1',
+      '2024-02-29T00:00:00Z 0',
+      '2024-03-01T00:00:00Z 1',
+    ]);
+    expect(times(fill(at('2025-11-01T00:00:00Z', '2026-02-01T00:00:00Z'), 'month'))).toEqual([
+      '2025-11-01T00:00:00Z 1',
+      '2025-12-01T00:00:00Z 0',
+      '2026-01-01T00:00:00Z 0',
+      '2026-02-01T00:00:00Z 1',
+    ]);
+    expect(times(fill(at('2025-12-22T00:00:00Z', '2026-01-05T00:00:00Z'), 'week'))).toEqual([
+      '2025-12-22T00:00:00Z 1',
+      '2025-12-29T00:00:00Z 0',
+      '2026-01-05T00:00:00Z 1',
     ]);
   });
 

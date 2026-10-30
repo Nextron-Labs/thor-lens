@@ -48,9 +48,8 @@ func runAgents(t *testing.T, args ...string) (stdout, stderr string, exitCode in
 	return out.String(), errOut.String(), exitCode
 }
 
-// main exits 0 when the command succeeds and 1 when it returns an error;
-// validate ends the process itself with 2 for a scenario that does not
-// validate.
+// main exits 0 when the command succeeds, 2 when validate finds a scenario that
+// does not validate, and 1 for any other error.
 func TestMainExitStatus(t *testing.T) {
 	invalid := filepath.Join(t.TempDir(), "invalid.yaml")
 	if err := os.WriteFile(invalid, []byte("name: Missing id\nmission: m\n"), 0o644); err != nil {

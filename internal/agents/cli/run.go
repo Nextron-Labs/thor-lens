@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -44,7 +47,7 @@ func init() {
 	runCmd.Flags().StringVar(&runConfig, "config", "", "Path to agent config YAML (default: ./config/agent_config.yaml)")
 	runCmd.Flags().StringVar(&runScenario, "scenario", "", "Path to scenario YAML file (required)")
 	runCmd.Flags().BoolVar(&runDryRun, "dry-run", false, "Run the investigation without applying annotations")
-	runCmd.Flags().BoolVar(&runDebug, "debug", false, "Enable verbose debug output")
+	runCmd.Flags().BoolVar(&runDebug, "debug", false, "Enable verbose debug output and write agent-debug-<time>.log to the working directory")
 	runCmd.Flags().IntVar(&runMaxActions, "max-actions", 0, "Override max total actions limit (0 = use scenario default)")
 
 	// --allow-cloud used to approve a transfer of evidence to a cloud provider.
@@ -70,8 +73,9 @@ func normalizeRunServer(cmd *cobra.Command, args []string) error {
 
 func runExecute(cmd *cobra.Command, args []string) error {
 	startTime := time.Now()
-	printRunHeader()
 
+	// Load and check what the run needs before printing anything, so that a
+	// mistake is reported on its own.
 	cfg, err := loadRunConfig()
 	if err != nil {
 		return err
@@ -80,6 +84,9 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	printRunHeader()
+	warnAboutProviders(cfg)
+	printRunScenario(sc)
 	printRunTarget()
 
 	eng, err := newRunEngine(cfg, sc)
@@ -98,7 +105,13 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	report := reportRun(eng, runID, sc.ID, time.Since(startTime))
 	printRunSummary(report)
 	if runDebug {
-		writeDebugLog(report, eng.GetThinkingLog().GetAll())
+		// The run itself succeeded, so a log that cannot be written is only
+		// reported.
+		if logFile, err := writeDebugLog(report, eng.GetThinkingLog().GetAll()); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: debug log not written: %v\n", err)
+		} else {
+			fmt.Printf("📄 Debug log written to: %s\n", logFile)
+		}
 	}
 
 	if report.partial {
@@ -129,7 +142,8 @@ func printRunHeader() {
 }
 
 // loadRunConfig loads --config, or ./config/agent_config.yaml when it is not
-// set; without that file the run uses the built-in defaults.
+// set; without that file the run uses the built-in defaults. A default file
+// that exists but does not load stops the run, as --config does.
 func loadRunConfig() (*agentconfig.Config, error) {
 	var cfg *agentconfig.Config
 	var err error
@@ -140,19 +154,19 @@ func loadRunConfig() (*agentconfig.Config, error) {
 			return nil, fmt.Errorf("failed to load config: %w", err)
 		}
 	} else {
-		// Try default locations
-		defaultConfigPath := "config/agent_config.yaml"
+		defaultConfigPath := filepath.Join("config", "agent_config.yaml")
 		debug("Trying default config path: %s", defaultConfigPath)
 		cfg, err = agentconfig.LoadConfig(defaultConfigPath)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			debug("No config found, using defaults")
 			cfg = &agentconfig.Config{}
 			agentconfig.ApplyDefaults(cfg)
+		} else if err != nil {
+			return nil, fmt.Errorf("failed to load config: %s: %w", defaultConfigPath, err)
 		}
 	}
 
 	debug("Config loaded - OpenAI enabled: %v, Model: %s", cfg.Providers.OpenAI.Enabled, cfg.Providers.OpenAI.Model)
-	warnAboutProviders(cfg)
 	return cfg, nil
 }
 
@@ -160,7 +174,7 @@ func warnAboutProviders(cfg *agentconfig.Config) {
 	if !cfg.Providers.OpenAI.Enabled && !cfg.Providers.Anthropic.Enabled &&
 		!cfg.Providers.OpenRouter.Enabled && !cfg.Providers.Ollama.Enabled {
 		fmt.Println("⚠️  WARNING: No LLM provider enabled!")
-		fmt.Println("   Configure an LLM in config/agent_config.yaml or ~/.thorlens-agents/config.yaml")
+		fmt.Println("   Configure an LLM in ./config/agent_config.yaml or pass --config")
 		fmt.Println()
 	}
 
@@ -170,10 +184,9 @@ func warnAboutProviders(cfg *agentconfig.Config) {
 	}
 }
 
-// loadRunScenario loads and validates --scenario and prints what it is about.
-// Only mission-based scenarios run.
+// loadRunScenario loads and validates --scenario. Only mission-based scenarios
+// run.
 func loadRunScenario() (*scenario.Scenario, error) {
-	fmt.Printf("📋 Loading scenario: %s\n", runScenario)
 	sc, err := scenario.LoadScenario(runScenario)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load scenario: %w", err)
@@ -184,25 +197,29 @@ func loadRunScenario() (*scenario.Scenario, error) {
 		return nil, fmt.Errorf("scenario validation failed: %w", err)
 	}
 
-	fmt.Printf("   ├─ ID: %s\n", sc.ID)
-	fmt.Printf("   ├─ Name: %s\n", sc.Name)
-	fmt.Printf("   ├─ Version: %s\n", sc.Version)
-
 	// Check scenario type
 	hasMission := sc.Mission != ""
 	hasSteps := len(sc.Steps) > 0
 
 	debug("Scenario loaded - has_mission: %v, has_steps: %v", hasMission, hasSteps)
 
-	if hasMission {
-		printMission(sc)
-	} else if hasSteps {
+	if !hasMission && hasSteps {
 		return nil, fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
+	return sc, nil
+}
 
+// printRunScenario prints what the scenario is about.
+func printRunScenario(sc *scenario.Scenario) {
+	fmt.Printf("📋 Loading scenario: %s\n", runScenario)
+	fmt.Printf("   ├─ ID: %s\n", sc.ID)
+	fmt.Printf("   ├─ Name: %s\n", sc.Name)
+	fmt.Printf("   ├─ Version: %s\n", sc.Version)
+	if sc.Mission != "" {
+		printMission(sc)
+	}
 	fmt.Printf("   └─ Description: %s\n", sc.Description)
 	fmt.Println()
-	return sc, nil
 }
 
 func printMission(sc *scenario.Scenario) {
@@ -390,42 +407,42 @@ func printRunSummary(report runReport) {
 }
 
 // writeDebugLog writes the run's statistics and thinking log to
-// agent-debug-<time>.log in the working directory. A file that cannot be
-// created is skipped silently.
-func writeDebugLog(report runReport, thinking []engine.ThinkingEntry) {
+// agent-debug-<time>.log in the working directory and returns the file name.
+func writeDebugLog(report runReport, thinking []engine.ThinkingEntry) (string, error) {
 	stats := report.stats
 	logFile := fmt.Sprintf("agent-debug-%s.log", time.Now().Format("20060102-150405"))
-	f, err := os.Create(logFile)
-	if err == nil {
-		defer f.Close()
-		fmt.Fprintf(f, "THOR Lens Agent Debug Log\n")
-		fmt.Fprintf(f, "========================\n")
-		fmt.Fprintf(f, "Time: %s\n", time.Now().Format(time.RFC3339))
-		fmt.Fprintf(f, "Run ID: %s\n", report.runID)
-		fmt.Fprintf(f, "Server: %s\n", runServer)
-		fmt.Fprintf(f, "Scenario: %s\n", runScenario)
-		fmt.Fprintf(f, "Scenario ID: %s\n", report.scenarioID)
-		fmt.Fprintf(f, "Duration: %v\n", report.elapsed)
-		fmt.Fprintf(f, "\nStatistics:\n")
-		fmt.Fprintf(f, "  Events analyzed: %d\n", stats.EventsAnalyzed)
-		fmt.Fprintf(f, "  Tags applied: %d\n", stats.TagsApplied)
-		fmt.Fprintf(f, "  Comments added: %d\n", stats.CommentsAdded)
-		fmt.Fprintf(f, "  Bookmarks set: %d\n", stats.BookmarksSet)
-		fmt.Fprintf(f, "  LLM calls: %d\n", stats.LLMCalls)
-		fmt.Fprintf(f, "  MCP calls: %d\n", stats.MCPCalls)
-		fmt.Fprintf(f, "  Todos processed: %d\n", stats.TodosProcessed)
-		fmt.Fprintf(f, "  Todos skipped: %d\n", stats.TodosSkipped)
-		fmt.Fprintf(f, "  Todos failed: %d\n", stats.TodosFailed)
-		fmt.Fprintf(f, "  Todos pending: %d\n", report.pending)
-		fmt.Fprintf(f, "\nThinking Log:\n")
-		for _, entry := range thinking {
-			fmt.Fprintf(f, "[%s] %s: %s\n", entry.Timestamp.Format("15:04:05"), entry.Phase, entry.Summary)
-			if entry.Details != "" {
-				fmt.Fprintf(f, "  Details: %s\n", entry.Details)
-			}
+	f := &strings.Builder{}
+	fmt.Fprintf(f, "THOR Lens Agent Debug Log\n")
+	fmt.Fprintf(f, "========================\n")
+	fmt.Fprintf(f, "Time: %s\n", time.Now().Format(time.RFC3339))
+	fmt.Fprintf(f, "Run ID: %s\n", report.runID)
+	fmt.Fprintf(f, "Server: %s\n", runServer)
+	fmt.Fprintf(f, "Scenario: %s\n", runScenario)
+	fmt.Fprintf(f, "Scenario ID: %s\n", report.scenarioID)
+	fmt.Fprintf(f, "Duration: %v\n", report.elapsed)
+	fmt.Fprintf(f, "\nStatistics:\n")
+	fmt.Fprintf(f, "  Events analyzed: %d\n", stats.EventsAnalyzed)
+	fmt.Fprintf(f, "  Tags applied: %d\n", stats.TagsApplied)
+	fmt.Fprintf(f, "  Comments added: %d\n", stats.CommentsAdded)
+	fmt.Fprintf(f, "  Bookmarks set: %d\n", stats.BookmarksSet)
+	fmt.Fprintf(f, "  LLM calls: %d\n", stats.LLMCalls)
+	fmt.Fprintf(f, "  MCP calls: %d\n", stats.MCPCalls)
+	fmt.Fprintf(f, "  Todos processed: %d\n", stats.TodosProcessed)
+	fmt.Fprintf(f, "  Todos skipped: %d\n", stats.TodosSkipped)
+	fmt.Fprintf(f, "  Todos failed: %d\n", stats.TodosFailed)
+	fmt.Fprintf(f, "  Todos pending: %d\n", report.pending)
+	fmt.Fprintf(f, "\nThinking Log:\n")
+	for _, entry := range thinking {
+		fmt.Fprintf(f, "[%s] %s: %s\n", entry.Timestamp.Format("15:04:05"), entry.Phase, entry.Summary)
+		if entry.Details != "" {
+			fmt.Fprintf(f, "  Details: %s\n", entry.Details)
 		}
-		fmt.Printf("📄 Debug log written to: %s\n", logFile)
 	}
+	// One write reports every failure, a full disk included.
+	if err := os.WriteFile(logFile, []byte(f.String()), 0o666); err != nil {
+		return "", err
+	}
+	return logFile, nil
 }
 
 func partialOutcomeMessage(todosFailed, todosPending int, limitReached bool, completionReason string) string {

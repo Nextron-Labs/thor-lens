@@ -29,6 +29,8 @@ func writeScenarioTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// Every scenario that validates is mission-based, so list shows no step count:
+// it was 0 for each of them.
 func TestListPrintsTheScenariosOfADirectory(t *testing.T) {
 	dir := writeScenarioTree(t, map[string]string{
 		"built-in/alpha.yaml":     "version: \"2\"\nid: alpha\nname: Alpha\ndescription: First scenario\nmission: m\n",
@@ -50,17 +52,14 @@ func TestListPrintsTheScenariosOfADirectory(t *testing.T) {
 		"\n" +
 		"Found 3 scenario(s) in " + dir + ":\n\n" +
 		"📄 " + filepath.Join(dir, "beta.yml") + "\n" +
-		"   Name: Beta\n" +
-		"   Steps: 0\n\n" +
+		"   Name: Beta\n\n" +
 		"📄 " + filepath.Join(dir, "built-in", "alpha.yaml") + "\n" +
 		"   Name: Alpha\n" +
 		"   Description: First scenario\n" +
-		"   Version: 2\n" +
-		"   Steps: 0\n\n" +
+		"   Version: 2\n\n" +
 		"📄 " + filepath.Join(dir, "custom", "nested", "gam.yaml") + "\n" +
 		"   Name: Gamma\n" +
-		"   Version: 1\n" +
-		"   Steps: 0\n\n"
+		"   Version: 1\n\n"
 	if stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
 	}
