@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -478,6 +479,102 @@ func TestRunProviderSelectionErrors(t *testing.T) {
 				t.Errorf("the engine started:\n%s", stdout)
 			}
 		})
+	}
+}
+
+// A run whose configuration or scenario does not load reports only the error:
+// no banner, provider warning or scenario header comes before it.
+func TestRunPrintsNothingBeforeItsInputsLoad(t *testing.T) {
+	config := writeAgentConfig(t, "http://127.0.0.1:1")
+	scenarioPath := writeMissionScenario(t)
+	tests := []struct {
+		name       string
+		args       []string
+		wantStderr string
+	}{
+		{name: "missing scenario", args: []string{"--config", config, "--scenario", filepath.Join(t.TempDir(), "missing.yaml")},
+			wantStderr: "Error: failed to load scenario: "},
+		{name: "invalid scenario", args: []string{"--config", config, "--scenario", writeTestFile(t, "invalid.yaml", "version: 1\nid: invalid\nname: Invalid\n")},
+			wantStderr: "Error: scenario validation failed: "},
+		{name: "missing config", args: []string{"--config", filepath.Join(t.TempDir(), "missing.yaml"), "--scenario", scenarioPath},
+			wantStderr: "Error: failed to load config: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, stderr, exitCode := runCLI(t, append([]string{"run", "--server", "http://127.0.0.1:1/mcp"}, tt.args...)...)
+
+			if exitCode != 1 || !strings.HasPrefix(stderr, tt.wantStderr) {
+				t.Fatalf("exit code %d, stderr %q; want 1 and an error starting with %q", exitCode, stderr, tt.wantStderr)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want nothing before the error", stdout)
+			}
+		})
+	}
+}
+
+// --debug writes its log into the working directory. A log that cannot be
+// written is reported; the run itself still succeeds.
+func TestRunReportsADebugLogItCannotWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only directory needs POSIX permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into read-only directories")
+	}
+	lens := newFakeLens(t, completeEmptyPage)
+	workDir := t.TempDir()
+	if err := os.Chmod(workDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(workDir, 0o755) })
+
+	stdout, stderr, exitCode := runCLIIn(t, workDir, "run", "--server", lens.URL+"/mcp",
+		"--config", writeAgentConfig(t, "http://127.0.0.1:1"), "--scenario", discoveryScenario(t, ""), "--dry-run", "--debug")
+
+	if exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "Warning: debug log not written: open agent-debug-") {
+		t.Errorf("stderr does not report the missing debug log:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "Debug log written to") {
+		t.Errorf("stdout claims a debug log:\n%s", stdout)
+	}
+}
+
+// A file at the default path that exists but does not load stops the run with
+// its path and the reason, as --config does. Only a missing file means the
+// built-in defaults.
+func TestRunStopsOnADefaultConfigThatDoesNotLoad(t *testing.T) {
+	workDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(workDir, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "config", "agent_config.yaml"), []byte("llm:\n  timeout_seconds: 99999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, exitCode := runCLIIn(t, workDir, "run", "--server", "http://127.0.0.1:1/mcp", "--scenario", writeMissionScenario(t))
+
+	want := "Error: failed to load config: " + filepath.Join("config", "agent_config.yaml") +
+		": invalid agent config: llm.timeout_seconds must be between 1 and 3600\n"
+	if exitCode != 1 || stderr != want {
+		t.Fatalf("exit code %d, stderr %q; want 1 and %q\nstdout:\n%s", exitCode, stderr, want, stdout)
+	}
+	if strings.Contains(stdout, "No LLM provider enabled") || strings.Contains(stdout, "Starting investigation engine") {
+		t.Errorf("the run went on with the defaults:\n%s", stdout)
+	}
+}
+
+// Without a provider the warning names the files the CLI reads; the
+// home-directory file is the server's fallback, not the CLI's.
+func TestRunWarningNamesTheConfigFilesTheCLIReads(t *testing.T) {
+	stdout, _, _ := runCLI(t, "run", "--server", "http://127.0.0.1:1/mcp", "--scenario", writeMissionScenario(t))
+
+	assertInOrder(t, stdout, "WARNING: No LLM provider enabled!", "Configure an LLM in ./config/agent_config.yaml or pass --config")
+	if strings.Contains(stdout, ".thorlens-agents") {
+		t.Errorf("the warning names a file the CLI does not read:\n%s", stdout)
 	}
 }
 

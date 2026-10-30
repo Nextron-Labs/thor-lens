@@ -828,39 +828,13 @@ func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Sce
 		return nil, agentErrorf(errAgentInvalidRequest, "scenario validation failed: %w", err)
 	}
 
-	info, err := os.Stat(resolvedPath)
-	if err != nil {
+	if _, err := os.Stat(resolvedPath); err != nil {
 		return nil, agentErrorf(fileErrorKind(err), "failed to inspect scenario: %w", err)
 	}
-	tempFile, err := os.CreateTemp(filepath.Dir(resolvedPath), ".scenario-*.tmp")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temporary scenario: %w", err)
+	// The file exists, so it keeps its permission bits.
+	if err := writeFileAtomic(resolvedPath, []byte(content), 0o644); err != nil {
+		return nil, fmt.Errorf("failed to save scenario: %w", err)
 	}
-	tempPath := tempFile.Name()
-	cleanup := true
-	defer func() {
-		_ = tempFile.Close()
-		if cleanup {
-			_ = os.Remove(tempPath)
-		}
-	}()
-
-	if err := tempFile.Chmod(info.Mode().Perm()); err != nil {
-		return nil, fmt.Errorf("failed to preserve scenario permissions: %w", err)
-	}
-	if _, err := tempFile.WriteString(content); err != nil {
-		return nil, fmt.Errorf("failed to write scenario: %w", err)
-	}
-	if err := tempFile.Sync(); err != nil {
-		return nil, fmt.Errorf("failed to flush scenario: %w", err)
-	}
-	if err := tempFile.Close(); err != nil {
-		return nil, fmt.Errorf("failed to close scenario: %w", err)
-	}
-	if err := os.Rename(tempPath, resolvedPath); err != nil {
-		return nil, fmt.Errorf("failed to replace scenario: %w", err)
-	}
-	cleanup = false
 
 	return parsed, nil
 }

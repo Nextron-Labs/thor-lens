@@ -297,8 +297,6 @@ providers:
   openrouter: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
   ollama: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
   gemini: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
-mcp:
-  server_url: "${EXPAND_TEST_VALUE}"
 `)
 
 	cfg, err := LoadConfig(path)
@@ -319,9 +317,6 @@ mcp:
 		if provider.APIKey != "from-env" || provider.Model != "from-env" || provider.BaseURL != "from-env" {
 			t.Errorf("%s = %+v, want every string setting expanded", name, provider)
 		}
-	}
-	if cfg.MCP.ServerURL != "from-env" {
-		t.Errorf("mcp.server_url = %q, want the environment value", cfg.MCP.ServerURL)
 	}
 }
 
