@@ -40,10 +40,10 @@ func (e *Engine) ensureActionBudget() error {
 	return nil
 }
 
+// ensureActionBundleBudget checks that count more actions, written together,
+// fit the run's action budget.
 func (e *Engine) ensureActionBundleBudget(count int) error {
-	stats := e.state.GetStats()
-	actions := stats.TagsApplied + stats.CommentsAdded + stats.BookmarksSet
-	if count < 0 || actions+count > e.limits.maxActions {
+	if count < 0 || actionsTaken(e.state.GetStats())+count > e.limits.maxActions {
 		return fmt.Errorf("%w: max actions (%d)", ErrLimitReached, e.limits.maxActions)
 	}
 	return nil
